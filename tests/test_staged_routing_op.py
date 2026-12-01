@@ -82,6 +82,7 @@ def test_staged_routing_reports_unsupported_extent_at_candidate_selection():
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_staged_routing_executable_matches_reference():
     module = _routing_module(scoring="sigmoid", with_bias=True, normalize=True, scaling=2.5)
     compiled = Compiler().compile(module).module

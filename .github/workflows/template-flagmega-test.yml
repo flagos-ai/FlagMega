@@ -1,0 +1,567 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# One backend's FlagMega CI stage, split in two jobs so the FlagTree wheel is a
+# real workflow artifact:
+#
+#   build-flagtree-wheel -> uploads `flagtree-wheel-<backend>`
+#   flagmega-test        -> downloads that exact wheel, installs FlagMega on
+#                           top of it, and runs the test suite
+#
+# The wheel is built from the revision pinned in ci/flagtree-ref.txt and cached
+# per (revision, backend, platform, Python, build recipe), so a revision that
+# was compiled once is restored from cache on later runs. The test venv (Python
+# packages and PyTorch) is cached the same way.
+#
+# FlagTree wheels are backend-specific (the version carries a `+<backend>`
+# suffix and the package bakes a `triton/FLAGTREE_BACKEND` marker), so a
+# caller runs this once per backend on a runner that has the matching toolchain
+# and GPU.
+
+name: Template-FlagMega-Test
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: 'Self-hosted runner label used for the wheel build and the tests'
+        required: true
+        type: string
+      backend:
+        description: 'FlagTree backend to build and test (nvidia, amd, ...)'
+        required: true
+        type: string
+      gpu-env-var:
+        description: 'Device visibility environment variable (CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES)'
+        required: false
+        type: string
+        default: 'CUDA_VISIBLE_DEVICES'
+      flagtree-ref:
+        description: 'FlagTree revision (commit or tag) to build; empty uses ci/flagtree-ref.txt'
+        required: false
+        type: string
+        default: ''
+      flagtree-build-command:
+        description: >-
+          Optional command that replaces the default wheel build. It runs from
+          the FlagTree checkout and must leave exactly one *.whl in $WHEEL_DIR.
+        required: false
+        type: string
+        default: ''
+      torch-install-command:
+        description: >-
+          Command run inside the test venv when the runner itself provides no
+          importable PyTorch. Empty means `pip install torch` for nvidia and
+          the ROCm wheel index for other backends.
+        required: false
+        type: string
+        default: ''
+      cpu-workers:
+        description: 'pytest-xdist workers for the CPU-only suite'
+        required: false
+        type: number
+        default: 32
+      gpu-workers-per-device:
+        description: >-
+          pytest-xdist workers per visible device for the shared GPU suite.
+          Keep at 1 for cooperative-launch kernels, which need co-residency
+          and fail when another context already occupies the device.
+        required: false
+        type: number
+        default: 1
+      cpu-only:
+        description: >-
+          Run only the CPU suite. Use on GPU-less runners such as the
+          GitHub-hosted ubuntu-latest, where the GPU phases cannot run.
+        required: false
+        type: boolean
+        default: false
+      python-version:
+        description: >-
+          Python version for actions/setup-python. Empty keeps the runner's
+          python3; set it on GitHub-hosted runners to pin the ABI that the
+          wheel cache and FlagMega's requires-python expect.
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build-flagtree-wheel:
+    name: Build FlagTree wheel (${{ inputs.backend }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    env:
+      WHEEL_DIR: ${{ github.workspace }}/dist
+    steps:
+      - name: Setup environment
+        shell: bash
+        run: |
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
+
+      - name: Checkout FlagMega
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        if: ${{ inputs.python-version != '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Resolve FlagTree revision
+        id: flagtree
+        shell: bash
+        env:
+          FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
+        run: |
+          set -euo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          ref="${{ inputs.flagtree-ref }}"
+          if [[ -z "$ref" ]]; then
+            # ci/flagtree-ref.txt holds one revision; '#' starts a comment.
+            pin_file="$GITHUB_WORKSPACE/ci/flagtree-ref.txt"
+            if [[ -f "$pin_file" ]]; then
+              ref="$(sed -n 's/^[[:space:]]*\([^#[:space:]][^[:space:]]*\)[[:space:]]*$/\1/p' "$pin_file" | head -n 1)" || true
+            fi
+          fi
+          if [[ -z "$ref" ]]; then
+            echo "::error::no FlagTree revision: set flagtree-ref or fill ci/flagtree-ref.txt"
+            exit 1
+          fi
+          # A change to the build recipe must not reuse a wheel built by the
+          # previous recipe; the default recipe is covered by the v2 key prefix.
+          build_key="$(printf '%s' "$FLAGTREE_BUILD_COMMAND" | sha256sum | cut -c1-12)"
+          python_version="$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')"
+          {
+            echo "ref=$ref"
+            echo "build_key=$build_key"
+            echo "python=$python_version"
+          } >> "$GITHUB_OUTPUT"
+          echo "FlagTree revision: $ref (python $python_version, build $build_key)"
+
+      - name: Reset wheel directory
+        shell: bash
+        run: |
+          if [[ "$WHEEL_DIR" != */dist ]]; then
+            echo "::error::unexpected wheel directory: $WHEEL_DIR"
+            exit 1
+          fi
+          rm -rf "$WHEEL_DIR"
+          mkdir -p "$WHEEL_DIR"
+
+      - name: Restore cached FlagTree wheel
+        id: wheel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/dist
+          key: flagtree-wheel-v2-${{ inputs.backend }}-${{ steps.flagtree.outputs.ref }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.flagtree.outputs.python }}-${{ steps.flagtree.outputs.build_key }}
+
+      - name: Checkout FlagTree
+        if: steps.wheel-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: flagos-ai/FlagTree
+          ref: ${{ steps.flagtree.outputs.ref }}
+          path: flagtree
+          fetch-depth: 1
+
+      - name: Build FlagTree wheel
+        if: steps.wheel-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
+          FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
+        run: |
+          set -euxo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          cd "$GITHUB_WORKSPACE/flagtree"
+          if [[ -n "${FLAGTREE_BUILD_COMMAND:-}" ]]; then
+            bash -euxo pipefail -c "$FLAGTREE_BUILD_COMMAND"
+          else
+            # The runner's default python3 is not guaranteed to carry FlagTree's
+            # build requirements, so seed a dedicated build venv from the
+            # requirements file FlagTree documents for source builds.
+            BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
+            # Debian/Ubuntu runners may ship python3 without ensurepip, so a
+            # plain venv fails; fall back to a pip-less venv seeded by the
+            # runner's own pip.
+            if ! python3 -m venv --clear "$BUILD_VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --without-pip "$BUILD_VENV"
+              python3 -m pip --python "$BUILD_VENV/bin/python" install --upgrade pip
+            fi
+            # setup.py locates cmake/ninja/lit with shutil.which(), so the venv
+            # that provides them must be first on PATH.
+            export PATH="$BUILD_VENV/bin:$PATH"
+            "$BUILD_VENV/bin/python" -m pip install --upgrade pip
+            "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
+            cmake --version
+            ninja --version
+            # Cap parallelism at the machine's core count: GitHub-hosted
+            # runners have 4 cores and 16GB, and 32 concurrent compilers get
+            # the runner OOM-killed mid-build ("runner shutdown signal").
+            max_jobs="${MAX_JOBS:-$(nproc)}"
+            if (( max_jobs > 32 )); then max_jobs=32; fi
+            export MAX_JOBS="$max_jobs"
+            # FlagTree's default build type keeps debug info (-O2 -g) and makes
+            # libtriton.so ~850MB / the wheel ~410MB. setup.py appends these
+            # arguments after its own -DCMAKE_BUILD_TYPE, so this wins and
+            # produces a plain Release build without debug info or asserts.
+            export TRITON_APPEND_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release"
+            # FlagMega emits TLE kernels, so the wheel must be a TLE build.
+            export FLAGTREE_TLE=1
+            if [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
+              # An unset backend keeps every default backend and lets the
+              # wheel detect NVIDIA at import time.
+              unset FLAGTREE_BACKEND
+            else
+              export FLAGTREE_BACKEND="$FLAGTREE_WHEEL_BACKEND"
+            fi
+            "$BUILD_VENV/bin/python" -m pip wheel . \
+              --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" -v
+          fi
+          ls -l "$WHEEL_DIR"
+
+      - name: Inspect wheel
+        shell: bash
+        env:
+          FLAGTREE_REF: ${{ steps.flagtree.outputs.ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob
+          import hashlib
+          import os
+          import zipfile
+
+          wheels = sorted(glob.glob(os.path.join(os.environ["WHEEL_DIR"], "*.whl")))
+          if len(wheels) != 1:
+              raise SystemExit(f"expected exactly one wheel in {os.environ['WHEEL_DIR']}, found {wheels}")
+          wheel = wheels[0]
+          name = os.path.basename(wheel)
+          ref = os.environ["FLAGTREE_REF"]
+          digest = hashlib.sha256()
+          with open(wheel, "rb") as handle:
+              for chunk in iter(lambda: handle.read(1 << 20), b""):
+                  digest.update(chunk)
+          print(f"flagtree revision: {ref}")
+          print(f"{name} ({os.path.getsize(wheel)} bytes)")
+          print(f"sha256 {digest.hexdigest()}")
+          if len(ref) == 40 and all(char in "0123456789abcdef" for char in ref) and ref[:8] not in name:
+              print(f"::warning::wheel {name} does not carry the pinned revision {ref[:8]}")
+          with zipfile.ZipFile(wheel) as archive:
+              names = archive.namelist()
+              marker = next((entry for entry in names if entry.endswith("triton/FLAGTREE_BACKEND")), None)
+              if marker is None:
+                  raise SystemExit("wheel is missing triton/FLAGTREE_BACKEND")
+              print(f"backend marker: {archive.read(marker).decode().strip()!r}")
+              tle_files = [entry for entry in names if "triton/experimental/tle/" in entry]
+              if not tle_files:
+                  raise SystemExit("wheel is missing the TLE packages")
+              print(f"tle files: {len(tle_files)}")
+          PY
+
+      - name: Upload FlagTree wheel
+        uses: actions/upload-artifact@v4
+        with:
+          name: flagtree-wheel-${{ inputs.backend }}
+          path: ${{ github.workspace }}/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summarize wheel source
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.wheel-cache.outputs.cache-hit }}" == "true" ]]; then
+            echo "FlagTree wheel restored from cache: \`${{ steps.flagtree.outputs.ref }}\` (${{ inputs.backend }})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "FlagTree wheel built: \`${{ steps.flagtree.outputs.ref }}\` (${{ inputs.backend }})" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Clean up build environment
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/flagtree-build-venv" "$GITHUB_WORKSPACE/flagtree"
+
+  flagmega-test:
+    name: FlagMega tests (${{ inputs.backend }})
+    needs: build-flagtree-wheel
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
+      GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
+      CPU_WORKERS: ${{ inputs.cpu-workers }}
+      GPU_WORKERS_PER_DEVICE: ${{ inputs.gpu-workers-per-device }}
+      CPU_ONLY: ${{ inputs.cpu-only }}
+      TORCH_INSTALL_COMMAND: ${{ inputs.torch-install-command }}
+    steps:
+      - name: Setup environment
+        shell: bash
+        run: |
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
+          env | grep -E "^(${GPU_ENV_VAR})=" >> "$GITHUB_ENV" || true
+
+      - name: Checkout FlagMega
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Download FlagTree wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: flagtree-wheel-${{ inputs.backend }}
+          path: ${{ runner.temp }}/flagtree-wheel
+
+      - name: Setup Python
+        if: ${{ inputs.python-version != '' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Resolve Python version
+        id: env
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          python3 -c 'import sys; assert (3, 10) <= sys.version_info[:2] < (3, 13), f"FlagMega needs Python 3.10-3.12, found {sys.version}"'
+          echo "python=$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached test environment
+        id: venv-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/flagmega-venv
+          key: flagmega-venv-v1-${{ inputs.backend }}-${{ inputs.cpu-only }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
+
+      - name: Create test environment
+        id: create-env
+        shell: bash
+        run: |
+          set -exo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          # A FlagTree source tree on PYTHONPATH would shadow the wheel.
+          unset PYTHONPATH PYTHONHOME
+          WHEEL_DIR="$RUNNER_TEMP/flagtree-wheel"
+          shopt -s nullglob
+          wheels=("$WHEEL_DIR"/*.whl)
+          if (( ${#wheels[@]} != 1 )); then
+            echo "::error::expected one downloaded FlagTree wheel in $WHEEL_DIR, found ${#wheels[@]}"
+            exit 1
+          fi
+          # The runner may keep PyTorch in its own venv rather than in the base
+          # interpreter, and a venv created from that python does not see the
+          # parent venv through --system-site-packages. Remember where the
+          # runner's PyTorch lives so it can be exposed to the test venv.
+          RUNNER_SITE=""
+          if python3 -c 'import torch' >/dev/null 2>&1; then
+            RUNNER_SITE="$(python3 -c 'import os, torch; print(os.path.dirname(os.path.dirname(torch.__file__)))')"
+          fi
+          VENV="$RUNNER_TEMP/flagmega-venv"
+          if [[ "${{ steps.venv-cache.outputs.cache-hit }}" == "true" ]] && \
+             "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, torch, flagmega' >/dev/null 2>&1; then
+            echo "reusing cached test environment"
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          else
+            if ! python3 -m venv --clear --system-site-packages "$VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --system-site-packages --without-pip "$VENV"
+              python3 -m pip --python "$VENV/bin/python" install --upgrade pip
+            fi
+            source "$VENV/bin/activate"
+            if [[ -n "$RUNNER_SITE" ]] && ! python -c 'import torch' >/dev/null 2>&1; then
+              echo "$RUNNER_SITE" > "$(python -c 'import site; print(site.getsitepackages()[0])')/runner-packages.pth"
+              echo "exposed runner site-packages: $RUNNER_SITE"
+            fi
+            if ! python -c 'import torch' >/dev/null 2>&1; then
+              if [[ -n "${TORCH_INSTALL_COMMAND:-}" ]]; then
+                bash -euxo pipefail -c "$TORCH_INSTALL_COMMAND"
+              elif [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
+                if [[ "$CPU_ONLY" == "true" ]]; then
+                  # GPU-less runners only need a CPU PyTorch for the reference
+                  # evaluators; the CPU wheel is an order of magnitude smaller.
+                  python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+                else
+                  python -m pip install torch
+                fi
+              else
+                # ROCm hosts: pick the wheel index that matches /opt/rocm,
+                # then fall back to nearby releases.
+                rocm_version="$(cut -d. -f1,2 /opt/rocm/.info/version 2>/dev/null || true)"
+                candidates=()
+                [[ -n "$rocm_version" ]] && candidates+=("rocm${rocm_version}")
+                candidates+=(rocm6.4 rocm6.3 rocm7.0)
+                installed=0
+                for index in "${candidates[@]}"; do
+                  echo "installing PyTorch from https://download.pytorch.org/whl/${index}"
+                  if python -m pip install torch --index-url "https://download.pytorch.org/whl/${index}" \
+                     && python -c 'import torch' >/dev/null 2>&1; then
+                    installed=1
+                    break
+                  fi
+                done
+                if (( installed == 0 )); then
+                  echo "::error::could not install a ROCm PyTorch wheel; set torch-install-command"
+                  exit 1
+                fi
+              fi
+            fi
+            # PyTorch depends on the PyPI triton package; the FlagTree wheel
+            # owns the triton package in this environment.
+            python -m pip uninstall -y triton >/dev/null 2>&1 || true
+            PIP_CONSTRAINT=/dev/null python -m pip install -e '.[test]'
+          fi
+          # The cache-hit path skips the block above, but every later command
+          # must use the venv, not the runner interpreter.
+          source "$VENV/bin/activate"
+          if ! python -c 'import torch' >/dev/null 2>&1; then
+            echo "::error::the test environment has no PyTorch; the runner must provide a CUDA or ROCm build"
+            exit 1
+          fi
+          # --force-reinstall: the runner may already carry a FlagTree build of
+          # the same version, and the wheel under test must win.
+          PIP_CONSTRAINT=/dev/null python -m pip install --force-reinstall --no-deps "${wheels[0]}"
+          python -c "import torch; print('torch', torch.__version__, 'hip', torch.version.hip)"
+          python -c "import triton, flagmega; print('triton', triton.__version__, triton.__file__); print('flagmega', flagmega.__file__)"
+          python -c "from triton._flagtree_backend import FLAGTREE_BACKEND; print('baked backend', repr(FLAGTREE_BACKEND))"
+          python -c "import triton.experimental.tle.language; print('TLE language package available')"
+          python -m flagmega --help > /dev/null
+          echo "VIRTUAL_ENV=$VENV" >> "$GITHUB_ENV"
+          echo "PATH=$VENV/bin:$PATH" >> "$GITHUB_ENV"
+
+      - name: Run FlagMega tests
+        shell: bash
+        run: |
+          set -o pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          source "$VIRTUAL_ENV/bin/activate"
+          REPORTS_DIR="$RUNNER_TEMP/flagmega-reports"
+          mkdir -p "$REPORTS_DIR"
+
+          if [[ "$CPU_ONLY" == "true" ]]; then
+            echo "CPU-only run: skipping the GPU phases"
+            cpu_status=0
+            env "$GPU_ENV_VAR=" python -m pytest tests \
+              -n "$CPU_WORKERS" --dist worksteal -m 'not gpu and not multi_gpu' \
+              --junitxml="$REPORTS_DIR/cpu.xml" --durations=20 || cpu_status=$?
+            # pytest exits 5 when a marker expression selects no test at all.
+            if (( cpu_status == 5 )); then
+              echo "::warning::CPU suite selected no tests (pytest exit 5)"
+              cpu_status=0
+            fi
+            exit "$cpu_status"
+          fi
+
+          # Devices this job may use: honour the runner's isolation variable,
+          # otherwise ask PyTorch (works for both CUDA and ROCm builds).
+          visible="${!GPU_ENV_VAR:-}"
+          gpu_devices=()
+          if [[ -n "$visible" ]]; then
+            IFS=',' read -ra gpu_devices <<< "$visible"
+          else
+            while IFS= read -r device; do
+              [[ -n "$device" ]] && gpu_devices+=("$device")
+            done < <(python -c 'import torch; print("\n".join(map(str, range(torch.cuda.device_count()))))')
+          fi
+          if (( ${#gpu_devices[@]} == 0 )); then
+            echo "::error::no devices are visible through $GPU_ENV_VAR"
+            exit 1
+          fi
+          echo "devices visible through $GPU_ENV_VAR: ${gpu_devices[*]}"
+
+          run_pytest() {
+            local name="$1"
+            shift
+            local status=0
+            python -m pytest "$@" --junitxml="$REPORTS_DIR/$name.xml" --durations=20 || status=$?
+            # pytest exits 5 when a marker expression selects no test at all.
+            if (( status == 5 )); then
+              echo "::warning::$name selected no tests (pytest exit 5)"
+              status=0
+            fi
+            return "$status"
+          }
+
+          # Host-side compilation dominates the CPU suite; it runs alongside
+          # the GPU phases with 32 workers, as in FlagTree's own CI.
+          env "$GPU_ENV_VAR=" python -m pytest tests \
+            -n "$CPU_WORKERS" --dist worksteal -m 'not gpu and not multi_gpu' \
+            --junitxml="$REPORTS_DIR/cpu.xml" --durations=20 &
+          cpu_pid=$!
+
+          exclusive_workers=()
+          shared_workers=()
+          for device in "${gpu_devices[@]}"; do
+            exclusive_workers+=(--tx "popen//env:${GPU_ENV_VAR}=${device}")
+            for ((worker = 0; worker < GPU_WORKERS_PER_DEVICE; worker++)); do
+              shared_workers+=(--tx "popen//env:${GPU_ENV_VAR}=${device}")
+            done
+          done
+
+          exclusive_status=0
+          run_pytest gpu-exclusive tests "${exclusive_workers[@]}" --dist worksteal \
+            -m 'gpu and gpu_exclusive and not multi_gpu' || exclusive_status=$?
+
+          shared_status=0
+          run_pytest gpu-shared tests "${shared_workers[@]}" --dist worksteal \
+            -m 'gpu and not gpu_exclusive and not multi_gpu' || shared_status=$?
+
+          cpu_status=0
+          wait "$cpu_pid" || cpu_status=$?
+          if (( cpu_status == 5 )); then
+            echo "::warning::CPU suite selected no tests (pytest exit 5)"
+            cpu_status=0
+          fi
+
+          echo "FlagMega exit codes: CPU=$cpu_status GPU-shared=$shared_status GPU-exclusive=$exclusive_status"
+          if (( cpu_status != 0 || shared_status != 0 || exclusive_status != 0 )); then
+            exit 1
+          fi
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flagmega-test-reports-${{ inputs.backend }}
+          path: ${{ runner.temp }}/flagmega-reports
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Save test environment
+        # Save the rebuilt environment even when the suite fails, so a red run
+        # does not force the next run to reinstall PyTorch. A hit that passed
+        # the import check is reused as-is and needs no save.
+        if: always() && steps.create-env.outcome == 'success' && steps.create-env.outputs.reused != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flagmega-venv
+          key: ${{ steps.venv-cache.outputs.cache-primary-key }}
+
+      - name: Clean up
+        if: always()
+        shell: bash
+        run: |
+          # Keep the test venv: the restore/save steps cache it for the next run.
+          rm -rf "$RUNNER_TEMP/flagtree-wheel" "$RUNNER_TEMP/flagmega-reports"

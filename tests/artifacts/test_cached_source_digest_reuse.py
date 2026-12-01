@@ -46,6 +46,7 @@ def test_changed_cache_source_is_rejected_before_copy_proof_publication(tmp_path
     # A very small fixture can be published and rewritten in the same coarse
     # filesystem timestamp tick. This test requires a changed file version.
     time.sleep(.02)
+    source.chmod(0o644)
     with source.open("r+b") as stream:
         stream.seek(-1, 2)
         value = stream.read(1)[0]
@@ -95,6 +96,7 @@ def test_source_mutation_during_cached_copy_is_rejected(tmp_path, monkeypatch):
     def clone_then_change(source, target):
         original_clone(source, target)
         if source == changed:
+            source.chmod(0o644)
             with source.open("r+b") as stream:
                 stream.seek(-1, 2)
                 value = stream.read(1)[0]

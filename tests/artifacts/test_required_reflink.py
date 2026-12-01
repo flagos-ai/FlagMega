@@ -141,6 +141,7 @@ def test_writer_strict_policy_reaches_segment_assembly(tmp_path, monkeypatch, ca
 
 @pytest.mark.parametrize("payload", ("rdata", "source"))
 @pytest.mark.parametrize("code", (errno.EOPNOTSUPP, errno.EXDEV))
+@pytest.mark.requires_reflink
 def test_cache_hit_still_requires_reflink_for_each_payload(tmp_path, monkeypatch, payload, code):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "proofs"))
     module, checkpoint, _ = source_fixture(tmp_path)
@@ -173,6 +174,7 @@ def test_cache_hit_still_requires_reflink_for_each_payload(tmp_path, monkeypatch
     assert victim.is_file()
 
 
+@pytest.mark.requires_reflink
 def test_strict_success_uses_real_reflinks_and_retains_byte_identity(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "proofs"))
     module, checkpoint, _ = source_fixture(tmp_path)

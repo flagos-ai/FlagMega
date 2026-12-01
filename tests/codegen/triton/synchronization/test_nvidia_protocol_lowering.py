@@ -9,6 +9,8 @@ import triton.language as tl
 
 tle = pytest.importorskip("triton.experimental.tle.language")
 
+pytestmark = pytest.mark.nvidia
+
 
 @triton.jit
 def _grid_protocol_witness(buf, out, MESH: tl.constexpr):

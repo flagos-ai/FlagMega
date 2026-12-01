@@ -1,0 +1,9 @@
+# FlagTree revision (commit id or tag) that FlagMega is validated against.
+#
+# FlagMega-CI builds its FlagTree wheel from this revision and caches the wheel
+# per (revision, backend, platform, Python). A revision that has been built
+# before is restored from cache instead of compiled again.
+#
+# Bump this file when FlagMega adopts a newer FlagTree; keep the README link
+# below in sync.
+ab48b423cc60668e0e8559645947f22a3781be43

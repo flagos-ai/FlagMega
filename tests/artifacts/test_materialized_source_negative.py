@@ -81,6 +81,7 @@ def test_recomputed_outer_pin_cannot_change_historical_recipe(example):
         verify_materialized_source(old, cp, lineage_pin=changed_lineage, prior_manifest_pin=mp)
 
 
+@pytest.mark.requires_reflink
 def test_source_corruption_full_audit_rejects(example, tmp_path):
     cp, old, current, source, _, _ = example
     assets = tmp_path / 'new'
@@ -96,6 +97,7 @@ def test_source_corruption_full_audit_rejects(example, tmp_path):
         verify_rdata(assets, module=current)
 
 
+@pytest.mark.requires_reflink
 def test_fresh_process_artifact_after_old_source_deleted(example, tmp_path):
     cp, old, current, source, _, _ = example
     artifact = tmp_path / 'standalone'
@@ -153,6 +155,7 @@ def test_factory_source_and_memoized_proof_are_immutable(example):
 
 @pytest.mark.parametrize('field', [('anchor_sha256', ), ('original_cache', 'image_sha256'),
                                    ('manifest', 'semantic_hash'), ('receipt', 'cache_key')])
+@pytest.mark.requires_reflink
 def test_review_lineage_single_field_mutations_reject_without_module(example, tmp_path, field):
     from flagmega.artifacts.materialized_source import validate_materialized_source_table
     cp, old, current, source, _, _ = example

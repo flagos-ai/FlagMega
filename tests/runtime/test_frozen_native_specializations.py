@@ -13,6 +13,8 @@ import pytest
 import triton.language as tl
 from flagmega.errors import ArtifactError, RuntimeContractError
 
+pytestmark = pytest.mark.nvidia
+
 
 def test_public_loader_has_explicit_frozen_native_keyword():
     from flagmega.runtime.loader import load

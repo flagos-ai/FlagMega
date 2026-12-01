@@ -85,6 +85,7 @@ def test_selection_requires_sm90(target_type):
 
 @pytest.mark.parametrize('warps,lanes', [(4, ()), (8, (8, ))])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_device_projection_matches_independent_native_gold(tmp_path, warps, lanes):
     compiler = Compiler()
     target = NvidiaSm90Target()

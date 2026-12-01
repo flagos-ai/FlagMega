@@ -20,9 +20,11 @@ checkpoints, or `.[chat]` for the Transformers tokenizer used by the chat
 helper. Install the PyTorch distribution for your platform separately.
 
 GPU compilation and execution use a matching FlagTree build with TLE. The
-reference FlagTree revision is
+reference FlagTree revision is pinned in
+[`ci/flagtree-ref.txt`](ci/flagtree-ref.txt) and is currently
 [`ab48b423cc`](https://github.com/flagos-ai/FlagTree/commit/ab48b423cc60668e0e8559645947f22a3781be43).
-Use a wheel built from that revision for your backend, or build it from
+CI builds a wheel for that revision once and reuses it from cache. Use a
+wheel built from that revision for your backend, or build it from
 source with the matching SDK. For NVIDIA, install FlagTree before installing
 FlagMega so the `flagmega` command points at the standalone package.
 
