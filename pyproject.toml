@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "flagmega"
+dynamic = ["version"]
+description = "A staged model compiler and runtime for FlagTree"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "jinja2>=3.1",
+    "numpy>=1.26",
+    "ortools==9.10.4067",
+]
+
+[project.optional-dependencies]
+safetensors = ["safetensors"]
+gguf = ["gguf"]
+chat = ["transformers"]
+test = ["pytest", "pytest-xdist>=3.2", "safetensors"]
+
+[project.scripts]
+flagmega = "flagmega.cli:main"
+
+[project.urls]
+Repository = "https://github.com/flagos-ai/FlagMega"
+FlagTree = "https://github.com/flagos-ai/FlagTree"
+
+[tool.setuptools.dynamic]
+version = {attr = "flagmega._version.__version__"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["flagmega", "flagmega.*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+flagmega = ["codegen/triton/**/*.jinja"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: needs a physical GPU to run",
+    "gpu_exclusive: needs a GPU without another active CUDA context",
+    "multi_gpu: requires execution across multiple physical GPUs",
+]

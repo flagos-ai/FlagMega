@@ -1,0 +1,39 @@
+# Copyright 2025- FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Physical bufferization analyses and transformations."""
+
+from flagmega.passes.tir.bufferize.sat_allocator import (
+    SATAllocationResult,
+    SATBufferAllocator,
+)
+from flagmega.passes.tir.bufferize.planner import (
+    BufferPlanner,
+    BufferizationOptions,
+    plan_buffers,
+)
+from flagmega.passes.tir.bufferize.alias_analysis import (
+    AliasAnalysis,
+    AliasKind,
+    PhysicalView,
+)
+from flagmega.passes.tir.bufferize.synchronization import plan_memory_synchronization
+from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
+from flagmega.passes.tir.bufferize.first_fit_allocator import FirstFitBufferAllocator
+from flagmega.passes.tir.bufferize.allocation import AllocationResult, BufferAllocator, BufferLifetime
+
+__all__ = [
+    "BufferLifetime",
+    "BufferAllocator",
+    "AllocationResult",
+    "FirstFitBufferAllocator",
+    "BufferPlanner",
+    "BufferizationOptions",
+    "AliasAnalysis",
+    "AliasKind",
+    "PhysicalView",
+    "FttBufferizationPolicy",
+    "SATAllocationResult",
+    "SATBufferAllocator",
+    "plan_buffers",
+    "plan_memory_synchronization",
+]
