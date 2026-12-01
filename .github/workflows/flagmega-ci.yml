@@ -60,6 +60,7 @@ jobs:
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
       cpu-only: true
+      python-version: '3.12'
       flagtree-ref: ${{ inputs.flagtree-ref }}
 
   amd:
