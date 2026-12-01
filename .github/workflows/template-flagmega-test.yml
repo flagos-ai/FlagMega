@@ -348,6 +348,7 @@ jobs:
           if [[ "${{ steps.venv-cache.outputs.cache-hit }}" == "true" ]] && \
              "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, torch, flagmega' >/dev/null 2>&1; then
             echo "reusing cached test environment"
+            echo "reused=true" >> "$GITHUB_OUTPUT"
           else
             if ! python3 -m venv --clear --system-site-packages "$VENV" >/dev/null 2>&1; then
               python3 -m venv --clear --system-site-packages --without-pip "$VENV"
@@ -495,9 +496,11 @@ jobs:
           retention-days: 7
 
       - name: Save test environment
-        # Save even when the suite fails, so a red run does not force the next
-        # run to reinstall PyTorch -- but never save a broken environment.
-        if: always() && steps.venv-cache.outputs.cache-hit != 'true' && steps.create-env.outcome == 'success'
+        # Save the rebuilt environment even when the suite fails, so a red run
+        # does not force the next run to reinstall PyTorch. A hit that passed
+        # the import check is reused as-is and needs no save.
+        if: always() && steps.create-env.outcome == 'success' && steps.create-env.outputs.reused != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/flagmega-venv
