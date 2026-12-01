@@ -8,6 +8,10 @@
 #   flagmega-test        -> downloads that exact wheel, installs FlagMega on
 #                           top of it, and runs the test suite
 #
+# The wheel is built from the revision pinned in ci/flagtree-ref.txt and cached
+# per (revision, backend, platform, Python, build recipe), so a revision that
+# was compiled once is restored from cache on later runs.
+#
 # FlagTree wheels are backend-specific (the version carries a `+<backend>`
 # suffix and the package bakes a `triton/FLAGTREE_BACKEND` marker), so a
 # caller runs this once per backend on a runner that has the matching toolchain
@@ -32,10 +36,10 @@ on:
         type: string
         default: 'CUDA_VISIBLE_DEVICES'
       flagtree-ref:
-        description: 'FlagTree revision the wheel is built from'
+        description: 'FlagTree revision (commit or tag) to build; empty uses ci/flagtree-ref.txt'
         required: false
         type: string
-        default: 'ab48b423cc60668e0e8559645947f22a3781be43'
+        default: ''
       flagtree-build-command:
         description: >-
           Optional command that replaces the default wheel build. It runs from
@@ -65,15 +69,66 @@ jobs:
           done
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
 
+      - name: Checkout FlagMega
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Resolve FlagTree revision
+        id: flagtree
+        shell: bash
+        env:
+          FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
+        run: |
+          set -euo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          ref="${{ inputs.flagtree-ref }}"
+          if [[ -z "$ref" ]]; then
+            # ci/flagtree-ref.txt holds one revision; '#' starts a comment.
+            pin_file="$GITHUB_WORKSPACE/ci/flagtree-ref.txt"
+            if [[ -f "$pin_file" ]]; then
+              ref="$(sed -n 's/^[[:space:]]*\([^#[:space:]][^[:space:]]*\)[[:space:]]*$/\1/p' "$pin_file" | head -n 1)" || true
+            fi
+          fi
+          if [[ -z "$ref" ]]; then
+            echo "::error::no FlagTree revision: set flagtree-ref or fill ci/flagtree-ref.txt"
+            exit 1
+          fi
+          # A change to the build recipe must not reuse a wheel built by the
+          # previous recipe; the default recipe is covered by the v1 key prefix.
+          build_key="$(printf '%s' "$FLAGTREE_BUILD_COMMAND" | sha256sum | cut -c1-12)"
+          python_version="$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')"
+          {
+            echo "ref=$ref"
+            echo "build_key=$build_key"
+            echo "python=$python_version"
+          } >> "$GITHUB_OUTPUT"
+          echo "FlagTree revision: $ref (python $python_version, build $build_key)"
+
+      - name: Reset wheel directory
+        shell: bash
+        run: rm -rf "$WHEEL_DIR" && mkdir -p "$WHEEL_DIR"
+
+      - name: Restore cached FlagTree wheel
+        id: wheel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/dist
+          key: flagtree-wheel-v1-${{ inputs.backend }}-${{ steps.flagtree.outputs.ref }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.flagtree.outputs.python }}-${{ steps.flagtree.outputs.build_key }}
+
       - name: Checkout FlagTree
+        if: steps.wheel-cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v6
         with:
           repository: flagos-ai/FlagTree
-          ref: ${{ inputs.flagtree-ref }}
+          ref: ${{ steps.flagtree.outputs.ref }}
           path: flagtree
           fetch-depth: 1
 
       - name: Build FlagTree wheel
+        if: steps.wheel-cache.outputs.cache-hit != 'true'
         shell: bash
         env:
           FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
@@ -83,11 +138,19 @@ jobs:
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
-          mkdir -p "$WHEEL_DIR"
           cd "$GITHUB_WORKSPACE/flagtree"
           if [[ -n "${FLAGTREE_BUILD_COMMAND:-}" ]]; then
             bash -euxo pipefail -c "$FLAGTREE_BUILD_COMMAND"
           else
+            # The runner's default python3 is not guaranteed to carry FlagTree's
+            # build requirements, so seed a dedicated build venv from the
+            # requirements file FlagTree documents for source builds.
+            BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
+            rm -rf "$BUILD_VENV"
+            python3 -m venv "$BUILD_VENV"
+            "$BUILD_VENV/bin/python" -m pip install --upgrade pip
+            "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
+            export MAX_JOBS="${MAX_JOBS:-32}"
             # FlagMega emits TLE kernels, so the wheel must be a TLE build.
             export FLAGTREE_TLE=1
             if [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
@@ -97,13 +160,15 @@ jobs:
             else
               export FLAGTREE_BACKEND="$FLAGTREE_WHEEL_BACKEND"
             fi
-            python3 -m pip wheel . \
+            "$BUILD_VENV/bin/python" -m pip wheel . \
               --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" -v
           fi
           ls -l "$WHEEL_DIR"
 
       - name: Inspect wheel
         shell: bash
+        env:
+          FLAGTREE_REF: ${{ steps.flagtree.outputs.ref }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -116,19 +181,24 @@ jobs:
           if len(wheels) != 1:
               raise SystemExit(f"expected exactly one wheel in {os.environ['WHEEL_DIR']}, found {wheels}")
           wheel = wheels[0]
+          name = os.path.basename(wheel)
+          ref = os.environ["FLAGTREE_REF"]
           digest = hashlib.sha256()
           with open(wheel, "rb") as handle:
               for chunk in iter(lambda: handle.read(1 << 20), b""):
                   digest.update(chunk)
-          print(f"{os.path.basename(wheel)} ({os.path.getsize(wheel)} bytes)")
+          print(f"flagtree revision: {ref}")
+          print(f"{name} ({os.path.getsize(wheel)} bytes)")
           print(f"sha256 {digest.hexdigest()}")
+          if len(ref) == 40 and all(char in "0123456789abcdef" for char in ref) and ref[:8] not in name:
+              print(f"::warning::wheel {name} does not carry the pinned revision {ref[:8]}")
           with zipfile.ZipFile(wheel) as archive:
               names = archive.namelist()
-              marker = next((name for name in names if name.endswith("triton/FLAGTREE_BACKEND")), None)
+              marker = next((entry for entry in names if entry.endswith("triton/FLAGTREE_BACKEND")), None)
               if marker is None:
                   raise SystemExit("wheel is missing triton/FLAGTREE_BACKEND")
               print(f"backend marker: {archive.read(marker).decode().strip()!r}")
-              tle_files = [name for name in names if "triton/experimental/tle/" in name]
+              tle_files = [entry for entry in names if "triton/experimental/tle/" in entry]
               if not tle_files:
                   raise SystemExit("wheel is missing the TLE packages")
               print(f"tle files: {len(tle_files)}")
@@ -142,6 +212,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Summarize wheel source
+        if: always()
+        shell: bash
+        run: |
+          if [[ "${{ steps.wheel-cache.outputs.cache-hit }}" == "true" ]]; then
+            echo "FlagTree wheel restored from cache: \`${{ steps.flagtree.outputs.ref }}\` (${{ inputs.backend }})" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "FlagTree wheel built: \`${{ steps.flagtree.outputs.ref }}\` (${{ inputs.backend }})" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Clean up build environment
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/flagtree-build-venv" "$GITHUB_WORKSPACE/flagtree"
+
   flagmega-test:
     name: FlagMega tests (${{ inputs.backend }})
     needs: build-flagtree-wheel
@@ -152,7 +237,6 @@ jobs:
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
-      FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
       GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
       CPU_WORKERS: ${{ inputs.cpu-workers }}
     steps:

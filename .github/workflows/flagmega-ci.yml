@@ -6,8 +6,10 @@
 #
 #   h20 (NVIDIA) + amd -> template-flagmega-test.yml
 #
-# The wheel revision defaults to the FlagTree revision the README pins for
-# FlagMega, so a red run means FlagMega changed, not FlagTree.
+# The wheel revision comes from ci/flagtree-ref.txt (override it with the
+# flagtree-ref input). The wheel is cached per revision, so a FlagTree revision
+# that was compiled before is restored instead of rebuilt; a red run then means
+# FlagMega changed, not FlagTree.
 
 name: FlagMega-CI
 
@@ -15,10 +17,10 @@ on:
   workflow_dispatch:
     inputs:
       flagtree-ref:
-        description: 'FlagTree revision to build the wheel from'
+        description: 'FlagTree revision to build (leave empty for ci/flagtree-ref.txt)'
         required: false
         type: string
-        default: 'ab48b423cc60668e0e8559645947f22a3781be43'
+        default: ''
       h20-runner:
         description: 'Runner label for the NVIDIA H20 job'
         required: false
@@ -56,7 +58,7 @@ jobs:
       runner: ${{ inputs.h20-runner || 'h20' }}
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
-      flagtree-ref: ${{ inputs.flagtree-ref || 'ab48b423cc60668e0e8559645947f22a3781be43' }}
+      flagtree-ref: ${{ inputs.flagtree-ref }}
 
   amd:
     name: amd
