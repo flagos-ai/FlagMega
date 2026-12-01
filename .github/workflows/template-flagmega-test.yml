@@ -148,8 +148,13 @@ jobs:
             BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
             rm -rf "$BUILD_VENV"
             python3 -m venv "$BUILD_VENV"
+            # setup.py locates cmake/ninja/lit with shutil.which(), so the venv
+            # that provides them must be first on PATH.
+            export PATH="$BUILD_VENV/bin:$PATH"
             "$BUILD_VENV/bin/python" -m pip install --upgrade pip
             "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
+            cmake --version
+            ninja --version
             export MAX_JOBS="${MAX_JOBS:-32}"
             # FlagMega emits TLE kernels, so the wheel must be a TLE build.
             export FLAGTREE_TLE=1
