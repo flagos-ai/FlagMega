@@ -320,6 +320,7 @@ jobs:
           key: flagmega-venv-v1-${{ inputs.backend }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
 
       - name: Create test environment
+        id: create-env
         shell: bash
         run: |
           set -exo pipefail
@@ -363,8 +364,25 @@ jobs:
               elif [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
                 python -m pip install torch
               else
-                echo "::error::no PyTorch on the runner and no torch-install-command for backend $FLAGTREE_WHEEL_BACKEND"
-                exit 1
+                # ROCm hosts: pick the wheel index that matches /opt/rocm,
+                # then fall back to nearby releases.
+                rocm_version="$(cut -d. -f1,2 /opt/rocm/.info/version 2>/dev/null || true)"
+                candidates=()
+                [[ -n "$rocm_version" ]] && candidates+=("rocm${rocm_version}")
+                candidates+=(rocm6.4 rocm6.3 rocm7.0)
+                installed=0
+                for index in "${candidates[@]}"; do
+                  echo "installing PyTorch from https://download.pytorch.org/whl/${index}"
+                  if python -m pip install torch --index-url "https://download.pytorch.org/whl/${index}" \
+                     && python -c 'import torch' >/dev/null 2>&1; then
+                    installed=1
+                    break
+                  fi
+                done
+                if (( installed == 0 )); then
+                  echo "::error::could not install a ROCm PyTorch wheel; set torch-install-command"
+                  exit 1
+                fi
               fi
             fi
             # PyTorch depends on the PyPI triton package; the FlagTree wheel
@@ -478,8 +496,8 @@ jobs:
 
       - name: Save test environment
         # Save even when the suite fails, so a red run does not force the next
-        # run to reinstall PyTorch.
-        if: always() && steps.venv-cache.outputs.cache-hit != 'true'
+        # run to reinstall PyTorch -- but never save a broken environment.
+        if: always() && steps.venv-cache.outputs.cache-hit != 'true' && steps.create-env.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/flagmega-venv
