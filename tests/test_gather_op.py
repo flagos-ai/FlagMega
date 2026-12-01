@@ -69,6 +69,7 @@ def test_gather_rejects_mixed_distribution_contract():
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_gather_executable_artifact_matches_torch():
     module = _gather_module()
     compiled = Compiler().compile(module).module

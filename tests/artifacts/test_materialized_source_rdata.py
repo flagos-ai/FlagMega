@@ -136,6 +136,7 @@ def example(tmp_path):
     return cp, old, current, source, lp, mp
 
 
+@pytest.mark.requires_reflink
 def test_writer_loader_cache_and_move(example, tmp_path):
     from flagmega.runtime.source_rdata import load_source_rdata
     cp, old, current, source, _, _ = example
@@ -202,6 +203,7 @@ def test_ficlone_failure_is_terminal(example, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('mutation',
                          ['prior_output', 'source_offset', 'target_offset', 'recipe', 'index', 'missing', 'padding'])
+@pytest.mark.requires_reflink
 def test_metadata_mutation_rejects_even_without_bytes(example, tmp_path, mutation):
     cp, old, current, source, _, _ = example
     assets = tmp_path / 'assets'
