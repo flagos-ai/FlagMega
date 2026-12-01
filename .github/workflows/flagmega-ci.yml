@@ -30,7 +30,7 @@ on:
         description: 'Runner label for the AMD job'
         required: false
         type: string
-        default: 'amd78'
+        default: 'w7900d-flaggems-weekly'
   push:
     branches: ["main"]
   pull_request:
@@ -67,7 +67,7 @@ jobs:
       github.event.pull_request.draft == false) }}
     uses: ./.github/workflows/template-flagmega-test.yml
     with:
-      runner: ${{ inputs.amd-runner || 'amd78' }}
+      runner: ${{ inputs.amd-runner || 'w7900d-flaggems-weekly' }}
       backend: amd
       gpu-env-var: HIP_VISIBLE_DEVICES
       flagtree-ref: ${{ inputs.flagtree-ref || 'ab48b423cc60668e0e8559645947f22a3781be43' }}
