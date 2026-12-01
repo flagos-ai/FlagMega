@@ -61,6 +61,14 @@ on:
         required: false
         type: number
         default: 32
+      gpu-workers-per-device:
+        description: >-
+          pytest-xdist workers per visible device for the shared GPU suite.
+          Keep at 1 for cooperative-launch kernels, which need co-residency
+          and fail when another context already occupies the device.
+        required: false
+        type: number
+        default: 1
 
 jobs:
   build-flagtree-wheel:
@@ -264,6 +272,7 @@ jobs:
       FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
       GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
       CPU_WORKERS: ${{ inputs.cpu-workers }}
+      GPU_WORKERS_PER_DEVICE: ${{ inputs.gpu-workers-per-device }}
       TORCH_INSTALL_COMMAND: ${{ inputs.torch-install-command }}
     steps:
       - name: Setup environment
@@ -299,7 +308,7 @@ jobs:
 
       - name: Restore cached test environment
         id: venv-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/flagmega-venv
           key: flagmega-venv-v1-${{ inputs.backend }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
@@ -424,8 +433,7 @@ jobs:
           shared_workers=()
           for device in "${gpu_devices[@]}"; do
             exclusive_workers+=(--tx "popen//env:${GPU_ENV_VAR}=${device}")
-            # Overlap host-side compilation for tests that can share a device.
-            for _ in 1 2 3 4; do
+            for ((worker = 0; worker < GPU_WORKERS_PER_DEVICE; worker++)); do
               shared_workers+=(--tx "popen//env:${GPU_ENV_VAR}=${device}")
             done
           done
@@ -458,6 +466,15 @@ jobs:
           path: ${{ runner.temp }}/flagmega-reports
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Save test environment
+        # Save even when the suite fails, so a red run does not force the next
+        # run to reinstall PyTorch.
+        if: always() && steps.venv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flagmega-venv
+          key: ${{ steps.venv-cache.outputs.cache-primary-key }}
 
       - name: Clean up
         if: always()
