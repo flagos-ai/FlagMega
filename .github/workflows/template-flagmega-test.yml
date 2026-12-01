@@ -10,7 +10,8 @@
 #
 # The wheel is built from the revision pinned in ci/flagtree-ref.txt and cached
 # per (revision, backend, platform, Python, build recipe), so a revision that
-# was compiled once is restored from cache on later runs.
+# was compiled once is restored from cache on later runs. The test venv (Python
+# packages and PyTorch) is cached the same way.
 #
 # FlagTree wheels are backend-specific (the version carries a `+<backend>`
 # suffix and the package bakes a `triton/FLAGTREE_BACKEND` marker), so a
@@ -44,6 +45,14 @@ on:
         description: >-
           Optional command that replaces the default wheel build. It runs from
           the FlagTree checkout and must leave exactly one *.whl in $WHEEL_DIR.
+        required: false
+        type: string
+        default: ''
+      torch-install-command:
+        description: >-
+          Command run inside the test venv when the runner itself provides no
+          importable PyTorch. Empty means `pip install torch` for nvidia and
+          the ROCm wheel index for other backends.
         required: false
         type: string
         default: ''
@@ -97,7 +106,7 @@ jobs:
             exit 1
           fi
           # A change to the build recipe must not reuse a wheel built by the
-          # previous recipe; the default recipe is covered by the v1 key prefix.
+          # previous recipe; the default recipe is covered by the v2 key prefix.
           build_key="$(printf '%s' "$FLAGTREE_BUILD_COMMAND" | sha256sum | cut -c1-12)"
           python_version="$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')"
           {
@@ -109,14 +118,20 @@ jobs:
 
       - name: Reset wheel directory
         shell: bash
-        run: rm -rf "$WHEEL_DIR" && mkdir -p "$WHEEL_DIR"
+        run: |
+          if [[ "$WHEEL_DIR" != */dist ]]; then
+            echo "::error::unexpected wheel directory: $WHEEL_DIR"
+            exit 1
+          fi
+          rm -rf "$WHEEL_DIR"
+          mkdir -p "$WHEEL_DIR"
 
       - name: Restore cached FlagTree wheel
         id: wheel-cache
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/dist
-          key: flagtree-wheel-v1-${{ inputs.backend }}-${{ steps.flagtree.outputs.ref }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.flagtree.outputs.python }}-${{ steps.flagtree.outputs.build_key }}
+          key: flagtree-wheel-v2-${{ inputs.backend }}-${{ steps.flagtree.outputs.ref }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.flagtree.outputs.python }}-${{ steps.flagtree.outputs.build_key }}
 
       - name: Checkout FlagTree
         if: steps.wheel-cache.outputs.cache-hit != 'true'
@@ -146,8 +161,7 @@ jobs:
             # build requirements, so seed a dedicated build venv from the
             # requirements file FlagTree documents for source builds.
             BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
-            rm -rf "$BUILD_VENV"
-            python3 -m venv "$BUILD_VENV"
+            python3 -m venv --clear "$BUILD_VENV"
             # setup.py locates cmake/ninja/lit with shutil.which(), so the venv
             # that provides them must be first on PATH.
             export PATH="$BUILD_VENV/bin:$PATH"
@@ -156,6 +170,11 @@ jobs:
             cmake --version
             ninja --version
             export MAX_JOBS="${MAX_JOBS:-32}"
+            # FlagTree's default build type keeps debug info (-O2 -g) and makes
+            # libtriton.so ~850MB / the wheel ~410MB. setup.py appends these
+            # arguments after its own -DCMAKE_BUILD_TYPE, so this wins and
+            # produces a plain Release build without debug info or asserts.
+            export TRITON_APPEND_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release"
             # FlagMega emits TLE kernels, so the wheel must be a TLE build.
             export FLAGTREE_TLE=1
             if [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
@@ -242,13 +261,15 @@ jobs:
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
+      FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
       GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
       CPU_WORKERS: ${{ inputs.cpu-workers }}
+      TORCH_INSTALL_COMMAND: ${{ inputs.torch-install-command }}
     steps:
       - name: Setup environment
         shell: bash
         run: |
-          for script in "$HOME/env.sh"; do
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
@@ -265,16 +286,33 @@ jobs:
           name: flagtree-wheel-${{ inputs.backend }}
           path: ${{ runner.temp }}/flagtree-wheel
 
+      - name: Resolve Python version
+        id: env
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
+            if [[ -f "$script" ]]; then source "$script"; fi
+          done
+          python3 -c 'import sys; assert (3, 10) <= sys.version_info[:2] < (3, 13), f"FlagMega needs Python 3.10-3.12, found {sys.version}"'
+          echo "python=$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached test environment
+        id: venv-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/flagmega-venv
+          key: flagmega-venv-v1-${{ inputs.backend }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
+
       - name: Create test environment
         shell: bash
         run: |
           set -exo pipefail
-          for script in "$HOME/env.sh"; do
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
           # A FlagTree source tree on PYTHONPATH would shadow the wheel.
           unset PYTHONPATH PYTHONHOME
-          python3 -c 'import sys; assert (3, 10) <= sys.version_info[:2] < (3, 13), f"FlagMega needs Python 3.10-3.12, found {sys.version}"'
           WHEEL_DIR="$RUNNER_TEMP/flagtree-wheel"
           shopt -s nullglob
           wheels=("$WHEEL_DIR"/*.whl)
@@ -282,17 +320,50 @@ jobs:
             echo "::error::expected one downloaded FlagTree wheel in $WHEEL_DIR, found ${#wheels[@]}"
             exit 1
           fi
-          # Reuse the runner's PyTorch and keep FlagTree/FlagMega in a fresh
-          # venv so parallel jobs on the same machine cannot see each other.
+          # The runner may keep PyTorch in its own venv rather than in the base
+          # interpreter, and a venv created from that python does not see the
+          # parent venv through --system-site-packages. Remember where the
+          # runner's PyTorch lives so it can be exposed to the test venv.
+          RUNNER_SITE=""
+          if python3 -c 'import torch' >/dev/null 2>&1; then
+            RUNNER_SITE="$(python3 -c 'import os, torch; print(os.path.dirname(os.path.dirname(torch.__file__)))')"
+          fi
           VENV="$RUNNER_TEMP/flagmega-venv"
-          rm -rf "$VENV"
-          python3 -m venv --system-site-packages "$VENV"
+          if [[ "${{ steps.venv-cache.outputs.cache-hit }}" == "true" ]] && \
+             "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, torch, flagmega' >/dev/null 2>&1; then
+            echo "reusing cached test environment"
+          else
+            python3 -m venv --clear --system-site-packages "$VENV"
+            source "$VENV/bin/activate"
+            if [[ -n "$RUNNER_SITE" ]] && ! python -c 'import torch' >/dev/null 2>&1; then
+              echo "$RUNNER_SITE" > "$(python -c 'import site; print(site.getsitepackages()[0])')/runner-packages.pth"
+              echo "exposed runner site-packages: $RUNNER_SITE"
+            fi
+            if ! python -c 'import torch' >/dev/null 2>&1; then
+              if [[ -n "${TORCH_INSTALL_COMMAND:-}" ]]; then
+                bash -euxo pipefail -c "$TORCH_INSTALL_COMMAND"
+              elif [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
+                python -m pip install torch
+              else
+                echo "::error::no PyTorch on the runner and no torch-install-command for backend $FLAGTREE_WHEEL_BACKEND"
+                exit 1
+              fi
+            fi
+            # PyTorch depends on the PyPI triton package; the FlagTree wheel
+            # owns the triton package in this environment.
+            python -m pip uninstall -y triton >/dev/null 2>&1 || true
+            PIP_CONSTRAINT=/dev/null python -m pip install -e '.[test]'
+          fi
+          # The cache-hit path skips the block above, but every later command
+          # must use the venv, not the runner interpreter.
           source "$VENV/bin/activate"
+          if ! python -c 'import torch' >/dev/null 2>&1; then
+            echo "::error::the test environment has no PyTorch; the runner must provide a CUDA or ROCm build"
+            exit 1
+          fi
           # --force-reinstall: the runner may already carry a FlagTree build of
-          # the same version in its system site-packages, and the wheel under
-          # test must win.
+          # the same version, and the wheel under test must win.
           PIP_CONSTRAINT=/dev/null python -m pip install --force-reinstall --no-deps "${wheels[0]}"
-          PIP_CONSTRAINT=/dev/null python -m pip install -e '.[test]'
           python -c "import torch; print('torch', torch.__version__, 'hip', torch.version.hip)"
           python -c "import triton, flagmega; print('triton', triton.__version__, triton.__file__); print('flagmega', flagmega.__file__)"
           python -c "from triton._flagtree_backend import FLAGTREE_BACKEND; print('baked backend', repr(FLAGTREE_BACKEND))"
@@ -305,7 +376,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          for script in "$HOME/env.sh"; do
+          for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
           source "$VIRTUAL_ENV/bin/activate"
@@ -392,4 +463,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -rf "$RUNNER_TEMP/flagmega-venv" "$RUNNER_TEMP/flagtree-wheel" "$RUNNER_TEMP/flagmega-reports"
+          # Keep the test venv: the restore/save steps cache it for the next run.
+          rm -rf "$RUNNER_TEMP/flagtree-wheel" "$RUNNER_TEMP/flagmega-reports"
