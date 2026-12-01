@@ -65,6 +65,18 @@ def reflink_supported() -> bool:
     return _reflink
 
 
+def flagcx_available() -> bool:
+    """True when the FlagTree wheel can resolve FlagCX device calls."""
+    try:
+        from triton.backends.nvidia.distributed import Distributed
+    except Exception:  # noqa: BLE001 - a non-NVIDIA wheel has no distributed module
+        return False
+    try:
+        return bool(Distributed().is_available)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def pytest_collection_modifyitems(config, items):
     backend = active_backend()
     for item in items:
@@ -75,3 +87,5 @@ def pytest_collection_modifyitems(config, items):
         else:
             if item.get_closest_marker("requires_reflink") and not reflink_supported():
                 item.add_marker(pytest.mark.skip(reason="filesystem does not support reflinks"))
+            elif item.get_closest_marker("requires_flagcx") and not flagcx_available():
+                item.add_marker(pytest.mark.skip(reason="FlagCX distributed runtime is not installed"))

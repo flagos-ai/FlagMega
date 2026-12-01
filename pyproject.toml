@@ -49,4 +49,5 @@ markers = [
     "nvidia: requires the NVIDIA FlagTree backend",
     "amd: requires the AMD FlagTree backend",
     "requires_reflink: needs a filesystem that supports reflinks",
+    "requires_flagcx: needs the FlagCX distributed runtime",
 ]

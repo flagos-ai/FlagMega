@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.requires_flagcx
+
 
 def _compile_context(package_path, memory, communication, mode_token):
     import torch
