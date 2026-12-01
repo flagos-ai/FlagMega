@@ -204,7 +204,12 @@ jobs:
             "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
             cmake --version
             ninja --version
-            export MAX_JOBS="${MAX_JOBS:-32}"
+            # Cap parallelism at the machine's core count: GitHub-hosted
+            # runners have 4 cores and 16GB, and 32 concurrent compilers get
+            # the runner OOM-killed mid-build ("runner shutdown signal").
+            max_jobs="${MAX_JOBS:-$(nproc)}"
+            if (( max_jobs > 32 )); then max_jobs=32; fi
+            export MAX_JOBS="$max_jobs"
             # FlagTree's default build type keeps debug info (-O2 -g) and makes
             # libtriton.so ~850MB / the wheel ~410MB. setup.py appends these
             # arguments after its own -DCMAKE_BUILD_TYPE, so this wins and
