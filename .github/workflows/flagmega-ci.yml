@@ -4,7 +4,8 @@
 # FlagMega CI: for every backend, build the FlagTree wheel once, publish it as
 # an artifact, and run the FlagMega suite against that wheel.
 #
-#   h20 (NVIDIA) + amd -> template-flagmega-test.yml
+#   nvidia (CPU suite, GitHub-hosted ubuntu-latest) + amd (GPU, amd78)
+#     -> template-flagmega-test.yml
 #
 # The wheel revision comes from ci/flagtree-ref.txt (override it with the
 # flagtree-ref input). The wheel is cached per revision, so a FlagTree revision
@@ -21,11 +22,11 @@ on:
         required: false
         type: string
         default: ''
-      h20-runner:
-        description: 'Runner label for the NVIDIA H20 job'
+      nvidia-runner:
+        description: 'Runner label for the NVIDIA CPU job (GitHub-hosted by default)'
         required: false
         type: string
-        default: 'h20'
+        default: 'ubuntu-latest'
       amd-runner:
         description: 'Runner label for the AMD job'
         required: false
@@ -46,8 +47,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  h20:
-    name: h20 (nvidia)
+  nvidia:
+    name: nvidia (cpu)
     # Self-hosted runners must never execute fork pull requests. Drafts wait
     # for `ready_for_review` before occupying a GPU for hours.
     if: ${{ github.event_name != 'pull_request' ||
@@ -55,9 +56,10 @@ jobs:
       github.event.pull_request.draft == false) }}
     uses: ./.github/workflows/template-flagmega-test.yml
     with:
-      runner: ${{ inputs.h20-runner || 'h20' }}
+      runner: ${{ inputs.nvidia-runner || 'ubuntu-latest' }}
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
+      cpu-only: true
       flagtree-ref: ${{ inputs.flagtree-ref }}
 
   amd:

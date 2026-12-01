@@ -69,6 +69,13 @@ on:
         required: false
         type: number
         default: 1
+      cpu-only:
+        description: >-
+          Run only the CPU suite. Use on GPU-less runners such as the
+          GitHub-hosted ubuntu-latest, where the GPU phases cannot run.
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build-flagtree-wheel:
@@ -279,6 +286,7 @@ jobs:
       GPU_ENV_VAR: ${{ inputs.gpu-env-var }}
       CPU_WORKERS: ${{ inputs.cpu-workers }}
       GPU_WORKERS_PER_DEVICE: ${{ inputs.gpu-workers-per-device }}
+      CPU_ONLY: ${{ inputs.cpu-only }}
       TORCH_INSTALL_COMMAND: ${{ inputs.torch-install-command }}
     steps:
       - name: Setup environment
@@ -317,7 +325,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/flagmega-venv
-          key: flagmega-venv-v1-${{ inputs.backend }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
+          key: flagmega-venv-v1-${{ inputs.backend }}-${{ inputs.cpu-only }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.env.outputs.python }}-${{ hashFiles('pyproject.toml') }}
 
       - name: Create test environment
         id: create-env
@@ -363,7 +371,13 @@ jobs:
               if [[ -n "${TORCH_INSTALL_COMMAND:-}" ]]; then
                 bash -euxo pipefail -c "$TORCH_INSTALL_COMMAND"
               elif [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
-                python -m pip install torch
+                if [[ "$CPU_ONLY" == "true" ]]; then
+                  # GPU-less runners only need a CPU PyTorch for the reference
+                  # evaluators; the CPU wheel is an order of magnitude smaller.
+                  python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+                else
+                  python -m pip install torch
+                fi
               else
                 # ROCm hosts: pick the wheel index that matches /opt/rocm,
                 # then fall back to nearby releases.
@@ -419,6 +433,20 @@ jobs:
           source "$VIRTUAL_ENV/bin/activate"
           REPORTS_DIR="$RUNNER_TEMP/flagmega-reports"
           mkdir -p "$REPORTS_DIR"
+
+          if [[ "$CPU_ONLY" == "true" ]]; then
+            echo "CPU-only run: skipping the GPU phases"
+            cpu_status=0
+            env "$GPU_ENV_VAR=" python -m pytest tests \
+              -n "$CPU_WORKERS" --dist worksteal -m 'not gpu and not multi_gpu' \
+              --junitxml="$REPORTS_DIR/cpu.xml" --durations=20 || cpu_status=$?
+            # pytest exits 5 when a marker expression selects no test at all.
+            if (( cpu_status == 5 )); then
+              echo "::warning::CPU suite selected no tests (pytest exit 5)"
+              cpu_status=0
+            fi
+            exit "$cpu_status"
+          fi
 
           # Devices this job may use: honour the runner's isolation variable,
           # otherwise ask PyTorch (works for both CUDA and ROCm builds).
