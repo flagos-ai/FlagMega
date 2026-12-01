@@ -169,7 +169,13 @@ jobs:
             # build requirements, so seed a dedicated build venv from the
             # requirements file FlagTree documents for source builds.
             BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
-            python3 -m venv --clear "$BUILD_VENV"
+            # Debian/Ubuntu runners may ship python3 without ensurepip, so a
+            # plain venv fails; fall back to a pip-less venv seeded by the
+            # runner's own pip.
+            if ! python3 -m venv --clear "$BUILD_VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --without-pip "$BUILD_VENV"
+              python3 -m pip --python "$BUILD_VENV/bin/python" install --upgrade pip
+            fi
             # setup.py locates cmake/ninja/lit with shutil.which(), so the venv
             # that provides them must be first on PATH.
             export PATH="$BUILD_VENV/bin:$PATH"
@@ -342,7 +348,10 @@ jobs:
              "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, torch, flagmega' >/dev/null 2>&1; then
             echo "reusing cached test environment"
           else
-            python3 -m venv --clear --system-site-packages "$VENV"
+            if ! python3 -m venv --clear --system-site-packages "$VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --system-site-packages --without-pip "$VENV"
+              python3 -m pip --python "$VENV/bin/python" install --upgrade pip
+            fi
             source "$VENV/bin/activate"
             if [[ -n "$RUNNER_SITE" ]] && ! python -c 'import torch' >/dev/null 2>&1; then
               echo "$RUNNER_SITE" > "$(python -c 'import site; print(site.getsitepackages()[0])')/runner-packages.pth"
