@@ -37,6 +37,7 @@ def _module(*, legacy=False):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize("backend", ["eager", "compiled"])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_native_post_rms_group_fma(tmp_path, backend):
     fixture = json.loads((Path(__file__).resolve().parents[4] / "data" / "native_post_norm_group_fma.json").read_text())
     x = torch.tensor([fixture["input"]], device="cuda")

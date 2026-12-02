@@ -117,6 +117,7 @@ def test_pattern_distinguishes_output_rounding_contract():
 @pytest.mark.parametrize("lanes", [(), (2, 4)])
 @pytest.mark.parametrize("round_weighted", [False, True])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_device_complete_route_sum_rounds_once_and_preserves_guards(tmp_path, lanes, round_weighted):
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

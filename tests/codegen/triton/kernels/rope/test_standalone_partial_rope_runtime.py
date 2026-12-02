@@ -15,6 +15,7 @@ import triton
 @pytest.mark.parametrize("dtype", ["bfloat16", "float32"])
 @pytest.mark.parametrize("head,rotary", [(24, None), (24, 16), (7, 2)])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_standalone_rope_rotates_only_its_prefix(tmp_path, dtype, head, rotary):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

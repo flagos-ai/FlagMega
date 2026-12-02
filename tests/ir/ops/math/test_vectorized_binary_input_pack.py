@@ -140,6 +140,7 @@ def test_invalid_operand_pack_is_rejected(packing):
     ((4096, ), (2, 4), (0, 0), (3, )),
 ])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_device_operand_pack_reads_exact_scalar_addresses(tmp_path, shape, lanes, axes, old_lanes):
     if not torch.cuda.is_available():
         pytest.skip('CUDA required')
@@ -171,6 +172,7 @@ def test_device_operand_pack_reads_exact_scalar_addresses(tmp_path, shape, lanes
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_device_fused_binary_keeps_bf16_intermediate_rounding(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip('CUDA required')
@@ -208,6 +210,7 @@ def test_device_fused_binary_keeps_bf16_intermediate_rounding(tmp_path):
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_device_nonzero_tail_fill_writes_all_packed_output_lanes(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip('CUDA required')

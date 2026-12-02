@@ -23,6 +23,18 @@ def test_two_token_lower_triangle_preserves_beta_and_fp16_inverse(block):
     assert torch.equal(key, original_key) and torch.equal(beta, original_beta)
 
 
+def _has_cpu_lapack() -> bool:
+    # The reference below solves on the CPU in float64; some ROCm PyTorch
+    # builds ship without BLAS/LAPACK and cannot.
+    try:
+        torch.linalg.solve_triangular(torch.eye(1, dtype=torch.float64), torch.eye(1, dtype=torch.float64),
+                                      upper=False)
+    except RuntimeError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _has_cpu_lapack(), reason="the float64 reference needs a PyTorch built with BLAS/LAPACK")
 @pytest.mark.parametrize("block", [8, 16, 32, 64])
 def test_chunk_boundaries_grouped_heads_and_nontrivial_inverse(block):
     dtype = torch.bfloat16

@@ -23,6 +23,7 @@ from tests.codegen.triton.kernels.paged_attention_partial.test_causal_chunk_runt
     "native_flash_attention_short_causal_tile.json", "native_flash_attention_fma_reciprocal.json"
 ])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_native_online_bf16_attention_with_empty_context_owners(tmp_path, fixture_name):
     fixture = json.loads((Path(__file__).resolve().parents[4] / "data" / fixture_name).read_text())
     q, k, v, expected = (torch.tensor(fixture[n], dtype=torch.bfloat16, device="cuda")

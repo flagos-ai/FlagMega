@@ -17,6 +17,7 @@ from flagmega.runtime import load
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_native_profile_qk_warp_hierarchy(tmp_path):
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.importer import MemoryCheckpoint, import_model, VLLM_AE10_INDUCTOR_LEVEL3
@@ -75,6 +76,7 @@ def test_native_profile_qk_warp_hierarchy(tmp_path):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_native_qk_norm_pair_reduction(tmp_path):
     fixture = json.loads(
         (Path(__file__).resolve().parents[4] / "data" / "native_qk_norm_pair_reduction.json").read_text())
