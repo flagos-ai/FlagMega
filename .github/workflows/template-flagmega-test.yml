@@ -247,17 +247,24 @@ jobs:
           deps="$RUNNER_TEMP/flagtree-deps"
           mkdir -p "$deps"
           fetch() {
+            # Both hosts are in China. The runner's env.sh routes everything
+            # not in its no_proxy list (which lacks ksyuncs.com) through an
+            # HTTP proxy, and a 368 MB bundle crawls that way. Go direct
+            # first and fall back to the proxy only if direct fails.
             # Resumable, so a transfer cut off part way continues instead of
             # starting over; --speed-limit turns a stall into a retry.
-            local url=$1 out=$2 attempt
+            local url=$1 out=$2 attempt route
             for attempt in $(seq 1 20); do
-              if curl -fL --retry 3 --retry-all-errors --connect-timeout 30 \
-                   --speed-limit 10240 --speed-time 60 -C - -o "$out.part" "$url"; then
+              if (( attempt % 2 == 1 )); then route=(--noproxy '*'); else route=(); fi
+              if curl -fsSL "${route[@]}" --connect-timeout 20 \
+                   --speed-limit 102400 --speed-time 30 -C - -o "$out.part" \
+                   -w "attempt $attempt ${route[*]:-via proxy}: %{size_download} B in %{time_total}s (%{speed_download} B/s)\n" \
+                   "$url"; then
                 mv "$out.part" "$out"
                 return 0
               fi
-              echo "download attempt $attempt of $url failed; resuming"
-              sleep 5
+              echo "download attempt $attempt of $url (${route[*]:-via proxy}) failed; resuming"
+              sleep 2
             done
             echo "::error::could not download $url"
             return 1
