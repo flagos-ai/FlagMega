@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # FlagMega CI: build the FlagTree wheel once, publish it as an artifact, and
-# run the GPU-independent FlagMega suite against that wheel on an A100 runner.
+# run the GPU-independent FlagMega suite against that wheel on a GitHub-hosted
+# runner.
 #
-#   nvidia (CPU suite, nvidia-a100) -> template-flagmega-test.yml
+#   nvidia (CPU suite, ubuntu-latest) -> template-flagmega-test.yml
 #
-# GPU tests (NVIDIA and AMD) run in FlagTree's CI, which carries FlagMega as a
-# submodule; this repository only checks what needs no device.
+# GPU tests (NVIDIA and AMD) run in FlagTree's CI, which carries FlagMega as the
+# third_party/flagmega submodule; this repository only checks what needs no
+# device.
 #
 # The wheel revision comes from ci/flagtree-ref.txt (override it with the
 # flagtree-ref input). The wheel is cached per revision, so a FlagTree revision
@@ -24,11 +26,6 @@ on:
         required: false
         type: string
         default: ''
-      nvidia-runner:
-        description: 'Runner label for the NVIDIA job'
-        required: false
-        type: string
-        default: 'nvidia-a100'
   push:
     branches: ["main"]
   pull_request:
@@ -46,15 +43,11 @@ concurrency:
 jobs:
   nvidia:
     name: nvidia (cpu)
-    # Self-hosted runners must never execute fork pull requests. Drafts wait
-    # for `ready_for_review` before occupying the runner.
-    if: ${{ github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.draft == false) }}
     uses: ./.github/workflows/template-flagmega-test.yml
     with:
-      runner: ${{ inputs.nvidia-runner || 'nvidia-a100' }}
+      runner: ubuntu-latest
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
       cpu-only: true
+      python-version: '3.12'
       flagtree-ref: ${{ inputs.flagtree-ref }}

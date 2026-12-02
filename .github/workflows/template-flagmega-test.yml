@@ -17,12 +17,6 @@
 # suffix and the package bakes a `triton/FLAGTREE_BACKEND` marker), so a
 # caller runs this once per backend on a runner that has the matching toolchain
 # and GPU.
-#
-# The self-hosted runners sit behind a link that drops transfers part way, so
-# every fetch is hardened: git is tuned for it (HTTP/1.1, low-speed cut-off) and
-# retried, and the FlagTree fetch goes through .github/actions/git-clone-retry,
-# which restarts a transfer that stops moving instead of waiting out git's
-# 15-minute default.
 
 name: Template-FlagMega-Test
 
@@ -107,46 +101,7 @@ jobs:
           done
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
 
-      - name: Tune git for an unreliable link
-        shell: bash
-        run: |
-          # From FlagTree's smart-checkout. HTTP/1.1 because a multiplexed
-          # HTTP/2 connection dies as a whole on one lost packet, which is the
-          # `curl 92 ... CANCEL` / `GnuTLS recv error (-110)` the self-hosted
-          # runners hit; postBuffer keeps a large pack out of chunked encoding;
-          # the low-speed cut-off turns a stalled transfer into a fast failure
-          # for the retries below instead of a job that waits out git's
-          # 15-minute default.
-          git config --global http.version HTTP/1.1
-          git config --global http.postBuffer 524288000
-          git config --global http.lowSpeedLimit 1000
-          git config --global http.lowSpeedTime 60
-
-      - name: Checkout FlagMega (attempt 1)
-        id: checkout1
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 2)
-        id: checkout2
-        if: steps.checkout1.outcome == 'failure'
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 3)
-        id: checkout3
-        if: steps.checkout2.outcome == 'failure'
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 4)
-        if: steps.checkout3.outcome == 'failure'
+      - name: Checkout FlagMega
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
@@ -164,14 +119,9 @@ jobs:
           FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
         run: |
           set -euo pipefail
-          # The runner-provided env.sh predates this workflow and is not
-          # nounset-clean (it expands variables that may be unset), so source
-          # it with -u off and turn nounset back on afterwards.
-          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
-          set -u
           ref="${{ inputs.flagtree-ref }}"
           if [[ -z "$ref" ]]; then
             # ci/flagtree-ref.txt holds one revision; '#' starts a comment.
@@ -214,82 +164,12 @@ jobs:
 
       - name: Checkout FlagTree
         if: steps.wheel-cache.outputs.cache-hit != 'true'
-        uses: ./.github/actions/git-clone-retry
+        uses: actions/checkout@v6
         with:
-          repo-url: https://github.com/flagos-ai/FlagTree
+          repository: flagos-ai/FlagTree
           ref: ${{ steps.flagtree.outputs.ref }}
-          target-dir: ${{ github.workspace }}/flagtree
-
-      # FlagTree's setup.py downloads the NVIDIA toolchain (ptxas, cuobjdump,
-      # nvdisasm, cudart, cupti), nlohmann/json and LLVM on every fresh build.
-      # From the self-hosted runners those downloads crawl and get cut off
-      # ("tarfile.ReadError: unexpected end of data" after 20 minutes), so
-      # fetch the pre-packed bundles from the FlagTree user manual instead:
-      # https://github.com/flagos-ai/FlagTree/wiki/User-manual-for-nvidia
-      #   * build-deps-triton_3.6.x: a ready ~/.triton cache; setup.py reuses
-      #     any tool whose cached `--version` matches cmake/nvidia-toolchain-
-      #     version.json, and json whose version.txt matches its URL.
-      #   * the `mlir` wheel: setup.py uses it as LLVM when it is installed and
-      #     no LLVM_* variable is set.
-      - name: Restore cached build dependencies
-        id: deps-cache
-        if: steps.wheel-cache.outputs.cache-hit != 'true' && inputs.backend == 'nvidia' && inputs.flagtree-build-command == ''
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/flagtree-deps
-          key: flagtree-build-deps-v1-triton_3.6.x-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Fetch build dependencies
-        if: steps.wheel-cache.outputs.cache-hit != 'true' && inputs.backend == 'nvidia' && inputs.flagtree-build-command == ''
-        shell: bash
-        run: |
-          set -euo pipefail
-          deps="$RUNNER_TEMP/flagtree-deps"
-          mkdir -p "$deps"
-          fetch() {
-            # Both hosts are in China. The runner's env.sh routes everything
-            # not in its no_proxy list (which lacks ksyuncs.com) through an
-            # HTTP proxy, and a 368 MB bundle crawls that way. Go direct
-            # first and fall back to the proxy only if direct fails.
-            # Resumable, so a transfer cut off part way continues instead of
-            # starting over; --speed-limit turns a stall into a retry.
-            local url=$1 out=$2 attempt route
-            for attempt in $(seq 1 20); do
-              if (( attempt % 2 == 1 )); then route=(--noproxy '*'); else route=(); fi
-              if curl -fsSL "${route[@]}" --connect-timeout 20 \
-                   --speed-limit 102400 --speed-time 30 -C - -o "$out.part" \
-                   -w "attempt $attempt ${route[*]:-via proxy}: %{size_download} B in %{time_total}s (%{speed_download} B/s)\n" \
-                   "$url"; then
-                mv "$out.part" "$out"
-                return 0
-              fi
-              echo "download attempt $attempt of $url (${route[*]:-via proxy}) failed; resuming"
-              sleep 2
-            done
-            echo "::error::could not download $url"
-            return 1
-          }
-          bundle="$deps/build-deps-triton_3.6.x-linux-x64.tar.gz"
-          if [[ ! -s "$bundle" ]]; then
-            fetch https://baai-cp-web.ks3-cn-beijing.ksyuncs.com/trans/build-deps-triton_3.6.x-linux-x64.tar.gz "$bundle"
-          fi
-          mlir_wheel="$deps/mlir-0.5.0-cp312-cp312-linux_x86_64.whl"
-          if [[ ! -s "$mlir_wheel" ]]; then
-            fetch https://resource.flagos.net/repository/flagos-pypi-hosted/packages/mlir/0.5.0/mlir-0.5.0-cp312-cp312-linux_x86_64.whl "$mlir_wheel"
-          fi
-          echo "a856aa2fbc2a714c6ff2b784d5d102b87b367eb8760b5ab322014b6dfc1cd8ad  $mlir_wheel" | sha256sum -c -
-          # The bundle's entries start with `.triton/`, and setup.py looks in
-          # $TRITON_HOME/.triton, so extracting it as-is gives the layout
-          # setup.py expects. A private TRITON_HOME leaves ~/.triton alone.
-          triton_home="$RUNNER_TEMP/flagtree-triton-home"
-          rm -rf "$triton_home"
-          mkdir -p "$triton_home"
-          tar xzf "$bundle" -C "$triton_home"
-          ls "$triton_home/.triton" "$triton_home/.triton/nvidia"
-          {
-            echo "TRITON_HOME=$triton_home"
-            echo "FLAGTREE_MLIR_WHEEL=$mlir_wheel"
-          } >> "$GITHUB_ENV"
+          path: flagtree
+          fetch-depth: 1
 
       - name: Build FlagTree wheel
         if: steps.wheel-cache.outputs.cache-hit != 'true'
@@ -299,12 +179,9 @@ jobs:
           FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
         run: |
           set -euxo pipefail
-          # See "Resolve FlagTree revision": env.sh is not nounset-clean.
-          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
-          set -u
           cd "$GITHUB_WORKSPACE/flagtree"
           if [[ -n "${FLAGTREE_BUILD_COMMAND:-}" ]]; then
             bash -euxo pipefail -c "$FLAGTREE_BUILD_COMMAND"
@@ -313,21 +190,18 @@ jobs:
             # build requirements, so seed a dedicated build venv from the
             # requirements file FlagTree documents for source builds.
             BUILD_VENV="$RUNNER_TEMP/flagtree-build-venv"
-            # The NVIDIA runner's python3 has neither ensurepip nor pip, so
-            # let ci/make-venv.sh work out how to give the venv a pip.
-            bash "$GITHUB_WORKSPACE/ci/make-venv.sh" "$BUILD_VENV"
+            # Debian/Ubuntu runners may ship python3 without ensurepip, so a
+            # plain venv fails; fall back to a pip-less venv seeded by the
+            # runner's own pip.
+            if ! python3 -m venv --clear "$BUILD_VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --without-pip "$BUILD_VENV"
+              python3 -m pip --python "$BUILD_VENV/bin/python" install --upgrade pip
+            fi
             # setup.py locates cmake/ninja/lit with shutil.which(), so the venv
             # that provides them must be first on PATH.
             export PATH="$BUILD_VENV/bin:$PATH"
             "$BUILD_VENV/bin/python" -m pip install --upgrade pip
             "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
-            if [[ -n "${FLAGTREE_MLIR_WHEEL:-}" ]]; then
-              # Pre-built LLVM (see "Fetch build dependencies"). setup.py takes
-              # it only when no LLVM_* variable is set, so clear any the
-              # runner's env.sh exported.
-              "$BUILD_VENV/bin/python" -m pip install --no-deps "$FLAGTREE_MLIR_WHEEL"
-              unset LLVM_SYSPATH LLVM_INCLUDE_DIRS LLVM_LIBRARY_DIR
-            fi
             cmake --version
             ninja --version
             # Cap parallelism at the machine's core count: GitHub-hosted
@@ -341,11 +215,6 @@ jobs:
             # arguments after its own -DCMAKE_BUILD_TYPE, so this wins and
             # produces a plain Release build without debug info or asserts.
             export TRITON_APPEND_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release"
-            # unittest/googletest.cmake looks in $HOME/.triton, not
-            # $TRITON_HOME, so point it at the pre-fetched copy explicitly.
-            if [[ -n "${TRITON_HOME:-}" && -d "$TRITON_HOME/.triton/googletest-1.17.0" ]]; then
-              TRITON_APPEND_CMAKE_ARGS+=" -DGOOGLETEST_DIR=$TRITON_HOME/.triton/googletest-1.17.0"
-            fi
             # FlagMega emits TLE kernels, so the wheel must be a TLE build.
             export FLAGTREE_TLE=1
             if [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
@@ -448,46 +317,7 @@ jobs:
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
           env | grep -E "^(${GPU_ENV_VAR})=" >> "$GITHUB_ENV" || true
 
-      - name: Tune git for an unreliable link
-        shell: bash
-        run: |
-          # From FlagTree's smart-checkout. HTTP/1.1 because a multiplexed
-          # HTTP/2 connection dies as a whole on one lost packet, which is the
-          # `curl 92 ... CANCEL` / `GnuTLS recv error (-110)` the self-hosted
-          # runners hit; postBuffer keeps a large pack out of chunked encoding;
-          # the low-speed cut-off turns a stalled transfer into a fast failure
-          # for the retries below instead of a job that waits out git's
-          # 15-minute default.
-          git config --global http.version HTTP/1.1
-          git config --global http.postBuffer 524288000
-          git config --global http.lowSpeedLimit 1000
-          git config --global http.lowSpeedTime 60
-
-      - name: Checkout FlagMega (attempt 1)
-        id: checkout1
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 2)
-        id: checkout2
-        if: steps.checkout1.outcome == 'failure'
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 3)
-        id: checkout3
-        if: steps.checkout2.outcome == 'failure'
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-        continue-on-error: true
-
-      - name: Checkout FlagMega (attempt 4)
-        if: steps.checkout3.outcome == 'failure'
+      - name: Checkout FlagMega
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
@@ -509,12 +339,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # See "Resolve FlagTree revision": env.sh is not nounset-clean.
-          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
-          set -u
           python3 -c 'import sys; assert (3, 10) <= sys.version_info[:2] < (3, 13), f"FlagMega needs Python 3.10-3.12, found {sys.version}"'
           echo "python=$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
 
@@ -556,7 +383,10 @@ jobs:
             echo "reusing cached test environment"
             echo "reused=true" >> "$GITHUB_OUTPUT"
           else
-            bash "$GITHUB_WORKSPACE/ci/make-venv.sh" "$VENV" --system-site-packages
+            if ! python3 -m venv --clear --system-site-packages "$VENV" >/dev/null 2>&1; then
+              python3 -m venv --clear --system-site-packages --without-pip "$VENV"
+              python3 -m pip --python "$VENV/bin/python" install --upgrade pip
+            fi
             source "$VENV/bin/activate"
             if [[ -n "$RUNNER_SITE" ]] && ! python -c 'import torch' >/dev/null 2>&1; then
               echo "$RUNNER_SITE" > "$(python -c 'import site; print(site.getsitepackages()[0])')/runner-packages.pth"
