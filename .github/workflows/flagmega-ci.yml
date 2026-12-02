@@ -1,11 +1,13 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-# FlagMega CI: for every backend, build the FlagTree wheel once, publish it as
-# an artifact, and run the FlagMega suite against that wheel.
+# FlagMega CI: build the FlagTree wheel once, publish it as an artifact, and
+# run the GPU-independent FlagMega suite against that wheel on an A100 runner.
 #
-#   nvidia (single GPU, nvidia-a100) + amd (GPU, amd78)
-#     -> template-flagmega-test.yml
+#   nvidia (CPU suite, nvidia-a100) -> template-flagmega-test.yml
+#
+# GPU tests (NVIDIA and AMD) run in FlagTree's CI, which carries FlagMega as a
+# submodule; this repository only checks what needs no device.
 #
 # The wheel revision comes from ci/flagtree-ref.txt (override it with the
 # flagtree-ref input). The wheel is cached per revision, so a FlagTree revision
@@ -27,11 +29,6 @@ on:
         required: false
         type: string
         default: 'nvidia-a100'
-      amd-runner:
-        description: 'Runner label for the AMD job'
-        required: false
-        type: string
-        default: 'w7900d-flaggems-weekly'
   push:
     branches: ["main"]
   pull_request:
@@ -48,9 +45,9 @@ concurrency:
 
 jobs:
   nvidia:
-    name: nvidia
+    name: nvidia (cpu)
     # Self-hosted runners must never execute fork pull requests. Drafts wait
-    # for `ready_for_review` before occupying a GPU for hours.
+    # for `ready_for_review` before occupying the runner.
     if: ${{ github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false) }}
@@ -59,16 +56,5 @@ jobs:
       runner: ${{ inputs.nvidia-runner || 'nvidia-a100' }}
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
+      cpu-only: true
       flagtree-ref: ${{ inputs.flagtree-ref }}
-
-  amd:
-    name: amd
-    if: ${{ github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.draft == false) }}
-    uses: ./.github/workflows/template-flagmega-test.yml
-    with:
-      runner: ${{ inputs.amd-runner || 'w7900d-flaggems-weekly' }}
-      backend: amd
-      gpu-env-var: HIP_VISIBLE_DEVICES
-      flagtree-ref: ${{ inputs.flagtree-ref || 'ab48b423cc60668e0e8559645947f22a3781be43' }}

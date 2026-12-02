@@ -220,6 +220,70 @@ jobs:
           ref: ${{ steps.flagtree.outputs.ref }}
           target-dir: ${{ github.workspace }}/flagtree
 
+      # FlagTree's setup.py downloads the NVIDIA toolchain (ptxas, cuobjdump,
+      # nvdisasm, cudart, cupti), nlohmann/json and LLVM on every fresh build.
+      # From the self-hosted runners those downloads crawl and get cut off
+      # ("tarfile.ReadError: unexpected end of data" after 20 minutes), so
+      # fetch the pre-packed bundles from the FlagTree user manual instead:
+      # https://github.com/flagos-ai/FlagTree/wiki/User-manual-for-nvidia
+      #   * build-deps-triton_3.6.x: a ready ~/.triton cache; setup.py reuses
+      #     any tool whose cached `--version` matches cmake/nvidia-toolchain-
+      #     version.json, and json whose version.txt matches its URL.
+      #   * the `mlir` wheel: setup.py uses it as LLVM when it is installed and
+      #     no LLVM_* variable is set.
+      - name: Restore cached build dependencies
+        id: deps-cache
+        if: steps.wheel-cache.outputs.cache-hit != 'true' && inputs.backend == 'nvidia' && inputs.flagtree-build-command == ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/flagtree-deps
+          key: flagtree-build-deps-v1-triton_3.6.x-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Fetch build dependencies
+        if: steps.wheel-cache.outputs.cache-hit != 'true' && inputs.backend == 'nvidia' && inputs.flagtree-build-command == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          deps="$RUNNER_TEMP/flagtree-deps"
+          mkdir -p "$deps"
+          fetch() {
+            # Resumable, so a transfer cut off part way continues instead of
+            # starting over; --speed-limit turns a stall into a retry.
+            local url=$1 out=$2 attempt
+            for attempt in $(seq 1 20); do
+              if curl -fL --retry 3 --retry-all-errors --connect-timeout 30 \
+                   --speed-limit 10240 --speed-time 60 -C - -o "$out.part" "$url"; then
+                mv "$out.part" "$out"
+                return 0
+              fi
+              echo "download attempt $attempt of $url failed; resuming"
+              sleep 5
+            done
+            echo "::error::could not download $url"
+            return 1
+          }
+          bundle="$deps/build-deps-triton_3.6.x-linux-x64.tar.gz"
+          if [[ ! -s "$bundle" ]]; then
+            fetch https://baai-cp-web.ks3-cn-beijing.ksyuncs.com/trans/build-deps-triton_3.6.x-linux-x64.tar.gz "$bundle"
+          fi
+          mlir_wheel="$deps/mlir-0.5.0-cp312-cp312-linux_x86_64.whl"
+          if [[ ! -s "$mlir_wheel" ]]; then
+            fetch https://resource.flagos.net/repository/flagos-pypi-hosted/packages/mlir/0.5.0/mlir-0.5.0-cp312-cp312-linux_x86_64.whl "$mlir_wheel"
+          fi
+          echo "a856aa2fbc2a714c6ff2b784d5d102b87b367eb8760b5ab322014b6dfc1cd8ad  $mlir_wheel" | sha256sum -c -
+          # The bundle's entries start with `.triton/`, and setup.py looks in
+          # $TRITON_HOME/.triton, so extracting it as-is gives the layout
+          # setup.py expects. A private TRITON_HOME leaves ~/.triton alone.
+          triton_home="$RUNNER_TEMP/flagtree-triton-home"
+          rm -rf "$triton_home"
+          mkdir -p "$triton_home"
+          tar xzf "$bundle" -C "$triton_home"
+          ls "$triton_home/.triton" "$triton_home/.triton/nvidia"
+          {
+            echo "TRITON_HOME=$triton_home"
+            echo "FLAGTREE_MLIR_WHEEL=$mlir_wheel"
+          } >> "$GITHUB_ENV"
+
       - name: Build FlagTree wheel
         if: steps.wheel-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -250,6 +314,13 @@ jobs:
             export PATH="$BUILD_VENV/bin:$PATH"
             "$BUILD_VENV/bin/python" -m pip install --upgrade pip
             "$BUILD_VENV/bin/python" -m pip install -r python/requirements.txt pybind11-stubgen
+            if [[ -n "${FLAGTREE_MLIR_WHEEL:-}" ]]; then
+              # Pre-built LLVM (see "Fetch build dependencies"). setup.py takes
+              # it only when no LLVM_* variable is set, so clear any the
+              # runner's env.sh exported.
+              "$BUILD_VENV/bin/python" -m pip install --no-deps "$FLAGTREE_MLIR_WHEEL"
+              unset LLVM_SYSPATH LLVM_INCLUDE_DIRS LLVM_LIBRARY_DIR
+            fi
             cmake --version
             ninja --version
             # Cap parallelism at the machine's core count: GitHub-hosted
@@ -263,6 +334,11 @@ jobs:
             # arguments after its own -DCMAKE_BUILD_TYPE, so this wins and
             # produces a plain Release build without debug info or asserts.
             export TRITON_APPEND_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release"
+            # unittest/googletest.cmake looks in $HOME/.triton, not
+            # $TRITON_HOME, so point it at the pre-fetched copy explicitly.
+            if [[ -n "${TRITON_HOME:-}" && -d "$TRITON_HOME/.triton/googletest-1.17.0" ]]; then
+              TRITON_APPEND_CMAKE_ARGS+=" -DGOOGLETEST_DIR=$TRITON_HOME/.triton/googletest-1.17.0"
+            fi
             # FlagMega emits TLE kernels, so the wheel must be a TLE build.
             export FLAGTREE_TLE=1
             if [[ "$FLAGTREE_WHEEL_BACKEND" == "nvidia" ]]; then
