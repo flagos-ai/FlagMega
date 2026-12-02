@@ -116,7 +116,9 @@ class _StandaloneAwareImplementationModel(TritonImplementationModel):
         )
 
 
-def portable_triton_implementation_model(*, include_standalone: bool = False) -> TritonImplementationModel:
+def portable_triton_implementation_model(
+    *, include_standalone: bool = False, backend: str = "ftt",
+) -> TritonImplementationModel:
     """Describe implemented SM90 variants without putting machine knobs in rules."""
 
     cooperative = ("cooperative_grid",)
@@ -923,7 +925,7 @@ def portable_triton_implementation_model(*, include_standalone: bool = False) ->
             "packed_k_major_gemv_norm_stats",
             {"block_k": 16, "tile_n": 8},
             contract={
-                "supports_local_row_loop": True,
+                **({"supports_local_row_loop": True} if backend == "ftt" else {}),
                 "input_kind": "packed",
                 "epilogue": "residual_norm_stats",
                 "vectorization_kind": "output_axis",

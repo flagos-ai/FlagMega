@@ -103,6 +103,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
         machine = NvidiaSm90Machine(
             capability,
             implementation_model=triton_implementation_model,
+            backend="ntt",
         )
         active_options = options or machine.default_ntt_options()
         super().__init__(

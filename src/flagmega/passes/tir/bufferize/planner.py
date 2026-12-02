@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from math import gcd, isfinite, prod
 
 from flagmega.errors import IRVerificationError
+from flagmega.ir.backend import backend_for
 from flagmega.ir.bufferization import (
     AliasInfo,
     AliasKind,
@@ -1499,6 +1500,12 @@ class BufferPlanner:
                 for user in get_item_users.get(node.id, ())
             ]
         )
+        # NTT calls can release scratch pools after call completion. FTT
+        # structured calls retain the frame through the last use of its results.
+        reuse_call_scratch = (
+            (function.name == self.module.entry and self.concurrent_programs)
+            or (not is_loop and backend_for(self.module) == "ntt")
+        )
         memory_pools = []
         for pool in callee_plan.memory_pools:
             if not pool.requires_binding:
@@ -1514,9 +1521,7 @@ class BufferPlanner:
                 f"callframe:{function.name}:{node.id}:{pool.memory_space}"
             )
             pool_live_end = frame_live_end
-            if function.name == self.module.entry and self.concurrent_programs:
-                # Independent programs keep only pools that back results
-                # past completion; structured calls retain their full frame.
+            if reuse_call_scratch:
                 holds_result = any(self.descriptors[result].mem_span.buffer.memory_space == pool.memory_space
                                    for result in formal_results)
                 pool_live_end = max(index if call_end is None else call_end,

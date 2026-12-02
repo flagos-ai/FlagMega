@@ -47,8 +47,10 @@ class NvidiaSm90Machine:
         capability: Sm90Capability | None = None,
         *,
         implementation_model=None,
+        backend: str = "ftt",
     ) -> None:
         self.capability = capability or Sm90Capability()
+        self._backend = backend
         if implementation_model is not None:
             verify_shared_workspaces(implementation_model)
         self._implementation_model = implementation_model
@@ -76,7 +78,7 @@ class NvidiaSm90Machine:
         )
 
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or _sm90_implementation_model()
+        return supplied or self._implementation_model or _sm90_implementation_model(self._backend)
 
     def bufferization_options(self):
         return sm90_bufferization_options(self.capability)
@@ -197,15 +199,15 @@ class NvidiaSm90Machine:
         )
 
 
-@lru_cache(maxsize=1)
-def _sm90_implementation_model():
+@lru_cache(maxsize=2)
+def _sm90_implementation_model(backend: str):
     from flagmega.targets.nvidia.split_k_dense_glu import split_k_dense_glu_implementations
     from flagmega.targets.nvidia.delta_rule import resident_delta_rule_implementations
     from flagmega.targets.nvidia.sparse_experts_ordered import ordered_sparse_experts_implementations
     from flagmega.targets.nvidia.dense_matmul import (
         packed_mma_accumulator_implementations, packed_mma_norm_stats_implementations, ordered_mma_glu_implementations,
     )
-    base = portable_triton_implementation_model(include_standalone=True)
+    base = portable_triton_implementation_model(include_standalone=True, backend=backend)
     # These GEMV tiles fit an eight-warp consumer. Requiring sixteen warps
     # enlarges every consumer in a persistent pipeline, where fixed device
     # calls prevent register redistribution to its state-heavy stages.
@@ -256,7 +258,9 @@ class NvidiaSm89Machine(NvidiaSm90Machine):
 
 
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or portable_triton_implementation_model(include_standalone=True)
+        return supplied or self._implementation_model or portable_triton_implementation_model(
+            include_standalone=True, backend=self._backend,
+        )
 
 
 __all__ = ["NvidiaSm90Machine", "NvidiaSm89Machine"]

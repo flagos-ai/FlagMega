@@ -53,8 +53,8 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
     policy_version = "nvidia-sm120-machine/v1"
     codegen_architecture = "sm120"
 
-    def __init__(self, capability=None, *, implementation_model=None):
-        super().__init__(capability or Sm120Capability(), implementation_model=implementation_model)
+    def __init__(self, capability=None, *, implementation_model=None, backend: str = "ntt"):
+        super().__init__(capability or Sm120Capability(), implementation_model=implementation_model, backend=backend)
 
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:
@@ -97,7 +97,7 @@ class NvidiaSm120TargetFtt(PyFttTarget):
 
     def __init__(self, capability=None, *, options=None, **policies):
         super().__init__(
-            NvidiaSm120Machine(capability),
+            NvidiaSm120Machine(capability, backend="ftt"),
             target_name=self.name,
             policy_version=self.policy_version,
             options=options,

@@ -3,19 +3,17 @@
 """Form AddNormStats before layout search for equal-shaped residual additions."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for, backend_op
 
 from dataclasses import dataclass, replace
 
 from flagmega.ir import IRModule, Node, PURE, verify_module
+from flagmega.ir.backend import backend_for
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn._norm import normalize_axis
-from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats as _ftt_AddNormStats
-from flagmega.ir.ops.ntt.add_norm_stats import AddNormStats as _ntt_AddNormStats
-from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats
 from flagmega.ir.ops.ftt._matmul_promotion import is_projection_promotion as _ftt_is_projection_promotion
+from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats as FttAddNormStats
 from flagmega.ir.ops.ntt._matmul_promotion import is_projection_promotion as _ntt_is_projection_promotion
-from flagmega.ir.ops.ftt._matmul_promotion import is_projection_promotion
+from flagmega.ir.ops.ntt.add_norm_stats import AddNormStats as NttAddNormStats
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.passes.tir.projection_residual_norm import (
     find_projection_residual_norm_matches,
@@ -27,7 +25,9 @@ _PARTIAL_CAPABLE_PRODUCERS = frozenset({
     "math.packed_dense_matmul",
     "math.block_scaled_matmul",
     "math.packed_block_scaled_matmul",
-    "ftt.packed_matmul", 'ntt.packed_matmul'})
+    "ftt.packed_matmul",
+    "ntt.packed_matmul",
+})
 
 
 @dataclass(frozen=True)
@@ -53,7 +53,7 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
     retain their operand order and need no MatMul producer.
     """
 
-    AddNormStats = _ntt_AddNormStats if backend_for(module) == "ntt" else _ftt_AddNormStats
+    add_norm_stats = NttAddNormStats if backend_for(module) == "ntt" else FttAddNormStats
     verify_module(module)
     projection_matches = find_projection_residual_norm_matches(module)
     node_map = module.node_map
@@ -73,18 +73,26 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
     stats_to_plan: dict[str, _Plan] = {}
     for add_id, stats_nodes in stats_by_add.items():
         add = node_map[add_id]
-        if add.attrs.get("result_unpack") is not None:
-            continue
         operands = tuple(node_map[value] for value in add.inputs)
-        packing = (add.attrs.get("lhs_pack"), add.attrs.get("rhs_pack"))
-        if any(attrs is not None and "padding" in attrs for attrs in packing):
-            continue
-        # VectorizedBinary may absorb a Pack into an operand's load
-        # coordinates. AddNormStats takes explicitly packed operands instead.
-        packed_operands = tuple(
-            Node(_fresh_id(f"{add.id}.operand_pack{index}", occupied), Pack.op_name, (
-                operand.id, ), Pack.infer_type((operand, ), attrs), PURE, attrs) if attrs is not None else operand
-            for index, (operand, attrs) in enumerate(zip(operands, packing, strict=True)))
+        packed_operands = operands
+        if add_norm_stats is FttAddNormStats:
+            if add.attrs.get("result_unpack") is not None:
+                continue
+            packing = (add.attrs.get("lhs_pack"), add.attrs.get("rhs_pack"))
+            if any(attrs is not None and "padding" in attrs for attrs in packing):
+                continue
+            # FTT's combine can reify packs absorbed by VectorizedBinary.
+            packed_operands = tuple(
+                Node(
+                    _fresh_id(f"{add.id}.operand_pack{index}", occupied),
+                    Pack.op_name,
+                    (operand.id,),
+                    Pack.infer_type((operand,), attrs),
+                    PURE,
+                    attrs,
+                ) if attrs is not None else operand
+                for index, (operand, attrs) in enumerate(zip(operands, packing, strict=True))
+            )
         producers = tuple(
             packed for operand, packed in zip(operands, packed_operands, strict=True)
             if _projection_source(operand, node_map).op in _PARTIAL_CAPABLE_PRODUCERS and packed is operand)
@@ -137,7 +145,7 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
         if plan is not None:
             nodes.extend(plan.operand_packs)
             attrs = {"axis": plan.axis, "use_mean": plan.use_mean}
-            combine_type = AddNormStats.infer_type(
+            combine_type = add_norm_stats.infer_type(
                 (plan.producer, plan.addend), attrs)
             combine_metadata = {
                 **dict(plan.add.metadata),
@@ -157,7 +165,7 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
                 })
             nodes.append(Node(
                 plan.combine_id,
-                backend_op(module, "add_norm_stats"),
+                add_norm_stats.op_name,
                 (plan.producer.id, plan.addend.id),
                 combine_type,
                 PURE,
