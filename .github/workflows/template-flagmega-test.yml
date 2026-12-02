@@ -119,9 +119,14 @@ jobs:
           FLAGTREE_BUILD_COMMAND: ${{ inputs.flagtree-build-command }}
         run: |
           set -euo pipefail
+          # The runner-provided env.sh predates this workflow and is not
+          # nounset-clean (it expands variables that may be unset), so source
+          # it with -u off and turn nounset back on afterwards.
+          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
+          set -u
           ref="${{ inputs.flagtree-ref }}"
           if [[ -z "$ref" ]]; then
             # ci/flagtree-ref.txt holds one revision; '#' starts a comment.
@@ -179,9 +184,12 @@ jobs:
           FLAGTREE_WHEEL_BACKEND: ${{ inputs.backend }}
         run: |
           set -euxo pipefail
+          # See "Resolve FlagTree revision": env.sh is not nounset-clean.
+          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
+          set -u
           cd "$GITHUB_WORKSPACE/flagtree"
           if [[ -n "${FLAGTREE_BUILD_COMMAND:-}" ]]; then
             bash -euxo pipefail -c "$FLAGTREE_BUILD_COMMAND"
@@ -339,9 +347,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # See "Resolve FlagTree revision": env.sh is not nounset-clean.
+          set +u
           for script in "$HOME/env.sh" "$HOME/env-3.6.sh"; do
             if [[ -f "$script" ]]; then source "$script"; fi
           done
+          set -u
           python3 -c 'import sys; assert (3, 10) <= sys.version_info[:2] < (3, 13), f"FlagMega needs Python 3.10-3.12, found {sys.version}"'
           echo "python=$(python3 -c 'import sys; print(f"py{sys.version_info.major}{sys.version_info.minor}")')" >> "$GITHUB_OUTPUT"
 
