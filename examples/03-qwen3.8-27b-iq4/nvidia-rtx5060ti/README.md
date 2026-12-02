@@ -124,10 +124,12 @@ Plain decode, one token per step, no speculation:
 Multi-token verification with the checkpoint's own MTP layer, k = 3 drafts per step, verified by one
 `T = 4` forward with greedy prefix acceptance:
 
-The following measurements come from the tree tools, on artifacts built by the commands in this
-README. An earlier round of this work measured 49.910 / 46.147 tok/s using a report-local kernel
-installer and a private loop harness; those artifacts are not part of this tree and those numbers are
-**not** reproduced here. The figures below are what this tree builds and runs.
+The following measurements come from the tree tools. Plain decode is timed on the `T = 1` artifact of
+the four-row builder, built with `python mtp/build_t5_plain.py .local/trials/t1 1 1 1`; the k = 3 rows
+are timed on the `--tokens-per-call 4` build from [Quick start](#quick-start). An earlier round of
+this work measured 49.910 / 46.147 tok/s using a report-local kernel installer and a private loop
+harness; those artifacts are not part of this tree and those numbers are **not** reproduced here.
+The figures below are what this tree builds and runs.
 
 | Condition | FlagMega run 1 / run 2 | acceptance | emitted per step | llama.cpp `aa631e0` matched |
 | --- | ---: | ---: | ---: | ---: |
