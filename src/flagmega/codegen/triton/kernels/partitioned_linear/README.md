@@ -41,5 +41,5 @@ four-rank regression on idle devices, for example:
 CUDA_VISIBLE_DEVICES=0,1,2,4 GLOO_SOCKET_IFNAME=lo \
   conda run -n flagtree python -m torch.distributed.run \
   --master-addr=127.0.0.1 --master-port=29641 --nproc-per-node=4 -m pytest \
-  tests/runtime/test_partitioned_linear_tp4.py -q
+  python/test/flagmega/runtime/test_partitioned_linear_tp4.py -q
 ```

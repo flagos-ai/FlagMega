@@ -3,12 +3,14 @@
 """Composable stage registry and built-in FlagMega pipeline."""
 
 from __future__ import annotations
+from flagmega.ir.backend import backend_for
 
 from dataclasses import dataclass, replace
 from typing import Callable
 
 from flagmega.errors import StageError
 from flagmega.ir import IRModule, ProvenanceRecord, verify_module
+from flagmega.passes.shape_bucket import bind_shape_buckets
 from flagmega.passes.target_independent import decompose_complex_ops
 from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
@@ -53,6 +55,8 @@ from flagmega.passes.tir import (
 )
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
+from flagmega.rules.ftt.decompose_paged_attention import decompose_paged_attention_rule as _ftt_decompose_paged_attention_rule, paged_attention_split_plan as _ftt_paged_attention_split_plan, paged_attention_work as _ftt_paged_attention_work
+from flagmega.rules.ntt.decompose_paged_attention import decompose_paged_attention_rule as _ntt_decompose_paged_attention_rule, paged_attention_split_plan as _ntt_paged_attention_split_plan, paged_attention_work as _ntt_paged_attention_work
 from flagmega.rules.ftt.decompose_paged_attention import (
     decompose_paged_attention_rule,
     paged_attention_split_plan,
@@ -73,6 +77,7 @@ class Stage:
     output_dialect: str | None = None
     selection_point: bool = False
     compatible_input_stages: frozenset[str] = frozenset()
+    target_extension: bool = False
     adapter_checkpoint: str | None = None
 
     def accepts(self, module_stage: str) -> bool:
@@ -124,8 +129,8 @@ def get_stage(name: str) -> Stage:
 
 
 def next_stage(module_stage: str) -> Stage | None:
-    exact = [stage for stage in _STAGES.values() if stage.input_stage == module_stage]
-    matches = exact or [stage for stage in _STAGES.values() if stage.accepts(module_stage)]
+    exact = [stage for stage in _STAGES.values() if stage.input_stage == module_stage and not stage.target_extension]
+    matches = exact or [stage for stage in _STAGES.values() if stage.accepts(module_stage) and not stage.target_extension]
     if not matches:
         return None
     if len(matches) != 1:
@@ -175,6 +180,9 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # The split count is a property of the attention work (context geometry and
     # the GQA group), not of the mesh shape; the mesh only says which split
     # counts are expressible.
+    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if backend_for(module) == "ntt" else _ftt_decompose_paged_attention_rule
+    paged_attention_split_plan = _ntt_paged_attention_split_plan if backend_for(module) == "ntt" else _ftt_paged_attention_split_plan
+    paged_attention_work = _ntt_paged_attention_work if backend_for(module) == "ntt" else _ftt_paged_attention_work
     work = paged_attention_work(module)
     if work is None:
         # No paged attention in this module, so there is no attention work to
@@ -279,10 +287,10 @@ def _lower_transfer_pipeline_regions(module: IRModule, _target: Target) -> IRMod
 register_stage(
     Stage(
         "decompose-gdn",
-        "imported",
+        "shape_buckets_bound",
         "decomposed",
         lambda module, _target: decompose_complex_ops(module),
-        compatible_input_stages=frozenset({"canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
+        compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
     ))
 register_stage(
     Stage(
@@ -290,6 +298,7 @@ register_stage(
         "decomposed",
         "call_invariants_hoisted",
         lambda module, _target: hoist_call_invariant_expressions(module),
+        compatible_input_stages=frozenset({"iq4_q8_prepared"}),
     ))
 register_stage(
     Stage(
@@ -300,6 +309,24 @@ register_stage(
         selection_point=True,
         compatible_input_stages=frozenset({"decomposed"}),
     ))
+def _bind_shape_buckets(module: IRModule, _target: Target) -> IRModule:
+    # The declaration is imported metadata, not a target option: a checkpoint
+    # must keep its symbolic extents and selected segment when resumed.
+    from flagmega.targets.ftt import FttTarget
+    # FTT also supports symbolic intermediate checkpoints without choosing a
+    # static bucket. Explicit declarations still bind before either backend.
+    if isinstance(_target, FttTarget) and "shape_bucket" not in module.metadata:
+        return module
+    return bind_shape_buckets(module)
+
+register_stage(Stage(
+    "bind-shape-buckets",
+    "imported",
+    "shape_buckets_bound",
+    _bind_shape_buckets,
+    compatible_input_stages=frozenset({"canonical"}),
+))
+
 register_stage(Stage(
     "apply-vectorization",
     "vectorization_candidates",
@@ -625,3 +652,9 @@ register_stage(
         _lower_transfer_pipeline_regions,
         output_dialect="bufferized_tir",
     ))
+
+register_stage(Stage(
+    "insert-iq4-q8-preparation", "decomposed", "iq4_q8_prepared",
+    lambda module, _target: __import__("flagmega.passes.insert_iq4_q8_preparation", fromlist=["insert_iq4_q8_preparation"]).insert_iq4_q8_preparation(module),
+    target_extension=True,
+))

@@ -14,7 +14,8 @@ from flagmega.passes.auto_distributed.candidates import (
 from flagmega.passes.auto_distributed.materializer import DistributedMaterializer
 from flagmega.passes.auto_distributed.packed_matmul_provider import PackedMatMulCandidateProvider
 from flagmega.passes.auto_distributed.inference_providers import (
-    TypeInferenceCandidateProvider, )
+    TypeInferenceCandidateProvider,
+)
 from flagmega.passes.auto_distributed.norm_providers import (
     BindNormStatsCandidateProvider,
     AddNormStatsCandidateProvider,
@@ -23,7 +24,8 @@ from flagmega.passes.auto_distributed.norm_providers import (
     NormStatsCandidateProvider,
 )
 from flagmega.passes.auto_distributed.operation_cost import (
-    DistributedOperationCostModel, )
+    DistributedOperationCostModel,
+)
 from flagmega.passes.auto_distributed.paged_attention_providers import (
     PagedAttentionCombineCandidateProvider,
     PagedAttentionPartialCandidateProvider,
@@ -36,9 +38,11 @@ from flagmega.passes.auto_distributed.reshard import (
     reshard_step_cost,
 )
 from flagmega.passes.auto_distributed.reshard_decomposition import (
-    get_partial_reduce_scatter_intermediates, )
+    get_partial_reduce_scatter_intermediates,
+)
 from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel, )
+    DistributedReshardCostModel,
+)
 from flagmega.passes.auto_distributed.realization import (
     CanonicalStorageReshardRealizationPolicy,
     DistributedReshardRealization,
@@ -47,10 +51,13 @@ from flagmega.passes.auto_distributed.realization import (
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,
     FttDistributedReshardRealizationPolicy,
+    NttDistributedReshardRealizationPolicy,
+    PyNttDistributedReshardRealizationPolicy,
     PyFttDistributedReshardRealizationPolicy,
 )
 from flagmega.passes.auto_distributed.qkv_rope_with_cache_provider import (
-    QKVRoPEWithCacheCandidateProvider, )
+    QKVRoPEWithCacheCandidateProvider,
+)
 from flagmega.passes.auto_distributed.search import (
     CandidateBucket,
     ReshardSite,
@@ -63,6 +70,7 @@ from flagmega.passes.auto_distributed.search import (
 )
 from flagmega.passes.auto_distributed.policy import (
     FttDistributionPolicy,
+    NttDistributionPolicy,
     lower_vectorization_contracts,
 )
 
@@ -84,6 +92,9 @@ __all__ = [
     "DistributedOperationCostModel",
     "TypeInferenceCandidateProvider",
     "FttDistributionPolicy",
+    "NttDistributionPolicy",
+    "NttDistributedReshardRealizationPolicy",
+    "PyNttDistributedReshardRealizationPolicy",
     "GatedNormApplyCandidateProvider",
     "NormApplyCandidateProvider",
     "NormStatsCandidateProvider",

@@ -14,11 +14,7 @@ from flagmega.ir.execution_mesh import (
 )
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.program_execution import (
-    ProgramInvocation,
-    CallInvocation,
-    LoopInvocation,
-    FunctionProgramExecution,
-    ProgramExecution,
+    ProgramInvocation, CallInvocation, LoopInvocation, FunctionProgramExecution, ProgramExecution,
 )
 from flagmega.ir.region import Region, Yield
 from flagmega.ir.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
@@ -285,20 +281,12 @@ __all__ = [
     "node_execution_mesh",
     "with_execution_mesh",
     "TaskLaunchRecipe",
-    "ProgramInvocation",
-    "CallInvocation",
-    "LoopInvocation",
-    "FunctionProgramExecution",
-    "ProgramExecution",
-    "Region",
-    "Yield",
-    "BankField",
-    "BankFieldProgram",
-    "ParameterBankSchema",
+    "ProgramInvocation", "CallInvocation", "LoopInvocation", "FunctionProgramExecution", "ProgramExecution",
+    "Region", "Yield",
+    "BankField", "BankFieldProgram", "ParameterBankSchema",
     "Fusion",
     "fusion",
-    "KernelDefinition",
-    "KernelInvoke",
+    "KernelDefinition", "KernelInvoke",
     "AnyType",
     "AllocationPolicy",
     "AllocationStrategy",

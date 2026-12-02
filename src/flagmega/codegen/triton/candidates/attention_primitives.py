@@ -25,8 +25,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.update_paged_attention_kv_cache_pair",
         "nn.dsa_indexer",
         "nn.dsa_paged_attention",
-        "ftt.vectorized_rope",
-    })
+        "ftt.vectorized_rope", 'ntt.vectorized_rope'})
 
     def propose(
         self,
@@ -37,7 +36,9 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         if node.op not in self.op_names:
             return None
         candidate = Candidate(f"semantic.{node.op}", {}, {})
-        return TritonCandidateProposal((candidate, ), candidate.id, selection_kind="semantic_tir")
+        return TritonCandidateProposal(
+            (candidate,), candidate.id, selection_kind="semantic_tir"
+        )
 
 
 __all__ = ["AttentionPrimitiveSemanticTIRCandidateProvider"]

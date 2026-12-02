@@ -152,6 +152,15 @@ class FttTarget(ABC):
 
         del registry
 
+    def register_iq4_q8_preparation_passes(self, registry) -> None:
+        del registry
+
+    def register_pre_bufferization_passes(self, registry) -> None:
+        del registry
+
+    def register_post_synchronization_passes(self, registry) -> None:
+        del registry
+
     def propose_tir(self, module: IRModule) -> IRModule:
         return self.tir_selection_policy.propose(module, self)
 

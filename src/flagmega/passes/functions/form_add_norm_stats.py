@@ -3,25 +3,31 @@
 """Form AddNormStats before layout search for equal-shaped residual additions."""
 
 from __future__ import annotations
+from flagmega.ir.backend import backend_for, backend_op
 
 from dataclasses import dataclass, replace
 
 from flagmega.ir import IRModule, Node, PURE, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn._norm import normalize_axis
+from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats as _ftt_AddNormStats
+from flagmega.ir.ops.ntt.add_norm_stats import AddNormStats as _ntt_AddNormStats
 from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats
+from flagmega.ir.ops.ftt._matmul_promotion import is_projection_promotion as _ftt_is_projection_promotion
+from flagmega.ir.ops.ntt._matmul_promotion import is_projection_promotion as _ntt_is_projection_promotion
 from flagmega.ir.ops.ftt._matmul_promotion import is_projection_promotion
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.passes.tir.projection_residual_norm import (
-    find_projection_residual_norm_matches, )
+    find_projection_residual_norm_matches,
+)
+
 
 _PARTIAL_CAPABLE_PRODUCERS = frozenset({
     "math.matmul",
     "math.packed_dense_matmul",
     "math.block_scaled_matmul",
     "math.packed_block_scaled_matmul",
-    "ftt.packed_matmul",
-})
+    "ftt.packed_matmul", 'ntt.packed_matmul'})
 
 
 @dataclass(frozen=True)
@@ -39,13 +45,15 @@ class _Plan:
 def form_add_norm_stats(module: IRModule) -> IRModule:
     """Replace ``NormStats(Add(value, addend))`` with a tuple combine.
 
-    This is the flat-SSA counterpart of the reference ``FormPackedMatMulNormStatsCombinePass``.  Formation happens before
+    This is the flat-SSA counterpart of nncase's
+    ``FormPackedMatMulNormStatsCombinePass``.  Formation happens before
     AutoDistribution so the solver sees both results as one legal relation.
     A projection is preferred as the first operand because that position
     also admits Sum-partial materialization; other equal-shaped additions
     retain their operand order and need no MatMul producer.
     """
 
+    AddNormStats = _ntt_AddNormStats if backend_for(module) == "ntt" else _ftt_AddNormStats
     verify_module(module)
     projection_matches = find_projection_residual_norm_matches(module)
     node_map = module.node_map
@@ -55,8 +63,10 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
         if node.op != "nn.norm_stats":
             continue
         source = node_map[node.inputs[0]]
-        if source.op == "math.add" or (source.op == "math.vectorized_binary"
-                                       and source.attrs.get("binary_op") == "add"):
+        if source.op == "math.add" or (
+            source.op == "math.vectorized_binary"
+            and source.attrs.get("binary_op") == "add"
+        ):
             stats_by_add.setdefault(source.id, []).append(node)
 
     plans: dict[str, _Plan] = {}
@@ -87,7 +97,8 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
         for stats in stats_nodes:
             # AddNormStats permits partial-owner sums. It cannot express a
             # prescribed complete-vector tree, so retain that explicit op.
-            if (stats.attrs.get("reduction_group_size", 1) != 1
+            if (stats.attrs.get("compute_profile", "default") != "default"
+                    or stats.attrs.get("reduction_group_size", 1) != 1
                     or stats.attrs.get("reduction_order", "unspecified") != "unspecified"):
                 valid = False
                 break
@@ -126,7 +137,8 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
         if plan is not None:
             nodes.extend(plan.operand_packs)
             attrs = {"axis": plan.axis, "use_mean": plan.use_mean}
-            combine_type = AddNormStats.infer_type((plan.producer, plan.addend), attrs)
+            combine_type = AddNormStats.infer_type(
+                (plan.producer, plan.addend), attrs)
             combine_metadata = {
                 **dict(plan.add.metadata),
                 "introduced_by": "FormAddNormStats",
@@ -143,47 +155,44 @@ def form_add_norm_stats(module: IRModule) -> IRModule:
                     "norm_consumer": fusion_match.norm_consumer,
                     "projection_adapters": fusion_match.adapters,
                 })
-            nodes.append(
-                Node(
-                    plan.combine_id,
-                    "ftt.add_norm_stats",
-                    (plan.producer.id, plan.addend.id),
-                    combine_type,
-                    PURE,
-                    attrs,
-                    combine_metadata,
-                ))
-            nodes.append(
-                Node(
-                    node.id,
-                    "builtin.get_item",
-                    (plan.combine_id, ),
-                    node.type,
-                    PURE,
-                    {"index": 0},
-                    {
-                        **dict(node.metadata),
-                        "introduced_by": "FormAddNormStats",
-                        "combine": plan.combine_id,
-                    },
-                ))
+            nodes.append(Node(
+                plan.combine_id,
+                backend_op(module, "add_norm_stats"),
+                (plan.producer.id, plan.addend.id),
+                combine_type,
+                PURE,
+                attrs,
+                combine_metadata,
+            ))
+            nodes.append(Node(
+                node.id,
+                "builtin.get_item",
+                (plan.combine_id,),
+                node.type,
+                PURE,
+                {"index": 0},
+                {
+                    **dict(node.metadata),
+                    "introduced_by": "FormAddNormStats",
+                    "combine": plan.combine_id,
+                },
+            ))
             continue
         plan = stats_to_plan.get(node.id)
         if plan is not None:
-            nodes.append(
-                Node(
-                    node.id,
-                    "builtin.get_item",
-                    (plan.combine_id, ),
-                    node.type,
-                    PURE,
-                    {"index": 1},
-                    {
-                        **dict(node.metadata),
-                        "introduced_by": "FormAddNormStats",
-                        "combine": plan.combine_id,
-                    },
-                ))
+            nodes.append(Node(
+                node.id,
+                "builtin.get_item",
+                (plan.combine_id,),
+                node.type,
+                PURE,
+                {"index": 1},
+                {
+                    **dict(node.metadata),
+                    "introduced_by": "FormAddNormStats",
+                    "combine": plan.combine_id,
+                },
+            ))
             continue
         nodes.append(node)
 
@@ -202,6 +211,7 @@ def _fresh_id(stem: str, occupied: set[str]) -> str:
 def _projection_source(node: Node, nodes) -> Node:
     # The combine still consumes the promoted value; formation itself never
     # moves rounding or layout conversion across a projection/collective.
+    is_projection_promotion = _ntt_is_projection_promotion if backend_for(node=node) == "ntt" else _ftt_is_projection_promotion
     return nodes[node.inputs[0]] if is_projection_promotion(node, nodes) else node
 
 

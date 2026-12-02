@@ -1,8 +1,9 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""EGraph AutoVectorize orchestration."""
+"""nncase-shaped EGraph AutoVectorize orchestration."""
 
 from __future__ import annotations
+from flagmega.ir.backend import backend_for
 
 from dataclasses import replace
 
@@ -13,6 +14,8 @@ from flagmega.passes.manager import PassManager
 from flagmega.passes.rewriter import DataflowPass, EGraphRulesPass
 from flagmega.passes.vector_layout import coordinate_layouts, region_candidates
 from flagmega.rules import RewriteRule
+from flagmega.rules.ftt.vectorize import VectorizeCandidate as _ftt_VectorizeCandidate, VectorizeRuleRegistry as _ftt_VectorizeRuleRegistry
+from flagmega.rules.ntt.vectorize import VectorizeCandidate as _ntt_VectorizeCandidate, VectorizeRuleRegistry as _ntt_VectorizeRuleRegistry
 from flagmega.rules.ftt.vectorize import VectorizeCandidate, VectorizeRuleRegistry
 
 
@@ -25,13 +28,10 @@ class AutoVectorizePass:
         existing = {point.id for point in module.selection_points}
         points: list[SelectionPoint] = []
         selections: list[SelectionRecord] = []
-        alternatives_by_node, defaults = coordinate_layouts(
-            module, registry, {
-                node.id: tuple(candidate
-                               for rule in registry.rules
-                               for candidate in rule.candidates(node, module))
-                for node in module.nodes
-            }, _default_candidate)
+        alternatives_by_node, defaults = coordinate_layouts(module, registry, {
+            node.id: tuple(candidate for rule in registry.rules for candidate in rule.candidates(node, module))
+            for node in module.nodes
+        }, _default_candidate)
         for node in module.nodes:
             alternatives = alternatives_by_node[node.id]
             if not alternatives:
@@ -46,14 +46,13 @@ class AutoVectorizePass:
             ), *(_to_ir_candidate(value) for value in alternatives))
             default = defaults[node.id]
             points.append(SelectionPoint(point_id, "vectorization", candidates, default, owner=node.id))
-            selections.append(
-                SelectionRecord(
-                    point_id,
-                    default,
-                    "default-policy",
-                    target.vectorization_policy.identity,
-                    "Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.",
-                ))
+            selections.append(SelectionRecord(
+                point_id,
+                default,
+                "default-policy",
+                target.vectorization_policy.identity,
+                "Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.",
+            ))
         return replace(
             module,
             selection_points=module.selection_points + tuple(points),
@@ -104,10 +103,12 @@ class AutoVectorizePass:
                 )
             rewrite = RewriteRule(
                 f"{rule.name}:{point.owner}:{candidate.id}",
-                lambda value, _module, owner=point.owner:
-                (value.id == owner and "vectorized_from" not in value.metadata),
-                lambda value, current, selected_rule=rule, selected_candidate=candidate:
-                (selected_rule.rewrite(value, current, selected_candidate)),
+                lambda value, _module, owner=point.owner: (
+                    value.id == owner and "vectorized_from" not in value.metadata
+                ),
+                lambda value, current, selected_rule=rule, selected_candidate=candidate: (
+                    selected_rule.rewrite(value, current, selected_candidate)
+                ),
             )
             # Equality saturation deliberately represents an effectful node as
             # an opaque boundary: merging it into an e-class could duplicate,
@@ -126,18 +127,22 @@ class AutoVectorizePass:
 
         current = module
         if pure_rules:
-            # This is deliberately EGraphRulesPass, matching reference.  Agent or
-            # default selection has already chosen among equality candidates.
-            egraph_dumper = DumpScope.current().create_sub_dumper("AutoVectorizeEGraph")
-            # The e-graph stores one class for every IR node, including
-            # opaque nodes that no vectorization rule can rewrite.  Keep the
-            # equality-saturation path for ordinary kernels, but apply the
-            # already-selected, owner-scoped rewrites directly for a large
-            # full-model graph. This preserves the selected vector layouts
-            # without making saturation cost grow quadratically with layer
-            # count or forcing an arbitrary class-limit workaround.
-            graph_nodes = len(current.nodes)
-            if graph_nodes > 20_000:
+            egraph_pass = EGraphRulesPass(
+                "AutoVectorize",
+                tuple(pure_rules),
+                selector=lambda _original, alternatives, _module: alternatives[0].node,
+            )
+            # Each original node, selected helper, and replacement can allocate
+            # one slot before hash-consing. Union does not refund that slot.
+            class_budget = min(egraph_pass.class_limit, egraph_pass.node_limit)
+            projected_classes = len(current.nodes)
+            for owner, rewrite in pure_rules_by_owner.items():
+                if projected_classes > class_budget:
+                    break
+                result = rewrite.apply(current.node_map[owner], current)
+                if result is not None:
+                    projected_classes += 1 + len(result.prefix_nodes)
+            if projected_classes > class_budget:
                 # The selected owner ids are disjoint. Indexing the rules by
                 # owner keeps the large-model dataflow pass linear instead of
                 # trying every vectorization rule at every graph node.
@@ -148,16 +153,12 @@ class AutoVectorizePass:
                 )
                 current = DataflowPass(
                     "ApplyLargeModelVectorization",
-                    (indexed_rule, ),
+                    (indexed_rule,),
                     max_iterations=2,
                 ).run(current)
             else:
-                current = PassManager("AutoVectorizeEGraph", dumper=egraph_dumper).add(
-                    EGraphRulesPass(
-                        "AutoVectorize",
-                        tuple(pure_rules),
-                        selector=lambda _original, alternatives, _module: alternatives[0].node,
-                    )).run(current).module
+                egraph_dumper = DumpScope.current().create_sub_dumper("AutoVectorizeEGraph")
+                current = PassManager("AutoVectorizeEGraph", dumper=egraph_dumper).add(egraph_pass).run(current).module
         if effectful_rules:
             current = DataflowPass(
                 "ApplyEffectfulVectorization",
@@ -174,6 +175,7 @@ class AutoVectorizePass:
 
 
 def _registry(target) -> VectorizeRuleRegistry:
+    VectorizeRuleRegistry = _ntt_VectorizeRuleRegistry if backend_for(target=target) == "ntt" else _ftt_VectorizeRuleRegistry
     registry = VectorizeRuleRegistry()
     target.register_auto_vectorize_rules(registry)
     target.register_pack_propagation_rules(registry)

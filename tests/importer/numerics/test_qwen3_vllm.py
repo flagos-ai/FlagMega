@@ -118,6 +118,12 @@ def test_profile_is_idempotent_but_rejects_later_ir(model):
         apply_numerical_profile(specialized, "default")
 
 
+@pytest.mark.parametrize("reference_profile", ["default", "nncase"])
+def test_reference_profile_checkpoint_can_select_a_numerical_contract(model, reference_profile):
+    checkpoint = replace(model, metadata={**model.metadata, "numerical_contract": reference_profile})
+    assert apply_numerical_profile(checkpoint, VLLM_INDUCTOR_LEVEL3) == apply_qwen3_vllm_profile(model)
+
+
 def test_qnorm_rope_share_wide_intermediate_but_tables_are_bf16(model):
     result = apply_qwen3_vllm_profile(model)
     norm = model.node_map["decode_layer_query_norm"]

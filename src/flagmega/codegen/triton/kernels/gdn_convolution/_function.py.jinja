@@ -1,5 +1,4 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "gdn_convolution" and call.variant == "persistent" %}
 {{ entry.kernel_decorator(call) }}
@@ -14,7 +13,7 @@ def {{ call.symbol }}({{ call.signature }}):
         global_channels = {{ call.global_channel }}
         for token_index in range({{ call.tokens }}):
             _flagmega_gdn_convolution_local_tile(
-                {{ call.qkv }}, {{ call.result }}, {{ call.state }}, {{ call.weight }},
+                {{ call.qkv }}, {{ call.result }}, {{ call.state }}{% if mtp_state_snapshots | default(false) %} + token_index * 1474560{% endif %}, {{ call.weight }},{% if mtp_state_snapshots | default(false) %} {{ call.state }} + (token_index + 1) * 1474560,{% endif %}
                 {{ call.source_offset }}, {{ call.result_offset }}, {{ call.weight_offset }},
                 global_channels, channel_mask,
                 {{ call.history }}, {{ call.weight_kernel_stride }},

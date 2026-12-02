@@ -43,6 +43,8 @@ from flagmega.ir.ops.nn.qkv_rope_with_cache import QKVRoPEWithCache
 from flagmega.ir.ops.nn.qwen3_paged_attention import Qwen3PagedAttention
 from flagmega.ir.ops.nn.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
 from flagmega.ir.ops.nn.rms_norm import RMSNorm
+from flagmega.ir.ops.nn import routed_experts
+from flagmega.ir.ops.nn import fp32_router_logits
 from flagmega.ir.ops.nn.rope import RoPE
 from flagmega.ir.ops.nn.rotary_embedding import RotaryEmbedding
 from flagmega.ir.ops.nn.rotary_cache_table import RotaryCacheTable
@@ -54,7 +56,8 @@ from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.ir.ops.nn.staged_routing import StagedRouting
 from flagmega.ir.ops.nn.update_paged_attention_kv_cache import (
-    UpdatePagedAttentionKVCache, )
+    UpdatePagedAttentionKVCache,
+)
 from flagmega.ir.ops.nn.update_paged_attention_kv_cache_pair import UpdatePagedAttentionKVCachePair
 from flagmega.ir.ops.nn.vectorized_rms_norm import VectorizedRMSNorm
 
@@ -64,21 +67,11 @@ __all__ = [
     "DeltaRuleBlockUpdate",
     "DeltaRuleLogPrefix",
     "DeltaRuleCoefficients",
-    "Softmax",
-    "KdaConvolution",
-    "KdaRecurrentCore",
-    "KdaGatedRecurrentCore",
-    "KdaGatedStep",
-    "StagedRouting",
-    "MhcPre",
-    "MhcPost",
-    "MlaProjection",
-    "KdaInputProjection",
-    "PartitionedLinear",
-    "PartitionedBlockScaledLinear",
+    "Softmax", "KdaConvolution", "KdaRecurrentCore", "KdaGatedRecurrentCore", "KdaGatedStep", "StagedRouting",
+    "MhcPre", "MhcPost",
+    "MlaProjection", "KdaInputProjection", "PartitionedLinear", "PartitionedBlockScaledLinear",
     "RequantizeBlockScaledFP8",
-    "Embedding",
-    "InterleavedProjection",
+    "Embedding", "InterleavedProjection",
     "DenseMatMulGlu",
     "DsaIndexer",
     "DsaIndexerState",
@@ -116,3 +109,6 @@ __all__ = [
     "Qwen3PagedAttention",
     "VectorizedRMSNorm",
 ]
+
+from .iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
+from .iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection

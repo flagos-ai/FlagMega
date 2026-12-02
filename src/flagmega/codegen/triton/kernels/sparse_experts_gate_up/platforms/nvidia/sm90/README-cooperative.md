@@ -59,7 +59,7 @@ unchanged; new scratch still requires rebuilding downstream memory/sync plans.
 
 ## Validation
 
-`tests/codegen/triton/kernels/sparse_experts/test_cooperative_wgmma.py`
+`python/test/flagmega/codegen/triton/kernels/sparse_experts/test_cooperative_wgmma.py`
 uses ordinary compilation, serialization, artifact publication and runtime
 loading. It checks explicit workspace/effects, unsupported quantization,
 generic-target isolation, C0/C3 compact component/scale addresses, negative

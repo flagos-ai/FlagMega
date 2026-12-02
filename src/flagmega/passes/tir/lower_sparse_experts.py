@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Expose owner sums, then fuse only private, owner-local expert stages."""
 
+from flagmega.ir.backend import backend_for, backend_op
 from collections import Counter
 from dataclasses import replace
 
@@ -10,11 +11,15 @@ from flagmega.ir import DistributedType, VectorType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsWeightedSum
+from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp as _ftt_DispatchedExpertsGateUp, SparseExpertsDownCombine as _ftt_SparseExpertsDownCombine
+from flagmega.ir.ops.ntt.sparse_experts import DispatchedExpertsGateUp as _ntt_DispatchedExpertsGateUp, SparseExpertsDownCombine as _ntt_SparseExpertsDownCombine
 from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp, SparseExpertsDownCombine
 from flagmega.rules.neutral._utility import make_node
 
 
 def lower_sparse_experts(module):
+    DispatchedExpertsGateUp = _ntt_DispatchedExpertsGateUp if backend_for(module) == "ntt" else _ftt_DispatchedExpertsGateUp
+    SparseExpertsDownCombine = _ntt_SparseExpertsDownCombine if backend_for(module) == "ntt" else _ftt_SparseExpertsDownCombine
     nodes, changed = [], set()
     source = module.node_map
     for node in module.nodes:
@@ -24,20 +29,21 @@ def lower_sparse_experts(module):
         local = make_node(SparseExpertsWeightedSum.op_name, node.id + ".weighted_sum",
                           tuple(source[key] for key in node.inputs), node.attrs, node.metadata)
         if local.type != node.type and not (isinstance(local.type, DistributedType) and local.type.partial is not None):
-            local = make_node(SparseExpertsWeightedSum.op_name, local.id, tuple(source[key] for key in node.inputs),
+            local = make_node(SparseExpertsWeightedSum.op_name, local.id,
+                              tuple(source[key] for key in node.inputs),
                               {**node.attrs, "cast_output": True}, node.metadata)
         prefix = [local]
         if isinstance(local.type, DistributedType) and local.type.partial is not None:
-            local = make_node("distributed.boxing", node.id + ".owner_sum", (local, ),
+            local = make_node("distributed.boxing", node.id + ".owner_sum", (local,),
                               {"new_type": replace(local.type, partial=None)}, node.metadata)
             prefix.append(local)
         if local.type != node.type:
             dtype = tensor_of(node.type).dtype
             if isinstance(dtype, VectorType):
-                local = make_node("ftt.vectorized_cast", node.id, (local, ),
-                                  {"new_type": dtype, "vectorize_axes": (-1, )}, node.metadata)
+                local = make_node(backend_op(module, "vectorized_cast"), node.id, (local,),
+                                  {"new_type": dtype, "vectorize_axes": (-1,)}, node.metadata)
             else:
-                local = make_node("tensors.cast", node.id, (local, ), {"dtype": dtype}, node.metadata)
+                local = make_node("tensors.cast", node.id, (local,), {"dtype": dtype}, node.metadata)
             prefix.append(local)
         else:
             prefix[-1] = replace(local, id=node.id)
@@ -66,7 +72,7 @@ def lower_sparse_experts(module):
             definition = SparseExpertsDownCombine
             arguments = (*(sources[key] for key in producer.inputs), inputs[1])
             attrs = {**producer.attrs, **node.attrs}
-        elif node.op in {"tensors.cast", "ftt.vectorized_cast"} and producer.op == SparseExpertsDownCombine.op_name:
+        elif node.op in {"tensors.cast", "ftt.vectorized_cast", 'ntt.vectorized_cast'} and producer.op in {_ntt_SparseExpertsDownCombine.op_name, _ftt_SparseExpertsDownCombine.op_name}:
             definition = SparseExpertsDownCombine
             arguments = tuple(sources[key] for key in producer.inputs)
             attrs = {**producer.attrs, "output_dtype": tensor_of(node.type).dtype, "cast_output": True}
@@ -93,7 +99,6 @@ def _replace_nodes(module, nodes, changed):
     if not changed:
         return module
     invalid = {point.id for point in module.selection_points if point.owner in changed}
-    return verify_module(
-        replace(module, nodes=tuple(nodes),
-                selection_points=tuple(p for p in module.selection_points if p.id not in invalid),
-                selections=tuple(s for s in module.selections if s.point_id not in invalid)))
+    return verify_module(replace(module, nodes=tuple(nodes),
+                                 selection_points=tuple(p for p in module.selection_points if p.id not in invalid),
+                                 selections=tuple(s for s in module.selections if s.point_id not in invalid)))

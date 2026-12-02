@@ -1,8 +1,7 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}# flagmega-kernel: gdn_convolution/persistent
+# flagmega-kernel: gdn_convolution/persistent
 @triton.jit
 def _flagmega_gdn_convolution_local_tile(
-    qkv, destination, conv_state, conv_weight,
+    qkv, destination, conv_state, conv_weight,{% if mtp_state_snapshots | default(false) %} conv_output,{% endif %}
     source_offsets, result_offsets, weight_offsets, global_channels, active,
     HISTORY: tl.constexpr, WEIGHT_KERNEL_STRIDE: tl.constexpr,
     ROUND_PRODUCTS: tl.constexpr, ROUND_BEFORE_ACTIVATION: tl.constexpr,
@@ -44,13 +43,13 @@ def _flagmega_gdn_convolution_local_tile(
                 + global_channels % 8
             )
             shifted = tl.load(conv_state + shifted_offset, mask=active, other=0.0)
-            tl.store(conv_state + state_offset, shifted, mask=active)
+            tl.store({{ 'conv_output' if mtp_state_snapshots | default(false) else 'conv_state' }} + state_offset, shifted, mask=active)
     final_state_offset = (
         (global_channels // 8) * HISTORY * 8
         + (HISTORY - 1) * 8
         + global_channels % 8
     )
-    tl.store(conv_state + final_state_offset, current.to(tl.bfloat16), mask=active)
+    tl.store({{ 'conv_output' if mtp_state_snapshots | default(false) else 'conv_state' }} + final_state_offset, current.to(tl.bfloat16), mask=active)
     if not CURRENT_FIRST:
         if ROUND_PRODUCTS:
             accumulator += (current * current_coefficient).to(tl.bfloat16).to(tl.float32)

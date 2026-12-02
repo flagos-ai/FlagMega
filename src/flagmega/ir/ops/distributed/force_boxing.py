@@ -1,6 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Testing hook using ForceBoxing."""
+"""Testing hook matching nncase ForceBoxing."""
 
 from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.distributed.boxing import Boxing

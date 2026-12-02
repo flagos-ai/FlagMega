@@ -1,10 +1,19 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "gdn_recurrent" and call.variant == "persistent" %}
-{{ entry.kernel_decorator(call) }}
+{{ entry.kernel_decorator(call, prefer_inline=call.whole_head_cta | default(false)) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% if call.whole_head_cta | default(false) %}
+    recurrent_head_start = _flagmega_task_index * {{ call.value_dim }}
+{% endif %}
+{% if call.local_m | default(1) != 1 %}
+    # One owner-local row per token, replayed in decode-1 order: token r's
+    # state update is token r+1's input, so rows are a sequential loop and are
+    # never folded into a wider reduction.
+    for recurrent_token in tl.range(0, {{ call.local_m }}):
+{% endif %}
+{% filter indent(4 if call.local_m | default(1) != 1 else 0, first=True) %}
     # Read-only projections and gates depend on the head, not the value
     # coordinate. Their cache is reset on every invocation (including tokens).
 {% if call.uniform_projection_rows | default(false) %}
@@ -23,7 +32,7 @@ def {{ call.symbol }}({{ call.signature }}):
     for recurrent_start in tl.range(
         0, {{ call.local_capacity }}, {{ call.value_tile }}
     ):
-        local_values = recurrent_start + tl.arange(0, {{ call.value_tile }})
+        local_values = {% if call.whole_head_cta | default(false) %}recurrent_head_start + {% endif %}recurrent_start + tl.arange(0, {{ call.value_tile }})
         recurrent_mask = (
             (local_values < ({{ call.active_values }}))
             & ({{ call.writer_active }})
@@ -31,7 +40,7 @@ def {{ call.symbol }}({{ call.signature }}):
         global_values = {{ call.global_value }}
 {% if call.uniform_projection_rows | default(false) %}
         value_heads = (({{ call.global_projection_value }}) // {{ call.value_dim }}).to(tl.int64)
-        projection_active = (recurrent_start < ({{ call.active_values }})) & ({{ call.writer_active }})
+        projection_active = ({% if call.whole_head_cta | default(false) %}recurrent_head_start + {% endif %}recurrent_start < ({{ call.active_values }})) & ({{ call.writer_active }})
         if projection_active & (value_heads != cached_heads):
 {% else %}
         value_heads = (global_values // {{ call.value_dim }}).to(tl.int64)
@@ -63,11 +72,16 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.round_normalized_qk }}, {{ call.round_core }},
             TILED_VALUE_HEADS={{ call.tiled_value_heads | default(false) }},
         )
+{% if call.whole_head_cta | default(false) %}
+    # Publish all of this CTA's core stores before any warp reads the head.
+    tl.debug_barrier()
+{% else %}
 {{ entry.stage_barrier() }}
+{% endif %}
     for recurrent_norm_start in tl.range(
         0, {{ call.local_capacity }}, {{ call.value_tile }}
     ):
-        local_values = recurrent_norm_start + tl.arange(0, {{ call.value_tile }})
+        local_values = {% if call.whole_head_cta | default(false) %}recurrent_head_start + {% endif %}recurrent_norm_start + tl.arange(0, {{ call.value_tile }})
         recurrent_norm_mask = (
             (local_values < ({{ call.active_values }}))
             & ({{ call.writer_active }})
@@ -79,7 +93,13 @@ def {{ call.symbol }}({{ call.signature }}):
             recurrent_norm_mask, {{ call.value_dim }}, {{ call.epsilon }},
             ACCURATE_SILU={{ call.accurate_norm_silu | default(false) }},
         )
+{% if call.whole_head_cta | default(false) and call.local_m | default(1) != 1 %}
+    if recurrent_token + 1 < {{ call.local_m }}:
+        # The next row reuses core scratch and reads the updated state.
+        tl.debug_barrier()
+{% endif %}
 
+{% endfilter %}
 
 {% endif %}
 {% endfor %}

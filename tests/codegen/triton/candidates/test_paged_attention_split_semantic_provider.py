@@ -15,6 +15,9 @@ def test_split_attention_ops_have_target_neutral_semantic_tir_candidates():
         "ftt.paged_attention_partial",
         "ftt.paged_attention_combine",
         "ftt.paged_attention_gated_combine",
+        "ntt.paged_attention_partial",
+        "ntt.paged_attention_combine",
+        "ntt.paged_attention_gated_combine",
     })
     assert provider.propose(
         fm.Node(
@@ -38,6 +41,10 @@ def test_split_attention_ops_have_target_neutral_semantic_tir_candidates():
 
 def test_default_semantic_tir_catalog_owns_split_attention_ops():
     registry = default_triton_candidate_registry()
+    for namespace in ("ftt", "ntt"):
+        for suffix in ("partial", "combine", "gated_combine"):
+            assert isinstance(registry.provider_for(f"{namespace}.paged_attention_{suffix}"),
+                              PagedAttentionSplitSemanticTIRCandidateProvider)
 
     assert isinstance(
         registry.provider_for("ftt.paged_attention_partial"),

@@ -1,5 +1,4 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}@triton.jit
+@triton.jit
 def _flagmega_quantize_ue8m0(value, AXIS: tl.constexpr):
     maximum = tl.max(tl.where(value == value, tl.abs(value), 0.), axis=AXIS, keep_dims=True)
     raw = tl.maximum(tl.div_rn(maximum, 448.), 1e-10)

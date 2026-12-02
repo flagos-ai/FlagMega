@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Editable decoder construction; no model-specific behavior in codegen."""
 
-from flagmega.ir import F, tensor_type
+from flagmega.ir import DType, F, tensor_type
+from flagmega.ir.ops.math._quantized import block_elements
 
 
 def linear(value, weight, *, name=None, output_dtype=None):
@@ -21,7 +22,19 @@ def rms_norm(value, weight, epsilon, *, name):
                            round_before_scale=False, output_dtype="bfloat16", name=name)
 
 
-def build_linear_attention(value, state, layer_id, weights, config, *, prefix):
+def gdn_output_projection(value, weight, *, name):
+    if weight.type.dtype != DType.UINT8:
+        return linear(value, weight, name=name)
+    # Q8_0 owns one little-endian fp16 scale and 32 signed codes per block.
+    # Bind the source bytes in the recurrent output's tiled head order.
+    block_k = block_elements("Q8_0")
+    n, k = weight.type.shape[0].fixed_value, value.type.shape[1].fixed_value
+    scale = F.builtin.splat_const(tensor_type("float32", (n, k // block_k)), 1.0)
+    return F.math.block_scaled_matmul(value, weight, scale, weight_block_n=1, weight_block_k=block_k,
+                                      weight_encoding="Q8_0", name=name)
+
+
+def build_linear_attention(value, state, layer_id, weights, config, *, prefix, value_head_order="grouped"):
     w = lambda name: weights[f"linear_attn.{name}"]
     layer_state = F.nn.gated_delta_net_state_slice(state, layer_id, name=f"{prefix}_state_view")
     qkv = linear(value, w("in_proj_qkv.weight"), name=f"{prefix}_qkv")
@@ -36,9 +49,10 @@ def build_linear_attention(value, state, layer_id, weights, config, *, prefix):
                                                     num_value_heads=config.num_value_heads,
                                                     key_head_dim=config.key_head_dim,
                                                     value_head_dim=config.value_head_dim, epsilon=config.epsilon,
+                                                    value_head_order=value_head_order,
                                                     name=f"{prefix}_recurrent")
     output = F.tensors.get_item(recurrent, 0)
-    return linear(output, w("out_proj.weight"), name=f"{prefix}_attention_output")
+    return gdn_output_projection(output, w("out_proj.weight"), name=f"{prefix}_attention_output")
 
 
 def partial_rope(value, cosine, sine, config, *, name):
@@ -63,10 +77,11 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
         projected = linear(value, w("qkvg.weight"), name=f"{prefix}_qkvg")
         query = F.tensors.slice(projected, starts=(0, ), ends=(heads * dim, ), axes=(-1, ),
                                 name=f"{prefix}_query_slice")
-        gate = F.tensors.slice(projected, starts=(heads * dim + 2 * c.num_key_value_heads * dim, ), ends=(None, ),
-                               axes=(-1, ), name=f"{prefix}_gate_slice")
-        key = F.tensors.slice(projected, starts=(heads * dim, ), ends=(heads * dim + c.num_key_value_heads * dim, ),
-                              axes=(-1, ), name=f"{prefix}_key_slice")
+        gate = F.tensors.slice(projected, starts=(heads * dim + 2 * c.num_key_value_heads * dim, ),
+                               ends=(None, ), axes=(-1, ), name=f"{prefix}_gate_slice")
+        key = F.tensors.slice(projected, starts=(heads * dim, ),
+                              ends=(heads * dim + c.num_key_value_heads * dim, ), axes=(-1, ),
+                              name=f"{prefix}_key_slice")
         val = F.tensors.slice(projected, starts=(heads * dim + c.num_key_value_heads * dim, ),
                               ends=(heads * dim + 2 * c.num_key_value_heads * dim, ), axes=(-1, ),
                               name=f"{prefix}_value_slice")
@@ -77,14 +92,15 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
     else:
         weights_kn = tuple(F.tensors.permute(w(f"{part}_proj.weight"), (1, 0)) for part in ("q", "k", "v"))
         none = F.builtin.none()
-        projected = F.nn.qkv_parallel_linear(value, *weights_kn,
-                                             *(none, ) * 9, num_heads=heads, num_kv_heads=c.num_key_value_heads,
-                                             output_data_type="bfloat16", name=f"{prefix}_qkv")
+        projected = F.nn.qkv_parallel_linear(
+            value, *weights_kn, *(none,) * 9, num_heads=heads, num_kv_heads=c.num_key_value_heads,
+            output_data_type="bfloat16", name=f"{prefix}_qkv")
         query, key, val = F.tensors.get_items(projected, 0, 1, 2, name_prefix=f"{prefix}_qkv")
         query = F.tensors.reshape(query, (tokens, heads, dim))
         key = F.tensors.reshape(key, (tokens, c.num_key_value_heads, dim))
         val = F.tensors.reshape(val, (tokens, c.num_key_value_heads, dim))
-        gate = F.tensors.reshape(linear(value, w("gate_proj.weight"), name=f"{prefix}_gate"), (tokens, heads, dim))
+        gate = F.tensors.reshape(linear(value, w("gate_proj.weight"), name=f"{prefix}_gate"),
+                                 (tokens, heads, dim))
     query = rms_norm(query, w("q_norm.weight"), c.epsilon, name=f"{prefix}_q_norm")
     key = rms_norm(key, w("k_norm.weight"), c.epsilon, name=f"{prefix}_k_norm")
     query = partial_rope(query, cosine, sine, c, name=f"{prefix}_q_rope")
@@ -121,18 +137,15 @@ def build_moe(value, weights, config, *, prefix):
     shared_ids = F.builtin.splat_const(tensor_type("int32", (tokens, 1)), 0)
     shared_scales = F.builtin.splat_const(tensor_type("float32", (1, 1)), 1.0)
     shared_weights = {
-        stage:
-        F.tensors.reshape(
-            weights[f"mlp.shared_expert.{stage}_proj.weight"],
-            shape=(1, *(d.fixed_value
-                        for d in weights[f"mlp.shared_expert.{stage}_proj.weight"].type.shape)))
+        stage: F.tensors.reshape(weights[f"mlp.shared_expert.{stage}_proj.weight"],
+                                 shape=(1, *(d.fixed_value for d in weights[f"mlp.shared_expert.{stage}_proj.weight"].type.shape)))
         for stage in ("gate", "up", "down")
     }
     # Always active and independently gated, never part of TopK normalization.
     # Keep the dense branch's declared rounding boundaries when changing IR.
     shared = F.nn.sparse_experts(value, shared_ids, shared_gate, shared_scales, shared_weights["gate"], shared_scales,
-                                 shared_scales, shared_weights["down"], shared_scales, shared_scales,
-                                 shared_weights["up"], shared_scales, round_projections=True, round_activation=True,
-                                 round_down_projection=True, round_weighted_output=True,
-                                 name=f"{prefix}_shared_experts")
+                                shared_scales, shared_weights["down"], shared_scales,
+                                shared_scales, shared_weights["up"], shared_scales,
+                                round_projections=True, round_activation=True, round_down_projection=True,
+                                round_weighted_output=True, name=f"{prefix}_shared_experts")
     return F.math.add(routed, shared, name=f"{prefix}_moe_output")

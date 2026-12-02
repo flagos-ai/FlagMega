@@ -1,5 +1,14 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}# flagmega-kernel: embedding/decode
+# flagmega-kernel: embedding/decode
+@triton.jit
+def _flagmega_q8_0_embedding(weight_row, feature, mask):
+    f16 = weight_row.to(tl.pointer_type(tl.float16))
+    i8 = weight_row.to(tl.pointer_type(tl.int8))
+    block = feature // 32
+    lane = feature % 32
+    scale = tl.load(f16 + block * 17, mask=mask, other=0).to(tl.float32)
+    code = tl.load(i8 + block * 34 + 2 + lane, mask=mask, other=0).to(tl.float32)
+    return (scale * code).to(tl.bfloat16)
+
 @triton.jit
 def _flagmega_iq4_xs_embedding(weight, token_id, feature, mask, H: tl.constexpr):
     u8 = weight.to(tl.pointer_type(tl.uint8))
