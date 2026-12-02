@@ -1,0 +1,221 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Ported from FlagTree's `.github/actions/git-clone-retry` (MIT, FlagOS
+# Contributors). It keeps that action's shape -- a background `git` process, a
+# watchdog that samples how much has landed on disk, immediate retry for a
+# transfer that stopped moving, a delay only after a git error, and a total
+# time budget -- with two adaptations:
+#
+#   * the revision we pin is a commit SHA rather than a release tag, so the
+#     repository is `git init`-ed and fetched instead of cloned with
+#     `--branch`, which does not accept a SHA;
+#   * a stalled transfer is detected from the fetched byte count staying flat.
+#     FlagTree caps each attempt by elapsed time and raises the cap every
+#     attempt; on a link that is slow but alive that kills usable transfers.
+#     Watching the bytes only kills an attempt that is genuinely stuck, which
+#     is the failure our self-hosted runners hit: a dead proxy connection that
+#     otherwise parks the job on git's default timeouts (15 minutes per
+#     attempt).
+#
+# HTTP/1.1 and the low-speed cut-off come from FlagTree's `smart-checkout`: a
+# multiplexed HTTP/2 connection dies as a whole on one lost packet, which is
+# exactly the `curl 92 ... CANCEL` / `GnuTLS recv error (-110)` we saw.
+
+name: Git fetch with retry
+description: >-
+  Fetches one revision into a directory, killing an attempt that stops
+  downloading and retrying until the transfer lands or the budget runs out.
+
+inputs:
+  repo-url:
+    description: 'Repository URL'
+    required: true
+  ref:
+    description: 'Commit, branch or tag to fetch at depth 1'
+    required: true
+  target-dir:
+    description: 'Directory the working tree is written to; replaced on every attempt'
+    required: true
+  max-attempts:
+    description: 'Total attempts, all failure reasons counted together'
+    required: false
+    default: '40'
+  retry-delay:
+    description: 'Seconds to wait after a git error; a stalled transfer retries immediately'
+    required: false
+    default: '30'
+  stall-seconds:
+    description: 'Kill an attempt when the download has not grown for this long'
+    required: false
+    default: '90'
+  attempt-max-seconds:
+    description: 'Hard cap on a single attempt, progress or not'
+    required: false
+    default: '900'
+  max-total-seconds:
+    description: 'Budget for all attempts combined'
+    required: false
+    default: '2400'
+
+runs:
+  using: composite
+  steps:
+    - name: Tune git for an unreliable link
+      shell: bash
+      run: |
+        set -uo pipefail
+        git config --global http.version HTTP/1.1
+        git config --global http.postBuffer 524288000
+        git config --global http.lowSpeedLimit 1000
+        git config --global http.lowSpeedTime 60
+
+    - name: Fetch revision
+      shell: bash
+      env:
+        REPO_URL: ${{ inputs.repo-url }}
+        REF: ${{ inputs.ref }}
+        TARGET_DIR: ${{ inputs.target-dir }}
+        MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+        RETRY_DELAY: ${{ inputs.retry-delay }}
+        STALL_SECONDS: ${{ inputs.stall-seconds }}
+        ATTEMPT_MAX_SECONDS: ${{ inputs.attempt-max-seconds }}
+        MAX_TOTAL_SECONDS: ${{ inputs.max-total-seconds }}
+      run: |
+        set +e
+
+        kill_tree() {
+          local pid=$1
+          [[ -n "$pid" ]] || return 0
+          kill -0 "$pid" 2>/dev/null || return 0
+          pkill -P "$pid" 2>/dev/null || true
+          kill "$pid" 2>/dev/null || true
+          local waited=0
+          while kill -0 "$pid" 2>/dev/null && (( waited < 5 )); do
+            sleep 1
+            waited=$((waited + 1))
+          done
+          kill -9 "$pid" 2>/dev/null || true
+          pkill -9 -P "$pid" 2>/dev/null || true
+        }
+
+        dir_bytes() {
+          if [[ ! -d "$TARGET_DIR" ]]; then
+            echo 0
+            return 0
+          fi
+          local out
+          out=$(du -sb "$TARGET_DIR" 2>/dev/null) && { echo "${out%%[[:space:]]*}"; return 0; }
+          out=$(du -sk "$TARGET_DIR" 2>/dev/null) && { echo $(( ${out%%[[:space:]]*} * 1024 )); return 0; }
+          echo 0
+        }
+
+        human_bytes() {
+          local b=${1:-0}
+          case "$b" in ''|*[!0-9]*) b=0 ;; esac
+          if   (( b >= 1048576 )); then echo "$(( b / 1048576 )).$(( (b % 1048576) * 10 / 1048576 )) MiB"
+          elif (( b >= 1024 ));    then echo "$(( b / 1024 )).$(( (b % 1024) * 10 / 1024 )) KiB"
+          else                          echo "$b B"
+          fi
+        }
+
+        show_progress_tail() {
+          local log=$1
+          [[ -f "$log" ]] || return 0
+          tail -c 600 "$log" 2>/dev/null | tr '\r' '\n' | grep -v '^$' | tail -n 3 | sed 's/^/    /'
+        }
+
+        overall_start=$(date +%s)
+        attempt=1
+        succeeded=0
+
+        while (( attempt <= MAX_ATTEMPTS )); do
+          now=$(date +%s)
+          if (( now - overall_start >= MAX_TOTAL_SECONDS )); then
+            echo "::error::git fetch gave up: ${MAX_TOTAL_SECONDS}s budget spent before attempt $attempt"
+            exit 1
+          fi
+
+          echo "===== [Attempt $attempt/$MAX_ATTEMPTS] $REPO_URL @ $REF ====="
+          rm -rf "$TARGET_DIR"
+          mkdir -p "$TARGET_DIR"
+          log="$RUNNER_TEMP/git-fetch-$attempt.log"
+
+          attempt_start=$(date +%s)
+          (
+            set -e
+            git init -q "$TARGET_DIR"
+            git -C "$TARGET_DIR" remote add origin "$REPO_URL"
+            git -C "$TARGET_DIR" -c protocol.version=2 fetch --depth 1 --no-tags \
+              --progress origin "$REF"
+            git -C "$TARGET_DIR" checkout -q --detach FETCH_HEAD
+          ) >"$log" 2>&1 &
+          pid=$!
+
+          last_bytes=-1
+          last_growth=$(date +%s)
+          killed=""
+
+          while kill -0 "$pid" 2>/dev/null; do
+            sleep 5
+            now=$(date +%s)
+            bytes=$(dir_bytes)
+            if (( bytes > last_bytes )); then
+              last_bytes=$bytes
+              last_growth=$now
+            fi
+            if (( now - last_growth >= STALL_SECONDS )); then
+              killed="stalled at $(human_bytes "$bytes") for ${STALL_SECONDS}s"
+            elif (( now - attempt_start >= ATTEMPT_MAX_SECONDS )); then
+              killed="exceeded ${ATTEMPT_MAX_SECONDS}s"
+            elif (( now - overall_start >= MAX_TOTAL_SECONDS )); then
+              kill_tree "$pid"
+              wait "$pid" 2>/dev/null
+              echo "::error::git fetch exceeded the ${MAX_TOTAL_SECONDS}s budget in attempt $attempt"
+              exit 1
+            fi
+            if [[ -n "$killed" ]]; then
+              kill_tree "$pid"
+              break
+            fi
+          done
+
+          wait "$pid" 2>/dev/null
+          exit_code=$?
+          duration=$(( $(date +%s) - attempt_start ))
+          bytes=$(dir_bytes)
+
+          if [[ -z "$killed" ]] && (( exit_code == 0 )); then
+            echo "fetched $(human_bytes "$bytes") in ${duration}s on attempt $attempt"
+            show_progress_tail "$log"
+            succeeded=1
+            break
+          fi
+
+          if [[ -n "$killed" ]]; then
+            echo "attempt $attempt killed: $killed after ${duration}s"
+            show_progress_tail "$log"
+            echo "retrying immediately"
+          else
+            echo "attempt $attempt failed (exit $exit_code) after ${duration}s"
+            show_progress_tail "$log"
+            now=$(date +%s)
+            remaining=$(( MAX_TOTAL_SECONDS - (now - overall_start) ))
+            if (( remaining <= 0 )); then
+              echo "::error::git fetch exceeded the ${MAX_TOTAL_SECONDS}s budget in attempt $attempt"
+              exit 1
+            fi
+            delay=$RETRY_DELAY
+            (( delay > remaining )) && delay=$remaining
+            echo "retrying in ${delay}s"
+            sleep "$delay"
+          fi
+
+          attempt=$((attempt + 1))
+        done
+
+        if (( succeeded != 1 )); then
+          echo "::error::git fetch failed after $MAX_ATTEMPTS attempts"
+          exit 1
+        fi
+        echo "HEAD: $(git -C "$TARGET_DIR" rev-parse --short HEAD) ($(git -C "$TARGET_DIR" log -1 --format=%s))"

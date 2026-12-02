@@ -17,6 +17,12 @@
 # suffix and the package bakes a `triton/FLAGTREE_BACKEND` marker), so a
 # caller runs this once per backend on a runner that has the matching toolchain
 # and GPU.
+#
+# The self-hosted runners sit behind a link that drops transfers part way, so
+# every fetch is hardened: git is tuned for it (HTTP/1.1, low-speed cut-off) and
+# retried, and the FlagTree fetch goes through .github/actions/git-clone-retry,
+# which restarts a transfer that stops moving instead of waiting out git's
+# 15-minute default.
 
 name: Template-FlagMega-Test
 
@@ -101,7 +107,46 @@ jobs:
           done
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
 
-      - name: Checkout FlagMega
+      - name: Tune git for an unreliable link
+        shell: bash
+        run: |
+          # From FlagTree's smart-checkout. HTTP/1.1 because a multiplexed
+          # HTTP/2 connection dies as a whole on one lost packet, which is the
+          # `curl 92 ... CANCEL` / `GnuTLS recv error (-110)` the self-hosted
+          # runners hit; postBuffer keeps a large pack out of chunked encoding;
+          # the low-speed cut-off turns a stalled transfer into a fast failure
+          # for the retries below instead of a job that waits out git's
+          # 15-minute default.
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
+
+      - name: Checkout FlagMega (attempt 1)
+        id: checkout1
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 2)
+        id: checkout2
+        if: steps.checkout1.outcome == 'failure'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 3)
+        id: checkout3
+        if: steps.checkout2.outcome == 'failure'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 4)
+        if: steps.checkout3.outcome == 'failure'
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
@@ -169,12 +214,11 @@ jobs:
 
       - name: Checkout FlagTree
         if: steps.wheel-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v6
+        uses: ./.github/actions/git-clone-retry
         with:
-          repository: flagos-ai/FlagTree
+          repo-url: https://github.com/flagos-ai/FlagTree
           ref: ${{ steps.flagtree.outputs.ref }}
-          path: flagtree
-          fetch-depth: 1
+          target-dir: ${{ github.workspace }}/flagtree
 
       - name: Build FlagTree wheel
         if: steps.wheel-cache.outputs.cache-hit != 'true'
@@ -325,7 +369,46 @@ jobs:
           env | grep -E '^(http_proxy|https_proxy|all_proxy|no_proxy)=' >> "$GITHUB_ENV" || true
           env | grep -E "^(${GPU_ENV_VAR})=" >> "$GITHUB_ENV" || true
 
-      - name: Checkout FlagMega
+      - name: Tune git for an unreliable link
+        shell: bash
+        run: |
+          # From FlagTree's smart-checkout. HTTP/1.1 because a multiplexed
+          # HTTP/2 connection dies as a whole on one lost packet, which is the
+          # `curl 92 ... CANCEL` / `GnuTLS recv error (-110)` the self-hosted
+          # runners hit; postBuffer keeps a large pack out of chunked encoding;
+          # the low-speed cut-off turns a stalled transfer into a fast failure
+          # for the retries below instead of a job that waits out git's
+          # 15-minute default.
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
+
+      - name: Checkout FlagMega (attempt 1)
+        id: checkout1
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 2)
+        id: checkout2
+        if: steps.checkout1.outcome == 'failure'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 3)
+        id: checkout3
+        if: steps.checkout2.outcome == 'failure'
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+        continue-on-error: true
+
+      - name: Checkout FlagMega (attempt 4)
+        if: steps.checkout3.outcome == 'failure'
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
