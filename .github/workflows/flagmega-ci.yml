@@ -4,7 +4,7 @@
 # FlagMega CI: for every backend, build the FlagTree wheel once, publish it as
 # an artifact, and run the FlagMega suite against that wheel.
 #
-#   nvidia (CPU suite, GitHub-hosted ubuntu-latest) + amd (GPU, amd78)
+#   nvidia (single GPU, nvidia-a100) + amd (GPU, amd78)
 #     -> template-flagmega-test.yml
 #
 # The wheel revision comes from ci/flagtree-ref.txt (override it with the
@@ -23,10 +23,10 @@ on:
         type: string
         default: ''
       nvidia-runner:
-        description: 'Runner label for the NVIDIA CPU job (GitHub-hosted by default)'
+        description: 'Runner label for the NVIDIA job'
         required: false
         type: string
-        default: 'ubuntu-latest'
+        default: 'nvidia-a100'
       amd-runner:
         description: 'Runner label for the AMD job'
         required: false
@@ -48,7 +48,7 @@ concurrency:
 
 jobs:
   nvidia:
-    name: nvidia (cpu)
+    name: nvidia
     # Self-hosted runners must never execute fork pull requests. Drafts wait
     # for `ready_for_review` before occupying a GPU for hours.
     if: ${{ github.event_name != 'pull_request' ||
@@ -56,11 +56,9 @@ jobs:
       github.event.pull_request.draft == false) }}
     uses: ./.github/workflows/template-flagmega-test.yml
     with:
-      runner: ${{ inputs.nvidia-runner || 'ubuntu-latest' }}
+      runner: ${{ inputs.nvidia-runner || 'nvidia-a100' }}
       backend: nvidia
       gpu-env-var: CUDA_VISIBLE_DEVICES
-      cpu-only: true
-      python-version: '3.12'
       flagtree-ref: ${{ inputs.flagtree-ref }}
 
   amd:
