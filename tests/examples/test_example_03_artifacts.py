@@ -5,7 +5,8 @@
 Example 03 keeps real compiler output under ``artifacts/``. These tests re-run
 the parts that need no device: the Python IR checkpoint must load and verify at
 its recorded stage, its committed ``.il`` dump must be byte-for-byte what the
-printer derives from it, and the generated Triton package must parse with a
+printer derives from it, the bufferized TIR dump must record every selection
+decision it applied, and the generated Triton package must parse with a
 self-consistent program table. Nothing here compiles a kernel or touches a GPU.
 """
 
@@ -56,6 +57,30 @@ MESH_KINDS = {"dynamic", "fixed"}
 MESH_MAPPINGS = {"row_major", "x-fast"}
 EXECUTION_SCHEMA = "flagmega.structured-program-execution/v1"
 MESH_SCHEMA = "flagmega.execution-mesh/v1"
+SELECTION_COUNTS = {
+    "distribution": 39,
+    "microkernel": 7,
+    "tir": 58,
+    "vectorization": 16,
+}
+DISTRIBUTION_POLICY = (
+    "ntt-auto-distributed/v11(placements=yx=4x8/bb,"
+    "split=pyntt-block-cyclic/v1(block_bytes=128))"
+    "+q8-r003:eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4"
+    "+r031-r017:392ac05de2a912993e3e13bd0b7362649aeabd89a2d448bf6ac8761cd26b6ea8"
+)
+SELECTION_POLICIES = {
+    "distribution": DISTRIBUTION_POLICY,
+    "microkernel": "pyntt-nvidia-sm120/v1",
+    "tir": "pyntt-nvidia-sm120/v1",
+    "vectorization": "ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)",
+}
+SELECTION_ORIGINS = {
+    "distribution": "ortools-cp-sat",
+    "microkernel": "default-policy",
+    "tir": "default-policy",
+    "vectorization": "default-policy",
+}
 
 
 def _top_level_assignments(tree: ast.Module) -> dict[str, ast.expr]:
@@ -81,6 +106,35 @@ def _is_emitted(symbol: str, assignments: set[str]) -> bool:
     return symbol in assignments or any(
         name.startswith(f"{symbol}_") for name in assignments
     )
+
+
+def _selection_records(source: str) -> list[tuple[str, str, str, str]]:
+    # The bufferized dump ends with a ``// selections`` section recording the
+    # compiler's decisions. Each entry is an ordinary ``T.Select`` call, so it
+    # parses without executing any generated code.
+    marker = "// selections"
+    assert source.count(marker) == 1
+    section = source.split(marker, 1)[1]
+    records: list[tuple[str, str, str, str]] = []
+    for line in section.splitlines():
+        if not line.startswith("T.Select("):
+            continue
+        call = ast.parse(line, mode="eval").body
+        assert isinstance(call, ast.Call)
+        assert len(call.args) == 2
+        point_id, candidate_id = (ast.literal_eval(arg) for arg in call.args)
+        keywords = {
+            keyword.arg: ast.literal_eval(keyword.value)
+            for keyword in call.keywords
+        }
+        origin = keywords["origin"]
+        policy = keywords["policy"]
+        assert type(point_id) is str and point_id
+        assert type(candidate_id) is str and candidate_id
+        assert type(origin) is str and origin
+        assert type(policy) is str and policy
+        records.append((point_id, candidate_id, origin, policy))
+    return records
 
 
 @pytest.fixture(scope="module")
@@ -123,6 +177,39 @@ def test_bufferized_tir_dump_is_complete() -> None:
         header,
     )
     assert source.count("T.KernelDef(") == 56
+
+
+def test_bufferized_tir_records_every_selection_decision() -> None:
+    source = BUFFERIZED_TIR.read_text(encoding="utf-8")
+    records = _selection_records(source)
+    assert len(records) == sum(SELECTION_COUNTS.values())
+    assert len({point_id for point_id, *_ in records}) == len(records)
+
+    counts = dict.fromkeys(SELECTION_COUNTS, 0)
+    for point_id, candidate_id, origin, policy in records:
+        kind = point_id.split(".", 1)[0]
+        assert kind in SELECTION_COUNTS
+        counts[kind] += 1
+        assert candidate_id
+        assert origin == SELECTION_ORIGINS[kind]
+        assert policy == SELECTION_POLICIES[kind]
+    assert counts == SELECTION_COUNTS
+
+    # The tracked high-level checkpoint already fixes the 16 vectorization
+    # choices; the bufferized dump must carry the same records unchanged.
+    boundary = fm.load_module(IR_CHECKPOINT)
+    assert len(boundary.selections) == SELECTION_COUNTS["vectorization"]
+    assert {
+        (record.point_id, record.candidate_id, record.origin, record.policy)
+        for record in boundary.selections
+    } <= set(records)
+
+    # Every distribution choice targets the same yx=4x8/bb mesh.
+    assert all(
+        "mesh_yx_4x8_bb" in candidate_id
+        for point_id, candidate_id, _, _ in records
+        if point_id.startswith("distribution.")
+    )
 
 
 def test_generated_kernel_package_compiles(
