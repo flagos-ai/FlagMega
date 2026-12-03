@@ -22,6 +22,7 @@ from flagmega.runtime import load
 @pytest.mark.parametrize("noinline", [False, True])
 @pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_native_rotary_cache_across_complete_request_positions(tmp_path, decode, noinline, cached):
     fixture = json.loads((Path(__file__).resolve().parents[4] / "data" / "native_rotary_cache.json").read_text())
     capacity_tokens, width = fixture["tokens"], fixture["head_dim"]

@@ -159,6 +159,7 @@ def test_prepare_rejects_requested_residency_that_exceeds_register_file():
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_prepared_direct_c_launcher_executes_without_second_jit():
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

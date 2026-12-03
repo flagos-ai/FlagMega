@@ -12,6 +12,7 @@ from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module, ex
 @pytest.mark.parametrize("round_projection,round_weighted_output", [(False, False), (True, False), (False, True),
                                                                     (True, True)])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_down_device_respects_route_order_and_rounding(tmp_path, dtype, round_projection, round_weighted_output):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -24,6 +25,7 @@ def test_down_device_respects_route_order_and_rounding(tmp_path, dtype, round_pr
 
 @pytest.mark.parametrize("packed,distribution", [(False, "token_output"), (True, "token_output"), (True, None)])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_down_device_preserves_vector_and_output_sharding(tmp_path, packed, distribution):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -35,6 +37,7 @@ def test_down_device_preserves_vector_and_output_sharding(tmp_path, packed, dist
 
 @pytest.mark.parametrize("packed", [False, True])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_down_device_materializes_split_k_through_explicit_boxing(tmp_path, packed):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
@@ -46,6 +49,7 @@ def test_down_device_materializes_split_k_through_explicit_boxing(tmp_path, pack
 
 @pytest.mark.parametrize("tokens,hidden,intermediate", [(2, 35, 513), (0, 72, 40)])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_down_device_masks_tiles_and_empty_tokens(tmp_path, tokens, hidden, intermediate):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():

@@ -92,6 +92,7 @@ def _torch_cuda():
 
 @pytest.mark.parametrize("scope_nbytes", [4096, 6656])
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_scoped_pool_keeps_alignment_across_noinline_boundary(tmp_path, scope_nbytes):
     torch = _torch_cuda()
     module = _load_scope_module(tmp_path)
@@ -107,6 +108,7 @@ def test_scoped_pool_keeps_alignment_across_noinline_boundary(tmp_path, scope_nb
 
 
 @pytest.mark.gpu
+@pytest.mark.nvidia
 def test_scope_stride_does_not_invent_pointer_alignment(tmp_path):
     torch = _torch_cuda()
     module = _load_scope_module(tmp_path)
