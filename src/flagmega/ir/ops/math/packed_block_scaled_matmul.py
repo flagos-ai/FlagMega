@@ -27,7 +27,7 @@ from flagmega.ir.ops.math._block_scaled import (
     verify_block_scaled_precision_inputs,
 )
 from flagmega.ir.type_pattern import has_rank, is_tensor
-from flagmega.ir.types import VectorType
+from flagmega.ir.types import DType, VectorType
 
 
 @op_definition(
@@ -42,6 +42,8 @@ class PackedBlockScaledMatMul(OpDefinition):
     Weights retain scalar N rows; output_lanes packs result N only.
     Activation quantization and weight dequantization rounding have the same
     semantics as BlockScaledMatMul, applied to all physical K lane scalars.
+    ``output_data_type`` selects the result's scalar dtype exactly as on
+    BlockScaledMatMul; by default the result follows the activation dtype.
     """
     const_evaluable = True
     value = input_parameter(is_tensor() & has_rank(2))
@@ -53,6 +55,7 @@ class PackedBlockScaledMatMul(OpDefinition):
     k_vector = attribute_parameter()
     packed_layout = attribute_parameter(default="n_major_k_packed")
     weight_encoding = attribute_parameter(default=None)
+    output_data_type = attribute_parameter(default=None)
     output_lanes = attribute_parameter(default=())
     activation_quantization = attribute_parameter(default="dynamic_fp8")
     weight_dequant_dtype = attribute_parameter(default=None)
@@ -70,6 +73,8 @@ class PackedBlockScaledMatMul(OpDefinition):
         }
         if attrs.get("weight_encoding") is not None:
             result["weight_encoding"] = attrs["weight_encoding"]
+        if attrs.get("output_data_type") is not None:
+            result["output_data_type"] = DType(attrs["output_data_type"]).value
         if any(result[name] <= 0 for name in ("weight_block_n", "weight_block_k", "k_pack", "k_vector")):
             raise IRSchemaError("PackedBlockScaledMatMul block/vector sizes must be positive.")
         if result["packed_layout"] != "n_major_k_packed":
@@ -107,7 +112,8 @@ class PackedBlockScaledMatMul(OpDefinition):
         output_n = try_div_exactly(weight.shape[0], prod(lanes))
         if output_n is None:
             raise IRSchemaError("PackedBlockScaledMatMul N must be divisible by output_lanes.")
-        output = tensor_type(VectorType(value.dtype, lanes) if lanes else value.dtype,
+        scalar_dtype = DType(attrs["output_data_type"]) if attrs.get("output_data_type") else value.dtype
+        output = tensor_type(VectorType(scalar_dtype, lanes) if lanes else scalar_dtype,
                              (value.shape[0], output_n))
         scale_type = cls.weight_scale.type_of(inputs)
         placement = placement_of(value_type, weight_type, scale_type)
