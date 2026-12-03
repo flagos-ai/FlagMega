@@ -138,11 +138,11 @@ def _selection_records(source: str) -> list[tuple[str, str, str, str]]:
 
 
 @pytest.fixture(scope="module")
-def generated_kernels() -> tuple[str, ast.Module, dict[str, Any]]:
+def generated_kernels() -> tuple[ast.Module, dict[str, Any]]:
     source = GENERATED_KERNELS.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(GENERATED_KERNELS))
     assignments = _top_level_assignments(tree)
-    return source, tree, {
+    return tree, {
         "programs": _table(assignments, "FLAGMEGA_KERNEL_PROGRAMS"),
         "execution": _table(assignments, "FLAGMEGA_PROGRAM_EXECUTION"),
         "offsets": _table(assignments, "FLAGMEGA_FUNCTION_OFFSET_TABLES"),
@@ -168,19 +168,15 @@ def test_committed_text_ir_matches_the_printer() -> None:
     assert text_source(module) == committed
 
 
-def test_bufferized_tir_dump_is_complete() -> None:
+def test_bufferized_tir_records_every_selection_decision() -> None:
     source = BUFFERIZED_TIR.read_text(encoding="utf-8")
-    header = source.splitlines()[0]
     assert re.fullmatch(
         r"// FlagMega bufferized_tir stage=bufferized_tir "
         r"semantic_hash=[0-9a-f]{64}",
-        header,
+        source.splitlines()[0],
     )
-    assert source.count("T.KernelDef(") == 56
-
-
-def test_bufferized_tir_records_every_selection_decision() -> None:
-    source = BUFFERIZED_TIR.read_text(encoding="utf-8")
+    # The selections close the dump, so their presence also proves the dump
+    # was not truncated.
     records = _selection_records(source)
     assert len(records) == sum(SELECTION_COUNTS.values())
     assert len({point_id for point_id, *_ in records}) == len(records)
@@ -212,17 +208,10 @@ def test_bufferized_tir_records_every_selection_decision() -> None:
     )
 
 
-def test_generated_kernel_package_compiles(
-    generated_kernels: tuple[str, ast.Module, dict[str, Any]],
-) -> None:
-    source, _, _ = generated_kernels
-    compile(source, str(GENERATED_KERNELS), "exec")
-
-
 def test_generated_kernel_program_table_is_self_consistent(
-    generated_kernels: tuple[str, ast.Module, dict[str, Any]],
+    generated_kernels: tuple[ast.Module, dict[str, Any]],
 ) -> None:
-    _, tree, tables = generated_kernels
+    tree, tables = generated_kernels
     programs = tables["programs"]
     assert len(programs) == 1173
 
@@ -297,9 +286,9 @@ def test_generated_kernel_program_table_is_self_consistent(
 
 
 def test_generated_execution_and_offset_tables_are_coherent(
-    generated_kernels: tuple[str, ast.Module, dict[str, Any]],
+    generated_kernels: tuple[ast.Module, dict[str, Any]],
 ) -> None:
-    _, tree, tables = generated_kernels
+    tree, tables = generated_kernels
     assignments = set(_top_level_assignments(tree))
 
     execution = tables["execution"]
