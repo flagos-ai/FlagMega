@@ -1057,13 +1057,14 @@ def _block_fp8_call(raw) -> dict[str, object]:
                 or tuple(weight_abi["scalar_storage_strides"])[-1] != 1):
             raise CodegenError(f"{encoding} GEMV requires complete K{block_elements_k} blocks in contiguous "
                                "UINT8 rows and full local K.")
-    if encoding in (None, "Q8_0", "Q6_K"):
-        weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
-    else:
-        bytes_per_block = 136 if encoding == "IQ4_XS" else 144
+    elif encoding is not None:
         if global_k_size % 256:
             raise CodegenError("Native GGUF quantized GEMV requires K divisible by 256.")
-        weight_row = f"({global_n}) * ({global_k_size} // 256) * {bytes_per_block}"
+        if value_domain["capacity"] != global_k_size:
+            # The packed kernel walks whole GGUF blocks from K = 0.
+            raise CodegenError("Native GGUF quantized GEMV requires an unsharded K axis.")
+    # Each UINT8 row of a native GGUF weight holds one output row's packed blocks.
+    weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
     scale_row = emit_global_scalar_offset(
         scale_abi,
         (f"({global_n}) // {block_n}", f"({value_domain['global_scalar']}) // {block_k}"),
