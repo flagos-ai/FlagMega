@@ -36,7 +36,7 @@ from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
-from flagmega.targets import target_names
+from flagmega.targets import TARGET_BACKENDS, target_names
 from flagmega.runtime import load as load_runtime
 
 CLI_SCHEMA = "flagmega.cli/v1"
@@ -169,6 +169,11 @@ def _codegen_option(parser: argparse.ArgumentParser) -> None:
 def _compiler_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", choices=target_names(), default="nvidia-sm90")
     parser.add_argument(
+        "--target-backend",
+        choices=TARGET_BACKENDS,
+        help="Graph backend of the target (default: the target's own; FTT on AMD, Iluvatar and SM90, NTT on SM120)",
+    )
+    parser.add_argument(
         "--placement",
         type=parse_placement,
         help="Physical placement, for example cyx=4x8x16/cbb",
@@ -207,6 +212,7 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
 def _options(args: argparse.Namespace) -> CompileOptions:
     return CompileOptions(
         target=args.target,
+        target_backend=getattr(args, "target_backend", None),
         emit_every_stage=bool(args.emit_every_stage),
         require_review=bool(args.require_review),
         work_dir=None if args.work_dir is None else Path(args.work_dir),

@@ -44,7 +44,7 @@ class Compiler:
             raise StageError("Dump flags require CompileOptions.work_dir (CLI: --work-dir).")
         # Registry entries are shared, while the selected policies and codegen
         # options belong to one compiler invocation.
-        self.target = copy(get_target(self.options.target))
+        self.target = copy(get_target(self.options.target, self.options.target_backend))
         if self.options.placement is not None:
             configure = getattr(self.target, "with_placement", None)
             if configure is None:
