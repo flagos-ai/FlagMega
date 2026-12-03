@@ -149,7 +149,7 @@ def generated_kernels() -> tuple[ast.Module, dict[str, Any]]:
     }
 
 
-def test_ir_checkpoint_verifies_at_its_recorded_stage() -> None:
+def test_committed_text_ir_matches_the_printer() -> None:
     # The checkpoint is tracked example content, so loading it is trusted.
     module = fm.load_module(
         IR_CHECKPOINT,
@@ -157,12 +157,6 @@ def test_ir_checkpoint_verifies_at_its_recorded_stage() -> None:
         expected_dialect="high_level",
     )
     assert module.entry == "main"
-    assert module.nodes
-    assert module.functions
-
-
-def test_committed_text_ir_matches_the_printer() -> None:
-    module = fm.load_module(IR_CHECKPOINT)
     committed = TEXT_IR.read_text(encoding="utf-8")
     assert committed
     assert text_source(module) == committed

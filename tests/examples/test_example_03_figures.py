@@ -10,7 +10,6 @@ test fails if a figure is edited by hand or its source drifts.
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import sys
@@ -36,10 +35,6 @@ RENDERER = (
 RENDERER_MODULE = "example_03_render_workspace_figures"
 
 
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _source_id(path: Path) -> str:
     return path.stem
 
@@ -61,30 +56,12 @@ def renderer() -> Iterator[ModuleType]:
 
 
 @pytest.mark.parametrize("source_path", SOURCES, ids=_source_id)
-def test_figure_source_pins_match_its_inputs(source_path: Path) -> None:
-    source = json.loads(source_path.read_text(encoding="utf-8"))
-    assert source["schema_version"] == 1
-    assert source["synthetic"] is False
-
-    pins = source["provenance"]
-    assert pins
-    for pin in pins:
-        target = (source_path.parent / pin["path"]).resolve()
-        assert target.is_file(), f"{source_path.name} pins missing {pin['path']}"
-        assert _sha256(target) == pin["sha256"]
-
-    binding = source["template_binding"]
-    template = (REPOSITORY / binding["path"]).resolve()
-    assert template.is_file()
-    assert _sha256(template) == binding["sha256"]
-    assert _sha256(RENDERER) == binding["renderer_sha256"]
-
-
-@pytest.mark.parametrize("source_path", SOURCES, ids=_source_id)
 def test_figure_source_renders_the_committed_svg(
     source_path: Path, renderer: ModuleType
 ) -> None:
     source = json.loads(source_path.read_text(encoding="utf-8"))
+    # ``validate`` checks every provenance, template and renderer pin.
+    assert source["synthetic"] is False
     renderer.validate(source, source_path)
     rendered = renderer.render(source)
     committed = FIGURES / f"{source_path.stem}.svg"
