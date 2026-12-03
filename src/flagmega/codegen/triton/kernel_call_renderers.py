@@ -1170,8 +1170,8 @@ def _scaled_accumulation_mode(raw, activation_quantization, block_k):
 
 
 _MATMUL_GLU_LOCALS = (
-    "linear_row", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "up_weight_rows", "scale_rows",
-    "destination_offsets", "glu_gate", "glu_up",
+    "linear_row", "local_n_tile", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "up_weight_rows",
+    "scale_rows", "destination_offsets", "glu_gate", "glu_up",
 )
 
 

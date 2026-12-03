@@ -180,15 +180,22 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # The split count is a property of the attention work (context geometry and
     # the GQA group), not of the mesh shape; the mesh only says which split
     # counts are expressible.
-    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if backend_for(module) == "ntt" else _ftt_decompose_paged_attention_rule
-    paged_attention_split_plan = _ntt_paged_attention_split_plan if backend_for(module) == "ntt" else _ftt_paged_attention_split_plan
-    paged_attention_work = _ntt_paged_attention_work if backend_for(module) == "ntt" else _ftt_paged_attention_work
+    ntt = backend_for(module) == "ntt"
+    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if ntt else _ftt_decompose_paged_attention_rule
+    paged_attention_split_plan = _ntt_paged_attention_split_plan if ntt else _ftt_paged_attention_split_plan
+    paged_attention_work = _ntt_paged_attention_work if ntt else _ftt_paged_attention_work
     work = paged_attention_work(module)
     if work is None:
         # No paged attention in this module, so there is no attention work to
         # plan a split for and the rule would match nothing.
         return module
-    split_axis, split_count = paged_attention_split_plan(target.distributed_placements(module), work)
+    # A PyNTT target may choose the split axis itself (e.g. RDNA keeps decode
+    # attention heads shardable); it falls back to the workload plan.
+    target_plan = getattr(target, "paged_attention_split_plan", None) if ntt else None
+    if target_plan is not None:
+        split_axis, split_count = target_plan(module, work)
+    else:
+        split_axis, split_count = paged_attention_split_plan(target.distributed_placements(module), work)
     return DataflowRewriter((decompose_paged_attention_rule(split_axis, split_count), )).rewrite(module)
 
 
@@ -289,7 +296,8 @@ register_stage(
         "decompose-gdn",
         "shape_buckets_bound",
         "decomposed",
-        lambda module, _target: decompose_complex_ops(module),
+        lambda module, target: decompose_complex_ops(
+            module, interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True)),
         compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
     ))
 register_stage(
