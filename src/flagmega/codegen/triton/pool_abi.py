@@ -56,6 +56,29 @@ def is_runtime_pool_space(space) -> bool:
     return space.allocation_scope.value != "external" and space.kind != "shared"
 
 
+# Per-block pool stride padding on AMD. With a stride that is a multiple of
+# 4 KiB every block's private frame starts at the same offset within a 4 KiB
+# page, so the blocks of a persistent megakernel hit the same DRAM channels at
+# once (partition camping). Qwen3.8-27B IQ4 on a W7900 (192 blocks, 12,288-byte
+# frames) decoded 2.4% slower than with 12,544-byte frames. The padding keeps
+# the 256-byte frame alignment.
+AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES = 256
+
+
+def block_scope_stride(module: IRModule, scope: MemorySharingScope, scope_nbytes: int) -> int:
+    """The byte stride between the per-block frames of one replicated pool."""
+
+    template_target = module.metadata.get("codegen_template_target") or {}
+    if (
+        scope is MemorySharingScope.BLOCK
+        and scope_nbytes > 0
+        and scope_nbytes % 4096 == 0
+        and template_target.get("platform") == "amd"
+    ):
+        return scope_nbytes + AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES
+    return scope_nbytes
+
+
 def emit_pool_scope_base(pool: Mapping[str, object], argument: str) -> str:
     """Select the current physical scope from one replicated byte pool."""
 
@@ -84,6 +107,8 @@ def emit_pool_scope_base(pool: Mapping[str, object], argument: str) -> str:
 
 
 __all__ = [
+    "AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES",
+    "block_scope_stride",
     "emit_pool_scope_base",
     "is_runtime_pool_space",
     "memory_scope_count",

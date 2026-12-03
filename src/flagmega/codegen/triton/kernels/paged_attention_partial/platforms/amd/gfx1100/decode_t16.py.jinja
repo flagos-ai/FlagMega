@@ -4,6 +4,7 @@
     partial is latency-bound on the block-id -> K/V chain. #}
 {% set paged_attention_partial_variant = "decode_t16" %}
 {% set paged_attention_partial_issue_value_with_key = true %}
+{% set paged_attention_partial_issue_loads_after_score = true %}
 {% set paged_attention_partial_per_row_softmax = true %}
 {% set paged_attention_partial_unmasked_tiles = true %}
 {% set paged_attention_partial_prefetch_block_ids = true %}

@@ -39,7 +39,9 @@ def test_gfx1100_tile_loads_are_unmasked_and_block_ids_load_one_tile_ahead():
     assert "physical_block = next_physical_block" in loop
     # The next tile's block ids are requested while this tile's loads are in flight.
     assert loop.index("value_value = tl.load(") < loop.index("next_physical_block = tl.load(")
-    assert loop.index("next_physical_block = tl.load(") < loop.index("if online_bf16:")
+    # Both loads follow the QK score and precede the softmax math.
+    assert loop.index("score = tl.sum(") < loop.index("value_value = tl.load(")
+    assert loop.index("next_physical_block = tl.load(") < loop.index("probability = tl.where(")
 
 
 @pytest.mark.parametrize(

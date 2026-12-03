@@ -34,7 +34,7 @@ def test_amd_decode_t16_renders_per_row_state(arch):
     # No reduction over the token axis inside the loop; the rows merge once after it.
     body = loop[:loop.index("running_max = tl.max(row_max")]
     assert "tl.max(" not in body and "axis=0" not in body
-    assert body.index("value_value = tl.load(") < body.index("score = tl.sum(")
+    assert body.index("score = tl.sum(") < body.index("value_value = tl.load(") < body.index("probability = tl.where(")
 
 
 def test_generic_decode_t16_keeps_shared_running_state():
