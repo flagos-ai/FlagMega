@@ -1,0 +1,124 @@
+# Stages
+
+A stage is a named, verified transformation with a declared input state and output state.
+`flagmega stage <name>` runs exactly one; `--stop-after <name>` stops a full compile at its
+output; `--stop-after <output-state>` names the same boundary by state.
+
+There are 46 registered stages. Three aliases map older spellings onto current names:
+
+| Alias | Stage |
+| --- | --- |
+| `form-qkv-rope-with-cache` | `decompose-gdn` |
+| `fuse-gather-reduce-add-norm-apply` | `fuse-distributed-ops` |
+| `fuse-gather-reduce-norm-apply` | `fuse-distributed-ops` |
+
+## Table
+
+States are shown as `input → output`. The order below follows the main pipeline; a target
+extension can insert a stage on a branch (marked **ext**).
+
+### Import and graph preparation
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `bind-shape-buckets` | `imported → shape_buckets_bound` | Specialize declared shape buckets. |
+| `decompose-gdn` | `shape_buckets_bound → decomposed` | Lower gated delta-net blocks. |
+| `insert-iq4-q8-preparation` **(ext)** | `decomposed → iq4_q8_prepared` | Prepare IQ4 weights / Q8 activations for the quantized path. |
+| `hoist-call-invariants` | `decomposed → call_invariants_hoisted` | Hoist call-invariant expressions. |
+
+### Vectorization and packing
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `propose-vectorization` | `call_invariants_hoisted → vectorization_candidates` | Propose lane geometries. |
+| `apply-vectorization` | `vectorization_candidates → vectorized` | Commit the chosen vectorization. |
+| `propose-packing` | `vectorized → packing_candidates` | Propose packed weight/activation layouts. |
+| `apply-packing` | `packing_candidates → packed` | Commit packing. |
+| `propagate-function-boundary-layouts` | `packed → boundary_layout_propagated` | Propagate layouts across function boundaries. |
+| `post-function-boundary-pack-propagation` | `boundary_layout_propagated → boundary_layout_cleaned` | Clean up boundaries after packing. |
+
+### Norm statistics and attention decomposition
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `thread-norm-stats` | `boundary_layout_cleaned → stats_threaded` | Thread norm statistics through functions. |
+| `decompose-paged-attention` | `stats_threaded → attention_decomposed` | Decompose paged attention. |
+| `form-add-norm-stats` | `attention_decomposed → stats_combined` | Combine add + norm statistics. |
+
+### Distribution
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `remove-unused-functions` | `stats_combined → unused_functions_removed` | Drop unreachable functions. |
+| `pre-distribution-freeze` | `unused_functions_removed → distribution_constants_frozen` | Freeze constants needed by distribution. |
+| `propose-distribution` | `distribution_constants_frozen → distribution_candidates` | Propose SBP/placement candidates. |
+| `auto-distributed` | `distribution_candidates → distributed` | Commit a distribution. |
+| `post-distribution-thaw` | `distributed → distribution_constants_open` | Reopen constants after distribution. |
+| `fold-materialized-packed-qkv-combine` | `distribution_constants_open → qkv_combine_folded` | Fold the packed QKV combine. |
+| `lower-packed-qkv-combine` | `qkv_combine_folded → qkv_combine_lowered` | Lower the combined QKV path. |
+| `sink-norm-stats-boxing` | `qkv_combine_lowered → norm_stats_boxing_sunk` | Sink norm-stat boxing. |
+| `propagate-post-auto-distributed-function-boundary-layouts` | `norm_stats_boxing_sunk → distributed_boundary_layout_propagated` | Propagate layouts after distribution. |
+| `finalize-norm-stats-bindings` | `distributed_boundary_layout_propagated → norm_bindings_finalized` | Finalize norm-stat bindings. |
+| `sink-finalized-norm-stats-boxing` | `norm_bindings_finalized → finalized_norm_stats_boxing_sunk` | Sink the finalized boxing. |
+| `lower-add-norm-stats` | `finalized_norm_stats_boxing_sunk → add_norm_stats_lowered` | Lower add + norm statistics. |
+| `lower-vectorization-contracts` | `add_norm_stats_lowered → vector_contracts_lowered` | Lower vectorization contracts. |
+| `fuse-attention-gate` | `vector_contracts_lowered → attention_gate_fused` | Fuse the attention gate. |
+| `fuse-norm-stats-apply` | `attention_gate_fused → fused_norm` | Fuse norm-stat application. |
+
+### Constants and distributed-op fusion
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `constant-cse` | `fused_norm → canonical_constants` | Deduplicate constants. |
+| `lift-constant-parameters` | `canonical_constants → constant_parameters_lifted` | Lift provable constant parameters to callers. |
+| `freeze-constants` | `constant_parameters_lifted → frozen_constants` | Freeze constant islands. |
+| `fuse-distributed-ops` | `frozen_constants → distributed_ops_fused` | Fuse distributed ops, including the paged-attention gated combine. |
+| `lower-tuple-boxing` | `distributed_ops_fused → tuple_boxing_lowered` | Lower tuple boxing. |
+
+### TIR
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `propose-tir` | `tuple_boxing_lowered → selected_tir_variants` | Propose TIR variants. |
+| `lower-tir` | `selected_tir_variants → selected_tir` | Lower the selected graph to TIR. |
+| `canonicalize-packed-qkv-weights` | `selected_tir → canonicalized_tir` | Canonicalize packed QKV weights. |
+| `plan-tir-alignments` | `canonicalized_tir → aligned_tir` | Plan TIR alignments. |
+| `lower-tensor-subspans` | `aligned_tir → tensor_subspans_lowered` | Lower tensor subspans. |
+| `propose-microkernels` | `tensor_subspans_lowered → microkernel_candidates` | Propose microkernels. |
+| `select-microkernels` | `microkernel_candidates → selected_microkernels` | Select microkernels. |
+| `finalize-tir-package` | `selected_microkernels → packaged_tir` | Finalize the TIR package. |
+
+### Memory and scheduling
+
+| Stage | States | Purpose |
+| --- | --- | --- |
+| `plan-function-memory` | `packaged_tir → memory_placed_tir` | Place function memory. |
+| `bufferize` | `memory_placed_tir → allocated_tir` | Allocate buffers and offsets. |
+| `materialize-execution-functions` | `allocated_tir → scheduled_tir` | Materialize execution functions. |
+| `plan-memory-synchronization` | `scheduled_tir → synchronized_tir` | Plan synchronization. |
+| `lower-transfer-pipeline-regions` | `synchronized_tir → bufferized_tir` | Lower transfer pipelines; the module is now executable-ready. |
+
+## Boundaries that matter most
+
+| Boundary | Why stop there |
+| --- | --- |
+| `propose-distribution` / `distribution_candidates` | Choosing a distribution before it is committed. |
+| `propose-vectorization`, `propose-packing` | Choosing a lane geometry or packed layout. |
+| `lift-constant-parameters` | Editing ordinary Python constant expressions before they freeze. |
+| `propose-tir` / `selected_tir_variants` | Choosing a TIR implementation. |
+| `propose-microkernels` and `select-microkernels` | Choosing a microkernel. |
+| `bufferize` | Changing allocation policy (resume before this stage). |
+
+## What a stage is not
+
+- It is not a pass. A stage can contain multiple functional passes under a `PassManager`.
+- It is not a checkpoint format. The checkpoint is the emitted Python IR; a stage is the
+  transform that produced it.
+- It is not optional in a full compile. `compile` runs the groups in order; `stage` runs one
+  step out of order for a deliberate edit.
+
+## Next
+
+- [CLI reference](cli.md) — `stage`, `--stop-after`, and `--decisions`.
+- [Pipeline](../concepts/pipeline.md) — the reading map and the guarantees.
+- [Edit and resume](../guides/edit-and-resume.md) — using a boundary in practice.

@@ -30,7 +30,7 @@ fed rather than to minimise FLOPs.
   want to reproduce the reference comparison.
 
 Install the NVIDIA build of FlagTree with TLE following the
-[installation guide](../../../README.md#install), then install FlagMega with the
+[installation guide](../../../docs/start/installation.md), then install FlagMega with the
 GGUF extra:
 
 ```sh
@@ -214,3 +214,10 @@ report of the round that produced them.
   against a sequential decode-1 reference on this implementation.
 - The multi-token path is numerically exact against sequential decode-1 on every row, but it is not
   bitwise identical to llama.cpp.
+
+## Next
+
+- [Examples index](../../README.md) — the other tutorials and how to choose one.
+- [Benchmarking](../../../docs/guides/benchmarking.md) — the method this report follows.
+- [Artifacts](../../../docs/guides/artifacts.md) — verification, layout, and provenance.
+- [Serving](../../../docs/guides/serving.md) — run a compiled artifact as a chat session.

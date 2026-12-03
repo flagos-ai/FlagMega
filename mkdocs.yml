@@ -1,0 +1,97 @@
+site_name: FlagMega
+site_description: A staged model compiler and runtime for FlagTree — with an IR you can stop, edit, and resume.
+repo_url: https://github.com/flagos-ai/FlagMega
+repo_name: flagos-ai/FlagMega
+edit_uri: edit/main/docs/
+docs_dir: docs
+copyright: Apache License 2.0 · FlagOS Contributors
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - content.code.copy
+    - content.action.edit
+    - search.highlight
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: README.md
+  - Start:
+      - Installation: start/installation.md
+      - Quickstart: start/quickstart.md
+      - First model: start/first-model.md
+  - Concepts:
+      - Pipeline: concepts/pipeline.md
+      - IR: concepts/ir.md
+      - Targets: concepts/targets.md
+      - Numerical contracts: concepts/numerical-contracts.md
+  - Guides:
+      - Import: guides/import.md
+      - Edit and resume: guides/edit-and-resume.md
+      - Artifacts: guides/artifacts.md
+      - Serving: guides/serving.md
+      - Benchmarking: guides/benchmarking.md
+      - Distributed: guides/distributed.md
+  - Agents:
+      - Agent guide: agents/README.md
+      - Prompt library: agents/prompts.md
+      - Developer skill: agents/skill.md
+  - Reference:
+      - CLI: reference/cli.md
+      - Stages: reference/stages.md
+      - Artifact format: reference/artifact-format.md
+      - Environment: reference/environment.md
+  - Community:
+      - QQ group: community/qq.md
+  - Help:
+      - FAQ: faq.md
+      - Troubleshooting: troubleshooting.md
+  - Internals:
+      - Compiler contracts: internals/compiler-contracts.md
+      - Kernel families: internals/kernels.md
+  - Contributing: https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md
+  - 中文 README: https://github.com/flagos-ai/FlagMega/blob/main/README.zh-CN.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/flagos-ai/FlagMega
