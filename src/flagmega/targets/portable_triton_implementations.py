@@ -2247,4 +2247,45 @@ def portable_triton_implementation_model(
     return _StandaloneAwareImplementationModel(implementations, preferences, "nvidia-sm90/v45")
 
 
-__all__ = ["portable_triton_implementation_model"]
+# Block-scaled FP8 MMA variants that have kernel templates only on some
+# platforms (today NVIDIA SM90). Targets that report fp8_mma elsewhere would
+# otherwise select them and fail when no template renders the call.
+PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))
+
+
+def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str,
+                                architecture: str) -> TritonImplementationModel:
+    """Drop the FP8 MMA variants no Triton template renders on this platform.
+
+    Every selected TIR call renders kernels/<family>/<variant>, so such an
+    implementation can never emit code here; dropping it lets selection fall
+    back to the SIMT variant. Other implementations are left untouched: some
+    families render through dedicated templates outside that naming scheme.
+    """
+    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+    from flagmega.errors import CodegenError
+
+    registry = TritonTemplateRegistry()
+    dropped = set()
+    for implementation in model.implementations:
+        if (implementation.family, implementation.variant) not in PLATFORM_TEMPLATED_FP8_MMA:
+            continue
+        try:
+            registry.resolve(KernelTemplateSpec(implementation.family, implementation.variant, platform, architecture))
+        except CodegenError:
+            dropped.add(implementation.id)
+    if not dropped:
+        return model
+    return replace(
+        model,
+        implementations=tuple(value for value in model.implementations if value.id not in dropped),
+        preferences={family: tuple(value for value in ids if value not in dropped)
+                     for family, ids in model.preferences.items()},
+    )
+
+
+__all__ = [
+    "PLATFORM_TEMPLATED_FP8_MMA",
+    "portable_triton_implementation_model",
+    "without_untemplated_fp8_mma",
+]

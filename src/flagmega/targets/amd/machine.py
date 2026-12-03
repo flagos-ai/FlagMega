@@ -43,6 +43,7 @@ from flagmega.passes.auto_distributed.reshard_cost import (
 
 # T0 placeholders — reused from the NVIDIA machine until RDNA policies land.
 from flagmega.targets.portable_triton_implementations import (
+    without_untemplated_fp8_mma,
     portable_triton_implementation_model as _placeholder_implementation_model,
 )
 from flagmega.targets.nvidia.memory import (
@@ -167,7 +168,8 @@ class _AmdRdnaMachine:
             if supplied is not None
             else self._implementation_model
             if self._implementation_model is not None
-            else _placeholder_implementation_model()
+            else without_untemplated_fp8_mma(_placeholder_implementation_model(), self.codegen_platform,
+                                             self.codegen_architecture)
         )
 
         def _cap_cooperative_warps(impl):
