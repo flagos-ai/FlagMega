@@ -110,6 +110,7 @@ class PreparedKernel:
         self._global_scratch = _prepare_global_scratch(compiled_kernel, self._arguments, self.grid,
                                                      allocation_device=allocation_device)
         self._scratch_stream = None
+        self._launch_admission = _rdna_launch_admission(compiled_kernel, self.grid, allocation_device)
         if len(set(self._dynamic_indices)) != len(self._dynamic_indices):
             raise RuntimeContractError("Prepared dynamic argument indices must be unique.")
         if any(value < 0 or value >= len(self._arguments) for value in self._dynamic_indices):
@@ -145,6 +146,7 @@ class PreparedKernel:
             "resident_shared_memory_bytes": shared * self.contract.resident_blocks_per_sm,
             "global_scratch_bytes": 0 if self._global_scratch is None else self._global_scratch.nbytes,
             "cooperative_grid": bool(getattr(compiled.metadata, "launch_cooperative_grid", False)),
+            **({} if self._launch_admission is None else self._launch_admission.report),
             "grid": list(self.grid),
             **({} if self.contract.diagnostic_resources is None
                else self.contract.diagnostic_resources.policy_report),
@@ -384,6 +386,26 @@ def prepare_compiled_kernel(
     _validate_resources(compiled, contract, normalized_grid)
     return PreparedKernel(compiled, arguments, dynamic_argument_indices, grid=normalized_grid,
                           contract=contract, allocation_device=allocation_device)
+
+
+def _rdna_launch_admission(compiled, grid, allocation_device):
+    """Choose HIP cooperative admission or a proven-resident ordinary launch on RDNA."""
+    from flagmega.runtime.amd_launch import rdna_resident_launch
+
+    if not getattr(compiled.metadata, "launch_cooperative_grid", False):
+        return None
+    import torch
+
+    if not torch.version.hip:
+        return None
+    launcher = compiled.run  # materializes the module and function handle
+    device = allocation_device if allocation_device is not None else torch.cuda.current_device()
+    admission = rdna_resident_launch(compiled, grid, device)
+    if admission is not None:
+        # The launcher reads this flag at each call; the prepared global scratch
+        # holding the barrier counter is already zeroed and phase-safe.
+        launcher.launch_cooperative_grid = not admission.ordinary_launch
+    return admission
 
 
 def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,)) -> None:
