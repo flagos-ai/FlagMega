@@ -8,6 +8,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.ir.bufferization import BufferPlan
+from tests.devices import is_nvidia_sm90
 
 
 def graph(*, nested=False):
@@ -57,7 +58,7 @@ def test_readonly_result_is_bound_to_rdata(level, nested):
 @pytest.mark.gpu
 def test_readonly_result_executes_with_real_constant_bytes(tmp_path, level, nested):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime

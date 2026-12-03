@@ -23,6 +23,7 @@ from flagmega.runtime.program_dag import verify_joint_resources
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.test_kernel_programs import compile_programs, import_source
+from tests.devices import is_nvidia_sm90
 
 
 def compile_fork_join(*, common_prefix=False):
@@ -198,7 +199,7 @@ def test_joint_residency_rejects_unproved_subpartition_packing():
 @pytest.mark.gpu
 def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     module = compile_programs(packed=True, dependencies=((), ()))
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
@@ -262,7 +263,7 @@ def test_device_program_dag_matches_independent_fp64_and_captures(tmp_path):
 @pytest.mark.gpu
 def test_device_program_dag_fork_join_orders_repeated_captured_requests(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     runtime = load(
         write_artifact(compile_fork_join(), tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

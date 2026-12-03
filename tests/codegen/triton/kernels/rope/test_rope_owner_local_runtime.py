@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("lanes", [1, 8])
@@ -15,7 +16,7 @@ from flagmega.runtime import load
 @pytest.mark.gpu
 def test_rope_preserves_head_dim_shards_without_cross_owner_reads(tmp_path, lanes, rotary):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     mesh = fm.Placement((2, 4), "yx", "bb")
     broad = fm.SBP.broadcast()

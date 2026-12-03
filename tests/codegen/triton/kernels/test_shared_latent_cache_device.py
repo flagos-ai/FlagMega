@@ -11,6 +11,7 @@ from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig, create_paged_attention_state
 from tests.ir.ops.nn.test_update_paged_attention_kv_cache_pair import state_arguments
 from tests.ir.ops.nn._shared_latent_cache_fixtures import SharedModule, physical
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize(
@@ -28,7 +29,7 @@ from tests.ir.ops.nn._shared_latent_cache_fixtures import SharedModule, physical
 @pytest.mark.gpu
 def test_shared_field_writes_preserve_all_cache_bytes_and_epoch(tmp_path, lanes, layout, split_axis, cyclic, heads,
                                                                 advance, reusable):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     config = PagedAttentionStateConfig(3, heads, 32, block_size=16, num_blocks=4)
     mesh = fm.Placement((2, 2), "yx", "bb")

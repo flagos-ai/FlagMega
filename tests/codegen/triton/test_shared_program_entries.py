@@ -11,6 +11,7 @@ from flagmega.errors import ArtifactError
 from flagmega.runtime.kernel_programs import verified_kernel_programs
 from tests.codegen.triton.test_function_programs import compile_repeated_stages
 from tests.codegen.triton.test_kernel_programs import import_source
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("packed", [False, True])
@@ -125,7 +126,7 @@ def test_entry_identity_preserves_the_position_of_device_fences():
 @pytest.mark.gpu
 def test_device_shared_pool_records_select_distinct_weights_and_rebind_inputs(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load

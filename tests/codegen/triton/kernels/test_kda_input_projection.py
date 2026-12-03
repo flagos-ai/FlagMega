@@ -13,6 +13,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 
 from tests.ir.ops.nn.test_kda_input_projection import graph
+from tests.devices import is_nvidia_sm90
 
 
 def test_injected_catalog_preserves_nvmma_alignment():
@@ -56,7 +57,7 @@ def test_normal_codegen_declares_storage_and_descriptor_abi(tmp_path, k, variant
 def test_real_artifact_six_results_and_guards(tmp_path, k, heads, width, rank_f, rank_g, packed, resident):
     import torch
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     lanes = ((2, 4), (4, ), (), (), (8, ), (2, 4)) if packed else ((), ) * 6
     module = Compiler().compile(
@@ -109,7 +110,7 @@ def test_real_artifact_six_results_and_guards(tmp_path, k, heads, width, rank_f,
 def test_reusable_projection_rebinds_six_weights_and_intermediate_activation(tmp_path):
     import torch
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     placement = fm.Placement((8, 16), "yx", "bb")
     builder = fm.IRBuilder(dialect="distributed", stage="frozen_constants",

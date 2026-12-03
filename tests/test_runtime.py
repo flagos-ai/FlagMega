@@ -12,6 +12,7 @@ from flagmega.errors import RuntimeContractError
 from flagmega import ir as fm
 from flagmega.options import CompileOptions
 from flagmega.runtime import PreparedKernel, ResourceContract, load, prepare_jit_kernel
+from tests.devices import is_nvidia_sm90
 
 
 class _Metadata:
@@ -207,7 +208,7 @@ def test_nvidia_tir_artifact_loads_without_device(tmp_path, target):
 @pytest.mark.gpu
 def test_executable_artifact_load_prepare_run_into_on_h800(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required for the executable artifact integration test")
     compiled = Compiler().compile(_add_module()).module
     artifact = write_artifact(

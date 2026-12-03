@@ -9,6 +9,7 @@ from flagmega.compiler import Compiler
 from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetStateConfig
 from flagmega.passes.functions import FunctionStage, outline_function_stages
 from flagmega.passes.functions import function_nodes
+from tests.devices import is_nvidia_sm90
 
 
 def reference_view_graph(*, single_effect=False):
@@ -78,7 +79,7 @@ def test_one_effect_stage_returning_a_tuple_keeps_reference_view_identity():
 @pytest.mark.gpu
 def test_device_state_views_preserve_ordered_updates(tmp_path, single_effect):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.ir.ops.nn._gdn_state import create_gdn_state

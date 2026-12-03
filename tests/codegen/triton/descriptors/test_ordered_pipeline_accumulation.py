@@ -14,6 +14,7 @@ from flagmega.ir import DType
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
 from .conftest import _packed_descriptor_pipeline_module
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("identity,block_k", [
@@ -24,7 +25,7 @@ from .conftest import _packed_descriptor_pipeline_module
 @pytest.mark.gpu
 def test_ordered_pipeline_preserves_mma_bits_across_slots(tmp_path, identity, block_k):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     generator = torch.Generator().manual_seed(467)
     k = n = 2048

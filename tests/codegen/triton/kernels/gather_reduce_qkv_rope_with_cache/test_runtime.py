@@ -13,6 +13,7 @@ from flagmega.evaluator import create_paged_attention_state
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 from tests.passes.test_fuse_qkv_statistics import qkv_statistics_graph
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("head_dim", [64, 256])
@@ -65,7 +66,7 @@ def test_fp32_partial_storage_rounds_materialized_bf16_before_all_consumers(tmp_
 def test_compact_partial_qkv_query_cache_and_publication(tmp_path, head_dim, rotary_dim, use_mean, heads_tuple,
                                                          partial_dtype="bfloat16"):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     source, config = qkv_statistics_graph(head_dim=head_dim, rotary_dim=rotary_dim, use_mean=use_mean,
                                           heads_tuple=heads_tuple, partial_dtype=partial_dtype)

@@ -11,6 +11,7 @@ from flagmega.evaluator import create_paged_attention_state
 from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
+from tests.devices import is_nvidia_sm90
 
 
 def _module(round_before_scale, rotary_dim, head_dim):
@@ -69,7 +70,7 @@ def _module(round_before_scale, rotary_dim, head_dim):
 @pytest.mark.gpu
 def test_fused_qkv_preserves_bf16_norm_and_rotary_results(tmp_path, rotary_dim, round_before_scale):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     head_dim = 64
     source, config = _module(round_before_scale, rotary_dim, head_dim)

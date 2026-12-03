@@ -17,6 +17,7 @@ from flagmega.targets import NvidiaSm90Target
 from flagmega.targets.nvidia.sparse_experts import sparse_experts_cooperative_implementations
 
 from tests.codegen.triton.kernels.sparse_experts.test_wgmma_runtime import expert_module
+from tests.devices import is_nvidia_sm90
 
 IDENTITY = "tir.sparse_experts_gate_up.cooperative_wgmma"
 
@@ -224,7 +225,7 @@ def stage_values(torch, graph):
 @pytest.mark.gpu
 def test_cooperative_complete_stage_bitwise(tmp_path, tokens, routes, rows, reduction, packed, warps, distributed):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule

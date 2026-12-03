@@ -13,6 +13,7 @@ from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 from tests.codegen.triton.kernels.mhc.test_cooperative_stream_fma import distributed_module
 from tests.ir.ops.nn.test_mhc_ordered_projection import module
 from tests.codegen.triton.kernels.mhc._independent_pre_fixture import compile_graph
+from tests.devices import is_nvidia_sm90
 
 root = Path(__file__).resolve().parent
 
@@ -30,7 +31,7 @@ root = Path(__file__).resolve().parent
 )
 @pytest.mark.gpu
 def test_independent_pre_preserves_complete_outputs(tmp_path, ctas, tokens, hc, hidden, splits, reduction, collapse):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90")
     mesh = fm.Placement((8, 16) if ctas == 128 else (1, 1), "yx", "bb")
     builder = distributed_module if ctas == 128 else module

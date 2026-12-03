@@ -12,6 +12,7 @@ from flagmega.compiler import Compiler
 from flagmega.runtime import load
 
 from tests.ir.ops.primitive_helpers import primitive_module
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("operation,attrs", [
@@ -21,7 +22,7 @@ from tests.ir.ops.primitive_helpers import primitive_module
 @pytest.mark.parametrize("lanes", ((), (2, 4)))
 @pytest.mark.gpu
 def test_fp8_slice_and_integral_pad_execute_without_integer_fp8_cast(tmp_path, operation, attrs, lanes):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     kind = fm.tensor_type(fm.vector_type("float8_e4m3fn", lanes) if lanes else "float8_e4m3fn", (3, 257))
     graph = replace(primitive_module(fm.get_definition("tensors." + operation), (kind, ), **attrs),

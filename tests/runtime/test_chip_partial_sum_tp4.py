@@ -11,6 +11,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.fixture(scope="module")
@@ -20,7 +21,7 @@ def device_group():
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     dist.init_process_group("gloo")
     yield device

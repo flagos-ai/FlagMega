@@ -6,13 +6,14 @@ from dataclasses import replace
 
 import pytest
 from flagmega import ir as fm
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("lanes", [(), (8, ), (2, 4)])
 @pytest.mark.gpu
 def test_private_concat_reshape_repartition_publishes_exact_bytes(tmp_path, lanes):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

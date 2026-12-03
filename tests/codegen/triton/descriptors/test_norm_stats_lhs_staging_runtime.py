@@ -11,6 +11,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 BASE = "tir.dense_matmul.packed_tensor_descriptor_table_smem_pipeline_gemv_norm_stats"
 
@@ -20,7 +21,7 @@ BASE = "tir.dense_matmul.packed_tensor_descriptor_table_smem_pipeline_gemv_norm_
 @pytest.mark.gpu
 def test_shared_lhs_matches_direct_lhs_exactly_with_capacity_padding(tmp_path, reduction_extent, accumulation_mode):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     generator = torch.Generator().manual_seed(257)
     weight = torch.randn((2048, reduction_extent), dtype=torch.bfloat16, generator=generator) / 32

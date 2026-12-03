@@ -18,6 +18,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 IDENTITY = "tir.partitioned_sparse_experts_down.wgmma"
 
@@ -161,7 +162,7 @@ def test_wide_tail_scale_addresses_stay_inside_the_scale_buffer(tmp_path):
 )
 @pytest.mark.gpu
 def test_resident_down_cooperation_and_scale_block_tails(tmp_path, n, k, parts, rounded, lanes, shard_n):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     config = {"n": n, "k": k, "parts": parts, "rounded": rounded, "lanes": lanes, "shard_n": shard_n}
     source = graph(**config)

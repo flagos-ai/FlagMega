@@ -9,6 +9,7 @@ from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
 
 from tests.codegen.triton.kernels.sparse_experts.helpers import execute_and_reference
 from tests.ir.ops.nn.test_sparse_experts_fp8_rounding import projection_case
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("definition", (SparseExpertsGateUp, SparseExpertsDown))
@@ -16,7 +17,7 @@ from tests.ir.ops.nn.test_sparse_experts_fp8_rounding import projection_case
 @pytest.mark.parametrize("input_scale", (1., 1.1))
 @pytest.mark.gpu
 def test_existing_fp8_kernel_agrees_with_the_stage_rounding_contract(tmp_path, definition, rounded, input_scale):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     module, values = projection_case(definition, rounded=rounded, input_scale=input_scale)
     actual, expected, runtime = execute_and_reference(module, tmp_path, torch, overrides=values)

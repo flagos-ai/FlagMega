@@ -13,6 +13,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 
 from tests.ir.ops.nn.test_partitioned_linear import graph
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.multi_gpu
@@ -23,7 +24,7 @@ def test_k_sharded_projection_and_bf16_partial_collective(tmp_path):
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     dist.init_process_group("gloo")
     runtime = None

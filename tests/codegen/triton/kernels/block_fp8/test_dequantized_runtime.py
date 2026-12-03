@@ -18,6 +18,7 @@ from tests.ir.ops.math.test_dequantized_block_scaled_matmul import (
     DequantizedProjection,
     boundary_operands,
 )
+from tests.devices import is_nvidia_sm90
 
 
 def _artifact(tmp_path, module, variant, *, options=None, checkpoint=None, dequant_mma_splits=None):
@@ -68,7 +69,7 @@ def _run(path, values, shape, dtype):
 
 
 def _require_sm90():
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
 
 

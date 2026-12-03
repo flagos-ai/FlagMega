@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 # Rank-zero values use the separate by-value scalar ABI, not tensor pointers.
@@ -17,7 +18,7 @@ from flagmega.runtime import load
 @pytest.mark.gpu
 def test_unpacked_tensor_tiles_execute_exact_stores(tmp_path, shape, variant, dtype):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     output_dtype = "float32" if dtype == "bfloat16" else "bfloat16"
 

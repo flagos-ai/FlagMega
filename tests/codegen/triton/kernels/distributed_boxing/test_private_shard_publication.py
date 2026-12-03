@@ -11,6 +11,7 @@ from flagmega import ir as fm
 
 from .test_local_narrowing import local_abi
 from .test_partial_reduce_local_abi import _abi, _prepare
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("coordinate_space", ("local", "canonical_global", "parent_shard_local"))
@@ -67,7 +68,7 @@ def test_publication_visits_each_source_owner_only(coordinate_space, lanes, spli
 @pytest.mark.gpu
 def test_private_reduction_then_narrow_consumer_publishes_only_current_values(tmp_path, lanes):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

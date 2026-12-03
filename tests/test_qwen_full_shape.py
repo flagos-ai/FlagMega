@@ -17,6 +17,7 @@ from flagmega.compiler import Compiler
 from flagmega.importer import Qwen35Layer0Importer, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load as load_runtime
+from tests.devices import is_nvidia_sm90
 
 torch = pytest.importorskip("torch")
 
@@ -137,7 +138,7 @@ def test_qwen3_8_27b_sharded_codegen_uses_local_projection_and_state_abi():
 )
 @pytest.mark.gpu
 def test_qwen3_8_27b_fp8_exact_shape_single_entry_runs_twice(tmp_path):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     checkpoint = _ZeroFullShapeCheckpoint()
     imported = Qwen35Layer0Importer(checkpoint, revision="synthetic-zero-full-shape").import_module()

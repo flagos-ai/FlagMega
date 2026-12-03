@@ -10,6 +10,7 @@ from flagmega.importer.numerics.partitioned_projection import (
     qwen35_native_projection_parts,
 )
 from flagmega.rules.neutral._utility import make_node
+from tests.devices import is_nvidia_sm90
 
 
 def projection_graph(rows=32, columns=2048, reduction=4096, *, readonly=False):
@@ -51,7 +52,7 @@ def test_partitioned_projection_declares_one_final_rounding_boundary():
 @pytest.mark.gpu
 def test_partitioned_gdn_projection_matches_native_cuda(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
@@ -83,7 +84,7 @@ def test_partitioned_gdn_projection_matches_native_cuda(tmp_path):
 @pytest.mark.gpu
 def test_partitioned_projection_after_vectorized_normalization_cuda(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

@@ -11,6 +11,7 @@ from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from tests.ir.ops.nn.test_partitioned_block_scaled_linear import Graph
+from tests.devices import is_nvidia_sm90
 
 
 def dynamic_fp8_projection_graph(*, kind='ordinary', max_ctas=None, **options):
@@ -164,7 +165,7 @@ def test_gpu_dynamic_fp8_preserves_original_mma_parts_tails_and_graph(tmp_path, 
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
     from flagmega.targets import NvidiaSm90Target
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     tokens, n, parts, lanes = 2, 80, 4, (2, 4)
     options = dict(tokens=tokens, n=n, k=k, parts=parts, input_lanes=lanes, output_lanes=lanes,

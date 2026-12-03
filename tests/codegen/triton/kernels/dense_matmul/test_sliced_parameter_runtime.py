@@ -10,12 +10,12 @@ from flagmega.compiler import Compiler
 from flagmega.importer import DirectoryCheckpoint
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
+from tests.devices import is_nvidia_sm90
 
 
-@pytest.mark.parametrize('k,n,parts', [(64, 128, 2), (8192, 4096, 4)])
-@pytest.mark.gpu
-def test_offline_sliced_parameter_values_reach_each_projection(tmp_path, k, n, parts):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+@pytest.mark.parametrize('k,n,parts', [(64,128,2), (8192,4096,4)])
+def test_offline_sliced_parameter_values_reach_each_projection(tmp_path,k,n,parts):
+    if not is_nvidia_sm90():
         pytest.skip('SM90 CUDA is required')
     from safetensors.torch import save_file
 

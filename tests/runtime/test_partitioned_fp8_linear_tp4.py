@@ -18,6 +18,7 @@ from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 
 from tests.codegen.triton.kernels.block_fp8.test_block_fp8_cooperative_wgmma import projection_target
 from tests.ir.ops.nn.test_partitioned_block_scaled_linear import Graph as Reference
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +28,7 @@ def device_group():
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     dist.init_process_group("gloo")
     yield device

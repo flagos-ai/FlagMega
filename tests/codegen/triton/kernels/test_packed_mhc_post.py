@@ -8,6 +8,7 @@ import pytest
 import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from tests.devices import is_nvidia_sm90
 
 CASES = [
     ((8, ), "bfloat16", "float32", "float32", "value_fma_first", 1, 4, 4096),
@@ -95,7 +96,7 @@ def test_device_mhc_post_reads_packed_value_without_materializing_it(tmp_path, c
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     lanes, value_dtype, residual_dtype, output_dtype, mode, tokens, hc, hidden = case
     runtimes = []

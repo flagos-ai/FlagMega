@@ -14,6 +14,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 TOKENS, HEADS, DIM = 2, 3, 5
 EPS = 1e-5
@@ -81,7 +82,7 @@ def test_generated_source_keeps_one_rounding_boundary(tmp_path):
 @pytest.mark.gpu
 def test_generated_kernel_is_bit_exact_against_the_reference(tmp_path, activation):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     module = Compiler().compile(_module(activation=activation)).module
     artifact = write_artifact(module, tmp_path / f"gated-{activation}", target="nvidia-sm90", emit_executable=True)

@@ -8,6 +8,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.gpu
@@ -16,7 +17,7 @@ def test_packed_norm_stats_pipeline_matches_torch_on_sm90(
     packed_norm_stats_descriptor_pipeline_module,
 ):
     torch = pytest.importorskip("torch")
-    if (not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0)):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
 
     generator = torch.Generator().manual_seed(20260904)

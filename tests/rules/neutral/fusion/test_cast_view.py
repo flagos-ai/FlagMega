@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton.fusion import fusion_rules
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.rewriter import DataflowPass
+from tests.devices import is_nvidia_sm90
 
 
 def graph(kind, *, exported=False):
@@ -119,7 +120,7 @@ def test_scalar_numeric_cast_commutes_with_lane_grouping_exactly(source_dtype, t
 @pytest.mark.parametrize("kind", ["sharded", "bitcast"])
 @pytest.mark.gpu
 def test_cast_view_fusion_executes_exact_gpu_values(kind, tmp_path):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

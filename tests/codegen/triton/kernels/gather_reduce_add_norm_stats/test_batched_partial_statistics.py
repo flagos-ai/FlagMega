@@ -7,6 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("rows", [3, 32])
@@ -15,7 +16,7 @@ def test_prefill_partial_combine_retains_each_row_statistics(tmp_path, rows):
     private_result = False
     dtype = "float32"
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     placement = fm.Placement((2, 4), "yx", "bb")
     source_type = fm.tensor_type(dtype, (rows, 32, 8))

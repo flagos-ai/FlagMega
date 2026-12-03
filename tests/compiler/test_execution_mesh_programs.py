@@ -10,6 +10,7 @@ from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 
 def split_glu_graph():
@@ -280,7 +281,7 @@ def test_uniform_fixed_loop_stays_a_whole_execution_region(stop):
 @pytest.mark.gpu
 def test_device_uniform_fixed_loop_preserves_recurrence(tmp_path, stop):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     from tests.ir.ops.test_for import loop_module
     from flagmega.artifacts import write_artifact
@@ -308,7 +309,7 @@ def test_device_uniform_fixed_loop_preserves_recurrence(tmp_path, stop):
 @pytest.mark.gpu
 def test_device_mesh_cuts_preserve_values_rebinding_and_graph(tmp_path, kind, work_size, cap):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load

@@ -13,6 +13,7 @@ from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
 from flagmega.targets.nvidia.matmul_glu import matmul_glu_cooperative_implementations
+from tests.devices import is_nvidia_sm90
 
 IDENTITY = "tir.matmul_glu.cooperative_wgmma"
 
@@ -189,7 +190,7 @@ def test_glu_candidate_preserves_quantization_domain(k, block_k, quantization, s
 @pytest.mark.gpu
 def test_glu_complete_stage_bitwise(tmp_path, n, k, warps, distributed, limits):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule
@@ -350,7 +351,7 @@ def test_glu_combined_scale_cancellation_and_bf16_postops(tmp_path):
     import numpy as np
 
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _run
 

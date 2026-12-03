@@ -7,6 +7,7 @@ import ast
 import pytest
 
 from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("wrapper_depth", [0, 1])
@@ -52,7 +53,7 @@ def test_complete_root_pipeline_projects_its_resources(compile_pipeline_module):
 @pytest.mark.gpu
 def test_root_pipeline_program_runs_with_strict_resources(tmp_path, compile_pipeline_module, reusable, wrapper_depth):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.importer import MemoryCheckpoint, TensorInfo

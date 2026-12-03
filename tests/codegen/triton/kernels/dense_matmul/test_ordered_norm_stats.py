@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("rows,split_rows,residual_dtype", [(1, False, "bfloat16"), (32, False, "bfloat16"),
@@ -15,7 +16,7 @@ from flagmega.runtime import load
 @pytest.mark.gpu
 def test_ordered_norm_stats_preserves_each_row(tmp_path, rows, split_rows, residual_dtype):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     k, n = 128, 256
     placement = fm.Placement((2, 2), "yx", "bb")

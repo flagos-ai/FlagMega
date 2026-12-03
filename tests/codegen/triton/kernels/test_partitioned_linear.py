@@ -12,6 +12,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 
 from tests.ir.ops.nn.test_partitioned_linear import graph
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("k,variant", [(320, "mma"), (2048, "wgmma_local")])
@@ -39,7 +40,7 @@ def test_normal_compiler_and_emitted_checkpoint(tmp_path, k, variant):
 def test_artifact_gpu_preserves_rounded_parts_and_guards(tmp_path, k, n, parts, packed):
     import torch
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     module = Compiler().compile(
         graph(k=k, n=n, parts=parts, lanes=(2, 4) if packed else (), input_lanes=(2, 4) if packed else (),

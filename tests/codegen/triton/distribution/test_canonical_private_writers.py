@@ -5,6 +5,7 @@ import pytest
 
 from flagmega.codegen.triton.kernel_call_renderers import _canonical_writer_active
 from tests.codegen.triton.distribution.test_rank_generic_mesh import _distributed_abi
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("levels", ["bbb", "cbb", "bcb"])
@@ -53,7 +54,7 @@ def test_canonical_private_copies_are_read_by_each_physical_owner(tmp_path):
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     mesh = fm.Placement((2, 2), "yx", "bb")
     kind = fm.tensor_type("float32", (128, ))

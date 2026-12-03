@@ -15,6 +15,7 @@ from flagmega.ir import DType, emit_module, load_module
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
 from flagmega.targets.portable_triton_implementations import portable_triton_implementation_model
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("suffix", (
@@ -25,7 +26,7 @@ from flagmega.targets.portable_triton_implementations import portable_triton_imp
 @pytest.mark.gpu
 def test_glu_partial_unroll_matches_torch_after_resume(tmp_path, suffix, unroll):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     implementation_id = "tir.dense_matmul_glu." + suffix
     model = portable_triton_implementation_model()

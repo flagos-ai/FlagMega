@@ -14,6 +14,7 @@ from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
 from flagmega.targets.nvidia.block_fp8 import block_fp8_cooperative_implementations
+from tests.devices import is_nvidia_sm90
 
 IDENTITY = "tir.block_fp8.cooperative_wgmma"
 
@@ -185,7 +186,7 @@ def projection_values(torch, graph):
 @pytest.mark.gpu
 def test_projection_complete_stage_bitwise(tmp_path, n, k, lanes, warps, distributed):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule
@@ -350,7 +351,7 @@ def test_projection_keeps_combined_scale_fma_cancellation(tmp_path):
     import numpy as np
 
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _run
 

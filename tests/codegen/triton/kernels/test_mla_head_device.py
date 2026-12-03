@@ -8,6 +8,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 from tests.ir.ops.nn._mla_head_fixtures import policies
 from tests.codegen.triton.kernels.test_mla_head_codegen import compile_projection
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize(
@@ -24,7 +25,7 @@ from tests.codegen.triton.kernels.test_mla_head_codegen import compile_projectio
 @pytest.mark.gpu
 def test_device_head_ownership_preserves_all_outputs(tmp_path, direction, fp8, cyclic, staged, scale_sharded, reusable,
                                                      lanes, output_lanes):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     mesh = fm.Placement((2, 2), "yx", "bb")
     heads = 7 if cyclic else 8

@@ -14,6 +14,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 TOKENS, HEADS, DIM = 1, 8, 16
 EPS = 1e-5
@@ -50,7 +51,7 @@ def _module():
 @pytest.mark.gpu
 def test_the_head_split_gate_is_applied_per_shard(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     module = Compiler().compile(_module()).module
     artifact = write_artifact(module, tmp_path / "gated-shards", target="nvidia-sm90", emit_executable=True)

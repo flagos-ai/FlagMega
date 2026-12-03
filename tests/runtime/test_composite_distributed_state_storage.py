@@ -18,6 +18,7 @@ from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
 from flagmega.options import CompileOptions
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule, GeneratedTirCompositeModelModule
+from tests.devices import is_nvidia_sm90
 
 
 def distributed_state_graph(*, view_results=False):
@@ -119,7 +120,7 @@ def owned_state_device_group():
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     context = torch.empty(1, device=device)
     uuid = "GPU-" + str(torch.cuda.get_device_properties(device).uuid).removeprefix("GPU-")

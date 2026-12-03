@@ -19,6 +19,7 @@ from tests.codegen.triton.kernels.sparse_experts.test_cooperative_wgmma import (
     stage_graph,
     stage_values,
 )
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.fixture(scope="module")
@@ -28,7 +29,7 @@ def device_group():
 
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     dist.init_process_group("gloo")
     yield device
