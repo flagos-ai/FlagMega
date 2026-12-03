@@ -44,7 +44,7 @@ isolated measurements, the actual whole-kernel resource context, TP4 execution
 and the complete model pass their requested gates.
 
 Regression coverage is in
-`tests/codegen/triton/kernels/sparse_experts/test_complete_k_wgmma.py`:
+`python/test/flagmega/codegen/triton/kernels/sparse_experts/test_complete_k_wgmma.py`:
 bitwise device comparisons, mutations, packed lanes, N tails, one-CTA and
 128-CTA execution, successor publication, guards, spill checks, physical peer
 addresses, invalid contracts, and Python round trips.

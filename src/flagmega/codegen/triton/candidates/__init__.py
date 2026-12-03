@@ -17,6 +17,7 @@ from .core import (
     TritonCandidateProviderRegistry,
 )
 from .delta_rule import DeltaRuleCandidateProvider
+from .fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .interleaved_projection import InterleavedProjectionCandidateProvider
 from .dense_matmul import DenseMatmulCandidateProvider, MatMulNormStatsCandidateProvider
 from .dense_matmul_glu import DenseMatmulGluCandidateProvider
@@ -25,9 +26,11 @@ from .partial_rms_packed_dense_matmul_glu import PartialRmsPackedDenseMatmulGluC
 from .split_k_dense_glu import SplitKDenseGluCandidateProvider
 from .distributed_boxing import DistributedBoxingCandidateProvider
 from .gather_reduce_add_norm_apply import (
-    GatherReduceAddNormApplyCandidateProvider, )
+    GatherReduceAddNormApplyCandidateProvider,
+)
 from .gather_reduce_norm_apply import (
-    GatherReduceNormApplySemanticTIRCandidateProvider, )
+    GatherReduceNormApplySemanticTIRCandidateProvider,
+)
 from .normalization import (
     GatedNormApplyCandidateProvider,
     NormApplyCandidateProvider,
@@ -69,6 +72,7 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             StagedRoutingCandidateProvider(),
             DeltaRuleCandidateProvider(),
             SparseExpertsCandidateProvider(),
+            Fp32RouterLogitsCandidateProvider(),
             BlockFp8CandidateProvider(),
             InterleavedProjectionCandidateProvider(),
             MatmulGluCandidateProvider(),
@@ -103,6 +107,7 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
 __all__ = [
     "DeltaRuleCandidateProvider",
     "SparseExpertsCandidateProvider",
+    "Fp32RouterLogitsCandidateProvider",
     "ReductionCandidateProvider",
     "TensorTransformCandidateProvider",
     "BlockFp8CandidateProvider",

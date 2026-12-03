@@ -1,6 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Expose the selected-expert GateUp/Down handoff, as in reference."""
+"""Expose the selected-expert GateUp/Down handoff, as in nncase."""
 
 from flagmega.ir.ops.nn.sparse_experts import SparseExperts
 from flagmega.pattern_match import F, wildcard

@@ -149,17 +149,19 @@ class Sm89Capability:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "compute_capability", tuple(self.compute_capability))
-        if (len(self.compute_capability) != 2
-                or any(not isinstance(value, int) or isinstance(value, bool) for value in self.compute_capability)
-                or self.compute_capability[0] != 8):
+        if (
+            len(self.compute_capability) != 2
+            or any(not isinstance(value, int) or isinstance(value, bool) for value in self.compute_capability)
+            or self.compute_capability[0] != 8
+        ):
             raise IRSchemaError("Sm89Capability requires a compute capability in the 8.x family.")
-        for name in ("warp_size", "max_threads_per_block", "max_threads_per_sm", "max_registers_per_sm",
-                     "max_shared_memory_bytes"):
+        for name in ("warp_size", "max_threads_per_block", "max_threads_per_sm",
+                     "max_registers_per_sm", "max_shared_memory_bytes"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise IRSchemaError(f"Sm89Capability {name} must be positive.")
-        for name in ("supports_fp8_mma", "supports_async_copy", "supports_cooperative_grid", "supports_tma",
-                     "supports_warp_specialize", "supports_grid_sync", "supports_mma_v3"):
+        for name in ("supports_fp8_mma", "supports_async_copy", "supports_cooperative_grid",
+                     "supports_tma", "supports_warp_specialize", "supports_grid_sync", "supports_mma_v3"):
             if not isinstance(getattr(self, name), bool):
                 raise IRSchemaError(f"Sm89Capability {name} must be bool.")
 

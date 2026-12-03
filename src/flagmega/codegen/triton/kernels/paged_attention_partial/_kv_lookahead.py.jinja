@@ -1,0 +1,21 @@
+@triton.jit
+def _flagmega_paged_attention_load_kv(
+    kv_cache, block_table, layer_id, kv_head, token, token_end, dimension,
+    num_layers: tl.constexpr, num_kv_heads: tl.constexpr, head_dim: tl.constexpr,
+    block_size: tl.constexpr, num_blocks: tl.constexpr,
+):
+    valid = token < token_end
+    logical_block = token // block_size
+    block_offset = token % block_size
+    physical_block = tl.load(block_table + logical_block, mask=valid, other=0)
+    physical_block = tl.minimum(tl.maximum(physical_block, 0), num_blocks - 1)
+    key_base = (
+        ((((physical_block * num_layers + layer_id) * 2) * block_size
+           + block_offset) * num_kv_heads + kv_head) * head_dim
+    ).to(tl.int64)
+    value_base = key_base + block_size * num_kv_heads * head_dim
+    key_tile = tl.load(kv_cache + key_base[:, None] + dimension[None, :], mask=valid[:, None], other=0.0)
+    value_tile = tl.load(kv_cache + value_base[:, None] + dimension[None, :], mask=valid[:, None], other=0.0)
+    return key_tile, value_tile
+
+

@@ -4,16 +4,18 @@
 
 from copy import deepcopy
 
-from flagmega.codegen.triton.function_pool_abi import CALL_RECORD, OFFSET_TABLE, ROW_INDEX, pool_parameter
+from flagmega.codegen.triton.function_pool_abi import (
+    CALL_RECORD, OFFSET_TABLE, ROW_INDEX, expert_bank_pointer_binding, pool_parameter,
+)
 from flagmega.codegen.triton.physical_access import emit_triton_scalar_type
 from flagmega.codegen.triton.runtime_binding import (
-    DEVICE_CONTEXT_ARGUMENTS,
-    DEVICE_CONTEXT_HANDLES,
-    DEVICE_CONTEXT_MODE,
-    describe_function_runtime_binding,
+    DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES, DEVICE_CONTEXT_MODE, describe_function_runtime_binding,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import verify_buffer_plan
+from flagmega.ir.distributed_type import placement_from_data
+from flagmega.ir.execution_mesh import ExecutionMesh
+
 
 KERNEL_PROGRAM_FUNCTION_SCHEMA = "flagmega.kernel-programs/v4-functions"
 
@@ -33,9 +35,10 @@ def pipeline_entry_identity(pipeline):
             return tuple(freeze(item) for item in value)
         return value
 
-    keys = ("stages", "handoffs", "producer_events", "consumer_endpoints", "producer_endpoints", "auxiliary_endpoints",
-            "auxiliary_events", "shared_arena_required_nbytes", "shared_arena_nbytes", "shared_arena_alignment_bytes",
-            "consumer_warps", "producer_warps", "producer_registers")
+    keys = ("stages", "handoffs", "producer_events", "consumer_endpoints", "producer_endpoints",
+            "auxiliary_endpoints", "auxiliary_events", "shared_arena_required_nbytes",
+            "shared_arena_nbytes", "shared_arena_alignment_bytes", "consumer_warps",
+            "producer_warps", "producer_registers")
     return freeze({key: pipeline.get(key) for key in keys})
 
 
@@ -70,12 +73,10 @@ def _canonical_pipeline(program, definition, call, names):
         for key in ("producer_warps", "producer_registers", "auxiliary_consumer"):
             if instance.get(key) != stage.get(key):
                 raise CodegenError("Reusable pipeline entry changes its selected role contract.")
-        if len(instance["workspaces"]) != len(stage["workspaces"]) or len(instance["channels"]) != len(
-                stage["channels"]):
+        if len(instance["workspaces"]) != len(stage["workspaces"]) or len(instance["channels"]) != len(stage["channels"]):
             raise CodegenError("Reusable pipeline entry changes its Shared workspace ABI.")
         for workspace, bound in zip(stage["workspaces"], instance["workspaces"], strict=True):
-            for key in ("shape", "dtype", "element_type", "strides", "nbytes", "matrix_compatible", "pipe_owned",
-                        "consumer_owned"):
+            for key in ("shape", "dtype", "element_type", "strides", "nbytes", "matrix_compatible", "pipe_owned", "consumer_owned"):
                 if bound.get(key) != workspace.get(key):
                     raise CodegenError("Reusable pipeline entry changes its Shared payload ABI.")
             rename[bound["variable"]] = workspace["variable"]
@@ -115,11 +116,8 @@ def _canonical_pipeline(program, definition, call, names):
         for event in result[role + "_events"]:
             if event["kind"] == "function_call":
                 arguments = (*formal[role + "_endpoints"], *names)
-                event = {
-                    **event, "arguments": ", ".join(arguments), "argument_expressions": arguments, "endpoint_bindings":
-                    {name: name
-                     for name in formal[role + "_endpoints"]}
-                }
+                event = {**event, "arguments": ", ".join(arguments), "argument_expressions": arguments,
+                         "endpoint_bindings": {name: name for name in formal[role + "_endpoints"]}}
             rewritten.append(event)
         result[role + "_events"] = rewritten
     return result
@@ -147,6 +145,7 @@ def _pointer(source, dtype, offset=0, stride=0):
 def _actual_bindings(module, root, definition, call, signature, callee, physical):
     """Use typed edges, pool frames and resource bindings, never emitted text."""
     edges = {e["formal"]: e for e in (*physical["arguments"], *physical["results"])}
+    pools = {p["storage"]: p for p in root["pools"]}
     actuals = {}
     for argument in callee["arguments"]:
         if argument["name"] not in signature:
@@ -162,10 +161,11 @@ def _actual_bindings(module, root, definition, call, signature, callee, physical
         else:
             if "view_byte_offset" in abi:
                 raise CodegenError("Shared GPU entries require a root-addressable view offset.")
-            value = _pointer(edge["actual_runtime_argument"], abi["scalar_dtype"], int(abi.get("pool_byte_offset", 0)),
-                             int(abi.get("pool_scope_stride_bytes", 0)))
+            value = expert_bank_pointer_binding(pools.get(abi["storage"], {}), abi)
+            if value is None:
+                value = _pointer(edge["actual_runtime_argument"], abi["scalar_dtype"],
+                                 int(abi.get("pool_byte_offset", 0)), int(abi.get("pool_scope_stride_bytes", 0)))
         actuals[argument["name"]] = value
-    pools = {p["storage"]: p for p in root["pools"]}
     frames = {f["memory_space"]: f for f in physical["memory_pools"]}
     for pool in callee["pools"]:
         if pool["name"] not in signature:
@@ -174,8 +174,7 @@ def _actual_bindings(module, root, definition, call, signature, callee, physical
         parent = pools[storage]
         frame = frames.get(storage)
         actuals[pool["name"]] = _pointer(
-            parent["name"], "uint8",
-            int(frame["offset"]) if frame else 0,
+            parent["name"], "uint8", int(frame["offset"]) if frame else 0,
             int(parent.get("scope_nbytes", 0)) if frame and int(parent.get("scope_count", 1)) > 1 else 0)
     actuals.update(call["descriptor_argument_bindings"])
     plan = definition["function_pool_abi"]
@@ -194,47 +193,63 @@ def _actual_bindings(module, root, definition, call, signature, callee, physical
 
 def project_function_programs(module, descriptor, programs, launches):
     """Keep invocation IDs/DAGs; canonicalize code only by its complete ABI."""
-    if not any(
-            sum(e["kind"] not in {"barrier", "drain"}
-                for e in p["entry_events"]) == 1 and any(
-                    e["kind"] == "function_call" and (not e.get("endpoint_bindings") or p.get("pipeline_schedule"))
-                    for e in p["entry_events"])
-            for p in programs):
+    if not any(sum(e["kind"] not in {"barrier", "drain"} for e in p["entry_events"]) == 1
+               and any(e["kind"] == "function_call" and (not e.get("endpoint_bindings") or p.get("pipeline_schedule"))
+                       for e in p["entry_events"]) for p in programs):
         return False
     root = descriptor["runtime_binding"]
     signature = descriptor["signature_arguments"]
     indices = {name: i for i, name in enumerate(signature)}
     dynamic = set(descriptor["dynamic_argument_indices"])
+    bank_roots = {pool["name"] for pool in root.get("pools", ()) if "expert_bank" in pool}
     entries = {}
     callees = {}
     physical_calls = {e["call"]: e for e in root["call_abi"]["events"] if e["kind"] == "function_call"}
     for program, launch in zip(programs, launches, strict=True):
         events = program["entry_events"]
         body = [e for e in events if e["kind"] not in {"barrier", "drain"}]
-        function = body[0]["callee"] if (
-            len(body) == 1 and body[0]["kind"] == "function_call" and
-            (not body[0].get("endpoint_bindings") or program.get("pipeline_schedule"))) else None
+        function = body[0]["callee"] if (len(body) == 1 and body[0]["kind"] == "function_call"
+                                         and (not body[0].get("endpoint_bindings") or program.get("pipeline_schedule"))) else None
         launch["entry_function"] = function
         if function is None:
             launch["entry_symbol"] = program["symbol"]
-            launch["argument_bindings"] = [dict(kind="argument", source=i) for i in range(len(signature))]
+            selected = [i for i, name in enumerate(signature) if name not in bank_roots]
+            launch["argument_bindings"] = [dict(kind="argument", source=i) for i in selected]
+            if bank_roots:
+                # Routed calls must keep their typed stage wrappers. A
+                # colocated ordinary program has no bank arguments at all.
+                for event in body:
+                    physical = physical_calls.get(event.get("call"), {})
+                    if any(edge["actual_runtime_argument"] in bank_roots
+                           for field in ("arguments", "results") for edge in physical.get(field, ())):
+                        raise CodegenError("Expert bank calls require a projected function entry.")
+                names = [signature[i] for i in selected]
+                scalar_types = {
+                    arg["name"]: emit_triton_scalar_type(arg["scalar_dtype"])
+                    for arg in root["arguments"] if arg.get("runtime_value_kind") == "scalar"
+                }
+                typed = [f"{signature[i]}: {scalar_types[signature[i]]}" if signature[i] in scalar_types
+                         else descriptor["typed_signature_arguments"][i] for i in selected]
+                program.update(signature=",\n    ".join(typed), signature_arguments=names,
+                               typed_signature_arguments=typed,
+                               scalar_arguments=[name for name in names if name in descriptor["scalar_arguments"]])
+                launch["dynamic_argument_indices"] = [i for i, root_index in enumerate(selected)
+                                                       if root_index in dynamic]
             continue
         definition = next(d for d in program["device_functions"] if d["function"] == function)
         names = definition["signature_arguments"]
-        pipeline = _canonical_pipeline(program, definition, body[0],
-                                       names) if program.get("pipeline_schedule") else None
+        pipeline = _canonical_pipeline(program, definition, body[0], names) if program.get("pipeline_schedule") else None
         if pipeline is not None:
             events = pipeline["consumer_events"]
             body = [e for e in events if e["kind"] not in {"barrier", "drain"}]
         if function not in callees:
             callees[function] = describe_function_runtime_binding(module, function_name=function)
-        actuals = _actual_bindings(module, root, definition, body[0], names, callees[function],
-                                   physical_calls[body[0]["call"]])
+        actuals = _actual_bindings(module, root, definition, body[0], names,
+                                   callees[function], physical_calls[body[0]["call"]])
         bindings, parameters, typed, scalars, scoped = [], [], [], [], []
         for name in names:
             if name == "device_dptr":
-                context = DEVICE_CONTEXT_ARGUMENTS if descriptor[
-                    "device_context_abi"] == "runtime-handles/v2" else DEVICE_CONTEXT_HANDLES
+                context = DEVICE_CONTEXT_ARGUMENTS if descriptor["device_context_abi"] == "runtime-handles/v2" else DEVICE_CONTEXT_HANDLES
                 for field in context:
                     bindings.append(dict(kind="argument", source=indices[field]))
                     parameters.append(field)
@@ -257,23 +272,24 @@ def project_function_programs(module, descriptor, programs, launches):
                     scoped.append(dict(name=name, stride=stride, dtype=emit_triton_scalar_type(value["dtype"])))
         # Fences can differ at the first use or after a peer completion.
         # Their executable scope/axis is part of entry identity, not call IDs.
-        fences = tuple(("call", ) if e is body[0] else ("drain", tuple(e["endpoints"])) if e["kind"] == "drain" else (
-            "barrier", e["scope"], e.get("barrier_axis_group_key")) for e in events)
-        key = (function, launch["num_warps"], tuple(launch["grid"]), fences,
-               tuple((v["name"], v["stride"], v["dtype"])
-                     for v in scoped), tuple(typed), body[0].get("participation_active",
-                                                                 "True"), pipeline_entry_identity(pipeline))
+        fences = tuple(("call",) if e is body[0] else ("drain", tuple(e["endpoints"])) if e["kind"] == "drain" else
+                       ("barrier", e["scope"], e.get("barrier_axis_group_key")) for e in events)
+        mesh = (ExecutionMesh.from_data(launch["execution_mesh"]),
+                placement_from_data(launch["data_placement"]), launch["program_kind"]) if "execution_mesh" in launch else None
+        key = (function, mesh, launch["num_warps"], tuple(launch["grid"]), fences,
+               tuple((v["name"], v["stride"], v["dtype"]) for v in scoped),
+               tuple(typed), body[0].get("participation_active", "True"), pipeline_entry_identity(pipeline))
         canonical = entries.setdefault(key, program["symbol"])
         launch["entry_symbol"] = canonical
         launch["argument_bindings"] = bindings
-        launch["dynamic_argument_indices"] = [
-            i for i, v in enumerate(bindings) if v["kind"] != "immediate" and v["source"] in dynamic
-        ]
+        launch["dynamic_argument_indices"] = [i for i, v in enumerate(bindings)
+                                               if v["kind"] != "immediate" and v["source"] in dynamic]
         if canonical != program["symbol"]:
             program["entry_alias"] = canonical
             continue
-        program.update(signature=",\n    ".join(typed), signature_arguments=parameters, typed_signature_arguments=typed,
-                       scalar_arguments=scalars, scoped_entry_arguments=scoped, entry_inline_function=function)
+        program.update(signature=",\n    ".join(typed), signature_arguments=parameters,
+                       typed_signature_arguments=typed, scalar_arguments=scalars,
+                       scoped_entry_arguments=scoped, entry_inline_function=function)
         # This entry invokes the complete root once. Keeping another device
         # call here forces all invocation parameters into a fixed call ABI
         # before their first use. Inline this wrapper so constants can be

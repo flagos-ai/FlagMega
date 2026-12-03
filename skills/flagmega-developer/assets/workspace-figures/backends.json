@@ -3,32 +3,45 @@
   "synthetic": true,
   "title": "Backend comparison",
   "kind": "bar",
+  "group_by": "scenario",
   "metric": "Decode throughput",
   "unit": "tokens/s",
   "cohort": "SYNTHETIC: matched workload/device/statistic illustration",
-  "provenance": [],
-  "x_axis": "revision",
+  "x_axis": "scenario",
   "uncertainty_method": "Synthetic uncertainty interval",
+  "provenance": [],
+  "scenarios": [
+    "Plain decode (T = 1)",
+    "MTP verify (T = 4)"
+  ],
+  "frameworks": [
+    "FlagMega",
+    "llama.cpp"
+  ],
   "rows": [
     {
+      "scenario": "Plain decode (T = 1)",
       "label": "FlagMega",
-      "value": 115,
-      "status": "qualified"
+      "value": 28,
+      "status": "measured"
     },
     {
-      "label": "vLLM",
-      "value": 110,
-      "status": "qualified"
+      "scenario": "Plain decode (T = 1)",
+      "label": "llama.cpp",
+      "value": 26,
+      "status": "measured"
     },
     {
-      "label": "SGLang",
-      "value": null,
-      "reason": "not measured"
+      "scenario": "MTP verify (T = 4)",
+      "label": "FlagMega",
+      "value": 76,
+      "status": "measured"
     },
     {
+      "scenario": "MTP verify (T = 4)",
       "label": "llama.cpp",
       "value": null,
-      "reason": "not measured"
+      "reason": "not measured in this illustration"
     }
   ]
 }

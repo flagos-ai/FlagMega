@@ -11,6 +11,7 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemoryAllocationScope
+from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
 from flagmega.passes.tir.bufferize.graph import function_nodes
 
 
@@ -19,6 +20,18 @@ def physical_identity(plan, function_name, descriptor):
     if space.supports_lifetime_reuse and space.allocation_scope.value == "function" and space.kind != "shared":
         return f"{space.name}:@{function_name}"
     return str(descriptor.physical_id)
+
+
+def outlined_routed_stage(module, function_plan):
+    """Identify the selected routed primitive behind a typed stage call."""
+    if function_plan.calls or len(function_plan.kernel_calls) != 1:
+        return None
+    body = module.node_map[function_plan.kernel_calls[0].call]
+    dispatch = kernel_dispatch_for_call(module, body)
+    prefix = "nn.routed_experts_"
+    if dispatch is None or not dispatch.semantic_op.startswith(prefix):
+        return None
+    return dispatch.semantic_op.removeprefix(prefix), body, dispatch
 
 
 class CallAccessResolver:
@@ -50,22 +63,17 @@ class CallAccessResolver:
         from flagmega.ir.memory_effect import MemoryEffect, MemoryAccessScope
         result = []
         for carry in call.loop_carries:
-            for field, mode in (('initial', 'read'), ('current', 'read_write'), ('staging', 'read_write'),
-                                ('yielded', 'read'), ('result', 'write')):
-                descriptor = self.plan.buffer_map[getattr(carry, field)]
-                if descriptor.storage in {'scalar', 'rdata'} or not descriptor.nbytes:
+            for field,mode in (('initial','read'),('current','read_write'),('staging','read_write'),('yielded','read'),('result','write')):
+                descriptor = self.plan.buffer_map[getattr(carry,field)]
+                if descriptor.storage in {'scalar','rdata'} or not descriptor.nbytes:
                     continue
                 span = descriptor.physical_access_span
-                lo, hi = span.absolute_start.minimum, span.absolute_end.maximum
+                lo,hi = span.absolute_start.minimum,span.absolute_end.maximum
                 space = self.plan.memory_space_map[span.buffer.memory_space]
-                effect = MemoryEffect(
-                    mode, MemoryAccessScope.BLOCK if space.sharing_scope.value == 'block' else MemoryAccessScope.CHIP)
-                result.append(
-                    _Access(node.id, descriptor.id, descriptor.storage,
-                            physical_identity(self.plan, function_name, descriptor), lo, hi - lo, mode,
-                            descriptor.distributed_type, descriptor.distributed_storage_kind, effect,
-                            ('whole_resource', None), False, space.sharing_scope.value != 'block', space.sharing_scope,
-                            descriptor.component_stride_bytes))
+                effect = MemoryEffect(mode, MemoryAccessScope.BLOCK if space.sharing_scope.value=='block' else MemoryAccessScope.CHIP)
+                result.append(_Access(node.id,descriptor.id,descriptor.storage,physical_identity(self.plan,function_name,descriptor),
+                    lo,hi-lo,mode,descriptor.distributed_type,descriptor.distributed_storage_kind,effect,
+                    ('whole_resource',None),False,space.sharing_scope.value!='block',space.sharing_scope,descriptor.component_stride_bytes))
         return tuple(result)
 
     def instantiate(self, function_name, node, accesses):
@@ -119,14 +127,15 @@ class CallAccessResolver:
             pool = call.memory_pool_map.get(space)
             if pool is None:
                 memory_space = self.plan.memory_space_map.get(space)
-                if (memory_space is not None and memory_space.allocation_scope is MemoryAllocationScope.MODULE):
+                if (
+                    memory_space is not None
+                    and memory_space.allocation_scope is MemoryAllocationScope.MODULE
+                ):
                     # Module-scope storage such as readonly data has one
                     # address for the whole program, so a call frame binding
                     # would be meaningless: keep the access as it stands.
                     result.append(replace(
-                        access,
-                        node=node.id,
-                        storage=space,
+                        access, node=node.id, storage=space,
                         physical_id=f"{space}:module",
                     ))
                     continue

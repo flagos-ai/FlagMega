@@ -20,3 +20,14 @@ def test_every_catalog_implementation_has_a_renderer_and_resolvable_template():
             "nvidia",
             "sm90",
         ))
+
+
+def test_nvidia_models_keep_every_standalone_phase_registration():
+    from flagmega.targets.nvidia.gdn import r004_reference_implementations
+    from flagmega.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
+    from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
+
+    standalone = {item.id for item in r004_reference_implementations()}
+    assert not standalone.intersection(item.id for item in portable_triton_implementation_model().implementations)
+    for machine in (NvidiaSm89Machine(), NvidiaSm90Machine(), NvidiaSm120Machine()):
+        assert standalone <= {item.id for item in machine.triton_implementation_model().implementations}

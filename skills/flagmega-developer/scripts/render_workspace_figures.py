@@ -430,6 +430,51 @@ def render(data):
             24, 456,
             'Point status: blue measured/qualified; green ring achieved; gray no gain; orange rejected; purple pending. Missing values remain gaps.',
             12)
+    elif data['kind'] == 'bar' and data.get('group_by') == 'scenario':
+        scenarios = data['scenarios']
+        frameworks = data['frameworks']
+        lookup = {(row['scenario'], row['label']): row for row in rows}
+        values = [row['value'] for row in rows if row.get('value') is not None]
+        require(values, 'grouped bars need at least one measured value')
+        maximum = max(row.get('high', row['value']) for row in rows if row.get('value') is not None) or 1
+        height, bottom, top = 470, 360, 140
+        y = lambda value: bottom - value / maximum * (bottom - top)
+        text(LEFT, 108, f"{data['metric']} ({data['unit']})")
+        for tick in range(5):
+            value = maximum * tick / 4
+            line(LEFT, y(value), WIDTH - RIGHT, y(value))
+            text(LEFT - 12, y(value) + 4, f'{value:.4g}', anchor='end')
+        group_width = plot_width / len(scenarios)
+        bar_width = min(64, group_width / (len(frameworks) + 1))
+        legend_x = LEFT
+        for index, framework in enumerate(frameworks):
+            color = STATUS_COLORS['measured'] if index == 0 else COLORS[('simt', 'store', 'transfer', 'sync')[index % 4]]
+            rect(legend_x, 86, 12, 12, color)
+            text(legend_x + 18, 96, framework, 12)
+            legend_x += 30 + 7 * len(framework)
+        for group_index, scenario in enumerate(scenarios):
+            center = LEFT + group_width * (group_index + .5)
+            text(center, bottom + 24, scenario, 12, anchor='middle')
+            span = bar_width * len(frameworks)
+            for index, framework in enumerate(frameworks):
+                row = lookup.get((scenario, framework))
+                bx = center - span / 2 + index * bar_width + bar_width * .1
+                if row is None:
+                    continue
+                if row.get('value') is None:
+                    rect(bx, top, bar_width * .8, bottom - top, '#f1f5f9', 'stroke="#94a3b8" stroke-dasharray="4 3"',
+                         title=f'{scenario} / {framework}: unavailable — {row["reason"]}')
+                    text(bx + bar_width * .4, bottom + 44, 'unavailable', 10, '#64748b', anchor='middle')
+                    continue
+                color = STATUS_COLORS['measured'] if index == 0 else COLORS[('simt', 'store', 'transfer', 'sync')[index % 4]]
+                rect(bx, y(row['value']), bar_width * .8, bottom - y(row['value']), color,
+                     title=f'{scenario} / {framework}: {row["value"]} {data["unit"]} ({row["status"]})')
+                if 'low' in row:
+                    line(bx, y(row['low']), bx + bar_width * .8, y(row['low']), '#0f172a', 2)
+                    line(bx, y(row['high']), bx + bar_width * .8, y(row['high']), '#0f172a', 2)
+                text(bx + bar_width * .4, y(row['value']) - 6, f'{row["value"]:.4g}', 11, anchor='middle')
+        text((LEFT + WIDTH - RIGHT) / 2, bottom + 48, data['x_axis'], anchor='middle')
+        text(24, height - 28, 'Filled bars are measured values; dashed placeholders are unavailable and carry their reason in the tooltip.', 12)
     elif data['kind'] == 'bar':
         sort = data.get('sort_by', 'input')
         if sort != 'input':

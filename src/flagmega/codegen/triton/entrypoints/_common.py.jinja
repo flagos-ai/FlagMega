@@ -1,6 +1,10 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}{% macro mesh_coordinates() -%}
-{% if distributed_entry %}
+{% macro mesh_coordinates() -%}
+{% if single_owner_cta_tasks | default(false) %}
+    _flagmega_task_index = tl.program_id(0).to(tl.int64)
+    shard_coord0 = tl.full((), 0, tl.int64)
+    shard_index = shard_coord0
+    block_index = _flagmega_task_index
+{% elif distributed_entry %}
 {% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
 {% set effective_mesh_levels = mesh_levels | default("b" * effective_mesh_rank) %}
 {% if tasks_per_owner | default(1) > 1 %}

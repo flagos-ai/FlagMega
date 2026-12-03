@@ -1,5 +1,4 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}@triton.jit
+@triton.jit
 def _flagmega_fp8_wgmma_row_dot(quantized, weight, row_offsets, k_offsets, n_mask, K: tl.constexpr):
     """Keep weight rows on WGMMA's M axis, including owner-local N tails."""
     N: tl.constexpr = row_offsets.shape[0]

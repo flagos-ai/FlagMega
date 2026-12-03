@@ -76,9 +76,9 @@ def test_prefix_crop_is_not_a_copy():
 def test_subspan_representation_is_fixed_before_microkernel_proposal():
     result = Compiler().compile(slice_graph(), stop_after="propose-microkernels").module
     assert result.node_map["view"].op == "tir.buffer_subspan"
-    from flagmega.passes.pipeline import PIPELINE_GROUPS
+    from flagmega.passes.pipeline import PIPELINE_GROUPS, expand_pipeline_passes
     group = next(group for group in PIPELINE_GROUPS if group.name == "TIRPass")
-    stages = [item.stage for item in group.passes]
+    stages = [item.stage for item in expand_pipeline_passes(group, Compiler().target)]
     assert stages.index("lower-tensor-subspans") < stages.index("propose-microkernels")
 
 

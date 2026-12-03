@@ -4,7 +4,9 @@
 
 An FTT backend owns graph rules and compilation stages.  A target machine owns
 only physical capabilities, implementation variants, memory spaces, launch
-geometry, package composition, and final legality checks.
+geometry, package composition, and final legality checks.  Keeping this
+boundary explicit mirrors nncase's ``NTTTarget`` + target-machine split and
+prevents a machine generation from becoming the namespace of semantic rules.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Protocol
 
 from flagmega.ir import IRModule
 from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.targets.ntt_options import NttTargetOptions
 
 
 class FttTargetMachine(Protocol):
@@ -24,37 +27,30 @@ class FttTargetMachine(Protocol):
     codegen_architecture: str
     capability: object
 
-    def default_ftt_options(self) -> FttTargetOptions:
-        ...
+    def default_ftt_options(self) -> FttTargetOptions: ...
 
-    def triton_implementation_model(self, supplied=None):
-        ...
+    def default_ntt_options(self) -> NttTargetOptions: ...
 
-    def bufferization_options(self):
-        ...
+    def triton_implementation_model(self, supplied=None): ...
 
-    def distributed_reshard_cost_model(self):
-        ...
+    def bufferization_options(self): ...
 
-    def distributed_operation_cost_model(self):
-        ...
+    def distributed_reshard_cost_model(self): ...
 
-    def selection_policy(self, options: FttTargetOptions):
-        ...
+    def distributed_operation_cost_model(self): ...
 
-    def annotate_workspaces(self, node, candidates, module, *, mesh_hierarchy):
-        ...
+    def selection_policy(self, options: FttTargetOptions | NttTargetOptions): ...
 
-    def plan_launch(self, module, kernel_nodes) -> dict[str, object]:
-        ...
+    def annotate_workspaces(self, node, candidates, module, *, mesh_hierarchy): ...
+
+    def plan_launch(self, module, kernel_nodes) -> dict[str, object]: ...
 
     def plan_codegen_package(
         self,
         module,
         kernel_nodes,
-        options: FttTargetOptions,
-    ) -> dict[str, object]:
-        ...
+        options: FttTargetOptions | NttTargetOptions,
+    ) -> dict[str, object]: ...
 
     def verify(
         self,
@@ -65,8 +61,11 @@ class FttTargetMachine(Protocol):
         policy_version: str,
         target_options: FttTargetOptions,
         implementation_model,
-    ) -> None:
-        ...
+    ) -> None: ...
 
 
-__all__ = ["FttTargetMachine"]
+__all__ = ["FttTargetMachine", "NttTargetMachine"]
+
+
+class NttTargetMachine(FttTargetMachine, Protocol):
+    """Physical machine services available to the NTT backend."""

@@ -15,8 +15,7 @@ class PagedAttentionSplitSemanticTIRCandidateProvider:
     op_names = frozenset({
         "ftt.paged_attention_partial",
         "ftt.paged_attention_combine",
-        "ftt.paged_attention_gated_combine",
-    })
+        "ftt.paged_attention_gated_combine", 'ntt.paged_attention_combine', 'ntt.paged_attention_gated_combine', 'ntt.paged_attention_partial'})
 
     def propose(
         self,
@@ -27,7 +26,9 @@ class PagedAttentionSplitSemanticTIRCandidateProvider:
         if node.op not in self.op_names:
             return None
         candidate = Candidate(f"semantic.{node.op}", {}, {})
-        return TritonCandidateProposal((candidate, ), candidate.id, selection_kind="semantic_tir")
+        return TritonCandidateProposal(
+            (candidate,), candidate.id, selection_kind="semantic_tir"
+        )
 
 
 __all__ = ["PagedAttentionSplitSemanticTIRCandidateProvider"]

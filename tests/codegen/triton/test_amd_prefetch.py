@@ -60,6 +60,19 @@ def test_inserts_before_the_last_collective_on_gfx1201():
     assert event["slab_bytes"] == 131072 and event["chunks"] == 32
 
 
+def test_typed_record_prefetch_uses_pointer_addresses():
+    definition, calls = _layer()
+    definition["function_pool_abi"]["schema"] = "flagmega.function-pool-abi/v2"
+    assert add_next_invocation_qkv_prefetch([definition], calls, platform="amd", architecture="gfx1201")
+    event = next(e for e in definition["schedule"]["consumer_events"] if e.get("kind") == "prefetch")
+    assert event["guard"] == (
+        "_flagmega_call_offsets.to(tl.int64, bitcast=True) != "
+        "(_flagmega_function_offsets.to(tl.pointer_type(tl.int64)) + 16).to(tl.int64, bitcast=True)")
+    assert event["base"] == (
+        "_flagmega_call_pool_rdata.to(tl.pointer_type(tl.uint8)) "
+        "+ tl.load(_flagmega_call_offsets + 9, volatile=True)")
+
+
 @pytest.mark.parametrize("platform,architecture", [("amd", "gfx1100"), ("nvidia", "sm90")])
 def test_other_targets_are_untouched(platform, architecture):
     definition, calls = _layer()

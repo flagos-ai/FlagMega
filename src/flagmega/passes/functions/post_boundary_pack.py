@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Post-function-boundary equality propagation for vector layouts."""
 
+from flagmega.ir.backend import backend_for
 from flagmega.ir import DistributedType, IRModule, Node, TensorType, TupleType
 from flagmega.ir.types import VectorType
 from flagmega.diagnostics import DumpScope
@@ -12,17 +13,34 @@ from flagmega.passes.functions.rotary_output_cast import absorb_rotary_output_ca
 from flagmega.passes.rewriter import DataflowPass, EGraphRulesPass
 from flagmega.rules.neutral import post_boundary_auto_packing_neutral_rules
 from flagmega.rules.neutral.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
-from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry
-from flagmega.rules.ftt.vectorize.propagation.embedding import embedding_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.interleaved_projection import interleaved_projection_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.mhc_pre import mhc_pre_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.kda import kda_recurrent_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.kda_input_projection import (
-    kda_input_projection_input_rule,
-    kda_input_projection_producer_rule,
+from flagmega.rules.ntt.vectorize import VectorizeRuleRegistry as _ntt_VectorizeRuleRegistry
+from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry as _ftt_VectorizeRuleRegistry
+from flagmega.rules.ntt.vectorize import VectorizeRuleRegistry
+from flagmega.rules.ntt.vectorize.propagation.embedding import embedding_producer_rule as _ntt_embedding_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.embedding import embedding_producer_rule as _ftt_embedding_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.embedding import embedding_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.interleaved_projection import interleaved_projection_producer_rule as _ntt_interleaved_projection_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.interleaved_projection import interleaved_projection_producer_rule as _ftt_interleaved_projection_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.interleaved_projection import interleaved_projection_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule as _ntt_block_scaled_matmul_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule as _ftt_block_scaled_matmul_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.mhc_pre import mhc_pre_producer_rule as _ntt_mhc_pre_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.mhc_pre import mhc_pre_producer_rule as _ftt_mhc_pre_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.mhc_pre import mhc_pre_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.kda import kda_recurrent_producer_rule as _ntt_kda_recurrent_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.kda import kda_recurrent_producer_rule as _ftt_kda_recurrent_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.kda import kda_recurrent_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.kda_input_projection import kda_input_projection_input_rule as _ntt_kda_input_projection_input_rule, kda_input_projection_producer_rule as _ntt_kda_input_projection_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.kda_input_projection import kda_input_projection_input_rule as _ftt_kda_input_projection_input_rule, kda_input_projection_producer_rule as _ftt_kda_input_projection_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.kda_input_projection import (
+    kda_input_projection_input_rule, kda_input_projection_producer_rule,
 )
+from flagmega.rules.ftt.vectorize.propagation.reduce_sum import reduce_sum_producer_rule as _ftt_reduce_sum_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.reduce_sum import reduce_sum_producer_rule as _ntt_reduce_sum_producer_rule
 from flagmega.rules.ftt.vectorize.propagation.reduce_sum import reduce_sum_producer_rule
+from flagmega.rules.ftt.vectorize.propagation.rotary_embedding import rotary_embedding_producer_rule as _ftt_rotary_embedding_producer_rule
+from flagmega.rules.ntt.vectorize.propagation.rotary_embedding import rotary_embedding_producer_rule as _ntt_rotary_embedding_producer_rule
 from flagmega.rules.ftt.vectorize.propagation.rotary_embedding import rotary_embedding_producer_rule
 
 
@@ -36,13 +54,14 @@ def post_function_boundary_pack_propagation(module: IRModule, target) -> IRModul
     this deterministic default.
     """
 
+    VectorizeRuleRegistry = _ntt_VectorizeRuleRegistry if backend_for(module) == "ntt" else _ftt_VectorizeRuleRegistry
     registry = VectorizeRuleRegistry()
     target.register_pack_propagation_rules(registry)
     rules = (
         *registry.propagation_rules,
         *post_boundary_auto_packing_neutral_rules(),
     )
-    current = DataflowPass("FusePackedNormStatsInputCast", (fuse_norm_stats_input_cast_rule(), )).run(module)
+    current = DataflowPass("FusePackedNormStatsInputCast", (fuse_norm_stats_input_cast_rule(),)).run(module)
     for iteration in range(16):
         dumper = DumpScope.current()
         if iteration:
@@ -60,6 +79,15 @@ def _propagation_round(module, rules, boundary_rules, dumper):
     # already materialized and the remaining propagation rules are local
     # dataflow rewrites. Avoid rebuilding a quadratic-size e-graph while
     # retaining saturation for ordinary kernels.
+    block_scaled_matmul_producer_rule = _ntt_block_scaled_matmul_producer_rule if backend_for(module) == "ntt" else _ftt_block_scaled_matmul_producer_rule
+    embedding_producer_rule = _ntt_embedding_producer_rule if backend_for(module) == "ntt" else _ftt_embedding_producer_rule
+    interleaved_projection_producer_rule = _ntt_interleaved_projection_producer_rule if backend_for(module) == "ntt" else _ftt_interleaved_projection_producer_rule
+    kda_input_projection_input_rule = _ntt_kda_input_projection_input_rule if backend_for(module) == "ntt" else _ftt_kda_input_projection_input_rule
+    kda_input_projection_producer_rule = _ntt_kda_input_projection_producer_rule if backend_for(module) == "ntt" else _ftt_kda_input_projection_producer_rule
+    kda_recurrent_producer_rule = _ntt_kda_recurrent_producer_rule if backend_for(module) == "ntt" else _ftt_kda_recurrent_producer_rule
+    mhc_pre_producer_rule = _ntt_mhc_pre_producer_rule if backend_for(module) == "ntt" else _ftt_mhc_pre_producer_rule
+    reduce_sum_producer_rule = _ntt_reduce_sum_producer_rule if backend_for(module) == "ntt" else _ftt_reduce_sum_producer_rule
+    rotary_embedding_producer_rule = _ntt_rotary_embedding_producer_rule if backend_for(module) == "ntt" else _ftt_rotary_embedding_producer_rule
     if len(module.nodes) > 20_000:
         current = DataflowPass(
             "PostFunctionBoundaryPackPropagationLargeModel",
@@ -72,9 +100,9 @@ def _propagation_round(module, rules, boundary_rules, dumper):
                                rewrite_constants=False).run(current)
         current = DataflowPass(
             "PackResultProducers",
-            (embedding_producer_rule(), interleaved_projection_producer_rule(), rotary_embedding_producer_rule(),
-             mhc_pre_producer_rule(), block_scaled_matmul_producer_rule(), kda_recurrent_producer_rule(),
-             reduce_sum_producer_rule(), kda_input_projection_input_rule(), kda_input_projection_producer_rule()),
+            (embedding_producer_rule(), interleaved_projection_producer_rule(), rotary_embedding_producer_rule(), mhc_pre_producer_rule(),
+             block_scaled_matmul_producer_rule(), kda_recurrent_producer_rule(), reduce_sum_producer_rule(),
+             kda_input_projection_input_rule(), kda_input_projection_producer_rule()),
         ).run(current)
         return DataflowPass(
             "FoldProducerPackingLargeModel",
@@ -93,7 +121,9 @@ def _propagation_round(module, rules, boundary_rules, dumper):
         # Local rules may expose a new parameter Pack (e.g. a RoPE table).
         # Reconcile the reusable ABI before pushing caller demands further.
         FunctionalPass("PropagateExposedFunctionLayouts", propagate_function_boundary_layouts)
-    ).add(FunctionalPass("AbsorbRotaryOutputCasts", absorb_rotary_output_casts)).add(
+    ).add(
+        FunctionalPass("AbsorbRotaryOutputCasts", absorb_rotary_output_casts)
+    ).add(
         # Preserve each conversion inside a backend-supported Fusion; this
         # includes BF16 narrowing followed by FP32 widening of a residual.
         DataflowPass("AbsorbSupportedNumericBoundaries", tuple(boundary_rules), rewrite_constants=False)
@@ -101,14 +131,14 @@ def _propagation_round(module, rules, boundary_rules, dumper):
         # Rebuild shared/stateful producers once, at their original position.
         # This is a dataflow transformation: an effectful cos/sin generator
         # must not become a duplicated helper in an egraph alternative.
-        DataflowPass(
-            "PackResultProducers",
-            (embedding_producer_rule(), interleaved_projection_producer_rule(), rotary_embedding_producer_rule(),
-             mhc_pre_producer_rule(), block_scaled_matmul_producer_rule(), kda_recurrent_producer_rule(),
-             reduce_sum_producer_rule(), kda_input_projection_input_rule(), kda_input_projection_producer_rule()))).add(
-                 EGraphRulesPass("FoldProducerPacking", rules, cost=_representation_cost,
-                                 cost_model="representation-boundary-preference/v3",
-                                 max_iterations=128)).run(module).module
+        DataflowPass("PackResultProducers", (embedding_producer_rule(), interleaved_projection_producer_rule(), rotary_embedding_producer_rule(),
+                                           mhc_pre_producer_rule(), block_scaled_matmul_producer_rule(),
+                                           kda_recurrent_producer_rule(), reduce_sum_producer_rule(),
+                                           kda_input_projection_input_rule(), kda_input_projection_producer_rule()))
+    ).add(
+        EGraphRulesPass("FoldProducerPacking", rules, cost=_representation_cost,
+                        cost_model="representation-boundary-preference/v3", max_iterations=128)
+    ).run(module).module
 
 
 def _representation_cost(node: Node, _module: IRModule) -> float:
@@ -117,17 +147,18 @@ def _representation_cost(node: Node, _module: IRModule) -> float:
         # GetItem(Tuple(...)); make the neutral equality deterministic.
         base = 1.0
     elif node.op.startswith("builtin.") or node.op == "tensors.bitcast":
-        # A Bitcast is a zero-copy storage view.  In particular, the reference # UnpackToBitcast equality must win over a typed-vector boundary when
+        # A Bitcast is a zero-copy storage view.  In particular, nncase's
+        # UnpackToBitcast equality must win over a typed-vector boundary when
         # both represent the same final-axis bytes.
         # This is a representation preference, not a traffic estimate. A
         # small positive base also gives zero-copy and structural values a
         # strict packed/scalar ordering, without charging them copy cost.
         base = 0.125
     elif node.op in {
-            "tensors.pack",
-            "tensors.unpack",
-            "tensors.permute",
-            "tensors.reshape",
+        "tensors.pack",
+        "tensors.unpack",
+        "tensors.permute",
+        "tensors.reshape",
     }:
         base = 4.0
     else:
@@ -143,7 +174,7 @@ def _representation_weights(value_type):
     if isinstance(value_type, DistributedType):
         value_type = value_type.tensor
     if isinstance(value_type, TensorType):
-        return (0.5 if isinstance(value_type.dtype, VectorType) else 1.0, )
+        return (0.5 if isinstance(value_type.dtype, VectorType) else 1.0,)
     if isinstance(value_type, TupleType):
         return tuple(weight for field in value_type.fields for weight in _representation_weights(field))
     # References are state handles; their persistent storage representation

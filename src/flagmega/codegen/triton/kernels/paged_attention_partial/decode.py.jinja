@@ -1,5 +1,4 @@
-{# Copyright 2026 FlagOS Contributors
-   SPDX-License-Identifier: Apache-2.0 #}# flagmega-kernel: paged_attention_partial/decode
+# flagmega-kernel: paged_attention_partial/decode
 {% if paged_attention_partial_variant == "decode_layout4" %}
 # The BI-V150 experiment keeps the entry launch contract unchanged, but maps
 # each [token, head_dim] tile to four logical warps.  With a 128-wide head,
@@ -81,6 +80,9 @@ def _flagmega_paged_attention_pv_mma(probability, cache, value_base, valid, prev
     return tl.sum(tl.where(rows[:, None] == 0, accumulator, 0.0), axis=0)
 
 
+{% if paged_attention_kv_lookahead | default(false) %}
+{% include "kernels/paged_attention_partial/_kv_lookahead.py.jinja" %}
+{% endif %}
 @triton.jit(noinline=True)
 def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_partial") }}(
     query,
@@ -154,6 +156,39 @@ def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_parti
             block_table + tl.minimum(token_begin + first_step * step_width + token_lane, token_last) // block_size
         )
 {% endif %}
+{% if paged_attention_kv_lookahead | default(false) %}
+        if context_length > 512 and steps > 0:
+            key_tile, value_tile = _flagmega_paged_attention_load_kv(
+                kv_cache, block_table, active_layer, kv_head, token_begin + token_lane, token_end, dimension,
+                num_layers, num_kv_heads, head_dim, block_size, num_blocks,
+            )
+            for step in tl.range(0, steps):
+                next_key, next_value = key_tile, value_tile
+                if step + 1 < steps:
+                    next_token = token_begin + (step + 1) * token_tile + token_lane
+                    next_key, next_value = _flagmega_paged_attention_load_kv(
+                        kv_cache, block_table, active_layer, kv_head, next_token, token_end, dimension,
+                        num_layers, num_kv_heads, head_dim, block_size, num_blocks,
+                    )
+                valid = token_begin + step * token_tile + token_lane < token_end
+                key_value = key_tile.to(tl.float32)
+                score = tl.sum(key_value * query_value[None, :], axis=1) * scale
+                score = tl.where(valid, score, -float("inf"))
+                tile_max = tl.max(score, axis=0)
+                updated_max = tl.maximum(running_max, tile_max)
+                previous_scale = tl.exp(running_max - updated_max)
+                probability = tl.where(valid, tl.exp(score - updated_max), 0.0)
+                value_value = value_tile.to(tl.float32)
+                accumulator = (
+                    accumulator * previous_scale
+                    + tl.sum(probability[:, None] * value_value, axis=0)
+                )
+                running_sum = running_sum * previous_scale + tl.sum(probability, axis=0)
+                running_max = updated_max
+                key_tile, value_tile = next_key, next_value
+        else:
+{% endif %}
+{% filter indent(4 if paged_attention_kv_lookahead | default(false) else 0, true) %}
         for step in tl.range(0, steps):
             step_index = (steps - 1 - step) if online_bf16 and reverse_softmax else step
             token_start = token_begin + step_index * step_width
@@ -262,6 +297,7 @@ def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_parti
             running_sum = running_sum * previous_scale + tl.sum(probability, axis=0)
             running_max = updated_max
 {% endif %}
+{% endfilter %}
 {% if paged_attention_partial_row_softmax %}
         running_max = tl.max(row_max, axis=0)
         safe_running_max = tl.where(running_max == -float("inf"), 0.0, running_max)
