@@ -7,6 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("rows", [3, 32])
@@ -15,7 +16,7 @@ from flagmega.runtime import load
 @pytest.mark.gpu
 def test_batched_embedding_preserves_token_and_lane_coordinates(tmp_path, rows, lanes, split):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     mesh = fm.Placement((2, 2), "yx", "bb")
 

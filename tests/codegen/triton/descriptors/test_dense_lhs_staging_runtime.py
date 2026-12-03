@@ -11,12 +11,13 @@ from flagmega.artifacts import write_artifact
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.gpu
 def test_registered_plain_async_row_matches_original_exactly_on_reuse(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     k, n = 6144, 2048
     weight = (((torch.arange(n)[:, None] * 5 + torch.arange(k)[None, :] * 3) % 15 - 7) / 16).bfloat16()

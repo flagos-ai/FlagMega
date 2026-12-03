@@ -9,6 +9,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 from tests.ir.ops.nn._dsa_head_fixtures import compile_attention
 from tests.ir.ops.nn._mla_head_fixtures import policies
+from tests.devices import is_nvidia_sm90
 
 
 def _arguments(runtime, module, state, query, topk, output):
@@ -41,7 +42,7 @@ def _arguments(runtime, module, state, query, topk, output):
 @pytest.mark.gpu
 def test_attention_head_shards_keep_order_cache_mapping_and_guards(tmp_path, schedule, traversal, cyclic, kv_heads,
                                                                    lanes):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     mesh = fm.Placement((2, 2), "yx", "bb")
     heads = 7 if cyclic else 8

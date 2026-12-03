@@ -16,6 +16,7 @@ from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.targets import NvidiaSm90Target
 
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph
+from tests.devices import is_nvidia_sm90
 
 
 def compile_repeated_stages(*, outline=True, packed=False):
@@ -74,7 +75,7 @@ def test_outlined_calls_use_normal_typed_allocation_codegen_and_resume(tmp_path,
 @pytest.mark.gpu
 def test_device_repeated_stages_preserve_distinct_actuals_rebinding_and_graph(tmp_path, packed):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     module = compile_repeated_stages(packed=packed)
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

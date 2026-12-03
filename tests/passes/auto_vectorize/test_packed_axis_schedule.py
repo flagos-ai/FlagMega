@@ -8,6 +8,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from flagmega.selection import override_plan
+from tests.devices import is_nvidia_sm90
 
 
 def _module() -> fm.IRModule:
@@ -44,7 +45,7 @@ def test_noncontiguous_axis_selection_survives_in_executable_tir():
 @pytest.mark.gpu
 def test_noncontiguous_axis_selection_executes_on_h800(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     artifact = write_artifact(
         _compile_axis_zero(),

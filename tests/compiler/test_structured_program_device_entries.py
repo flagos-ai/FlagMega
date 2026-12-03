@@ -7,6 +7,7 @@ from flagmega.compiler import Compiler
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from tests.passes.auto_distributed.test_loop_yield_reshard import mixed_loop
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
+from tests.devices import is_nvidia_sm90
 
 
 def mixed_pipeline_calls_module():
@@ -191,7 +192,7 @@ def test_structured_runtime_rejects_joint_manifest_and_source_forgery(corrupt):
 @pytest.mark.gpu
 def test_device_structured_calls_carry_mutation_rebinding_and_graph(tmp_path, kind, stop, shared):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
@@ -322,7 +323,7 @@ def test_structured_physical_plan_preserves_simultaneous_carries_and_real_induct
 @pytest.mark.gpu
 def test_device_structured_simultaneous_carries_and_induction(tmp_path, case):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load

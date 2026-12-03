@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton.fusion import fusion_rules
 from flagmega.passes.rewriter import DataflowPass
 from flagmega.rules.neutral._utility import make_node
+from tests.devices import is_nvidia_sm90
 
 
 def graph(
@@ -146,7 +147,7 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 required")
     source = graph(mode)
     mesh = source.node_map["x"].type.placement

@@ -10,6 +10,7 @@ from flagmega.compiler import Compiler
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from tests.ir.ops.nn.test_partitioned_linear import graph
+from tests.devices import is_nvidia_sm90
 
 
 def dynamic_projection_graph(*, kind='ordinary', max_ctas=None, accumulation_splits=1, **options):
@@ -98,7 +99,7 @@ def test_gpu_dynamic_projection_preserves_parts_lanes_tails_and_graph(tmp_path, 
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     module = Compiler().compile(
         dynamic_projection_graph(kind=kind, max_ctas=2 if kind == 'persistent' else None, k=k, n=n, parts=parts,
@@ -171,7 +172,7 @@ def test_gpu_nonperiodic_bf16_matches_stable_rounding_and_fp32_error_bound(tmp_p
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     n = 4096
     module = Compiler().compile(

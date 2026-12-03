@@ -11,6 +11,7 @@ from flagmega.codegen.triton.function_pool_abi import (
     function_pool_actuals,
     plan_function_pool_abis,
 )
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("row_index", (None, "trip"))
@@ -33,7 +34,7 @@ def test_call_record_crosses_the_function_boundary_as_a_scalar(row_index):
 @pytest.mark.gpu
 def test_scalar_call_records_read_distinct_pooled_views_on_sm90(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     import importlib.util
     values = bindings()

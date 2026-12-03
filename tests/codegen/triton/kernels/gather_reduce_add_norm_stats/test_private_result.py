@@ -7,6 +7,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("private_result", [True, False])
@@ -15,7 +16,7 @@ from flagmega.runtime import load
 def test_hybrid_partial_combine_reads_private_broadcast_residual_and_publishes_complete_results(
         tmp_path, private_result, dtype):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     placement = fm.Placement((2, 4), "yx", "bb")
     source_type = fm.tensor_type(dtype, (1, 32, 8))

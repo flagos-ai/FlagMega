@@ -17,6 +17,7 @@ from flagmega.runtime import load
 from flagmega.runtime.kernel_programs import verified_kernel_programs
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 
 def compile_mesh_fork():
@@ -87,7 +88,7 @@ def test_mesh_dag_render_reload_and_typed_launch_verification(tmp_path):
 @pytest.mark.gpu
 def test_mesh_dag_device_independent_numerics_and_cuda_graph(tmp_path):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     module = compile_mesh_fork()
     runtime = load(write_artifact(module, tmp_path / 'artifact', target='nvidia-sm90', emit_executable=True),

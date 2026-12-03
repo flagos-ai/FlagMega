@@ -8,6 +8,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.importer import MemoryCheckpoint, TensorInfo
 from flagmega.ir import DType
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 def _assert_reused_device_roles(runtime, *, wrapper_depth=0):
@@ -42,7 +43,7 @@ def test_reusable_pipeline_matches_torch_on_sm90(
     compile_pipeline_module,
 ):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
 
     first_weight = torch.randn((128, 128), dtype=torch.bfloat16) / 8
@@ -81,7 +82,7 @@ def test_reusable_multi_pipeline_drains_each_endpoint_once_on_sm90(
     wrapper_depth,
 ):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
 
     weights = tuple(torch.randn((128, 128), dtype=torch.bfloat16) / 8 for _ in range(4))

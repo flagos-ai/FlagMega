@@ -10,6 +10,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 
 def repeated_private_frame_graph():
@@ -156,7 +157,7 @@ def test_incomplete_or_invalid_legalized_entry_partitions_are_rejected_before_al
 @pytest.mark.gpu
 def test_device_private_frame_reuse_preserves_distinct_outputs_and_graph(tmp_path, ordered):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load

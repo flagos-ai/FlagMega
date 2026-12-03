@@ -16,6 +16,7 @@ from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _run
+from tests.devices import is_nvidia_sm90
 
 
 class Projection(fm.Module):
@@ -68,7 +69,7 @@ def _compile(tmp_path, glu, mode):
 @pytest.mark.parametrize("mode", ["compensated", "fma"])
 @pytest.mark.gpu
 def test_selected_scaled_accumulation_preserves_rounding_boundary(tmp_path, glu, mode):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     x = torch.ones((1, 256), dtype=torch.bfloat16)
     w = torch.ones((16, 256))

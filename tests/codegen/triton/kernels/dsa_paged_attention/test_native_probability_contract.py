@@ -12,6 +12,7 @@ from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention
 from flagmega.runtime import load
 
 from .test_mma_online_schedule import _arguments, _compile, _graph
+from tests.devices import is_nvidia_sm90
 
 
 @triton.jit
@@ -45,7 +46,7 @@ def _native_two_token_reference(Query, Key0, Key1, Value0, Value1, Out):
 @pytest.mark.parametrize("floating_point_contract", [None, "strict"])
 @pytest.mark.gpu
 def test_native_two_token_probabilities_preserve_rounding(tmp_path, traversal, floating_point_contract):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     config = PagedAttentionStateConfig(1, 1, 512, num_blocks=2)
     source = _graph(config, 2, heads=16, index_traversal=traversal)

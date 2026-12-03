@@ -10,6 +10,7 @@ from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.nn.partitioned_linear import PartitionedLinear
+from tests.devices import is_nvidia_sm90
 
 
 def graph(*, k=8, n=8, parts=1, splits=2, lanes=(), input_lanes=(), placement=None, **attrs):
@@ -128,7 +129,7 @@ def test_candidate_checks_each_fp32_subdot_geometry(tmp_path, k, parts, expected
 )
 @pytest.mark.gpu
 def test_device_subdots_round_once_and_keep_guards(tmp_path, k, n, parts, lanes):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler

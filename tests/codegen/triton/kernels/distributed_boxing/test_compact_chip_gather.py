@@ -15,6 +15,7 @@ from flagmega.options import CompileOptions
 
 from .test_local_narrowing import local_abi
 from .test_partial_reduce_local_abi import _prepare
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("lanes", [1, 4])
@@ -143,7 +144,7 @@ def test_compact_owner_reshard_compiles_with_chip_read_effect_and_publication(tm
 @pytest.mark.gpu
 def test_device_compact_owner_reshard_preserves_all_lanes(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Run

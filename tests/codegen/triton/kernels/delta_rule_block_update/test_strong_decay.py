@@ -7,6 +7,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.ir.ops.nn.delta_rule_block_update import delta_rule_block_update
 from tests.codegen.triton.kernels.delta_rule_block_update.helpers import execute_block_update
+from tests.devices import is_nvidia_sm90
 
 
 def strong_decay(torch):
@@ -35,7 +36,7 @@ def test_eager_strong_decay_keeps_zero_key_update_finite():
 @pytest.mark.gpu
 def test_device_strong_decay_keeps_zero_key_update_finite(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     values, initial, expected = strong_decay(torch)
     state_type = fm.RefType("state", (("untouched", fm.tensor_type("float32", (1, ))),
@@ -53,7 +54,7 @@ def test_device_strong_decay_keeps_zero_key_update_finite(tmp_path):
 @pytest.mark.gpu
 def test_two_full_blocks_in_reusable_function_keep_strict_resources(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     query = torch.full((128, 4, 128), 1 / 128, dtype=torch.bfloat16)
     key = torch.zeros_like(query)
@@ -75,7 +76,7 @@ def test_two_full_blocks_in_reusable_function_keep_strict_resources(tmp_path):
 @pytest.mark.gpu
 def test_broadcast_packed_state_in_reusable_function_keeps_strict_resources(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     query = torch.full((128, 16, 128), 1 / 128, dtype=torch.bfloat16)
     key = torch.zeros_like(query)

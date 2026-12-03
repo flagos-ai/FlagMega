@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from tests.codegen.triton.kernels.gdn_convolution.helpers import execute_convolution
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("kernel", [2, 4, 6])
@@ -16,7 +17,7 @@ from tests.codegen.triton.kernels.gdn_convolution.helpers import execute_convolu
 def test_numerical_attributes_survive_python_resume_and_real_lowering(tmp_path, kernel, round_products,
                                                                       round_activation):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     generator = torch.Generator().manual_seed(214)
     inputs = torch.randn((3, 64), generator=generator).bfloat16()
@@ -45,7 +46,7 @@ def test_numerical_attributes_survive_python_resume_and_real_lowering(tmp_path, 
 @pytest.mark.gpu
 def test_explicit_order_is_observable_under_cancellation(tmp_path, order, accumulator):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     inputs = torch.ones((1, 64), dtype=torch.bfloat16)
     weight = torch.ones((64, 4), dtype=torch.bfloat16)
@@ -59,7 +60,7 @@ def test_explicit_order_is_observable_under_cancellation(tmp_path, order, accumu
 @pytest.mark.gpu
 def test_native_fast_silu_midpoints_survive_batched_convolution(tmp_path, fixture_name):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     fixture = Path(__file__).resolve().parents[4] / "data" / fixture_name
     cases = json.loads(fixture.read_text())["cases"]

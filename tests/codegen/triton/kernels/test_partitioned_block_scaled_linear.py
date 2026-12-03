@@ -17,6 +17,7 @@ from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.kernels.block_fp8.test_block_fp8_cooperative_wgmma import projection_target
 from tests.ir.ops.nn.test_partitioned_block_scaled_linear import Graph
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("tokens,n,k,input_lanes,output_lanes,quantization,task_tile_n", [
@@ -30,7 +31,7 @@ from tests.ir.ops.nn.test_partitioned_block_scaled_linear import Graph
 @pytest.mark.gpu
 def test_device_matches_explicit_parts_with_mutations_and_guards(tmp_path, tokens, n, k, input_lanes, output_lanes,
                                                                  quantization, task_tile_n):
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     placement = fm.Placement((8, 16), "yx", "bb")
     runtimes, arguments, stores, outputs = [], [], [], []

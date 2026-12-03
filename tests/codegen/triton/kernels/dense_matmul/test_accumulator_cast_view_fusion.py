@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.tir.fuse_packed_accumulator_cast import fuse_packed_accumulator_casts
 from flagmega.rules.neutral._utility import make_node
+from tests.devices import is_nvidia_sm90
 
 
 def _projection_graph(mesh, axes):
@@ -149,7 +150,7 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
     from flagmega.selection import apply_plan, override_plan
     from flagmega.targets import NvidiaSm90Target
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     source = graph(case)
     mesh = source.node_map['projection'].type.placement

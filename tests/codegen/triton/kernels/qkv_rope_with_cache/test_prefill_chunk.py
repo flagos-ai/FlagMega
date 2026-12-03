@@ -9,13 +9,14 @@ from flagmega.evaluator import create_paged_attention_state
 from flagmega.runtime import load
 from flagmega import ir as fm
 from tests.codegen.triton.kernels.qkv_rope_with_cache.test_qkv_owner_local_runtime import _graph
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("independent_v", [False, True])
 @pytest.mark.gpu
 def test_fused_prefill_preserves_all_chunk_slots(tmp_path, independent_v):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     module, config = _graph(8, False, 64, False, False, independent_v, tokens=3)
     compiled = Compiler().compile(module).module

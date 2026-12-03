@@ -10,6 +10,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.errors import IRVerificationError
+from tests.devices import is_nvidia_sm90
 
 
 def norm_graph(*, explicit, lanes=(), use_mean=False, round_before_scale=False, output_dtype="bfloat16", family="local",
@@ -90,7 +91,7 @@ def test_input_widening_matches_explicit_gpu_conversion(tmp_path, lanes, use_mea
 def _compare_input_conversion(tmp_path, lanes, use_mean, round_before_scale, family, *, source_dtype="float32",
                               virtual_dtype="bfloat16"):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     context = torch.empty((1, ), device="cuda")
     uuid = "GPU-" + str(torch.cuda.get_device_properties(0).uuid).removeprefix("GPU-")

@@ -15,6 +15,7 @@ from flagmega.importer import MemoryCheckpoint
 from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
 from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize('definition,packed', ((SparseExpertsGateUp, False), (SparseExpertsGateUp, True),
@@ -22,7 +23,7 @@ from tests.codegen.triton.kernels.sparse_experts.helpers import stage_module
 @pytest.mark.gpu
 def test_ordered_mma_matches_independent_eager(tmp_path, definition, packed):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     attrs = dict(round_projections=True, round_activation=True) if definition is SparseExpertsGateUp else {}
     module = stage_module(definition, tokens=32, hidden=2048, intermediate=40, packed=packed, reduction_order='mma_k16',

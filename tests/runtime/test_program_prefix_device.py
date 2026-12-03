@@ -9,12 +9,13 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 
 from tests.codegen.triton.test_program_dag import compile_fork_join
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.gpu
 def test_device_prefix_fork_join_matches_fp64_and_orders_repeated_requests(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     runtime = load(
         write_artifact(compile_fork_join(common_prefix=True), tmp_path / "artifact", target="nvidia-sm90",

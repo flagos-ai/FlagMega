@@ -13,6 +13,7 @@ from flagmega.codegen.triton import render_triton_package
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 _spec = importlib.util.spec_from_file_location(
     "_task_owner_down_graph",
@@ -111,7 +112,7 @@ def test_device_tasks_preserve_packed_output_and_guards(tmp_path, compiled):
     from math import prod
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     runtimes, values, outputs, guards = [], {}, [], []
     try:

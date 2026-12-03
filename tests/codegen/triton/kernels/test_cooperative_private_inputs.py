@@ -25,6 +25,7 @@ from tests.codegen.triton.kernels.matmul_glu.test_matmul_glu_cooperative_wgmma i
     glu_target,
     glu_values,
 )
+from tests.devices import is_nvidia_sm90
 
 
 def private_input_stage(family, *, private=True):
@@ -89,7 +90,7 @@ def test_private_activation_rejects_unproved_or_different_owner_components(cause
 @pytest.mark.gpu
 def test_private_activation_matches_shared_bits_guards_and_successor(tmp_path, family):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime

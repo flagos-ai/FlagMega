@@ -7,13 +7,14 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("rows,packed", [(1, False), (32, False), (32, True)])
 @pytest.mark.gpu
 def test_ordered_mma_glu_preserves_rows(tmp_path, rows, packed):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     k, n = 128, 128
     mesh = fm.Placement((2, 2), "yx", "bb")

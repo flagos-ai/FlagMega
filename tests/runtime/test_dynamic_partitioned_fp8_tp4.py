@@ -12,6 +12,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 
 def compile_projection_handoff(local_k, *, kind='ordinary'):
@@ -86,7 +87,7 @@ def device_group():
     import torch.distributed as dist
     device = f"cuda:{os.environ['LOCAL_RANK']}"
     torch.cuda.set_device(device)
-    if torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip('requires SM90')
     dist.init_process_group('gloo')
     yield device

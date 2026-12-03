@@ -11,12 +11,13 @@ from flagmega.ir import DType
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
 from .conftest import _packed_descriptor_pipeline_module
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.gpu
 def test_packed_pipeline_in_sixteen_warp_entry(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     target = NvidiaSm90Target()
     ordinary_launch = target.launch_planner

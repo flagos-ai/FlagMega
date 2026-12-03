@@ -12,6 +12,7 @@ from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.ir.ops.nn._rotary_distribution import has_remote_rotary_pairs
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 def _graph(lanes, use_mean, rotary, swap, external_stats, independent_v, *, tokens=1):
@@ -106,7 +107,7 @@ def test_pair_local_qkv_uses_explicit_stats_and_handles_tail_heads(
     independent_v,
 ):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     source, config = _graph(lanes, use_mean, rotary, swap, external_stats, independent_v)
     compiled = Compiler().compile(source).module

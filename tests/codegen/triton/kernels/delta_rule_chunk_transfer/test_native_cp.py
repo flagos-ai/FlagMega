@@ -15,6 +15,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.passes.functions import function_nodes
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("tokens", [32, 128, 1024, 2048])
@@ -22,7 +23,7 @@ from flagmega.runtime import load
 def test_chunk_transfers_and_output_match_native(tmp_path, tokens):
     torch = pytest.importorskip("torch")
     native_python = os.environ.get("FLAGMEGA_NATIVE_CP_PYTHON")
-    if not native_python or not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not native_python or not is_nvidia_sm90():
         pytest.skip("requires SM90 and FLAGMEGA_NATIVE_CP_PYTHON with the pinned FlashInfer native CP implementation")
     reference = tmp_path / "native.pt"
     subprocess.run(

@@ -9,6 +9,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
 from flagmega.runtime import load
+from tests.devices import is_nvidia_sm90
 
 
 def attention_module(config):
@@ -47,7 +48,7 @@ def attention_module(config):
 @pytest.mark.gpu
 def test_mma_attention_merges_unequal_nonempty_shard_maxima(tmp_path, length):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     config = PagedAttentionStateConfig(1, 8, 128, num_blocks=4)
     module = Compiler().compile(attention_module(config)).module

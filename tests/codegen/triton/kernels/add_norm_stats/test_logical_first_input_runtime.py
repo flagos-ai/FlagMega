@@ -9,16 +9,15 @@ from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
+from tests.devices import executable_target
 
 
 @pytest.mark.gpu
 def test_float32_residual_with_bf16_projection_cast(tmp_path):
     torch = pytest.importorskip('torch')
-    if not torch.cuda.is_available():
-        pytest.skip('CUDA required')
-    target = {(9, 0): 'nvidia-sm90', (12, 0): 'nvidia-sm120'}.get(torch.cuda.get_device_capability())
+    target = executable_target()
     if target is None:
-        pytest.skip('requires an executable FlagMega CUDA target')
+        pytest.skip('requires a GPU with an executable FlagMega target')
 
     class Graph(fm.Module):
 

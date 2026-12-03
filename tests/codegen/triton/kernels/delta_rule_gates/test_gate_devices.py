@@ -7,6 +7,7 @@ from pathlib import Path
 
 from flagmega import ir as fm
 from tests.codegen.triton.kernels.delta_rule_gates.helpers import execute_gates
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize("token,head", (
@@ -23,7 +24,7 @@ from tests.codegen.triton.kernels.delta_rule_gates.helpers import execute_gates
 @pytest.mark.gpu
 def test_gate_device_numerics_and_independent_storage(tmp_path, token, head, local_inputs, local_results, mode):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     generator = torch.Generator().manual_seed(917)
     values = {
@@ -44,7 +45,7 @@ def test_gate_device_numerics_and_independent_storage(tmp_path, token, head, loc
 @pytest.mark.gpu
 def test_native_prefill_sigmoid_rounding(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     fixture = json.loads(
         (Path(__file__).resolve().parents[4] / "data" / "native_delta_rule_fast_sigmoid.json").read_text())

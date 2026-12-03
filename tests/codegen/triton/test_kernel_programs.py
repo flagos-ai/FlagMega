@@ -18,6 +18,7 @@ from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
+from tests.devices import is_nvidia_sm90
 
 
 @pytest.mark.parametrize('cause', ['flattened', 'wrong_mesh', 'private_pool', 'missing_mapping'])
@@ -216,7 +217,7 @@ def test_runtime_rejects_manifest_source_warp_mismatch(tmp_path, compiled):
 @pytest.mark.gpu
 def test_device_serial_cut_preserves_intermediates_rebinding_and_graph(tmp_path, compiled, export_mid):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     if not export_mid:
         compiled = compile_programs(export_mid=False)
@@ -319,7 +320,7 @@ def test_program_keeps_a_whole_structured_loop_and_reusable_body(tmp_path, stop)
 @pytest.mark.gpu
 def test_device_program_loop_preserves_zero_and_multiple_trips(tmp_path, stop):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     runtime = load(
         write_artifact(compile_loop_program(stop), tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),
@@ -347,7 +348,7 @@ def test_device_program_loop_preserves_zero_and_multiple_trips(tmp_path, stop):
 @pytest.mark.gpu
 def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     compiled = compile_programs(packed=True)
     assert all(d.dispatch.microkernel.variant == "packed_k_major_mma" for d in compiled.kernel_definitions)

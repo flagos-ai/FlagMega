@@ -11,6 +11,7 @@ from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
 from tests.passes.tir.bufferize.test_call_result_alias_groups import result_alias_graph
+from tests.devices import is_nvidia_sm90
 
 
 def compile_alias_results(*, program_dag, view_first):
@@ -44,7 +45,7 @@ def compile_alias_results(*, program_dag, view_first):
 @pytest.mark.gpu
 def test_device_returned_view_reads_the_produced_tuple_leaf(tmp_path, program_dag, view_first):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     module = compile_alias_results(program_dag=program_dag, view_first=view_first)
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

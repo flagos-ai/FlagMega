@@ -15,6 +15,7 @@ from flagmega.options import CompileOptions, parse_placement
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 from flagmega.selection import apply_plan, override_plan
+from tests.devices import is_nvidia_sm90
 
 
 def linear_module(*, dtype="bfloat16", output_lanes=(), consumer_lanes=(), packed_weights=True, n=56, k=160):
@@ -66,7 +67,7 @@ def run(path, values, shape, torch):
 @pytest.mark.gpu
 def test_fp8_packed_store_matches_scalar_kernel_and_evaluator(tmp_path, variant, dtype, lanes):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     generator = torch.Generator().manual_seed(31)
     values = {
@@ -96,7 +97,7 @@ def test_fp8_packed_store_matches_scalar_kernel_and_evaluator(tmp_path, variant,
 @pytest.mark.gpu
 def test_fp8_packed_output_covers_distributed_n_owners(tmp_path, variant):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     generator = torch.Generator().manual_seed(37)
     values = {
@@ -116,7 +117,7 @@ def test_fp8_packed_output_covers_distributed_n_owners(tmp_path, variant):
 @pytest.mark.gpu
 def test_fp8_packed_output_preserves_k_partial_and_scale_owner(tmp_path, variant):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     placement = parse_placement("x=2/b")
     broadcast = fm.SBP.broadcast()

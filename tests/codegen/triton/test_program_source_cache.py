@@ -18,6 +18,7 @@ from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 from flagmega.errors import ArtifactError
+from tests.devices import is_nvidia_sm90
 
 
 def compile_pair(first_variant):
@@ -184,7 +185,7 @@ def test_mixed_mesh_namespaces_keep_program_template_flags(tmp_path):
 @pytest.mark.gpu
 def test_device_reuses_unchanged_program_compilation(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     before, after = write_edited_pair(tmp_path, monkeypatch)
     values = {

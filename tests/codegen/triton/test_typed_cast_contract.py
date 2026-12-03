@@ -8,6 +8,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton.vectorization import vectorization_contract
 from flagmega.errors import IRSchemaError
 from flagmega.rules.neutral._utility import make_node
+from tests.devices import is_nvidia_sm90
 
 
 class TypedCastGraph(fm.Module):
@@ -48,7 +49,7 @@ def test_plain_vector_cast_executes_every_element_lane(tmp_path, shape, source, 
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
 
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required")
     graph = TypedCastGraph(shape=shape, source=source, target=target)
     compiled = Compiler().compile(graph.build()).module

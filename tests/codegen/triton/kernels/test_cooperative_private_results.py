@@ -23,6 +23,7 @@ from tests.codegen.triton.kernels.sparse_experts.test_cooperative_wgmma import (
     stage_graph,
     stage_values,
 )
+from tests.devices import is_nvidia_sm90
 
 
 def private_stage(family, *, private=True, placement=None):
@@ -66,7 +67,7 @@ def test_private_merge_matches_shared_stage_and_preserves_guards(tmp_path, famil
     from math import prod
 
     torch = pytest.importorskip("torch")
-    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
+    if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule
