@@ -1,0 +1,135 @@
+# Qwen3.8 27B IQ4_XS — AMD RDNA (R9700 / gfx1201, W7900 / gfx1100)
+
+FlagMega compiles the original IQ4_XS GGUF used by the
+[RTX 5060 Ti example](../nvidia-rtx5060ti/README.md) into one cooperative decode
+megakernel for the `amd-gfx1201` / `amd-gfx1100` targets. The megakernel covers
+all 64 layers (48 GDN, 16 gated full attention), the IQ4_XS output head and GPU
+greedy sampling. Weights stay packed IQ4_XS from the IR to GPU memory.
+
+## Performance (batch 1 decode, ROCm 7.2.4, one GPU)
+
+| GPU | FlagMega | llama.cpp (HIP) | Speedup | Weight bandwidth |
+| --- | ---: | ---: | ---: | ---: |
+| Radeon AI PRO R9700 (gfx1201) | **26.2 ms** (38.1 tok/s) | 29.4 ms (34.0 tok/s) | **1.12x** | 519 GB/s |
+| Radeon PRO W7900 (gfx1100) | **25.6 ms** (39.1 tok/s) | 29.4 ms (34.0 tok/s) | **1.15x** | 535 GB/s |
+
+- Measured with `benchmark.py --measurement host-token`: graph replay, GPU
+  sampling and one token returned to the host per step, the same boundary as
+  `llama_performance.py`.
+- Synthetic32 and Chinese64 workloads, three interleaved FlagMega / llama.cpp
+  rounds of three repeats; the table gives the median of the rounds. FlagTree
+  revision from [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt).
+- Weight bandwidth = 13,611,666,080 bytes read per decode call / latency. The
+  W7900 has inline VRAM ECC, which caps it at about 700 of its 864 GB/s.
+- Starting point: the generic native GGUF GEMV took 257 ms (R9700) and 192 ms
+  (W7900) per token.
+
+## What makes it fast
+
+The step effects below were measured while the optimizations were developed
+(flagos-ai/FlagTree#1498).
+
+| Optimization | Where | Effect |
+| --- | --- | --- |
+| RDNA IQ4_XS / Q4_K GEMV templates: wide loads, `v_perm_b32` codebook lookup, one scale per 32-value group, one cross-thread reduction per tile | both | 257 → 32 ms (R9700) |
+| q8_1 activations dotted with `v_dot4_i32_iu8` (llama.cpp MMVQ contract), quantized once per block into LDS | both | R9700 30.1 → 28.2 ms, W7900 34.3 → 28.4 ms |
+| Attention heads sharded over the mesh; GDN q/k norms and gates computed once per head | both | R9700 31.8 → 29.9 ms |
+| gate+up row tiles taken from an atomic tile queue, so slower blocks take fewer tiles | both | W7900 −1.1 ms, R9700 −0.3 ms |
+| 8-row projection tiles with each row reduced within one wave | both | −0.3 to −0.4 ms |
+| Compiler: same-chip parameter reshards read as views; residual add fused with the next RMSNorm statistics | both | W7900 26.7 → 25.7 ms, R9700 26.6 → 26.3 ms |
+| 64 KB `s_prefetch_data` of each weight during quantization; write-through GDN state stores | gfx1201 | 28.2 → 27.3 ms |
+| Pointers kept in SGPRs and 64-bit activation offsets (no `readfirstlane` waterfalls) | gfx1100 | 42.7 → 38.5 ms |
+| 8x24 = 192-block mesh (128 blocks cannot saturate ECC GDDR6) | gfx1100 | 37.2 → 34.3 ms |
+
+The example's templates live in `agent_optimizations/templates/kernels/**/platforms/amd/`
+(arch-specific ones under `gfx1100/` and `gfx1201/`); the core templates only gain
+default-off hooks, so other targets render unchanged.
+
+Three target facts keep this megakernel fast on RDNA (all in `src/flagmega`):
+
+- RDNA keeps Qwen3.8's attention q/gate projection a block-scaled MatMul and
+  does not form an interleaved projection, which has no RDNA kernel yet.
+- The paged-attention partial issues its V tile after the QK score; issuing it
+  before the score spills the megakernel.
+- Per-block workspace frames are padded off the 4 KiB grid, so the blocks do not
+  hit the same DRAM channels at once.
+
+The megakernel uses 26.7 KB of LDS per block, and HIP's cooperative-launch
+check budgets only 64 KB of LDS per WGP (RDNA has 128 KB). FlagMega therefore
+proves that all blocks are resident from the WGP's real LDS and register limits,
+and launches them as one resident grid; the benchmark report records this as
+`"launch_admission": "rdna-resident"`.
+
+## Correctness
+
+Checked against llama.cpp HIP built from the same pinned commit, on the same GGUF and GPU:
+
+- **Synthetic32** (token 1, 32 steps): all 32 tokens equal llama.cpp on both cards.
+- **Chinese64** (17-token prompt, 64 steps): accepted on both cards. Step 22 is a
+  golden-logit near-tie that llama.cpp ranks 0.0003 (W7900) / 0.009 (R9700)
+  logits apart, and FlagMega's token is llama.cpp's second choice.
+- **Near-tie rule:** `benchmark.py` accepts a first difference where llama.cpp's
+  top-1/top-2 margin is below `--near-tie-margin` (default 0.1) and FlagMega's
+  token is llama.cpp's second choice. After that step the two contexts differ,
+  so later tokens are not compared.
+- **Accuracy** (measured in flagos-ai/FlagTree#1498): against an fp64 one-step
+  reference on the R9700, the logits max error is 0.19, against 0.22 for
+  llama.cpp HIP; both have the same top-5.
+
+## Reproduce
+
+Run from the repository root. Install the AMD build of FlagTree with TLE (see the
+[installation guide](../../../docs/start/installation.md)) and ROCm PyTorch, then FlagMega
+with the GGUF extra:
+
+```sh
+env FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install /path/to/FlagTree
+python -m pip install -e '.[gguf]'
+
+export EXAMPLE="$PWD/examples/03-qwen3.8-27b-iq4/amd-rdna"
+export LOCAL="$EXAMPLE/.local"
+export CHECKPOINT="$LOCAL/checkpoint/qwen3.8-27b-IQ4_XS-pure.gguf"
+export TRITON_CACHE_DIR="$LOCAL/triton-cache"
+export ARCH=gfx1201   # gfx1100 on a W7900
+python -m pip install -r "$EXAMPLE/protocol/requirements.txt"
+python "$EXAMPLE/protocol/download_checkpoint.py" --output "$LOCAL/checkpoint"
+
+# 1. Compile (CPU only, about 1-2 min) and smoke-run four steps.
+python "$EXAMPLE/compile.py" --checkpoint "$CHECKPOINT" --arch $ARCH --trial "$LOCAL/trials/baseline-001"
+python "$EXAMPLE/run.py" --artifact "$LOCAL/trials/baseline-001/artifact" --steps 4
+
+# 2. Build the pinned llama.cpp (commit 4413a192410fad1f054e9216114087a3e01527a0) with HIP.
+export LLAMA_SOURCE="$LOCAL/llama.cpp" LLAMA_BUILD="$LOCAL/llama-build"
+cmake -S "$LLAMA_SOURCE" -B "$LLAMA_BUILD" -DGGML_HIP=ON -DAMDGPU_TARGETS=$ARCH \
+  -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_COMMON=OFF
+cmake --build "$LLAMA_BUILD" --target llama -j16
+
+# 3. llama.cpp golden + performance, then FlagMega performance and correctness (Chinese64).
+PROMPT='请用中文解释为什么量化模型的单 token decode 通常受显存带宽限制。'
+LLAMA="--arch $ARCH --llama-source $LLAMA_SOURCE --llama-build $LLAMA_BUILD --checkpoint $CHECKPOINT"
+python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/golden-chinese64" --steps 64 --prompt "$PROMPT"
+python "$EXAMPLE/llama_performance.py" $LLAMA --output "$LOCAL/llama-perf-chinese64" \
+  --steps 64 --repeats 3 --prompt "$PROMPT"
+python "$EXAMPLE/benchmark.py" --arch $ARCH --artifact "$LOCAL/trials/baseline-001/artifact" \
+  --llama-reference "$LOCAL/golden-chinese64" --independent-generation --golden-token-prefix 8 \
+  --steps 64 --repeats 3 --measurement host-token --output "$LOCAL/flagmega-chinese64.json"
+```
+
+For Synthetic32, use `--steps 32 --token-id 1` instead of `--steps 64 --prompt ...`.
+
+`compile.py` runs the `flagmega` CLI with `--target amd-$ARCH --target-backend ntt`:
+the GDN layers and native IQ4_XS weights lower through the PyNTT graph backend,
+while the AMD targets default to PyFTT. `benchmark.py` reports ms/token, GB/s and
+whether the tokens are accepted against llama.cpp. Run GPU jobs one at a time, on
+an otherwise idle GPU, and alternate the FlagMega / llama.cpp order between rounds.
+On a multi-GPU host, check the `HIP_VISIBLE_DEVICES` index against the PCI bus,
+since it need not match the `rocm-smi` order.
+
+Compile options:
+- `--q8-activations off`: floating-point activation GEMVs.
+- `--mesh 8x16`: the gfx1100 target's default mesh instead of 8x24.
+
+`protocol/` holds the decode, llama.cpp golden and llama.cpp performance drivers
+shared by both targets (the RTX 5060 Ti tutorial's protocol); the top-level
+scripts add the AMD labels, bandwidth and near-tie acceptance.
