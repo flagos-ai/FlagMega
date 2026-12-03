@@ -1,0 +1,65 @@
+# FlagMega
+
+> FlagMega is a staged model compiler and runtime for FlagTree. It imports a checkpoint into
+> typed Python IR, runs named compiler stages, lowers to TIR, plans buffers, and emits an
+> executable artifact. Every stage boundary is an editable Python checkpoint that can be
+> verified and resumed by a person or a coding agent.
+
+Repository: https://github.com/flagos-ai/FlagMega
+License: Apache-2.0
+QQ group: 1085142103
+Pinned FlagTree revision: see `ci/flagtree-ref.txt`
+
+## Start
+
+- [README](https://github.com/flagos-ai/FlagMega/blob/main/README.md): positioning, quick start, measured results, examples, support matrix.
+- [AGENTS.md](https://github.com/flagos-ai/FlagMega/blob/main/AGENTS.md): the short working contract for coding agents — commands, guardrails, definition of done.
+- [Documentation map](https://github.com/flagos-ai/FlagMega/blob/main/docs/README.md): role-based entry paths and the full page index.
+- [Installation](https://github.com/flagos-ai/FlagMega/blob/main/docs/start/installation.md): FlagTree first, FlagMega second, extras, backend matrix.
+- [Quickstart](https://github.com/flagos-ai/FlagMega/blob/main/docs/start/quickstart.md): build, verify, inspect, and diff IR with no GPU or weights.
+- [First model](https://github.com/flagos-ai/FlagMega/blob/main/docs/start/first-model.md): import, compile, verify, and run a real checkpoint.
+
+## Concepts
+
+- [Pipeline](https://github.com/flagos-ai/FlagMega/blob/main/docs/concepts/pipeline.md): stages, boundaries, stop/resume, decisions versus edits.
+- [IR](https://github.com/flagos-ai/FlagMega/blob/main/docs/concepts/ir.md): typed Python IR, dialects, fusions, hashes, text dumps.
+- [Targets](https://github.com/flagos-ai/FlagMega/blob/main/docs/concepts/targets.md): target matrix, policies, placement, selection points, codegen backends.
+- [Numerical contracts](https://github.com/flagos-ai/FlagMega/blob/main/docs/concepts/numerical-contracts.md): import profiles, rounding boundaries, relaxed transforms.
+
+## Guides
+
+- [Import](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/import.md): supported checkpoints, dispatch, modes, integrity reports.
+- [Edit and resume](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/edit-and-resume.md): stop, edit, verify, resume, diff.
+- [Artifacts](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/artifacts.md): layout, verification, execution, provenance.
+- [Serving](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/serving.md): chat CLI, sampling, metrics, CUDA Graph.
+- [Benchmarking](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/benchmarking.md): matched baselines, numerical gates, honest reporting.
+- [Distributed](https://github.com/flagos-ai/FlagMega/blob/main/docs/guides/distributed.md): placement, FlagCX/NCCL, multi-GPU tests.
+
+## Agents
+
+- [Agent guide](https://github.com/flagos-ai/FlagMega/blob/main/docs/agents/README.md): CLI contract, integration levels, guardrails.
+- [Prompt library](https://github.com/flagos-ai/FlagMega/blob/main/docs/agents/prompts.md): copy-paste goals for compile, override, debug, target, benchmark, review.
+- [Developer skill](https://github.com/flagos-ai/FlagMega/blob/main/docs/agents/skill.md): eight-role optimization workflow.
+- [SKILL.md](https://github.com/flagos-ai/FlagMega/blob/main/skills/flagmega-developer/SKILL.md): the skill entry point.
+
+## Reference
+
+- [CLI](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/cli.md): every command, option, JSON envelope, exit code.
+- [Stages](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/stages.md): all 46 stages with input/output states.
+- [Artifact format](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/artifact-format.md): manifest fields and section kinds.
+- [Environment](https://github.com/flagos-ai/FlagMega/blob/main/docs/reference/environment.md): stable environment variables.
+- [Compiler contracts](https://github.com/flagos-ai/FlagMega/blob/main/docs/internals/compiler-contracts.md): long-form engineering reference.
+
+## Examples
+
+- [Examples index](https://github.com/flagos-ai/FlagMega/blob/main/examples/README.md): model, hardware, and what each example teaches.
+- [Llama 3.2 1B on H800](https://github.com/flagos-ai/FlagMega/blob/main/examples/01-llama3.2-1b-bf16/nvidia-h800/README.md): the end-to-end path.
+- [Qwen3 1.7B on AMD RDNA](https://github.com/flagos-ai/FlagMega/blob/main/examples/02-qwen3-1.7b-bf16/amd-rdna/README.md): the AMD backend.
+- [Qwen3.8 27B IQ4_XS on RTX 5060 Ti](https://github.com/flagos-ai/FlagMega/blob/main/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/README.md): quantized streaming, MTP, matched benchmarks.
+
+## Optional
+
+- [FAQ](https://github.com/flagos-ai/FlagMega/blob/main/docs/faq.md)
+- [Troubleshooting](https://github.com/flagos-ai/FlagMega/blob/main/docs/troubleshooting.md)
+- [Contributing](https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md)
+- [Chinese README](https://github.com/flagos-ai/FlagMega/blob/main/README.zh-CN.md)

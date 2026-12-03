@@ -1,0 +1,40 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Documentation CI: every link and anchor must resolve, and the MkDocs site
+# must build. This runs on GitHub-hosted runners, so it needs no GPU and no
+# FlagTree wheel.
+
+name: Docs
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: links and site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check relative links and anchors
+        run: python scripts/check_docs_links.py
+      - name: Install documentation dependencies
+        run: python -m pip install -r docs/requirements.txt
+      - name: Build the documentation site
+        run: mkdocs build --strict
+        env:
+          NO_MKDOCS_2_WARNING: "1"

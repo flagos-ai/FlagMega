@@ -1,0 +1,118 @@
+# Artifact format
+
+An artifact is a directory with a manifest (`artifact.json`), the final IR, generated source,
+and packed read-only data. This page describes the format at `flagmega.artifact/v2`
+(artifact version 2). Treat the manifest as the authority; the set of files depends on the
+backend and the model.
+
+## Directory
+
+```text
+artifact/
+├── artifact.json
+├── ir/
+│   ├── final.py
+│   └── final.script
+├── assets/
+│   ├── rdata.bin
+│   ├── rdata.index.json
+│   └── <source snapshots>
+├── generated_kernels.py          # triton backend
+└── ...                           # program sources, C++ source + library
+```
+
+A `compiler_ir` artifact may contain only `artifact.json` and `ir/`. An executable C++
+artifact contains the C++ source and a compiled shared library, both recorded as sections.
+
+## Manifest fields
+
+| Field | Meaning |
+| --- | --- |
+| `flagmega_artifact_version` | `2`. Checked on load. |
+| `schema` | `flagmega.artifact/v2`. Checked on load. |
+| `status` | `executable` or `compiler_ir`. |
+| `target` | The target name used for the compile. |
+| `entry` | The entry function name. |
+| `dialect` | Final IR dialect (normally `bufferized_tir`). |
+| `stage` | Final IR stage. |
+| `semantic_hash` | Hash of the final module. |
+| `abi` | The module's ABI descriptor. |
+| `sections` | Every runtime-readable file with name, kind, size, and digest. |
+| `final_ir` | Relative path to the Python checkpoint. |
+| `final_text` | Relative path to the text companion. |
+| `selections` | Chosen candidates and rationales. |
+| `metadata` | Import mode, token extent, numerical contract, and stage metadata. |
+| `rdata` | Packed image descriptor: index, image, size, digest kind. |
+| `codegen` | Backend descriptor: source, program sources, library, optional trace. |
+| `codegen_backend` | `triton` or `cpp`, stated even for `compiler_ir`. |
+| `expert_bank` | Optional SM120 expert-bank descriptor. |
+
+## Section kinds
+
+| Kind | Contents |
+| --- | --- |
+| `ir.python/v1` | `ir/final.py`, the executable checkpoint. |
+| `ir.text/v1` | `ir/final.script`, the readable companion. |
+| `codegen.triton-python/v1` | `generated_kernels.py`. |
+| `codegen.cpp-source/v1` | C++ source. |
+| `codegen.cpp-library/v1` | The compiled shared library. |
+| `rdata.index/v1` | `assets/rdata.index.json`. |
+| `rdata.image/v1` … `v3` | `assets/rdata.bin`, depending on the index/digest scheme. |
+| `rdata.source/v1` | Source snapshots used by a byte-address layout. |
+| program-source kinds | Embedded kernel/program sources. |
+| `flagmega.triton-readonly-layout/v1` | Optional readonly layout descriptor. |
+| `diagnostic.trace-*` | Optional trace config/dictionary. |
+
+A section is anything the runtime may read, so verification covers all of them. A stale or
+hand-edited generated source, library, or data image is rejected rather than used.
+
+## Read-only data
+
+The packed image is described by an index. The index carries the physical layout and digests;
+the runtime maps the segment it reads. Over time the format gained stricter coverage:
+
+| Index / digest | Coverage |
+| --- | --- |
+| v1/v2 | Whole-image and per-entry digests. |
+| v3 | Segment digests. |
+| v4 (`sha256-chunks/v1`) | Bounded chunks hashed as written, including alignment gaps and owner padding; every table must cover its complete chip segment without gaps or overlap. |
+| v5 (`sha256-source-layout/v1`) | Byte-address maps plus independent source snapshots for byte-preserving views/concat/Pack/Permute; numeric operations still materialize. |
+
+Older formats remain readable. New writes choose the strongest applicable form. A single-chip
+image keeps v3; multi-chip images use the chunked form; directory checkpoints that can be
+expressed as byte-address maps use v5.
+
+## Verification behavior
+
+`flagmega artifact verify PATH`:
+
+1. Reads and schema-checks `artifact.json`.
+2. Loads `final_ir` and verifies the module at its stage/dialect.
+3. Checks every section's existence, size, and digest.
+4. Reports the manifest and module summary.
+
+It does not re-run codegen or re-pack weights. If it fails, regenerate; do not edit the
+manifest or a section.
+
+## What is not in the manifest
+
+- The original checkpoint path is not a runtime dependency. Artifacts contain their own
+  snapshots and packed data.
+- Compiler decisions that were not selected are not stored. The proposal is gone; the choice
+  and its rationale remain.
+- Generated source is a section, not an editable source of truth. Edit the IR and regenerate.
+
+## Compatibility
+
+`ARTIFACT_VERSION` and `ARTIFACT_SCHEMA` are checked exactly. A runtime from a different
+FlagMega revision may refuse an artifact rather than misread it. When upgrading:
+
+1. Reinstall FlagTree and FlagMega at the pinned revisions.
+2. Regenerate artifacts; do not reuse a directory across incompatible versions.
+3. Re-run `artifact verify` and the numerical gate.
+
+## Next
+
+- [Artifacts guide](../guides/artifacts.md) — how to use the directory.
+- [CLI reference](cli.md) — `artifact verify` and `artifact run`.
+- [Artifacts internals](../internals/compiler-contracts.md) — packing, digests, and cache rules.
