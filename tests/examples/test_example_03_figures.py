@@ -60,8 +60,10 @@ def test_figure_source_renders_the_committed_svg(
     source_path: Path, renderer: ModuleType
 ) -> None:
     source = json.loads(source_path.read_text(encoding="utf-8"))
-    # ``validate`` checks every provenance, template and renderer pin.
+    # ``validate`` checks the provenance pins only for actual figures, and the
+    # template and renderer pins only when a template binding is present.
     assert source["synthetic"] is False
+    assert source["template_binding"]
     renderer.validate(source, source_path)
     rendered = renderer.render(source)
     committed = FIGURES / f"{source_path.stem}.svg"
