@@ -61,6 +61,7 @@ def _run(tmp_path, name, module, target, values, shape):
     return output.reshape(1, N).float().cpu()
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 @pytest.mark.parametrize("lanes", [(8, ), (2, 4)])
 def test_native_quantized_packed_output_stores_every_row(tmp_path, encoding, lanes):
@@ -114,21 +115,150 @@ def _render_native(tmp_path, monkeypatch, target, encoding, lanes):
     return (path / "generated_kernels.py").read_text(), captured
 
 
+class _Pointer(int):
+    """A base address standing in for a Triton pointer in rendered expressions."""
+
+    def to(self, _dtype):
+        return self
+
+
+def _shard_env(coordinates):
+    """Bind the shard-coordinate spellings a rendered expression may use."""
+    names = {2: ("shard_y", "shard_x"), 3: ("shard_c", "shard_y", "shard_x")}[len(coordinates)]
+    env = {"block_index": 0}
+    for axis, value in enumerate(coordinates):
+        env[names[axis]] = env[f"shard_coord{axis}"] = env[f"shard_coord_{axis}"] = value
+    return env
+
+
+def _evaluate(expression, coordinates, local_n, base=0):
+    import types
+
+    tl = types.SimpleNamespace(pointer_type=lambda _dtype: None, uint8=None,
+                               minimum=torch.minimum, maximum=torch.maximum)
+    env = {"tl": tl, "local_n_offsets": local_n, "weight": _Pointer(base), **_shard_env(coordinates)}
+    return eval(expression, {}, env)
+
+
+def _logical_row(weight_abi, coordinates, local_n):
+    """The global row an owner's local row holds, from the ABI's own coordinate map."""
+    env = {"local_coord_0": local_n, "local_coord_1": 0, **_shard_env(coordinates)}
+    return eval(weight_abi["logical_coordinate_expressions"][0], {}, env)
+
+
+def _native_call(raw, weight_changes=None):
+    import copy
+
+    from flagmega.codegen.triton.kernel_call_renderers import _block_fp8_call, _buffer
+
+    raw = copy.deepcopy(raw)
+    weight_abi = _buffer(raw, "inputs", "weight")["abi"]
+    weight_abi.update(weight_changes or {})
+    return _block_fp8_call(raw), weight_abi
+
+
 @pytest.mark.parametrize("target", ["amd-gfx1201", "nvidia-sm120"])
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 @pytest.mark.parametrize("lanes", [(), (8, )])
-def test_native_quantized_weight_rows_are_owner_local(tmp_path, monkeypatch, target, encoding, lanes):
-    # Each owner addresses its packed rows through the weight's own ABI, so the
-    # row offset stays right whether the distribution keeps the UINT8 weight in
-    # its global layout or reshards it into owner-local storage; a global row
-    # index reads another owner's weights once the weight is resharded.
-    from flagmega.codegen.triton.physical_access import emit_local_scalar_offset
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer
-
+def test_native_quantized_weight_rows_start_at_their_global_row(tmp_path, monkeypatch, target, encoding, lanes):
+    # The weight is canonical-global storage: an owner's row starts at its
+    # global row with K = 0, never at a row index recomputed from K.
     source, captured = _render_native(tmp_path, monkeypatch, target, encoding, lanes)
-    weight_abi = _buffer(captured[0], "inputs", "weight")["abi"]
-    assert emit_local_scalar_offset(weight_abi, ("local_n_offsets", "0")) in source
+    call, weight_abi = _native_call(captured[0])
+    assert weight_abi["coordinate_space"] == "canonical_global"
+    row_bytes = K // 256 * BLOCK_BYTES[encoding]
+    local_n = torch.arange(weight_abi["local_capacity_shape"][0])
+    placement = weight_abi_placement(weight_abi)
+    for coordinates in ((0, 0), (1, 3), (placement[0] - 1, placement[1] - 1)):
+        expected = _logical_row(weight_abi, coordinates, local_n) * row_bytes
+        torch.testing.assert_close(_evaluate(call["weight_row_offset"], coordinates, local_n), expected,
+                                   rtol=0, atol=0)
     assert f"({K} // 256) * {BLOCK_BYTES[encoding]}" not in source
+
+
+def weight_abi_placement(weight_abi):
+    return tuple(weight_abi["distributed_type"]["placement"]["hierarchy"])
+
+
+def test_a_k_sharded_canonical_weight_row_still_starts_at_k0(tmp_path, monkeypatch):
+    # N split over y and K split over x on canonical-global storage: owner
+    # x = 1 holds the second IQ4_XS block of each row, but the kernel walks the
+    # whole row, so it must start at the row's first block, not 136 bytes in.
+    _, captured = _render_native(tmp_path, monkeypatch, "nvidia-sm120", "IQ4_XS", ())
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    rows = N // 2
+    call, _ = _native_call(captured[0], {
+        "local_capacity_shape": [rows, row_bytes // 2],
+        "logical_coordinate_expressions": ["(local_coord_0 + (shard_coord_0 * 32))",
+                                           f"(local_coord_1 + (shard_coord_1 * {row_bytes // 2}))"],
+        "active_shape_expressions": [str(rows), str(row_bytes // 2)],
+    })
+    local_n = torch.arange(rows)
+    for y, x in ((0, 1), (1, 1), (1, 0)):
+        torch.testing.assert_close(_evaluate(call["weight_row_offset"], (y, x), local_n),
+                                   (y * rows + local_n) * row_bytes, rtol=0, atol=0)
+
+
+def _compact_raw():
+    """A native IQ4_XS GEMV whose readonly weight is stored compact per chip."""
+    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+
+    placement = fm.Placement((2, 2, 4), "cyx", "cbb")
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    broadcast = fm.SBP.broadcast()
+    types = {
+        "value": fm.DistributedType(fm.tensor_type("bfloat16", (1, K)), (broadcast, broadcast), placement),
+        "weight": fm.DistributedType(fm.tensor_type("uint8", (N, row_bytes)),
+                                     (fm.SBP.split_contiguous((0, 1, 2), N // 16), broadcast), placement),
+        "weight_scale": fm.DistributedType(fm.tensor_type("float32", (ceil(N / 128), ceil(K / 128))),
+                                           (broadcast, broadcast), placement),
+    }
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input("value", types["value"], id="value")
+            weight = self.weight("weight", types["weight"], source="memory", key="weight", id="weight")
+            scale = self.input("weight_scale", types["weight_scale"], id="weight_scale")
+            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
+                                                   weight_encoding="IQ4_XS", name="projection")
+            self.function("main", (value, scale), (output, ))
+
+    graph = Graph(dialect="high_level", stage="imported", entry="main").build()
+    module = Compiler(CompileOptions(placement=placement)).compile(graph).module
+    raw = next(call for call in describe_kernel_call_abis(module) if call["family"] == "block_fp8")
+    for group in ("inputs", "outputs", "workspaces"):
+        for argument in raw[group]:
+            for binding in argument["buffers"]:
+                binding.setdefault("runtime_argument", argument["formal"])
+    return raw
+
+
+def test_compact_per_chip_weight_rows_address_the_owner_component():
+    raw = _compact_raw()
+    call, weight_abi = _native_call(raw)
+    assert weight_abi["storage_kind"] == "compact_per_chip"
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    local_rows = weight_abi["local_capacity_shape"][0]
+    assert tuple(weight_abi["local_capacity_shape"]) == (local_rows, row_bytes)
+    local_n = torch.arange(local_rows)
+    base = 1 << 20
+    # Chips hold separate components; block owners (y, x) index them within a chip.
+    for chip, y, x in ((0, 0, 0), (1, 1, 3), (0, 1, 2)):
+        address = _evaluate(call["weight"], (chip, y, x), local_n, base) + \
+            _evaluate(call["weight_row_offset"], (chip, y, x), local_n)
+        component = (y * 4 + x) * weight_abi["component_stride_scalar_elements"]
+        torch.testing.assert_close(address, base + weight_abi["pool_byte_offset"] + component + local_n * row_bytes,
+                                   rtol=0, atol=0)
+
+
+def test_compact_weight_without_complete_k_rows_is_rejected():
+    from flagmega.errors import CodegenError
+
+    raw = _compact_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    with pytest.raises(CodegenError, match="complete K rows"):
+        _native_call(raw, {"local_capacity_shape": [4, row_bytes // 2]})
 
 
 def test_native_quantized_gemv_rejects_a_k_sharded_activation(tmp_path, monkeypatch):

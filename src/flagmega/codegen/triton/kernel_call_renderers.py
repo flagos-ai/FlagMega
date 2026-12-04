@@ -963,6 +963,22 @@ def _rms_norm_call(raw) -> dict[str, object]:
     }
 
 
+def _native_gguf_row_start(weight_abi: Mapping[str, object], local_n: str, owner: str) -> str:
+    """Element offset of K = 0 of a native GGUF weight row.
+
+    Native GGUF GEMVs walk a whole packed row from its first block. A
+    canonical-global weight is addressed at its global row with K = 0, so an
+    owner's K shard of the weight does not move the start of the row. Compact
+    and other local storage must hold each owner's complete K row.
+    """
+    if str(weight_abi.get("coordinate_space")) == "canonical_global":
+        row = emit_logical_coordinate(weight_abi, 0, (local_n, "0"))
+        return emit_global_scalar_offset(weight_abi, (row, "0"))
+    if _static_shape(weight_abi, "local_capacity_shape")[-1] != _static_shape(weight_abi, "logical_shape")[-1]:
+        raise CodegenError(f"{owner} requires each owner to store complete K rows of its native GGUF weight.")
+    return emit_local_scalar_offset(weight_abi, (local_n, "0"))
+
+
 def _block_fp8_call(raw) -> dict[str, object]:
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")
@@ -1064,7 +1080,8 @@ def _block_fp8_call(raw) -> dict[str, object]:
             # The packed kernel walks whole GGUF blocks from K = 0.
             raise CodegenError("Native GGUF quantized GEMV requires an unsharded K axis.")
     # Each UINT8 row of a native GGUF weight holds one output row's packed blocks.
-    weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
+    weight_row = (emit_local_scalar_offset(weight["abi"], (local_n, "0")) if encoding is None
+                  else _native_gguf_row_start(weight["abi"], local_n, "Native GGUF quantized GEMV"))
     scale_row = emit_global_scalar_offset(
         scale_abi,
         (f"({global_n}) // {block_n}", f"({value_domain['global_scalar']}) // {block_k}"),
