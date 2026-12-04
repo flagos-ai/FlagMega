@@ -196,6 +196,95 @@ def test_compact_glu_weight_without_complete_k_rows_is_rejected():
         _glu_call(raw, {"up_weight": {"local_capacity_shape": [4, row_bytes // 2]}})
 
 
+def _compact_local_raw():
+    """A native IQ4_XS MatMulGlu on a 2x2 block mesh whose in-graph gate/up weights are compact_local."""
+    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+
+    placement = fm.Placement((2, 2), "yx", "bb")
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    broadcast = fm.SBP.broadcast()
+    # Rows split over y and the byte axis block-cyclic over x; the resharded
+    # in-graph weights land in block-local compact storage.
+    split = (fm.SBP.split_contiguous((0, ), N // 2), fm.SBP.split_block_cyclic((1, ), row_bytes))
+
+    def typed(dtype, shape, policies=(broadcast, broadcast)):
+        return fm.DistributedType(fm.tensor_type(dtype, shape), policies, placement)
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input("value", typed("bfloat16", (1, K)), id="value")
+            raw_gate = self.input("raw_gate", typed("uint8", (N, row_bytes), split), id="raw_gate")
+            raw_up = self.input("raw_up", typed("uint8", (N, row_bytes), split), id="raw_up")
+            gate = fm.F.tensors.cast(raw_gate, "uint8", name="gate")
+            up = fm.F.tensors.cast(raw_up, "uint8", name="up")
+            scale = typed("float32", (ceil(N / 128), ceil(K / 128)))
+            gate_scale = self.input("gate_scale", scale, id="gate_scale")
+            up_scale = self.input("up_scale", scale, id="up_scale")
+            output = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu", weight_block_n=128,
+                                        weight_block_k=128, gate_weight_encoding="IQ4_XS",
+                                        up_weight_encoding="IQ4_XS", name="glu")
+            self.function("main", (value, raw_gate, raw_up, gate_scale, up_scale), (output, ))
+
+    graph = Graph(dialect="high_level", stage="imported", entry="main").build()
+    module = Compiler(CompileOptions(placement=placement)).compile(graph).module
+    raw = next(call for call in describe_kernel_call_abis(module) if call["family"] == "matmul_glu")
+    for group in ("inputs", "outputs", "workspaces"):
+        for argument in raw[group]:
+            for binding in argument["buffers"]:
+                binding.setdefault("runtime_argument", argument["formal"])
+    return raw, placement
+
+
+def _local_weight_distribution(placement, k_policy):
+    """ABI fields of an (N, K-bytes) weight with rows split over y and ``k_policy`` on the byte axis."""
+    from flagmega.codegen.triton.dimension_expression import emit_dimension
+    from flagmega.ir import local_shard_descriptor
+
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    distributed = fm.DistributedType(fm.tensor_type("uint8", (N, row_bytes)),
+                                     (fm.SBP.split_contiguous((0, ), N // 2), k_policy), placement)
+    shard = local_shard_descriptor(distributed, ("shard_coord_0", "shard_coord_1"))
+    return {
+        "distributed_type": distributed.to_data(),
+        "local_capacity_shape": [N // 2, row_bytes],
+        "active_shape_expressions": [emit_dimension(extent) for extent in shard.active_shape],
+        "logical_coordinate_expressions": [
+            emit_dimension(axis.map_local_to_global(f"local_coord_{index}"))
+            for index, axis in enumerate(shard.axes)
+        ],
+    }
+
+
+@pytest.mark.parametrize("empty", ["gate_weight", "up_weight"])
+def test_compact_local_glu_weight_with_an_empty_k_shard_is_rejected(empty):
+    # Block-cyclic K split with one 272-byte block: owner x = 1 has capacity for
+    # the whole row but an active K extent of zero, so it must not be admitted.
+    from flagmega.errors import CodegenError
+
+    raw, placement = _compact_local_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    full = _local_weight_distribution(placement, fm.SBP.broadcast())
+    empty_shard = _local_weight_distribution(placement, fm.SBP.split_block_cyclic((1, ), row_bytes))
+    assert empty_shard["local_capacity_shape"][-1] == row_bytes
+    changes = {name: empty_shard if name == empty else full for name in ("gate_weight", "up_weight")}
+    with pytest.raises(CodegenError, match=r"complete active K row.*owner \(0, 1\) holds 0 of 272"):
+        _glu_call(raw, changes)
+
+
+def test_compact_local_glu_weights_with_full_k_rows_on_every_owner_are_accepted():
+    raw, placement = _compact_local_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    full = _local_weight_distribution(placement, fm.SBP.broadcast())
+    call, abis = _glu_call(raw, {"gate_weight": full, "up_weight": full})
+    local_n = torch.arange(N // 2)
+    for name, key in (("gate_weight", "weight_row_offset"), ("up_weight", "up_weight_row_offset")):
+        assert abis[name]["storage_kind"] == "compact_local"
+        for coordinates in ((0, 0), (0, 1), (1, 1)):
+            torch.testing.assert_close(_evaluate(call[key], coordinates, local_n), local_n * row_bytes,
+                                       rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 def test_native_glu_template_reads_up_through_its_own_rows(encoding):
     from flagmega.codegen.triton.templates import TritonTemplateRegistry

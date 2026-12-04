@@ -976,7 +976,32 @@ def _native_gguf_row_start(weight_abi: Mapping[str, object], local_n: str, owner
         return emit_global_scalar_offset(weight_abi, (row, "0"))
     if _static_shape(weight_abi, "local_capacity_shape")[-1] != _static_shape(weight_abi, "logical_shape")[-1]:
         raise CodegenError(f"{owner} requires each owner to store complete K rows of its native GGUF weight.")
+    _require_complete_active_k_rows(weight_abi, owner)
     return emit_local_scalar_offset(weight_abi, (local_n, "0"))
+
+
+def _require_complete_active_k_rows(weight_abi: Mapping[str, object], owner: str) -> None:
+    """Reject a local native GGUF weight unless every executing owner holds whole K rows.
+
+    Capacity alone does not prove this: a block-cyclic K split can give every
+    owner a full-row allocation while some owners hold an empty K shard. The
+    kernel would still walk the whole row there, so check the active K extent
+    of every owner whose shard has active rows.
+    """
+    data = weight_abi.get("distributed_type")
+    if not isinstance(data, Mapping) or data.get("kind") != "distributed":
+        return
+    distributed = type_from_data(data)
+    row_bytes = _static_shape(weight_abi, "logical_shape")[-1]
+    for coordinates in itertools.product(*(range(extent) for extent in distributed.placement.hierarchy)):
+        active = local_shard_descriptor(distributed, coordinates).active_shape
+        rows, k_extent = active[0], active[-1]
+        if rows.is_fixed and rows.fixed_value == 0:
+            continue
+        if not k_extent.is_fixed or k_extent.fixed_value != row_bytes:
+            raise CodegenError(
+                f"{owner} requires each executing owner to hold a complete active K row of its native GGUF "
+                f"weight; owner {coordinates} holds {k_extent} of {row_bytes} bytes.")
 
 
 def _block_fp8_call(raw) -> dict[str, object]:
