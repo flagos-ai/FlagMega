@@ -963,6 +963,22 @@ def _rms_norm_call(raw) -> dict[str, object]:
     }
 
 
+def _native_gguf_row_start(weight_abi: Mapping[str, object], local_n: str, owner: str) -> str:
+    """Element offset of K = 0 of a native GGUF weight row.
+
+    Native GGUF GEMVs walk a whole packed row from its first block. A
+    canonical-global weight is addressed at its global row with K = 0, so an
+    owner's K shard of the weight does not move the start of the row. Compact
+    and other local storage must hold each owner's complete K row.
+    """
+    if str(weight_abi.get("coordinate_space")) == "canonical_global":
+        row = emit_logical_coordinate(weight_abi, 0, (local_n, "0"))
+        return emit_global_scalar_offset(weight_abi, (row, "0"))
+    if _static_shape(weight_abi, "local_capacity_shape")[-1] != _static_shape(weight_abi, "logical_shape")[-1]:
+        raise CodegenError(f"{owner} requires each owner to store complete K rows of its native GGUF weight.")
+    return emit_local_scalar_offset(weight_abi, (local_n, "0"))
+
+
 def _block_fp8_call(raw) -> dict[str, object]:
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")
@@ -1199,8 +1215,12 @@ def _matmul_glu_call(raw) -> dict[str, object]:
             raise CodegenError("Native GGUF quantized MatMulGlu requires an unsharded K axis.")
     # Each UINT8 row of a native GGUF weight holds one output row's packed blocks,
     # and the gate and up weights may be stored in different owner-local layouts.
-    weight_row_offset = emit_local_scalar_offset(gate_weight["abi"], (local_n, "0"))
-    up_weight_row_offset = emit_local_scalar_offset(up_weight["abi"], (local_n, "0"))
+    if gate_encoding is None:
+        weight_row_offset = emit_local_scalar_offset(gate_weight["abi"], (local_n, "0"))
+        up_weight_row_offset = emit_local_scalar_offset(up_weight["abi"], (local_n, "0"))
+    else:
+        weight_row_offset = _native_gguf_row_start(gate_weight["abi"], local_n, "Native GGUF quantized MatMulGlu")
+        up_weight_row_offset = _native_gguf_row_start(up_weight["abi"], local_n, "Native GGUF quantized MatMulGlu")
     context = {
         "value": _pointer(value),
         "value_row": (

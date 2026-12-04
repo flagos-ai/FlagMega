@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Native GGUF MatMulGlu must address owner-local gate/up weight rows."""
+"""Native GGUF MatMulGlu addresses each gate/up weight row from its K = 0 start."""
 
 import copy
 from math import ceil
@@ -49,22 +49,151 @@ def _render(tmp_path, monkeypatch, target, encoding):
     return (path / "generated_kernels.py").read_text(), captured
 
 
+class _Pointer(int):
+    """A base address standing in for a Triton pointer in rendered expressions."""
+
+    def to(self, _dtype):
+        return self
+
+
+def _shard_env(coordinates):
+    names = {2: ("shard_y", "shard_x"), 3: ("shard_c", "shard_y", "shard_x")}[len(coordinates)]
+    env = {"block_index": 0}
+    for axis, value in enumerate(coordinates):
+        env[names[axis]] = env[f"shard_coord{axis}"] = env[f"shard_coord_{axis}"] = value
+    return env
+
+
+def _evaluate(expression, coordinates, local_n, pointers=None):
+    import types
+
+    tl = types.SimpleNamespace(pointer_type=lambda _dtype: None, uint8=None,
+                               minimum=torch.minimum, maximum=torch.maximum)
+    env = {"tl": tl, "local_n_offsets": local_n, **_shard_env(coordinates),
+           **{name: _Pointer(base) for name, base in (pointers or {}).items()}}
+    return eval(expression, {}, env)
+
+
+def _logical_row(weight_abi, coordinates, local_n):
+    env = {"local_coord_0": local_n, "local_coord_1": 0, **_shard_env(coordinates)}
+    return eval(weight_abi["logical_coordinate_expressions"][0], {}, env)
+
+
+def _glu_call(raw, changes=None):
+    from flagmega.codegen.triton.kernel_call_renderers import _FAMILY_ENCODERS, _buffer
+
+    raw = copy.deepcopy(raw)
+    abis = {name: _buffer(raw, "inputs", name)["abi"] for name in ("gate_weight", "up_weight")}
+    for name, update in (changes or {}).items():
+        abis[name].update(update)
+    return _FAMILY_ENCODERS["matmul_glu"](raw), abis
+
+
 @pytest.mark.parametrize("target", ["amd-gfx1201", "nvidia-sm120"])
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
-def test_native_glu_weight_rows_are_owner_local(tmp_path, monkeypatch, target, encoding):
-    # Gate and up rows are addressed through each weight's own ABI, so the
-    # offsets stay right whether the distribution keeps a weight in its global
-    # layout or stores each owner's rows in owner-local buffers; a global row
-    # index reads past the local rows once the weight is resharded.
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer
-    from flagmega.codegen.triton.physical_access import emit_local_scalar_offset
-
+def test_native_glu_weight_rows_start_at_their_global_row(tmp_path, monkeypatch, target, encoding):
+    # Canonical-global gate/up weights: each owner's row starts at its global
+    # row with K = 0, addressed through that weight's own ABI.
     source, captured = _render(tmp_path, monkeypatch, target, encoding)
-    gate_abi = _buffer(captured[0], "inputs", "gate_weight")["abi"]
-    up_abi = _buffer(captured[0], "inputs", "up_weight")["abi"]
-    assert f"weight_rows = {emit_local_scalar_offset(gate_abi, ('local_n_offsets', '0'))}" in source
-    assert f"up_weight_rows = {emit_local_scalar_offset(up_abi, ('local_n_offsets', '0'))}" in source
+    call, abis = _glu_call(captured[0])
+    row_bytes = K // 256 * BLOCK_BYTES[encoding]
+    hierarchy = tuple(abis["gate_weight"]["distributed_type"]["placement"]["hierarchy"])
+    for name, key in (("gate_weight", "weight_row_offset"), ("up_weight", "up_weight_row_offset")):
+        abi = abis[name]
+        assert abi["coordinate_space"] == "canonical_global"
+        local_n = torch.arange(abi["local_capacity_shape"][0])
+        for coordinates in ((0, 0), (1, 3), (hierarchy[0] - 1, hierarchy[1] - 1)):
+            torch.testing.assert_close(_evaluate(call[key], coordinates, local_n),
+                                       _logical_row(abi, coordinates, local_n) * row_bytes, rtol=0, atol=0)
     assert f"({K} // 256) * {BLOCK_BYTES[encoding]}" not in source
+
+
+def test_a_k_sharded_canonical_glu_weight_row_still_starts_at_k0(tmp_path, monkeypatch):
+    # N split over y and K split over x on canonical-global storage: owner
+    # x = 1 holds the second IQ4_XS block of each row, but the kernel walks
+    # the whole row, so it must start at the row's first block.
+    _, captured = _render(tmp_path, monkeypatch, "nvidia-sm120", "IQ4_XS")
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    rows = N // 2
+    k_split = {
+        "local_capacity_shape": [rows, row_bytes // 2],
+        "logical_coordinate_expressions": ["(local_coord_0 + (shard_coord_0 * 32))",
+                                           f"(local_coord_1 + (shard_coord_1 * {row_bytes // 2}))"],
+        "active_shape_expressions": [str(rows), str(row_bytes // 2)],
+    }
+    call, _ = _glu_call(captured[0], {"gate_weight": k_split, "up_weight": k_split})
+    local_n = torch.arange(rows)
+    for key in ("weight_row_offset", "up_weight_row_offset"):
+        for y, x in ((0, 1), (1, 1), (1, 0)):
+            torch.testing.assert_close(_evaluate(call[key], (y, x), local_n), (y * rows + local_n) * row_bytes,
+                                       rtol=0, atol=0)
+
+
+def _compact_raw():
+    """A native IQ4_XS MatMulGlu whose readonly gate/up weights are stored compact per chip."""
+    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+
+    placement = fm.Placement((2, 2, 4), "cyx", "cbb")
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    broadcast = fm.SBP.broadcast()
+    rows = fm.SBP.split_contiguous((0, 1, 2), N // 16)
+
+    def typed(tensor, policy=(broadcast, broadcast)):
+        return fm.DistributedType(tensor, policy, placement)
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input("value", typed(fm.tensor_type("bfloat16", (1, K))), id="value")
+            gate = self.weight("gate", typed(fm.tensor_type("uint8", (N, row_bytes)), (rows, broadcast)),
+                               source="memory", key="gate", id="gate")
+            up = self.weight("up", typed(fm.tensor_type("uint8", (N, row_bytes)), (rows, broadcast)),
+                             source="memory", key="up", id="up")
+            scale = typed(fm.tensor_type("float32", (ceil(N / 128), ceil(K / 128))))
+            gate_scale = self.input("gate_scale", scale, id="gate_scale")
+            up_scale = self.input("up_scale", scale, id="up_scale")
+            output = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu", weight_block_n=128,
+                                        weight_block_k=128, gate_weight_encoding="IQ4_XS",
+                                        up_weight_encoding="IQ4_XS", name="glu")
+            self.function("main", (value, gate_scale, up_scale), (output, ))
+
+    graph = Graph(dialect="high_level", stage="imported", entry="main").build()
+    module = Compiler(CompileOptions(placement=placement)).compile(graph).module
+    raw = next(call for call in describe_kernel_call_abis(module) if call["family"] == "matmul_glu")
+    for group in ("inputs", "outputs", "workspaces"):
+        for argument in raw[group]:
+            for binding in argument["buffers"]:
+                binding.setdefault("runtime_argument", argument["formal"])
+    return raw
+
+
+def test_compact_per_chip_glu_rows_address_the_owner_component():
+    call, abis = _glu_call(_compact_raw())
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    bases = {"gate_weight": 1 << 20, "up_weight": 1 << 24}
+    for name, pointer, key in (("gate_weight", "gate_weight", "weight_row_offset"),
+                               ("up_weight", "up_weight", "up_weight_row_offset")):
+        abi = abis[name]
+        assert abi["storage_kind"] == "compact_per_chip"
+        local_rows = abi["local_capacity_shape"][0]
+        assert tuple(abi["local_capacity_shape"]) == (local_rows, row_bytes)
+        local_n = torch.arange(local_rows)
+        for chip, y, x in ((0, 0, 0), (1, 1, 3), (0, 1, 2)):
+            address = (_evaluate(call[pointer], (chip, y, x), local_n, bases)
+                       + _evaluate(call[key], (chip, y, x), local_n))
+            component = (y * 4 + x) * abi["component_stride_scalar_elements"]
+            base = bases[name]
+            torch.testing.assert_close(address, base + abi["pool_byte_offset"] + component + local_n * row_bytes,
+                                       rtol=0, atol=0)
+
+
+def test_compact_glu_weight_without_complete_k_rows_is_rejected():
+    from flagmega.errors import CodegenError
+
+    raw = _compact_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    with pytest.raises(CodegenError, match="complete K rows"):
+        _glu_call(raw, {"up_weight": {"local_capacity_shape": [4, row_bytes // 2]}})
 
 
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
@@ -114,6 +243,7 @@ def _executable_target():
     return {(9, 0): "nvidia-sm90", (12, 0): "nvidia-sm120"}.get(tuple(torch.cuda.get_device_capability()))
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 def test_native_glu_matches_the_dequantized_reference(tmp_path, encoding):
     target = _executable_target()
