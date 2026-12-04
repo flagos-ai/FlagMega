@@ -963,6 +963,47 @@ def _rms_norm_call(raw) -> dict[str, object]:
     }
 
 
+def _native_gguf_row_start(weight_abi: Mapping[str, object], local_n: str, owner: str) -> str:
+    """Element offset of K = 0 of a native GGUF weight row.
+
+    Native GGUF GEMVs walk a whole packed row from its first block. A
+    canonical-global weight is addressed at its global row with K = 0, so an
+    owner's K shard of the weight does not move the start of the row. Compact
+    and other local storage must hold each owner's complete K row.
+    """
+    if str(weight_abi.get("coordinate_space")) == "canonical_global":
+        row = emit_logical_coordinate(weight_abi, 0, (local_n, "0"))
+        return emit_global_scalar_offset(weight_abi, (row, "0"))
+    if _static_shape(weight_abi, "local_capacity_shape")[-1] != _static_shape(weight_abi, "logical_shape")[-1]:
+        raise CodegenError(f"{owner} requires each owner to store complete K rows of its native GGUF weight.")
+    _require_complete_active_k_rows(weight_abi, owner)
+    return emit_local_scalar_offset(weight_abi, (local_n, "0"))
+
+
+def _require_complete_active_k_rows(weight_abi: Mapping[str, object], owner: str) -> None:
+    """Reject a local native GGUF weight unless every executing owner holds whole K rows.
+
+    Capacity alone does not prove this: a block-cyclic K split can give every
+    owner a full-row allocation while some owners hold an empty K shard. The
+    kernel would still walk the whole row there, so check the active K extent
+    of every owner whose shard has active rows.
+    """
+    data = weight_abi.get("distributed_type")
+    if not isinstance(data, Mapping) or data.get("kind") != "distributed":
+        return
+    distributed = type_from_data(data)
+    row_bytes = _static_shape(weight_abi, "logical_shape")[-1]
+    for coordinates in itertools.product(*(range(extent) for extent in distributed.placement.hierarchy)):
+        active = local_shard_descriptor(distributed, coordinates).active_shape
+        rows, k_extent = active[0], active[-1]
+        if rows.is_fixed and rows.fixed_value == 0:
+            continue
+        if not k_extent.is_fixed or k_extent.fixed_value != row_bytes:
+            raise CodegenError(
+                f"{owner} requires each executing owner to hold a complete active K row of its native GGUF "
+                f"weight; owner {coordinates} holds {k_extent} of {row_bytes} bytes.")
+
+
 def _block_fp8_call(raw) -> dict[str, object]:
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")
@@ -1057,13 +1098,15 @@ def _block_fp8_call(raw) -> dict[str, object]:
                 or tuple(weight_abi["scalar_storage_strides"])[-1] != 1):
             raise CodegenError(f"{encoding} GEMV requires complete K{block_elements_k} blocks in contiguous "
                                "UINT8 rows and full local K.")
-    if encoding in (None, "Q8_0", "Q6_K"):
-        weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
-    else:
-        bytes_per_block = 136 if encoding == "IQ4_XS" else 144
+    elif encoding is not None:
         if global_k_size % 256:
             raise CodegenError("Native GGUF quantized GEMV requires K divisible by 256.")
-        weight_row = f"({global_n}) * ({global_k_size} // 256) * {bytes_per_block}"
+        if value_domain["capacity"] != global_k_size:
+            # The packed kernel walks whole GGUF blocks from K = 0.
+            raise CodegenError("Native GGUF quantized GEMV requires an unsharded K axis.")
+    # Each UINT8 row of a native GGUF weight holds one output row's packed blocks.
+    weight_row = (emit_local_scalar_offset(weight["abi"], (local_n, "0")) if encoding is None
+                  else _native_gguf_row_start(weight["abi"], local_n, "Native GGUF quantized GEMV"))
     scale_row = emit_global_scalar_offset(
         scale_abi,
         (f"({global_n}) // {block_n}", f"({value_domain['global_scalar']}) // {block_k}"),
