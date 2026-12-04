@@ -261,6 +261,93 @@ def test_compact_weight_without_complete_k_rows_is_rejected():
         _native_call(raw, {"local_capacity_shape": [4, row_bytes // 2]})
 
 
+def _compact_local_raw():
+    """A native IQ4_XS GEMV on a 2x2 block mesh whose in-graph weight is compact_local."""
+    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+
+    placement = fm.Placement((2, 2), "yx", "bb")
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    broadcast = fm.SBP.broadcast()
+
+    def typed(dtype, shape, policies=(broadcast, broadcast)):
+        return fm.DistributedType(fm.tensor_type(dtype, shape), policies, placement)
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input("value", typed("bfloat16", (1, K)), id="value")
+            # Rows split over y and the byte axis block-cyclic over x, as the
+            # resharded in-graph weight lands in block-local compact storage.
+            raw_weight = self.input("raw_weight", typed("uint8", (N, row_bytes), (fm.SBP.split_contiguous(
+                (0, ), N // 2), fm.SBP.split_block_cyclic((1, ), row_bytes))), id="raw_weight")
+            weight = fm.F.tensors.cast(raw_weight, "uint8", name="weight")
+            scale = self.input("weight_scale", typed("float32", (ceil(N / 128), ceil(K / 128))), id="weight_scale")
+            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
+                                                   weight_encoding="IQ4_XS", name="projection")
+            self.function("main", (value, raw_weight, scale), (output, ))
+
+    graph = Graph(dialect="high_level", stage="imported", entry="main").build()
+    module = Compiler(CompileOptions(placement=placement)).compile(graph).module
+    raw = next(call for call in describe_kernel_call_abis(module) if call["family"] == "block_fp8")
+    for group in ("inputs", "outputs", "workspaces"):
+        for argument in raw[group]:
+            for binding in argument["buffers"]:
+                binding.setdefault("runtime_argument", argument["formal"])
+    return raw, placement
+
+
+def _local_weight_distribution(placement, k_policy):
+    """ABI fields of an (N, K-bytes) weight with rows split over y and ``k_policy`` on the byte axis."""
+    from flagmega.codegen.triton.dimension_expression import emit_dimension
+    from flagmega.ir import local_shard_descriptor
+
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    distributed = fm.DistributedType(fm.tensor_type("uint8", (N, row_bytes)),
+                                     (fm.SBP.split_contiguous((0, ), N // 2), k_policy), placement)
+    shard = local_shard_descriptor(distributed, ("shard_coord_0", "shard_coord_1"))
+    return {
+        "distributed_type": distributed.to_data(),
+        "local_capacity_shape": [N // 2, row_bytes],
+        "active_shape_expressions": [emit_dimension(extent) for extent in shard.active_shape],
+        "logical_coordinate_expressions": [
+            emit_dimension(axis.map_local_to_global(f"local_coord_{index}"))
+            for index, axis in enumerate(shard.axes)
+        ],
+    }
+
+
+def test_compact_local_weight_with_an_empty_k_shard_is_rejected():
+    # Block-cyclic K split with one 272-byte block: owner x = 1 has capacity for
+    # the whole row but an active K extent of zero. The kernel would walk the
+    # full row there, so capacity alone must not admit the weight.
+    from flagmega.errors import CodegenError
+
+    raw, placement = _compact_local_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    changes = _local_weight_distribution(placement, fm.SBP.split_block_cyclic((1, ), row_bytes))
+    assert changes["local_capacity_shape"][-1] == row_bytes
+    assert _buffer_abi(raw, "weight")["storage_kind"] == "compact_local"
+    with pytest.raises(CodegenError, match=r"complete active K row.*owner \(0, 1\) holds 0 of 272"):
+        _native_call(raw, changes)
+
+
+def test_compact_local_weight_with_full_k_rows_on_every_owner_is_accepted():
+    raw, placement = _compact_local_raw()
+    row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
+    call, weight_abi = _native_call(raw, _local_weight_distribution(placement, fm.SBP.broadcast()))
+    local_n = torch.arange(N // 2)
+    for coordinates in ((0, 0), (0, 1), (1, 1)):
+        torch.testing.assert_close(_evaluate(call["weight_row_offset"], coordinates, local_n), local_n * row_bytes,
+                                   rtol=0, atol=0)
+    assert weight_abi["storage_kind"] == "compact_local"
+
+
+def _buffer_abi(raw, formal):
+    from flagmega.codegen.triton.kernel_call_renderers import _buffer
+
+    return _buffer(raw, "inputs", formal)["abi"]
+
+
 def test_native_quantized_gemv_rejects_a_k_sharded_activation(tmp_path, monkeypatch):
     import copy
 
