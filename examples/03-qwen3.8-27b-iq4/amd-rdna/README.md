@@ -8,17 +8,21 @@ greedy sampling. Weights stay packed IQ4_XS from the IR to GPU memory.
 
 ## Performance (batch 1 decode, ROCm 7.2.4, one GPU)
 
-| GPU | FlagMega | llama.cpp (HIP) | Speedup | Weight bandwidth |
-| --- | ---: | ---: | ---: | ---: |
-| Radeon AI PRO R9700 (gfx1201) | **26.2 ms** (38.1 tok/s) | 29.4 ms (34.0 tok/s) | **1.12x** | 519 GB/s |
-| Radeon PRO W7900 (gfx1100) | **25.6 ms** (39.1 tok/s) | 29.4 ms (34.0 tok/s) | **1.15x** | 535 GB/s |
+| GPU | Workload | FlagMega | llama.cpp (HIP) | Speedup | Weight bandwidth |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Radeon AI PRO R9700 (gfx1201) | Synthetic32 | **26.14 ms** (38.25 tok/s) | 29.38 ms (34.03 tok/s) | **1.12x** | 521 GB/s |
+| Radeon AI PRO R9700 (gfx1201) | Chinese64 | **26.14 ms** (38.25 tok/s) | 29.39 ms (34.03 tok/s) | **1.12x** | 521 GB/s |
+| Radeon PRO W7900 (gfx1100) | Synthetic32 | **25.63 ms** (39.02 tok/s) | 29.41 ms (34.00 tok/s) | **1.15x** | 531 GB/s |
+| Radeon PRO W7900 (gfx1100) | Chinese64 | **25.66 ms** (38.97 tok/s) | 29.46 ms (33.94 tok/s) | **1.15x** | 530 GB/s |
 
 - Measured with `benchmark.py --measurement host-token`: graph replay, GPU
   sampling and one token returned to the host per step, the same boundary as
   `llama_performance.py`.
-- Synthetic32 and Chinese64 workloads, three interleaved FlagMega / llama.cpp
-  rounds of three repeats; the table gives the median of the rounds. FlagTree
-  revision from [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt).
+- Three interleaved FlagMega / llama.cpp rounds of three repeats per workload
+  (alternating which runs first); the table gives the median of the round medians.
+  Every run is in [`figures/data/backend-comparison.json`](figures/data/backend-comparison.json).
+  ROCm 7.2.4, PyTorch 2.10.0+rocm7.2.4, FlagTree revision from
+  [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt), default clocks, measured 2026-12-05.
 - Weight bandwidth = 13,611,666,080 bytes read per decode call / latency. The
   W7900 has inline VRAM ECC, which caps it at about 700 of its 864 GB/s.
 - Starting point: the generic native GGUF GEMV took 257 ms (R9700) and 192 ms
@@ -67,11 +71,42 @@ fit. `run.py` and `benchmark.py` make that statement (they run on an otherwise
 idle GPU); the benchmark report records `"launch_admission": "rdna-resident"`
 and the residency assumption. Without it, preparation fails with HIP's rejection.
 
+## Figures
+
+The figures follow the `flagmega-developer` figure contract: `figures/data/` holds the
+audited measurement summary (every run, with the SHA-256 of its benchmark report),
+`figures/sources/` the render inputs pinned to it and bound to the skill's figure
+templates. From the repository root, `render_figures.py` rebuilds all three from the
+measurement directories of the "Reproduce" protocol (`fm-*` / `llama-*` per round) and
+the compiled artifacts' `build.json`:
+
+```sh
+python examples/03-qwen3.8-27b-iq4/amd-rdna/render_figures.py \
+  --runs gfx1201=$RUNS/gfx1201 --runs gfx1100=$RUNS/gfx1100 \
+  --build gfx1201=$TRIALS/gfx1201/build.json --build gfx1100=$TRIALS/gfx1100/build.json \
+  --environment $RUNS/environment.json
+# or re-render one figure from its pinned source:
+python skills/flagmega-developer/scripts/render_workspace_figures.py \
+  examples/03-qwen3.8-27b-iq4/amd-rdna/figures/sources/backend-comparison.json \
+  --output examples/03-qwen3.8-27b-iq4/amd-rdna/figures/backend-comparison.svg
+```
+
+| Figure | Contents |
+| --- | --- |
+| [backend-comparison.svg](figures/backend-comparison.svg) | Decode throughput per GPU and workload, FlagMega and llama.cpp; bar = median of the round medians, interval = smallest to largest round median |
+| [graph-trace.svg](figures/graph-trace.svg) | Pending: no per-operator capture of the RDNA megakernel exists yet (FlagMega's TIR call trace records the NVIDIA globaltimer only) |
+| [operator-latency.svg](figures/operator-latency.svg) | Pending, for the same reason |
+
+![Decode throughput](figures/backend-comparison.svg)
+
 ## Correctness
 
 Checked against llama.cpp HIP built from the same pinned commit, on the same GGUF and GPU:
 
-- **Synthetic32** (token 1, 32 steps): all 32 tokens equal llama.cpp on both cards.
+- **Synthetic32** (token 1, 32 steps): accepted on both cards. On the R9700 all
+  32 tokens equal llama.cpp. On the W7900 the first 18 do; step 18 is a golden-logit
+  near-tie (llama.cpp's top two are 0.022 logits apart) where FlagMega emits
+  llama.cpp's second choice, after which the generations differ.
 - **Chinese64** (17-token prompt, 64 steps): accepted on both cards. Step 22 is a
   golden-logit near-tie that llama.cpp ranks 0.0003 (W7900) / 0.009 (R9700)
   logits apart, and FlagMega's token is llama.cpp's second choice.
