@@ -6,6 +6,7 @@ in LDS and dot it with v_dot4; Q4_K, NVIDIA and uninstalled sources keep the
 default kernels."""
 
 import importlib.util
+import json
 import re
 from math import ceil
 from types import SimpleNamespace
@@ -159,8 +160,11 @@ def test_installed_gfx1201_gate_up_takes_tiles_from_the_counter_queue(tmp_path, 
     assert "queue_claim = tl.atomic_add(queue_counter, 1, sem=\"relaxed\")" in source
     assert "if queue_claim == 1279:\n                tl.atomic_xchg(queue_counter, 0, sem=\"relaxed\")" in source
     assert "queue_next = 128 + queue_claim" in source
-    assert "weight_rows = (0 + queue_rows * 2720)" in source
-    assert "destination_offsets = (0 + queue_rows * 1)" in source
+    # Gate, up and the result are each addressed by global row through their own ABI.
+    assert "weight_rows = (queue_rows) * 2720 + (0) * 1" in source
+    assert "up_weight_rows = (queue_rows) * 2720 + (0) * 1" in source
+    assert "glu_up = _flagmega_iq4_xs_dot(value, up, up_weight_rows, n_mask" in source
+    assert "destination_offsets = (0) * 4096 + (queue_rows) * 1" in source
     assert "n_mask, K, Q8_MAIN_GROUPS, 8)" in source and "local_n_offsets" not in source.split("queue_counter =")[1].split("@triton.jit")[0]
     # The counter is threaded into the GLU device function from its caller.
     assert re.search(r"_glu\([^)]*_flagmega_counters\)", source)
@@ -215,39 +219,148 @@ def test_installed_queue_covers_cyclic_owners(tmp_path, installed):
     assert "n_mask = queue_rows < 4100" in source
 
 
-def _glu_call(active_n, rows, capacity=136):
-    return {"active_n": active_n, "local_n_capacity": capacity,
-            "weight_row_offset": f"({rows}) * (5120 // 256) * 136",
-            "destination_offset": f"((0)) * 17408 + ({rows}) * 1"}
+def _module_with(build_forward):
+    from flagmega import ir as fm
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            build_forward(self)
+
+    return Graph(dialect="high_level", stage="imported", entry="main").build()
 
 
-CONTIGUOUS = "((local_n_offsets) + ((shard_x) * 136) + ((shard_y) * 2176))"
-# gfx1100 8x24: 64-row cycles of 12288 rows, the second cycle 5120 rows long.
-CYCLIC = ("(((shard_x) * 64) + ((shard_y) * 1536) + ((((local_n_offsets)) // (64)) * 12288)"
-          " + (((local_n_offsets)) % (64)))")
-CYCLIC_ACTIVE = "(tl.minimum(64, tl.maximum(0, (((shard_y) * -1536) + ((shard_x) * -64) + 5120))) + 64)"
+def _glu_node(builder, gemv, value, prefix, rows, k, **weights):
+    from flagmega import ir as fm
+
+    gate = weights.get("gate") or gemv._packed(builder, f"{prefix}gate", "IQ4_XS", rows, k)
+    up = weights.get("up") or gemv._packed(builder, f"{prefix}up", "IQ4_XS", rows, k)
+    gate_scale, up_scale = gemv._scale(builder, f"{prefix}gate_scale", rows, k), gemv._scale(
+        builder, f"{prefix}up_scale", rows, k)
+    output = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu", weight_block_n=128,
+                                weight_block_k=128, gate_weight_encoding="IQ4_XS", up_weight_encoding="IQ4_XS",
+                                name=f"{prefix}glu")
+    return (gate, up, gate_scale, up_scale), output
 
 
-@pytest.mark.parametrize(("call", "mesh"), (
-    (_glu_call("136", CONTIGUOUS), (8, 16)),
-    (_glu_call(CYCLIC_ACTIVE, CYCLIC, capacity=128), (8, 24)),
-))
-def test_queue_rows_cover_the_output_once(installed, call, mesh):
-    assert installed._row_progression(call, *mesh) == (17408, "(0 + queue_rows * 1)", "(0 + queue_rows * 2720)")
+def test_installed_independent_glus_take_their_own_counters(tmp_path, installed):
+    # Two independent GLUs in one launch: each claims from its own counter, so
+    # a fast block on the second call cannot consume the first call's claims.
+    from flagmega import ir as fm
+    gemv = _gemv()
+
+    def forward(builder):
+        value = builder.input("value", fm.tensor_type("bfloat16", (1, 5120)), id="value")
+        first_inputs, first = _glu_node(builder, gemv, value, "a_", 4096, 5120)
+        second_inputs, second = _glu_node(builder, gemv, value, "b_", 4096, 5120)
+        builder.function("main", (value, *first_inputs, *second_inputs), (first, second))
+
+    path = gemv._artifact(tmp_path, "two", _module_with(forward), "amd-gfx1201")
+    source = (path / "generated_kernels.py").read_text()
+    codegen = json.loads((path / "artifact.json").read_text())
+    assert sorted(re.findall(r"queue_counter = _flagmega_counters \+ (\d+)", source)) == ["0", "1"]
+    assert '"counter_slots": 2' in json.dumps(codegen)
 
 
-@pytest.mark.parametrize("call", (
-    # Every block computes the same rows.
-    _glu_call("136", "(local_n_offsets)"),
-    # One row left out after every block: not one progression.
-    _glu_call("136", "((local_n_offsets) + ((shard_x) * 137) + ((shard_y) * 2192))"),
-    # Weight rows not affine in the output row.
-    {**_glu_call("136", CONTIGUOUS), "weight_row_offset": f"({CONTIGUOUS}) % 1000"},
-    # A symbol the planner cannot evaluate.
-    _glu_call("active_rows", CONTIGUOUS),
-))
-def test_queue_declines_other_row_layouts(installed, call):
-    assert installed._row_progression(call, 8, 16) is None
+def _distributed_glu(up_storage):
+    """A 2x2 block-mesh IQ4_XS GLU whose gate is an external, chip-shared input
+    and whose up is either one too or an in-graph value in per-block memory."""
+    from math import ceil
+    from flagmega import ir as fm
+
+    rows, k = 64, 512
+    row_bytes = k // 256 * 136
+    placement = fm.Placement((2, 2), "yx", "bb")
+    broadcast = fm.SBP.broadcast()
+
+    def typed(dtype, shape, policies=(broadcast, broadcast)):
+        return fm.DistributedType(fm.tensor_type(dtype, shape), policies, placement)
+
+    split_rows = (fm.SBP.split_contiguous((0, 1), rows // 4), broadcast)
+
+    def forward(builder):
+        value = builder.input("value", typed("bfloat16", (1, k)), id="value")
+        # Both weights split their rows over the blocks; an external input stays
+        # in chip-shared memory, the in-graph cast lands in per-block memory.
+        gate = builder.input("gate", typed("uint8", (rows, row_bytes), split_rows), id="gate")
+        if up_storage == "block_local":
+            raw_up = builder.input("raw_up", typed("int32", (rows, row_bytes), split_rows), id="raw_up")
+            up = fm.F.tensors.cast(raw_up, "uint8", name="up")
+        else:
+            raw_up = up = builder.input("up", typed("uint8", (rows, row_bytes), split_rows), id="up")
+        scale = typed("float32", (ceil(rows / 128), ceil(k / 128)))
+        gate_scale = builder.input("gate_scale", scale, id="gate_scale")
+        up_scale = builder.input("up_scale", scale, id="up_scale")
+        output = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu", weight_block_n=128,
+                                    weight_block_k=128, gate_weight_encoding="IQ4_XS", up_weight_encoding="IQ4_XS",
+                                    name="glu")
+        builder.function("main", (value, gate, raw_up, gate_scale, up_scale), (output, ))
+
+    return _module_with(forward), placement
+
+
+@pytest.mark.parametrize("up_storage", ["chip_shared", "block_local"])
+def test_installed_queue_requires_grid_addressable_weights(tmp_path, installed, up_storage):
+    # With an up weight in per-block memory, a block cannot read the up rows of
+    # a tile another block owns, so the call keeps its static, owner-local tiles.
+    from flagmega.artifacts import write_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.options import CompileOptions
+
+    module, placement = _distributed_glu(up_storage)
+    lowered = Compiler(CompileOptions(target="amd-gfx1201", placement=placement)).compile(module).module
+    path = write_artifact(lowered, tmp_path / up_storage, target="amd-gfx1201", emit_executable=True)
+    source = (path / "generated_kernels.py").read_text()
+    start = re.search(r"^def _flagmega_main_call_\d+_glu\(", source, re.MULTILINE).start()
+    glu = source[start:source.index("@triton.jit", start)]
+    if up_storage == "chip_shared":
+        assert "queue_counter = _flagmega_counters + 0" in glu
+    else:
+        assert "queue_counter" not in glu and "atomic_add" not in glu
+        # Gate and up still read through their own pointers and row offsets.
+        assert "_flagmega_iq4_xs_dot(value, gate, weight_rows, n_mask" in glu
+        assert re.search(r"_flagmega_iq4_xs_dot\(value, \(block_local_data\.to\([^\n]*\), up_weight_rows, n_mask", glu)
+
+
+def test_queue_plans_require_a_counter_and_global_rows(installed):
+    context = {"counter_slots": 2, "mesh_hierarchy": (8, 16), "mesh_levels": "bb", "grid": (128, 1, 1)}
+    call = {"family": "matmul_glu", "weight_encoding": "IQ4_XS", "symbol": "glu",
+            "counter_base": 1, "global_rows": {"total": 17408}}
+    plan = installed._tile_queue_plans({**context, "render_calls": [call]})["glu"]
+    # 2176 tiles over 128 blocks: 17 even shares + 7 spare claims.
+    assert plan == {"rows": 8, "programs": 128, "tiles": 2176, "steps": 24, "claims": 128 * 23}
+    for missing in ("counter_base", "global_rows"):
+        assert installed._tile_queue_plans({**context, "render_calls": [{**call, missing: None}]}) == {}
+    assert installed._tile_queue_plans({**context, "mesh_levels": "cb", "render_calls": [call]}) == {}
+
+
+@pytest.mark.parametrize("names", [("q8_words", "q8_main_groups"), ("queue_rows", "queue_counter")])
+def test_installed_queue_and_q8_locals_never_rebind_a_parameter(tmp_path, installed, names):
+    # Valid IR value names that equal the queue and q8 prologue locals.
+    import ast
+    from flagmega import ir as fm
+    gemv = _gemv()
+    gate_name, up_name = names
+
+    def forward(builder):
+        value = builder.input("value", fm.tensor_type("bfloat16", (1, 5120)), id="value")
+        gate = gemv._packed(builder, gate_name, "IQ4_XS", 4096, 5120)
+        up = gemv._packed(builder, up_name, "IQ4_XS", 4096, 5120)
+        inputs, output = _glu_node(builder, gemv, value, "", 4096, 5120, gate=gate, up=up)
+        builder.function("main", (value, *inputs), (output, ))
+
+    path = gemv._artifact(tmp_path, "names", _module_with(forward), "amd-gfx1201")
+    source = (path / "generated_kernels.py").read_text()
+    assert "queue_counter" in source
+    function = next(node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef) and node.name.endswith("_glu"))
+    parameters = {argument.arg for argument in function.args.args}
+    bound = {target.id for node in ast.walk(function)
+             for target in (node.targets if isinstance(node, ast.Assign) else
+                            [node.target] if isinstance(node, (ast.For, ast.AnnAssign)) else [])
+             if isinstance(target, ast.Name)}
+    assert {gate_name, up_name} <= parameters
+    assert not bound & parameters, sorted(bound & parameters)
 
 
 def _amd_gpu():

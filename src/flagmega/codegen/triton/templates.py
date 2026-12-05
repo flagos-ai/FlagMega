@@ -71,13 +71,17 @@ class TritonTemplateRegistry:
         self.environment.globals["require_codegen"] = _require_codegen
 
     def counter_slots(self, platform: str, architecture: str) -> int:
-        """int64 device counters the templates of ``counter_families`` use.
+        """int64 device counters each call of ``counter_families`` may use.
 
-        A positive count adds ``COUNTER_SLOT_ARGUMENT`` to those families'
-        kernel calls and to every function on a call path to one.  The runtime
-        allocates the counters once and zeroes them when it prepares the
-        kernel; launches and graph replays do not clear them, so every launch
-        must leave each counter at zero.
+        A positive count gives every such call its own ``counter_slots``
+        counters starting at ``call.counter_base`` in ``COUNTER_SLOT_ARGUMENT``,
+        and threads that argument through every function on a call path to one.
+        A call receives counters only when a grid-wide barrier provably
+        separates its executions (``counter_lifetime``); a call without
+        ``counter_base`` must not use counters. The runtime allocates the
+        counters once and zeroes them when it prepares the kernel; launches and
+        graph replays do not clear them, so every execution of a call must
+        leave its counters at zero before that barrier.
         """
         return 0
 

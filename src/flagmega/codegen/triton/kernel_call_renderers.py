@@ -1172,7 +1172,41 @@ def _scaled_accumulation_mode(raw, activation_quantization, block_k):
 _MATMUL_GLU_LOCALS = (
     "linear_row", "local_n_tile", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "up_weight_rows",
     "scale_rows", "destination_offsets", "glu_gate", "glu_up",
+    # Tile-queue hook locals.
+    "queue_counter", "queue_tile", "queue_step", "queue_next", "queue_claim", "queue_rows",
 )
+
+
+def _grid_addressable(abi: Mapping[str, object]) -> bool:
+    """Whether every block of the grid can address any element of the buffer.
+
+    The buffer must expose canonical logical coordinates and live in one memory
+    instance shared by the whole chip, not in a per-block or per-die copy.
+    """
+    return (str(abi.get("coordinate_space")) == "canonical_global"
+            and str(abi.get("memory_sharing_scope", "chip")) == "chip"
+            and str(abi.get("pool_scope", "chip")) != "block"
+            and int(abi.get("scalar_lane_count", 1)) == 1)
+
+
+def _native_glu_global_rows(gate_abi, up_abi, result_abi, row: str, global_n_size: int) -> dict[str, object] | None:
+    """Global-row addressing of a native GGUF MatMulGlu, when every block may use it.
+
+    A schedule that hands any output row to any block (the tile-queue hook)
+    needs both weights and the result to be grid-addressable. Each buffer is
+    addressed through its own ABI, so gate and up keep independent layouts.
+    """
+    if not all(_grid_addressable(abi) for abi in (gate_abi, up_abi, result_abi)):
+        return None
+    if len(_static_shape(result_abi, "logical_shape")) != 2 or _static_shape(result_abi, "logical_shape")[0] != 1:
+        return None
+    return {
+        "total": global_n_size,
+        "row": row,
+        "gate_weight_row_offset": emit_global_scalar_offset(gate_abi, (row, "0")),
+        "up_weight_row_offset": emit_global_scalar_offset(up_abi, (row, "0")),
+        "destination_offset": emit_global_scalar_offset(result_abi, ("0", row)),
+    }
 
 
 def _scoped_local_names(raw, names: Sequence[str]) -> dict[str, str]:
@@ -1313,6 +1347,11 @@ def _matmul_glu_call(raw) -> dict[str, object]:
             else output_domain["active"]
         ),
         "local_names": local_names,
+        "global_rows": (
+            _native_glu_global_rows(gate_weight["abi"], up_weight["abi"], result_abi, local_names["queue_rows"],
+                                    global_n_size)
+            if gate_encoding is not None and local_m == 1 else None
+        ),
         "k": global_k_size,
         "block_k": block_k,
         "tile_n": int(raw["parameters"]["tile_n"]),

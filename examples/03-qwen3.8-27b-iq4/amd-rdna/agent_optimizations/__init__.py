@@ -8,17 +8,19 @@ int8, one fp16 scale per 32 values; the NVIDIA tutorial's ``q8_1_rne``
 contract and llama.cpp's MMVQ activations) in LDS and dot it with
 ``v_dot4_i32_iu8``. Q4_K and every other projection keep the default path.
 
-The IQ4_XS gate+up GEMVs also take their 8-row tiles from a
-dynamic queue over the whole output (one template counter), so blocks that
-stream slower DRAM pages take fewer tiles. Every row is still dotted once by
-one tile in the same order, so results are bitwise; ``FLAGMEGA_AMD_TILE_QUEUE=0``
+The IQ4_XS gate+up GEMVs also take their 8-row tiles from a dynamic queue
+over the whole output, so blocks that stream slower DRAM pages take fewer
+tiles. A call uses the queue only when FlagMega grants it its own counter
+(a grid-wide barrier fences every execution of the call) and global-row
+addressing (gate, up and the result are addressable by every block); any
+other call keeps its static tiles. Every row is still dotted once by one tile
+in the same order, so results are bitwise; ``FLAGMEGA_AMD_TILE_QUEUE=0``
 disables it.
 """
 
 import os
 from math import prod
 from pathlib import Path
-from types import SimpleNamespace
 
 from jinja2 import ChoiceLoader, FileSystemLoader
 from flagmega.codegen.triton import tir_package
@@ -51,6 +53,7 @@ class RdnaIQ4Registry(TritonTemplateRegistry):
         prefetch = os.environ.get('FLAGMEGA_AMD_Q8_PREFETCH_KB')
         if prefetch is not None:
             context = {**context, 'q8_weight_prefetch_kb': int(prefetch)}
+        context = {**context, 'render_calls': [_with_q8_names(call) for call in context.get('render_calls', ())]}
         plans = _tile_queue_plans(context)
         if plans:
             context = {**context, 'native_gguf_tile_queue': plans, 'glu_dot_rows': QUEUE_ROWS}
@@ -60,79 +63,59 @@ class RdnaIQ4Registry(TritonTemplateRegistry):
 QUEUE_ROWS = 8
 # Claims beyond an even share of tiles, so a block on fast pages can take more.
 QUEUE_SPARE_STEPS = 7
-_CLAMP = SimpleNamespace(minimum=min, maximum=max)
+# Locals the q8 prologue adds to a call function, next to the call's own
+# template locals (call.local_names) and parameters.
+Q8_LOCALS = ('q8_main_groups', 'q8_words', 'q8_scales', 'q8_tail_words', 'q8_tail_scales', 'q8_prefetch_row',
+             'q8_up_prefetch_row')
+# Fixed locals of the core block_fp8 native loop, which has no local_names.
+_BLOCK_FP8_LOCALS = ('local_n_tile', 'local_n_start', 'local_n_offsets', 'n_mask')
 
 
-def _row_progression(call, extent_y, extent_x):
-    """Global-row forms of a GLU call's owner-local row expressions, or None.
-
-    Evaluates the call's destination and weight offsets for every active row of
-    every block. The queue applies when the destinations are exactly one
-    arithmetic progression ``d0 + g * ds`` (``g < N``, each row owned once) and
-    the weight offsets are affine in the same ``g``, whatever the owner layout.
-    """
-    try:
-        active = compile(str(call['active_n']), '<active_n>', 'eval')
-        weight = compile(str(call['weight_row_offset']), '<weight_row_offset>', 'eval')
-        destination = compile(str(call['destination_offset']), '<destination_offset>', 'eval')
-        capacity = int(call['local_n_capacity'])
-        rows = {}
-        for shard_y in range(extent_y):
-            for shard_x in range(extent_x):
-                names = {'tl': _CLAMP, 'shard_x': shard_x, 'shard_y': shard_y}
-                count = eval(active, {'__builtins__': {}}, names)  # noqa: S307 - renderer-built text
-                if not isinstance(count, int) or not 0 <= count <= capacity:
-                    return None
-                for local in range(count):
-                    names['local_n_offsets'] = local
-                    row = eval(destination, {'__builtins__': {}}, names)  # noqa: S307
-                    if row in rows:
-                        return None
-                    rows[row] = eval(weight, {'__builtins__': {}}, names)  # noqa: S307
-    except Exception:  # noqa: BLE001 - any other name or form means another layout
-        return None
-    if len(rows) < 2:
-        return None
-    first, total = min(rows), len(rows)
-    step, remainder = divmod(max(rows) - first, total - 1)
-    if remainder or step <= 0:
-        return None
-    weight_first = rows[first]
-    weight_step = rows.get(first + step, weight_first) - weight_first
-    if any(rows.get(first + row * step) != weight_first + row * weight_step for row in range(total)):
-        return None
-    return total, f'({first} + queue_rows * {step})', f'({weight_first} + queue_rows * {weight_step})'
+def _with_q8_names(call):
+    """The call with q8 prologue locals that none of its parameters or locals use."""
+    if call.get('family') not in ('matmul_glu', 'block_fp8'):
+        return call
+    taken = {*map(str, call.get('arguments', ())), *dict(call.get('local_names') or {}).values(), *_BLOCK_FP8_LOCALS}
+    names = {}
+    for name in Q8_LOCALS:
+        candidate, suffix = name, 0
+        while candidate in taken:
+            suffix += 1
+            candidate = f'{name}_{suffix}'
+        taken.add(candidate)
+        names[name] = candidate
+    arguments = ', '.join(names[name] for name in Q8_LOCALS[1:5] + Q8_LOCALS[:1])
+    return {**call, 'q8_names': names, 'native_activation_arguments': arguments}
 
 
 def _tile_queue_plans(context):
-    """Per-call tile-queue plans for the IQ4_XS gate+up GEMVs, all or none."""
+    """Per-call tile-queue plans for the IQ4_XS gate+up GEMVs that may use one.
+
+    A call qualifies only with its own grid-fenced counter (``counter_base``)
+    and global-row addressing of gate, up and the result (``global_rows``),
+    both established by FlagMega from the selected TIR and buffer ABIs.
+    """
     if not context.get('counter_slots'):
         return {}
-    calls = [call for call in context.get('render_calls', ())
-             if call.get('family') == 'matmul_glu' and call.get('weight_encoding') == 'IQ4_XS']
     hierarchy = tuple(int(value) for value in context.get('mesh_hierarchy', ()))
     programs = prod(int(value) for value in context['grid'])
-    # The queue's first tile is shard_index = shard_y * extent_x + shard_x.
-    if not calls or len(hierarchy) != 2 or ''.join(context.get('mesh_levels', 'bb')) != 'bb' or prod(hierarchy) != programs:
+    # The queue's first tile is shard_index = shard_y * extent_x + shard_x, so
+    # the block mesh must be the whole launch grid.
+    if len(hierarchy) != 2 or ''.join(context.get('mesh_levels', 'bb')) != 'bb' or prod(hierarchy) != programs:
         return {}
     plans = {}
-    for call in calls:
-        progression = _row_progression(call, *hierarchy)
-        if progression is None:
-            return {}
-        total_rows, destination, weight = progression
-        tiles = -(-total_rows // QUEUE_ROWS)
+    for call in context.get('render_calls', ()):
+        if (call.get('family') != 'matmul_glu' or call.get('weight_encoding') != 'IQ4_XS'
+                or call.get('counter_base') is None or not call.get('global_rows')):
+            continue
+        tiles = -(-int(call['global_rows']['total']) // QUEUE_ROWS)
+        steps = -(-tiles // programs) + QUEUE_SPARE_STEPS
+        # Each execution makes programs * (steps - 1) claims; the last claimer
+        # returns the call's counter to zero before the fencing barrier.
         plans[str(call['symbol'])] = {
-            'counter': 0, 'rows': QUEUE_ROWS, 'programs': programs, 'tiles': tiles,
-            'total_rows': total_rows, 'steps': -(-tiles // programs) + QUEUE_SPARE_STEPS,
-            'weight_row_offset': weight, 'destination_offset': destination,
+            'rows': QUEUE_ROWS, 'programs': programs, 'tiles': tiles, 'steps': steps,
+            'claims': programs * (steps - 1),
         }
-    # One counter serves every call; each invocation makes programs * (steps - 1)
-    # claims and the last claimer resets it.
-    steps = max(plan['steps'] for plan in plans.values())
-    for plan in plans.values():
-        plan['steps'] = steps
-        plan['claims'] = programs * (steps - 1)
     return plans
 
 

@@ -43,6 +43,7 @@ from flagmega.codegen.triton.runtime_binding import (
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
+from flagmega.codegen.triton.counter_lifetime import counter_call_is_grid_fenced
 from flagmega.codegen.triton.templates import (
     COUNTER_SLOT_ARGUMENT,
     KernelTemplateSpec,
@@ -165,16 +166,24 @@ def describe_tir_package(
                 call["signature"] = ", ".join(call["arguments"])
     # Template-requested device counters (see TritonTemplateRegistry.counter_slots)
     # reach only the calls that use them and the functions on paths to those.
+    # Each call gets its own counters, and only when the execution IR proves that
+    # a grid-wide barrier separates its executions (counter_lifetime); a call
+    # without that proof gets no counter_base and must not use counters.
     registry = TritonTemplateRegistry()
     template_target = module_template_target(module)
-    counter_slots = int(registry.counter_slots(*template_target))
-    if counter_slots < 0:
+    counters_per_call = int(registry.counter_slots(*template_target))
+    if counters_per_call < 0:
         raise CodegenError("A template registry requested a negative number of counters.")
-    counter_families = frozenset(registry.counter_families(*template_target)) if counter_slots else frozenset()
-    counter_users = {
-        name for name, calls in encoded_calls.items()
-        if any(str(call.get("family")) in counter_families for call in calls)
-    }
+    counter_families = frozenset(registry.counter_families(*template_target)) if counters_per_call else frozenset()
+    counter_slots = 0
+    counter_users = set()
+    for name, calls in encoded_calls.items():
+        for call in calls:
+            if (str(call.get("family")) in counter_families
+                    and counter_call_is_grid_fenced(module, name, str(call.get("call", "")))):
+                call["counter_base"] = counter_slots
+                counter_slots += counters_per_call
+                counter_users.add(name)
     while True:
         callers = {
             name for name in function_names
@@ -189,10 +198,13 @@ def describe_tir_package(
     if module.entry not in counter_users:
         counter_slots = 0
         counter_users = set()
+        for calls in encoded_calls.values():
+            for call in calls:
+                call.pop("counter_base", None)
     for name in counter_users:
         bindings[name]["signature"] = [*bindings[name]["signature"], COUNTER_SLOT_ARGUMENT]
         for call in encoded_calls[name]:
-            if str(call.get("family")) not in counter_families:
+            if "counter_base" not in call:
                 continue
             descriptor_parameters = tuple(call.get("descriptor_parameters", ()))
             pointer_count = len(call["arguments"]) - len(descriptor_parameters)

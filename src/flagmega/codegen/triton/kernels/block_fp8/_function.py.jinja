@@ -64,7 +64,7 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ tile_n }},
 {% endif %}
 {% if native_activation %}
-        {{ native_gguf_activation_arguments }},
+        {{ call.native_activation_arguments | default(native_gguf_activation_arguments) }},
 {% endif %}
     )
 {% endfilter %}

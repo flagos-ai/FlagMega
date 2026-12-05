@@ -24,28 +24,34 @@ def {{ call.symbol }}({{ call.signature }}):
 {% set queue = native_gguf_tile_queue.get(call.symbol) if native_hooks and native_gguf_tile_queue is defined else none %}
 {% if queue %}
 {#- Dynamic row tiles over the whole output: every block takes tile
-    shard_index first, then claims more from a template counter.  Each
-    invocation makes exactly queue.claims claims; the block holding the last
-    one returns the counter to zero for the next invocation. #}
-{% set native_extra = (", " ~ native_gguf_activation_arguments) if native_activation else "" %}
-    queue_counter = {{ counter_slot_argument }} + {{ queue.counter }}
-    queue_tile = shard_index.to(tl.int64)
-    for queue_step in tl.range(0, {{ queue.steps }}):
-        queue_next = tl.full((), {{ queue.tiles }}, tl.int64)
-        if queue_step < {{ queue.steps - 1 }}:
-            queue_claim = tl.atomic_add(queue_counter, 1, sem="relaxed")
-            if queue_claim == {{ queue.claims - 1 }}:
-                tl.atomic_xchg(queue_counter, 0, sem="relaxed")
-            queue_next = {{ queue.programs }} + queue_claim
-        if queue_tile < {{ queue.tiles }}:
-            queue_rows = queue_tile * {{ queue.rows }} + tl.arange(0, {{ queue.rows }})
-            n_mask = queue_rows < {{ queue.total_rows }}
-            weight_rows = {{ queue.weight_row_offset }}
-            destination_offsets = {{ queue.destination_offset }}
-            glu_gate = _flagmega_iq4_xs_dot({{ call.value }}, {{ call.gate_weight }}, weight_rows, n_mask, {{ call.k }}{{ native_extra }})
-            glu_up = _flagmega_iq4_xs_dot({{ call.value }}, {{ call.up_weight }}, weight_rows, n_mask, {{ call.k }}{{ native_extra }})
-            tl.store({{ call.result }} + destination_offsets, (_flagmega_silu(glu_gate) * glu_up).to(tl.bfloat16), mask=n_mask)
-        queue_tile = queue_next
+    shard_index first, then claims more from this call's own counter
+    (call.counter_base, granted only when a grid barrier fences the call).
+    Each execution makes exactly queue.claims claims; the block holding the
+    last one returns the counter to zero before the fencing barrier. Gate, up
+    and the result are addressed by global row through their own ABIs
+    (call.global_rows, present only when every block can address them). #}
+{% set native_extra = (", " ~ (call.native_activation_arguments | default(native_gguf_activation_arguments))) if native_activation else "" %}
+{% do require_codegen(call.global_rows is not none and call.counter_base is defined and counter_slot_argument is defined, "A native GGUF MatMulGlu tile queue requires grid-addressable gate, up and result buffers and a grid-fenced counter of its own.") %}
+{% set rows = call.global_rows %}
+    {{ names.queue_counter }} = {{ counter_slot_argument }} + {{ call.counter_base }}
+    {{ names.queue_tile }} = shard_index.to(tl.int64)
+    for {{ names.queue_step }} in tl.range(0, {{ queue.steps }}):
+        {{ names.queue_next }} = tl.full((), {{ queue.tiles }}, tl.int64)
+        if {{ names.queue_step }} < {{ queue.steps - 1 }}:
+            {{ names.queue_claim }} = tl.atomic_add({{ names.queue_counter }}, 1, sem="relaxed")
+            if {{ names.queue_claim }} == {{ queue.claims - 1 }}:
+                tl.atomic_xchg({{ names.queue_counter }}, 0, sem="relaxed")
+            {{ names.queue_next }} = {{ queue.programs }} + {{ names.queue_claim }}
+        if {{ names.queue_tile }} < {{ queue.tiles }}:
+            {{ names.queue_rows }} = {{ names.queue_tile }} * {{ queue.rows }} + tl.arange(0, {{ queue.rows }})
+            {{ names.n_mask }} = {{ names.queue_rows }} < {{ rows.total }}
+            {{ names.weight_rows }} = {{ rows.gate_weight_row_offset }}
+            {{ names.up_weight_rows }} = {{ rows.up_weight_row_offset }}
+            {{ names.destination_offsets }} = {{ rows.destination_offset }}
+            {{ names.glu_gate }} = _flagmega_iq4_xs_dot({{ call.value }}, {{ call.gate_weight }}, {{ names.weight_rows }}, {{ names.n_mask }}, {{ call.k }}{{ native_extra }})
+            {{ names.glu_up }} = _flagmega_iq4_xs_dot({{ call.value }}, {{ call.up_weight }}, {{ names.up_weight_rows }}, {{ names.n_mask }}, {{ call.k }}{{ native_extra }})
+            tl.store({{ call.result }} + {{ names.destination_offsets }}, (_flagmega_silu({{ names.glu_gate }}) * {{ names.glu_up }}).to(tl.bfloat16), mask={{ names.n_mask }})
+        {{ names.queue_tile }} = {{ names.queue_next }}
 {% else %}
 {% if native_hooks and native_gguf_rotate_tiles is defined and native_gguf_rotate_tiles and native_tiles > 1 %}
     for {{ names.local_n_tile }} in tl.range(0, {{ native_tiles }}):
@@ -59,7 +65,7 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ names.up_weight_rows }} = {{ call.up_weight_row_offset }}
         {{ names.destination_offsets }} = {{ call.destination_offset }}
 {% if call.weight_encoding == "IQ4_XS" %}
-{% set native_extra = (", " ~ native_gguf_activation_arguments) if native_activation else "" %}
+{% set native_extra = (", " ~ (call.native_activation_arguments | default(native_gguf_activation_arguments))) if native_activation else "" %}
         {{ names.glu_gate }} = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, {{ names.weight_rows }}, {{ names.n_mask }}, {{ call.k }}{{ native_extra }})
         {{ names.glu_up }} = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.up_weight }}, {{ names.up_weight_rows }}, {{ names.n_mask }}, {{ call.k }}{{ native_extra }})
 {% else %}
