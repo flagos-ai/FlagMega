@@ -18,15 +18,15 @@ N, K = 64, 512
 BLOCK_BYTES = {"IQ4_XS": 136, "Q4_K": 144}
 
 
-def _module(encoding):
+def _module(encoding, gate_name="gate", up_name="up"):
 
     class Graph(fm.Module):
 
         def forward(self):
             row_bytes = K // 256 * BLOCK_BYTES[encoding]
             value = self.input("value", fm.tensor_type("bfloat16", (1, K)), id="value")
-            gate = self.input("gate", fm.tensor_type("uint8", (N, row_bytes)), id="gate")
-            up = self.input("up", fm.tensor_type("uint8", (N, row_bytes)), id="up")
+            gate = self.input(gate_name, fm.tensor_type("uint8", (N, row_bytes)), id=gate_name)
+            up = self.input(up_name, fm.tensor_type("uint8", (N, row_bytes)), id=up_name)
             scale_shape = (ceil(N / 128), ceil(K / 128))
             gate_scale = self.input("gate_scale", fm.tensor_type("float32", scale_shape), id="gate_scale")
             up_scale = self.input("up_scale", fm.tensor_type("float32", scale_shape), id="up_scale")
@@ -287,6 +287,7 @@ def test_compact_local_glu_weights_with_full_k_rows_on_every_owner_are_accepted(
 
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 def test_native_glu_template_reads_up_through_its_own_rows(encoding):
+    from flagmega.codegen.triton.kernel_call_renderers import _MATMUL_GLU_LOCALS
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
     # Gate and up may live in different owner-local layouts; the up dot product
@@ -296,7 +297,8 @@ def test_native_glu_template_reads_up_through_its_own_rows(encoding):
             "n_mask": "local_n_offsets < (32)",
             "value": "value", "gate_weight": "gate", "up_weight": "up", "result": "result",
             "weight_row_offset": "(local_n_offsets) * 1000", "up_weight_row_offset": "(local_n_offsets) * 2000",
-            "destination_offset": "local_n_offsets", "k": 512}
+            "destination_offset": "local_n_offsets", "k": 512,
+            "local_names": {name: name for name in _MATMUL_GLU_LOCALS}}
     source = TritonTemplateRegistry().render(
         "kernels/matmul_glu/_function.py.jinja", {
             "render_calls": [call], "matmul_glu_variant": "simt", "distributed_entry": False,
@@ -323,6 +325,74 @@ def test_native_glu_rejects_a_k_sharded_activation(tmp_path, monkeypatch):
         _FAMILY_ENCODERS["matmul_glu"](raw)
 
 
+# Editable IR value names become the call's parameter names. The first pair is
+# the template's own local names, the second main's (gate, up) dot results, the
+# third the up offsets local, and the last a name the renderer's expressions use.
+_WEIGHT_NAMES = [("glu_gate", "glu_up"), ("gate", "up"), ("gate", "up_weight_rows"),
+                 ("local_n_offsets", "n_mask")]
+
+
+def _call_function(source):
+    """The rendered MatMulGlu call function: its parameters and its body's bound names."""
+    import ast
+
+    function = next(node for node in ast.walk(ast.parse(source))
+                    if isinstance(node, ast.FunctionDef) and node.name.endswith("_glu"))
+    parameters = [argument.arg for argument in function.args.args]
+    bound = {target.id for node in ast.walk(function)
+             for target in (node.targets if isinstance(node, ast.Assign) else
+                            [node.target] if isinstance(node, (ast.For, ast.AugAssign, ast.AnnAssign)) else [])
+             if isinstance(target, ast.Name)}
+    return function, parameters, bound
+
+
+@pytest.mark.parametrize("target", ["amd-gfx1201", "nvidia-sm90", "nvidia-sm120"])
+@pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
+@pytest.mark.parametrize("gate_name,up_name", _WEIGHT_NAMES)
+def test_native_glu_locals_never_rebind_a_parameter(tmp_path, target, encoding, gate_name, up_name):
+    import ast
+
+    lowered = Compiler(CompileOptions(target=target)).compile(_module(encoding, gate_name, up_name)).module
+    path = write_artifact(lowered, tmp_path / "artifact", target=target, emit_executable=True)
+    function, parameters, bound = _call_function((path / "generated_kernels.py").read_text())
+    assert gate_name in parameters and up_name in parameters
+    assert not bound & set(parameters), f"locals rebind parameters {sorted(bound & set(parameters))}"
+    dot = "_flagmega_iq4_xs_dot" if encoding == "IQ4_XS" else "_flagmega_q4_k_dot"
+    calls = [node for node in ast.walk(function)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == dot]
+    # Gate and up each read their own weight pointer through their own row offsets.
+    weights = [(call.args[1].id, call.args[2].id) for call in calls]
+    assert [weight for weight, _ in weights] == [gate_name, up_name]
+    assert weights[0][1] != weights[1][1] and not {offset for _, offset in weights} & set(parameters)
+
+
+@pytest.mark.gpu
+@pytest.mark.nvidia
+@pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
+@pytest.mark.parametrize("gate_name,up_name", _WEIGHT_NAMES)
+def test_native_glu_with_any_weight_names_compiles_offline_for_sm90(tmp_path, monkeypatch, encoding, gate_name,
+                                                                  up_name):
+    triton = pytest.importorskip("triton")
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    flagtree_backend = pytest.importorskip("triton._flagtree_backend")
+    from tests.codegen.triton.test_kernel_programs import import_source
+
+    # The explicit offline CUDA target has no active GPU to autodetect.
+    monkeypatch.setattr(flagtree_backend, "FLAGTREE_BACKEND", "nvidia")
+    lowered = Compiler(CompileOptions(target="nvidia-sm90")).compile(_module(encoding, gate_name, up_name)).module
+    path = write_artifact(lowered, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    _, parameters, _ = _call_function((path / "generated_kernels.py").read_text())
+    kernel = import_source(path / "generated_kernels.py").flagmega_main
+    types = {"value": "*bf16", gate_name: "*u8", up_name: "*u8", "gate_scale": "*fp32", "up_scale": "*fp32"}
+    signature = {name: types.get(name, "*bf16") for name in kernel.arg_names}
+    assert set(parameters) <= set(signature)
+    binary = triton.compile(ASTSource(kernel, signature), target=GPUTarget("cuda", 90, 32),
+                            options={"num_warps": 4})
+    assert binary.metadata.num_warps == 4
+
+
 def _executable_target():
     if not torch.cuda.is_available():
         return None
@@ -334,7 +404,8 @@ def _executable_target():
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
-def test_native_glu_matches_the_dequantized_reference(tmp_path, encoding):
+@pytest.mark.parametrize("gate_name,up_name", _WEIGHT_NAMES)
+def test_native_glu_matches_the_dequantized_reference(tmp_path, encoding, gate_name, up_name):
     target = _executable_target()
     if target is None:
         pytest.skip("requires a GPU whose FlagMega target offers the native GGUF MatMulGlu kernel")
@@ -348,10 +419,10 @@ def test_native_glu_matches_the_dequantized_reference(tmp_path, encoding):
     up_packed, up = gate_packed.flip(0).contiguous(), gate.flip(0).contiguous()
     value = torch.randn(1, K, generator=torch.Generator().manual_seed(31)).bfloat16()
     scale = torch.ones(ceil(N / 128), ceil(K / 128), device="cuda")
-    values = {"value": value.cuda(), "gate": gate_packed.cuda(), "up": up_packed.cuda(),
+    values = {"value": value.cuda(), gate_name: gate_packed.cuda(), up_name: up_packed.cuda(),
               "gate_scale": scale, "up_scale": scale}
 
-    lowered = Compiler(CompileOptions(target=target)).compile(_module(encoding)).module
+    lowered = Compiler(CompileOptions(target=target)).compile(_module(encoding, gate_name, up_name)).module
     path = write_artifact(lowered, tmp_path / "artifact", target=target, emit_executable=True)
     runtime = load(path, device="cuda:0")
     output = torch.full((1, N), float("nan"), dtype=torch.bfloat16, device="cuda")

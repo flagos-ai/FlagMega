@@ -4,42 +4,43 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% set names = call.local_names %}
 {% if call.local_m | default(1) != 1 %}
     # One owner-local row per iteration: row r walks K in decode-1's order over
     # its own activation row. The gate/up weight tiles are read once per row and
     # are never folded into a wider reduction.
-    for linear_row in tl.range(0, {{ call.local_m }}):
+    for {{ names.linear_row }} in tl.range(0, {{ call.local_m }}):
 {% endif %}
 {% filter indent(4 if call.local_m | default(1) != 1 else 0, first=True) %}
 {% if call.weight_encoding in ("IQ4_XS", "Q4_K") %}
-    for local_n_start in tl.range(0, {{ call.local_n_capacity }}, {{ call.tile_n }}):
-        local_n_offsets = local_n_start + tl.arange(0, {{ call.tile_n }})
-        n_mask = {{ call.n_mask }}
-        weight_rows = {{ call.weight_row_offset }}
-        up_weight_rows = {{ call.up_weight_row_offset }}
-        destination_offsets = {{ call.destination_offset }}
+    for {{ names.local_n_start }} in tl.range(0, {{ call.local_n_capacity }}, {{ call.tile_n }}):
+        {{ names.local_n_offsets }} = {{ names.local_n_start }} + tl.arange(0, {{ call.tile_n }})
+        {{ names.n_mask }} = {{ call.n_mask }}
+        {{ names.weight_rows }} = {{ call.weight_row_offset }}
+        {{ names.up_weight_rows }} = {{ call.up_weight_row_offset }}
+        {{ names.destination_offsets }} = {{ call.destination_offset }}
 {% if call.weight_encoding == "IQ4_XS" %}
-        glu_gate = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, weight_rows, n_mask, {{ call.k }})
-        glu_up = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.up_weight }}, up_weight_rows, n_mask, {{ call.k }})
+        {{ names.glu_gate }} = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, {{ names.weight_rows }}, {{ names.n_mask }}, {{ call.k }})
+        {{ names.glu_up }} = _flagmega_iq4_xs_dot({{ call.value_row | default(call.value) }}, {{ call.up_weight }}, {{ names.up_weight_rows }}, {{ names.n_mask }}, {{ call.k }})
 {% else %}
-        glu_gate = _flagmega_q4_k_dot({{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, weight_rows, n_mask, {{ call.k }})
-        glu_up = _flagmega_q4_k_dot({{ call.value_row | default(call.value) }}, {{ call.up_weight }}, up_weight_rows, n_mask, {{ call.k }})
+        {{ names.glu_gate }} = _flagmega_q4_k_dot({{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, {{ names.weight_rows }}, {{ names.n_mask }}, {{ call.k }})
+        {{ names.glu_up }} = _flagmega_q4_k_dot({{ call.value_row | default(call.value) }}, {{ call.up_weight }}, {{ names.up_weight_rows }}, {{ names.n_mask }}, {{ call.k }})
 {% endif %}
-        tl.store({{ call.result }} + destination_offsets, (_flagmega_silu(glu_gate) * glu_up).to(tl.bfloat16), mask=n_mask)
+        tl.store({{ call.result }} + {{ names.destination_offsets }}, (_flagmega_silu({{ names.glu_gate }}) * {{ names.glu_up }}).to(tl.bfloat16), mask={{ names.n_mask }})
 {% else %}
-    for local_n_start in tl.range(
+    for {{ names.local_n_start }} in tl.range(
         0, {{ call.local_n_capacity }}, {{ call.tile_n }}
     ):
-        local_n_offsets = local_n_start + tl.arange(0, {{ call.tile_n }})
-        n_mask = {{ call.n_mask }}
-        weight_rows = {{ call.weight_row_offset }}
-        up_weight_rows = {{ call.up_weight_row_offset }}
-        scale_rows = {{ call.scale_row_offset }}
-        destination_offsets = {{ call.destination_offset }}
+        {{ names.local_n_offsets }} = {{ names.local_n_start }} + tl.arange(0, {{ call.tile_n }})
+        {{ names.n_mask }} = {{ call.n_mask }}
+        {{ names.weight_rows }} = {{ call.weight_row_offset }}
+        {{ names.up_weight_rows }} = {{ call.up_weight_row_offset }}
+        {{ names.scale_rows }} = {{ call.scale_row_offset }}
+        {{ names.destination_offsets }} = {{ call.destination_offset }}
         _flagmega_block_glu_local_tile(
             {{ call.value_row | default(call.value) }}, {{ call.gate_weight }}, {{ call.up_weight }},
             {{ call.gate_scale }}, {{ call.up_scale }}, {{ call.result }},
-            weight_rows, up_weight_rows, scale_rows, destination_offsets, n_mask,
+            {{ names.weight_rows }}, {{ names.up_weight_rows }}, {{ names.scale_rows }}, {{ names.destination_offsets }}, {{ names.n_mask }},
             {{ call.k }}, {{ call.block_k }},
             {{ call.gate_clamp_max }}, {{ call.up_clamp }},
             "{{ call.activation_quantization }}",

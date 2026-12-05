@@ -1167,6 +1167,32 @@ def _scaled_accumulation_mode(raw, activation_quantization, block_k):
     return mode
 
 
+_MATMUL_GLU_LOCALS = (
+    "linear_row", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "up_weight_rows", "scale_rows",
+    "destination_offsets", "glu_gate", "glu_up",
+)
+
+
+def _scoped_local_names(raw, names: Sequence[str]) -> dict[str, str]:
+    """Map each kernel-local name to one that no bound argument of ``raw`` uses.
+
+    A rendered call function binds its parameters to runtime argument names
+    taken from editable IR values. A local that reuses one of them would
+    rebind that argument, so a clashing local gets the first free ``_<n>``
+    suffix instead.
+    """
+    taken = set(_call_runtime_arguments(raw))
+    scoped: dict[str, str] = {}
+    for name in names:
+        candidate, suffix = name, 0
+        while candidate in taken:
+            suffix += 1
+            candidate = f"{name}_{suffix}"
+        taken.add(candidate)
+        scoped[name] = candidate
+    return scoped
+
+
 def _matmul_glu_call(raw) -> dict[str, object]:
     value = _buffer(raw, "inputs", "value")
     gate_weight = _buffer(raw, "inputs", "gate_weight")
@@ -1180,7 +1206,12 @@ def _matmul_glu_call(raw) -> dict[str, object]:
     result_local = _static_shape(result_abi, "local_capacity_shape")
     if len(value_shape) != 2 or len(result_local) != 2:
         raise CodegenError("TIR MatMulGlu renderer requires rank-two GEMV buffers.")
-    local_n = "local_n_offsets"
+    # The template body's locals share a scope with the call's parameters, which
+    # carry editable IR value names, so allocate them around those names.
+    local_names = _scoped_local_names(raw, _MATMUL_GLU_LOCALS) if raw.get("variant") != "cooperative_wgmma" else {
+        name: name for name in _MATMUL_GLU_LOCALS
+    }
+    local_n = local_names["local_n_offsets"]
     # Same row contract as block_fp8: the SIMT template replays decode-1's K
     # order once per owner-local row; every other variant stays single-row.
     local_m = prod(result_local[:-1], start=1)
@@ -1197,7 +1228,7 @@ def _matmul_glu_call(raw) -> dict[str, object]:
         )
     if local_m != 1 and prod(value_local[:-1], start=1) != local_m:
         raise CodegenError("TIR MatMulGlu activation/result owner-local rows must match.")
-    row_coordinate = "linear_row" if local_m != 1 else None
+    row_coordinate = local_names["linear_row"] if local_m != 1 else None
     output_domain = _scalar_last_axis_domain(
         result_abi, local_n, owner="TIR MatMulGlu output", row_coordinate=row_coordinate
     )
@@ -1275,10 +1306,11 @@ def _matmul_glu_call(raw) -> dict[str, object]:
         ),
         "destination_offset": output_domain["offset"],
         "n_mask": (
-            f"local_n_offsets < ({emit_active_extent(result_abi, 1)})"
+            f"{local_n} < ({emit_active_extent(result_abi, 1)})"
             if local_m == 1
             else output_domain["active"]
         ),
+        "local_names": local_names,
         "k": global_k_size,
         "block_k": block_k,
         "tile_n": int(raw["parameters"]["tile_n"]),
