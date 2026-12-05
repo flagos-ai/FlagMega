@@ -1,6 +1,8 @@
 # Copyright 2026- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""The AMD decode_t32 partial issues the V tile load next to K, unchanged math."""
+"""The AMD decode_t32 partial issues the V tile load right after the QK score,
+ahead of the softmax math (not before the score: that spills the RDNA
+megakernel), with unchanged math."""
 
 import importlib.util
 
@@ -16,12 +18,12 @@ def _render(spec):
     return TritonTemplateRegistry().render_kernel(spec, {"render_calls": []}).source
 
 
-def test_amd_issues_value_before_the_score_math():
+def test_amd_issues_value_between_the_score_and_the_softmax():
     assert TritonTemplateRegistry().resolve(_AMD) == (
         "kernels/paged_attention_partial/platforms/amd/decode_t32.py.jinja")
     amd, generic = _render(_AMD), _render(_GENERIC)
     compile(amd, "amd_decode_t32.py", "exec")
-    assert amd.index("value_value = tl.load(") < amd.index("score = tl.sum(")
+    assert amd.index("score = tl.sum(") < amd.index("value_value = tl.load(") < amd.index("probability = tl.where(")
     assert generic.index("value_value = tl.load(") > generic.index("probability = tl.where(")
 
 

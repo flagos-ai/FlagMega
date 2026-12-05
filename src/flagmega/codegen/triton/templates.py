@@ -51,6 +51,9 @@ class RenderedKernelTemplate:
     source: str
 
 
+COUNTER_SLOT_ARGUMENT = "_flagmega_counters"
+
+
 class TritonTemplateRegistry:
     """Resolve per-kernel implementations with deterministic specialization fallback."""
 
@@ -66,6 +69,25 @@ class TritonTemplateRegistry:
             autoescape=False,
         )
         self.environment.globals["require_codegen"] = _require_codegen
+
+    def counter_slots(self, platform: str, architecture: str) -> int:
+        """int64 device counters each call of ``counter_families`` may use.
+
+        A positive count gives every such call its own ``counter_slots``
+        counters starting at ``call.counter_base`` in ``COUNTER_SLOT_ARGUMENT``,
+        and threads that argument through every function on a call path to one.
+        A call receives counters only when a grid-wide barrier provably
+        separates its executions (``counter_lifetime``); a call without
+        ``counter_base`` must not use counters. The runtime allocates the
+        counters once and zeroes them when it prepares the kernel; launches and
+        graph replays do not clear them, so every execution of a call must
+        leave its counters at zero before that barrier.
+        """
+        return 0
+
+    def counter_families(self, platform: str, architecture: str) -> frozenset[str]:
+        """Kernel families whose calls receive the ``counter_slots`` counters."""
+        return frozenset()
 
     def candidates(self, spec: KernelTemplateSpec) -> tuple[str, ...]:
         # Constructing another value applies validation even when callers use
@@ -140,6 +162,7 @@ def module_template_target(module: IRModule) -> tuple[str, str]:
 
 
 __all__ = [
+    "COUNTER_SLOT_ARGUMENT",
     "KernelTemplateSpec",
     "RenderedKernelTemplate",
     "TritonTemplateRegistry",

@@ -70,6 +70,29 @@ equality** after relaxed optimization. If your acceptance criterion is token ide
 relaxed passes out of the path or validate the exact workload you ship. If your criterion is
 a numerical tolerance, state the metric and the threshold.
 
+## Activation quantization
+
+Quantizing a projection's activations is a numerical choice, so it is an attribute of the
+projection in the typed IR (`activation_quantization` on `math.block_scaled_matmul` and
+`nn.matmul_glu`), part of the semantic hash, kept by every checkpoint and resume, and sealed
+in the artifact's IR. Templates implement the choice the IR makes; they do not make it.
+
+| Value | Weights | Contract |
+| --- | --- | --- |
+| `dynamic_fp8` (default) | FP8 E4M3 | Per-block dynamic FP8 activations |
+| `dynamic_fp8_sm90` | FP8 E4M3 | SM90 reciprocal FP8 quantization, BF16 input |
+| `none` | FP8 E4M3 | Original activations |
+| `q8_1_rne` | native IQ4_XS | Groups of 32 activations scaled by amax / 127 (scale stored as FP16), rounded half to even to INT8; llama.cpp's MMVQ `q8_1` activation format. Native weight scales are unchanged. BF16 input. |
+
+The CPU evaluator applies the same round trip before the native IQ4_XS dot, so the IR's
+reference result follows the selected contract. `q8_1_rne` is implemented by the RDNA
+native IQ4_XS templates of the [AMD Qwen3.8 example](../../examples/03-qwen3.8-27b-iq4/amd-rdna/README.md);
+code generation rejects a `q8_1_rne` call that no installed template implements, and those
+templates reject IQ4_XS calls that do not request it. The example records its acceptance
+criteria next to the choice, in the module's `numerical_acceptance` metadata: greedy tokens
+equal a llama.cpp HIP golden on the same GGUF, with the near-tie rule described there, and
+finite logits.
+
 ## What to compare
 
 | Check | What it proves | What it does not |

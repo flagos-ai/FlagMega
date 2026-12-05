@@ -9,6 +9,7 @@ artifact, runs it, and reports a result with its method.
 | [01](01-llama3.2-1b-bf16/nvidia-h800/README.md) | Llama 3.2 1B Instruct BF16 | NVIDIA H800 (SM90) | safetensors | The end-to-end path: compile, verify, run, read logits and KV state |
 | [02](02-qwen3-1.7b-bf16/amd-rdna/README.md) | Qwen3 1.7B BF16 | AMD RDNA3 / RDNA4 | safetensors | The AMD backend, a scripted run, and decode benchmarking |
 | [03](03-qwen3.8-27b-iq4/nvidia-rtx5060ti/README.md) | Qwen3.8 27B IQ4_XS | NVIDIA RTX 5060 Ti 16 GB (SM120) | GGUF | Quantized weight streaming, MTP speculation, matched benchmarks, figure provenance |
+| [03](03-qwen3.8-27b-iq4/amd-rdna/README.md) | Qwen3.8 27B IQ4_XS | AMD R9700 (RDNA4) / W7900 (RDNA3) | GGUF | A 64-layer IQ4 megakernel on RDNA, platform templates, and a llama.cpp-matched benchmark |
 
 ## Before you run
 
@@ -26,7 +27,8 @@ repository root; example 02 runs a script from the root as well.
 
 - **New to FlagMega?** Start with 01. It is the shortest path from a checkpoint to a verified
   artifact and one decode step.
-- **On AMD?** Start with 02. It shows the backend selection and a scripted run.
+- **On AMD?** Start with 02. It shows the backend selection and a scripted run. Then 03 on
+  RDNA for quantized decode with platform templates.
 - **Interested in quantized decode or speculative decoding?** Read 03. It is the most
   demanding example: a 16 GB consumer card, IQ4_XS weight streaming, and an MTP draft built
   from the checkpoint's own layer.

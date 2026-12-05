@@ -103,6 +103,11 @@ class Target(Protocol):
 
 
 _TARGETS: dict[str, Target] = {}
+# Alternative graph backends of a registered target name, built on first use:
+# (name, backend) -> factory or constructed target.
+_TARGET_VARIANTS: dict[tuple[str, str], object] = {}
+
+TARGET_BACKENDS = ("ftt", "ntt")
 
 
 def register_target(target: Target) -> None:
@@ -111,11 +116,45 @@ def register_target(target: Target) -> None:
     _TARGETS[target.name] = target
 
 
-def get_target(name: str) -> Target:
+def register_target_variant(name: str, backend: str, factory: type) -> None:
+    """Register a non-default graph backend for a registered target name.
+
+    ``factory`` is a target class built on first use, so importing the registry
+    does not construct every variant. The default target of ``name`` keeps serving
+    requests that do not name a backend.
+    """
+    if backend not in TARGET_BACKENDS:
+        raise ValueError(f"Unknown FlagMega target backend {backend!r}; available: {TARGET_BACKENDS}")
+    if not isinstance(factory, type):
+        raise TypeError("A target variant factory must be a target class.")
+    if (name, backend) in _TARGET_VARIANTS:
+        raise ValueError(f"Target {name!r} already has a {backend!r} variant.")
+    _TARGET_VARIANTS[(name, backend)] = factory
+
+
+def target_backend_of(target: Target) -> str:
+    """The graph backend (``ftt`` or ``ntt``) a target lowers through."""
+    return str(getattr(target, "backend_name", "")).removeprefix("py")
+
+
+def get_target(name: str, backend: str | None = None) -> Target:
     try:
-        return _TARGETS[name]
+        target = _TARGETS[name]
     except KeyError as error:
         raise ValueError(f"Unknown FlagMega target {name!r}; available: {sorted(_TARGETS)}") from error
+    if backend is None or target_backend_of(target) == backend:
+        return target
+    variant = _TARGET_VARIANTS.get((name, backend))
+    if variant is None:
+        available = sorted({target_backend_of(target), *(b for n, b in _TARGET_VARIANTS if n == name)})
+        raise ValueError(f"Target {name!r} has no {backend!r} backend; available: {available}")
+    if isinstance(variant, type):
+        variant = variant()
+        if variant.name != name or target_backend_of(variant) != backend:
+            raise ValueError(f"Target variant factory for {(name, backend)!r} built {variant.name!r} "
+                             f"with backend {target_backend_of(variant)!r}.")
+        _TARGET_VARIANTS[(name, backend)] = variant
+    return variant
 
 
 def target_names() -> tuple[str, ...]:

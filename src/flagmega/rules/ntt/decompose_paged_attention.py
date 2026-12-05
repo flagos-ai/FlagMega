@@ -226,6 +226,44 @@ def _remaining_owner_extent(placements, rank: int, split_axis: int) -> int:
     return result
 
 
+def head_divisible_paged_attention_split_plan(placements, query_heads):
+    """The smallest context-split axis that keeps every query head count shardable.
+
+    Split partials cannot hold their query heads on the split axis, so the
+    heads can only be sharded over the remaining mesh axes. When the remaining
+    extent does not divide a head count, the heads are replicated and every
+    owner computes all of them (e.g. 24 heads over 16 blocks). Return the
+    smallest uniform physical-block axis (by extent, then index) whose
+    remaining extent divides every head count, or ``None`` when no axis does
+    and the caller should keep its default plan.
+    """
+
+    placements = tuple(placements)
+    query_heads = tuple(int(heads) for heads in query_heads)
+    if not query_heads or not placements:
+        return None
+    hierarchy = placements[0].hierarchy
+
+    def divides(axis):
+        remaining = 1
+        for other, extent in enumerate(hierarchy):
+            if other != axis:
+                remaining *= extent
+        return all(heads % remaining == 0 for heads in query_heads)
+
+    candidates = sorted(
+        (placements[0].hierarchy[axis], axis)
+        for axis in range(placements[0].rank)
+        if all(placement.is_physical_block_axis(axis) for placement in placements)
+        and len({placement.hierarchy[axis] for placement in placements}) == 1
+        and placements[0].hierarchy[axis] > 1
+    )
+    for extent, axis in candidates:
+        if divides(axis):
+            return axis, extent
+    return None
+
+
 def decompose_paged_attention_rule(
     split_hierarchy_axis: int,
     split_count: int,
@@ -321,6 +359,7 @@ def decompose_paged_attention_rule(
 __all__ = [
     "PagedAttentionWork",
     "decompose_paged_attention_rule",
+    "head_divisible_paged_attention_split_plan",
     "paged_attention_split_plan",
     "paged_attention_work",
 ]
