@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from _shared import output_argument, run_protocol_script, split_arch_argument
+from _shared import declare_exclusive_device, output_argument, run_protocol_script, split_arch_argument
 
 NOMINAL_GB_S = {'gfx1201': 644.6, 'gfx1100': 864.0}
 
@@ -38,6 +38,7 @@ def near_tie_acceptance(comparison, reference, margin):
 
 
 def main():
+    declare_exclusive_device()
     arch, argv = split_arch_argument(sys.argv[1:])
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--near-tie-margin', type=float, default=0.1)

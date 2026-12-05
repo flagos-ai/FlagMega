@@ -2,7 +2,8 @@
 
 import sys
 
-from _shared import run_protocol_script
+from _shared import declare_exclusive_device, run_protocol_script
 
 if __name__ == '__main__':
+    declare_exclusive_device()
     run_protocol_script('run.py', sys.argv[1:])

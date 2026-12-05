@@ -54,11 +54,18 @@ Three target facts keep this megakernel fast on RDNA (all in `src/flagmega`):
 - Per-block workspace frames are padded off the 4 KiB grid, so the blocks do not
   hit the same DRAM channels at once.
 
+### Launch
+
 The megakernel uses 26.7 KB of LDS per block, and HIP's cooperative-launch
-check budgets only 64 KB of LDS per WGP (RDNA has 128 KB). FlagMega therefore
-proves that all blocks are resident from the WGP's real LDS and register limits,
-and launches them as one resident grid; the benchmark report records this as
-`"launch_admission": "rdna-resident"`.
+check budgets only 64 KB of LDS per WGP (RDNA has 128 KB), so HIP rejects the
+cooperative launch of the 8x16 / 8x24 grid. An ordinary launch keeps every block
+of the grid barrier resident only when no other kernel shares the GPU, which the
+runtime cannot enforce. FlagMega therefore launches the grid ordinarily only when
+the caller states that the device is exclusive with `FLAGMEGA_RDNA_RESIDENT_LAUNCH=1`,
+and then still proves from the WGP's real LDS and register limits that all blocks
+fit. `run.py` and `benchmark.py` make that statement (they run on an otherwise
+idle GPU); the benchmark report records `"launch_admission": "rdna-resident"`
+and the residency assumption. Without it, preparation fails with HIP's rejection.
 
 ## Correctness
 

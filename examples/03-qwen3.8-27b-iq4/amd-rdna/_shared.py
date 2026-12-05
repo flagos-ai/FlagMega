@@ -27,6 +27,19 @@ def output_argument(argv):
     return parser.parse_known_args(argv)[0].output
 
 
+def declare_exclusive_device():
+    """State that this decode owns the GPU (see "Launch" in README.md).
+
+    HIP's cooperative-launch check rejects the RDNA megakernel's resident grid,
+    so FlagMega launches it as an ordinary grid only on this statement: no
+    concurrent kernel may share the device. Set FLAGMEGA_RDNA_RESIDENT_LAUNCH=0
+    to keep HIP's rejection instead.
+    """
+    import os
+
+    os.environ.setdefault('FLAGMEGA_RDNA_RESIDENT_LAUNCH', '1')
+
+
 def run_protocol_script(name, argv):
     sys.argv = [str(PROTOCOL / name), *argv]
     if str(PROTOCOL) not in sys.path:

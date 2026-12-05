@@ -194,8 +194,16 @@ class PreparedKernel:
         token = None
         if self._global_scratch is not None:
             token = _allocation._allocator.set(self._global_scratch)
+        # The compiled launcher is shared by every instance prepared from this
+        # kernel; apply this instance's admitted mode for this call only. The
+        # prepared global scratch holding the barrier counter is already zeroed.
+        launcher = compiled.run
+        mode = None if self._launch_admission is None else not self._launch_admission.ordinary_launch
+        previous = getattr(launcher, "launch_cooperative_grid", None)
+        if mode is not None:
+            launcher.launch_cooperative_grid = mode
         try:
-            compiled.run(
+            launcher(
                 self.grid[0],
                 self.grid[1],
                 self.grid[2],
@@ -209,6 +217,8 @@ class PreparedKernel:
                 *arguments,
             )
         finally:
+            if mode is not None:
+                launcher.launch_cooperative_grid = previous
             if token is not None:
                 _allocation._allocator.reset(token)
 
@@ -398,14 +408,11 @@ def _rdna_launch_admission(compiled, grid, allocation_device):
 
     if not torch.version.hip:
         return None
-    launcher = compiled.run  # materializes the module and function handle
+    compiled.run  # materializes the module and function handle
     device = allocation_device if allocation_device is not None else torch.cuda.current_device()
-    admission = rdna_resident_launch(compiled, grid, device)
-    if admission is not None:
-        # The launcher reads this flag at each call; the prepared global scratch
-        # holding the barrier counter is already zeroed and phase-safe.
-        launcher.launch_cooperative_grid = not admission.ordinary_launch
-    return admission
+    # The admission belongs to this prepared instance; launch() applies its mode
+    # to the shared launcher only for its own calls.
+    return rdna_resident_launch(compiled, grid, device)
 
 
 def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,)) -> None:
