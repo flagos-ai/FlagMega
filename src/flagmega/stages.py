@@ -91,6 +91,8 @@ class Stage:
                 f"Stage {self.name!r} requires one of {accepted}, got {module.stage!r}.",
                 stage=module.stage,
             )
+        backend, default_backend = _graph_backends(target)
+        _require_graph_backend(module, backend, default_backend)
         parent_hash = module.semantic_hash
         result = self.transform(module, target)
         result = replace(
@@ -100,11 +102,55 @@ class Stage:
             provenance=result.provenance +
             (ProvenanceRecord(self.output_stage, parent_hash, f"flagmega.stage:{self.name}"), ),
         )
+        if backend != default_backend:
+            result = replace(result, metadata={**dict(result.metadata), GRAPH_BACKEND_METADATA: backend})
         verify_module(result, expected_stage=self.output_stage)
         target.verify(result)
         if require_adapter_free and self.adapter_checkpoint is not None:
             check_g3_adapters(result, checkpoint=self.adapter_checkpoint)
         return result
+
+
+# The graph backend (ftt/ntt) a checkpoint was compiled through, recorded when
+# the target's non-default backend was selected (--target-backend). Without
+# the record, a checkpoint that has passed a compiler stage used the default.
+GRAPH_BACKEND_METADATA = "graph_backend"
+
+
+def _graph_backends(target) -> tuple[str, str]:
+    """The target's graph backend and the default backend of its name."""
+    from flagmega.targets.base import get_target, target_backend_of
+
+    backend = target_backend_of(target)
+    name = getattr(target, "name", None)
+    try:
+        default = backend if name is None else target_backend_of(get_target(name))
+    except ValueError:
+        default = backend
+    return backend, default
+
+
+def checkpoint_graph_backend(module: IRModule) -> str | None:
+    """The non-default graph backend a checkpoint was compiled with, if recorded."""
+    value = module.metadata.get(GRAPH_BACKEND_METADATA)
+    return None if value is None else str(value)
+
+
+def _require_graph_backend(module: IRModule, backend: str, default_backend: str) -> None:
+    """Reject continuing a checkpoint through another graph backend.
+
+    Compiler stages already depend on the backend (target machine hooks,
+    distribution policy, op namespaces), so a checkpoint keeps it for the rest
+    of the pipeline.
+    """
+    compiled = any(record.producer.startswith("flagmega.stage:") for record in module.provenance)
+    recorded = checkpoint_graph_backend(module) or (default_backend if compiled else None)
+    if recorded is not None and recorded != backend:
+        raise StageError(
+            f"The checkpoint was compiled through the {recorded!r} graph backend; continue it with "
+            f"--target-backend {recorded} (the active target uses {backend!r}).",
+            stage=module.stage,
+        )
 
 
 _STAGES: dict[str, Stage] = {}

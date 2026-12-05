@@ -57,3 +57,74 @@ def test_cli_accepts_target_backend():
     assert _options(args).target_backend == "ntt"
     args = _parser().parse_args(command)
     assert _options(args).target_backend is None
+
+
+def _glu_checkpoint(tmp_path):
+    from tests.codegen.triton.kernels.block_fp8.test_amd_native_gguf_gemv import _glu
+    from flagmega.ir import emit_module
+
+    return emit_module(_glu("IQ4_XS", 64, 512), tmp_path / "imported.py")
+
+
+def _cli(*arguments):
+    import contextlib
+    import io
+    import json
+
+    from flagmega.cli import main
+
+    stream = io.StringIO()
+    with contextlib.redirect_stdout(stream):
+        code = main([*map(str, arguments), "--json"])
+    return code, json.loads(stream.getvalue())
+
+
+def _distributed(tmp_path, backend):
+    imported = _glu_checkpoint(tmp_path)
+    code, report = _cli("compile", "--input", imported, "--target", "amd-gfx1201", "--target-backend", backend,
+                        "--stop-after", "auto-distributed", "--output", tmp_path / f"distributed-{backend}")
+    assert code == 0, report
+    return _checkpoint(report)
+
+
+def _checkpoint(report):
+    from pathlib import Path
+
+    output = Path(report["outputs"][0])
+    return output / "ir" / "final.py" if output.is_dir() else output
+
+
+def test_a_non_default_backend_is_recorded_in_the_checkpoint(tmp_path):
+    from flagmega.ir import load_module
+    from flagmega.stages import checkpoint_graph_backend
+
+    assert checkpoint_graph_backend(load_module(_distributed(tmp_path, "ntt"))) == "ntt"
+    # The default backend leaves the IR (and its semantic hash) unchanged.
+    assert checkpoint_graph_backend(load_module(_distributed(tmp_path, "ftt"))) is None
+
+
+def test_resume_inherits_the_checkpoint_backend(tmp_path):
+    from flagmega.ir import load_module
+
+    distributed = _distributed(tmp_path, "ntt")
+    code, report = _cli("resume", "--input", distributed, "--target", "amd-gfx1201", "--output", tmp_path / "resumed")
+    assert code == 0, report
+    assert load_module(_checkpoint(report)).metadata["target_backend"] == "pyntt"
+
+
+@pytest.mark.parametrize("saved,override", [("ntt", "ftt"), ("ftt", "ntt")])
+def test_resume_rejects_a_conflicting_backend(tmp_path, saved, override):
+    distributed = _distributed(tmp_path, saved)
+    code, report = _cli("resume", "--input", distributed, "--target", "amd-gfx1201", "--target-backend", override,
+                        "--output", tmp_path / "resumed")
+    assert code != 0
+    assert f"--target-backend {saved}" in report["error"]["message"]
+
+
+def test_a_stage_rejects_a_conflicting_backend(tmp_path):
+    from flagmega.errors import StageError
+    from flagmega.ir import load_module
+
+    module = load_module(_distributed(tmp_path, "ntt"))
+    with pytest.raises(StageError, match="--target-backend ntt"):
+        Compiler(CompileOptions(target="amd-gfx1201")).compile(module)

@@ -51,6 +51,12 @@ the other backend's variant of the same target, for a model that needs it: the Q
 layers and native IQ4_XS weights lower through PyNTT, so the AMD example compiles with
 `--target amd-gfx1201 --target-backend ntt`.
 
+The choice is part of the checkpoint once a compiler stage has run: a checkpoint compiled
+through a non-default backend records it in `metadata["graph_backend"]`, and `resume`,
+`stage` and `compile --input` continue it through that backend without the flag. A
+`--target-backend` that differs from the checkpoint's backend (recorded, or the default when
+none is recorded) is rejected, since the stages already depend on the choice.
+
 ## Placement
 
 A target that supports explicit placement can be configured with `--placement`:

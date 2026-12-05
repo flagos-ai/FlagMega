@@ -61,7 +61,7 @@ Accepted by `stage`, `compile`, `resume`, and `replay`:
 | Option | Meaning |
 | --- | --- |
 | `--target NAME` | Target; default `nvidia-sm90`. Choices are the registered targets. |
-| `--target-backend {ftt,ntt}` | Graph backend of the target; default is the target's own (PyFTT on AMD, Iluvatar and SM90, PyNTT on SM120). |
+| `--target-backend {ftt,ntt}` | Graph backend of the target; default is the target's own (PyFTT on AMD, Iluvatar and SM90, PyNTT on SM120). A checkpoint compiled through a non-default backend records it; `resume`, `stage` and `compile --input` continue it through that backend, and a conflicting `--target-backend` is rejected. |
 | `--placement SPEC` | Explicit physical placement, e.g. `cyx=4x8x16/cbb`; target must support it. |
 | `--work-dir DIR` | Dump/diagnostic directory; required when dump flags are set. |
 | `--bufferize-opt-level {fast,optimized}` | Allocation policy; must be set before bufferize. |

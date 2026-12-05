@@ -209,6 +209,18 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
     _json_option(parser)
 
 
+def _inherit_graph_backend(args: argparse.Namespace, module) -> None:
+    """Continue a checkpoint through the graph backend it was compiled with.
+
+    An explicit --target-backend is kept; a conflicting one is rejected by the
+    first stage that runs.
+    """
+    from flagmega.stages import checkpoint_graph_backend
+
+    if getattr(args, "target_backend", None) is None and hasattr(args, "target_backend"):
+        args.target_backend = checkpoint_graph_backend(module)
+
+
 def _options(args: argparse.Namespace) -> CompileOptions:
     return CompileOptions(
         target=args.target,
@@ -351,6 +363,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "stage":
         module = load_module(args.input)
         plan = None if args.decisions is None else load_plan(args.decisions)
+        _inherit_graph_backend(args, module)
         compiler = Compiler(_options(args))
         result = compiler.run_stage(module, args.stage, plan=plan, output=args.output)
         return _ok(
@@ -381,6 +394,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                                       numerical_profile=args.numerical_profile or "nncase", mode=args.mode
                                       or "decode-1", num_tokens=1 if args.num_tokens is None else args.num_tokens))
                   if args.command == "compile" and args.model is not None else load_module(args.input))
+        _inherit_graph_backend(args, source)
         compiler = Compiler(_options(args))
         if args.command == "compile" and args.input is not None:
             if args.mode is not None and args.mode != source.metadata.get("mode", "decode-1"):
