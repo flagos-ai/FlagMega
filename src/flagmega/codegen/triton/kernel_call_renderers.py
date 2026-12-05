@@ -1066,7 +1066,11 @@ def _block_fp8_call(raw) -> dict[str, object]:
         precision = normalize_block_scaled_precision(raw["semantic_attrs"], "TIR block-FP8")
     except IRSchemaError as error:
         raise CodegenError(str(error)) from error
-    if precision and (value_abi["scalar_dtype"] not in {"float16", "bfloat16", "float32"}
+    q8_activations = precision.get("activation_quantization") == "q8_1_rne"
+    if q8_activations and (encoding != "IQ4_XS" or value_abi["scalar_dtype"] != "bfloat16"
+                           or int(value_abi.get("scalar_lane_count", 1)) != 1):
+        raise CodegenError("TIR block-FP8 q8_1_rne activations require scalar BF16 activations and IQ4_XS weights.")
+    if precision and not q8_activations and (value_abi["scalar_dtype"] not in {"float16", "bfloat16", "float32"}
                       or weight["abi"]["scalar_dtype"] != "float8_e4m3fn"
                       or scale_abi["scalar_dtype"] != "float32"
                       or int(value_abi.get("scalar_lane_count", 1)) != 1
@@ -1291,7 +1295,11 @@ def _matmul_glu_call(raw) -> dict[str, object]:
         precision = normalize_glu_activation_quantization(raw.get("semantic_attrs", {}), "TIR MatMulGlu")
     except IRSchemaError as error:
         raise CodegenError(str(error)) from error
-    if precision and (value["abi"]["scalar_dtype"] != "bfloat16"
+    q8_activations = precision.get("activation_quantization") == "q8_1_rne"
+    if q8_activations and (gate_encoding != "IQ4_XS" or value["abi"]["scalar_dtype"] != "bfloat16"
+                           or int(value["abi"].get("scalar_lane_count", 1)) != 1):
+        raise CodegenError("TIR MatMulGlu q8_1_rne activations require scalar BF16 activations and IQ4_XS weights.")
+    if precision and not q8_activations and (value["abi"]["scalar_dtype"] != "bfloat16"
                       or int(value["abi"].get("scalar_lane_count", 1)) != 1
                       or any(weight["abi"]["scalar_dtype"] != "float8_e4m3fn"
                              for weight in (gate_weight, up_weight))

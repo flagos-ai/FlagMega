@@ -134,7 +134,13 @@ On a multi-GPU host, check the `HIP_VISIBLE_DEVICES` index against the PCI bus,
 since it need not match the `rocm-smi` order.
 
 Compile options:
-- `--q8-activations off`: floating-point activation GEMVs.
+- `--q8-activations off`: floating-point activation GEMVs. With the default `on`,
+  `compile.py` records the choice in the imported IR before compiling
+  (`agent_optimizations/q8_ir.py`): every native IQ4_XS projection gets
+  `activation_quantization='q8_1_rne'` and the module metadata gets the acceptance
+  criteria checked below (see [numerical contracts](../../../docs/concepts/numerical-contracts.md#activation-quantization)).
+  The choice is part of the IR's semantic hash, survives resume and is sealed in the
+  artifact; the RDNA templates implement exactly the calls that carry it.
 - `--mesh 8x16`: the gfx1100 target's default mesh instead of 8x24.
 
 `protocol/` holds the decode, llama.cpp golden and llama.cpp performance drivers

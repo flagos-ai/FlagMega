@@ -173,6 +173,17 @@ def main():
             sys.path.insert(0, str(REPO / 'src'))
             from flagmega.ir import emit_module, load_module
             emit_module(load_module(args.input), imported)
+        if args.q8_activations == 'on':
+            # The q8_1 activation choice is part of the IR (see agent_optimizations/q8_ir.py).
+            sys.path.insert(0, str(REPO / 'src'))
+            sys.path.insert(0, str(TUTORIAL))
+            from flagmega.ir import emit_module, load_module
+            from agent_optimizations.q8_ir import record_q8_1_activations
+            edited, count = record_q8_1_activations(load_module(imported))
+            if not count:
+                raise RuntimeError('--q8-activations on found no native IQ4_XS projection in the IR')
+            emit_module(edited, imported)
+            report['q8_activation_calls'] = count
         run('verify-ir', ['verify', str(imported), '--json'])
         run('inspect-ir', ['inspect', str(imported), '--json'])
         compiled = run('compile', [

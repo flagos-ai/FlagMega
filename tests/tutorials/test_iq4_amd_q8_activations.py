@@ -35,6 +35,29 @@ def _agent_optimizations():
     return module
 
 
+def _q8_ir():
+    spec = importlib.util.spec_from_file_location("rdna_iq4_q8_ir", TUTORIAL / "agent_optimizations" / "q8_ir.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _installed_registry():
+    return tir_package.TritonTemplateRegistry.__name__ == "RdnaIQ4Registry"
+
+
+def _tutorial_ir(module, target):
+    """The IR as compile.py hands it over: with the q8 templates installed on
+    AMD, the IQ4_XS projections carry activation_quantization='q8_1_rne'."""
+    if _installed_registry() and target.startswith("amd-"):
+        module, _ = _q8_ir().record_q8_1_activations(module)
+    return module
+
+
+def _artifact(gemv, tmp_path, name, module, target):
+    return gemv._artifact(tmp_path, name, _tutorial_ir(module, target), target)
+
+
 @pytest.fixture
 def installed(monkeypatch):
     monkeypatch.setattr(tir_package, "TritonTemplateRegistry", tir_package.TritonTemplateRegistry)
@@ -46,7 +69,7 @@ def installed(monkeypatch):
 def _source(tmp_path, name, build, encoding, target, k=5120):
     gemv = _gemv()
     module = gemv._projection(encoding, 64, k) if build == "projection" else gemv._glu(encoding, 64, k)
-    return (gemv._artifact(tmp_path, name, module, target) / "generated_kernels.py").read_text()
+    return (_artifact(gemv, tmp_path, name, module, target) / "generated_kernels.py").read_text()
 
 
 @pytest.mark.parametrize("build", ("projection", "glu"))
@@ -98,7 +121,7 @@ def _wide_source(tmp_path, name, build, target, rows=4096):
     # 4096 rows over the 128-block mesh: 32 rows, i.e. two 16-row tiles, per block.
     gemv = _gemv()
     module = gemv._projection("IQ4_XS", rows, 5120) if build == "projection" else gemv._glu("IQ4_XS", rows, 5120)
-    return (gemv._artifact(tmp_path, name, module, target) / "generated_kernels.py").read_text()
+    return (_artifact(gemv, tmp_path, name, module, target) / "generated_kernels.py").read_text()
 
 
 @pytest.mark.parametrize(("build", "rows"), (("projection", 8), ("glu", 16)))
@@ -131,7 +154,7 @@ def _artifact_codegen(tmp_path, name, build, target, rows=4096):
     import json
     gemv = _gemv()
     module = gemv._projection("IQ4_XS", rows, 5120) if build == "projection" else gemv._glu("IQ4_XS", rows, 5120)
-    artifact = gemv._artifact(tmp_path, name, module, target)
+    artifact = _artifact(gemv, tmp_path, name, module, target)
     return (artifact / "generated_kernels.py").read_text(), json.loads((artifact / "artifact.json").read_text())
 
 
@@ -255,7 +278,7 @@ def test_installed_independent_glus_take_their_own_counters(tmp_path, installed)
         second_inputs, second = _glu_node(builder, gemv, value, "b_", 4096, 5120)
         builder.function("main", (value, *first_inputs, *second_inputs), (first, second))
 
-    path = gemv._artifact(tmp_path, "two", _module_with(forward), "amd-gfx1201")
+    path = _artifact(gemv, tmp_path, "two", _module_with(forward), "amd-gfx1201")
     source = (path / "generated_kernels.py").read_text()
     codegen = json.loads((path / "artifact.json").read_text())
     assert sorted(re.findall(r"queue_counter = _flagmega_counters \+ (\d+)", source)) == ["0", "1"]
@@ -308,6 +331,7 @@ def test_installed_queue_requires_grid_addressable_weights(tmp_path, installed, 
     from flagmega.options import CompileOptions
 
     module, placement = _distributed_glu(up_storage)
+    module = _tutorial_ir(module, "amd-gfx1201")
     lowered = Compiler(CompileOptions(target="amd-gfx1201", placement=placement)).compile(module).module
     path = write_artifact(lowered, tmp_path / up_storage, target="amd-gfx1201", emit_executable=True)
     source = (path / "generated_kernels.py").read_text()
@@ -349,7 +373,7 @@ def test_installed_queue_and_q8_locals_never_rebind_a_parameter(tmp_path, instal
         inputs, output = _glu_node(builder, gemv, value, "", 4096, 5120, gate=gate, up=up)
         builder.function("main", (value, *inputs), (output, ))
 
-    path = gemv._artifact(tmp_path, "names", _module_with(forward), "amd-gfx1201")
+    path = _artifact(gemv, tmp_path, "names", _module_with(forward), "amd-gfx1201")
     source = (path / "generated_kernels.py").read_text()
     assert "queue_counter" in source
     function = next(node for node in ast.walk(ast.parse(source))
@@ -531,3 +555,37 @@ def test_rdna_projections_sum_rows_within_a_wave(tmp_path, installed, target):
     assert ("destination = _flagmega_amd_uniform_parameter(destination)" in source) == (target == "amd-gfx1100")
     # gate+up keeps rows8.
     assert "rows8_wave" not in _wide_source(tmp_path, "glu", "glu", target)
+
+
+@pytest.mark.parametrize("build", ("projection", "glu"))
+def test_installed_q8_templates_reject_an_ir_without_q8_1_rne(tmp_path, installed, build):
+    # The IR decides the numerics; the installed templates cannot turn a float
+    # projection into a q8_1 one behind its back.
+    from flagmega.errors import CodegenError
+    gemv = _gemv()
+    module = gemv._projection("IQ4_XS", 64, 5120) if build == "projection" else gemv._glu("IQ4_XS", 64, 5120)
+    with pytest.raises(CodegenError, match="activation_quantization='q8_1_rne'"):
+        gemv._artifact(tmp_path, "float", module, "amd-gfx1201")
+
+
+def test_q8_1_choice_survives_resume_and_artifact_verification(tmp_path, installed):
+    from flagmega.artifacts import write_artifact
+    from flagmega.artifacts.module import load_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.ir import emit_module, load_module
+    from flagmega.options import CompileOptions
+    gemv = _gemv()
+
+    module, count = _q8_ir().record_q8_1_activations(gemv._glu("IQ4_XS", 64, 5120))
+    assert count == 1 and module.metadata["numerical_acceptance"]["activation_quantization"] == "q8_1_rne"
+    options = CompileOptions(target="amd-gfx1201", target_backend="ntt")
+    distributed = Compiler(options).compile(module, stop_after="auto-distributed").module
+    checkpoint = load_module(emit_module(distributed, tmp_path / "distributed.py"))
+    lowered = Compiler(options).compile(checkpoint).module
+    path = write_artifact(lowered, tmp_path / "artifact", target="amd-gfx1201", emit_executable=True)
+    _, verified = load_artifact(path)
+    assert verified.metadata["numerical_acceptance"] == module.metadata["numerical_acceptance"]
+    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+    glu = next(call for call in describe_kernel_call_abis(verified) if call["family"] == "matmul_glu")
+    assert glu["semantic_attrs"]["activation_quantization"] == "q8_1_rne"
+    assert "_flagmega_amd_q8_quantize(" in (path / "generated_kernels.py").read_text()

@@ -16,7 +16,13 @@ def {{ call.symbol }}({{ call.signature }}):
 {#- Platform hooks (activation prologue, tile queue, tile rotation) are default-off
     and apply only to single-row calls. #}
 {% set native_hooks = call.local_m | default(1) == 1 %}
-{% set native_activation = native_hooks and native_gguf_activation_prologue is defined and call.weight_encoding == "IQ4_XS" %}
+{#- The IR's activation_quantization decides the numerics: q8_1_rne needs a
+    platform activation prologue, and a platform whose IQ4_XS helpers take Q8
+    activations implements only q8_1_rne calls. #}
+{% set q8_requested = call.activation_quantization | default("dynamic_fp8") == "q8_1_rne" %}
+{% set native_activation = native_hooks and q8_requested and native_gguf_activation_prologue is defined and call.weight_encoding == "IQ4_XS" %}
+{% do require_codegen(not q8_requested or native_activation, "The IR requests q8_1_rne activations, which no platform template implements for this native GGUF call.") %}
+{% do require_codegen(q8_requested or native_gguf_activation_prologue is not defined or call.weight_encoding != "IQ4_XS", "The installed q8 activation templates implement IQ4_XS calls only with activation_quantization='q8_1_rne' in the IR.") %}
 {% if native_activation %}
 {% include native_gguf_activation_prologue %}
 {% endif %}
