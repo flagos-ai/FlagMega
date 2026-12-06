@@ -29,8 +29,11 @@ WORKLOADS = {
 }
 
 
-def environment():
-    """What this measurement runs on, as read now (unreadable values stay "unknown")."""
+def environment(arch, recorded):
+    """What this measurement runs on, as read now (unreadable values stay "unknown").
+
+    ``recorded`` states when: 'when the rounds started' or 'after the rounds'.
+    """
     import importlib.metadata
     import json
     import socket
@@ -39,9 +42,13 @@ def environment():
     import torch
 
     properties = torch.cuda.get_device_properties(0)
-    bus = f'{properties.pci_bus_id:02x}'
-    record = {'read_at': datetime.now(timezone.utc).isoformat(timespec='seconds'), 'host': socket.gethostname(),
-              'gpu': properties.name, 'gpu_arch': properties.gcnArchName.split(':')[0], 'pci_bus': bus,
+    device_arch = properties.gcnArchName.split(':')[0]
+    if device_arch != arch:
+        raise SystemExit(f'the visible device is {device_arch}, not --arch {arch}')
+    domain = int(getattr(properties, 'pci_domain_id', 0))
+    address = f'{domain:04x}:{properties.pci_bus_id:02x}:{int(getattr(properties, "pci_device_id", 0)):02x}.0'
+    record = {'recorded': recorded, 'read_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+              'host': socket.gethostname(), 'gpu': properties.name, 'gpu_arch': device_arch, 'pci_address': address,
               'pytorch': torch.__version__, 'hip': torch.version.hip, 'performance_level': 'unknown'}
     for package in ('flagtree', 'triton'):
         try:
@@ -51,20 +58,22 @@ def environment():
     try:
         smi = json.loads(subprocess.run(['rocm-smi', '--showbus', '--showperflevel', '--json'], capture_output=True,
                                         text=True, check=True).stdout)
-        for card in smi.values():
-            if str(card.get('PCI Bus', '')).lower().endswith(f':{bus}:00.0'):
-                record['performance_level'] = card.get('Performance Level', 'unknown')
-    except (OSError, subprocess.CalledProcessError, ValueError):
+        levels = [card.get('Performance Level', 'unknown') for card in smi.values()
+                  if str(card.get('PCI Bus', '')).lower() == address]
+        # Exactly one card at the device's full PCI address, else unknown.
+        if len(levels) == 1:
+            record['performance_level'] = levels[0]
+    except (OSError, subprocess.CalledProcessError, ValueError, AttributeError):
         pass
     return record
 
 
-def write_environment(directory):
+def write_environment(directory, arch, recorded):
     import json
 
     path = directory / 'environment.json'
     partial = path.with_suffix('.json.partial')
-    partial.write_text(json.dumps(environment(), indent=1) + '\n')
+    partial.write_text(json.dumps(environment(arch, recorded), indent=1) + '\n')
     partial.replace(path)
     print(path.read_text(), flush=True)
 
@@ -78,29 +87,29 @@ def run(command, log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--arch', choices=('gfx1201', 'gfx1100'), required=True)
-    parser.add_argument('--artifact', type=Path, required=True)
-    parser.add_argument('--checkpoint', type=Path, required=True)
-    parser.add_argument('--llama-source', type=Path, required=True)
-    parser.add_argument('--llama-build', type=Path, required=True)
-    parser.add_argument('--golden-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--artifact', type=Path)
+    parser.add_argument('--checkpoint', type=Path)
+    parser.add_argument('--llama-source', type=Path)
+    parser.add_argument('--llama-build', type=Path)
+    parser.add_argument('--golden-dir', type=Path)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--repeats', type=int, default=3)
     parser.add_argument('--environment-only', action='store_true',
-                        help='only (re)write OUTPUT/environment.json, e.g. for rounds measured earlier')
-    if '--environment-only' in sys.argv:
-        only = argparse.ArgumentParser()
-        only.add_argument('--environment-only', action='store_true')
-        only.add_argument('--output', type=Path, required=True)
-        output = only.parse_known_args()[0].output
-        output.mkdir(parents=True, exist_ok=True)
-        return write_environment(output)
+                        help='only write OUTPUT/environment.json, marked as recorded after the rounds')
     args = parser.parse_args()
+    if args.environment_only:
+        args.output.mkdir(parents=True, exist_ok=True)
+        return write_environment(args.output, args.arch, 'after the rounds')
+    missing = [name for name in ('artifact', 'checkpoint', 'llama_source', 'llama_build', 'golden_dir')
+               if getattr(args, name) is None]
+    if missing:
+        parser.error('the following arguments are required: ' + ', '.join('--' + m.replace('_', '-') for m in missing))
     for workload in WORKLOADS:
         if not (args.golden_dir / f'golden-{workload}' / 'metadata.json').is_file():
             parser.error(f'missing llama.cpp golden {args.golden_dir / f"golden-{workload}"}')
     args.output.mkdir(parents=True, exist_ok=False)
-    write_environment(args.output)
+    write_environment(args.output, args.arch, 'when the rounds started')
     repeats = ['--repeats', str(args.repeats)]
     for index in range(1, args.rounds + 1):
         for workload, options in WORKLOADS.items():

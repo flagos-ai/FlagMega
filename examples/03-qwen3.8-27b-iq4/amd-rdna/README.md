@@ -22,8 +22,9 @@ greedy sampling. Weights stay packed IQ4_XS from the IR to GPU memory.
   (alternating which runs first); the table gives the median of the round medians.
   Every run is in [`figures/data/backend-comparison.json`](figures/data/backend-comparison.json).
   ROCm 7.2.4, PyTorch 2.10.0+rocm7.2.4, FlagTree revision from
-  [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt), measured 2026-12-05; rocm-smi
-  reports performance level `auto` on both cards (recorded per GPU in `figures/data`).
+  [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt), measured 2026-12-05. rocm-smi
+  reports performance level `auto` on both cards; these records were read on 2026-12-06,
+  after the rounds (marked so per GPU in `figures/data`), not during them.
 - Weight bandwidth = 13,611,666,080 bytes read per decode call / latency. The
   W7900 has inline VRAM ECC, which caps it at about 700 of its 864 GB/s.
 - Starting point: the generic native GGUF GEMV took 257 ms (R9700) and 192 ms

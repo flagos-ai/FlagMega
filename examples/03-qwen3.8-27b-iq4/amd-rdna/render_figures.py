@@ -145,6 +145,12 @@ def main():
     args = parser.parse_args()
     runs, builds, environments = [], {}, {}
     overrides = dict(item.split('=', 1) for item in args.environment)
+    run_archs = [item.split('=', 1)[0] for item in args.runs]
+    for arch, record in overrides.items():
+        if arch not in run_archs:
+            parser.error(f'--environment {arch} names no --runs GPU')
+        if not Path(record).is_file():
+            parser.error(f'--environment {arch}: no such file {record}')
     for item in args.runs:
         arch, directory = item.split('=', 1)
         if arch not in GPUS:
@@ -153,6 +159,8 @@ def main():
         record = Path(overrides.get(arch, Path(directory) / 'environment.json'))
         # Recorded by measure_rounds.py; absent means not recorded, never assumed.
         environments[arch] = json.loads(record.read_text()) if record.is_file() else None
+        if environments[arch] is not None and environments[arch].get('gpu_arch') != arch:
+            parser.error(f'the environment record of {arch} describes {environments[arch].get("gpu_arch")}')
     for item in map(str, args.build):
         arch, path = item.split('=', 1)
         report = json.loads(Path(path).read_text())

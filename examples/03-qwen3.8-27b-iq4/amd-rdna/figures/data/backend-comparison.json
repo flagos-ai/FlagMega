@@ -6,11 +6,12 @@
  },
  "environment": {
   "gfx1201": {
-   "read_at": "2026-12-06T10:14:26+00:00",
+   "recorded": "after the rounds",
+   "read_at": "2026-12-06T10:18:14+00:00",
    "host": "amd-G7466-M6",
    "gpu": "AMD Radeon Graphics",
    "gpu_arch": "gfx1201",
-   "pci_bus": "63",
+   "pci_address": "0000:63:00.0",
    "pytorch": "2.10.0+rocm7.2.4.git3d3aa833",
    "hip": "7.2.53211",
    "performance_level": "auto",
@@ -18,11 +19,12 @@
    "triton": null
   },
   "gfx1100": {
-   "read_at": "2026-12-06T10:16:50+00:00",
+   "recorded": "after the rounds",
+   "read_at": "2026-12-06T10:20:40+00:00",
    "host": "nzhang-desktop",
    "gpu": "AMD Radeon Pro W7900",
    "gpu_arch": "gfx1100",
-   "pci_bus": "03",
+   "pci_address": "0000:03:00.0",
    "pytorch": "2.10.0+rocm7.2.4.git3d3aa833",
    "hip": "7.2.53211",
    "performance_level": "auto",
