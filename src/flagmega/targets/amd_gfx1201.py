@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.pyntt import PyNttTarget
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.ntt_options import NttTargetOptions
+from flagmega.ir import Placement
 from flagmega.targets.amd.machine import AmdGfx1201Machine
 
 
@@ -30,6 +33,20 @@ class AmdGfx1201Target(PyFttTarget):
             **policies,
         )
 
+    def with_placement(self, placement: Placement) -> "AmdGfx1201Target":
+        """Return the same RDNA policy with one explicit block placement.
+
+        Used by the compiler's ``--placement`` option; the default placement is
+        unchanged when no placement is requested.
+        """
+        if not isinstance(placement, Placement):
+            raise TypeError("placement must be a Placement")
+        return type(self)(
+            self.machine.capability,
+            options=replace(self.options, placements=(placement,)),
+            triton_implementation_model=self.triton_implementation_model,
+        )
+
 
 class AmdGfx1201TargetNtt(PyNttTarget):
     name = "amd-gfx1201"
@@ -48,4 +65,18 @@ class AmdGfx1201TargetNtt(PyNttTarget):
             options=active_options,
             triton_implementation_model=triton_implementation_model,
             **policies,
+        )
+
+    def with_placement(self, placement: Placement) -> "AmdGfx1201TargetNtt":
+        """Return the same RDNA policy with one explicit block placement.
+
+        Used by the compiler's ``--placement`` option; the default placement is
+        unchanged when no placement is requested.
+        """
+        if not isinstance(placement, Placement):
+            raise TypeError("placement must be a Placement")
+        return type(self)(
+            self.machine.capability,
+            options=replace(self.options, placements=(placement,)),
+            triton_implementation_model=self.triton_implementation_model,
         )

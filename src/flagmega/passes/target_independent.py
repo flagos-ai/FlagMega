@@ -23,8 +23,13 @@ from flagmega.rules.neutral.fold_cast import fold_cast_rule
 from flagmega.rules.neutral.fold_matmul_cast import fold_matmul_cast_rule
 
 
-def decompose_complex_ops(module: IRModule) -> IRModule:
-    """Expose independently optimizable semantic stages without target policy."""
+def decompose_complex_ops(module: IRModule, *, interleaved_projection: bool = True) -> IRModule:
+    """Expose independently optimizable semantic stages without target policy.
+
+    ``interleaved_projection=False`` keeps a head-interleaved projection as a
+    plain block-scaled MatMul plus its field views, for targets without an
+    interleaved-projection kernel.
+    """
 
     current = DataflowPass(
         "DecomposeComplexOps",
@@ -35,7 +40,9 @@ def decompose_complex_ops(module: IRModule) -> IRModule:
     ).run(verify_module(module))
     # Form larger semantic regions before canonicalizing their remaining
     # output conversions; local precision changes must not hide those regions.
-    current = form_interleaved_projection(decompose_gated_delta_net(current))
+    current = decompose_gated_delta_net(current)
+    if interleaved_projection:
+        current = form_interleaved_projection(current)
     # Infer a private MatMul's wider result before a consumer records that
     # widening as its own conversion boundary.
     return DataflowPass("FoldOutputConversions", (

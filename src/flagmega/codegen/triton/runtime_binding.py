@@ -15,6 +15,7 @@ from flagmega.ir.dim_expr import Dimension
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule, verify_buffer_plan
 from flagmega.codegen.triton.pool_abi import (
+    block_scope_stride,
     is_runtime_pool_space,
     memory_scope_count,
 )
@@ -171,6 +172,8 @@ def describe_function_runtime_binding(
             else plan.function_memory_space_bytes(name, storage)
         )
         physical_scope_count = memory_scope_count(module, space.sharing_scope)
+        if storage != "rdata" and physical_scope_count != 1 and name == module.entry:
+            scope_nbytes = block_scope_stride(module, space.sharing_scope, scope_nbytes)
         scope_count = physical_scope_count if name == module.entry else 1
         pool_name = _unique_argument_name(storage, used_names)
         pool = {

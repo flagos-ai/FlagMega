@@ -4,6 +4,7 @@
 
 from math import ceil, prod
 
+
 import pytest
 
 from flagmega import ir as fm
@@ -21,7 +22,7 @@ def _executable_target():
         return None
     if torch.version.hip:
         arch = torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
-        return {"gfx1201": "amd-gfx1201"}.get(arch)
+        return {"gfx1100": "amd-gfx1100", "gfx1201": "amd-gfx1201"}.get(arch)
     return {(9, 0): "nvidia-sm90", (12, 0): "nvidia-sm120"}.get(tuple(torch.cuda.get_device_capability()))
 
 

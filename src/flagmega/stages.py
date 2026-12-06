@@ -91,6 +91,8 @@ class Stage:
                 f"Stage {self.name!r} requires one of {accepted}, got {module.stage!r}.",
                 stage=module.stage,
             )
+        backend, default_backend = _graph_backends(target)
+        _require_graph_backend(module, backend, default_backend)
         parent_hash = module.semantic_hash
         result = self.transform(module, target)
         result = replace(
@@ -100,11 +102,55 @@ class Stage:
             provenance=result.provenance +
             (ProvenanceRecord(self.output_stage, parent_hash, f"flagmega.stage:{self.name}"), ),
         )
+        if backend != default_backend:
+            result = replace(result, metadata={**dict(result.metadata), GRAPH_BACKEND_METADATA: backend})
         verify_module(result, expected_stage=self.output_stage)
         target.verify(result)
         if require_adapter_free and self.adapter_checkpoint is not None:
             check_g3_adapters(result, checkpoint=self.adapter_checkpoint)
         return result
+
+
+# The graph backend (ftt/ntt) a checkpoint was compiled through, recorded when
+# the target's non-default backend was selected (--target-backend). Without
+# the record, a checkpoint that has passed a compiler stage used the default.
+GRAPH_BACKEND_METADATA = "graph_backend"
+
+
+def _graph_backends(target) -> tuple[str, str]:
+    """The target's graph backend and the default backend of its name."""
+    from flagmega.targets.base import get_target, target_backend_of
+
+    backend = target_backend_of(target)
+    name = getattr(target, "name", None)
+    try:
+        default = backend if name is None else target_backend_of(get_target(name))
+    except ValueError:
+        default = backend
+    return backend, default
+
+
+def checkpoint_graph_backend(module: IRModule) -> str | None:
+    """The non-default graph backend a checkpoint was compiled with, if recorded."""
+    value = module.metadata.get(GRAPH_BACKEND_METADATA)
+    return None if value is None else str(value)
+
+
+def _require_graph_backend(module: IRModule, backend: str, default_backend: str) -> None:
+    """Reject continuing a checkpoint through another graph backend.
+
+    Compiler stages already depend on the backend (target machine hooks,
+    distribution policy, op namespaces), so a checkpoint keeps it for the rest
+    of the pipeline.
+    """
+    compiled = any(record.producer.startswith("flagmega.stage:") for record in module.provenance)
+    recorded = checkpoint_graph_backend(module) or (default_backend if compiled else None)
+    if recorded is not None and recorded != backend:
+        raise StageError(
+            f"The checkpoint was compiled through the {recorded!r} graph backend; continue it with "
+            f"--target-backend {recorded} (the active target uses {backend!r}).",
+            stage=module.stage,
+        )
 
 
 _STAGES: dict[str, Stage] = {}
@@ -180,15 +226,22 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # The split count is a property of the attention work (context geometry and
     # the GQA group), not of the mesh shape; the mesh only says which split
     # counts are expressible.
-    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if backend_for(module) == "ntt" else _ftt_decompose_paged_attention_rule
-    paged_attention_split_plan = _ntt_paged_attention_split_plan if backend_for(module) == "ntt" else _ftt_paged_attention_split_plan
-    paged_attention_work = _ntt_paged_attention_work if backend_for(module) == "ntt" else _ftt_paged_attention_work
+    ntt = backend_for(module) == "ntt"
+    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if ntt else _ftt_decompose_paged_attention_rule
+    paged_attention_split_plan = _ntt_paged_attention_split_plan if ntt else _ftt_paged_attention_split_plan
+    paged_attention_work = _ntt_paged_attention_work if ntt else _ftt_paged_attention_work
     work = paged_attention_work(module)
     if work is None:
         # No paged attention in this module, so there is no attention work to
         # plan a split for and the rule would match nothing.
         return module
-    split_axis, split_count = paged_attention_split_plan(target.distributed_placements(module), work)
+    # A PyNTT target may choose the split axis itself (e.g. RDNA keeps decode
+    # attention heads shardable); it falls back to the workload plan.
+    target_plan = getattr(target, "paged_attention_split_plan", None) if ntt else None
+    if target_plan is not None:
+        split_axis, split_count = target_plan(module, work)
+    else:
+        split_axis, split_count = paged_attention_split_plan(target.distributed_placements(module), work)
     return DataflowRewriter((decompose_paged_attention_rule(split_axis, split_count), )).rewrite(module)
 
 
@@ -289,7 +342,8 @@ register_stage(
         "decompose-gdn",
         "shape_buckets_bound",
         "decomposed",
-        lambda module, _target: decompose_complex_ops(module),
+        lambda module, target: decompose_complex_ops(
+            module, interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True)),
         compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
     ))
 register_stage(

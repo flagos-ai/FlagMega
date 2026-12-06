@@ -33,6 +33,10 @@ _flagmega_paged_attention_partial_reduction_layout = tl.constexpr(
 {#- Load the next tile's block ids together with this tile's K/V, so each tile
     costs one dependent memory round trip instead of two. Bitwise-identical. #}
 {% set paged_attention_partial_next_block_ids = paged_attention_partial_prefetch_block_ids | default(false) %}
+{#- Issue the V tile and next block ids after the QK score rather than before
+    it. RDNA's persistent megakernel otherwise reaches its VGPR limit here and
+    spills (Qwen3.8-27B IQ4: 215 -> 248 VGPRs plus scratch, +0.75 ms/token on W7900). #}
+{% set paged_attention_partial_loads_after_score = paged_attention_partial_issue_loads_after_score | default(false) %}
 {% macro paged_attention_partial_value_load() %}
             value_value = tl.load(
                 kv_cache + value_base[:, None] + dimension[None, :],
@@ -231,6 +235,7 @@ def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_parti
             # promote this mixed expression before tl.load sees it.
             key_base = key_base.to(tl.int64)
             value_base = key_base + block_size * num_kv_heads * head_dim
+{% if not paged_attention_partial_loads_after_score %}
 {% if paged_attention_partial_value_with_key %}
 {{ paged_attention_partial_value_load() }}
 {% endif %}
@@ -238,6 +243,7 @@ def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_parti
             next_physical_block = tl.load(
                 block_table + tl.minimum(tl.maximum(token_begin + (((steps - 2 - step) if online_bf16 and reverse_softmax else (step + 1)) * step_width) + token_lane, 0), token_last) // block_size
             )
+{% endif %}
 {% endif %}
             if online_bf16:
                 score = _flagmega_paged_attention_qk_mma(
@@ -256,6 +262,16 @@ def {{ paged_attention_partial_symbol | default("_flagmega_paged_attention_parti
                 )
 {% endif %}
                 score = tl.sum(key_value * query_value[None, :], axis=1) * scale
+{% if paged_attention_partial_loads_after_score %}
+{% if paged_attention_partial_value_with_key %}
+{{ paged_attention_partial_value_load() }}
+{% endif %}
+{% if paged_attention_partial_next_block_ids %}
+            next_physical_block = tl.load(
+                block_table + tl.minimum(tl.maximum(token_begin + (((steps - 2 - step) if online_bf16 and reverse_softmax else (step + 1)) * step_width) + token_lane, 0), token_last) // block_size
+            )
+{% endif %}
+{% endif %}
             score = tl.where(valid, score, -float("inf"))
 {% if paged_attention_partial_row_softmax %}
             updated_max = tl.maximum(row_max, score)

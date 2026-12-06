@@ -110,6 +110,8 @@ class PreparedKernel:
         self._global_scratch = _prepare_global_scratch(compiled_kernel, self._arguments, self.grid,
                                                      allocation_device=allocation_device)
         self._scratch_stream = None
+        self._launch_admission = _rdna_launch_admission(compiled_kernel, self.grid, allocation_device)
+        self._launcher = _instance_launcher(compiled_kernel, self._launch_admission)
         if len(set(self._dynamic_indices)) != len(self._dynamic_indices):
             raise RuntimeContractError("Prepared dynamic argument indices must be unique.")
         if any(value < 0 or value >= len(self._arguments) for value in self._dynamic_indices):
@@ -145,6 +147,7 @@ class PreparedKernel:
             "resident_shared_memory_bytes": shared * self.contract.resident_blocks_per_sm,
             "global_scratch_bytes": 0 if self._global_scratch is None else self._global_scratch.nbytes,
             "cooperative_grid": bool(getattr(compiled.metadata, "launch_cooperative_grid", False)),
+            **({} if self._launch_admission is None else self._launch_admission.report),
             "grid": list(self.grid),
             **({} if self.contract.diagnostic_resources is None
                else self.contract.diagnostic_resources.policy_report),
@@ -192,8 +195,9 @@ class PreparedKernel:
         token = None
         if self._global_scratch is not None:
             token = _allocation._allocator.set(self._global_scratch)
+        launcher = compiled.run if self._launcher is None else self._launcher
         try:
-            compiled.run(
+            launcher(
                 self.grid[0],
                 self.grid[1],
                 self.grid[2],
@@ -384,6 +388,41 @@ def prepare_compiled_kernel(
     _validate_resources(compiled, contract, normalized_grid)
     return PreparedKernel(compiled, arguments, dynamic_argument_indices, grid=normalized_grid,
                           contract=contract, allocation_device=allocation_device)
+
+
+def _instance_launcher(compiled, admission):
+    """The instance-private launcher of an admitted RDNA kernel, else None.
+
+    The compiled kernel's launcher is shared by every instance prepared from
+    it; an admitted RDNA mode lives on an instance-private shallow copy (the
+    compiled launch function stays shared), so no launch, from any thread,
+    changes another instance's mode. Every other kernel resolves
+    ``compiled.run`` at launch time, as before.
+    """
+    if admission is None:
+        return None
+    import copy
+
+    launcher = copy.copy(compiled.run)
+    launcher.launch_cooperative_grid = not admission.ordinary_launch
+    return launcher
+
+
+def _rdna_launch_admission(compiled, grid, allocation_device):
+    """Choose HIP cooperative admission or a proven-resident ordinary launch on RDNA."""
+    from flagmega.runtime.amd_launch import rdna_resident_launch
+
+    if not getattr(compiled.metadata, "launch_cooperative_grid", False):
+        return None
+    import torch
+
+    if not torch.version.hip:
+        return None
+    compiled.run  # materializes the module and function handle
+    device = allocation_device if allocation_device is not None else torch.cuda.current_device()
+    # The admission belongs to this prepared instance; launch() applies its mode
+    # to the shared launcher only for its own calls.
+    return rdna_resident_launch(compiled, grid, device)
 
 
 def _validate_resources(compiled, contract: ResourceContract, grid: Sequence[int] = (1,)) -> None:

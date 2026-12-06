@@ -9,11 +9,28 @@ from flagmega.ir.types import DType, VectorType
 from flagmega.ir.ops._compute_profile import compute_profile_supports_target
 
 
+# Q8_1 activations for native IQ4_XS weights: each group of 32 activations is
+# scaled by amax / 127 (stored as FP16) and rounded half-to-even to INT8, the
+# llama.cpp MMVQ activation format; the native weights keep their own scales.
+Q8_1_RNE = "q8_1_rne"
+Q8_1_GROUP = 32
+_NATIVE_ACTIVATION_QUANTIZATION = {"IQ4_XS": frozenset({Q8_1_RNE})}
+
+
 def normalize_block_scaled_precision(attrs, opname):
     """Normalize optional computation precision independently of FP8 storage."""
     quantization = attrs.get("activation_quantization", "dynamic_fp8")
+    if quantization == Q8_1_RNE:
+        encoding = attrs.get("weight_encoding")
+        if quantization not in _NATIVE_ACTIVATION_QUANTIZATION.get(encoding, ()):
+            raise IRSchemaError(f"{opname} q8_1_rne activation quantization requires native IQ4_XS weights, "
+                                f"got {encoding!r}.")
+        if attrs.get("weight_dequant_dtype") is not None:
+            raise IRSchemaError(f"{opname} q8_1_rne activations keep the native weight dequantization.")
+        return {"activation_quantization": Q8_1_RNE}
     if not isinstance(quantization, str) or quantization not in {"dynamic_fp8", "none", "dynamic_fp8_sm90"}:
-        raise IRSchemaError(f"{opname} activation_quantization must be dynamic_fp8, none or dynamic_fp8_sm90.")
+        raise IRSchemaError(f"{opname} activation_quantization must be dynamic_fp8, none, dynamic_fp8_sm90 or "
+                            "(native IQ4_XS) q8_1_rne.")
     dtype = attrs.get("weight_dequant_dtype")
     if dtype is not None:
         try:
@@ -34,6 +51,10 @@ def normalize_block_scaled_precision(attrs, opname):
 
 
 def verify_block_scaled_precision_inputs(value, weight, scale, attrs, opname):
+    if attrs.get("activation_quantization") == Q8_1_RNE:
+        if value.dtype != DType.BFLOAT16:
+            raise IRSchemaError(f"{opname} q8_1_rne activation quantization requires scalar BF16 activations.")
+        return
     if attrs.get("activation_quantization", "dynamic_fp8") == "dynamic_fp8" and attrs.get("weight_dequant_dtype") is None:
         return
     scalar_weight = weight.dtype.elem_type if isinstance(weight.dtype, VectorType) else weight.dtype
@@ -58,6 +79,9 @@ def normalize_glu_activation_quantization(attrs, opname):
 def block_scaled_precision_supports_target(attrs, platform, architecture):
     if not compute_profile_supports_target(attrs, platform, architecture):
         return False
+    if attrs.get("activation_quantization") == Q8_1_RNE:
+        # Implemented by RDNA native IQ4_XS templates only.
+        return platform == "amd"
     return (attrs.get("activation_quantization") != "dynamic_fp8_sm90"
             or (platform == "nvidia" and architecture == "sm90"))
 
@@ -113,6 +137,25 @@ def dynamic_block_quant_dequant(value, *, block_k: int, mode="dynamic_fp8"):
     return dequantized.reshape(*original_shape[:-1], padded_reduction)[..., :reduction]
 
 
+def q8_1_rne_quant_dequant(value):
+    """FP32 activations after the q8_1_rne round trip (see ``Q8_1_RNE``)."""
+    torch = _torch()
+    x = value.float()
+    reduction = x.shape[-1]
+    padded = -(-reduction // Q8_1_GROUP) * Q8_1_GROUP
+    grouped = torch.nn.functional.pad(x, (0, padded - reduction)).reshape(*x.shape[:-1], -1, Q8_1_GROUP)
+    maximum = grouped.abs().amax(dim=-1, keepdim=True)
+    # The contract: inverse = fl32(127 / amax), the correctly rounded quotient
+    # (tensor / tensor; torch evaluates a scalar numerator through a
+    # reciprocal, one ulp off at ties such as x = amax / 2); the product is
+    # rounded to fp32 before the round-half-to-even; scale = fp16(fl32(amax / 127)).
+    limit = torch.full_like(maximum, 127.0)
+    inverse = torch.where(maximum > 0, limit / maximum, torch.zeros_like(maximum))
+    quantized = torch.round(grouped * inverse).clamp(-127, 127)
+    scale = (maximum / limit).half().float()
+    return (quantized * scale).reshape(*x.shape[:-1], padded)[..., :reduction]
+
+
 def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_k: int, output_dtype=None,
                         activation_quantization="dynamic_fp8", weight_dequant_dtype=None, weight_encoding=None):
     torch = _torch()
@@ -127,7 +170,10 @@ def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_
         if weight_scale_inv.dtype != torch.float32 or tuple(weight_scale_inv.shape) != expected_scale:
             raise EvaluationError(f"Native projection placeholder scales require FP32 shape {expected_scale}.")
         # Native header scales own dequantization; placeholder FP8 scales and
-        # dynamic activation quantization do not participate in native math.
+        # dynamic FP8 activation quantization do not participate in native math.
+        output_dtype = output_dtype or value.dtype
+        if activation_quantization == Q8_1_RNE:
+            value = q8_1_rne_quant_dequant(value)
         return native_linear(value, weight, weight_encoding, output_dtype=output_dtype)
     n, k = weight.shape
     if value.shape[-1] != k:
@@ -155,4 +201,4 @@ def _torch():
     return torch
 
 
-__all__ = ["block_scaled_linear", "dynamic_block_quant_dequant"]
+__all__ = ["Q8_1_RNE", "block_scaled_linear", "dynamic_block_quant_dequant", "q8_1_rne_quant_dequant"]

@@ -36,7 +36,7 @@ from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
-from flagmega.targets import target_names
+from flagmega.targets import TARGET_BACKENDS, target_names
 from flagmega.runtime import load as load_runtime
 
 CLI_SCHEMA = "flagmega.cli/v1"
@@ -169,6 +169,11 @@ def _codegen_option(parser: argparse.ArgumentParser) -> None:
 def _compiler_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", choices=target_names(), default="nvidia-sm90")
     parser.add_argument(
+        "--target-backend",
+        choices=TARGET_BACKENDS,
+        help="Graph backend of the target (default: the target's own; FTT on AMD, Iluvatar and SM90, NTT on SM120)",
+    )
+    parser.add_argument(
         "--placement",
         type=parse_placement,
         help="Physical placement, for example cyx=4x8x16/cbb",
@@ -204,9 +209,22 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
     _json_option(parser)
 
 
+def _inherit_graph_backend(args: argparse.Namespace, module) -> None:
+    """Continue a checkpoint through the graph backend it was compiled with.
+
+    An explicit --target-backend is kept; a conflicting one is rejected by the
+    first stage that runs.
+    """
+    from flagmega.stages import checkpoint_graph_backend
+
+    if getattr(args, "target_backend", None) is None and hasattr(args, "target_backend"):
+        args.target_backend = checkpoint_graph_backend(module)
+
+
 def _options(args: argparse.Namespace) -> CompileOptions:
     return CompileOptions(
         target=args.target,
+        target_backend=getattr(args, "target_backend", None),
         emit_every_stage=bool(args.emit_every_stage),
         require_review=bool(args.require_review),
         work_dir=None if args.work_dir is None else Path(args.work_dir),
@@ -345,6 +363,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "stage":
         module = load_module(args.input)
         plan = None if args.decisions is None else load_plan(args.decisions)
+        _inherit_graph_backend(args, module)
         compiler = Compiler(_options(args))
         result = compiler.run_stage(module, args.stage, plan=plan, output=args.output)
         return _ok(
@@ -375,6 +394,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                                       numerical_profile=args.numerical_profile or "nncase", mode=args.mode
                                       or "decode-1", num_tokens=1 if args.num_tokens is None else args.num_tokens))
                   if args.command == "compile" and args.model is not None else load_module(args.input))
+        _inherit_graph_backend(args, source)
         compiler = Compiler(_options(args))
         if args.command == "compile" and args.input is not None:
             if args.mode is not None and args.mode != source.metadata.get("mode", "decode-1"):
