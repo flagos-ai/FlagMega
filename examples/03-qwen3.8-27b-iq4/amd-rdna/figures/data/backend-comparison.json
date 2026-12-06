@@ -5,13 +5,30 @@
   "sha256": "ea5a3c45d407f9b9e5d2c0d647f0ea600f486f6b86b92b56d0823ba073dae675"
  },
  "environment": {
-  "rocm": "7.2.4",
-  "pytorch": "2.10.0+rocm7.2.4.git3d3aa833",
-  "flagtree": "0.7.0+amd.gitab48b423 (ci/flagtree-ref.txt ab48b423cc60668e0e8559645947f22a3781be43)",
-  "clocks": "default",
-  "llama_cpp": "4413a192410fad1f054e9216114087a3e01527a0, HIP build per GPU architecture",
-  "launch": "FLAGMEGA_RDNA_RESIDENT_LAUNCH=1 (exclusive, otherwise idle GPU)",
-  "measured": "2026-12-05"
+  "gfx1201": {
+   "read_at": "2026-12-06T10:14:26+00:00",
+   "host": "amd-G7466-M6",
+   "gpu": "AMD Radeon Graphics",
+   "gpu_arch": "gfx1201",
+   "pci_bus": "63",
+   "pytorch": "2.10.0+rocm7.2.4.git3d3aa833",
+   "hip": "7.2.53211",
+   "performance_level": "auto",
+   "flagtree": "0.7.0+amd.gitab48b423",
+   "triton": null
+  },
+  "gfx1100": {
+   "read_at": "2026-12-06T10:16:50+00:00",
+   "host": "nzhang-desktop",
+   "gpu": "AMD Radeon Pro W7900",
+   "gpu_arch": "gfx1100",
+   "pci_bus": "03",
+   "pytorch": "2.10.0+rocm7.2.4.git3d3aa833",
+   "hip": "7.2.53211",
+   "performance_level": "auto",
+   "flagtree": "0.7.0+amd.gitab48b423",
+   "triton": null
+  }
  },
  "builds": {
   "gfx1201": {

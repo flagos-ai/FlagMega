@@ -22,7 +22,8 @@ greedy sampling. Weights stay packed IQ4_XS from the IR to GPU memory.
   (alternating which runs first); the table gives the median of the round medians.
   Every run is in [`figures/data/backend-comparison.json`](figures/data/backend-comparison.json).
   ROCm 7.2.4, PyTorch 2.10.0+rocm7.2.4, FlagTree revision from
-  [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt), default clocks, measured 2026-12-05.
+  [`ci/flagtree-ref.txt`](../../../ci/flagtree-ref.txt), measured 2026-12-05; rocm-smi
+  reports performance level `auto` on both cards (recorded per GPU in `figures/data`).
 - Weight bandwidth = 13,611,666,080 bytes read per decode call / latency. The
   W7900 has inline VRAM ECC, which caps it at about 700 of its 864 GB/s.
 - Starting point: the generic native GGUF GEMV took 257 ms (R9700) and 192 ms
@@ -81,11 +82,11 @@ measurement directories of the "Reproduce" protocol (`fm-*` / `llama-*` per roun
 the compiled artifacts' `build.json`:
 
 ```sh
-# --environment is optional: a JSON object of the software and clocks (step 5 below writes one).
+# $RUNS and $TRIALS as in "Reproduce" (steps 1-4 on both GPUs); each GPU's environment.json
+# is read from its runs directory.
 python examples/03-qwen3.8-27b-iq4/amd-rdna/render_figures.py \
   --runs gfx1201=$RUNS/gfx1201 --runs gfx1100=$RUNS/gfx1100 \
-  --build gfx1201=$TRIALS/gfx1201/build.json --build gfx1100=$TRIALS/gfx1100/build.json \
-  --environment $RUNS/environment.json
+  --build gfx1201=$TRIALS/gfx1201/build.json --build gfx1100=$TRIALS/gfx1100/build.json
 # or re-render one figure from its pinned source:
 python skills/flagmega-developer/scripts/render_workspace_figures.py \
   examples/03-qwen3.8-27b-iq4/amd-rdna/figures/sources/backend-comparison.json \
@@ -145,6 +146,8 @@ python "$EXAMPLE/run.py" --artifact "$LOCAL/trials/$ARCH/artifact" --steps 4
 
 # 2. Build the pinned llama.cpp (commit 4413a192410fad1f054e9216114087a3e01527a0) with HIP.
 export LLAMA_SOURCE="$LOCAL/llama.cpp" LLAMA_BUILD="$LOCAL/llama-build-$ARCH"
+[ -d "$LLAMA_SOURCE" ] || git clone https://github.com/ggml-org/llama.cpp "$LLAMA_SOURCE"
+git -C "$LLAMA_SOURCE" checkout 4413a192410fad1f054e9216114087a3e01527a0
 cmake -S "$LLAMA_SOURCE" -B "$LLAMA_BUILD" -DGGML_HIP=ON -DAMDGPU_TARGETS=$ARCH \
   -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_COMMON=OFF
@@ -175,14 +178,11 @@ export RUNS="$LOCAL/runs" TRIALS="$LOCAL/trials"
 python "$EXAMPLE/measure_rounds.py" --arch $ARCH --artifact "$TRIALS/$ARCH/artifact" \
   --checkpoint "$CHECKPOINT" --llama-source "$LLAMA_SOURCE" --llama-build "$LLAMA_BUILD" \
   --golden-dir "$LOCAL/$ARCH" --output "$RUNS/$ARCH"
+# measure_rounds.py also writes $RUNS/$ARCH/environment.json: host, GPU, software and the
+# GPU's rocm-smi performance level, read when the rounds start.
 # Repeat steps 1-4 on the other GPU with ARCH=gfx1100; every output above is per architecture.
+# On two hosts, copy $RUNS/<arch> and $TRIALS/<arch>/build.json of each to the host that renders.
 
-# 5. Optional: record the software and clocks for the figures, then render (see "Figures").
-python - > "$RUNS/environment.json" <<'EOF'
-import importlib.metadata, json, torch
-print(json.dumps({"pytorch": torch.__version__, "hip": torch.version.hip,
-                  "flagtree": importlib.metadata.version("flagtree"), "clocks": "default"}, indent=1))
-EOF
 ```
 
 `compile.py` runs the `flagmega` CLI with `--target amd-$ARCH --target-backend ntt`:

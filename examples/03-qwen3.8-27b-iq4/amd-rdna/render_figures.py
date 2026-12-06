@@ -106,7 +106,8 @@ def backend_source(data_path, data):
     return {
         'schema_version': 1, 'synthetic': False, 'title': 'Decode throughput, batch 1',
         'kind': 'bar', 'group_by': 'scenario', 'metric': 'Decode throughput', 'unit': 'tokens/s',
-        'cohort': ('Qwen3.8-27B IQ4_XS-pure GGUF, greedy batch-1 decode, one GPU at default clocks; host clock '
+        'cohort': ('Qwen3.8-27B IQ4_XS-pure GGUF, greedy batch-1 decode, one GPU (performance level and software per '
+                   'GPU in figures/data); host clock '
                    'around decode, GPU greedy and one CPU token per step, for both frameworks.'),
         'x_axis': 'scenario',
         'uncertainty_method': ('Interleaved FlagMega / llama.cpp rounds of three repeats each; the bar is the '
@@ -138,14 +139,20 @@ def main():
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--build', type=Path, action='append', default=[], metavar='ARCH=BUILD_JSON',
                         help='build.json of the measured artifact on that GPU (compile.py)')
-    parser.add_argument('--environment', type=Path, help='JSON with ROCm, PyTorch and FlagTree identity')
+    parser.add_argument('--environment', action='append', default=[], metavar='ARCH=JSON',
+                        help='environment record of one GPU (default: environment.json in its --runs directory, '
+                             'written by measure_rounds.py)')
     args = parser.parse_args()
-    runs, builds = [], {}
+    runs, builds, environments = [], {}, {}
+    overrides = dict(item.split('=', 1) for item in args.environment)
     for item in args.runs:
         arch, directory = item.split('=', 1)
         if arch not in GPUS:
             parser.error(f'unknown GPU {arch!r}')
         runs.extend(collect(arch, Path(directory), args.rounds))
+        record = Path(overrides.get(arch, Path(directory) / 'environment.json'))
+        # Recorded by measure_rounds.py; absent means not recorded, never assumed.
+        environments[arch] = json.loads(record.read_text()) if record.is_file() else None
     for item in map(str, args.build):
         arch, path = item.split('=', 1)
         report = json.loads(Path(path).read_text())
@@ -156,7 +163,7 @@ def main():
         'schema': 'flagmega.backend-measurements/v1',
         'checkpoint': {'file': 'qwen3.8-27b-IQ4_XS-pure.gguf',
                        'sha256': 'ea5a3c45d407f9b9e5d2c0d647f0ea600f486f6b86b92b56d0823ba073dae675'},
-        'environment': None if args.environment is None else json.loads(args.environment.read_text()),
+        'environment': environments,
         'builds': builds, 'runs': runs,
     }
     data_path = write_json(FIGURES / 'data' / 'backend-comparison.json', data)
