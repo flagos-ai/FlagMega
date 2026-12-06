@@ -6,6 +6,7 @@ the grid. When HIP's 64 KiB-per-WGP LDS estimate rejects a grid that fits the
 device is exclusive, after proving that every block is resident; the chosen
 mode belongs to each prepared instance."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -99,6 +100,7 @@ def test_hip_occupancy_query_is_the_default():
 
 def _prepared(compiled, grid, admission):
     """A prepared instance as PreparedKernel.__init__ leaves it, without a device."""
+    from flagmega.runtime import prepared as prepared_module
     from flagmega.runtime.prepared import PreparedKernel
 
     prepared = object.__new__(PreparedKernel)
@@ -106,6 +108,7 @@ def _prepared(compiled, grid, admission):
     prepared._arguments, prepared._dynamic_indices, prepared._pointer_alignments = (), (), {}
     prepared._global_scratch, prepared._scratch_stream = None, None
     prepared._launch_admission = admission
+    prepared._launcher = prepared_module._instance_launcher(compiled, admission)
     return prepared
 
 
@@ -126,7 +129,10 @@ def test_each_prepared_instance_launches_in_its_own_admitted_mode(rdna, monkeypa
         launch_cooperative_grid = True
 
         def __call__(self, *arguments):
-            modes.append(self.launch_cooperative_grid)
+            modes.append((id(self), self.launch_cooperative_grid))
+            # Give a concurrent launch the chance to interleave.
+            time.sleep(0.001)
+            modes.append((id(self), self.launch_cooperative_grid))
 
     compiled = _compiled(26688)
     compiled.run, compiled.packed_metadata = Launcher(), None
@@ -142,9 +148,34 @@ def test_each_prepared_instance_launches_in_its_own_admitted_mode(rdna, monkeypa
     small.launch(stream=0)
     large.launch(stream=0)
     small.launch(stream=0)
-    assert modes == [True, False, True]
+    assert [mode for _, mode in modes] == [True, True, False, False, True, True]
     # The shared launcher is left as compiled.
     assert compiled.run.launch_cooperative_grid is True
+
+    # Two host threads launching the two instances at once: each launch observes its own
+    # admitted mode for its whole duration.
+    import threading
+
+    seen = []
+
+    def launch(name, instance):
+        for _ in range(20):
+            before = len(modes)
+            instance.launch(stream=0)
+            seen.append((name, tuple(modes[before:before + 2])))
+
+    del modes[:]
+    threads = [threading.Thread(target=launch, args=item) for item in (("small", small), ("large", large))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    # Every launcher call reads its own instance's mode at entry and after a yield.
+    by_launcher = {}
+    for record in list(modes):
+        by_launcher.setdefault(record[0], set()).add(record[1])
+    assert by_launcher == {id(small._launcher): {True}, id(large._launcher): {False}}
+    assert small._launcher is not large._launcher and compiled.run.launch_cooperative_grid is True
 
 
 def test_admission_does_not_change_the_shared_launcher(rdna, monkeypatch):

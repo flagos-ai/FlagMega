@@ -111,6 +111,7 @@ class PreparedKernel:
                                                      allocation_device=allocation_device)
         self._scratch_stream = None
         self._launch_admission = _rdna_launch_admission(compiled_kernel, self.grid, allocation_device)
+        self._launcher = _instance_launcher(compiled_kernel, self._launch_admission)
         if len(set(self._dynamic_indices)) != len(self._dynamic_indices):
             raise RuntimeContractError("Prepared dynamic argument indices must be unique.")
         if any(value < 0 or value >= len(self._arguments) for value in self._dynamic_indices):
@@ -194,16 +195,8 @@ class PreparedKernel:
         token = None
         if self._global_scratch is not None:
             token = _allocation._allocator.set(self._global_scratch)
-        # The compiled launcher is shared by every instance prepared from this
-        # kernel; apply this instance's admitted mode for this call only. The
-        # prepared global scratch holding the barrier counter is already zeroed.
-        launcher = compiled.run
-        mode = None if self._launch_admission is None else not self._launch_admission.ordinary_launch
-        previous = getattr(launcher, "launch_cooperative_grid", None)
-        if mode is not None:
-            launcher.launch_cooperative_grid = mode
         try:
-            launcher(
+            self._launcher(
                 self.grid[0],
                 self.grid[1],
                 self.grid[2],
@@ -217,8 +210,6 @@ class PreparedKernel:
                 *arguments,
             )
         finally:
-            if mode is not None:
-                launcher.launch_cooperative_grid = previous
             if token is not None:
                 _allocation._allocator.reset(token)
 
@@ -396,6 +387,23 @@ def prepare_compiled_kernel(
     _validate_resources(compiled, contract, normalized_grid)
     return PreparedKernel(compiled, arguments, dynamic_argument_indices, grid=normalized_grid,
                           contract=contract, allocation_device=allocation_device)
+
+
+def _instance_launcher(compiled, admission):
+    """The launcher this prepared instance calls.
+
+    The compiled kernel's launcher is shared by every instance prepared from
+    it; an admitted RDNA mode lives on an instance-private shallow copy (the
+    compiled launch function stays shared), so no launch, from any thread,
+    changes another instance's mode.
+    """
+    if admission is None:
+        return compiled.run
+    import copy
+
+    launcher = copy.copy(compiled.run)
+    launcher.launch_cooperative_grid = not admission.ordinary_launch
+    return launcher
 
 
 def _rdna_launch_admission(compiled, grid, allocation_device):
