@@ -195,8 +195,9 @@ class PreparedKernel:
         token = None
         if self._global_scratch is not None:
             token = _allocation._allocator.set(self._global_scratch)
+        launcher = compiled.run if self._launcher is None else self._launcher
         try:
-            self._launcher(
+            launcher(
                 self.grid[0],
                 self.grid[1],
                 self.grid[2],
@@ -390,15 +391,16 @@ def prepare_compiled_kernel(
 
 
 def _instance_launcher(compiled, admission):
-    """The launcher this prepared instance calls.
+    """The instance-private launcher of an admitted RDNA kernel, else None.
 
     The compiled kernel's launcher is shared by every instance prepared from
     it; an admitted RDNA mode lives on an instance-private shallow copy (the
     compiled launch function stays shared), so no launch, from any thread,
-    changes another instance's mode.
+    changes another instance's mode. Every other kernel resolves
+    ``compiled.run`` at launch time, as before.
     """
     if admission is None:
-        return compiled.run
+        return None
     import copy
 
     launcher = copy.copy(compiled.run)
