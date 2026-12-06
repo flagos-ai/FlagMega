@@ -67,9 +67,9 @@ of the grid barrier resident only when no other kernel shares the GPU, which the
 runtime cannot enforce. FlagMega therefore launches the grid ordinarily only when
 the caller states that the device is exclusive with `FLAGMEGA_RDNA_RESIDENT_LAUNCH=1`,
 and then still proves from the WGP's real LDS and register limits that all blocks
-fit. `run.py` and `benchmark.py` make that statement (they run on an otherwise
-idle GPU); the benchmark report records `"launch_admission": "rdna-resident"`
-and the residency assumption. Without it, preparation fails with HIP's rejection.
+fit. The caller makes that statement: every GPU command below runs with
+`FLAGMEGA_RDNA_RESIDENT_LAUNCH=1` on an otherwise idle GPU, and the benchmark report records
+`"launch_admission": "rdna-resident"` and the residency assumption. Without it, preparation fails with HIP's rejection.
 
 ## Figures
 
@@ -133,12 +133,14 @@ export LOCAL="$EXAMPLE/.local"
 export CHECKPOINT="$LOCAL/checkpoint/qwen3.8-27b-IQ4_XS-pure.gguf"
 export TRITON_CACHE_DIR="$LOCAL/triton-cache"
 export ARCH=gfx1201   # gfx1100 on a W7900
+# State that this GPU runs nothing else (see "Launch"); without it HIP's rejection stands.
+export FLAGMEGA_RDNA_RESIDENT_LAUNCH=1
 python -m pip install -r "$EXAMPLE/protocol/requirements.txt"
 python "$EXAMPLE/protocol/download_checkpoint.py" --output "$LOCAL/checkpoint"
 
 # 1. Compile (CPU only, about 1-2 min) and smoke-run four steps.
-python "$EXAMPLE/compile.py" --checkpoint "$CHECKPOINT" --arch $ARCH --trial "$LOCAL/trials/baseline-001"
-python "$EXAMPLE/run.py" --artifact "$LOCAL/trials/baseline-001/artifact" --steps 4
+python "$EXAMPLE/compile.py" --checkpoint "$CHECKPOINT" --arch $ARCH --trial "$LOCAL/trials/$ARCH"
+python "$EXAMPLE/run.py" --artifact "$LOCAL/trials/$ARCH/artifact" --steps 4
 
 # 2. Build the pinned llama.cpp (commit 4413a192410fad1f054e9216114087a3e01527a0) with HIP.
 export LLAMA_SOURCE="$LOCAL/llama.cpp" LLAMA_BUILD="$LOCAL/llama-build"
@@ -153,12 +155,26 @@ LLAMA="--arch $ARCH --llama-source $LLAMA_SOURCE --llama-build $LLAMA_BUILD --ch
 python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/golden-chinese64" --steps 64 --prompt "$PROMPT"
 python "$EXAMPLE/llama_performance.py" $LLAMA --output "$LOCAL/llama-perf-chinese64" \
   --steps 64 --repeats 3 --prompt "$PROMPT"
-python "$EXAMPLE/benchmark.py" --arch $ARCH --artifact "$LOCAL/trials/baseline-001/artifact" \
+python "$EXAMPLE/benchmark.py" --arch $ARCH --artifact "$LOCAL/trials/$ARCH/artifact" \
   --llama-reference "$LOCAL/golden-chinese64" --independent-generation --golden-token-prefix 8 \
   --steps 64 --repeats 3 --measurement host-token --output "$LOCAL/flagmega-chinese64.json"
 ```
 
 For Synthetic32, use `--steps 32 --token-id 1` instead of `--steps 64 --prompt ...`.
+
+The measurements in the table and figures are matched rounds on each GPU, written in the
+layout `render_figures.py` reads (`fm-<workload>-r<N>.json`, `llama-<workload>-r<N>/`):
+
+```sh
+# 4. Goldens of both workloads, then three interleaved rounds per GPU.
+python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/golden-synthetic32" --steps 32 --token-id 1
+export RUNS="$LOCAL/runs" TRIALS="$LOCAL/trials"
+python "$EXAMPLE/measure_rounds.py" --arch $ARCH --artifact "$TRIALS/$ARCH/artifact" \
+  --checkpoint "$CHECKPOINT" --llama-source "$LLAMA_SOURCE" --llama-build "$LLAMA_BUILD" \
+  --golden-dir "$LOCAL" --output "$RUNS/$ARCH"
+# Repeat steps 1-4 on the other GPU (ARCH=gfx1100), then build the figures (see "Figures")
+# with --runs gfx1201=$RUNS/gfx1201 --runs gfx1100=$RUNS/gfx1100 and each trial's build.json.
+```
 
 `compile.py` runs the `flagmega` CLI with `--target amd-$ARCH --target-backend ntt`:
 the GDN layers and native IQ4_XS weights lower through the PyNTT graph backend,
