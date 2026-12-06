@@ -101,3 +101,33 @@ def test_codegen_without_a_q8_template_rejects_a_q8_1_rne_call(tmp_path, build):
 
     with pytest.raises(CodegenError, match="requests q8_1_rne activations"):
         _artifact(tmp_path, build, _module(build=build), "amd-gfx1201")
+
+
+def _q8_bytes(value):
+    """The INT8 values the evaluator's round trip encodes, per element."""
+    from flagmega.ir.ops.math._block_scaled import q8_1_rne_quant_dequant
+
+    grouped = value.float().reshape(-1, 32)
+    scale = (grouped.abs().amax(1, keepdim=True) / torch.full((grouped.shape[0], 1), 127.0)).half().float()
+    return (q8_1_rne_quant_dequant(value).reshape(-1, 32) / scale).round()
+
+
+def test_q8_1_rne_divides_correctly_rounded_at_a_half_integer_tie():
+    # amax 1.0546875 and x 0.52734375: x * 127 / amax is exactly 63.5. A reciprocal-based
+    # 127 / amax is one ulp low and gives 63; the correctly rounded quotient gives the tie,
+    # which rounds half to even to 64.
+    value = torch.zeros(32)
+    value[0], value[1] = 1.0546875, 0.52734375
+    assert _q8_bytes(value.bfloat16())[0, 1].item() == 64
+
+
+def test_q8_1_rne_evaluator_matches_the_independent_reference_at_half_the_maximum():
+    # x = amax / 2 puts every such product within an ulp of 63.5 (the RDNA GPU test's fixture).
+    groups = torch.randn(544, 32, generator=torch.Generator().manual_seed(17)).bfloat16().float()
+    groups[:, 1] = groups.abs().amax(1) / 2
+    value = groups.flatten().bfloat16()
+    x = value.float().reshape(-1, 32)
+    maximum = x.abs().amax(1)
+    inverse = torch.full_like(maximum, 127.0) / maximum
+    expected = torch.round(x * inverse[:, None])
+    assert torch.equal(_q8_bytes(value), expected)

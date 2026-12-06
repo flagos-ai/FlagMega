@@ -82,11 +82,11 @@ in the artifact's IR. Templates implement the choice the IR makes; they do not m
 | `dynamic_fp8` (default) | FP8 E4M3 | Per-block dynamic FP8 activations |
 | `dynamic_fp8_sm90` | FP8 E4M3 | SM90 reciprocal FP8 quantization, BF16 input |
 | `none` | FP8 E4M3 | Original activations |
-| `q8_1_rne` | native IQ4_XS | Groups of 32 activations scaled by amax / 127 (scale stored as FP16), rounded half to even to INT8; llama.cpp's MMVQ `q8_1` activation format. Native weight scales are unchanged. BF16 input. |
+| `q8_1_rne` | native IQ4_XS | Per group of 32 BF16 activations: `inverse = fl32(127 / amax)` (correctly rounded FP32 quotient), `q = rne(fl32(x * inverse))` (the product rounded to FP32, then half to even, as INT8), `scale = fp16(fl32(amax / 127))`; llama.cpp's MMVQ `q8_1` activation format. Native weight scales are unchanged. |
 
-The CPU evaluator applies the same round trip before the native IQ4_XS dot, so the IR's
+The CPU evaluator and the RDNA kernels follow the same arithmetic (IEEE FP32 division and multiplication, no fused multiply-add), so they agree at every rounding tie; the CPU evaluator applies the round trip before the native IQ4_XS dot, so the IR's
 reference result follows the selected contract. `q8_1_rne` is implemented by the RDNA
-native IQ4_XS templates of the [AMD Qwen3.8 example](../../examples/03-qwen3.8-27b-iq4/amd-rdna/README.md);
+native IQ4_XS templates of the [AMD Qwen3.8 example](https://github.com/flagos-ai/FlagMega/blob/main/examples/03-qwen3.8-27b-iq4/amd-rdna/README.md);
 code generation rejects a `q8_1_rne` call that no installed template implements, and those
 templates reject IQ4_XS calls that do not request it. The example records its acceptance
 criteria next to the choice, in the module's `numerical_acceptance` metadata: greedy tokens

@@ -145,10 +145,14 @@ def q8_1_rne_quant_dequant(value):
     padded = -(-reduction // Q8_1_GROUP) * Q8_1_GROUP
     grouped = torch.nn.functional.pad(x, (0, padded - reduction)).reshape(*x.shape[:-1], -1, Q8_1_GROUP)
     maximum = grouped.abs().amax(dim=-1, keepdim=True)
-    inverse = torch.where(maximum > 0, 127.0 / maximum, torch.zeros_like(maximum))
-    # torch.round rounds half to even.
+    # The contract: inverse = fl32(127 / amax), the correctly rounded quotient
+    # (tensor / tensor; torch evaluates a scalar numerator through a
+    # reciprocal, one ulp off at ties such as x = amax / 2); the product is
+    # rounded to fp32 before the round-half-to-even; scale = fp16(fl32(amax / 127)).
+    limit = torch.full_like(maximum, 127.0)
+    inverse = torch.where(maximum > 0, limit / maximum, torch.zeros_like(maximum))
     quantized = torch.round(grouped * inverse).clamp(-127, 127)
-    scale = (maximum / 127.0).half().float()
+    scale = (maximum / limit).half().float()
     return (quantized * scale).reshape(*x.shape[:-1], padded)[..., :reduction]
 
 
