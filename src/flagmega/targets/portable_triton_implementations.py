@@ -2285,11 +2285,15 @@ def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str,
             dropped.add(implementation.id)
     if not dropped:
         return model
+    # A family whose every preferred id was dropped loses its preference entry
+    # rather than keeping an empty one, which the model rejects. Selection then
+    # reports a missing default only when a graph uses that family.
+    preferences = {family: tuple(value for value in ids if value not in dropped)
+                   for family, ids in model.preferences.items()}
     return replace(
         model,
         implementations=tuple(value for value in model.implementations if value.id not in dropped),
-        preferences={family: tuple(value for value in ids if value not in dropped)
-                     for family, ids in model.preferences.items()},
+        preferences={family: ids for family, ids in preferences.items() if ids},
     )
 
 

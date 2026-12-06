@@ -89,3 +89,51 @@ def test_an_fp8_projection_renders_on_every_fp8_target(tmp_path, target):
 
     path = write_artifact(_compile(target), tmp_path / "artifact", target=target, emit_executable=True)
     assert "# flagmega-kernel: block_fp8/" in (path / "generated_kernels.py").read_text()
+
+
+def _mma_only_target():
+    """A custom SM120 target with the standard implementations that prefers only block_fp8/mma."""
+    from dataclasses import replace
+
+    target = get_target("nvidia-sm120")
+    model = target.triton_implementation_model
+    assert "tir.block_fp8.simt" in {value.id for value in model.implementations}
+    target.triton_implementation_model = replace(model, preferences={**model.preferences,
+                                                                     "block_fp8": ("tir.block_fp8.mma", )})
+    return target
+
+
+def _add_only_module():
+    from flagmega import ir as fm
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input("value", fm.tensor_type("float32", (128, )), id="value")
+            self.function("main", (value, ), (fm.F.math.add(value, value), ))
+
+    return Graph(dialect="high_level", stage="imported", entry="main").build()
+
+
+def test_a_preference_left_without_a_renderable_id_does_not_reject_the_target(tmp_path):
+    from flagmega.artifacts import load_artifact, write_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.options import CompileOptions
+
+    compiler = Compiler(CompileOptions(target="nvidia-sm120"))
+    compiler.target = _mma_only_target()
+    lowered = compiler.compile(_add_only_module()).module
+    path = write_artifact(lowered, tmp_path / "artifact", target="nvidia-sm120", emit_executable=True)
+    _, loaded = load_artifact(path)  # what `flagmega artifact verify` runs
+    assert loaded.semantic_hash == lowered.semantic_hash
+
+
+def test_a_used_family_without_a_renderable_default_is_reported():
+    from flagmega.compiler import Compiler
+    from flagmega.errors import CodegenError
+    from flagmega.options import CompileOptions
+
+    compiler = Compiler(CompileOptions(target="nvidia-sm120"))
+    compiler.target = _mma_only_target()
+    with pytest.raises(CodegenError, match="no default for Triton family 'block_fp8'"):
+        compiler.compile(_projection_module())
