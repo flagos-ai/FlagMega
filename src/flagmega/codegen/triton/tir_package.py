@@ -43,7 +43,10 @@ from flagmega.codegen.triton.runtime_binding import (
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
-from flagmega.codegen.triton.counter_lifetime import counter_call_is_grid_fenced
+from flagmega.codegen.triton.counter_lifetime import (
+    call_writes_published_before_next_statement,
+    counter_call_is_grid_fenced,
+)
 from flagmega.codegen.triton.templates import (
     COUNTER_SLOT_ARGUMENT,
     KernelTemplateSpec,
@@ -183,6 +186,9 @@ def describe_tir_package(
                     and counter_call_is_grid_fenced(module, name, str(call.get("call", "")))):
                 call["counter_base"] = counter_slots
                 counter_slots += counters_per_call
+                # Whether blocks may write rows other blocks own (the tile queue).
+                call["writes_published"] = call_writes_published_before_next_statement(
+                    module, name, str(call.get("call", "")))
                 counter_users.add(name)
     while True:
         callers = {
@@ -201,6 +207,7 @@ def describe_tir_package(
         for calls in encoded_calls.values():
             for call in calls:
                 call.pop("counter_base", None)
+                call.pop("writes_published", None)
     for name in counter_users:
         bindings[name]["signature"] = [*bindings[name]["signature"], COUNTER_SLOT_ARGUMENT]
         for call in encoded_calls[name]:

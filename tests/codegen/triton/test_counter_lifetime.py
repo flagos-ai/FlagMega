@@ -86,3 +86,35 @@ def test_an_unknown_function_or_call_is_not_fenced():
     module = _module([_call("glu"), Barrier("chip", ("glu", ), "down"), _call("down")])
     assert not counter_call_is_grid_fenced(module, "missing", "glu")
     assert not counter_call_is_grid_fenced(module, "layer", "missing")
+
+
+def _published(body, function="layer"):
+    from flagmega.codegen.triton.counter_lifetime import call_writes_published_before_next_statement
+
+    return call_writes_published_before_next_statement(_module(body, function=function), function, "glu")
+
+
+@pytest.mark.parametrize("body", [
+    [_call("glu"), Barrier("chip", ("glu", ), "down"), _call("down")],
+    # Only barriers may come before the grid barrier; any grid barrier publishes every earlier write.
+    [_call("glu"), Barrier("block", ("glu", ), "z"), Barrier("device", ("other", ), "z"), _call("z")],
+])
+def test_a_grid_barrier_before_the_next_statement_publishes_the_writes(body):
+    assert _published(body)
+
+
+@pytest.mark.parametrize("body", [
+    # The next call may read a row another block has not written yet.
+    [_call("glu"), _call("cast")],
+    [_call("glu"), Barrier("block", ("glu", ), "cast"), _call("cast"), Barrier("chip", ("cast", ), "down")],
+    [_call("glu"), Barrier("chip", ("glu", ), "cast", axis_group_axes=(1, )), _call("cast")],
+    # The caller may read the result right after this function returns.
+    [_call("glu")],
+])
+def test_writes_are_not_published_without_a_grid_barrier_first(body):
+    assert not _published(body)
+
+
+def test_the_end_of_the_entry_publishes_its_last_call():
+    assert _published([_call("head"), _call("glu")], function="main")
+    assert not _published([_call("glu"), _call("cast")], function="main")

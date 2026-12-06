@@ -24,8 +24,12 @@ from flagmega.ir.tir.visitor import iter_tir_children
 _GRID_SCOPES = frozenset({BarrierScope.CHIP, BarrierScope.DEVICE})
 
 
+def _grid_wide(barrier: Barrier) -> bool:
+    return barrier.scope in _GRID_SCOPES and not barrier.axis_group_axes
+
+
 def _fences(barrier: Barrier, call_id: str) -> bool:
-    return (barrier.scope in _GRID_SCOPES and not barrier.axis_group_axes and call_id in barrier.after)
+    return _grid_wide(barrier) and call_id in barrier.after
 
 
 def counter_call_is_grid_fenced(module: IRModule, function_name: str, call_id: str) -> bool:
@@ -62,4 +66,38 @@ def counter_call_is_grid_fenced(module: IRModule, function_name: str, call_id: s
     return bool(visit(execution.body))
 
 
-__all__ = ["counter_call_is_grid_fenced"]
+def call_writes_published_before_next_statement(module: IRModule, function_name: str, call_id: str) -> bool:
+    """Whether every write of ``call_id`` is visible grid-wide before any later statement reads.
+
+    A schedule in which blocks write rows other blocks own (the tile queue)
+    needs this in addition to a fenced counter. True when, in the call's own
+    statement sequence, only barriers separate the call from a chip- or
+    device-wide barrier over the whole grid, or when the call is the last
+    statement of the entry function (the end of the launch publishes it).
+    """
+    execution = module.execution_function_map.get(function_name)
+    if execution is None:
+        return False
+    body = execution.body.fields
+
+    def visit(node) -> bool | None:
+        if isinstance(node, Sequential):
+            for index, statement in enumerate(node.fields):
+                if isinstance(statement, KernelInvoke) and statement.call_id == call_id:
+                    for later in node.fields[index + 1:]:
+                        if not isinstance(later, Barrier):
+                            return False
+                        if _grid_wide(later):
+                            # Every block arrives only after its earlier writes.
+                            return True
+                    return node is execution.body and function_name == module.entry
+        for child in iter_tir_children(node):
+            found = visit(child)
+            if found is not None:
+                return found
+        return None
+
+    return bool(body) and bool(visit(execution.body))
+
+
+__all__ = ["call_writes_published_before_next_statement", "counter_call_is_grid_fenced"]

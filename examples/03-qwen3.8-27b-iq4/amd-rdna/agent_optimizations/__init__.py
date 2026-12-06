@@ -11,9 +11,11 @@ contract and llama.cpp's MMVQ activations) in LDS and dot it with
 The IQ4_XS gate+up GEMVs also take their 8-row tiles from a dynamic queue
 over the whole output, so blocks that stream slower DRAM pages take fewer
 tiles. A call uses the queue only when FlagMega grants it its own counter
-(a grid-wide barrier fences every execution of the call) and global-row
-addressing (gate, up and the result are addressable by every block); any
-other call keeps its static tiles. Every row is still dotted once by one tile
+(a grid-wide barrier fences every execution of the call), global-row
+addressing (gate, up and the result are addressable by every block) and
+publication (a grid-wide barrier follows the call before any later statement,
+so rows written for other blocks are visible before they are read); any other
+call keeps its static tiles. Every row is still dotted once by one tile
 in the same order, so results are bitwise; ``FLAGMEGA_AMD_TILE_QUEUE=0``
 disables it.
 """
@@ -91,9 +93,10 @@ def _with_q8_names(call):
 def _tile_queue_plans(context):
     """Per-call tile-queue plans for the IQ4_XS gate+up GEMVs that may use one.
 
-    A call qualifies only with its own grid-fenced counter (``counter_base``)
-    and global-row addressing of gate, up and the result (``global_rows``),
-    both established by FlagMega from the selected TIR and buffer ABIs.
+    A call qualifies only with its own grid-fenced counter (``counter_base``),
+    global-row addressing of gate, up and the result (``global_rows``) and
+    grid-wide publication of its writes (``writes_published``), all
+    established by FlagMega from the selected TIR and buffer ABIs.
     """
     if not context.get('counter_slots'):
         return {}
@@ -106,7 +109,8 @@ def _tile_queue_plans(context):
     plans = {}
     for call in context.get('render_calls', ()):
         if (call.get('family') != 'matmul_glu' or call.get('weight_encoding') != 'IQ4_XS'
-                or call.get('counter_base') is None or not call.get('global_rows')):
+                or call.get('counter_base') is None or not call.get('global_rows')
+                or not call.get('writes_published')):
             continue
         tiles = -(-int(call['global_rows']['total']) // QUEUE_ROWS)
         steps = -(-tiles // programs) + QUEUE_SPARE_STEPS

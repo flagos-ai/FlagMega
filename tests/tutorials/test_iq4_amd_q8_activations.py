@@ -267,8 +267,8 @@ def _glu_node(builder, gemv, value, prefix, rows, k, **weights):
 
 
 def test_installed_independent_glus_take_their_own_counters(tmp_path, installed):
-    # Two independent GLUs in one launch: each claims from its own counter, so
-    # a fast block on the second call cannot consume the first call's claims.
+    # Two independent GLUs in one launch: each gets its own counter, so a fast
+    # block on one call cannot consume the other's claims.
     from flagmega import ir as fm
     gemv = _gemv()
 
@@ -281,8 +281,10 @@ def test_installed_independent_glus_take_their_own_counters(tmp_path, installed)
     path = _artifact(gemv, tmp_path, "two", _module_with(forward), "amd-gfx1201")
     source = (path / "generated_kernels.py").read_text()
     codegen = json.loads((path / "artifact.json").read_text())
-    assert sorted(re.findall(r"queue_counter = _flagmega_counters \+ (\d+)", source)) == ["0", "1"]
     assert '"counter_slots": 2' in json.dumps(codegen)
+    # The first GLU's rows are not published before the next statement runs (only the
+    # launch end publishes the second), so only the second takes tiles from the queue.
+    assert re.findall(r"queue_counter = _flagmega_counters \+ (\d+)", source) == ["1"]
 
 
 def _distributed_glu(up_storage):
@@ -349,11 +351,11 @@ def test_installed_queue_requires_grid_addressable_weights(tmp_path, installed, 
 def test_queue_plans_require_a_counter_and_global_rows(installed):
     context = {"counter_slots": 2, "mesh_hierarchy": (8, 16), "mesh_levels": "bb", "grid": (128, 1, 1)}
     call = {"family": "matmul_glu", "weight_encoding": "IQ4_XS", "symbol": "glu",
-            "counter_base": 1, "global_rows": {"total": 17408}}
+            "counter_base": 1, "global_rows": {"total": 17408}, "writes_published": True}
     plan = installed._tile_queue_plans({**context, "render_calls": [call]})["glu"]
     # 2176 tiles over 128 blocks: 17 even shares + 7 spare claims.
     assert plan == {"rows": 8, "programs": 128, "tiles": 2176, "steps": 24, "claims": 128 * 23}
-    for missing in ("counter_base", "global_rows"):
+    for missing in ("counter_base", "global_rows", "writes_published"):
         assert installed._tile_queue_plans({**context, "render_calls": [{**call, missing: None}]}) == {}
     assert installed._tile_queue_plans({**context, "mesh_levels": "cb", "render_calls": [call]}) == {}
 
@@ -589,3 +591,55 @@ def test_q8_1_choice_survives_resume_and_artifact_verification(tmp_path, install
     glu = next(call for call in describe_kernel_call_abis(verified) if call["family"] == "matmul_glu")
     assert glu["semantic_attrs"]["activation_quantization"] == "q8_1_rne"
     assert "_flagmega_amd_q8_quantize(" in (path / "generated_kernels.py").read_text()
+
+
+def _glu_then(consumer, placement_shape=(2, 2)):
+    """A block-mesh IQ4_XS GLU over chip-shared weights, followed by ``consumer`` of its result."""
+    from math import ceil
+    from flagmega import ir as fm
+
+    rows, k = 64, 512
+    row_bytes = k // 256 * 136
+    placement = fm.Placement(placement_shape, "yx", "bb")
+    broadcast = fm.SBP.broadcast()
+    split_rows = (fm.SBP.split_contiguous((0, 1), rows // 4), broadcast)
+
+    def typed(dtype, shape, policies=(broadcast, broadcast)):
+        return fm.DistributedType(fm.tensor_type(dtype, shape), policies, placement)
+
+    def forward(builder):
+        value = builder.input("value", typed("bfloat16", (1, k)), id="value")
+        gate = builder.input("gate", typed("uint8", (rows, row_bytes), split_rows), id="gate")
+        up = builder.input("up", typed("uint8", (rows, row_bytes), split_rows), id="up")
+        scale = typed("float32", (ceil(rows / 128), ceil(k / 128)))
+        gate_scale = builder.input("gate_scale", scale, id="gate_scale")
+        up_scale = builder.input("up_scale", scale, id="up_scale")
+        glu = fm.F.nn.matmul_glu(value, gate, up, gate_scale, up_scale, activation="silu", weight_block_n=128,
+                                 weight_block_k=128, gate_weight_encoding="IQ4_XS", up_weight_encoding="IQ4_XS",
+                                 name="glu")
+        output = fm.F.tensors.cast(glu, "float32", name="consumer") if consumer == "cast" else glu
+        builder.function("main", (value, gate, up, gate_scale, up_scale), (output, ))
+
+    return _module_with(forward), placement
+
+
+@pytest.mark.parametrize("consumer", ["cast", "none"])
+def test_installed_queue_requires_its_writes_published_before_a_consumer(tmp_path, installed, consumer):
+    # GLU -> cast with only a CTA barrier between them: a block could read a row another
+    # block has claimed but not yet written, so the GLU keeps its owner-local tiles. As
+    # the last statement of the entry, the end of the launch publishes the queue's writes.
+    from flagmega.artifacts import write_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.options import CompileOptions
+
+    module, placement = _glu_then(consumer)
+    module = _tutorial_ir(module, "amd-gfx1201")
+    lowered = Compiler(CompileOptions(target="amd-gfx1201", placement=placement)).compile(module).module
+    path = write_artifact(lowered, tmp_path / consumer, target="amd-gfx1201", emit_executable=True)
+    source = (path / "generated_kernels.py").read_text()
+    start = re.search(r"^def _flagmega_main_call_\d+_glu\(", source, re.MULTILINE).start()
+    glu = source[start:source.index("@triton.jit", start)]
+    if consumer == "cast":
+        assert "queue_counter" not in glu and "atomic_add" not in glu
+    else:
+        assert "queue_counter = _flagmega_counters + 0" in glu

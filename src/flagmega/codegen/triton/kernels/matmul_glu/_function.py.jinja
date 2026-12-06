@@ -37,7 +37,7 @@ def {{ call.symbol }}({{ call.signature }}):
     and the result are addressed by global row through their own ABIs
     (call.global_rows, present only when every block can address them). #}
 {% set native_extra = (", " ~ (call.native_activation_arguments | default(native_gguf_activation_arguments))) if native_activation else "" %}
-{% do require_codegen(call.global_rows is not none and call.counter_base is defined and counter_slot_argument is defined, "A native GGUF MatMulGlu tile queue requires grid-addressable gate, up and result buffers and a grid-fenced counter of its own.") %}
+{% do require_codegen(call.global_rows is not none and call.counter_base is defined and counter_slot_argument is defined and call.writes_published | default(false), "A native GGUF MatMulGlu tile queue requires grid-addressable gate, up and result buffers, a grid-fenced counter of its own and a grid-wide barrier before any later statement reads the rows it writes.") %}
 {% set rows = call.global_rows %}
     {{ names.queue_counter }} = {{ counter_slot_argument }} + {{ call.counter_base }}
     {{ names.queue_tile }} = shard_index.to(tl.int64)
