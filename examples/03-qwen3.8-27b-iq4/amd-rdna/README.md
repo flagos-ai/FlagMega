@@ -81,6 +81,7 @@ measurement directories of the "Reproduce" protocol (`fm-*` / `llama-*` per roun
 the compiled artifacts' `build.json`:
 
 ```sh
+# --environment is optional: a JSON object of the software and clocks (step 5 below writes one).
 python examples/03-qwen3.8-27b-iq4/amd-rdna/render_figures.py \
   --runs gfx1201=$RUNS/gfx1201 --runs gfx1100=$RUNS/gfx1100 \
   --build gfx1201=$TRIALS/gfx1201/build.json --build gfx1100=$TRIALS/gfx1100/build.json \
@@ -143,7 +144,7 @@ python "$EXAMPLE/compile.py" --checkpoint "$CHECKPOINT" --arch $ARCH --trial "$L
 python "$EXAMPLE/run.py" --artifact "$LOCAL/trials/$ARCH/artifact" --steps 4
 
 # 2. Build the pinned llama.cpp (commit 4413a192410fad1f054e9216114087a3e01527a0) with HIP.
-export LLAMA_SOURCE="$LOCAL/llama.cpp" LLAMA_BUILD="$LOCAL/llama-build"
+export LLAMA_SOURCE="$LOCAL/llama.cpp" LLAMA_BUILD="$LOCAL/llama-build-$ARCH"
 cmake -S "$LLAMA_SOURCE" -B "$LLAMA_BUILD" -DGGML_HIP=ON -DAMDGPU_TARGETS=$ARCH \
   -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_COMMON=OFF
@@ -152,12 +153,14 @@ cmake --build "$LLAMA_BUILD" --target llama -j16
 # 3. llama.cpp golden + performance, then FlagMega performance and correctness (Chinese64).
 PROMPT='请用中文解释为什么量化模型的单 token decode 通常受显存带宽限制。'
 LLAMA="--arch $ARCH --llama-source $LLAMA_SOURCE --llama-build $LLAMA_BUILD --checkpoint $CHECKPOINT"
-python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/golden-chinese64" --steps 64 --prompt "$PROMPT"
-python "$EXAMPLE/llama_performance.py" $LLAMA --output "$LOCAL/llama-perf-chinese64" \
+# Outputs go to a per-GPU directory: the golden generator requires fresh paths.
+mkdir -p "$LOCAL/$ARCH"
+python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/$ARCH/golden-chinese64" --steps 64 --prompt "$PROMPT"
+python "$EXAMPLE/llama_performance.py" $LLAMA --output "$LOCAL/$ARCH/llama-perf-chinese64" \
   --steps 64 --repeats 3 --prompt "$PROMPT"
 python "$EXAMPLE/benchmark.py" --arch $ARCH --artifact "$LOCAL/trials/$ARCH/artifact" \
-  --llama-reference "$LOCAL/golden-chinese64" --independent-generation --golden-token-prefix 8 \
-  --steps 64 --repeats 3 --measurement host-token --output "$LOCAL/flagmega-chinese64.json"
+  --llama-reference "$LOCAL/$ARCH/golden-chinese64" --independent-generation --golden-token-prefix 8 \
+  --steps 64 --repeats 3 --measurement host-token --output "$LOCAL/$ARCH/flagmega-chinese64.json"
 ```
 
 For Synthetic32, use `--steps 32 --token-id 1` instead of `--steps 64 --prompt ...`.
@@ -166,14 +169,20 @@ The measurements in the table and figures are matched rounds on each GPU, writte
 layout `render_figures.py` reads (`fm-<workload>-r<N>.json`, `llama-<workload>-r<N>/`):
 
 ```sh
-# 4. Goldens of both workloads, then three interleaved rounds per GPU.
-python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/golden-synthetic32" --steps 32 --token-id 1
+# 4. The Synthetic32 golden next to step 3's Chinese64 one, then three interleaved rounds.
+python "$EXAMPLE/llama_golden.py" $LLAMA --output "$LOCAL/$ARCH/golden-synthetic32" --steps 32 --token-id 1
 export RUNS="$LOCAL/runs" TRIALS="$LOCAL/trials"
 python "$EXAMPLE/measure_rounds.py" --arch $ARCH --artifact "$TRIALS/$ARCH/artifact" \
   --checkpoint "$CHECKPOINT" --llama-source "$LLAMA_SOURCE" --llama-build "$LLAMA_BUILD" \
-  --golden-dir "$LOCAL" --output "$RUNS/$ARCH"
-# Repeat steps 1-4 on the other GPU (ARCH=gfx1100), then build the figures (see "Figures")
-# with --runs gfx1201=$RUNS/gfx1201 --runs gfx1100=$RUNS/gfx1100 and each trial's build.json.
+  --golden-dir "$LOCAL/$ARCH" --output "$RUNS/$ARCH"
+# Repeat steps 1-4 on the other GPU with ARCH=gfx1100; every output above is per architecture.
+
+# 5. Optional: record the software and clocks for the figures, then render (see "Figures").
+python - > "$RUNS/environment.json" <<'EOF'
+import importlib.metadata, json, torch
+print(json.dumps({"pytorch": torch.__version__, "hip": torch.version.hip,
+                  "flagtree": importlib.metadata.version("flagtree"), "clocks": "default"}, indent=1))
+EOF
 ```
 
 `compile.py` runs the `flagmega` CLI with `--target amd-$ARCH --target-backend ntt`:
