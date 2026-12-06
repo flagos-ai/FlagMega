@@ -36,7 +36,7 @@ def cooperative_glu_context(raw, context, operands, result):
     gate, up = projections
     return {
         **gate,
-        "n_mask": f"local_n_offsets < ({context['active_n']})",
+        "n_mask": f"{context['local_names']['local_n_offsets']} < ({context['active_n']})",
         "gate_projection_pointer": gate["projection_pointer"],
         "up_projection_pointer": up["projection_pointer"],
         "up_weight_peer_pointer": up["weight_peer_pointer"],

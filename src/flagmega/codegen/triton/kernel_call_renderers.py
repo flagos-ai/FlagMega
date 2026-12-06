@@ -1023,7 +1023,10 @@ def _block_fp8_call(raw) -> dict[str, object]:
     result_local = _static_shape(result_abi, "local_capacity_shape")
     if len(value_shape) != 2 or len(result_local) != 2:
         raise CodegenError("TIR block-FP8 renderer requires rank-two GEMV buffers.")
-    local_n = "local_n_offsets"
+    # The template body's locals share a scope with the call's parameters, which
+    # carry editable IR value names, so allocate them around those names.
+    local_names = _scoped_local_names(raw, _BLOCK_FP8_LOCALS)
+    local_n = local_names["local_n_offsets"]
     local_m = prod(result_local[:-1], start=1)
     # The decode GEMV replays one owner-local row at a time: row r reads its own
     # activation row and walks K in the same order a single-row decode call
@@ -1042,7 +1045,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
         )
     if local_m != 1 and prod(value_local[:-1], start=1) != local_m:
         raise CodegenError("TIR block-FP8 activation/result owner-local rows must match.")
-    row_coordinate = "linear_row" if local_m != 1 else None
+    row_coordinate = local_names["linear_row"] if local_m != 1 else None
     output_domain = _scalar_last_axis_domain(
         result_abi, local_n, owner="TIR block-FP8 output", row_coordinate=row_coordinate
     )
@@ -1125,6 +1128,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
             else f"({_pointer(value)} + ({value_domain['offset']}))"
         ),
         "local_m": local_m,
+        "local_names": local_names,
         "weight": _pointer(weight),
         "scale": _pointer(scale),
         "result": _pointer(result),
@@ -1172,6 +1176,11 @@ def _scaled_accumulation_mode(raw, activation_quantization, block_k):
         raise CodegenError("TIR scaled FMA requires SM90 MMA quantization and a complete MMA tile.")
     return mode
 
+
+_BLOCK_FP8_LOCALS = (
+    "linear_row", "local_n_tile", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "scale_rows",
+    "destination_offsets",
+)
 
 _MATMUL_GLU_LOCALS = (
     "linear_row", "local_n_tile", "local_n_start", "local_n_offsets", "n_mask", "weight_rows", "up_weight_rows",
@@ -1248,9 +1257,7 @@ def _matmul_glu_call(raw) -> dict[str, object]:
         raise CodegenError("TIR MatMulGlu renderer requires rank-two GEMV buffers.")
     # The template body's locals share a scope with the call's parameters, which
     # carry editable IR value names, so allocate them around those names.
-    local_names = _scoped_local_names(raw, _MATMUL_GLU_LOCALS) if raw.get("variant") != "cooperative_wgmma" else {
-        name: name for name in _MATMUL_GLU_LOCALS
-    }
+    local_names = _scoped_local_names(raw, _MATMUL_GLU_LOCALS)
     local_n = local_names["local_n_offsets"]
     # Same row contract as block_fp8: the SIMT template replays decode-1's K
     # order once per owner-local row; every other variant stays single-row.
