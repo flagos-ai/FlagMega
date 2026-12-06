@@ -65,11 +65,8 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
 
         base = super().triton_implementation_model()
         bounded = tuple(_bound_bf16_projection_pipeline(value) for value in base.implementations)
-        from flagmega.targets.portable_triton_implementations import without_untemplated_fp8_mma
-
-        model = replace(base, implementations=(*bounded, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA),
-                        name="nvidia-sm120")
-        return without_untemplated_fp8_mma(model, self.codegen_platform, self.codegen_architecture)
+        return replace(base, implementations=(*bounded, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA),
+                       name="nvidia-sm120")
 
     def default_ftt_options(self):
         # Keep the persistent grid within the 36-SM RTX 5060 Ti's capacity.

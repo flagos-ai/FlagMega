@@ -2253,19 +2253,28 @@ def portable_triton_implementation_model(
 PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))
 
 
-def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str,
-                                architecture: str) -> TritonImplementationModel:
+def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str, architecture: str,
+                                registry=None) -> TritonImplementationModel:
     """Drop the FP8 MMA variants no Triton template renders on this platform.
 
     Every selected TIR call renders kernels/<family>/<variant>, so such an
     implementation can never emit code here; dropping it lets selection fall
     back to the SIMT variant. Other implementations are left untouched: some
     families render through dedicated templates outside that naming scheme.
+
+    ``registry`` defaults to the resolver Triton packaging uses
+    (``tir_package.TritonTemplateRegistry``, which an extension may replace),
+    so admission and rendering agree on which templates exist. Call this when
+    candidates are proposed, not when a target is built: an extension may be
+    installed after the target model exists.
     """
-    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+    from flagmega.codegen.triton.templates import KernelTemplateSpec
     from flagmega.errors import CodegenError
 
-    registry = TritonTemplateRegistry()
+    if registry is None:
+        from flagmega.codegen.triton import tir_package
+
+        registry = tir_package.TritonTemplateRegistry()
     dropped = set()
     for implementation in model.implementations:
         if (implementation.family, implementation.variant) not in PLATFORM_TEMPLATED_FP8_MMA:
