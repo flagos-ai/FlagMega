@@ -9,7 +9,7 @@ description = "A staged model compiler and runtime for FlagTree"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "src/flagmega/codegen/triton/LICENSE.metax-upstream.txt"]
 dependencies = [
     "jinja2>=3.1",
     "numpy>=1.26",

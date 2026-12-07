@@ -8,7 +8,7 @@ from itertools import product
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.fusion import Fusion
-from flagmega.ir.model import Node, TensorType, DistributedType, TupleType
+from flagmega.ir.model import Node, NoneType, TensorType, DistributedType, TupleType
 from flagmega.ir.distributed_type import SBPPartial
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.model import logical_type
@@ -332,7 +332,9 @@ def install_op_fusion(definition):
         # Register bodies have no independent materialized inputs/outputs.
         # The typed candidate API, unlike result-only cost(), can account for
         # the real storage at every external call boundary.
-        reads = [tensor_nbytes(_local_cost_type(value.type)) for value in inputs]
+        # An absent optional operand (e.g. matmul's addend) has no storage.
+        reads = [tensor_nbytes(_local_cost_type(value.type)) for value in inputs
+                 if not isinstance(value.type, NoneType)]
         writes = [tensor_nbytes(_local_cost_type(value)) for value in result_fields(return_type)]
         if None in reads or None in writes:
             return None

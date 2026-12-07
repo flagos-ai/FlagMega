@@ -88,6 +88,10 @@ def describe_tir_package(
         raise CodegenError(
             str(error), stage=error.stage, node_id=error.node_id
         ) from error
+    if module.metadata.get('target') == 'metax-c550':
+        from flagmega.targets.metax.options import reject_retired_metadata
+
+        reject_retired_metadata(module.metadata, error=CodegenError)
     verify_buffer_plan(module)
     package_plan = require_package_plan(module, "tir_call_graph")
     launch = module.metadata.get("launch_contract")
@@ -117,14 +121,31 @@ def describe_tir_package(
     owned_origins = (function_pool_origins(
         bindings, bank_row_strides(module, verify_buffer_plan(module)), entry=module.entry)
         if pool_function_arguments else {})
+    separate_cache_writers = module.metadata.get('metax_separate_cache_writers', False)
+    if type(separate_cache_writers) is not bool or (separate_cache_writers and (
+            module_template_target(module) != ('metax', 'c550')
+            or module.metadata.get('floating_point_contract') != 'strict')):
+        raise CodegenError('Separate cache writers are a strict C550-only recipe option.')
+
+    def kernel_calls(name):
+        calls = bindings[name]["call_abi"]["kernel_calls"]
+        if not separate_cache_writers:
+            return calls
+        return tuple({**c, 'metax_separate_cache_writers': True}
+                     if c.get('family') == 'gather_reduce_qkv_rope_with_cache' else c for c in calls)
+
     encoded_calls = {
         name: prepare_kernel_calls(
-            bindings[name]["call_abi"]["kernel_calls"],
+            kernel_calls(name),
             function_name=name,
             owned_pool_origins=owned_origins.get(name),
         )
         for name in function_names
     }
+    platform, architecture = module_template_target(module)
+    metax_ordinary = (platform, architecture) == ('metax', 'c550')
+    if metax_ordinary and (readonly_layout_policy is not None or triton_trace is not None):
+        raise CodegenError('C550 ordinary codegen does not support NVIDIA layout policies or native tracing.')
     nvidia_readonly_plan = None
     if readonly_layout_policy is not None:
         from .layout.nvidia_readonly_layout import plan_readonly_layout, finish_layout_data
@@ -320,7 +341,8 @@ def describe_tir_package(
                 call["partial_owner_count"] = 1
                 call["partial_owner_index"] = "0"
 
-    platform, architecture = module_template_target(module)
+    if metax_ordinary and (needs_device_dptr or pipeline_schedule is not None):
+        raise CodegenError('C550 ordinary codegen does not support device contexts or pipelines.')
     readonly_layout = (None if nvidia_readonly_plan is None else
                        dict(nvidia_readonly_plan.data["device_layout"]))
     if platform == "corex" and architecture == "bi_v150" and int(plan_launch["num_warps"]) == 16:
@@ -329,6 +351,10 @@ def describe_tir_package(
         if specialize_readonly_layout:
             from flagmega.codegen.triton.layout.corex_readonly_layout import select_readonly_layouts
             readonly_layout = select_readonly_layouts(module, wrappers)
+    if metax_ordinary:
+        if specialize_readonly_layout:
+            from .metax_readonly_layout import select_owner_major
+            readonly_layout = select_owner_major(module, wrappers)
     amd_prefetch = add_next_invocation_qkv_prefetch(
         source_schedule["device_functions"] if source_schedule else (),
         encoded_calls,
@@ -494,6 +520,9 @@ def describe_tir_package(
     if trace_plan is not None:
         trace_plan.finish(descriptor)
     descriptor.update(describe_kernel_programs(module, package_plan, descriptor))
+    if metax_ordinary:
+        from .metax_ordinary import validate_ordinary_descriptor
+        validate_ordinary_descriptor(descriptor)
     if "persistent_window_resources" in module.metadata:
         from flagmega.ir.persistent_window import plan_window_resources
 
@@ -501,6 +530,11 @@ def describe_tir_package(
             module.metadata["persistent_window_resources"], root_binding["pools"],
             descriptor.get("kernels"), device_window_storage,
         )
+    if 'metax_no_graph_regions' in module.metadata:
+        from .metax_region_plan import FLAG, describe_regions
+        if module.metadata[FLAG] is not True:
+            raise CodegenError('C550 no-Graph region flag must be explicitly true.')
+        descriptor[FLAG] = describe_regions(module, descriptor)
     return descriptor
 
 
@@ -616,10 +650,18 @@ def _attach_greedy_sample_workspace_slots(call):
         call["partial_workspace_slots"] = slots
 
 
+def _validate_metax_task_descriptor(descriptor):
+    if (descriptor.get('platform'), descriptor.get('target_architecture')) == ('metax', 'c550'):
+        from .metax_ordinary import validate_wide_task_descriptor
+
+        validate_wide_task_descriptor(descriptor)
+
+
 def prepare_tir_package(
     descriptor: dict[str, object], renderer_version: str
 ) -> dict[str, object]:
     """Render each namespace once for both the complete and split sources."""
+    _validate_metax_task_descriptor(descriptor)
     if not descriptor.get("programs"):
         return descriptor
     context = {
@@ -648,6 +690,11 @@ def prepare_tir_package(
                      "scoped_entry_arguments": program.get("scoped_entry_arguments", ()),
                      "entry_inline_function": program.get("entry_inline_function"),
                      "tasks_per_owner": program.get("tasks_per_owner", 1)}
+        if "metax_sparse_owner_projection" in program:
+            local["metax_sparse_owner_projection"] = program["metax_sparse_owner_projection"]
+        compact = program.get('metax_compact_ordinary_region')
+        if compact is not None:
+            local['metax_compact_ordinary_region'] = compact
         programs.append({**program, "rendered_source": registry.render("module.py.jinja", local)})
     return {**descriptor, "programs": programs}
 
@@ -655,6 +702,7 @@ def prepare_tir_package(
 def render_tir_package(
     descriptor: dict[str, object], renderer_version: str
 ) -> str:
+    _validate_metax_task_descriptor(descriptor)
     context = {
         **descriptor,
         "renderer_version": renderer_version,
@@ -672,6 +720,9 @@ def render_tir_package(
         source = TritonTemplateRegistry().render("module.py.jinja", context)
     if descriptor.get("amd_uniform_parameters"):
         source = add_uniform_parameter_prologue(source, skipped_symbols(descriptor.get("render_calls") or ()))
+    if (descriptor.get("platform"), descriptor.get("target_architecture")) == ("metax", "c550"):
+        from .metax_ordinary import validate_ordinary_source
+        validate_ordinary_source(source)
     return source
 
 

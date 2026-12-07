@@ -91,6 +91,8 @@ def {{ call.symbol }}__prefetch({{ call.signature }}):
 {% if event.trace_site is defined %}
     tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
 {% endif %}
+{% elif event.kind == "metax_local_scalar" %}
+    _fm_scalar = {{ event.expression }}
 {% elif event.whole_head_core is defined %}
 {% set core = event.whole_head_core %}
     _fm_state_ptr, _fm_previous = whole_head_sm90_state_load_v5(

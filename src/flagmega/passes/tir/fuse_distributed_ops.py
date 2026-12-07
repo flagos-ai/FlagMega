@@ -14,19 +14,21 @@ from flagmega.rules.ftt.fuse_gather_reduce_qkv_rope_with_cache import (
 )
 
 
-def fuse_distributed_ops(module, *, fusion_rules=()):
+def fuse_distributed_ops(module, *, fusion_rules=(), fuse_partial_norm_apply=True):
+    """Rewrite distributed operations, preserving a materialized norm edge if unsupported.
+
+    The switch is a lowering-capability policy only. Disabling the optional
+    rule leaves the original boxing, result type, and norm attributes intact.
+    """
     # Preserve the explicit BF16 boundary before generic fusion absorbs its
     # widening into an elementwise producer. A partial owner sum still needs
     # that boundary to prove that local fan-in is one before early rounding.
     module = fuse_materialized_reduction_rounding(module)
     module = promote_partial_matmul(module)
-    rewritten = DataflowPass(
-        "FuseDistributedOps",
-        (fuse_gather_reduce_qkv_rope_with_cache_rule(),
-         fuse_gather_reduce_add_norm_apply_rule(), fuse_gather_reduce_norm_apply_rule(),
-         *fusion_rules),
-        rewrite_constants=False,
-    ).run(module)
+    rules = (fuse_gather_reduce_qkv_rope_with_cache_rule(), fuse_gather_reduce_add_norm_apply_rule())
+    if fuse_partial_norm_apply:
+        rules += (fuse_gather_reduce_norm_apply_rule(), )
+    rewritten = DataflowPass('FuseDistributedOps', (*rules, *fusion_rules), rewrite_constants=False).run(module)
     # Promotion may introduce a typed narrowing combine. Private statistics
     # consume it above; other materialized users retain ordinary boxing and
     # per-field rounding before target pre/post-op fusion.

@@ -20,7 +20,7 @@ from flagmega.artifacts import read_rdata_index, verify_rdata
 from flagmega.codegen.triton.abi.runtime_binding import (
     DEVICE_CONTEXT_ABI, DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES,
 )
-from flagmega.errors import ArtifactError, EvaluationError, IRSchemaError, IRVerificationError, RuntimeContractError
+from flagmega.errors import ArtifactError, CodegenError, EvaluationError, IRSchemaError, IRVerificationError, RuntimeContractError
 from flagmega.ir import (
     DType,
     DistributedType,
@@ -94,6 +94,41 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
     shared_memory_capacity_bytes = _target_shared_memory_capacity_bytes(target)
     if diagnostic_resources is not None and target != "nvidia-sm90":
         raise ArtifactError("Diagnostic resources require the NVIDIA SM90 Triton runtime.")
+    if target == "metax-c550":
+        # C550 AP geometry: wave = 64 lanes, so num_warps=4 is 256 threads, not
+        # 128. Using the NVIDIA warp_size=32 default here would mis-size every
+        # launch. 131072 32-bit registers and 64 KiB WSM per AP.
+        #
+        # resident_blocks_per_sm=1 is deliberate for the ORDINARY path: an
+        # ordinary launch makes no residency promise, so the contract must not
+        # demand that the whole grid be co-resident. cooperative_launch_admission
+        # stays at its default because this ordinary runtime never requests a
+        # cooperative launch; grid-wide sync is refused outright below rather
+        # than silently admitted.
+        #
+        # MetaX's compiler reports an aggregate spill count, not ptxas'
+        # per-function stack/spill-store/spill-load breakdown, so
+        # reports_ptxas_resource_fields is False.
+        if requires_grid_wide_sync:
+            # Cooperative launch and Graph capture of a cooperative grid are NOT
+            # ported yet. Refuse instead of quietly dropping the requirement: a
+            # kernel whose barriers need the whole grid resident would otherwise
+            # hang or read torn state.
+            raise RuntimeContractError(
+                "Artifact target metax-c550 requires grid-wide synchronization, which this "
+                "ordinary C550 runtime does not provide; the cooperative launch path is not "
+                "ported.")
+        return ResourceContract(
+            compute_num_warps=int(codegen["num_warps"]),
+            resident_blocks_per_sm=1,
+            registers_per_thread_limit=256,
+            register_file_capacity_per_sm=131072,
+            shared_memory_capacity_bytes=65536,
+            warp_size=64,
+            forbid_spills=False,
+            requires_grid_wide_sync=False,
+            reports_ptxas_resource_fields=False,
+        )
     if target == "iluvatar-bi-v150":
         # BI-V150's driver has no CUDA cooperative-launch admission API, so a
         # grid-wide barrier is only safe when the launch grid cannot exceed
@@ -387,6 +422,15 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             self._bank_external_writes = frozenset()
             self._bank_launch_specs = None
         persistent_request = ir_module.metadata.get("persistent_window_resources")
+        self._metax_no_graph_regions = None
+        if ('metax_no_graph_regions' in self.codegen or 'metax_no_graph_regions' in self.ir_module.metadata):
+            from flagmega.codegen.triton.metax_region_plan import verify_regions
+            try:
+                if self.manifest.get('target') != 'metax-c550':
+                    raise ArtifactError('C550 dual-region artifact has the wrong target.')
+                self._metax_no_graph_regions = verify_regions(self.ir_module, self.codegen)
+            except CodegenError as error:
+                raise ArtifactError(str(error)) from error
         persistent_plan = self.codegen.get("persistent_window_resources")
         if persistent_request is not None or persistent_plan is not None:
             from flagmega.ir.persistent_window import plan_window_resources
@@ -955,9 +999,15 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                 contract = _resource_contract(
                     {**self.codegen, "num_warps": spec.get("num_warps", self.codegen["num_warps"])},
                     self.manifest.get("target"),
+                    # Per-spec guard. On metax-c550 the requirement is whatever the
+                    # spec declares and is NOT inferred from the whole IR module:
+                    # one grid-scope barrier anywhere must not promote every
+                    # ordinary entry in the call graph. An undeclared spec defaults
+                    # to False, and _resource_contract refuses a spec that does
+                    # declare it, since the cooperative path is not ported.
                     requires_grid_wide_sync=spec.get(
-                        "requires_grid_wide_sync", _requires_grid_wide_sync(self.ir_module)
-                    ),
+                        "requires_grid_wide_sync",
+                        False if target == "metax-c550" else _requires_grid_wide_sync(self.ir_module)),
                     device=self._device,
                     diagnostic_resources=context,
                 )
@@ -1247,6 +1297,11 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         # (see ITERATION.md Trial 31's hardware-measured validation).
         if self._program_dag is not None:
             self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream)
+            return
+        if self._metax_no_graph_regions is not None:
+            from .metax_region_launch import launch_regions
+            launch_regions(self._metax_no_graph_regions, self._prepared, _torch(), self._device,
+                           external_arguments, dynamic_descriptors, stream=stream)
             return
         for prepared in self._prepared:
             prepared.launch(
@@ -2013,6 +2068,26 @@ class GeneratedTirPagedAttentionModelModule(_GeneratedTirPagedAttentionBase):
             output_bindings,
         ))
         return self
+
+    def bind_metax_replay(self, logits, next_token, input_ids, state: PagedAttentionState):
+        """Opt into fixed-root ordinary replay on the current non-default stream.
+
+        Prepare first; mutate the tensors' contents in place, never replace their
+        storage. The returned callable accepts no new buffers or stream. Drain
+        that same stream before reading results or releasing the runtime.
+        """
+        if self._metax_no_graph_regions is None:
+            raise RuntimeContractError('C550 prebound replay requires a verified noncapture artifact.')
+        from .metax_prebound_launch import _BoundReplay
+
+        self._validate_inputs(input_ids, state, dynamic_values=False)
+        outputs = _named_tensor_outputs(self.ir_module)
+        logits_name, logits_type = _output_by_dtype(outputs, DType.FLOAT32)
+        token_name, token_type = _output_by_dtype(outputs, DType.INT32)
+        _validate_ir_tensor("logits", logits, logits_type, self._device)
+        _validate_ir_tensor("next_token", next_token, token_type, self._device)
+        bound = self._entry_buffer_values(input_ids, state, {logits_name: logits, token_name: next_token})
+        return _BoundReplay(self, _torch(), self._external_values(bound))
 
     def run_into(
         self,
@@ -2823,6 +2898,39 @@ def _validate_artifact_device(torch, device: str, target: object) -> None:
     target = str(target or "")
     if not device.startswith("cuda") or not torch.cuda.is_available():
         raise RuntimeContractError(f"Executable target {target!r} requires a CUDA-compatible device, got {device!r}.")
+    # MetaX GPUs also report through the "cuda" device namespace, and the
+    # compute-capability table below does not describe them, so this must be
+    # decided before the capability check.
+    #
+    # All three conditions are required and none of them is a name alone:
+    #   1. torch.version.maca  -- the torch build really is the MetaX build
+    #   2. the ACTIVE Triton driver's target backend is "maca"  -- the compiler
+    #      that will JIT this artifact is the MetaX backend, not a CUDA one
+    #   3. the device really reports as a C550
+    # A device-name string by itself is spoofable and says nothing about the
+    # torch build or the compiler, so it is never accepted on its own.
+    if target == "metax-c550":
+        if not getattr(torch.version, "maca", None):
+            raise RuntimeContractError(
+                "Artifact target metax-c550 requires a MetaX (MACA) PyTorch build.")
+        try:
+            from triton.runtime.driver import driver
+        except ImportError as error:
+            raise RuntimeContractError(
+                "Artifact target metax-c550 requires the MetaX FlagTree Triton runtime.") from error
+        try:
+            backend = driver.active.get_current_target().backend
+        except Exception as error:  # noqa: BLE001 - any driver failure is a contract failure
+            raise RuntimeContractError(
+                "Artifact target metax-c550 could not query the active Triton driver target.") from error
+        if backend != "maca":
+            raise RuntimeContractError(
+                f"Artifact target metax-c550 requires the MACA Triton backend, got {backend!r}.")
+        name = str(torch.cuda.get_device_name(torch.device(device)) or "")
+        if name != "MetaX C550":
+            raise RuntimeContractError(
+                f"Artifact target metax-c550 requires a MetaX C550 device, got {name or 'unknown'!r}.")
+        return
     # ROCm/HIP GPUs report through the "cuda" device namespace. An RDNA artifact
     # is built for a specific gfx arch (gfx1100 vs gfx1201 differ in ISA / WMMA),
     # so a HIP-build check alone is not enough: verify the device's gcnArchName

@@ -51,6 +51,8 @@ class CompileOptions:
     # Executable CLI paths bind their actual backend before TIR proposals.
     codegen_backend: str | None = None
     require_adapter_free: bool = False
+    # Configuration owned and validated by the selected target.
+    target_options: object | None = None
 
     # Source planning is opt-in and does not imply executable runtime support.
     heterogeneous_protocol: str | None = None
@@ -63,6 +65,13 @@ class CompileOptions:
     topology: str | None = None
 
     def __post_init__(self) -> None:
+        if self.target_options is not None:
+            from flagmega.targets import get_target
+
+            validate = getattr(get_target(self.target), "validate_target_options", None)
+            if validate is None:
+                raise ValueError(f"Target {self.target!r} does not accept target_options.")
+            validate(self.target_options)
         if self.topology is not None:
             from flagmega.targets.topology import topology_preset_names
 

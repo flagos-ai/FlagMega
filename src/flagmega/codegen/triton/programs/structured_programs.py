@@ -73,6 +73,7 @@ class _StructuredPrograms:
         self.templates, self.variants, self.utilities = {}, {}, {}
         self.norm_entries = {}
         self.native_entries = {}
+        self.rematerialized = {}
         self.symbols = {p['symbol'] for p in module.metadata['kernel_program_partition']}
         self.controls, self.program_controls, self.trailing_controls = {}, {}, {}
         self.loops = {name: {v.call_id: v for v in _walk(module.execution_function_map[name].body)
@@ -171,14 +172,34 @@ class _StructuredPrograms:
                     complete_scope=not any(n == name for n, _ in self.controls)))
             for projected in projections:
                 for program, launch in zip(projected['programs'], projected['kernels'], strict=True):
-                    parent = program.get('phased_parent', program['symbol'])
-                    if program['symbol'] != parent:
-                        if program['symbol'] in self.symbols:
-                            raise CodegenError('Phased whole-head GDN entry symbol collides with another program.')
-                        self.symbols.add(program['symbol'])
-                    self.templates.setdefault(parent, []).append(({
-                        **program, **{key: descriptor[key] for key in (
-                            'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}, launch))
+                    if (descriptor["platform"], descriptor["target_architecture"]) == ("metax", "c550"):
+                        base = {**program, **{key: descriptor[key] for key in (
+                            'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}
+                        if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550'):
+                            from ..kernel_phases import physical_kernel_phases
+                            phases = physical_kernel_phases(base, launch, platform='metax')
+                        else:
+                            phases = ((base, launch),)
+                        if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550') and (
+                                self.module.metadata.get('metax_sparse_owner_grid') is True and len(phases) == 1):
+                            from ..metax_sparse_owner import project_combine
+                            sparse = project_combine(self.module, name, *phases[0])
+                            if sparse is not None:
+                                phases = (sparse,)
+                        if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550') and len(phases) == 1:
+                            from ..metax_dense_tasks import project_wide_dense
+                            phases = (project_wide_dense(self.module, *phases[0]),)
+                        self.templates[program['symbol']] = phases
+                        self.symbols.update(p['symbol'] for p, _ in phases)
+                    else:
+                        parent = program.get('phased_parent', program['symbol'])
+                        if program['symbol'] != parent:
+                            if program['symbol'] in self.symbols:
+                                raise CodegenError('Phased whole-head GDN entry symbol collides with another program.')
+                            self.symbols.add(program['symbol'])
+                        self.templates.setdefault(parent, []).append(({
+                            **program, **{key: descriptor[key] for key in (
+                                'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}, launch))
 
     def edge_value(self, edge, environment, induction):
         kind, abi = edge['actual_runtime_value_kind'], edge['actual_abi']
@@ -243,11 +264,24 @@ class _StructuredPrograms:
         return actuals
 
     def invoke(self, name, program, launch, environment, *, kind='program', transfer=None, path=()):
+        if launch.get('kernel_phase') == 'advance':
+            condition = program['render_calls'][0].get('advance_sequence')
+            binding = environment.get(condition) if isinstance(condition, str) else None
+            if binding is not None and binding.get('kind') == 'immediate' and binding.get('value') is False:
+                return
         bindings = [dict(environment[value]) for value in program['signature_arguments']]
         scoped = tuple((value, b['scope_stride_bytes'], b['dtype'])
                        for value, b in zip(program['signature_arguments'], bindings, strict=True)
                        if program.get('tasks_per_owner', 1) == 1 and name != self.module.entry
                        and b['kind'] == 'pointer' and b['scope_stride_bytes'])
+        if scoped and 'metax_compact_ordinary_region' in program:
+            raise CodegenError('Compact ordinary regions cannot address CTA-scoped caller arguments.')
+        if scoped and 'metax_sparse_owner_projection' in program:
+            from ..metax_sparse_owner import KEY
+            program = {k: v for k, v in program.items() if k != KEY}
+            y, x = launch[KEY]['logical_shape']
+            launch = {**launch, 'grid': [x*y, 1, 1]}
+            del launch[KEY]
         key = (program['symbol'], scoped)
         symbol = self.variants.get(key)
         if symbol is None:
@@ -459,7 +493,22 @@ class _StructuredPrograms:
             self.invoke(name, phase_program, phase_launch, environment, path=path)
 
     def execute(self, name, environment, path=()):
-        for step in self.functions[name].steps:
+        steps = self.functions[name].steps
+        skip = False
+        for i, step in enumerate(steps):
+            if skip:
+                skip = False
+                continue
+            if isinstance(step, ProgramInvocation) and i+1 < len(steps) and isinstance(steps[i+1], ProgramInvocation):
+                nxt = steps[i+1]
+                proof = self.rematerialized.get((step.symbol,nxt.symbol))
+                if proof is not None:
+                    for st in (step,nxt):
+                        self.control(self.program_controls.get((name, st.symbol), ()), environment,
+                                     (*path, st.symbol, 'incoming'))
+                    self.invoke(name, *proof, environment, path=path)
+                    skip = True
+                    continue
             if isinstance(step, ProgramInvocation):
                 self.control(self.program_controls.get((name, step.symbol), ()), environment,
                              (*path, step.symbol, 'incoming'))
@@ -500,7 +549,21 @@ def describe_structured_programs(module, plan, descriptor):
         raise CodegenError('Structured program plan differs from its typed partition.')
     builder = _StructuredPrograms(module, descriptor)
     builder.prepare_definitions(requests)
+    from .metax_scalar_rematerialization import select
+    builder.rematerialized = select(module, requests, builder.templates)
+    from .metax_compact_regions import select_compact
+    compact = select_compact(module, requests, builder.templates)
+    used = [symbol for pair in (*builder.rematerialized, *compact) for symbol in pair]
+    if len(used) != len(set(used)):
+        raise CodegenError('Overlapping C550 host region projections.')
+    for pair in compact:
+        if any(symbol == sym and events for (_, symbol), events in builder.program_controls.items() for sym in pair):
+            raise CodegenError('Compact ordinary region cannot cross external host controls.')
+    builder.rematerialized.update(compact)
     builder.execute(module.entry, builder.root_environment)
+    if 'metax_cross_frame_scalar' in module.metadata:
+        from ..metax_cross_frame_scalar import project
+        project(builder, descriptor)
     return {'kernel_program_schema': KERNEL_PROGRAM_STRUCTURED_SCHEMA,
             'program_execution': plain_package_value(module.metadata['kernel_program_execution']),
             'kernels': builder.launches, 'programs': builder.programs}

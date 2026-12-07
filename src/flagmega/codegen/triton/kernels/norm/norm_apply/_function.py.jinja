@@ -25,11 +25,17 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
         norm_apply_mean = 0.0
 {% endif %}
+{% if call.metax_cross_frame_scalar | default(false) %}
+        norm_apply_square_sum = _fm_scalar
+{% elif call.metax_local_scalar is defined %}
+        norm_apply_square_sum = {{ call.metax_local_scalar }}(workspace).to(tl.float32)
+{% else %}
         norm_apply_square_sum = tl.load(
             {{ call.stats }} + ({{ call.stats_square_sum_offset }}),
             mask=norm_apply_mask,
             other=0.0,
         ).to(tl.float32)
+{% endif %}
         norm_apply_variance = norm_apply_square_sum / norm_apply_inner_count
 {% if call.use_mean %}
         norm_apply_variance -= norm_apply_mean * norm_apply_mean

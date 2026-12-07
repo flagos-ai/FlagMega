@@ -231,3 +231,4 @@ is [`docs/README.md`](docs/README.md). `llms.txt` is the compact machine-readabl
 ## License
 
 Apache License 2.0. See [`LICENSE`](LICENSE).
+The MetaX C550 port retains the [upstream MIT notice](src/flagmega/codegen/triton/LICENSE.metax-upstream.txt) for its FlagTree-derived portions.

@@ -72,6 +72,19 @@ def _image_kind(digest_kind):
     return "rdata.image/v2" if digest_kind in RDATA_COMPOSITE_DIGEST_KINDS else "rdata.image/v1"
 
 
+def _verify_metax_executable_target(module: IRModule, target: str) -> None:
+    # Executable packages use the manifest target to select a runtime adapter.
+    # In particular a CUDA launch contract must never be relabelled as MACA
+    # (or vice versa) without compiling the IR for that target.
+    selected = module.metadata.get("target")
+    if (target == "metax-c550" or selected == "metax-c550") and target != selected:
+        raise ArtifactError(f"Executable target {target!r} does not match the compiled IR target {selected!r}.")
+    if target == "metax-c550":
+        from flagmega.targets.metax.options import reject_retired_metadata
+
+        reject_retired_metadata(module.metadata, error=ArtifactError)
+
+
 def write_artifact(
     module: IRModule,
     output_dir: str | Path,
@@ -116,6 +129,8 @@ def write_artifact(
         validate_option(readonly_layout_policy, target=target, codegen_backend=codegen_backend,
                         emit_executable=emit_executable)
     verify_module(module)
+    if emit_executable:
+        _verify_metax_executable_target(module, target)
     if codegen_backend not in CODEGEN_BACKENDS:
         raise ArtifactError(
             f"Unknown codegen backend {codegen_backend!r}; "
@@ -532,6 +547,12 @@ def load_artifact(
         if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in by_name:
             from flagmega.codegen.triton.layout.nvidia_readonly_layout import validate_layout_section
             validate_layout_section(artifact, codegen, by_name, module.semantic_hash)
+        if (module.metadata.get('metax_sparse_owner_grid') is True
+                or module.metadata.get('metax_compact_ordinary_regions') is True
+                or any('metax_sparse_owner_projection' in row or 'metax_compact_ordinary_region' in row
+                       for row in codegen.get('kernels', ()))):
+            from flagmega.codegen.triton.metax_sparse_owner import verify_sparse_sources
+            verify_sparse_sources(artifact, module, codegen)
         records = program_source_records(codegen)
         expected_programs = {program_source_section_name(record): record for record in records}
         actual_programs = {name: section for name, section in by_name.items()
@@ -589,6 +610,8 @@ def _verify_manifest_module_contract(manifest: Mapping[str, object], module: IRM
     target = manifest.get("target")
     if not isinstance(target, str) or not target:
         raise ArtifactError("Artifact target must be a non-empty string.")
+    if manifest.get("status") == "executable":
+        _verify_metax_executable_target(module, target)
     if manifest.get("abi") != module_abi(module):
         raise ArtifactError("Artifact runtime ABI does not match final IR functions and types.")
 

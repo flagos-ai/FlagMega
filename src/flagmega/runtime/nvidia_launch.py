@@ -32,10 +32,17 @@ def compilation_options(
         if type(num_stages) is not int or not 1 <= num_stages <= 8:
             raise ValueError(f"num_stages must be in [1, 8], got {num_stages}")
         options["num_stages"] = num_stages
+    if target == "metax-c550":
+        pipeline = os.environ.get("FLAGMEGA_METAX_PIPELINE")
+        if pipeline is not None:
+            if pipeline not in {"basic", "generic"}:
+                raise ValueError("FLAGMEGA_METAX_PIPELINE must be 'basic' or 'generic'.")
+            # The MACA compiler spells its generic software pipeline as "".
+            options["pipeline"] = "" if pipeline == "generic" else pipeline
     # The ptxas occupancy flag (--minnctapersm) is NVIDIA-only; COREX has no
     # equivalent and the AMD/RDNA backend rejects it. RDNA compiles correctly
     # with just the warp count (occupancy tuning is a later performance pass).
-    if target != "iluvatar-bi-v150" and not target.startswith("amd-"):
+    if target not in ("iluvatar-bi-v150", "metax-c550") and not target.startswith("amd-"):
         options["ptx_options"] = f"--minnctapersm={contract.resident_blocks_per_sm}"
     # BI-V150 does not implement the CUDA cooperative-launch admission API.
     # Its grid barriers use the backend global-atomic protocol and ordinary

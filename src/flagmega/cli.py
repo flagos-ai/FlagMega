@@ -38,7 +38,7 @@ from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
-from flagmega.targets import target_names
+from flagmega.targets import get_target, target_names
 from flagmega.runtime import load as load_runtime
 
 CLI_SCHEMA = "flagmega.cli/v1"
@@ -256,6 +256,8 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Compatibility alias that adds the compile dump flag",
     )
+    parser.add_argument("--preset", help="Target-local recipe (metax-c550: ordinary-fast)")
+    parser.add_argument("--launch-mode", help="Target-local execution mode (metax-c550 ordinary-fast: graph or prebound)")
     parser.add_argument("--require-review", action="store_true")
     parser.add_argument(
         "--shape-bucket-segment",
@@ -269,6 +271,12 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _options(args: argparse.Namespace) -> CompileOptions:
+    target_options = None
+    if args.preset is not None or args.launch_mode is not None:
+        parse = getattr(get_target(args.target), "target_options_from_cli", None)
+        if parse is None:
+            raise ValueError(f"Target {args.target!r} does not accept --preset or --launch-mode.")
+        target_options = parse(args.preset, args.launch_mode)
     return CompileOptions(
         target=args.target,
         emit_every_stage=bool(args.emit_every_stage),
@@ -281,6 +289,7 @@ def _options(args: argparse.Namespace) -> CompileOptions:
         codegen_backend=getattr(args, "codegen_backend", None),
         shape_bucket_segment=getattr(args, "shape_bucket_segment", None),
         require_adapter_free=args.require_adapter_free,
+        target_options=target_options,
     )
 
 

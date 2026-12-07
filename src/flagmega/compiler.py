@@ -22,7 +22,7 @@ from flagmega.passes import (
 )
 from flagmega.selection import SelectionPlan, apply_plan
 from flagmega.stages import get_stage, stage_names
-from flagmega.targets import get_target
+from flagmega.targets import get_target, target_names
 from flagmega.passes.auto_distributed.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.passes.shape_bucket import (
     bind_shape_buckets,
@@ -59,6 +59,8 @@ class Compiler:
             profile = (detect_device_topology_for_target(self.target) if topology == "auto"
                        else resolve_device_topology(topology))
             self.target = configure(profile)
+        if self.options.target_options is not None:
+            self.target = self.target.with_target_options(self.options.target_options)
         if self.options.placement is not None:
             configure = getattr(self.target, "with_placement", None)
             if configure is None:
@@ -183,6 +185,14 @@ class Compiler:
             # This entry point has already passed the early specialization
             # stage. Bind the requested bucket before using the packed types.
             module = verify_module(bind_shape_buckets(module))
+        # A terminal checkpoint bypasses Stage.run and its target verification.
+        if module.stage == "bufferized_tir":
+            saved = module.metadata.get("target")
+            if saved in target_names() and getattr(get_target(saved), "verify_terminal_resume", False):
+                if saved != self.target.name:
+                    raise StageError(f"Final IR for {saved!r} cannot resume on {self.target.name!r}.", stage=module.stage)
+            if getattr(self.target, "verify_terminal_resume", False):
+                self.target.verify(module)
         if stop_after is not None:
             # An agent's misspelled boundary must not run the remaining
             # pipeline and freeze decisions it intended to edit.
