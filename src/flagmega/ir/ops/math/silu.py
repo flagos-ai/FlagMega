@@ -41,7 +41,7 @@ class Silu(SameTypePointwiseOp):
     @classmethod
     def evaluate(cls, node, arguments, context):
         value = cls.value.read(arguments)
-        if value.is_cuda and node.attrs.get("math_mode") == "accurate":
+        if value.is_cuda and context.torch.version.hip is None and node.attrs.get("math_mode") == "accurate":
             from flagmega.evaluator.cuda_activation_math import accurate_silu
             return accurate_silu(value)
         return context.torch.nn.functional.silu(value)

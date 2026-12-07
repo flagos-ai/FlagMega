@@ -99,7 +99,7 @@ class DeltaRuleGates(OpDefinition):
         softplus = torch.where(x <= node.attrs["softplus_threshold"], softplus, x)
         g = -exp(a_log) * softplus
         alpha = exp(g) if node.attrs["alpha_exp_mode"] == "fast" else g.exp()
-        if a.is_cuda:
+        if a.is_cuda and torch.version.hip is None:
             from flagmega.evaluator.cuda_activation_math import fast_sigmoid
             beta = fast_sigmoid(b)
         else:

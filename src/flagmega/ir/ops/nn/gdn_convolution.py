@@ -154,7 +154,7 @@ def gated_delta_net_convolution(
                 value = torch.addcmul(value, history[:, index].float(), weight[:, index].float())
         if round_before_activation:
             value = value.to(qkv.dtype).float()
-        if value.is_cuda:
+        if value.is_cuda and torch.version.hip is None:
             from flagmega.evaluator.cuda_activation_math import fast_silu
             activated = fast_silu(value)
         else:
