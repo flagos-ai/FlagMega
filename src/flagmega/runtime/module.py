@@ -171,6 +171,15 @@ class GeneratedElementwiseModule(RuntimeModule):
         self._output_type = logical_type(ir_module.node_map[function.outputs[0]].type)
 
     @property
+    def prepare_arguments(self) -> tuple[Mapping[str, object], ...]:
+        """One input slot per entry parameter; the adapter owns the output."""
+        function = self.ir_module.function_map[self.ir_module.entry]
+        return tuple(
+            {"name": str(value), "buffer": str(value)}
+            for value in function.parameters
+        )
+
+    @property
     def prepared(self) -> bool:
         return self._prepared is not None
 
@@ -501,6 +510,18 @@ class GeneratedTirCallGraphModule(RuntimeModule):
     @property
     def external_arguments(self) -> tuple[Mapping[str, object], ...]:
         return tuple(self.runtime_binding["arguments"])
+
+    @property
+    def prepare_arguments(self) -> tuple[Mapping[str, object], ...]:
+        """The caller-owned values ``prepare`` takes positionally, in order.
+
+        The raw bufferized ABI takes every published external buffer, entry
+        outputs included: the caller owns their storage.  Convenience
+        adapters that allocate their own outputs override this with the
+        entry's inputs, so binding by the published buffers cannot pass a
+        wider argument tuple than ``prepare`` accepts.
+        """
+        return self.external_arguments
 
     def load(self, device: str = "cuda:0", *, shared_rdata=None) -> "GeneratedTirCallGraphModule":
         if getattr(self, "_expert_bank", None) is None:
@@ -898,6 +919,7 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                 self._cross_pointer_values=pointers
         specs = getattr(self, "_bank_launch_specs", None) or self._kernel_launch_specs()
         target = self.manifest.get("target", "")
+        from flagmega.rules.ntt.mtp4_gdn_cooperative import REQUEST_KEY, RESIDENT_GRID
         with compilation_knobs(target):
             prepared = []
             for index, (kernel, spec) in enumerate(zip(self.kernels, specs, strict=True)):
@@ -921,6 +943,16 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     device=self._device,
                     diagnostic_resources=context,
                 )
+                cooperative_gdn = spec.get("entry_symbol") == REQUEST_KEY
+                if cooperative_gdn:
+                    if (target != "nvidia-sm120" or REQUEST_KEY not in self.ir_module.metadata
+                            or spec.get("requires_grid_wide_sync") is not True
+                            or spec.get("launch_recipe") != RESIDENT_GRID.to_data()
+                            or not contract.cooperative_launch_admission):
+                        raise ArtifactError("Invalid SM120 cooperative GDN launch admission.")
+                    from flagmega.targets.nvidia_sm120 import Sm120Capability
+                    contract = replace(contract, resident_blocks_per_sm=RESIDENT_GRID.ctas_per_sm,
+                                       shared_memory_capacity_bytes=Sm120Capability().max_shared_memory_bytes)
                 declared_occupancy = spec.get("compile_options", {})
                 if declared_occupancy.get("ptx_options") == "--minnctapersm=6":
                     recipe = spec.get("launch_recipe", {})
@@ -953,6 +985,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     contract, target,
                     floating_point_contract=self.ir_module.metadata.get("floating_point_contract"),
                 )
+                if cooperative_gdn:
+                    options["launch_cooperative_grid"] = True
+                    options["enable_fp_fusion"] = False
                 if 'maxnreg' in spec:
                     contract = replace(contract, registers_per_thread_limit=min(
                         contract.registers_per_thread_limit, spec['maxnreg']))
@@ -1092,6 +1127,8 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                         allocation_device=self._device,
                         **options,
                     )
+                if cooperative_gdn and not getattr(instance.compiled_kernel.metadata, "launch_cooperative_grid", False):
+                    raise ArtifactError("SM120 cooperative GDN requires the CUDA cooperative launcher.")
                 if spec.get('launch_recipe', {}).get('identity') in ('r050_projection_consumer_prefetch_v1', 'r049_glu_consumer_prefetch_v1', 'r047_glu_occupancy_v1', 'r048_glu_larger_tiles_v1'):
                     metadata = instance.compiled_kernel.metadata
                     if metadata.ptxas_spill_store_bytes or metadata.ptxas_spill_load_bytes:
@@ -1528,6 +1565,18 @@ class GeneratedTirSingleTensorModule(GeneratedTirCallGraphModule):
             )
         self._input_types = input_types
         self._output_name, self._output_type = _single_tensor_output(ir_module)
+
+    @property
+    def prepare_arguments(self) -> tuple[Mapping[str, object], ...]:
+        """One slot per entry tensor parameter; the adapter owns the output."""
+        function = self.buffer_plan.function_map[self.ir_module.entry]
+        return tuple(
+            {
+                "name": str(value),
+                "buffer": str(buffers[0]) if len(buffers) == 1 else str(value),
+            }
+            for value, buffers in function.parameters
+        )
 
     def create_outputs(self):
         self._require_loaded()

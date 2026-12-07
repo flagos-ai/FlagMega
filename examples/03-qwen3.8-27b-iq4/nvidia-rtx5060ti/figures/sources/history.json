@@ -1,0 +1,93 @@
+{
+  "chart_role": "milestone_history",
+  "cohort": "qwen3.8-27b-iq4-rtx5060ti-bandwidth: RTX 5060 Ti, decode batch 1; plain decode-1 host-token loop (CUDA graph replay, GPU greedy + one CPU token return); every packed weight byte read once per generated token (14,298,102,272 B); 448 GB/s nominal HBM",
+  "direction": "higher",
+  "kind": "series",
+  "metric": "Decode throughput",
+  "milestones": [
+    {
+      "baseline_id": "baseline",
+      "baseline_point_x": 0,
+      "baseline_value": 1.9634192916078763,
+      "main_improvement": "native IQ4 T=1 build (mtp/build_t5_plain.py 1 1 1): 91.036 % median of 3 measured runs (91.036/91.021/91.053), 103.4 % of llama.cpp SOTA 88.05 %, target 80 % reached; first-token numerics 5328 pass on artifact 6ad8b490a6f0.",
+      "milestone_id": "m000",
+      "point_x": 1,
+      "revision_id": "r001",
+      "series": "best verified",
+      "status": "achieved",
+      "value": 28.524037260763727
+    }
+  ],
+  "provenance": [
+    {
+      "path": "../snapshots/state-cff03547c406.json",
+      "sha256": "cff03547c406136a8428d44ea11c4cdf58e0ea82f39a1c8f18ccd170ee131897"
+    }
+  ],
+  "rows": [
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          509.2568443506025,
+          509.31556202704087,
+          509.32538804772776
+        ],
+        "source_metric": "bandwidth_utilization",
+        "source_unit": "%",
+        "source_value": 6.266332552282859,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "Starting baseline",
+      "measurement_ids": [
+        "baseline-468ac4"
+      ],
+      "point_id": "baseline",
+      "status": "measured",
+      "value": 1.9634192916078763,
+      "x": 0
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          35.05815081007313,
+          35.063718270976096,
+          35.05145227245521
+        ],
+        "source_metric": "bandwidth_utilization",
+        "source_unit": "%",
+        "source_value": 91.0356254385577,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "native IQ4 T=1 build (mtp/build_t5_plain.py 1 1 1): 91.036 % median of 3 measured runs (91.036/91.021/91.053), 103.4 % of llama.cpp SOTA 88.05 %, target 80 % reached; first-token numerics 5328 pass on artifact 6ad8b490a6f0.",
+      "measurement_ids": [
+        "candidate-df6d17"
+      ],
+      "point_id": "g001",
+      "status": "achieved",
+      "value": 28.524037260763727,
+      "x": 1
+    }
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "62fc247a2c7ba1ddc8a2e664ff981feb53a944396e7561183ba7b4aeb3cd1169",
+    "sha256": "1a5e91b8718711f45026d9f4c4527c32e2d2c5ad6bd63dca45f839b2e65eaa07",
+    "source": "package",
+    "template_id": "milestones"
+  },
+  "title": "End-to-end result per big loop",
+  "uncertainty_method": "Each point is its measurement's statistic of tokens per step over the recorded times; a gain within 2% of the task metric is no-gain",
+  "unit": "tokens/s",
+  "x_axis": "milestone",
+  "x_labels": {
+    "0": "baseline",
+    "1": "g001"
+  }
+}

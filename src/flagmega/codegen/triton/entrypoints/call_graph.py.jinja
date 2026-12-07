@@ -12,6 +12,19 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% import "entrypoints/_amd_prefetch.py.jinja" as amd_prefetch %}
 
+{% for call in render_calls if call.prefetch_weights is defined %}
+{% set prefetch = call.prefetch_weights %}
+@triton.jit
+def {{ call.symbol }}__prefetch({{ call.signature }}):
+    columns = tl.program_id(0) * {{ prefetch.cols }} + tl.arange(0, {{ prefetch.cols }})
+    offset = columns * {{ prefetch.row_bytes }}
+{% for weight in prefetch.weights %}
+    tl.inline_asm_elementwise(
+        "{ .reg .pred p; setp.lt.u32 p, $1, {{ prefetch.n }}; @p prefetch.global.L2 [$2]; @p prefetch.global.L2 [$3]; mov.u32 $0, 0; }",
+        constraints="=r,r,l,l", args=[columns, {{ weight }} + offset, {{ weight }} + offset + 128],
+        dtype=tl.int32, is_pure=False, pack=1)
+{% endfor %}
+{% endfor %}
 {% macro stage_barrier(axis_group_key=none, census=none) -%}{{ entry.stage_barrier(axis_group_key, census) }}{%- endmacro %}
 
 {% macro runtime_device_context() -%}
@@ -65,6 +78,13 @@
 {% if event.trace_site is defined %}
     tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
 {% endif %}
+{% elif event.cooperative_tasks is defined %}
+{% if event.cooperative_prefetch is defined %}
+    # Issue the next projection's first K256 weight tile while preparing Q8.
+    {{ event.cooperative_prefetch.symbol }}({{ event.cooperative_prefetch.arguments }})
+{% endif %}
+    for _fm_task in range(tl.program_id(0), {{ event.cooperative_tasks }}, tl.num_programs(0)):
+        {{ event.symbol }}({{ event.arguments }}, _fm_task)
 {% elif event.kind == "prefetch" %}
 {{ amd_prefetch.prefetch_event(event) }}
 {% elif event.kind == "loop" %}

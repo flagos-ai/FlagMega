@@ -19,6 +19,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.importer import GGUFCheckpoint, checkpoint_from_path
 from flagmega.importer.qwen3_5_dense import Qwen35DenseImporter
 from flagmega.ir import emit_module
+from flagmega.rules.ntt.mtp4_gdn_cooperative import prepare_cooperative_layer
 from flagmega.rules.ntt.r004_native_model import prepare_native_model
 from flagmega.rules.ntt.r031_model_policy import prepare_model_column_distribution
 
@@ -70,6 +71,10 @@ try:
                           'seconds': round(time.time() - started, 2)}
     save()
 
+    # The optional builder flag is forwarded via the subprocess environment.
+    if os.environ.get('MTP4_GDN_COOPERATIVE_MESH') == '1':
+        m = prepare_cooperative_layer(m)
+        status['gdn_execution_policy'] = 'mtp4_gdn_layer_cooperative_mesh'
     m = G.prepare_q8_distribution(m, G.Q8Config())
     m = prepare_model_column_distribution(m)
     m = prepare_native_model(m)

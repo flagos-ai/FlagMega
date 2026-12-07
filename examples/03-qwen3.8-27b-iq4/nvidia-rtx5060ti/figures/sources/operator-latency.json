@@ -12,10 +12,10 @@
  "sort_by": "value_desc",
  "aggregation": "Sum of recorded operator durations over the full model invocation; overlaps are not model elapsed time.",
  "template_binding": {
-  "path": "skills/flagmega-developer/assets/workspace-figures/operators.json",
+  "source": "package",
   "template_id": "operators",
   "sha256": "8be233df2fc0ef5fb7a805fbdbc2a340d36a3496fbe1f6ee06357f66a3b6bf4f",
-  "renderer_sha256": "454ff30751bb298c8087567b5f5a426cdbe3ec6dceb5597a8ac4bbb37e2c7028"
+  "renderer_sha256": "62fc247a2c7ba1ddc8a2e664ff981feb53a944396e7561183ba7b4aeb3cd1169"
  },
  "provenance": [
   {

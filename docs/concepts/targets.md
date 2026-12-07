@@ -80,6 +80,27 @@ consumed by `stage --decisions`.
 `--require-review` makes a selection point raise `ReviewRequired` instead of committing. This
 is the hook for a human or agent review gate.
 
+### Per-kernel launch geometry
+
+`propose-tir` records a `launch.<node>` point when the target can prove a legal alternative
+to the kernel's reviewed execution geometry. The point is a recording surface, not a closed
+menu: an implementation or an agent may also author a candidate at the `selected_tir_variants`
+checkpoint — a `Candidate` whose `parameters["geometry"]` is `LaunchGeometry(...).to_data()`,
+bound to the selected `tir.<node>` candidate. An offered candidate is target-proven; an
+authored one is a hypothesis that the numerical gate and `artifact verify` must settle. The
+default is always the implementation's own geometry; every alternative changes launch knobs
+only:
+
+- `num_warps`: a power of two in `[1, 32]`, never below the warps the candidate requires.
+- `maxnreg`: a multiple of 8 in `[8, 256]`.
+- `max_ctas`: a smaller CTA cap on the same independent-task mapping, only under a dynamic
+  execution mesh and only for a persistent program.
+
+`lower-tir` applies the selected geometry after the distribution is frozen, so it changes
+how the kernel is launched, never which data it owns. A different warp count splits a fused
+program group, because the program key includes warps. When the target offers no alternative
+the point is absent; add one at the `selected_tir_variants` checkpoint if the kernel needs it.
+
 ## Codegen backends
 
 The backend is a property of the artifact, not of the calling process:

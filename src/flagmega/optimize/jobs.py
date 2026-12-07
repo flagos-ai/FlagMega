@@ -1,0 +1,831 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Detached job execution for the optimization workflow.
+
+The orchestrator never blocks inside a model turn.  A dispatch starts a
+detached worker (``python -m flagmega.optimize.jobs exec-job``) that leases its
+cards, runs the real command in its own process group, writes ``done.json``,
+and records the ``job_finished`` event.  ``wait`` is the one blocking call a
+model may make; it also notices workers that died without a result.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Sequence
+
+import flagmega
+from flagmega.optimize import clock, hook, resources
+from flagmega.optimize import state as state_mod
+from flagmega.optimize import task as task_mod
+from flagmega.optimize.errors import JobError, OptimizeError, ResourceError, TaskError
+
+JOB_SCHEMA = "flagmega.optimize.job/v1"
+DONE_SCHEMA = "flagmega.optimize.job.done/v1"
+JOBS_DIR = "jobs"
+ACTIONS = ("codex", "command")
+DEFAULT_MODEL = "gpt-6.2-sol"
+DEFAULT_EFFORT = "xhigh"
+DEFAULT_SANDBOX = "workspace-write"
+LEASE_WAIT_SECONDS = 900.0
+KILL_GRACE_SECONDS = 5.0
+UNLAUNCHED_GRACE_SECONDS = 60.0
+
+_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_TERMINAL = ("succeeded", "failed", "cancelled")
+
+
+# ---------------------------------------------------------------------------
+# layout
+
+def jobs_root(work_dir: str | Path) -> Path:
+    return task_mod.optimize_dir(work_dir) / JOBS_DIR
+
+
+def job_dir(work_dir: str | Path, job_id: str) -> Path:
+    return jobs_root(work_dir) / job_id
+
+
+def done_path(work_dir: str | Path, job_id: str) -> Path:
+    return job_dir(work_dir, job_id) / "done.json"
+
+
+def pid_path(work_dir: str | Path, job_id: str) -> Path:
+    return job_dir(work_dir, job_id) / "pid"
+
+
+def child_pid_path(work_dir: str | Path, job_id: str) -> Path:
+    return job_dir(work_dir, job_id) / "child.pid"
+
+
+def new_job_id() -> str:
+    return f"j{int(time.time())}-{secrets.token_hex(2)}"
+
+
+def codex_binary() -> str:
+    return os.environ.get("FLAGMEGA_CODEX_BIN") or "codex"
+
+
+def _write_json(path: Path, document: Mapping[str, Any]) -> None:
+    task_mod.atomic_write_text(
+        path, json.dumps(dict(document), indent=2, sort_keys=True) + "\n"
+    )
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _read_int(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# process liveness
+
+def _proc_stat(pid: int) -> tuple[str, int] | None:
+    """``(state, start_ticks)`` from ``/proc/<pid>/stat``, or ``None`` when absent."""
+
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    fields = text[text.rfind(")") + 2 :].split()
+    try:
+        return fields[0], int(fields[19])
+    except (IndexError, ValueError):
+        return None
+
+
+def start_ticks(pid: int) -> int | None:
+    stat = _proc_stat(pid)
+    return stat[1] if stat else None
+
+
+def _reap(pid: int) -> None:
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except (ChildProcessError, OSError):
+        pass
+
+
+def alive(pid: int, ticks: int | None = None) -> bool:
+    """True while ``pid`` runs; zombies and recycled pids count as dead."""
+
+    if pid <= 0:
+        return False
+    stat = _proc_stat(pid)
+    if stat is not None:
+        state, started = stat
+        if state in ("Z", "X"):
+            _reap(pid)
+            return False
+        return ticks is None or started == ticks
+    if Path("/proc/self/stat").exists():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _kill_group(pgid: int, grace: float = KILL_GRACE_SECONDS) -> None:
+    """Terminate a process group, escalating to SIGKILL after ``grace`` seconds."""
+
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):
+            return
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+# ---------------------------------------------------------------------------
+# prepare / launch
+
+def prepare(
+    work_dir: str | Path,
+    *,
+    action: str,
+    label: str = "",
+    prompt: str = "",
+    prompt_file: str | Path | None = None,
+    argv: Sequence[str] = (),
+    worktree: str | Path | None = None,
+    model: str = DEFAULT_MODEL,
+    effort: str = DEFAULT_EFFORT,
+    sandbox: str = DEFAULT_SANDBOX,
+    gpus: Sequence[Any] = (),
+    gpu_count: int = 0,
+    gpu_model: str = "",
+    timeout: float | None = None,
+    codex: str | None = None,
+    job_id: str | None = None,
+) -> str:
+    """Validate, create the job directory, record the job, and return its id."""
+
+    if action not in ACTIONS:
+        raise TaskError(f"unknown job action {action!r}; use one of {', '.join(ACTIONS)}")
+    work = Path(work_dir).resolve()
+    root = Path(worktree).expanduser().resolve() if worktree else work
+    if not root.is_dir():
+        raise TaskError(f"worktree {root} is not a directory")
+    identifier = job_id or new_job_id()
+    if not _JOB_ID.match(identifier):
+        raise TaskError(f"job id {identifier!r} must match {_JOB_ID.pattern}")
+    if gpus and gpu_count:
+        raise TaskError("pass explicit GPUs or a GPU count, not both")
+    if gpu_count < 0:
+        raise TaskError("the GPU count must be >= 0")
+
+    text = str(prompt or "")
+    if prompt_file is not None:
+        source = Path(prompt_file)
+        if not source.is_file():
+            raise TaskError(f"prompt file {source} does not exist")
+        text = source.read_text(encoding="utf-8")
+    if action == "codex" and not text.strip():
+        raise TaskError("a codex job needs a prompt (--prompt or --prompt-file)")
+    if action == "command" and not argv:
+        raise TaskError("a command job needs its argv after `--`")
+
+    directory = job_dir(work, identifier)
+    if directory.exists():
+        raise TaskError(f"job {identifier!r} already exists at {directory}")
+
+    # Reserve the job slot under the state lock before touching the disk, so a
+    # refused job leaves nothing behind and concurrent dispatches cannot exceed
+    # ``max_parallel_jobs``.
+    state_mod.apply_event(
+        work,
+        {
+            "type": "record_job",
+            "job_id": identifier,
+            "action": action,
+            "label": label,
+            "job_file": str(directory),
+            "log": str(directory / "log.txt"),
+            "worktree": str(root),
+        },
+    )
+    directory.mkdir(parents=True)
+    text_path = directory / "prompt.md"
+    text_path.write_text(text, encoding="utf-8")
+
+    command: list[str] = [str(part) for part in argv]
+    if action == "codex":
+        command = [
+            codex or codex_binary(),
+            "exec",
+            "-C",
+            str(root),
+            "-m",
+            model,
+            "-c",
+            f"model_reasoning_effort={effort}",
+            "-s",
+            sandbox,
+            # The job directory is where result.json goes; keep it writable
+            # when the job works in a separate worktree.
+            "--add-dir",
+            str(directory),
+            "--json",
+            "-o",
+            str(directory / "last.md"),
+        ]
+
+    document = {
+        "schema": JOB_SCHEMA,
+        "job_id": identifier,
+        "action": action,
+        "label": label,
+        "argv": command,
+        "prompt": str(text_path),
+        "worktree": str(root),
+        "model": model,
+        "effort": effort,
+        "sandbox": sandbox,
+        "gpus": [resources.as_device(gpu) for gpu in gpus],
+        "gpu_count": int(gpu_count),
+        "gpu_model": gpu_model,
+        "timeout": timeout,
+        "created_at": clock.utcnow(),
+    }
+    _write_json(directory / "command.json", document)
+    return identifier
+
+
+def worker_environment() -> dict[str, str]:
+    """The caller's environment with the flagmega package importable from any cwd."""
+
+    environment = os.environ.copy()
+    package_root = str(Path(flagmega.__file__).resolve().parents[1])
+    entries = [package_root]
+    for item in environment.get("PYTHONPATH", "").split(os.pathsep):
+        if item:
+            absolute = os.path.abspath(item)
+            if absolute not in entries:
+                entries.append(absolute)
+    environment["PYTHONPATH"] = os.pathsep.join(entries)
+    return environment
+
+
+def launch(work_dir: str | Path, job_id: str) -> int:
+    """Start the detached worker for a prepared job and return its pid.
+
+    A launch failure is recorded as a failed job, so a job is never left
+    ``running`` without a process behind it.
+    """
+
+    work = Path(work_dir).resolve()
+    directory = job_dir(work, job_id)
+    if _read_json(directory / "command.json") is None:
+        raise JobError(f"job {job_id!r} has no command.json")
+    try:
+        with (directory / "log.txt").open("ab") as log:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "flagmega.optimize.jobs",
+                    "exec-job",
+                    "--work-dir",
+                    str(work),
+                    "--job-id",
+                    job_id,
+                ],
+                cwd=str(work),
+                env=worker_environment(),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except OSError as error:
+        _ingest(
+            work,
+            job_id,
+            {"status": "failed", "error": f"cannot launch the worker: {error}"},
+        )
+        raise JobError(f"cannot launch job {job_id!r}: {error}") from error
+    pid_path(work, job_id).write_text(f"{process.pid}\n", encoding="utf-8")
+    try:
+        state_mod.apply_event(
+            work,
+            {
+                "type": "job_launched",
+                "job_id": job_id,
+                "pid": process.pid,
+                "start_ticks": start_ticks(process.pid),
+            },
+        )
+    except OptimizeError:
+        # The worker may already have finished and recorded the job.
+        pass
+    return process.pid
+
+
+def spawn(work_dir: str | Path, **kwargs: Any) -> str:
+    """Prepare and launch a job; return its id."""
+
+    job_id = prepare(work_dir, **kwargs)
+    launch(work_dir, job_id)
+    return job_id
+
+
+def _task_device_model(work_dir: str | Path) -> str:
+    state = state_mod.load_state(work_dir)
+    device = ((state or {}).get("policy") or {}).get("device") or {}
+    if not device:
+        try:
+            device = task_mod.load_frozen(work_dir).get("device") or {}
+        except TaskError:
+            device = {}
+    return str(device.get("model") or "")
+
+
+def dispatch(work_dir: str | Path, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Prepare and launch a job from a mapping; return its recorded job."""
+
+    action = str(spec.get("kind") or spec.get("action") or "codex")
+    if action not in ACTIONS:
+        raise TaskError(f"unknown job kind {action!r}; use one of {', '.join(ACTIONS)}")
+
+    model = _task_device_model(work_dir)
+    selection = spec.get("gpu")
+    count = int(spec.get("gpus") or 0)
+    explicit: list[dict[str, Any]] = []
+    gpu_count = 0
+    if selection == "auto":
+        gpu_count = max(count, 1)
+        # Fail fast when the host can never satisfy the request; the worker
+        # still waits for the cards to become free.
+        detected = resources.detect_devices()
+        matching = [device for device in detected if resources.matches_model(device, model)]
+        if not matching:
+            raise ResourceError(f"no detected GPU matches the task device {model!r}")
+        if gpu_count > len(matching):
+            raise ResourceError(
+                f"the job needs {gpu_count} GPU(s) but only {len(matching)} match {model!r}"
+            )
+    elif selection not in (None, ""):
+        try:
+            index = int(str(selection))
+        except ValueError as error:
+            raise TaskError(f"--gpu must be an index or 'auto', not {selection!r}") from error
+        devices = {device["index"]: device for device in resources.detect_devices()}
+        if index not in devices:
+            raise ResourceError(f"GPU {index} is not present")
+        if not resources.matches_model(devices[index], model):
+            raise ResourceError(
+                f"GPU {index} is a {devices[index]['name']!r}, not the task device {model!r}"
+            )
+        explicit = [resources.as_device(devices[index])]
+    elif count:
+        raise TaskError("--gpus needs --gpu auto")
+
+    options: dict[str, Any] = {
+        "action": action,
+        "label": str(spec.get("label") or ""),
+        "prompt": str(spec.get("prompt") or ""),
+        "argv": [str(part) for part in (spec.get("argv") or [])],
+        "worktree": spec.get("cwd") or spec.get("worktree"),
+        "gpus": explicit,
+        "gpu_count": gpu_count,
+        "gpu_model": model,
+        "timeout": spec.get("timeout_s"),
+        "job_id": spec.get("id"),
+    }
+    if spec.get("model"):
+        options["model"] = str(spec["model"])
+    if spec.get("effort"):
+        options["effort"] = str(spec["effort"])
+
+    job_id = prepare(work_dir, **options)
+    pid = launch(work_dir, job_id)
+    state = state_mod.load_state(work_dir)
+    record = dict((state or {}).get("jobs", {}).get(job_id) or {})
+    record.setdefault("id", job_id)
+    record["pid"] = pid
+    record.setdefault("log", str(job_dir(work_dir, job_id) / "log.txt"))
+    return record
+
+
+# ---------------------------------------------------------------------------
+# worker
+
+def _wait_leases(document: Mapping[str, Any], job_id: str) -> list[resources.Lease]:
+    """Lease the requested cards, waiting up to the job's lease budget."""
+
+    timeout = document.get("timeout")
+    budget = float(timeout) if timeout is not None else LEASE_WAIT_SECONDS
+    deadline = time.monotonic() + max(budget, 0.0)
+    explicit = [resources.as_device(item) for item in document.get("gpus") or []]
+    count = int(document.get("gpu_count") or 0)
+    model = str(document.get("gpu_model") or "")
+
+    while True:
+        leases: list[resources.Lease] = []
+        if explicit:
+            for device in sorted(explicit, key=resources.lease_key):
+                lease = resources.try_lease(device, job=job_id)
+                if lease is None:
+                    break
+                leases.append(lease)
+            if len(leases) == len(explicit):
+                return leases
+        else:
+            pool = [
+                device
+                for device in resources.detect_devices()
+                if resources.matches_model(device, model)
+            ]
+            for device in sorted(pool, key=lambda item: item["index"]):
+                if len(leases) == count:
+                    break
+                lease = resources.try_lease(device, job=job_id)
+                if lease is not None:
+                    leases.append(lease)
+            if len(leases) == count:
+                return leases
+        for lease in leases:
+            lease.release()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if explicit:
+                busy = ", ".join(str(device["index"]) for device in explicit)
+                raise ResourceError(f"GPU {busy} is busy")
+            raise ResourceError(f"{count} free GPU(s) matching {model!r} are not available")
+        time.sleep(min(0.2, remaining))
+
+
+def _visible_devices(leases: Sequence[resources.Lease]) -> str:
+    return ",".join(
+        str(lease.device.get("uuid") or lease.index) for lease in leases
+    )
+
+
+def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
+    """Run one prepared job to completion and record the outcome."""
+
+    work = Path(work_dir).resolve()
+    directory = job_dir(work, job_id)
+    document = _read_json(directory / "command.json")
+    if document is None:
+        raise JobError(f"job {job_id!r} has no command.json")
+    action = str(document.get("action") or "command")
+    needs_gpu = bool(document.get("gpus")) or int(document.get("gpu_count") or 0) > 0
+
+    started = clock.utcnow()
+    status = "failed"
+    exit_code: int | None = None
+    error = ""
+    leases: list[resources.Lease] = []
+    devices: list[dict[str, Any]] = []
+    stdout = (directory / "log.txt").open("ab")
+    stdin: Any = subprocess.DEVNULL
+    try:
+        waited = 0.0
+        if needs_gpu:
+            started_wait = time.monotonic()
+            leases = _wait_leases(document, job_id)
+            waited = time.monotonic() - started_wait
+            devices = [dict(lease.device) for lease in leases]
+        environment = worker_environment()
+        environment["FLAGMEGA_JOB_ID"] = job_id
+        environment["FLAGMEGA_JOB_DIR"] = str(directory)
+        environment["FLAGMEGA_WORK_DIR"] = str(work)
+        if leases:
+            environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+            environment["CUDA_VISIBLE_DEVICES"] = _visible_devices(leases)
+        prompt = Path(str(document.get("prompt") or ""))
+        if action == "codex" and prompt.is_file():
+            stdin = prompt.open("rb")
+        timeout = document.get("timeout")
+        if timeout is not None:
+            timeout = max(0.0, float(timeout) - waited)
+
+        # The workload runs in its own process group and inherits the lease
+        # descriptors, so the cards stay held while any of it is alive.
+        child = subprocess.Popen(
+            [str(part) for part in document["argv"]],
+            cwd=str(document["worktree"]),
+            env=environment,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            pass_fds=tuple(lease.fileno() for lease in leases),
+        )
+        child_pid_path(work, job_id).write_text(f"{child.pid}\n", encoding="utf-8")
+        try:
+            exit_code = child.wait(timeout=timeout)
+            status = "succeeded" if exit_code == 0 else "failed"
+            if exit_code != 0:
+                error = f"exit code {exit_code}"
+        except subprocess.TimeoutExpired:
+            _kill_group(child.pid)
+            child.wait()
+            exit_code = None
+            status = "failed"
+            error = f"timed out after {document.get('timeout')}s"
+        finally:
+            # Whatever the workload left in its group must not outlive the lease.
+            _kill_group(child.pid, grace=1.0)
+    except ResourceError as exception:
+        status = "failed"
+        error = str(exception)
+    except OSError as exception:
+        status = "failed"
+        error = f"cannot start the job: {exception}"
+    finally:
+        if stdin is not subprocess.DEVNULL:
+            stdin.close()
+        stdout.close()
+        for lease in leases:
+            lease.release()
+
+    result_path = directory / "result.json"
+    result_ok: bool | None = None
+    if result_path.is_file():
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            if not isinstance(result, dict):
+                raise ValueError("result.json must be a JSON object")
+            reported = result.get("status")
+            if action == "codex" and reported != "succeeded":
+                raise ValueError(f"a codex result.json must report \"status\": \"succeeded\", not {reported!r}")
+            if reported in ("failed", "cancelled") and status == "succeeded":
+                status = "failed"
+                error = f"the job reported {reported!r} in result.json"
+            result_ok = True
+        except (OSError, json.JSONDecodeError, ValueError) as exception:
+            result_ok = False
+            if status == "succeeded":
+                status = "failed"
+                error = f"invalid result.json: {exception}"
+    elif action == "codex" and status == "succeeded":
+        status = "failed"
+        error = "the codex job did not write result.json"
+
+    last_message = ""
+    last_path = directory / "last.md"
+    if last_path.is_file():
+        last_message = last_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+
+    done = {
+        "schema": DONE_SCHEMA,
+        "job_id": job_id,
+        "action": action,
+        "status": status,
+        "exit_code": exit_code,
+        "error": error,
+        "result": str(result_path) if result_ok else "",
+        "result_ok": result_ok,
+        "last_message": last_message,
+        "gpus": devices,
+        "started_at": started,
+        "finished_at": clock.utcnow(),
+    }
+    _write_json(done_path(work, job_id), done)
+    if not _ingest(work, job_id, done):
+        record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id) or {}
+        if record.get("status") == "running":
+            done["state_error"] = "could not record job_finished"
+            _write_json(done_path(work, job_id), done)
+    return done
+
+
+# ---------------------------------------------------------------------------
+# waiting and recovery
+
+def read_done(work_dir: str | Path, job_id: str) -> dict[str, Any] | None:
+    document = _read_json(done_path(work_dir, job_id))
+    if document is None or document.get("schema") != DONE_SCHEMA:
+        return None
+    if document.get("job_id") != job_id or document.get("status") not in _TERMINAL:
+        return None
+    return document
+
+
+def _ingest(work_dir: str | Path, job_id: str, done: Mapping[str, Any]) -> bool:
+    event: dict[str, Any] = {
+        "type": "job_finished",
+        "job_id": job_id,
+        "status": str(done.get("status") or "failed"),
+        "exit_code": done.get("exit_code"),
+        "error": str(done.get("error") or ""),
+        "result": str(done.get("result") or ""),
+        "finished_at": str(done.get("finished_at") or clock.utcnow()),
+    }
+    if done.get("gpus"):
+        event["gpus"] = [dict(item) for item in done["gpus"]]
+    try:
+        state_mod.apply_event(work_dir, event)
+    except OptimizeError:
+        return False
+    return True
+
+
+def _worker_gone(work_dir: Path, job_id: str, record: Mapping[str, Any]) -> str | None:
+    """Why a ``running`` job has no live worker, or ``None`` while it may still run."""
+
+    pid = record.get("pid")
+    ticks = record.get("start_ticks")
+    if not isinstance(pid, int):
+        pid = _read_int(pid_path(work_dir, job_id))
+        ticks = None
+    if pid is None:
+        age = clock.hours_between(str(record.get("started_at") or ""), clock.utcnow()) * 3600.0
+        if age > UNLAUNCHED_GRACE_SECONDS:
+            return "the worker was never launched"
+        return None
+    if alive(pid, ticks if isinstance(ticks, int) else None):
+        return None
+    return "worker exited without recording a result"
+
+
+def reconcile(work_dir: str | Path, ids: Sequence[str] | None = None) -> list[str]:
+    """Bring ``running`` jobs in line with their workers; return the ids that ended.
+
+    A ``done.json`` is ingested; a job whose worker died is failed and its
+    orphaned workload group is killed so the lease is released.
+    """
+
+    work = Path(work_dir).resolve()
+    state = state_mod.load_state(work)
+    if state is None:
+        return []
+    wanted = set(ids) if ids is not None else None
+    ended: list[str] = []
+    for job_id, record in sorted((state.get("jobs") or {}).items()):
+        if record.get("status") != "running":
+            continue
+        if wanted is not None and job_id not in wanted:
+            continue
+        done = read_done(work, job_id)
+        if done is None:
+            reason = _worker_gone(work, job_id, record)
+            if reason is None:
+                continue
+            # The worker may have published its receipt between the two checks
+            # and exited; never overwrite a receipt that is now on disk.
+            done = read_done(work, job_id)
+            if done is None:
+                child = _read_int(child_pid_path(work, job_id))
+                if child is not None:
+                    _kill_group(child, grace=1.0)
+                done = {
+                    "schema": DONE_SCHEMA,
+                    "job_id": job_id,
+                    "status": "failed",
+                    "exit_code": None,
+                    "error": reason,
+                    "finished_at": clock.utcnow(),
+                }
+                _write_json(done_path(work, job_id), done)
+        if _ingest(work, job_id, done):
+            ended.append(job_id)
+    return ended
+
+
+def _report(job_id: str, record: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": job_id,
+        "status": str(record.get("status") or "failed"),
+        "exit_code": record.get("exit_code"),
+        "error": str(record.get("error") or ""),
+        "result": str(record.get("result") or ""),
+    }
+
+
+def waiters_dir(work_dir: str | Path) -> Path:
+    """Where a blocked ``wait`` leaves a marker, so the Stop hook knows someone is waiting."""
+
+    return jobs_root(work_dir) / hook.WAITERS_DIR
+
+
+@contextlib.contextmanager
+def _waiting(work: Path, ids: Sequence[str]) -> Iterator[None]:
+    marker = waiters_dir(work) / f"{os.getpid()}.{secrets.token_hex(4)}.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    document = {"pid": os.getpid(), "start": hook.process_start(os.getpid()), "jobs": list(ids)}
+    marker.write_text(json.dumps(document) + "\n", encoding="utf-8")
+    try:
+        yield
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+def wait(
+    work_dir: str | Path,
+    ids: Sequence[str] | None = None,
+    *,
+    any_: bool = False,
+    timeout: float | None = None,
+    interval: float = 0.2,
+) -> dict[str, Any]:
+    """Block until the requested jobs end (or the first one, with ``any_``).
+
+    Returns ``{"timed_out": bool, "running": [id], "jobs": [record]}``.  A
+    failed job is reported in ``jobs``; only unfinished work sets ``timed_out``.
+    """
+
+    work = Path(work_dir).resolve()
+    state = state_mod.load_state(work) or {}
+    known = state.get("jobs") or {}
+    if ids is None:
+        running = [job_id for job_id, record in sorted(known.items()) if record.get("status") == "running"]
+        if running:
+            requested = running
+        elif any_:
+            # A job may finish between `dispatch` and `wait`; report that
+            # receipt instead of saying there was nothing to wait for.
+            ended = [job_id for job_id, record in known.items() if record.get("status") in _TERMINAL]
+            requested = (
+                [max(ended, key=lambda job_id: str(known[job_id].get("finished_at") or ""))]
+                if ended
+                else []
+            )
+        else:
+            requested = []
+    else:
+        requested = list(dict.fromkeys(ids))
+    if not requested:
+        return {"timed_out": False, "running": [], "jobs": []}
+    for job_id in requested:
+        if job_id not in known:
+            raise JobError(f"job {job_id!r} does not exist")
+
+    deadline = None if timeout is None else time.monotonic() + max(timeout, 0.0)
+    expired = False
+    with _waiting(work, requested):
+        while True:
+            reconcile(work, requested)
+            records = (state_mod.load_state(work) or {}).get("jobs") or {}
+            ended = [job_id for job_id in requested if records.get(job_id, {}).get("status") in _TERMINAL]
+            if ended and (any_ or len(ended) == len(requested)):
+                break
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                expired = True
+                break
+            time.sleep(min(interval, remaining) if remaining is not None else interval)
+
+    return {
+        "timed_out": expired,
+        "running": [job_id for job_id in requested if job_id not in ended],
+        "jobs": [_report(job_id, records[job_id]) for job_id in requested if job_id in ended],
+    }
+
+
+# ---------------------------------------------------------------------------
+# worker entry point
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="flagmega.optimize.jobs")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    run = subparsers.add_parser("exec-job")
+    run.add_argument("--work-dir", required=True)
+    run.add_argument("--job-id", required=True)
+    args = parser.parse_args(argv)
+    if args.command == "exec-job":
+        exec_job(args.work_dir, args.job_id)
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

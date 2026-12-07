@@ -1,0 +1,100 @@
+{
+  "cohort": "qwen3.8-27b-iq4-rtx5060ti-bandwidth: RTX 5060 Ti, decode batch 1; plain decode-1 host-token loop (CUDA graph replay, GPU greedy + one CPU token return); every packed weight byte read once per generated token (14,298,102,272 B); 448 GB/s nominal HBM",
+  "frameworks": [
+    "baseline",
+    "FlagMega best",
+    "SOTA (llama.cpp@4413a192410fad1f054e9216114087a3e01527a0)"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "Decode throughput",
+  "provenance": [
+    {
+      "path": "../snapshots/state-cff03547c406.json",
+      "sha256": "cff03547c406136a8428d44ea11c4cdf58e0ea82f39a1c8f18ccd170ee131897"
+    }
+  ],
+  "rows": [
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          509.2568443506025,
+          509.31556202704087,
+          509.32538804772776
+        ],
+        "source_metric": "bandwidth_utilization",
+        "source_unit": "%",
+        "source_value": 6.266332552282859,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "baseline",
+      "measurement_ids": [
+        "baseline-468ac4"
+      ],
+      "scenario": "qwen3.8-27b-iq4-rtx5060ti-bandwidth",
+      "status": "measured",
+      "value": 1.9634192916078763
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          35.05815081007313,
+          35.063718270976096,
+          35.05145227245521
+        ],
+        "source_metric": "bandwidth_utilization",
+        "source_unit": "%",
+        "source_value": 91.0356254385577,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "FlagMega best",
+      "measurement_ids": [
+        "candidate-df6d17"
+      ],
+      "scenario": "qwen3.8-27b-iq4-rtx5060ti-bandwidth",
+      "status": "measured",
+      "value": 28.524037260763727
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          36.24878040625,
+          36.23554084375,
+          36.24979140625
+        ],
+        "source_metric": "bandwidth_utilization",
+        "source_unit": "%",
+        "source_value": 88.04546387342735,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "SOTA (llama.cpp@4413a192410fad1f054e9216114087a3e01527a0)",
+      "measurement_ids": [
+        "sota_e2e-1c81d6"
+      ],
+      "scenario": "qwen3.8-27b-iq4-rtx5060ti-bandwidth",
+      "status": "measured",
+      "value": 27.587135037171635
+    }
+  ],
+  "scenarios": [
+    "qwen3.8-27b-iq4-rtx5060ti-bandwidth"
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "62fc247a2c7ba1ddc8a2e664ff981feb53a944396e7561183ba7b4aeb3cd1169",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "End to end: baseline, best, and SOTA",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement converted to tokens/s; no interval is drawn",
+  "unit": "tokens/s",
+  "x_axis": "scenario"
+}

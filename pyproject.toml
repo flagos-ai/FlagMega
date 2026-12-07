@@ -14,6 +14,7 @@ dependencies = [
     "jinja2>=3.1",
     "numpy>=1.26",
     "ortools==9.10.4067",
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
@@ -38,7 +39,7 @@ include = ["flagmega", "flagmega.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-flagmega = ["codegen/triton/**/*.jinja"]
+flagmega = ["codegen/triton/**/*.jinja", "optimize/assets/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

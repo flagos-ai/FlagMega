@@ -32,6 +32,7 @@ from flagmega.errors import (
 )
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module
 from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
+from flagmega.optimize import cli as _optimize_cli
 from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
@@ -137,6 +138,30 @@ def _parser() -> argparse.ArgumentParser:
         rdata_cache.add_argument("--no-rdata-cache", action="store_true")
         _compiler_options(command)
 
+    analyze = subparsers.add_parser(
+        "analyze", help="Analyze every kernel of an executable artifact")
+    analyze.add_argument("--artifact", required=True)
+    analyze.add_argument(
+        "subject", nargs="?", choices=("ttgir",),
+        help="Optional evidence subject: collect TTGIR dumps instead of kernel findings")
+    analyze.add_argument("--dump-dir", help="Triton IR dump directory (TRITON_DUMP_DIR) for analyze ttgir")
+    analyze.add_argument(
+        "--ttgir-evidence",
+        help="Pinned TTGIR evidence directory; its convert_layout findings join the analysis",
+    )
+    analyze.add_argument(
+        "--pack", action="append", default=[], dest="packs",
+        help="Rule pack to run (default: every registered pack)")
+    analyze.add_argument(
+        "--rule", action="append", default=[], dest="rules",
+        help="Rule to run (default: every rule in the selected packs)")
+    analyze.add_argument("--format", choices=("json", "markdown"), default="json")
+    analyze.add_argument("--output", help="Write the analysis document or report to this path")
+    analyze.add_argument(
+        "--skip-rdata-verify", action="store_true",
+        help="Skip packed-weight payload verification while reading the artifact")
+    _json_option(analyze)
+
     artifact = subparsers.add_parser("artifact", help="Artifact operations")
     artifact_subparsers = artifact.add_subparsers(dest="artifact_command", required=True)
     artifact_verify = artifact_subparsers.add_parser("verify")
@@ -148,7 +173,13 @@ def _parser() -> argparse.ArgumentParser:
     artifact_run.add_argument("--output", required=True)
     artifact_run.add_argument("--device", default="cuda:0")
     artifact_run.add_argument("--steps", type=int, default=1)
+    artifact_run.add_argument(
+        "--dump-ttgir",
+        help="Dump every compiled program's TTGIR into this directory and pin a hashed manifest")
     _json_option(artifact_run)
+
+    opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
+    _optimize_cli.add_parser(opt)
     return parser
 
 
@@ -416,6 +447,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             dump_flags=dump_flags_text(compiler.options.effective_dump_flags),
             rdata_cache_dir=(None if rdata_cache_dir is None else str(rdata_cache_dir)),
         )
+    if args.command == "analyze":
+        return _run_analyze(args)
     if args.command == "artifact" and args.artifact_command == "verify":
         manifest, module = load_artifact(args.path)
         return _ok(
@@ -429,6 +462,12 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             import torch
         except ImportError as error:
             raise RuntimeContractError("Artifact CLI run requires PyTorch tensor serialization.") from error
+        dump_ttgir = getattr(args, "dump_ttgir", None)
+        if dump_ttgir is not None:
+            import os
+
+            os.environ["TRITON_KERNEL_DUMP"] = "1"
+            os.environ["TRITON_DUMP_DIR"] = str((Path(dump_ttgir) / "raw").resolve())
         device = _artifact_run_device(args.device, torch)
         inputs = tuple(torch.load(path, map_location=device, weights_only=True) for path in args.inputs)
         if args.steps <= 0:
@@ -518,6 +557,13 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             if rank is None or rank == 0:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 torch.save(serialized_output, output_path)
+            ttgir = None
+            if dump_ttgir is not None and (rank is None or rank == 0):
+                from flagmega.analyze.ttgir import collect_ttgir_evidence, write_ttgir_evidence
+
+                raw = Path(dump_ttgir) / "raw"
+                evidence = collect_ttgir_evidence(args.path, raw)
+                ttgir = write_ttgir_evidence(evidence, dump_ttgir, dump_dir=raw)
             result = _ok(
                 "artifact.run",
                 input_semantic_hash=runtime.ir_module.semantic_hash,
@@ -526,6 +572,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                 steps=args.steps,
                 prepare_count=runtime.prepare_count,
                 resources=runtime.resource_report,
+                **({"ttgir": ttgir} if ttgir is not None else {}),
             )
             return result
         finally:
@@ -592,6 +639,72 @@ def _artifact_run_device(requested: str, torch) -> str:
     return f"cuda:{index}"
 
 
+def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
+    if args.subject == "ttgir":
+        from flagmega.analyze.ttgir import collect_ttgir_evidence, write_ttgir_evidence
+
+        if not args.dump_dir:
+            raise FlagMegaError("analyze ttgir requires --dump-dir DIR (Triton's TRITON_DUMP_DIR).")
+        if not args.output:
+            raise FlagMegaError("analyze ttgir requires --output DIR for the pinned evidence.")
+        evidence = collect_ttgir_evidence(args.artifact, args.dump_dir)
+        manifest = write_ttgir_evidence(evidence, args.output, dump_dir=args.dump_dir)
+        return _ok(
+            "analyze.ttgir",
+            artifact=evidence.artifact,
+            target=evidence.target,
+            evidence=manifest,
+            output=str(Path(args.output).resolve()),
+        )
+
+    from flagmega.analyze import (
+        collect_artifact_facts,
+        collect_ttgir_facts,
+        render_report,
+        render_ttgir_report,
+        require_matching_artifact,
+        run_analysis,
+        run_ttgir_analysis,
+    )
+
+    facts = collect_artifact_facts(
+        args.artifact, verify_rdata_payload=not args.skip_rdata_verify)
+    document = run_analysis(facts, packs=tuple(args.packs), rules=tuple(args.rules))
+    data = document.to_data()
+    report = render_report(document)
+    ttgir_data: dict[str, Any] | None = None
+    ttgir_report: str | None = None
+    if args.ttgir_evidence:
+        ttgir_facts = collect_ttgir_facts(args.ttgir_evidence)
+        require_matching_artifact(ttgir_facts, facts)
+        ttgir_document = run_ttgir_analysis(
+            ttgir_facts, packs=tuple(args.packs), rules=tuple(args.rules))
+        ttgir_data = ttgir_document.to_data()
+        ttgir_report = render_ttgir_report(ttgir_document)
+    if args.output:
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if args.format == "markdown":
+            text = report if ttgir_report is None else report + "\n" + ttgir_report
+        else:
+            payload = data if ttgir_data is None else {"artifact": data, "ttgir": ttgir_data}
+            text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        output.write_text(text, encoding="utf-8")
+    fields: dict[str, Any] = {
+        "artifact": facts.artifact,
+        "format": args.format,
+        "analysis": data,
+        "report": report,
+    }
+    if ttgir_data is not None:
+        fields["ttgir"] = {
+            "analysis": ttgir_data,
+            "report": ttgir_report,
+            "evidence": str(Path(args.ttgir_evidence).resolve()),
+        }
+    return _ok("analyze", **fields)
+
+
 def _ok(command: str, **fields: Any) -> dict[str, Any]:
     return {"schema": CLI_SCHEMA, "ok": True, "command": command, **fields}
 
@@ -636,6 +749,8 @@ def _exit_code(error: BaseException) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "opt":
+        return _optimize_cli.main(args)
     try:
         result = _run(args)
     except Exception as error:
@@ -651,6 +766,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _exit_code(error)
     if getattr(args, "json_output", False):
         print(json.dumps(_json_value(result), sort_keys=True))
+    elif (args.command == "analyze" and getattr(args, "subject", None) is None
+          and getattr(args, "format", "json") == "markdown"):
+        print(result["report"])
     else:
         print(json.dumps(_json_value(result), indent=2, sort_keys=True))
     return 0

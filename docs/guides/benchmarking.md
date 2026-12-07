@@ -103,10 +103,15 @@ and derived datasets live under `figures/`, and a figure can be re-rendered from
 source:
 
 ```sh
-python skills/flagmega-developer/scripts/render_workspace_figures.py \
-  examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/sources/graph-trace.json \
+flagmega opt figures render \
+  --source examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/sources/graph-trace.json \
   --output examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/graph-trace.svg
 ```
+
+During an optimization run, `flagmega opt figures collect` derives every figure from the
+recorded state instead, plotting decode throughput in tokens/s whatever the task metric is;
+`flagmega opt figures publish --output <dir>` copies that bundle, with its pinned snapshot,
+for a tutorial to commit. See [Developer skill](../agents/skill.md).
 
 A chart without provenance is decoration. A chart with provenance is evidence.
 

@@ -1,6 +1,17 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
 {% for call in render_calls %}
 {% if call.family == "iq4_q8_projection" and call.variant == "four_rows_native_v1" %}
+{% if call.cooperative_tile | default(false) %}
+@triton.jit(noinline=True)
+def {{ call.symbol }}({{ call.signature }}, task):
+    q = {{ call.pointers[0] }}
+    w = {{ call.pointers[1] }}
+    y = {{ call.pointers[3] }}
+    z = {{ call.pointers[4] }}
+    tl.inline_asm_elementwise({{ call.native_ptx }},
+        constraints="=r,l,l,l,l,r", args=[w.to(tl.uint64), q.to(tl.uint64), y.to(tl.uint64), z.to(tl.uint64), task],
+        dtype=tl.int32, is_pure=False, pack=1)
+{% else %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     # The side-effecting scalar assembly runs on every hardware thread. Its
@@ -12,5 +23,6 @@ def {{ call.symbol }}({{ call.signature }}):
     tl.inline_asm_elementwise({{ call.native_ptx }},
         constraints="=r,l,l,l,l", args=[w.to(tl.uint64), q.to(tl.uint64), y.to(tl.uint64), z.to(tl.uint64)],
         dtype=tl.int32, is_pure=False, pack=1)
+{% endif %}
 {% endif %}
 {% endfor %}

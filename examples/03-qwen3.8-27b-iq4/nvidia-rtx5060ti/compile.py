@@ -1,6 +1,6 @@
 """Build an immutable default Triton decode-1 trial from the pinned original GGUF.
 
-All command logs and receipts go through workspace.py run. The default scope is
+All command logs and receipts go through benchmark/job_receipt.py. The default scope is
 the complete 64-layer text decoder; --layer is an explicitly labelled probe.
 No optimization recipes, saved physical IR, or backend substitutions are used.
 """
@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE / "benchmark"))
 from layout import package_dir, repository_root  # noqa: E402
 
 REPO = repository_root(HERE)
-WORKSPACE = REPO / "skills/flagmega-developer/scripts/workspace.py"
+JOB_RUNNER = HERE / "benchmark/job_receipt.py"
 CHECKPOINT_SHA256 = "ea5a3c45d407f9b9e5d2c0d647f0ea600f486f6b86b92b56d0823ba073dae675"
 CHECKPOINT_BYTES = 14534384640
 REVISION = "5a285a6217024a96be7064d6caf0a06121630ee1"
@@ -43,7 +43,7 @@ def write_json(path, value):
 def source_identity():
     suffixes = {".py", ".h", ".hpp", ".cpp", ".cc", ".cxx", ".c", ".cu", ".inc", ".cmake",
                 ".jinja", ".json", ".md", ".txt", ".td"}
-    candidates = (REPO / "LICENSE", REPO / "pyproject.toml", WORKSPACE, Path(__file__).resolve(),
+    candidates = (REPO / "LICENSE", REPO / "pyproject.toml", JOB_RUNNER, Path(__file__).resolve(),
                   HERE / "benchmark/build_artifacts.py", REPO / "python/triton/_C/libtriton.so",
                   REPO / "CMakeLists.txt", REPO / "setup.py", REPO / "python/build_helpers.py")
     paths = {p for p in candidates if p.is_file()}
@@ -69,12 +69,16 @@ def main(argv=None):
     parser.add_argument("--layer", type=int, help="Backend support probe only; default: full64")
     parser.add_argument("--tokens-per-call", type=int, choices=(1, 4, 5), default=1,
                         help="Build the tutorial's multirow Q8 verify catalog")
+    parser.add_argument("--gdn-cooperative-mesh", action="store_true",
+                        help="Opt in to the cooperative GDN layer policy for four token rows")
     parser.add_argument("--candidate", choices=["r001-v2.1"], help="Install the signed E32 IQ4 configuration (r000 uses its frozen source snapshot)")
     parser.add_argument("--row-tile", type=int, choices=[4], default=4)
     parser.add_argument("--kv-row-tile", type=int, choices=[4], default=4)
     parser.add_argument("--resume-packing", type=Path, help="Complete unused_functions_removed dump directory")
     parser.add_argument("--graph-only", action="store_true", help="Verify graph stages; no executable or native fallback")
     args = parser.parse_args(argv)
+    if args.gdn_cooperative_mesh and args.tokens_per_call != 4:
+        parser.error("--gdn-cooperative-mesh requires --tokens-per-call 4")
     if args.tokens_per_call > 1:
         if args.layer is not None or args.candidate or args.resume_packing or args.graph_only:
             parser.error("Multirow verification requires the complete default decoder")
@@ -86,6 +90,10 @@ def main(argv=None):
         if checkpoint.stat().st_size != CHECKPOINT_BYTES or sha(checkpoint) != CHECKPOINT_SHA256:
             parser.error("Original GGUF identity differs from the frozen checkpoint")
         env = dict(os.environ, MTP_CHECKPOINT=str(checkpoint), PYTHONDONTWRITEBYTECODE="1")
+        if args.gdn_cooperative_mesh:
+            env["MTP4_GDN_COOPERATIVE_MESH"] = "1"
+        else:
+            env.pop("MTP4_GDN_COOPERATIVE_MESH", None)
         subprocess.run([sys.executable, HERE / "mtp/build_t5_plain.py", trial,
                         "1", str(args.tokens_per_call), "1"], env=env, check=True)
         return
@@ -141,7 +149,7 @@ def main(argv=None):
         write_json(job_path, job)
         print(json.dumps({"command": job["argv"], "job": str(job_path)}), flush=True)
         before = time.perf_counter()
-        result = subprocess.run([sys.executable, str(WORKSPACE), "run", "--work-dir", str(HERE),
+        result = subprocess.run([sys.executable, str(JOB_RUNNER), "--work-dir", str(HERE),
                                  "--agent", "graph_optimizer", "--job", str(job_path)], env=env)
         receipt_path = HERE / ".local/jobs" / job_id / "receipt.json"
         command = dict(name=name, argv=job["argv"], seconds=time.perf_counter() - before,

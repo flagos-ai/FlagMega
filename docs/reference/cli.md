@@ -52,7 +52,9 @@ Exit codes are part of the contract:
 | `resume` | Continue from a Python checkpoint. |
 | `replay` | Alias of `resume` with the same behavior. |
 | `artifact verify` | Verify an artifact directory. |
-| `artifact run` | Run an executable artifact on a device. |
+| `artifact run` | Run an executable artifact on a device; optionally dump TTGIR. |
+| `analyze` | Analyze every kernel of an artifact; collect pinned TTGIR evidence. |
+| `opt` | Drive an optimization run (task contract, loops, jobs, gates, figures). |
 
 ## Shared compiler options
 
@@ -204,12 +206,51 @@ sections. It does not re-run codegen.
 
 ```sh
 flagmega artifact run PATH --input FILE.pt [--input FILE.pt ...] \
-  --output FILE.pt [--device cuda:0] [--steps N] [--json]
+  --output FILE.pt [--device cuda:0] [--steps N] [--dump-ttgir DIR] [--json]
 ```
 
 Loads a `torch.save` tensor file, runs a stateful artifact, and saves the output dictionary.
 With one input, `--steps N` reuses it N times; with N inputs, each is one step. Other counts
 are rejected. Requires PyTorch.
+
+`--dump-ttgir DIR` compiles every program with Triton's IR dump enabled, writes the raw
+dumps below `DIR/raw/`, and pins them into `DIR/manifest.json` (one hashed TTGIR per program
+entry, validated against the artifact target). The envelope's `ttgir` field is that manifest.
+
+## analyze
+
+```sh
+flagmega analyze --artifact PATH [--ttgir-evidence DIR] [--pack NAME ...] \
+  [--rule NAME ...] [--format json|markdown] [--output PATH] [--skip-rdata-verify] [--json]
+flagmega analyze ttgir --artifact PATH --dump-dir DIR --output DIR [--json]
+```
+
+The subject is the executable artifact: every program in its launch graph is one operator.
+The default `kernel-v1` pack reports a program whose entire work is pointwise arithmetic or
+a reduction, and any kernel that materializes a concat or a slice. Findings are
+deterministic: each names its rule, location, structural evidence and a fingerprint derived
+from that evidence. `--pack`/`--rule` select a subset; a pack names the subject it analyzes
+(`artifact` or `ttgir`), and selecting it for the wrong subject or an unknown name exits 20.
+`--skip-rdata-verify` reads a large artifact without re-hashing its packed weights.
+
+`--ttgir-evidence DIR` reads a pinned TTGIR evidence directory and joins its findings to the
+artifact analysis: the `triton-ttgir-v1` pack warns on every program whose TTGIR contains
+`ttg.convert_layout`, where the compiler shuffles data between layouts. The evidence must
+have been collected from the same build (same `artifact.json` sha256) or the command exits
+50. The envelope gains a `ttgir` section with its own analysis document and report; with
+`--output` the JSON file holds `{"artifact": ..., "ttgir": ...}` and the Markdown file
+renders both reports.
+
+`analyze ttgir` collects Triton's TTGIR dumps (`TRITON_KERNEL_DUMP=1`,
+`TRITON_DUMP_DIR=...`) into a pinned evidence directory: every program entry the artifact
+launches must have a dump whose `ttg.target` matches the artifact target. Kernel
+optimization reads `ttg.convert_layout` only from this pinned evidence, never from a dump
+pasted into a prompt or issue. `opt profile capture` pins the same evidence beside the
+profile by default, together with a device graph trace of one decode step
+(`graph-trace.json`): a CUDA event pair around every prepared launch, rebased to the
+step's first launch. The trace records what actually ran and when, so the graph plan
+reasons about the shipped artifact instead of a pasted timeline. The loop cannot leave
+PROFILE without both the profile and its trace.
 
 ## schedule
 
@@ -219,6 +260,53 @@ flagmega schedule INPUT [--function NAME] [--json]
 
 Requires a `bufferized_tir` checkpoint. Prints the physical call schedule and runtime binding
 for the selected function.
+
+## flagmega opt
+
+```sh
+flagmega opt SUBCOMMAND [--work-dir DIR] [--json] ...
+```
+
+The optimization workflow as a state machine under `DIR/optimize/`: an append-only event
+log (`state/events.jsonl`), a repaired snapshot (`state/run.json`), the frozen task contract
+(`task.frozen.yaml`), job directories (`jobs/`), and derived figures (`figures/`). Each
+subcommand appends one event or refuses with the reason; nothing else writes the state.
+The [developer skill](../agents/skill.md) describes the workflow;
+[`references/workflow.md`](https://github.com/flagos-ai/FlagMega/blob/main/skills/flagmega-developer/references/workflow.md)
+details every stage.
+
+The work directory is `--work-dir`, else `$FLAGMEGA_OPT_WORK_DIR`, else the nearest directory
+above the current one that holds `optimize/task.yaml`. Output uses the
+`flagmega.optimize.cli/v1` envelope; a command that changes the run ends with the next action.
+
+| Subcommand | Purpose |
+| --- | --- |
+| `init [--answers JSON\|@FILE] [--apply]` | Write the task draft; list the `ASK` fields; freeze the answered contract. |
+| `brief [--hook]` | The current phase, numbers, and the one next action (`--hook`: silent without an active run). |
+| `status`, `devices` | The run state summary; GPUs, leases, and which match the task device. |
+| `measure --kind K --run V --run V ...` | Record a measurement; its value is the statistic of its runs. A verified measurement cites the succeeded job (`--job`) whose `runs.json` holds those runs. |
+| `start` | Pass the baseline gate and enter stage 1. |
+| `loop start\|advance --to S\|attempt --kernel K\|replan\|artifact --path P\|close` | The big loop. `artifact` runs `flagmega artifact verify` itself and binds the digest. |
+| `profile capture --artifact D --input F [--input F ...]`, `profile --file F --job J` | Run the tool-owned profile inside a job; record the validated document for this loop. Each `--input` binds one value the runtime's `prepare` takes, in slot order; one dict/tuple `.pt` may hold the whole bundle instead. Capture also pins TTGIR evidence for every compiled program (`--no-ttgir` opts out) and a device graph trace of one decode step, `graph-trace.json`, timed by CUDA events at every program boundary (`--no-graph` opts out). PROFILE may not advance to GRAPH_PLAN without the trace. |
+| `kernel trace --kernel K --artifact D --input F [--input F ...] [--program P]` | Inside the dispatching job, time one untimed decode step and write `kernel-trace.json` for kernel `K`'s programs (`--program` defaults to the plan's `covers`). Inputs bind like `profile capture`: one `--input` per `prepare` slot, or one dict/tuple `.pt` bundle. It records nothing itself: the job is still running, and recording needs a succeeded receipt. |
+| `kernel record --file F --job J` | Pin the trace file `kernel trace` wrote, once job `J` succeeded, and bind it to the artifact. Every accepted kernel needs one before INTEGRATE; only the user's answer may waive it (`unblock --waive-trace K`). |
+| `analyze [--artifact D] [--ttgir-evidence D]` | Run the rule packs frozen at stage 1 over the artifact the loop would ship, write `optimize/analysis/<loop>/<subject>.{json,md}`, and record the findings (`TTGIR` from the profile's pinned evidence unless given). |
+| `plan --file F` | Record the loop's graph plan, dispositioning every open finding as `fix` or `accept` (with a rationale). |
+| `gate --stage S [--record]`, `decide` | Evaluate a gate or the loop decision without changing the run. |
+| `dispatch --kind codex\|command ...`, `wait [--any]`, `job` | Detached jobs with GPU leases; block until one ends. |
+| `block`, `unblock`, `waive` | Ask the user and pause the clock; record the answer (optionally waiving findings with `--waive-finding FP=REASON` and accepted kernels' swimlanes with `--waive-trace K`); waive named failing checks. |
+| `verify-measurement --id I --status S` | Promote or dispute a measurement (accepted while blocked). |
+| `figures collect\|render\|publish` | Derive figures and the dashboard from the state; draw one source; copy a self-contained bundle. |
+| `finish --reason R`, `report --file F` | Stop at the user's request; record the final report. |
+| `check --action A` | Dry-run an action against the current state. A refused action lists every missing requirement with the command that records it. |
+
+Stage transitions, the loop decision, and the report are also gated on evidence: a refusal is
+`optimize_evidence_missing` (exit 1) and carries the whole requirement list, so one answer tells
+the orchestrator everything it still has to record.
+
+Exit codes: 0 success, 1 refused by the state, 10 invalid task or input, 30 a decision the user
+must make, 40 a figure that failed validation, 50 artifact verification failed, 60 job or
+resource failure.
 
 ## Examples
 

@@ -24,6 +24,7 @@ from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate, DistributedCandidateProviderBase, DistributedCandidateProviderRegistry,
 )
 from flagmega.passes.tir.bufferize.policy import NttBufferizationPolicy
+from flagmega.rules.ntt.mtp4_gdn_cooperative import cooperative_node_options
 from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
 
 PLAN_HASH = "7b04b547f07fd1c71e4ecb8242720a631470c2a49953ab115487f3a1f5a6c361"
@@ -487,9 +488,12 @@ def verify_q8_nodes(module,*,configured=True):
             prep=nodes[n.inputs[0]]
             if prep.op!='math.q8_1_prepare' or any(prep.attrs[k]!=a[k] for k in identity.keys() | {'logical_k','padded_k','group_count','source_dtype','source_version_key'}):
                 raise CodegenError(f'Q8 consumer is not bound to its prepared version: {n.id}.')
-        if configured and any(n.metadata.get(k)!=v for k,v in q8_node_options(n).items()):
+        options = q8_node_options(n) | cooperative_node_options(module, n)
+        expected_mesh = options.pop('execution_mesh', None)
+        if configured and any(n.metadata.get(k)!=v for k,v in options.items()):
             raise CodegenError(f'Q8 per-node options missing/stale: {n.id}.')
-        if configured and effective_execution_mesh(module,n)!=ExecutionMesh.dynamic():
+        mesh = ExecutionMesh.dynamic() if expected_mesh is None else ExecutionMesh.from_data(expected_mesh)
+        if configured and effective_execution_mesh(module,n)!=mesh:
             raise CodegenError(f'Q8 must use ordinary independent tasks: {n.id}.')
         ledger.append(dict(id=n.id,op=n.op,inputs=n.inputs,attrs=canonical_data(a),
                            metadata=canonical_data(n.metadata),type=str(n.type)))
@@ -507,7 +511,8 @@ def prepare_q8_distribution(module,config=Q8Config()):
         raise CodegenError('Install r003 at fresh complete unused_functions_removed.')
     verify_q8_nodes(module,configured=False)
     result=replace(module,nodes=tuple(replace(n,metadata={**n.metadata,**q8_node_options(n),
-        'execution_mesh':ExecutionMesh.dynamic().to_data()}) if n.op in Q8_FAMILIES else n for n in module.nodes),
+        'execution_mesh':ExecutionMesh.dynamic().to_data(),**cooperative_node_options(module,n)})
+        if n.op in Q8_FAMILIES else n for n in module.nodes),
         metadata={**module.metadata,'iq4_q8_r003':config.to_data()})
     verify_q8_nodes(result)
     return result

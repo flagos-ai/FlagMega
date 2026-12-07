@@ -97,9 +97,9 @@
   }
  ],
  "template_binding": {
-  "path": "skills/flagmega-developer/assets/workspace-figures/backends.json",
+  "source": "package",
   "template_id": "backends",
   "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
-  "renderer_sha256": "454ff30751bb298c8087567b5f5a426cdbe3ec6dceb5597a8ac4bbb37e2c7028"
+  "renderer_sha256": "62fc247a2c7ba1ddc8a2e664ff981feb53a944396e7561183ba7b4aeb3cd1169"
  }
 }

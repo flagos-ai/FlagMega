@@ -4,8 +4,16 @@
 {% include "kernels/gdn_recurrent/r017_split4lut.py.jinja" %}
 {% endwith %}
 {% for call in render_calls if call.family == "gdn_recurrent" and call.variant == "r017_split4lut" %}
+{% if call.cooperative_phase_grid is defined %}
+@triton.jit(noinline=True)
+def {{ call.symbol }}({{ call.signature }}, task):
+    pid_x = task % {{ call.cooperative_phase_grid[0] }}
+    pid_y = task // {{ call.cooperative_phase_grid[0] }} % {{ call.cooperative_phase_grid[1] }}
+    pid_z = task // {{ call.cooperative_phase_grid[0] * call.cooperative_phase_grid[1] }}
+{% else %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
+{% endif %}
 {% if call.phase == "partials" %}
     _r017_partials({{ call.model_native_arguments | join(", ") }})
 {% else %}
