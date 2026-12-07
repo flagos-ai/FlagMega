@@ -69,15 +69,13 @@ QUEUE_SPARE_STEPS = 7
 # template locals (call.local_names) and parameters.
 Q8_LOCALS = ('q8_main_groups', 'q8_words', 'q8_scales', 'q8_tail_words', 'q8_tail_scales', 'q8_prefetch_row',
              'q8_up_prefetch_row')
-# Fixed locals of the core block_fp8 native loop, which has no local_names.
-_BLOCK_FP8_LOCALS = ('local_n_tile', 'local_n_start', 'local_n_offsets', 'n_mask')
 
 
 def _with_q8_names(call):
     """The call with q8 prologue locals that none of its parameters or locals use."""
     if call.get('family') not in ('matmul_glu', 'block_fp8'):
         return call
-    taken = {*map(str, call.get('arguments', ())), *dict(call.get('local_names') or {}).values(), *_BLOCK_FP8_LOCALS}
+    taken = {*map(str, call.get('arguments', ())), *dict(call.get('local_names') or {}).values()}
     names = {}
     for name in Q8_LOCALS:
         candidate, suffix = name, 0

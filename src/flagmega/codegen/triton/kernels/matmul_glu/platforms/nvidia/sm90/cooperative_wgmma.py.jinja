@@ -40,11 +40,11 @@ def {{ call.symbol }}__merge({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     _fm_merge_k = tl.arange(0, {{ call.k_block_lanes }})
     if {{ call.merge_writer }}:
-        for local_n_start in tl.range(0, {{ call.local_n_capacity }}, 16):
-            local_n_offsets = local_n_start + tl.arange(0, 16)
+        for {{ call.local_names.local_n_start }} in tl.range(0, {{ call.local_n_capacity }}, 16):
+            {{ call.local_names.local_n_offsets }} = {{ call.local_names.local_n_start }} + tl.arange(0, 16)
             _fm_n_mask = {{ call.n_mask }}
             _fm_global_n = {{ call.global_n }}
-            _fm_chip_n = ({{ call.row_owner_index }}) * {{ call.local_rows }} + local_n_offsets
+            _fm_chip_n = ({{ call.row_owner_index }}) * {{ call.local_rows }} + {{ call.local_names.local_n_offsets }}
             _fm_offsets = _fm_merge_k[:, None] * {{ call.chip_rows }} + _fm_chip_n[None, :]
             _fm_read_mask = (_fm_merge_k[:, None] < {{ call.k_blocks }}) & _fm_n_mask[None, :]
             _fm_gate_values = tle.gpu.set_layout(tl.load({{ call.gate_projection_pointer }} + _fm_offsets,

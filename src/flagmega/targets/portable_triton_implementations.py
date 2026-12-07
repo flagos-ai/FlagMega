@@ -2247,4 +2247,58 @@ def portable_triton_implementation_model(
     return _StandaloneAwareImplementationModel(implementations, preferences, "nvidia-sm90/v45")
 
 
-__all__ = ["portable_triton_implementation_model"]
+# Block-scaled FP8 MMA variants that have kernel templates only on some
+# platforms (today NVIDIA SM90). Targets that report fp8_mma elsewhere would
+# otherwise select them and fail when no template renders the call.
+PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))
+
+
+def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str, architecture: str,
+                                registry=None) -> TritonImplementationModel:
+    """Drop the FP8 MMA variants no Triton template renders on this platform.
+
+    Every selected TIR call renders kernels/<family>/<variant>, so such an
+    implementation can never emit code here; dropping it lets selection fall
+    back to the SIMT variant. Other implementations are left untouched: some
+    families render through dedicated templates outside that naming scheme.
+
+    ``registry`` defaults to the resolver Triton packaging uses
+    (``tir_package.TritonTemplateRegistry``, which an extension may replace),
+    so admission and rendering agree on which templates exist. Call this when
+    candidates are proposed, not when a target is built: an extension may be
+    installed after the target model exists.
+    """
+    from flagmega.codegen.triton.templates import KernelTemplateSpec
+    from flagmega.errors import CodegenError
+
+    if registry is None:
+        from flagmega.codegen.triton import tir_package
+
+        registry = tir_package.TritonTemplateRegistry()
+    dropped = set()
+    for implementation in model.implementations:
+        if (implementation.family, implementation.variant) not in PLATFORM_TEMPLATED_FP8_MMA:
+            continue
+        try:
+            registry.resolve(KernelTemplateSpec(implementation.family, implementation.variant, platform, architecture))
+        except CodegenError:
+            dropped.add(implementation.id)
+    if not dropped:
+        return model
+    # A family whose every preferred id was dropped loses its preference entry
+    # rather than keeping an empty one, which the model rejects. Selection then
+    # reports a missing default only when a graph uses that family.
+    preferences = {family: tuple(value for value in ids if value not in dropped)
+                   for family, ids in model.preferences.items()}
+    return replace(
+        model,
+        implementations=tuple(value for value in model.implementations if value.id not in dropped),
+        preferences={family: ids for family, ids in preferences.items() if ids},
+    )
+
+
+__all__ = [
+    "PLATFORM_TEMPLATED_FP8_MMA",
+    "portable_triton_implementation_model",
+    "without_untemplated_fp8_mma",
+]

@@ -26,6 +26,25 @@ from flagmega.passes.functions import reusable_function_node_ids
 WorkspaceAnnotator = Callable[..., tuple[Candidate, ...]]
 
 
+def _admitted_implementation_model(target):
+    """The target's implementation model, admitted against the live template resolver.
+
+    FP8 MMA variants are offered only where a Triton template renders them.
+    The check runs here, when candidates are proposed, with the same
+    replaceable resolver packaging uses, so a template an extension installs
+    after the target was built stays selectable. The check applies to every
+    codegen backend: the C++ backend has no FP8 MMA template of its own.
+    """
+    model = target.triton_implementation_model
+    platform = getattr(target, "codegen_platform", None)
+    architecture = getattr(target, "codegen_architecture", None)
+    if platform is None or architecture is None:
+        return model
+    from flagmega.targets.portable_triton_implementations import without_untemplated_fp8_mma
+
+    return without_untemplated_fp8_mma(model, platform, architecture)
+
+
 class TritonTirSelectionPolicy:
     """Orchestrate independent candidate-family providers.
 
@@ -56,7 +75,7 @@ class TritonTirSelectionPolicy:
             norm_consumer_matches=find_norm_consumer_matches(module),
             reusable_node_ids=reusable_function_node_ids(module),
             cooperative_grid=requires_distributed_grid(module),
-            implementation_model=target.triton_implementation_model,
+            implementation_model=_admitted_implementation_model(target),
             codegen_backend=getattr(target, "codegen_backend", None),
         )
         mesh_hierarchy = target.distributed_placements(module)[0].hierarchy
