@@ -1,0 +1,226 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""A runtime argument never takes a name the generated functions already bind.
+
+Every entry and call function starts with the shared mesh-coordinate prologue
+(shard_coord<N>, shard_x, shard_y, shard_index, block_index) and generated
+Triton modules import tl, tle, triton, libdevice, ... . Runtime arguments are
+named after editable IR values and become the functions' parameters, so an IR
+value spelled like one of those names must get another parameter name.
+"""
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+
+from flagmega import ir as fm
+from flagmega.artifacts import write_artifact
+from flagmega.compiler import Compiler
+from flagmega.options import CompileOptions
+
+N, K = 256, 1024
+RESERVED = ("shard_x", "shard_y", "shard_index", "shard_coord0", "shard_coord1", "block_index", "tl", "tle",
+            "triton", "libdevice", "gpu", "sme", "ftt_source")
+NAMES = ("value", *RESERVED)
+
+
+def _add(name):
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input(name, fm.tensor_type("float32", (K, )), id=name)
+            self.function("main", (value, ), (fm.F.math.add(value, value), ))
+
+    return Graph(dialect="high_level", stage="imported", entry="main").build()
+
+
+def _fp8_projection(name):
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            value = self.input(name, fm.tensor_type("bfloat16", (1, K)), id=name)
+            weight = self.input("weight", fm.tensor_type("float8_e4m3fn", (N, K)), id="weight")
+            scale = self.input("weight_scale", fm.tensor_type("float32", (N // 128, K // 128)), id="weight_scale")
+            output = fm.F.math.block_scaled_matmul(value, weight, scale, weight_block_n=128, weight_block_k=128,
+                                                   name="projection")
+            self.function("main", (value, weight, scale), (output, ))
+
+    return Graph(dialect="high_level", stage="imported", entry="main").build()
+
+
+def _artifact(tmp_path, module, target):
+    lowered = Compiler(CompileOptions(target=target)).compile(module).module
+    return lowered, write_artifact(lowered, tmp_path / "artifact", target=target, emit_executable=True)
+
+
+def _rebound_parameters(source):
+    """Parameters a function body assigns, other than AMD's ``p = pin(p)`` uniform pinning."""
+    rebound = {}
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        parameters = {argument.arg for argument in function.args.args}
+        names = set()
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign):
+                pinned = (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                          and node.value.func.id == "_flagmega_amd_uniform_parameter")
+                names |= {target.id for target in node.targets if isinstance(target, ast.Name) and not pinned}
+            elif isinstance(node, (ast.For, ast.AugAssign, ast.AnnAssign)) and isinstance(node.target, ast.Name):
+                names.add(node.target.id)
+        if names & parameters:
+            rebound[function.name] = sorted(names & parameters)
+    return rebound
+
+
+def _parameters(source):
+    return {argument.arg for function in ast.walk(ast.parse(source)) if isinstance(function, ast.FunctionDef)
+            for argument in function.args.args}
+
+
+@pytest.mark.parametrize("build", [_add, _fp8_projection], ids=["add", "fp8_projection"])
+@pytest.mark.parametrize("target", ["nvidia-sm90", "nvidia-sm120", "amd-gfx1201"])
+@pytest.mark.parametrize("name", NAMES)
+def test_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, target, build, name):
+    _, path = _artifact(tmp_path, build(name), target)
+    source = (path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(source)
+    assert not set(RESERVED) & _parameters(source)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_gfx1100_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, name):
+    _, path = _artifact(tmp_path, _add(name), "amd-gfx1100")
+    source = (path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(source)
+    assert not set(RESERVED) & _parameters(source)
+
+
+def test_an_unreserved_name_keeps_its_spelling(tmp_path):
+    # Only reserved spellings move; ordinary names stay readable and stable.
+    for name in ("value", "shard", "shard_coord", "block_indices", "tl_value"):
+        _, path = _artifact(tmp_path / name, _add(name), "nvidia-sm90")
+        assert name in _parameters((path / "generated_kernels.py").read_text())
+
+
+@pytest.mark.parametrize("name", ["shard_x", "block_index", "ftt_source", "float", "new", "this"])
+def test_cpp_runtime_arguments_avoid_the_names_generated_code_binds(tmp_path, name):
+    import re
+
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+
+    lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(_add(name)).module
+    render_cpp_source_package(lowered, tmp_path)
+    source = (tmp_path / "generated_kernels.cpp").read_text()
+    # A parameter is "<type> *<name>" in a function signature; the prologue and
+    # templates declare their own locals with these names.
+    parameters = set(re.findall(r"\*\s*(\w+)\s*[,)]", source))
+    assert name not in parameters and f"argument_{name}" in parameters
+
+
+def _macro(path, name):
+    source = path.read_text()
+    start = source.index(f"{{% macro {name}(")
+    return source[start:source.index("{%- endmacro %}", start)]
+
+
+def _sample(template_name):
+    # shard_coord{{ axis }} -> shard_coord0
+    return re.sub(r"\{\{[^}]*\}\}", "0", template_name)
+
+
+def test_every_prologue_local_is_reserved():
+    from flagmega.codegen.triton.runtime_binding import _reserved_argument_name
+
+    codegen = Path(__file__).parents[3] / "src" / "flagmega" / "codegen"
+    triton_prologue = _macro(codegen / "triton" / "entrypoints" / "_common.py.jinja", "mesh_coordinates")
+    cpp_prologue = _macro(codegen / "cpp" / "templates" / "entrypoints" / "_common.cpp.jinja", "mesh_coordinates")
+    names = {_sample(name) for name in re.findall(r"^\s+([A-Za-z_][\w{}\s]*?)\s*=[^=]", triton_prologue, re.M)}
+    names |= {_sample(name) for name in re.findall(r"const ftt::dim_t ([\w{}\s]+?)\s*=", cpp_prologue)}
+    assert {"shard_coord0", "shard_x", "shard_y", "shard_index", "block_index"} <= names
+    # Argument names are lowercase and never start with an underscore.
+    unreserved = {name for name in names
+                  if not name.startswith("_") and name == name.lower() and not _reserved_argument_name(name)}
+    assert not unreserved, f"prologue locals a runtime argument may still take: {sorted(unreserved)}"
+
+
+def test_every_imported_module_name_is_reserved():
+    from flagmega.codegen.triton.runtime_binding import _reserved_argument_name
+
+    root = Path(__file__).parents[3] / "src" / "flagmega" / "codegen" / "triton"
+    names = set()
+    for template in root.rglob("*.jinja"):
+        for line in template.read_text().splitlines():
+            line = line.strip()
+            if match := re.fullmatch(r"import ([\w.]+)(?: as (\w+))?", line):
+                names.add(match.group(2) or match.group(1).split(".")[0])
+            elif match := re.fullmatch(r"from [\w.]+ import (.+)", line):
+                names |= {part.split(" as ")[-1].strip() for part in match.group(1).split(",")}
+    assert {"tl", "tle", "triton", "libdevice"} <= names
+    unreserved = {name for name in names
+                  if not name.startswith("_") and name == name.lower() and not _reserved_argument_name(name)}
+    assert not unreserved, f"module names a runtime argument may still take: {sorted(unreserved)}"
+
+
+@pytest.mark.gpu
+@pytest.mark.nvidia
+@pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
+def test_fp8_projection_with_a_reserved_activation_name_compiles_offline_for_sm120(tmp_path, monkeypatch, name):
+    triton = pytest.importorskip("triton")
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+
+    flagtree_backend = pytest.importorskip("triton._flagtree_backend")
+    from tests.codegen.triton.test_kernel_programs import import_source
+
+    # The explicit offline CUDA target has no active GPU to autodetect.
+    monkeypatch.setattr(flagtree_backend, "FLAGTREE_BACKEND", "nvidia")
+    _, path = _artifact(tmp_path, _fp8_projection(name), "nvidia-sm120")
+    kernel = import_source(path / "generated_kernels.py").flagmega_main
+    types = {f"argument_{name}": "*bf16", "weight_scale": "*fp32"}
+    signature = {argument: types.get(argument, "*fp8e4nv" if argument.startswith("weight") else "*bf16")
+                 for argument in kernel.arg_names}
+    assert f"argument_{name}" in signature
+    binary = triton.compile(ASTSource(kernel, signature), target=GPUTarget("cuda", 120, 32),
+                            options={"num_warps": 4})
+    assert binary.metadata.num_warps == 4
+
+
+def _executable_target(torch):
+    """The FlagMega target of GPU 0, or None."""
+    if not torch.cuda.is_available():
+        return None
+    if torch.version.hip:
+        arch = torch.cuda.get_device_properties(0).gcnArchName.split(":")[0]
+        return {"gfx1201": "amd-gfx1201", "gfx1100": "amd-gfx1100"}.get(arch)
+    return {(9, 0): "nvidia-sm90", (12, 0): "nvidia-sm120"}.get(tuple(torch.cuda.get_device_capability(0)))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("name", ["shard_x", "shard_index", "block_index", "tl"])
+def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
+    torch = pytest.importorskip("torch")
+    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.runtime import load
+    from flagmega.runtime.module import GeneratedTirCallGraphModule
+
+    target = _executable_target(torch)
+    if target is None:
+        pytest.skip("requires an NVIDIA SM90/SM120 or AMD gfx1201/gfx1100 GPU")
+    module = _add(name)
+    values = {name: torch.randn(K, generator=torch.Generator().manual_seed(5))}
+    expected = TorchEvaluator(DictWeightResolver({})).run(module, values)[0]
+    _, path = _artifact(tmp_path, module, target)
+    runtime = load(path, device="cuda:0")
+    output = torch.full((K, ), float("nan"), device="cuda")
+    device_values = {key: value.cuda() for key, value in values.items()}
+    arguments = tuple(output if spec["role"] == "result" else device_values[spec["value"]]
+                      for spec in runtime.external_arguments)
+    GeneratedTirCallGraphModule.prepare(runtime, *arguments)
+    GeneratedTirCallGraphModule.run_into(runtime, *arguments)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(output.cpu(), expected)

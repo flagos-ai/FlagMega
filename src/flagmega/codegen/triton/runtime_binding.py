@@ -401,11 +401,49 @@ def _scalar_immediate(module: IRModule, plan, buffer_id: str) -> str:
     )
 
 
+# Names every generated function body or module already binds. Runtime
+# arguments become the parameters of the entry and call functions, so an
+# argument spelled like one of these would rebind or shadow it: the mesh
+# coordinates the shared prologue assigns in every Triton and C++ function,
+# the modules Triton sources import, and the C++ templates' ftt_ locals.
+# Argument names are lowercase, so uppercase module constants cannot collide,
+# and leading underscores are stripped, so _flagmega_ locals cannot either.
+# tests/codegen/triton/test_reserved_argument_names.py checks this set
+# against the prologue and import templates.
+_GENERATED_CODE_NAMES = frozenset({
+    "shard_x", "shard_y", "shard_index", "block_index",
+    "triton", "tl", "tle", "gpu", "sme", "libdevice",
+    # Helpers the IQ4/Q8 kernel templates import into the generated module.
+    "accumulate_prefetched_group", "batch_partial_store", "batch_typed_reduce", "column_layout", "packets",
+    "packets_cached_tables", "q8_quantize_lanes", "router_row_k256", "transport_t3", "typed_reduce",
+    "vector_group",
+})
+# The same names are parameters of generated C++ functions, where a C++
+# keyword or alternative token is not a valid parameter name.
+_CPP_KEYWORDS = frozenset({
+    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break", "case", "catch",
+    "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept", "const", "consteval", "constexpr",
+    "constinit", "const_cast", "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete",
+    "do", "double", "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
+    "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+    "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register", "reinterpret_cast",
+    "requires", "return", "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
+    "switch", "template", "this", "thread_local", "throw", "true", "try", "typedef", "typeid", "typename",
+    "union", "unsigned", "using", "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq",
+})
+_RESERVED_ARGUMENT_NAMES = _GENERATED_CODE_NAMES | _CPP_KEYWORDS
+_RESERVED_ARGUMENT_PATTERN = re.compile(r"shard_coord[0-9]+|ftt_[a-z0-9_]*")
+
+
+def _reserved_argument_name(value: str) -> bool:
+    return value in _RESERVED_ARGUMENT_NAMES or _RESERVED_ARGUMENT_PATTERN.fullmatch(value) is not None
+
+
 def _unique_argument_name(value: str, used: set[str]) -> str:
     stem = re.sub(r"[^a-zA-Z0-9_]+", "_", value).strip("_").lower()
     if not stem:
         stem = "argument"
-    if stem[0].isdigit() or keyword.iskeyword(stem):
+    if stem[0].isdigit() or keyword.iskeyword(stem) or _reserved_argument_name(stem):
         stem = f"argument_{stem}"
     result = stem
     ordinal = 1
