@@ -93,9 +93,11 @@ def test_an_fp8_projection_renders_on_every_fp8_target(tmp_path, target):
 
 def _mma_only_target():
     """A custom SM120 target with the standard implementations that prefers only block_fp8/mma."""
+    from copy import copy
     from dataclasses import replace
 
-    target = get_target("nvidia-sm120")
+    # Registry targets are shared; change a copy's catalog, as Compiler does.
+    target = copy(get_target("nvidia-sm120"))
     model = target.triton_implementation_model
     assert "tir.block_fp8.simt" in {value.id for value in model.implementations}
     target.triton_implementation_model = replace(model, preferences={**model.preferences,
@@ -120,8 +122,10 @@ def test_a_preference_left_without_a_renderable_id_does_not_reject_the_target(tm
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
 
+    shared = get_target("nvidia-sm120").triton_implementation_model
     compiler = Compiler(CompileOptions(target="nvidia-sm120"))
     compiler.target = _mma_only_target()
+    assert get_target("nvidia-sm120").triton_implementation_model is shared
     lowered = compiler.compile(_add_only_module()).module
     path = write_artifact(lowered, tmp_path / "artifact", target="nvidia-sm120", emit_executable=True)
     _, loaded = load_artifact(path)  # what `flagmega artifact verify` runs
