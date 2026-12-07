@@ -101,7 +101,8 @@ charges 127 tokens in each of two measured runs. The comparison line is llama.cp
 | `agent_optimizations/iq4_streaming/graph.py` | Graph construction and Q8/Q4 node distribution for the IQ4 path |
 | `agent_optimizations/iq4_streaming/native.py` | Native IQ4_XS renderer, including the `dp4a` weight decode |
 | `agent_optimizations/iq4_streaming/industry/` | Pinned industry reference kernel used as the fidelity comparator |
-| `benchmark/` | Numerical gates, decode timing, llama.cpp reference drivers, report rendering |
+| `benchmark/` | Numerical gates, decode timing, llama.cpp reference drivers, report rendering; `job_receipt.py` records each `compile.py` command |
+| `benchmark/render_*.py`, `benchmark/refresh_*.py` | The original session's packet drivers. They use the retired workspace tools and that session's `.local/` packets, so they run only from a checkout at `b110f8a`; the committed figures re-render with `flagmega opt figures render` (see [Figures](#figures)) |
 | `mtp/` | Target/draft build, speculative loop, snapshot commit, byte checks and timing |
 | `artifacts/generated/` | Latest exported codegen: `generated_kernels.py` and the inline-assembly program sources it embeds |
 | `artifacts/ir/` | Latest real compiler dumps: `unused_functions_removed/` (the distributed checkpoint) and `bufferized_tir/` (the final artifact IR) |
@@ -175,27 +176,53 @@ Draft cost: 2.296 ms per token, 901,040,800 weight bytes per token, 392 GB/s eff
 
 ## Figures
 
-Each figure is rendered from one captured invocation of the compiled artifact by the
-`flagmega-developer` figure contract; the inputs, the derived datasets and their
-SHA-256 pins live under `figures/`. From the repository root, a figure can be
+The figures come from two lineages, and both are derived, never typed. The three capture
+figures are rendered from one captured invocation of the compiled artifact. The two run
+figures are the optimization run's record, published from its verified state by
+`flagmega opt figures publish`. Every figure is drawn by FlagMega's maintained renderer;
+the inputs, the derived datasets and their SHA-256 pins live under `figures/`, and each
+source binds its packaged template by id. From the repository root, a figure can be
 re-rendered from its pinned source:
 
 ```sh
-python skills/flagmega-developer/scripts/render_workspace_figures.py \
-  examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/sources/graph-trace.json \
+flagmega opt figures render \
+  --source examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/sources/graph-trace.json \
   --output examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures/graph-trace.svg
 ```
+
+The run figures can be refreshed from the run's work directory:
+
+```sh
+flagmega opt figures publish \
+  --work-dir examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/.local/opt-run \
+  --output examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures
+```
+
+`tests/examples/test_example_03_figures.py` checks that every committed SVG is
+byte-for-byte what the renderer draws from its source.
 
 | Figure | Contents |
 | --- | --- |
 | [graph-trace.svg](figures/graph-trace.svg) | Start/end of all 1,157 executed kernel invocations of one decode step, grouped by operator family |
 | [operator-latency.svg](figures/operator-latency.svg) | Device time per operator family, longest first, summed over the same invocation |
 | [backend-comparison.svg](figures/backend-comparison.svg) | Decode throughput per scenario (plain decode, MTP speculation) with one bar per framework |
+| [history.svg](figures/history.svg) | The optimization run's verified throughput per loop: baseline, the best build of the run, and the milestone the target closed on |
+| [comparison.svg](figures/comparison.svg) | Baseline, best build and task SOTA side by side, in tokens per second |
+
+The run figures plot decode throughput in tokens/s whatever the task's target metric is — here
+bandwidth utilization. Each plotted value is recomputed at render time from the job's own
+per-run times (`tokens_per_step × 1000 / ms`, median of three runs) and checked against the
+pinned state snapshot in `figures/snapshots/`; a row whose value disagrees with those times
+does not render. Whether a loop counts as a gain stays on the task metric: the milestone is
+achieved because the verified build moved bandwidth utilization from the baseline to 91.04 %,
+and its plotted heights are throughput (1.96 → 28.52 tokens/s).
 
 The captured invocation covers 35.494 ms of kernel activity; `figures/data/whole-model.json`
 records 35.369 ms per step for the same build measured by CUDA-graph replay
 (28.27 tokens/s). The llama.cpp bars come from an upstream `llama.cpp` build at commit
-`aa631e0`, measured on the same checkpoint and prompt with greedy sampling.
+`aa631e0`, measured on the same checkpoint and prompt with greedy sampling. The run's
+comparison figure is a different build lineage: it records the run's own baseline, best and
+task SOTA (an upstream `llama.cpp` at commit `4413a19`), measured inside the optimization run.
 
 All four backend cells are measured: plain decode and MTP k = 3, the latter under both the raw
 prompt and the GGUF chat template, with one bar per framework inside each scenario. Each bar carries

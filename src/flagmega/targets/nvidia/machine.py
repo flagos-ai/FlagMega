@@ -121,7 +121,13 @@ class NvidiaSm90Machine:
             chip_global_latency_cycles=300,
             block_synchronization_cycles=25,
             grid_synchronization_cycles=2200,
-            identity="nvidia.h800-target-op-cost/v2",
+            # H800 has 132 SMs. One CTA per SM is the conservative resident
+            # count for the register-heavy kernels this profile prices; a
+            # kernel whose implementation proves a higher residency overrides
+            # it through the launch geometry selection.
+            physical_sm_count=132,
+            resident_ctas_per_sm=1,
+            identity="nvidia.h800-target-op-cost/v3",
         )
 
     def selection_policy(self, options: FttTargetOptions):

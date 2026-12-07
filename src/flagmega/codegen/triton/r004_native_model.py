@@ -169,11 +169,47 @@ def project_model_programs(module, descriptor):
                     or [d.fixed_value for d in buffer.dimensions] != [d.fixed_value for d in parameter.type.shape]
                     or buffer.mem_span.size.fixed_value != count*width):
                 raise CodegenError('Native model phase ABI buffer differs from its declared typed span.')
-    programs, replacements = [], {}
+    programs, replacements, cooperative_entries = [], {}, set()
     for program in descriptor['programs']:
         selected = [c for c in program['render_calls'] if c.get('native_model_coarse')]
         if not selected:
             programs.append(program)
+            continue
+        if program.get('cooperative_gdn') is True:
+            if (contract['schema'] != 'r031.gdn.native-model/v1' or contract['rows'] != 4
+                    or len(selected) != 1 or program.get('pipeline_schedule')
+                    or program.get('device_functions')):
+                raise CodegenError('Cooperative GDN phases require a shared CHIP frame and four-row R031 contract.')
+            call, = selected
+            tiles, events = [], []
+            for event in program['entry_events']:
+                if event.get('call') != call['call']:
+                    events.append(event)
+                    continue
+                for index, entry in enumerate(plan['entries']):
+                    phase = entry['phase']
+                    arguments = list(call['model_phase_arguments'][phase])
+                    constexpr_start = next(i for i, value in enumerate(arguments) if '=' in value)
+                    coordinates = {'partials': ['pid_x', 'pid_y', 'pid_z'], 'prep': ['pid_x', 'pid_y'],
+                                   'core': ['pid_x', 'pid_z'], 'y': ['pid_x', 'pid_y']}
+                    arguments[constexpr_start:constexpr_start] = coordinates[phase]
+                    tile = {**call, 'symbol': call['symbol'] + '_' + phase,
+                            'call': call['call'] + '.' + phase,
+                            'native_model_coarse': False, 'phase': phase,
+                            'cooperative_phase_grid': entry['grid'],
+                            'model_native_arguments': arguments}
+                    tiles.append(tile)
+                    if index:
+                        events.append({'kind': 'barrier', 'scope': 'grid', 'reason': 'native_phase_publication'})
+                    events.append({**event, 'symbol': tile['symbol'], 'call': tile['call'],
+                                   'cooperative_tasks': prod(entry['grid'])})
+            if len(tiles) != len(plan['entries']):
+                raise CodegenError('Cooperative GDN must project each native phase exactly once.')
+            # Caller bindings already point at the parent frame. The fixed
+            # logical owner is slice zero for every physical CTA in this grid.
+            programs.append({**program, 'entry_events': events, 'scoped_entry_arguments': [],
+                             'render_calls': [c for c in program['render_calls'] if c is not call] + tiles})
+            cooperative_entries.add(program['symbol'])
             continue
         if (len(selected) != 1 or len(program['render_calls']) != 1 or program.get('pipeline_schedule')
                 or program.get('device_functions')):
@@ -205,6 +241,8 @@ def project_model_programs(module, descriptor):
         entries = replacements.get(launch['entry_symbol'])
         if entries is None:
             launches.append(launch)
+            if launch['entry_symbol'] in cooperative_entries:
+                calls.append(dict(call_path=launch['call_path'], caller_bindings=launch['argument_bindings']))
             continue
         previous = None
         calls.append(dict(call_path=launch['call_path'], caller_bindings=launch['argument_bindings']))
@@ -220,12 +258,16 @@ def project_model_programs(module, descriptor):
                              'model_native_definition':model_phase_symbol(entry['phase'], contract),
                              'scalar_writer_proof':phase_writer_proof(entry['phase'], plan)})
             previous = invocation
-    if len(calls) != 48:
+    if len(calls) != 48 or cooperative_entries and (len(cooperative_entries) != 1 or replacements):
         raise CodegenError('Native model package must bind exactly 48 coarse calls / 144 phase launches.')
     return {**descriptor, 'programs':programs, 'kernels':launches,
             'kernel_program_schema':PROGRAM_SCHEMA_R031 if contract['schema']=='r031.gdn.native-model/v1' else PROGRAM_SCHEMA_V6 if is_v6 else PROGRAM_SCHEMA,
             'native_model_binding':dict(contract=plain_package_value(contract), calls=calls,
-                                        native_definitions=[model_phase_symbol(e['phase'], contract) for e in plan['entries']]),
+                                        native_definitions=[model_phase_symbol(e['phase'], contract) for e in plan['entries']],
+                                        **({'cooperative_phases': [
+                                            dict(phase=e['phase'], grid=e['grid'],
+                                                 scalar_writer_proof=phase_writer_proof(e['phase'], plan))
+                                            for e in plan['entries']]} if cooperative_entries else {})),
             'kernel_templates':[(('kernels/gdn_recurrent/r031_model_r017.py.jinja' if contract['schema']=='r031.gdn.native-model/v1' else 'kernels/gdn_recurrent/r004_model_v2.py.jinja' if is_v6 else 'kernels/gdn_recurrent/r004_model_v1.py.jinja')
                                  if p.endswith('/r017_split4lut.py.jinja' if contract['schema']=='r031.gdn.native-model/v1' else '/r004_column_v6.py.jinja' if is_v6 else '/r004_column_v4.py.jinja') else p)
                                 for p in descriptor['kernel_templates']]}

@@ -84,6 +84,7 @@ def configure_model_phases(module):
     # Dynamic describes the coarse value domain, not a launch grid. Native
     # PREP/CORE/Y retain their own fixed meshes from phase_plan.
     mesh = ExecutionMesh.dynamic().to_data()
+    from .mtp4_gdn_cooperative import cooperative_node_options
     changed = {}
     for node in coarse:
         validate_coarse_node(module, node)
@@ -92,7 +93,8 @@ def configure_model_phases(module):
                 raise IRVerificationError("Mixed H004 model phase plans.", node_id=node.id)
         changed[node.id] = replace(node, attrs={**node.attrs, "phase_plan": plan},
                                   metadata={**node.metadata, "execution_mesh": mesh,
-                                            "kernel_program_kind": "ordinary"})
+                                            "kernel_program_kind": "ordinary",
+                                            **cooperative_node_options(module, node)})
     return replace(module, nodes=tuple(changed.get(n.id, n) for n in module.nodes))
 
 

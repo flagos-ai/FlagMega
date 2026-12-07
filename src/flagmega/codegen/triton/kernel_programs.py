@@ -504,6 +504,93 @@ def _q8_program_options(selected, launch):
     launch["compile_options"]=dict(options)
 
 
+def _cooperative_calls(selected, segment, pipeline):
+    """Adapt the checked native calls to virtual CTA tiles of one launch."""
+    from ast import literal_eval
+
+    prepares = [call for call in selected.values() if call['family'] == 'q8_1_prepare']
+    projections = [call for call in selected.values() if call['family'] in {'iq4_q8_projection', 'iq4_q8_glu'}]
+    glu = [call for call in projections if call['family'] == 'iq4_q8_glu']
+    if (len(prepares) != 5 or len(projections) != 5 or len(glu) != 1
+            or sum(bool(call.get('native_model_coarse')) for call in selected.values()) != 1
+            or any(call['variant'] != 'q8_r003_v2' or call['constexprs']['ROWS'] != 4 for call in prepares)
+            or any(call['variant'] != ('r038_glu_global_prefetch_v1' if call in glu else 'four_rows_native_v1')
+                   or call['constexprs']['ROWS'] != 4 for call in projections)
+            or any(call['internal_grid_barriers'] or 'grid_sync' in call.get('facts', {}).get('requires', ())
+                   for call in selected.values())):
+        raise CodegenError('Cooperative GDN requires the qualified four-row Q8 and native GDN calls.')
+    if (pipeline is None or [stage['call'] for stage in pipeline['stages']] != [glu[0]['call']]
+            or pipeline['handoffs'] or pipeline['auxiliary_events']
+            or glu[0]['pipeline_commits_per_invocation'] != 0 or not glu[0]['no_shared_staging']):
+        raise CodegenError('Cooperative GDN can only replace the independent R038 L2 prefetch role.')
+
+    tasks = {call['call']: call['grid'][0] for call in prepares + projections}
+    tasks[glu[0]['call']] = glu[0]['constexprs']['N']
+    projection_ids = {call['call'] for call in projections}
+    projections_by_prepare = {call['call'] + '.q8_prepare': call for call in projections}
+    glu_id = glu[0]['call']
+    projected_arguments = {}
+    for event in segment:
+        if event.get('call') not in projection_ids:
+            continue
+        call_id = event['call']
+        args = event['arguments']
+        if call_id == glu_id:
+            if event['kind'] != 'pipeline_kernel_call' or event['trip_scoped_dynamic'] or event['trip_scoped_pipe']:
+                raise CodegenError('Cooperative GDN requires one complete R038 consumer invocation.')
+            endpoint_count = len(glu[0]['pipeline_consumer_parameters'])
+            args = args.split(', ', endpoint_count)[endpoint_count]
+        projected_arguments[call_id] = args
+    for call in prepares + projections:
+        selected[call['call']] = {**call, 'cooperative_tile': True}
+        if call['variant'] == 'four_rows_native_v1':
+            ptx = literal_eval(call['native_ptx'])
+            if '%ctaid.x' not in ptx or '%nctaid' in ptx:
+                raise CodegenError('Four-row native PTX does not expose its one-dimensional CTA tile.')
+            selected[call['call']]['native_ptx'] = repr(ptx.replace('%ctaid.x', '$5'))
+    selected[glu_id]['bounded_prefetch'] = False
+
+    events = []
+    for event in segment:
+        if event['kind'] == 'barrier' and event.get('scope') in {'grid', 'block'}:
+            continue  # Every previous tile already has full-grid publication.
+        if event['kind'] == 'drain':
+            if not set(event['endpoints']) <= set(pipeline['consumer_endpoints']):
+                raise CodegenError('Cooperative GDN cannot drop a foreign pipeline drain.')
+            continue
+        if (event['kind'] not in {'tir.kernel_call', 'pipeline_kernel_call'}
+                or event.get('barrier_scope') == 'device'):
+            raise CodegenError('Cooperative GDN requires straight-line chip-local effects.')
+        call_id = event['call']
+        event = {**event, 'kind': 'tir.kernel_call', 'barrier_before': False}
+        if call_id == glu_id:
+            event.update(symbol=glu[0]['symbol'], arguments=projected_arguments[glu_id])
+        if call_id in tasks:
+            event['cooperative_tasks'] = tasks[call_id]
+            event['participation_active'] = 'True'
+        elif not selected[call_id].get('native_model_coarse'):
+            active = event.get('participation_active', 'True')
+            event['participation_active'] = (
+                'tl.program_id(0) == 0' if active == 'True' else f'(tl.program_id(0) == 0) & ({active})')
+        if selected[call_id]['family'] == 'q8_1_prepare':
+            # Prepare's typed result is the next projection's sole Q8 source.
+            prepare = selected[call_id]
+            projection = projections_by_prepare.get(call_id)
+            if projection is None or projection['pointers'][0] != prepare['pointers'][1]:
+                raise CodegenError('Cooperative prefetch is not bound to the prepared Q8 result.')
+            projection_id = projection['call']
+            cols = projection['constexprs'].get('COLS', 1)
+            selected[projection_id]['prefetch_weights'] = dict(
+                weights=projection['pointers'][1:3 if projection_id == glu_id else 2],
+                cols=cols, row_bytes=136 * (projection['constexprs']['K'] // 256),
+                n=projection['constexprs']['N'],
+            )
+            event['cooperative_prefetch'] = dict(
+                symbol=projection['symbol'] + '__prefetch', arguments=projected_arguments[projection_id])
+        events.extend((event, {'kind': 'barrier', 'scope': 'grid', 'reason': 'cooperative_publication'}))
+    return events
+
+
 def _describe_program_partition(module, raw, descriptor, *, function_name=None, complete_scope=True):
     """Project an already verified partition in its actual function scope."""
     function_name = module.entry if function_name is None else function_name
@@ -561,6 +648,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
     symbols = set()
     device_channels = {}
     for request in raw:
+        from flagmega.rules.ntt.mtp4_gdn_cooperative import verify_cooperative_request
+        cooperative = verify_cooperative_request(module, request)
         symbol = request["symbol"]
         warps = request["num_warps"]
         if (
@@ -620,17 +709,23 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         from flagmega.codegen.triton.pipeline_programs import project_pipeline_schedule
         pipeline = project_pipeline_schedule(module, descriptor["pipeline_schedule"], segment,
                                              complete_entry=complete_entry)
+        if cooperative:
+            if streams is not None or used_functions:
+                raise CodegenError('Cooperative GDN requires one serial program over leaf calls.')
+            segment = _cooperative_calls(selected, segment, pipeline)
+            visited_events = segment
+            pipeline = None
         mesh_context = {}
         if 'execution_mesh' in request:
             from flagmega.codegen.triton.tir_package import _mesh_context, _attach_grid_barrier_axis_groups
             mesh_context = _mesh_context(request['data_placement'])
             mesh_context.update(distributed_entry=True, use_tle=True,
-                                dynamic_execution=request['execution_mesh']['kind'] == 'dynamic')
+                                dynamic_execution=cooperative or request['execution_mesh']['kind'] == 'dynamic')
             # Scope the rendezvous to the events reached by this program.
             mesh_context['grid_barrier_axis_groups'] = _attach_grid_barrier_axis_groups(
                 visited_events, None, mesh_context)
-        task_owner = _task_owner_partition(request, {**descriptor, **mesh_context}, list(selected.values()),
-                                           events=segment)
+        task_owner = None if cooperative else _task_owner_partition(
+            request, {**descriptor, **mesh_context}, list(selected.values()), events=segment)
         attention_head_mesh = bool(task_owner and "attention_writers" in task_owner)
         if attention_head_mesh:
             # The event verifier proved this call follows the full-grid
@@ -655,7 +750,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             for c in selected.values()
         )
         synchronized |= completes_device
-        if ('launch_recipe' in request or task_owner and any(c['family'] == 'block_fp8' for c in selected.values())) and synchronized:
+        if not cooperative and ('launch_recipe' in request or task_owner and any(c['family'] == 'block_fp8' for c in selected.values())) and synchronized:
             raise CodegenError('Independent dynamic tiles cannot contain grid/device waits.')
         if 'requires_grid_wide_sync' in request and request['requires_grid_wide_sync'] != bool(synchronized):
             raise CodegenError('Program requires_grid_wide_sync differs from its internal barriers.')
@@ -678,7 +773,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         }
         if synchronized and any("routed_grid" in c for c in selected.values()):
             raise CodegenError("Routed expert launches publish through program completion.")
-        _q8_program_options(list(selected.values()), launch)
+        if not cooperative:
+            _q8_program_options(list(selected.values()), launch)
         launches.append(launch)
         inline_function = None
         if any(c.get('facts', {}).get('warp_specialized_entry') for c in selected.values()) and used_functions:
@@ -725,6 +821,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 **({"tasks_per_owner": task_owner["tasks_per_owner"]} if task_owner else {}),
                 **({"attention_head_mesh": True} if attention_head_mesh else {}),
                 "completed_device_barriers": completion_elisions,
+                **({"cooperative_gdn": True} if cooperative else {}),
                 **({'mesh_context': mesh_context} if mesh_context else {}),
                 **({'entry_inline_function': inline_function} if inline_function else {}),
                 **templates,

@@ -3,10 +3,12 @@ from pathlib import Path
 
 
 def repository_root(start):
-    """Return the checkout root: the first ancestor holding pyproject.toml and the skill."""
+    """Return the checkout root: the first ancestor holding pyproject.toml and the flagmega package."""
     here = Path(start).resolve()
     for candidate in (here, *here.parents):
-        if (candidate / 'pyproject.toml').is_file() and (candidate / 'skills/flagmega-developer').is_dir():
+        if (candidate / 'pyproject.toml').is_file() and any(
+                (candidate / relative / '__init__.py').is_file()
+                for relative in ('src/flagmega', 'python/triton/flagmega')):
             return candidate
     raise RuntimeError(f'repository root not found above {start}')
 

@@ -3,8 +3,28 @@
 from flagmega.codegen.triton.iq4_q8_kernels import q8_prepare as _r003_q8_1_prepare
 {% for call in render_calls %}
 {% if call.family == "q8_1_prepare" %}
+{% if call.cooperative_tile | default(false) %}
+from flagmega.codegen.triton.iq4_q8_kernels import E, q8_quantize_lanes
+
+@triton.jit(noinline=True)
+def {{ call.symbol }}({{ call.signature }}, task):
+    k_width: tl.constexpr = {{ call.constexprs.K }}
+    X = {{ call.pointers[0] }}
+    Q = {{ call.pointers[1] }}
+    warp = tle.gpu.set_layout(tl.broadcast_to(tl.arange(0, 4)[:, None], (4, 32)), E)
+    lane = tle.gpu.set_layout(tl.broadcast_to(tl.arange(0, 32)[None, :], (4, 32)), E)
+    group = 4 * task + warp
+    k = 32 * group + lane
+    for row in tl.static_range({{ call.constexprs.ROWS }}):
+        x = tle.gpu.set_layout(tl.load(X + row * k_width + k.to(tl.int64), k < k_width, 0).to(tl.float32), E)
+        _, _, _, _, q, _, header = q8_quantize_lanes(x)
+        record = row * (k_width // 32) + group.to(tl.int64)
+        tl.store(Q + 36 * record + 4 + lane, q.to(tl.uint8), group < k_width // 32)
+        tl.store(Q.to(tl.pointer_type(tl.uint32)) + 9 * record, header, (group < k_width // 32) & (lane == 0))
+{% else %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     _r003_q8_1_prepare({{ call.pointers | join(', ') }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+{% endif %}
 {% endif %}
 {% endfor %}

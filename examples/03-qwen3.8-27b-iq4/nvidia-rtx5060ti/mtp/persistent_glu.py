@@ -21,6 +21,7 @@ from flagmega.codegen.triton.implementation import TritonImplementationModel
 from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.rules.ntt.mtp4_gdn_cooperative import cooperative_node_options
 
 
 def qualification(node):
@@ -40,7 +41,7 @@ class PersistentSelectionPolicy(TritonTirSelectionPolicy):
         nodes = []
         for node in selected.nodes:
             implementation = self.schedules.get(qualification(node))
-            if implementation is not None:
+            if implementation is not None and not cooperative_node_options(module, node):
                 node = replace(node, metadata={**node.metadata,
                     'kernel_program_kind': implementation.parameters['program_kind'],
                     'kernel_num_warps': implementation.parameters['num_warps']})
@@ -84,13 +85,16 @@ def configure(target, rows, staging_config=None):
     if not 2 <= rows <= 5:
         raise CodegenError('Multirow schedules require 2..5 token rows.')
     config_path = os.environ.get('MTP_PROJECTION_CONFIG')
-    overrides = {'mlp_down': 'stock', 'logits': 'stock', 'interleaved_q': 'stock',
-                 **(json.loads(Path(config_path).read_text()) if config_path else {})}
+    explicit = json.loads(Path(config_path).read_text()) if config_path else {}
+    overrides = {'mlp_down': 'stock', 'logits': 'stock', 'interleaved_q': 'stock', **explicit}
     allowed = set(projection.SHAPES) | {'logits', 'interleaved_q'}
     if set(overrides) - allowed:
         raise CodegenError('Unknown multirow sweep shape.')
     schedules = {'glu': global_prefetch.implementation(rows, 'glu')}
     for shape in sorted(allowed):
+        if shape not in explicit and rows == 4 and shape in four_rows.SHAPES:
+            # Decided by the native four-row default below, not by the sweep.
+            continue
         choice = overrides.get(shape, None if shape in projection.SELECTED else 'r038')
         if choice == 'stock':
             continue
@@ -103,7 +107,13 @@ def configure(target, rows, staging_config=None):
         else:
             raise CodegenError('No R050 qualification for ' + shape)
     if rows == 4:
-        schedules.update({q: four_rows.implementation(q) for q in four_rows.SHAPES})
+        # The native four-row renderer is the default for its five shapes, not
+        # an override: an explicit ``MTP_PROJECTION_CONFIG`` choice wins, and
+        # an explicit "stock" keeps the stock renderer.
+        for shape in four_rows.SHAPES:
+            if explicit.get(shape) == 'stock':
+                continue
+            schedules.setdefault(shape, four_rows.implementation(shape))
     schedules = {q: replace(i, parameters=G.canonical_data(i.parameters)) for q, i in schedules.items()}
     old = target.triton_implementation_model
     target.triton_implementation_model = TritonImplementationModel(

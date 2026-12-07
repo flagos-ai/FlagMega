@@ -15,11 +15,11 @@ def _r017_signed_lut(code):
         constraints="=f,r,r,r", args=[lo, hi, code & 7], dtype=tl.float32, is_pure=True, pack=1))
 
 @triton.jit
-def _r017_projection_tile(X, BW):
-    h = tl.program_id(0)
+def _r017_projection_tile(X, BW{% if cooperative_gdn | default(false) %}, pid_x, pid_z{% endif %}):
+    h = {% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif +%}
     layout:tl.constexpr=tle.gpu.BlockEncoding([1,1],[1,32],[1,4],[1,0])
     k0 = tle.gpu.set_layout(tl.arange(0,4)[:,None]*128+tl.arange(0,128)[None,:],layout)
-    start = tl.program_id(2)*512
+    start = {% if cooperative_gdn | default(false) %}pid_z{% else %}tl.program_id(2){% endif %}*512
     k = start + k0
     group = (k % 256) // 32
     lane = k % 32
@@ -36,22 +36,22 @@ def _r017_projection_tile(X, BW):
     return tl.sum(decoded*value,1)
 
 @triton.jit
-def _r017_partials(X,BW,AW,Partials,X_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0):
+def _r017_partials(X,BW,AW,Partials,{% if cooperative_gdn | default(false) %}pid_x,pid_y,pid_z,{% endif %}X_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0):
     # The batch axis carries (row, bank) when the plan is row-widened.
-    row = tl.program_id(1) // 2 if POOL_ROW else 0
-    bank = tl.program_id(1) % 2 if POOL_ROW else tl.program_id(1)
+    row = {% if cooperative_gdn | default(false) %}pid_y{% else %}tl.program_id(1){% endif %} // 2 if POOL_ROW else 0
+    bank = {% if cooperative_gdn | default(false) %}pid_y{% else %}tl.program_id(1){% endif %} % 2 if POOL_ROW else {% if cooperative_gdn | default(false) %}pid_y{% else %}tl.program_id(1){% endif +%}
     weights=tl.where(bank==0,BW,AW)
-    partial=_r017_projection_tile(X + row*X_ROW,weights)
+    partial=_r017_projection_tile(X + row*X_ROW,weights{% if cooperative_gdn | default(false) %},pid_x,pid_z{% endif %})
     tile=tle.gpu.set_layout(tl.arange(0,4),tle.gpu.SlicedEncoding(1,tle.gpu.BlockEncoding([1,1],[1,32],[1,4],[1,0])))
-    tl.store(Partials+row*(POOL_ROW//4)+(bank*48+tl.program_id(0))*40+tl.program_id(2)*4+tile,partial)
+    tl.store(Partials+row*(POOL_ROW//4)+(bank*48+{% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif %})*40+{% if cooperative_gdn | default(false) %}pid_z{% else %}tl.program_id(2){% endif %}*4+tile,partial)
 
 
 @triton.jit
-def _r017_ordered_projection(Partials,bank:tl.constexpr):
+def _r017_ordered_projection(Partials,bank:tl.constexpr{% if cooperative_gdn | default(false) %},pid_x{% endif %}):
     # Caller has already offset Partials to this row's slot.
     # Read all original 40 tile sums before the scalar accumulator dependency.
     i=tle.gpu.set_layout(tl.arange(0,64),tle.gpu.BlockEncoding([2],[32],[4],[0]))
-    sums=tl.load(Partials+(bank*48+tl.program_id(0))*40+i,i<40,0)
+    sums=tl.load(Partials+(bank*48+{% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif %})*40+i,i<40,0)
     acc=tl.full((),0.0,tl.float32)
     for j in tl.static_range(40):
         term=tl.sum(tl.gather(sums,tl.full((1,),j,tl.int32),0),0)
@@ -61,17 +61,17 @@ def _r017_ordered_projection(Partials,bank:tl.constexpr):
 
 
 @triton.jit
-def _r017_prep_split4lut(QKV,X,BW,AW,ALog,DT,QN,KN,Beta,G,Partials,
+def _r017_prep_split4lut(QKV,X,BW,AW,ALog,DT,QN,KN,Beta,G,Partials,{% if cooperative_gdn | default(false) %}pid_x,pid_y,{% endif +%}
                          QKV_ROW:tl.constexpr=0,X_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0):
-    h = tl.program_id(0)
-    row = tl.program_id(1) if POOL_ROW else 0
+    h = {% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif +%}
+    row = {% if cooperative_gdn | default(false) %}pid_y{% else %}tl.program_id(1){% endif %} if POOL_ROW else 0
     QKV = QKV + row*QKV_ROW
     QN = QN + row*(POOL_ROW//4); KN = KN + row*(POOL_ROW//4)
     Beta = Beta + row*(POOL_ROW//4); G = G + row*(POOL_ROW//4)
     Partials = Partials + row*(POOL_ROW//4)
     # Two unchanged, independent IQ4_XS tiny projection arithmetic streams.
-    b = _r017_ordered_projection(Partials,0)
-    a = _r017_ordered_projection(Partials,1)
+    b = _r017_ordered_projection(Partials,0{% if cooperative_gdn | default(false) %},pid_x{% endif %})
+    a = _r017_ordered_projection(Partials,1{% if cooperative_gdn | default(false) %},pid_x{% endif %})
     beta = tl.sigmoid(b).to(tl.bfloat16).to(tl.float32)
     biased = a + tl.load(DT+h)
     softplus = tl.where(biased>20.0,biased,libdevice.log1p(libdevice.exp(biased)))
@@ -93,9 +93,9 @@ def _r017_prep_split4lut(QKV,X,BW,AW,ALog,DT,QN,KN,Beta,G,Partials,
 
 
 @triton.jit
-def _r017_y_split4lut(Core,Z,Norm,Y,Z_ROW:tl.constexpr=0,Y_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0):
-    h = tl.program_id(0)
-    row = tl.program_id(1) if POOL_ROW else 0
+def _r017_y_split4lut(Core,Z,Norm,Y,{% if cooperative_gdn | default(false) %}pid_x,pid_y,{% endif %}Z_ROW:tl.constexpr=0,Y_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0):
+    h = {% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif +%}
+    row = {% if cooperative_gdn | default(false) %}pid_y{% else %}tl.program_id(1){% endif %} if POOL_ROW else 0
     Core = Core + row*(POOL_ROW//4); Z = Z + row*Z_ROW; Y = Y + row*Y_ROW
     i = tle.gpu.set_layout(tl.arange(0,128),V_T)
     core = tl.load(Core+h*128+i)
@@ -110,7 +110,7 @@ def _r017_y_split4lut(Core,Z,Norm,Y,Z_ROW:tl.constexpr=0,Y_ROW:tl.constexpr=0,PO
     tl.store(Y+h*128+i,pre.to(tl.bfloat16),norm_warp0_v6())
 
 @triton.jit
-def _r017_core_split4lut(QN,KN,QKV,Beta,G,StateParent,Layer,Core,
+def _r017_core_split4lut(QN,KN,QKV,Beta,G,StateParent,Layer,Core,{% if cooperative_gdn | default(false) %}pid_x,pid_z,{% endif +%}
                          QKV_ROW:tl.constexpr=0,POOL_ROW:tl.constexpr=0,ROWS:tl.constexpr=1):
     # Direct selected-parent source; no gather/clear or additional state staging.
     # The recurrence is sequential in token order: row r must start from the
@@ -122,7 +122,7 @@ def _r017_core_split4lut(QN,KN,QKV,Beta,G,StateParent,Layer,Core,
         _r004_reference_core_v4(QN + row*(POOL_ROW//4), KN + row*(POOL_ROW//4),
                                 QKV + row*QKV_ROW,
                                 Beta + row*(POOL_ROW//4), G + row*(POOL_ROW//4),
-                                selected{% if mtp_state_snapshots | default(false) %} + row*37748736{% endif %},StateParent{% if mtp_state_snapshots | default(false) %} + (row+1)*37748736{% endif %},Layer, Core + row*(POOL_ROW//4))
+                                selected{% if mtp_state_snapshots | default(false) %} + row*37748736{% endif %},StateParent{% if mtp_state_snapshots | default(false) %} + (row+1)*37748736{% endif %},Layer, Core + row*(POOL_ROW//4){% if cooperative_gdn | default(false) %},pid_x,pid_z{% endif %})
 
 {% if render_calls is defined %}
 {% for call in render_calls if call.family == "gdn_recurrent" and call.variant == "r017_split4lut" %}

@@ -21,10 +21,10 @@
   "alignment": "validated_common"
  },
  "template_binding": {
-  "path": "skills/flagmega-developer/assets/workspace-figures/graph.json",
+  "source": "package",
   "template_id": "graph",
   "sha256": "10a65261c5b54070105437ed9f6adf0c3f9ea98de35caffbdf862bea1b0c6ee8",
-  "renderer_sha256": "454ff30751bb298c8087567b5f5a426cdbe3ec6dceb5597a8ac4bbb37e2c7028"
+  "renderer_sha256": "62fc247a2c7ba1ddc8a2e664ff981feb53a944396e7561183ba7b4aeb3cd1169"
  },
  "provenance": [
   {

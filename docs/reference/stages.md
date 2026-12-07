@@ -105,7 +105,7 @@ extension can insert a stage on a branch (marked **ext**).
 | `propose-distribution` / `distribution_candidates` | Choosing a distribution before it is committed. |
 | `propose-vectorization`, `propose-packing` | Choosing a lane geometry or packed layout. |
 | `lift-constant-parameters` | Editing ordinary Python constant expressions before they freeze. |
-| `propose-tir` / `selected_tir_variants` | Choosing a TIR implementation. |
+| `propose-tir` / `selected_tir_variants` | Choosing a TIR implementation and its per-kernel launch geometry. |
 | `propose-microkernels` and `select-microkernels` | Choosing a microkernel. |
 | `bufferize` | Changing allocation policy (resume before this stage). |
 

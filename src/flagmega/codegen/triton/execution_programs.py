@@ -124,7 +124,11 @@ def _tile_one_owner_programs(module, target, kernels):
 
 
 def selected_task_recipe(node):
-    mapping = node.attrs.get('parameters', {}).get('task_mapping')
+    return task_recipe(node.attrs.get('parameters', {}), node.type, node_id=node.id)
+
+
+def task_recipe(parameters, result_type, *, node_id=None):
+    mapping = parameters.get('task_mapping')
     if mapping is None:
         return None
     # Implementations may own an explicit task domain independently of the
@@ -133,13 +137,13 @@ def selected_task_recipe(node):
         return TaskLaunchRecipe.from_data(mapping)
     if (not isinstance(mapping, Mapping) or set(mapping) != {'schema', 'program_kind', 'max_ctas', 'ctas_per_sm'}
             or mapping.get('schema') != 'flagmega.independent-linear-tiles/v1'):
-        raise IRVerificationError('Selected task mapping has an unsupported contract.', node_id=node.id)
-    tensor = local_tensor_type(node.type) if isinstance(node.type, DistributedType) else node.type
+        raise IRVerificationError('Selected task mapping has an unsupported contract.', node_id=node_id)
+    tensor = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
     if any(not dim.is_fixed for dim in tensor.shape):
-        raise IRVerificationError('Selected linear tiles require statically bounded task coverage.', node_id=node.id)
+        raise IRVerificationError('Selected linear tiles require statically bounded task coverage.', node_id=node_id)
     from flagmega.codegen.triton.vectorization import elementwise_work_size
-    work_size = elementwise_work_size(tensor, node.attrs['parameters']['vector_schedule']['contract'])
-    tile = node.attrs['parameters']['vector_schedule']['physical']['elements_per_program']
+    work_size = elementwise_work_size(tensor, parameters['vector_schedule']['contract'])
+    tile = parameters['vector_schedule']['physical']['elements_per_program']
     return TaskLaunchRecipe(work_size, tile, mapping['program_kind'], mapping['max_ctas'], mapping['ctas_per_sm'])
 
 
@@ -267,6 +271,9 @@ def plan_execution_programs(module, target, kernels):
                      in OPS.values() for n,d in zip(nodes,dispatches,strict=True))
             if not q8:
                 maxnreg = 80
+        from flagmega.rules.ntt.mtp4_gdn_cooperative import cooperative_program_options
+        cooperative = cooperative_program_options(module, function, nodes)
+        symbol = cooperative.get('symbol', symbol)
         programs.append({
             'symbol': symbol,
             'function': function,
@@ -279,6 +286,7 @@ def plan_execution_programs(module, target, kernels):
             **({'maxnreg': maxnreg} if maxnreg is not None else {}),
             **({'launch_recipe': recipe.to_data()} if recipe is not None else {}),
             **({'enable_static_shared': group['key'][5]} if group['key'][5] is not None else {}),
+            **cooperative,
         })
         return ProgramInvocation(symbol)
 
@@ -337,8 +345,10 @@ def verify_program_mesh(module, request):
     if mesh.kind is ExecutionMeshKind.DYNAMIC and len(request['calls']) != 1:
         raise IRVerificationError('Dynamic programs never fuse with other kernel calls.', stage=module.stage)
     if 'launch_recipe' in request:
+        from flagmega.rules.ntt.mtp4_gdn_cooperative import verify_cooperative_request
         recipe = TaskLaunchRecipe.from_data(request['launch_recipe'])
-        if (mesh.kind is not ExecutionMeshKind.DYNAMIC or recipe.program_kind.value != request['program_kind']
+        if not verify_cooperative_request(module, request) and (
+                mesh.kind is not ExecutionMeshKind.DYNAMIC or recipe.program_kind.value != request['program_kind']
                 or tuple(request.get('grid', ())) != recipe.grid_upper_bound
                 or domain.physical_level_size('b') != 1):
             raise IRVerificationError('Dynamic launch recipe differs from its program/data contract.', stage=module.stage)

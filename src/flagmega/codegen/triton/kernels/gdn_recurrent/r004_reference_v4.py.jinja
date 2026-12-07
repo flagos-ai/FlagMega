@@ -98,9 +98,9 @@ def _r004_reference_k_v4(QKV, KN):
 
 # Adaptation A6/A8
 @triton.jit
-def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Core):
-    h = tl.program_id(0)
-    z = tl.program_id(2)
+def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Core{% if cooperative_gdn | default(false) %},pid_x,pid_z{% endif %}):
+    h = {% if cooperative_gdn | default(false) %}pid_x{% else %}tl.program_id(0){% endif +%}
+    z = {% if cooperative_gdn | default(false) %}pid_z{% else %}tl.program_id(2){% endif +%}
     col = tle.gpu.set_layout(tl.broadcast_to((16*z+tl.arange(0,16))[:,None],[16,128]),L)
     key = tle.gpu.set_layout(tl.broadcast_to(tl.arange(0,128)[None,:],[16,128]),L)
     state_ptr = StateParent + Layer.to(tl.int64)*786432 + h*16384 + col*128 + key
