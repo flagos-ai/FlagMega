@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
@@ -36,7 +39,7 @@ DONE_SCHEMA = "flagmega.optimize.job.done/v1"
 JOBS_DIR = "jobs"
 ACTIONS = ("codex", "command")
 DEFAULT_MODEL = "gpt-6.2-sol"
-DEFAULT_EFFORT = "xhigh"
+DEFAULT_EFFORT = "high"
 DEFAULT_SANDBOX = "danger-full-access"
 LEASE_WAIT_SECONDS = 900.0
 KILL_GRACE_SECONDS = 5.0
@@ -51,6 +54,10 @@ _TERMINAL = ("succeeded", "failed", "cancelled")
 
 def jobs_root(work_dir: str | Path) -> Path:
     return task_mod.optimize_dir(work_dir) / JOBS_DIR
+
+
+def local_cache_dir(work_dir: str | Path) -> Path:
+    return Path(work_dir).resolve() / hook.LOCAL_DIR_NAME / "cache"
 
 
 def job_dir(work_dir: str | Path, job_id: str) -> Path:
@@ -221,25 +228,26 @@ def prepare(
     if action == "command" and not argv:
         raise TaskError("a command job needs its argv after `--`")
 
-    directory = job_dir(work, identifier)
-    if directory.exists():
-        raise TaskError(f"job {identifier!r} already exists at {directory}")
-
     # Reserve the job slot under the state lock before touching the disk, so a
     # refused job leaves nothing behind and concurrent dispatches cannot exceed
     # ``max_parallel_jobs``.
-    state_mod.apply_event(
-        work,
-        {
-            "type": "record_job",
-            "job_id": identifier,
-            "action": action,
-            "label": label,
-            "job_file": str(directory),
-            "log": str(directory / "log.txt"),
-            "worktree": str(root),
-        },
-    )
+    with state_mod._locked(work):
+        directory = job_dir(work, identifier)
+        if directory.exists():
+            raise TaskError(f"job {identifier!r} already exists at {directory}")
+        state_mod._apply_event_locked(
+            work,
+            {
+                "type": "record_job",
+                "job_id": identifier,
+                "action": action,
+                "label": label,
+                "job_file": str(directory),
+                "log": str(directory / "log.txt"),
+                "worktree": str(root),
+            },
+            clock.utcnow(),
+        )
     directory.mkdir(parents=True)
     text_path = directory / "prompt.md"
     text_path.write_text(text, encoding="utf-8")
@@ -291,12 +299,23 @@ def prepare(
     return identifier
 
 
-def worker_environment() -> dict[str, str]:
-    """The caller's environment with the flagmega package importable from any cwd."""
+def worker_environment(worktree: str | Path | None = None) -> dict[str, str]:
+    """Prefer the job checkout's FlagMega package and retain the caller's import paths."""
 
     environment = os.environ.copy()
     package_root = str(Path(flagmega.__file__).resolve().parents[1])
-    entries = [package_root]
+    entries = []
+    if worktree:
+        directory = Path(worktree).expanduser().resolve()
+        for candidate in (directory, *directory.parents):
+            for root in (candidate / "src", candidate):
+                if (root / "flagmega" / "__init__.py").is_file():
+                    entries.append(str(root))
+                    break
+            if entries:
+                break
+    if package_root not in entries:
+        entries.append(package_root)
     for item in environment.get("PYTHONPATH", "").split(os.pathsep):
         if item:
             absolute = os.path.abspath(item)
@@ -304,6 +323,138 @@ def worker_environment() -> dict[str, str]:
                 entries.append(absolute)
     environment["PYTHONPATH"] = os.pathsep.join(entries)
     return environment
+
+
+def _git(directory: Path, *args: str) -> bytes:
+    result = subprocess.run(
+        ["git", "--literal-pathspecs", *args], cwd=directory, capture_output=True, check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise TaskError(f"git {' '.join(args)} in {directory}: {detail}")
+    return result.stdout
+
+
+def _git_path(directory: Path, option: str) -> Path:
+    return directory / os.fsdecode(_git(directory, "rev-parse", option).rstrip(b"\n"))
+
+
+def _dirty_files(repo: Path) -> tuple[list[Path], list[Path]]:
+    changed = _git(
+        repo, "diff", "--name-only", "--no-renames", "-z", "HEAD", "--", "src", "tests"
+    )
+    untracked = _git(
+        repo, "ls-files", "--others", "--exclude-standard", "-z", "--", "src", "tests"
+    )
+    changed_paths = {repo / os.fsdecode(path) for path in changed.split(b"\0") if path}
+    untracked_paths = {repo / os.fsdecode(path) for path in untracked.split(b"\0") if path}
+    present = sorted(
+        path for path in changed_paths | untracked_paths
+        if path.parent.resolve() == path.parent and (path.is_symlink() or path.is_file())
+    )
+    deleted = sorted(
+        path for path in changed_paths if not path.exists() and not path.is_symlink()
+    )
+    return present, deleted
+
+
+def _share_worktree_leaf(slot: Path, work: Path, relative: Path, name: str) -> None:
+    link = slot / relative / name
+    target = work / name
+    if link.is_symlink() and link.readlink() == target:
+        if name == "prompts.json" and not target.exists():
+            link.unlink()
+        return
+    if name == "prompts.json" and not target.exists():
+        return
+    if link.exists() or link.is_symlink():
+        # A fresh checkout can have tracked examples here. Keep any local edits.
+        if _git(slot, "status", "--porcelain", "--untracked-files=all", "--ignored", "--",
+                str(relative / name)):
+            raise TaskError(f"cannot share {target}: {link} has local changes")
+        if link.is_dir() and not link.is_symlink():
+            shutil.rmtree(link)
+        else:
+            link.unlink()
+    link.symlink_to(target, target_is_directory=name != "prompts.json")
+
+
+def prepare_worktrees(
+    work_dir: str | Path, slots: int, *, sync_dirty: bool = False,
+) -> list[dict[str, str]]:
+    """Prepare detached checkouts and return the working directory for each slot."""
+
+    if slots < 1:
+        raise TaskError("--slots must be at least 1")
+    work = Path(work_dir).resolve()
+    prepared = []
+    try:
+        repo = _git_path(work, "--show-toplevel")
+        relative = work.relative_to(repo)
+        common_dir = _git_path(repo, "--git-common-dir").resolve()
+        dirty, deleted = _dirty_files(repo) if sync_dirty else ([], [])
+        task_mod.ignore_local_dir(work)
+        root = work / hook.LOCAL_DIR_NAME / "worktrees"
+        root.mkdir(parents=True, exist_ok=True)
+        for name in ("artifacts", "figures"):
+            (work / name).mkdir(exist_ok=True)
+        for index in range(slots):
+            slot = root / f"slot-{index}"
+            if not slot.exists() and not slot.is_symlink():
+                _git(repo, "worktree", "prune")
+                _git(repo, "worktree", "add", "--detach", str(slot), "HEAD")
+            elif (slot.is_symlink() or not (slot / ".git").is_file()
+                  or _git_path(slot, "--git-common-dir").resolve() != common_dir):
+                raise TaskError(f"{slot} is not a worktree of {repo}")
+            slot_work = slot / relative
+            if slot_work.resolve() != slot_work:
+                raise TaskError(f"{slot_work} must be a real directory")
+            slot_work.mkdir(parents=True, exist_ok=True)
+            if sync_dirty:
+                tracked_roots = _git(
+                    slot, "ls-tree", "--name-only", "HEAD", "--", "src", "tests"
+                )
+                if tracked_roots:
+                    paths = [os.fsdecode(path) for path in tracked_roots.splitlines()]
+                    _git(slot, "checkout", "-f", "-q", "HEAD", "--", *paths)
+                _git(slot, "clean", "-fdq", "--", "src", "tests")
+            for name in (hook.LOCAL_DIR_NAME, "artifacts", "figures", "prompts.json"):
+                _share_worktree_leaf(slot, work, relative, name)
+            for source in deleted:
+                relative_source = source.relative_to(repo)
+                target = slot / relative_source
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink(missing_ok=True)
+                parent = target.parent
+                tree_root = slot / relative_source.parts[0]
+                while parent != tree_root and parent != slot:
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+                    parent = parent.parent
+            for source in dirty:
+                target = slot / source.relative_to(repo)
+                if target.is_dir() and not target.is_symlink():
+                    shutil.rmtree(target)
+                parent = target.parent
+                while parent != slot and (parent.exists() or parent.is_symlink()):
+                    if parent.is_symlink() or not parent.is_dir():
+                        parent.unlink()
+                    parent = parent.parent
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_symlink() or target.is_symlink():
+                    target.unlink(missing_ok=True)
+                if source.is_symlink():
+                    target.symlink_to(source.readlink())
+                else:
+                    shutil.copy2(source, target)
+            prepared.append({"worktree": str(slot), "work_dir": str(slot_work)})
+    except (OSError, ValueError) as error:
+        raise TaskError(f"{work}: cannot prepare worktrees: {error}") from error
+    return prepared
 
 
 def launch(work_dir: str | Path, job_id: str) -> int:
@@ -502,6 +653,47 @@ def _visible_devices(leases: Sequence[resources.Lease]) -> str:
     )
 
 
+_CACHE_COPY_PREFIX = ".flagmega-copy-"
+
+
+def _link_cache_file(source: Path, target: Path) -> None:
+    """Publish an immutable cache entry without replacing a concurrent writer's file."""
+
+    if target.exists():
+        return
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        # Copy onto the destination filesystem before publishing with a hardlink.
+        with tempfile.TemporaryDirectory(prefix=_CACHE_COPY_PREFIX, dir=target.parent) as staging:
+            copy = Path(staging) / target.name
+            shutil.copy2(source, copy)
+            with contextlib.suppress(FileExistsError):
+                os.link(copy, target)
+
+
+def _merge_triton_cache(source: Path, target: Path) -> None:
+    if source == target:
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    for directory, subdirs, files in os.walk(source):
+        parent = Path(directory)
+        subdirs[:] = [
+            name for name in subdirs
+            if not name.startswith(_CACHE_COPY_PREFIX) and parent / name != target
+        ]
+        destination = target / parent.relative_to(source)
+        destination.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            entry = parent / name
+            if not entry.is_symlink() and entry.is_file():
+                _link_cache_file(entry, destination / name)
+
+
 def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
     """Run one prepared job to completion and record the outcome."""
 
@@ -528,10 +720,22 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
             leases = _wait_leases(document, job_id)
             waited = time.monotonic() - started_wait
             devices = [dict(lease.device) for lease in leases]
-        environment = worker_environment()
+        environment = worker_environment(document.get("worktree"))
         environment["FLAGMEGA_JOB_ID"] = job_id
         environment["FLAGMEGA_JOB_DIR"] = str(directory)
         environment["FLAGMEGA_WORK_DIR"] = str(work)
+        task_mod.ignore_local_dir(work)
+        cache = local_cache_dir(work)
+        for name in ("rdata-cache", "triton-seed", "integrity"):
+            (cache / name).mkdir(parents=True, exist_ok=True)
+        environment.setdefault("FLAGMEGA_OPT_CACHE_DIR", str(cache))
+        environment.setdefault("FLAGMEGA_OPT_RDATA_CACHE_DIR", str(cache / "rdata-cache"))
+        environment.setdefault("FLAGMEGA_OPT_TRITON_SEED_DIR", str(cache / "triton-seed"))
+        environment.setdefault("TRITON_CACHE_DIR", str(directory / "triton-cache"))
+        cwd = Path(document["worktree"])
+        seed = environment["FLAGMEGA_OPT_TRITON_SEED_DIR"]
+        triton = environment["TRITON_CACHE_DIR"]
+        cache_paths = ((cwd / seed).resolve(), (cwd / triton).resolve()) if seed and triton else None
         if leases:
             environment["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
             environment["CUDA_VISIBLE_DEVICES"] = _visible_devices(leases)
@@ -542,11 +746,13 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         if timeout is not None:
             timeout = max(0.0, float(timeout) - waited)
 
+        if cache_paths:
+            _merge_triton_cache(*cache_paths)
         # The workload runs in its own process group and inherits the lease
         # descriptors, so the cards stay held while any of it is alive.
         child = subprocess.Popen(
             [str(part) for part in document["argv"]],
-            cwd=str(document["worktree"]),
+            cwd=cwd,
             env=environment,
             stdin=stdin,
             stdout=stdout,
@@ -569,6 +775,12 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         finally:
             # Whatever the workload left in its group must not outlive the lease.
             _kill_group(child.pid, grace=1.0)
+        if exit_code == 0 and cache_paths:
+            seed_path, triton_path = cache_paths
+            try:
+                _merge_triton_cache(triton_path, seed_path)
+            except OSError as exception:
+                stdout.write(f"cannot harvest the Triton cache: {exception}\n".encode())
     except ResourceError as exception:
         status = "failed"
         error = str(exception)

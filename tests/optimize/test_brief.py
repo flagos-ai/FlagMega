@@ -94,6 +94,16 @@ def test_kernel_loop_brief_names_the_small_loop_commands(harness) -> None:
     assert "loop advance --to INTEGRATE" in brief_mod.build(h.work)["next"]
 
 
+def test_kernel_brief_recommends_worktrees_when_two_slots_are_free(harness) -> None:
+    h = to_kernel_loops(harness, budgets={"max_parallel_jobs": 2})
+    report = brief_mod.build(h.work)
+    assert "dispatch up to 2 independent kernel jobs with --worktree" in report["next"]
+    assert len(brief_mod.render(report).splitlines()) <= brief_mod.MAX_LINES
+
+    h.apply({"type": "record_job", "job_id": "occupied", "action": "command"})
+    assert "--worktree" not in brief_mod.build(h.work)["next"]
+
+
 def test_an_exhausted_kernel_routes_to_replan_or_the_user(harness) -> None:
     h = to_kernel_loops(harness, kernels=("attn",), budgets={"max_attempts_per_kernel": 1})
     h.kernel_result("attn", 1.2)

@@ -164,14 +164,23 @@ def lock_path(work_dir: str | Path) -> Path:
 
 @contextmanager
 def _locked(work_dir: str | Path) -> Iterator[None]:
-    path = lock_path(work_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    while True:
+        path = lock_path(work_dir)
         try:
-            yield
-        finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            # Never recreate a legacy run that has just been moved.
+            legacy = Path(work_dir) / hook.WORK_DIR_NAME
+            path.parent.mkdir(parents=path.parent.parent != legacy, exist_ok=True)
+            handle = path.open("a", encoding="utf-8")
+        except FileNotFoundError:
+            if path != lock_path(work_dir):
+                continue
+            raise
+        with handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            # A waiter may have opened the same lock before migrate-layout moved it.
+            if path == lock_path(work_dir):
+                yield
+                return
 
 
 # ---------------------------------------------------------------------------
@@ -1932,7 +1941,10 @@ def _record_kernel_trace(state: dict[str, Any], event: Mapping[str, Any], now: s
         f"the kernel trace was recorded on {document['device']['model']!r}, not the task device",
     )
     covered = [str(item) for item in record.get("covers") or []]
-    missing_programs = [name for name in covered if name not in pin["programs"]]
+    missing_programs = [
+        name for name in covered
+        if not any(prog == name or prog.startswith(f"{name}_") for prog in pin["programs"])
+    ]
     _require(
         not missing_programs,
         f"the kernel trace does not time program(s) the plan assigns to {kernel_id!r}: "
@@ -1990,6 +2002,16 @@ def _record_gate(state: dict[str, Any], event: Mapping[str, Any], now: str) -> N
 
 def _running_jobs(state: Mapping[str, Any]) -> list[str]:
     return [job_id for job_id, record in (state.get("jobs") or {}).items() if record.get("status") == "running"]
+
+
+def _set_parallel_jobs(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:
+    limit = event.get("max_parallel_jobs")
+    _require(type(limit) is int and limit >= 1, "max_parallel_jobs must be an integer >= 1")
+    reason = _nonempty(event.get("reason"), "reason")
+    state.setdefault("policy", {})["max_parallel_jobs"] = limit
+    state.setdefault("budget", {}).setdefault("scaling", []).append(
+        {"at": now, "max_parallel_jobs": limit, "reason": reason}
+    )
 
 
 def _record_job(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:
@@ -2143,6 +2165,7 @@ _HANDLERS = {
     "record_kernel_trace": _record_kernel_trace,
     "record_artifact": _record_artifact,
     "record_gate": _record_gate,
+    "set_parallel_jobs": _set_parallel_jobs,
     "record_job": _record_job,
     "job_launched": _job_launched,
     "job_finished": _job_finished,
@@ -2336,12 +2359,18 @@ def apply_event(
 
     at = now or clock.utcnow()
     with _locked(work_dir):
-        state = _ensure_state_locked(work_dir, at)
-        new = transition(state, event, at)
-        new["revision"] = int(state.get("revision", 0)) + 1
-        _append_event(work_dir, event, new["revision"], at)
-        _save_state(work_dir, new)
-        return new
+        return _apply_event_locked(work_dir, event, at)
+
+
+def _apply_event_locked(
+    work_dir: str | Path, event: Mapping[str, Any], at: str,
+) -> dict[str, Any]:
+    state = _ensure_state_locked(work_dir, at)
+    new = transition(state, event, at)
+    new["revision"] = int(state.get("revision", 0)) + 1
+    _append_event(work_dir, event, new["revision"], at)
+    _save_state(work_dir, new)
+    return new
 
 
 def freeze_contract(work_dir: str | Path) -> dict[str, Any]:

@@ -290,7 +290,7 @@ if present or the nearest ancestor with `.local/optimize/task.yaml` or `optimize
 JSON output uses the `flagmega.optimize.cli/v1` envelope. Commands that change the run
 end with the next action.
 
-By default, a dispatched Codex job runs unsandboxed (`danger-full-access`) with the worker's access, and `FLAGMEGA_CODEX_SANDBOX` can override that mode.
+By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A dispatched Codex job runs unsandboxed (`danger-full-access`) with the worker's access, and `FLAGMEGA_CODEX_SANDBOX` can override that mode.
 
 | Subcommand | Purpose |
 | --- | --- |
@@ -302,11 +302,14 @@ By default, a dispatched Codex job runs unsandboxed (`danger-full-access`) with 
 | `loop start\|advance --to S\|attempt --kernel K\|replan\|artifact --path P\|close` | The big loop. `artifact` runs `flagmega artifact verify` itself and binds the digest. |
 | `profile capture --artifact D --input F [--input F ...]`, `profile --file F --job J` | Run the tool-owned profile inside a job; record the validated document for this loop. Each `--input` binds one value the runtime's `prepare` takes, in slot order; one dict/tuple `.pt` may hold the whole bundle instead. Capture also pins TTGIR evidence for every compiled program (`--no-ttgir` opts out) and a device graph trace of one decode step, `graph-trace.json`, timed by CUDA events at every program boundary (`--no-graph` opts out). PROFILE may not advance to GRAPH_PLAN without the trace. |
 | `kernel trace --kernel K --artifact D --input F [--input F ...] [--program P]` | Inside the dispatching job, time one untimed decode step and write `kernel-trace.json` for kernel `K`'s programs (`--program` defaults to the plan's `covers`). Inputs bind like `profile capture`: one `--input` per `prepare` slot, or one dict/tuple `.pt` bundle. It records nothing itself: the job is still running, and recording needs a succeeded receipt. |
-| `kernel record --file F --job J` | Pin the trace file `kernel trace` wrote, once job `J` succeeded, and bind it to the artifact. Every accepted kernel needs one before INTEGRATE; only the user's answer may waive it (`unblock --waive-trace K`). |
+| `kernel record --file F --job J` | Pin the trace file `kernel trace` wrote, once job `J` succeeded, and bind it to the artifact. Split-program names match a planned program prefix, such as `flagmega_main` matching `flagmega_main_program_2_gemv_0`. Every accepted kernel needs one before INTEGRATE; only the user's answer may waive it (`unblock --waive-trace K`). |
 | `analyze [--artifact D] [--ttgir-evidence D]` | Run the rule packs frozen at stage 1 over the artifact the loop would ship, write `analysis/<loop>/<subject>.{json,md}` in the run directory, and record the findings (`TTGIR` from the profile's pinned evidence unless given). |
 | `plan --file F` | Record the loop's graph plan, dispositioning every open finding as `fix` or `accept` (with a rationale). |
 | `gate --stage S [--record]`, `decide` | Evaluate a gate or the loop decision without changing the run. |
 | `dispatch --kind codex\|command ...`, `wait [--any]`, `job` | Detached jobs with GPU leases; block until one ends. |
+| `scale --max-parallel-jobs N --reason R` | Change the concurrency limit with an event-recorded reason. |
+| `worktree prepare [--slots N] [--sync-dirty]` | Prepare detached `slot-N` worktrees; optionally synchronize dirty `src/` and `tests/` paths. |
+| `migrate-layout` | Move a legacy `optimize/` run into `.local/optimize/`. |
 | `block`, `unblock`, `waive` | Ask the user and pause the clock; record the answer (optionally waiving findings with `--waive-finding FP=REASON` and accepted kernels' swimlanes with `--waive-trace K`); waive named failing checks. |
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (accepted while blocked). |
 | `figures collect\|render\|publish` | Derive figures and the dashboard from the state, draw one source, or publish a self-contained bundle to `DIR/figures/` (`DIR/optimize/figures/` for legacy runs). Use `publish --output DIR` to override the destination. |

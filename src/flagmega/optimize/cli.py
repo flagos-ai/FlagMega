@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -113,6 +114,18 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     init.add_argument("--force", action="store_true", help="Rewrite an existing draft")
     _json_option(init)
 
+    migrate = subparsers.add_parser("migrate-layout", help="Move a legacy run into .local/optimize")
+    migrate.add_argument("--work-dir")
+    _json_option(migrate)
+
+    worktree = subparsers.add_parser("worktree", help="Manage isolated executor checkouts")
+    worktree_subparsers = worktree.add_subparsers(dest="worktree_command", required=True)
+    worktree_prepare = worktree_subparsers.add_parser("prepare", help="Prepare detached executor checkouts")
+    worktree_prepare.add_argument("--work-dir")
+    worktree_prepare.add_argument("--slots", type=int, help="Number of checkouts (default: max_parallel_jobs)")
+    worktree_prepare.add_argument("--sync-dirty", action="store_true", help="Copy dirty src/ and tests/ files")
+    _json_option(worktree_prepare)
+
     start = subparsers.add_parser("start", help="Pass the baseline gate and enter stage 1")
     start.add_argument("--work-dir")
     _json_option(start)
@@ -125,6 +138,12 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     status = subparsers.add_parser("status", help="Print the run state summary")
     status.add_argument("--work-dir")
     _json_option(status)
+
+    scale = subparsers.add_parser("scale", help="Set the limit on concurrent jobs for the run")
+    scale.add_argument("--work-dir")
+    scale.add_argument("--max-parallel-jobs", type=int, required=True)
+    scale.add_argument("--reason", required=True)
+    _json_option(scale)
 
     dispatch = subparsers.add_parser(
         "dispatch",
@@ -679,6 +698,29 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     return data, lines
 
 
+def _layout_root(args: argparse.Namespace) -> Path:
+    return Path(args.work_dir or os.environ.get(hook.WORK_ENV, "").strip()
+                or task_mod.discover_work_dir() or Path.cwd())
+
+
+def _cmd_migrate_layout(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    result = task_mod.migrate_layout(_layout_root(args))
+    action = "already local" if result["already_local"] else "migrated run"
+    return result, [f"{action}: {result['run_dir']}"]
+
+
+def _cmd_worktree(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    root = _layout_root(args)
+    slots = args.slots
+    if slots is None:
+        state = state_mod.load_state(root)
+        if state is None and task_mod.frozen_path(root).is_file():
+            state = {"policy": task_mod.load_frozen(root)["budgets"]}
+        slots = gates.policy_of(state or {})["max_parallel_jobs"]
+    prepared = jobs.prepare_worktrees(root, slots, sync_dirty=args.sync_dirty)
+    return {"slots": prepared}, [f"--worktree {shlex.quote(slot['work_dir'])}" for slot in prepared]
+
+
 def _cmd_start(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = _root(args)
     state = state_mod.apply_event(root, {"type": "start_stage1"})
@@ -803,6 +845,16 @@ def _cmd_status(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     if data["stop_reason"]:
         lines.append(f"stop: {data['stop_reason']} (verdict {data['verdict']})")
     return data, lines
+
+
+def _cmd_scale(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    state = state_mod.apply_event(
+        _root(args),
+        {"type": "set_parallel_jobs", "max_parallel_jobs": args.max_parallel_jobs, "reason": args.reason},
+    )
+    entry = state["budget"]["scaling"][-1]
+    limit, reason = entry["max_parallel_jobs"], entry["reason"]
+    return {"max_parallel_jobs": limit, "reason": reason}, [f"Set the concurrent job limit to {limit}. {reason}"]
 
 
 def _cmd_dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
@@ -1711,9 +1763,12 @@ def _cmd_check(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 _HANDLERS: dict[str, Callable[[argparse.Namespace], tuple[dict[str, Any], list[str]]]] = {
     "init": _cmd_init,
+    "migrate-layout": _cmd_migrate_layout,
+    "worktree": _cmd_worktree,
     "start": _cmd_start,
     "brief": _cmd_brief,
     "status": _cmd_status,
+    "scale": _cmd_scale,
     "dispatch": _cmd_dispatch,
     "wait": _cmd_wait,
     "devices": _cmd_devices,
