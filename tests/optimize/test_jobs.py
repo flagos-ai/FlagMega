@@ -16,8 +16,13 @@ from flagmega.optimize import state as state_mod
 GPU0 = {"index": 0, "name": "NVIDIA GeForce RTX 5090"}
 
 
-def test_prepare_builds_the_codex_command(harness, monkeypatch) -> None:
+@pytest.mark.parametrize("sandbox", [None, "", "read-only"])
+def test_prepare_builds_the_codex_command(harness, monkeypatch, sandbox) -> None:
     monkeypatch.delenv("FLAGMEGA_CODEX_BIN", raising=False)
+    if sandbox is None:
+        monkeypatch.delenv("FLAGMEGA_CODEX_SANDBOX", raising=False)
+    else:
+        monkeypatch.setenv("FLAGMEGA_CODEX_SANDBOX", sandbox)
     h = harness()
     job_id = jobs.prepare(
         h.work,
@@ -35,7 +40,8 @@ def test_prepare_builds_the_codex_command(harness, monkeypatch) -> None:
     assert "-m" in document["argv"]
     assert "gpt-6.2-sol" in document["argv"]
     assert "model_reasoning_effort=xhigh" in document["argv"]
-    assert "-s" in document["argv"] and "workspace-write" in document["argv"]
+    assert document["sandbox"] == (sandbox or "danger-full-access")
+    assert document["argv"][document["argv"].index("-s") + 1] == document["sandbox"]
     add_dir = document["argv"].index("--add-dir")
     assert document["argv"][add_dir + 1] == str(jobs.job_dir(h.work, job_id))
     assert document["gpus"] == []

@@ -101,6 +101,13 @@ def require_fusion(node, inputs, *, family=None):
         # is supported by elementwise's coordinate mapper, not by this kernel.
         if expected == "softmax" and any(isinstance(tensor_of(value.type).dtype, VectorType) for value in body.nodes):
             raise CodegenError("Softmax fusion requires scalar element types.")
+    if node.op == "math.vectorized_binary" and any(
+            key in node.attrs for key in ("lhs_pack", "rhs_pack", "result_unpack")):
+        # Packed operand reads use the binary result's lane geometry. A
+        # regrouping cast must keep its own traversal and result buffer.
+        for body in node.attrs.get("post_ops", ()):
+            if body is not None and _coordinate_geometry(body.input_type) != _coordinate_geometry(body.output_type):
+                raise CodegenError("Packed binary PostOps must preserve result lane geometry.")
     vector_axes(node.attrs, tensor_of(raw_type).rank)
     definition = get_definition(node.op)
     inferred = definition.infer_call_type(inputs, node.attrs)
@@ -108,15 +115,16 @@ def require_fusion(node, inputs, *, family=None):
         raise CodegenError("Fused call type disagrees with its semantic boundaries.")
 
 
-def _coordinate_preserving_casts(body):
-    def geometry(kind):
-        tensor = tensor_of(kind)
-        dtype = VectorType(DType.FLOAT32, tensor.dtype.lanes) if isinstance(tensor.dtype, VectorType) else DType.FLOAT32
-        tensor = replace(tensor, dtype=dtype)
-        return replace(kind, tensor=tensor) if isinstance(kind, DistributedType) else tensor
+def _coordinate_geometry(kind):
+    tensor = tensor_of(kind)
+    dtype = VectorType(DType.FLOAT32, tensor.dtype.lanes) if isinstance(tensor.dtype, VectorType) else DType.FLOAT32
+    tensor = replace(tensor, dtype=dtype)
+    return replace(kind, tensor=tensor) if isinstance(kind, DistributedType) else tensor
 
+
+def _coordinate_preserving_casts(body):
     return all(value.op in {"tensors.cast", "ntt.vectorized_cast", 'ftt.vectorized_cast'}
-               and geometry(value.type) == geometry(body.input_type) for value in body.nodes[1:])
+               and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type) for value in body.nodes[1:])
 
 
 def _packed_accumulator_cast(node, inputs):

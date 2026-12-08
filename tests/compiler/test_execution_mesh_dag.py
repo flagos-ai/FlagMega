@@ -20,6 +20,37 @@ from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
 
 
+def test_sm90_splits_single_owner_q6_k_gemv(tmp_path):
+    class Graph(fm.Module):
+        def forward(self):
+            value = self.input('value', fm.tensor_type('float32', (1, 256)), id='value')
+            weight = self.input('weight', fm.tensor_type('uint8', (32, 210)), id='weight')
+            scale = self.input('scale', fm.tensor_type('float32', (32, 1)), id='scale')
+            prefix = fm.F.math.add(value, value, name='prefix')
+            gemv = fm.F.math.block_scaled_matmul(
+                prefix, weight, scale, weight_block_n=1, weight_block_k=256,
+                weight_encoding='Q6_K', name='gemv')
+            tail = fm.F.math.add(gemv, gemv, name='tail')
+            self.function('main', (value, weight, scale), (tail,))
+
+    compiler = Compiler()
+    compiler.target = NvidiaSm90Target().with_placement(fm.Placement((1,), 'x', 'b'))
+    module = compiler.compile(Graph(
+        dialect='nn', stage='imported', entry='main',
+        metadata={'execution_mesh': (1,), 'tokens_per_call': 1}).build()).module
+    fm.verify_module(module)
+    assert len(module.metadata['kernel_program_partition']) == 3
+    package = render_triton_package(module, tmp_path)
+    prefix, gemv, tail = package['kernels']
+    assert gemv['calls'] == ['gemv']
+    assert gemv['grid'] == [4, 1, 1]
+    assert gemv['num_warps'] == 2
+    assert gemv['task_owner_partition']['tasks_per_owner'] == 4
+    assert gemv['program_kind'] == 'ordinary'
+    assert gemv['requires_grid_wide_sync'] is False
+    assert [p['depends_on'] for p in (prefix, gemv, tail)] == [[], [prefix['symbol']], [gemv['symbol']]]
+
+
 def compile_mesh_fork():
 
     class Graph(fm.Module):

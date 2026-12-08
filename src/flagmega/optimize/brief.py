@@ -222,9 +222,11 @@ def build(work_dir: str | Path, now: str | None = None) -> dict[str, Any]:
     if state is None:
         if task_mod.frozen_path(root).is_file():
             state = state_mod.new_state(task_mod.load_frozen(root), now)
-        elif task_mod.task_path(root).is_file():
-            return _inactive(True, "answer the ASK values with the user, then: `flagmega opt init --apply`")
         else:
+            draft = task_mod.task_path(root)
+            if draft.is_file():
+                report = _inactive(True, "answer the ASK values with the user, then: `flagmega opt init --apply`")
+                return {**report, "draft_path": str(draft.relative_to(root))}
             return _inactive(False, "write the task contract: `flagmega opt init`")
 
     policy = gates.policy_of(state)
@@ -276,7 +278,7 @@ def render(report: Mapping[str, Any]) -> str:
     if not report.get("active"):
         lines = ["[flagmega opt] no active optimization task"]
         if report.get("draft"):
-            lines = [f"[flagmega opt] task draft at {task_mod.WORK_DIR_NAME}/{task_mod.TASK_FILE}"]
+            lines = [f"[flagmega opt] task draft at {report['draft_path']}"]
         lines.append(f"next: {report.get('next')}")
         return "\n".join(lines)
 

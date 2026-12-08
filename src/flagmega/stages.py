@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from flagmega.errors import StageError
-from flagmega.ir import IRModule, ProvenanceRecord, verify_module
+from flagmega.ir import IRModule, ProvenanceRecord, logical_type, verify_module
 from flagmega.passes.shape_bucket import bind_shape_buckets
 from flagmega.passes.target_independent import decompose_complex_ops
 from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
@@ -146,13 +146,39 @@ def _propose_distribution(module: IRModule, target: Target) -> IRModule:
     # Direct stage invocation may resume an older ``stats_combined`` Python
     # checkpoint. The grouped pipeline exposes removal and constant outlining
     # separately; direct stage calls need the same search preparation.
-    return target.propose_distribution(_pre_distribution_freeze(module, target))
+    return target.propose_distribution(_prepare_distribution(module, target))
 
 
 def _auto_distribute(module: IRModule, target: Target) -> IRModule:
     if module.stage == "distribution_candidates":
         return target.apply_distribution(module)
-    return target.auto_distribute(_pre_distribution_freeze(module, target))
+    return target.auto_distribute(_prepare_distribution(module, target))
+
+
+def _prepare_distribution(module: IRModule, target: Target) -> IRModule:
+    module = _pre_distribution_freeze(module, target)
+    if (target.codegen_architecture != "sm90"
+            or module.metadata.get("qwen4_decode_abi") != 1
+            or module.metadata.get("tokens_per_call") != 1):
+        return module
+    from flagmega.ir.execution_mesh import with_execution_mesh
+
+    def assign_projection_owner(node):
+        if node.op != "math.block_scaled_matmul" or node.metadata.get("execution_mesh") is not None:
+            return node
+        encoding = node.attrs.get("weight_encoding")
+        if node.id == "logits" and encoding == "Q6_K":
+            node = replace(node, metadata={**node.metadata, "record_distribution_selection": True})
+        elif node.id in {"decode_linear_gguf_0_qkvz", "decode_linear_gguf_5_qkvz"} and encoding == "Q5_K":
+            weight = logical_type(module.node_map[node.inputs[1]].type)
+            if len(weight.shape) != 2 or any(not d.is_fixed for d in weight.shape) or tuple(
+                    d.fixed_value for d in weight.shape) != (12288, 1408):
+                return node
+        else:
+            return node
+        return with_execution_mesh(node, (1,))
+
+    return replace(module, nodes=tuple(map(assign_projection_owner, module.nodes)))
 
 
 def _lower_vectorization_contracts(module: IRModule, _target: Target) -> IRModule:

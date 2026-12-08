@@ -36,10 +36,10 @@ class GatedDeltaNetStateSlice(OpDefinition):
         if set(fields) != {"convolution", "recurrent"}:
             raise IRSchemaError("GatedDeltaNetStateSlice requires convolution/recurrent fields.")
         result = []
-        for name, rank, dtype in (("convolution", 3, DType.BFLOAT16), ("recurrent", 4, DType.FLOAT32)):
+        for name, rank, dtype in (("convolution", 3, {DType.BFLOAT16, DType.FLOAT32}), ("recurrent", 4, {DType.FLOAT32})):
             field = fields[name]
             if (not isinstance(field, TensorType) or field.rank != rank or not isinstance(field.dtype, VectorType)
-                    or field.dtype.elem_type != dtype
+                    or field.dtype.elem_type not in dtype
                     or any(not dim.is_fixed or dim.fixed_value <= 0 for dim in field.shape)):
                 raise IRSchemaError(f"GatedDeltaNetStateSlice {name} requires the static packed state ABI.")
             result.append((name, tensor_type(field.dtype, (1, *field.shape[1:]), layout=field.layout)))

@@ -119,7 +119,7 @@ def record_bench_job(
     """
     state = state_mod.load_state(work) or {}
     job_id = job_id or f"job-{len(state.get('jobs') or {}) + 1}"
-    directory = work / "optimize" / "jobs" / job_id
+    directory = jobs_mod.job_dir(work, job_id)
     directory.mkdir(parents=True, exist_ok=True)
     document: dict[str, Any] = {"command": "bench", "runs": list(runs), "unit": "tokens/s"}
     if timed:
@@ -303,7 +303,7 @@ def record_profile_job(
 
     if job_id is None:
         job_id = record_bench_job(work, [10.0, 10.0], now=now)
-    directory = work / "optimize" / "jobs" / job_id
+    directory = jobs_mod.job_dir(work, job_id)
     path = directory / "profile" / "profile.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     names = [str(name) for name in hotspots] or ["attn"]
@@ -773,7 +773,8 @@ def harness(tmp_path: Path):
         booted["count"] += 1
         work = tmp_path / f"run{booted['count']}"
         manifest = task_document(**overrides)
-        path = task_mod.task_path(work)
+        # Keep these fixtures on the legacy layout to exercise existing runs.
+        path = work / "optimize" / "task.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump(manifest, sort_keys=True), encoding="utf-8")
         task_mod.freeze_task(work)

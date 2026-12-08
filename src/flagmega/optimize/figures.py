@@ -11,7 +11,7 @@ user is always reproducible with ``flagmega opt figures render``.
     collect(work_dir) -> {"snapshot": ..., "figures": [...], "dashboard": ...}
     publish(work_dir, output) -> the same figures copied as a self-contained bundle
 
-Outputs live under ``optimize/figures/``:
+Outputs live in ``figures/`` under the run directory:
 
     snapshots/state-<sha12>.json   the frozen state the sources pin
     sources/<name>.json            figure sources (bound to packaged templates)
@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from flagmega.optimize import gates
+from flagmega.optimize import gates, hook
 from flagmega.optimize import kernel_trace as kernel_trace_mod
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
@@ -919,7 +919,7 @@ def collect(work_dir: str | Path) -> dict[str, Any]:
     }
 
 
-def publish(work_dir: str | Path, output: str | Path) -> dict[str, Any]:
+def publish(work_dir: str | Path, output: str | Path | None = None) -> dict[str, Any]:
     """Collect the run's figures, then copy one self-contained bundle to ``output``.
 
     The bundle keeps the ``sources/<name>.json`` and ``../snapshots/state-*.json``
@@ -929,7 +929,11 @@ def publish(work_dir: str | Path, output: str | Path) -> dict[str, Any]:
     """
 
     root = Path(work_dir)
-    target = Path(output)
+    if output is None:
+        run = task_mod.optimize_dir(root)
+        target = (run if run == root / hook.WORK_DIR_NAME else root) / FIGURES_DIR
+    else:
+        target = Path(output)
     for probe in (target / "sources" / "figure.json", target / "snapshots" / "state.json"):
         if _protected_output(probe):
             raise FigureError("the output would write the run state; figures belong under optimize/figures")

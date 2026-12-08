@@ -1,10 +1,13 @@
 # flagmega-kernel: gdn_recurrent/persistent
+from flagmega.codegen.triton.ggml_quantization import q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
+
 @triton.jit
 def _flagmega_dense_rows(
     source, weight, rows, active,
     K: tl.constexpr, TILE_K: tl.constexpr,
     UNIFORM_ROWS: tl.constexpr = False,
     ENCODING: tl.constexpr = None,
+    Q8_1: tl.constexpr = False,
 ):
     """Dense projections for the value heads touched by one local tile."""
     # Bind a local constexpr: omitted string defaults are raw Python values
@@ -59,7 +62,11 @@ def _flagmega_dense_rows(
                 q = tl.where(group % 2 == 0, packed & 0xF, packed >> 4).to(tl.float32)
                 decoded = d * sc.to(tl.float32) * q - dmin * mn.to(tl.float32)
             source_value = tl.load(source + k, mask=km, other=0.0).to(tl.float32)
+            if Q8_1:
+                source_value = _flagmega_ggml_q8_1_dequantize(source_value, 128)
             accumulator += tl.sum(decoded * source_value, axis=REDUCE_AXIS)
+        if Q8_1:
+            return tl.where(lane_active, accumulator, 0.0)
         return tl.where(lane_active, accumulator.to(tl.bfloat16).to(tl.float32), 0.0)
     accumulator = tl.full(rows.shape, 0, tl.float32)
     compensation = tl.full(rows.shape, 0, tl.float32)
@@ -195,6 +202,7 @@ def _flagmega_gdn_recurrent_local_norm_tile(
     source_offsets, result_offsets, global_values, active,
     VALUE_DIM: tl.constexpr, EPS: tl.constexpr,
     ACCURATE_SILU: tl.constexpr = False,
+    OUTPUT_GATE: tl.constexpr = "silu",
 ):
     """Normalize complete heads after every owner has published core values."""
     value_head = global_values // VALUE_DIM
@@ -214,9 +222,11 @@ def _flagmega_gdn_recurrent_local_norm_tile(
         norm_weight + value_coordinate, mask=active, other=0.0,
     ).to(tl.float32)
     gate = tl.load(z + source_offsets, mask=active, other=0.0).to(tl.float32)
-    if ACCURATE_SILU:
+    if OUTPUT_GATE == "sigmoid":
+        activated = tl.sigmoid(gate)
+    elif ACCURATE_SILU:
         activated = gate / (1.0 + libdevice.exp(-gate))
     else:
         activated = _flagmega_silu(gate)
     result = core * inverse_rms * norm * activated
-    tl.store(destination + result_offsets, result.to(tl.bfloat16), mask=active)
+    tl.store(destination + result_offsets, result, mask=active)

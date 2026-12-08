@@ -157,7 +157,7 @@ class DsaPagedAttention(OpDefinition):
             selected_values = values[indices]
             scores = context.torch.einsum("hd,shd->hs", query.float(), selected_keys.float()) * float(node.attrs["scale"])
             probabilities = context.torch.softmax(scores, dim=-1, dtype=context.torch.float32).to(dtype=query.dtype)
-            results.append(context.torch.einsum("hs,shd->hd", probabilities, selected_values))
+            results.append(context.torch.einsum("hs,shd->hd", probabilities, selected_values.to(probabilities.dtype)))
         result = context.torch.stack(results)
         result = from_seq_head_dim(result, tuple(node.attrs["layout"]))
         if isinstance(query_type.dtype, VectorType):

@@ -110,6 +110,7 @@ def {{ call.symbol }}__consumer({{ (call.pipeline_consumer_parameters + (call.si
             {{ call.z }}, {{ call.result }}, {{ call.norm_weight }}, {{ call.core_scratch }},
             {{ call.z_offset }}, {{ call.result_offset }}, global_values,
             recurrent_norm_mask, {{ call.value_dim }}, {{ call.epsilon }},
-            ACCURATE_SILU={{ call.accurate_norm_silu | default(false) }})
+            ACCURATE_SILU={{ call.accurate_norm_silu | default(false) }},
+            OUTPUT_GATE="{{ call.output_gate | default('silu') }}")
 {% endif %}
 {% endfor %}

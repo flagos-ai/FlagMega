@@ -141,6 +141,8 @@ def _literal_assignment(path: Path, name: str) -> Any:
 def _program_declarations(
     artifact: Path,
     records: Any,
+    *,
+    single_program: bool = False,
 ) -> tuple[dict[str, Mapping[str, Any]], Mapping[str, Any] | None]:
     invocations: dict[str, Mapping[str, Any]] = {}
     execution: Mapping[str, Any] | None = None
@@ -150,8 +152,11 @@ def _program_declarations(
         source = artifact / record["source"]
         declared = _literal_assignment(source, PROGRAM_INVOCATIONS)
         for entry in declared if isinstance(declared, (list, tuple)) else ():
-            if isinstance(entry, Mapping) and isinstance(entry.get("entry_symbol"), str):
-                invocations[entry["entry_symbol"]] = entry
+            if not isinstance(entry, Mapping):
+                continue
+            symbol = entry.get("entry_symbol", entry.get("symbol") if single_program else None)
+            if isinstance(symbol, str):
+                invocations[symbol] = entry
         if execution is None:
             declared_execution = _literal_assignment(source, PROGRAM_EXECUTION)
             if isinstance(declared_execution, Mapping):
@@ -188,6 +193,41 @@ def _function_index(execution: Mapping[str, Any] | None) -> tuple[tuple[str, ...
     return tuple(functions), by_entry
 
 
+def _single_program_events(codegen: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+    """Walk the generated schedule of an entry and its device callees."""
+
+    definitions = codegen.get("device_functions")
+    schedules = {
+        record["function"]: record["schedule"]
+        for record in definitions if isinstance(record, Mapping)
+        and isinstance(record.get("function"), str) and isinstance(record.get("schedule"), Mapping)
+    } if isinstance(definitions, (list, tuple)) else {}
+    events: list[Mapping[str, Any]] = []
+
+    def visit(local_events: Any) -> None:
+        for event in local_events if isinstance(local_events, (list, tuple)) else ():
+            if not isinstance(event, Mapping):
+                continue
+            events.append(event)
+            if event.get("kind") == "loop":
+                visit(event.get("events"))
+            elif event.get("kind") == "function_call" and isinstance(event.get("callee"), str):
+                schedule = schedules.pop(event["callee"], None)
+                if schedule is not None:
+                    visit_schedule(schedule)
+
+    def visit_schedule(schedule: Mapping[str, Any]) -> None:
+        for key in ("consumer_events", "producer_events", "auxiliary_events"):
+            visit(schedule.get(key, ()))
+
+    visit(codegen.get("entry_events", ()))
+    if isinstance(pipeline := codegen.get("pipeline_schedule"), Mapping):
+        # The entry events already contain the pipeline's consumer events.
+        for key in ("producer_events", "auxiliary_events"):
+            visit(pipeline.get(key, ()))
+    return tuple(events)
+
+
 def collect_artifact_facts(
     path: str | Path,
     *,
@@ -203,8 +243,9 @@ def collect_artifact_facts(
     if not isinstance(codegen, Mapping):
         raise ArtifactError("Executable artifact records no codegen descriptor to analyze.")
     records = codegen.get("kernels")
-    if not isinstance(records, (list, tuple)) or not records:
+    if records is not None and not isinstance(records, (list, tuple)):
         raise ArtifactError("Executable artifact records no kernels to analyze.")
+    single_program = not records
 
     dispatches: dict[str, tuple[str | None, str | None]] = {}
     for definition in module.kernel_definitions:
@@ -225,11 +266,39 @@ def collect_artifact_facts(
             None if lowered_from is None else str(lowered_from),
         )
 
-    invocations, execution = _program_declarations(artifact, codegen.get("program_sources"))
+    invocations, execution = _program_declarations(
+        artifact, codegen.get("program_sources"), single_program=single_program)
     declared_execution = codegen.get("program_execution")
     if isinstance(declared_execution, Mapping):
         execution = declared_execution
     functions, functions_by_entry = _function_index(execution)
+
+    if single_program:
+        symbol = codegen.get("symbol")
+        sources = codegen.get("program_sources", ())
+        aliases = codegen.get("program_entry_aliases", {})
+        if (
+            not isinstance(symbol, str)
+            or not symbol
+            or not codegen.get("grid")
+            or (sources and symbol not in aliases and not any(symbol in source["symbols"] for source in sources))
+        ):
+            raise ArtifactError("Executable artifact records no kernels to analyze.")
+        events = _single_program_events(codegen)
+        record = dict(codegen, entry_symbol=symbol)
+        record.setdefault("calls", tuple(dict.fromkeys(
+            event["call"] for event in events
+            if event.get("kind") in {"tir.kernel_call", "pipeline_kernel_call"} and isinstance(event.get("call"), str)
+        )))
+        record.setdefault("requires_grid_wide_sync", any(
+            (event.get("kind") == "barrier" and event.get("scope") in {"grid", "device"})
+            or (event.get("barrier_before") and event.get("barrier_scope") in {"grid", "device"})
+            for event in events
+        ))
+        records = (record,)
+        if not functions:
+            functions = (module.entry,)
+            functions_by_entry[symbol] = [module.entry]
 
     grouped: dict[str, list[Mapping[str, Any]]] = {}
     for record in records:
@@ -238,6 +307,8 @@ def collect_artifact_facts(
         symbol = record.get("entry_symbol") or record.get("symbol")
         if isinstance(symbol, str) and symbol:
             grouped.setdefault(symbol, []).append(record)
+    if not grouped:
+        raise ArtifactError("Executable artifact records no kernels to analyze.")
 
     kernels: list[KernelFact] = []
     semantic_ops: dict[str, int] = {}
@@ -247,11 +318,16 @@ def collect_artifact_facts(
         raw_calls = declaration.get("calls") or launches[0].get("calls") or ()
         calls: list[CallFact] = []
         for name in raw_calls:
-            callee, lowered_from = calls_by_node.get(str(name), (None, None))
-            if callee is None and "." in str(name):
+            node_id = str(name)
+            callee, lowered_from = calls_by_node.get(node_id, (None, None))
+            if callee is None and single_program and "::" in node_id:
+                # Inlined calls include the caller path in generated events.
+                node_id = node_id.rsplit("::", 1)[-1]
+                callee, lowered_from = calls_by_node.get(node_id, (None, None))
+            if callee is None and "." in node_id:
                 # Variant-qualified call sites (for example a split recurrent
                 # kernel's ``core`` program) share their base call node.
-                callee, lowered_from = calls_by_node.get(str(name).rsplit(".", 1)[0], (None, None))
+                callee, lowered_from = calls_by_node.get(node_id.rsplit(".", 1)[0], (None, None))
             semantic_op, semantic_candidate = dispatches.get(callee, (None, None)) if callee else (None, None)
             calls.append(
                 CallFact(

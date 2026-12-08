@@ -155,6 +155,9 @@ class FttDistributionPolicy:
                     "nn.kda_recurrent_core",
                     "nn.kda_gated_recurrent_core",
                     "nn.kda_gated_step",
+                    "nn.qsa_indexer",
+                    "nn.ple_gate",
+                    "nn.ple_short_conv",
                     "nn.dsa_indexer",
                     "nn.dsa_paged_attention",
                     "nn.mla_projection",
@@ -256,6 +259,7 @@ def lower_vectorization_contracts(module: IRModule) -> IRModule:
     # constructed directly and carry no vectorization provenance.
     pending = [
         node.id for node in module.nodes if node.op in native_vector_ops
+        or (node.op == "math.block_scaled_matmul" and node.attrs.get("weight_encoding") is not None)
         or vectorization_root(node) in native_vector_roots
         or node.id in native_vector_roots and node.metadata.get("vectorized_from") is not None
         or (

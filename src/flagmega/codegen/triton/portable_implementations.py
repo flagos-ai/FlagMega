@@ -177,6 +177,13 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
             requires=("cooperative_grid", "grid_sync"),
             facts={**portable, "internal_grid_barriers": 1},
         ),
+        TritonImplementation("tir.qsa_indexer.decode", "qsa_indexer", "decode", {"groups_per_tile": 2},
+                             {"mode": "decode"}, requires=("cooperative_grid", "grid_sync"),
+                             facts={**portable, "internal_grid_barriers": 2}),
+        TritonImplementation("tir.ple_short_conv.decode", "ple_short_conv", "decode", {},
+                             {"mode": "decode"}, facts=portable),
+        TritonImplementation("tir.ple_gate.decode", "ple_gate", "decode", {},
+                             {"mode": "decode"}, facts=portable),
         TritonImplementation(
             "tir.dsa_indexer.decode",
             "dsa_indexer",
@@ -323,6 +330,9 @@ def portable_attention_preferences() -> Mapping[str, tuple[str, ...]]:
         # which is what batch-one decode serves. The rest are ordered so a
         # target that filters out earlier entries still lands on a legal tile.
         "update_paged_attention_kv_cache_pair": ("tir.update_paged_attention_kv_cache_pair.decode",),
+        "qsa_indexer": ("tir.qsa_indexer.decode",),
+        "ple_gate": ("tir.ple_gate.decode",),
+        "ple_short_conv": ("tir.ple_short_conv.decode",),
         "dsa_indexer": ("tir.dsa_indexer.decode",),
         "dsa_paged_attention": ("tir.dsa_paged_attention.decode",),
         "paged_attention_partial": (

@@ -9,6 +9,9 @@ from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
 from flagmega.ir.ops.nn.delta_rule_log_prefix import DeltaRuleLogPrefix
 from flagmega.ir.ops.nn.dense_matmul_glu import DenseMatMulGlu
 from flagmega.ir.ops.nn._dsa_indexer_state import DsaIndexerState, DsaIndexerStateConfig
+from flagmega.ir.ops.nn.ple import PleGate, PleShortConv
+from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
+from flagmega.ir.ops.nn.qwen4_hc_pre import Qwen4HcPre
 from flagmega.ir.ops.nn.dsa_indexer import DsaIndexer
 from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
 from flagmega.ir.ops.nn.embedding import Embedding

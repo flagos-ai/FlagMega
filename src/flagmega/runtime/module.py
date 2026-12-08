@@ -2406,6 +2406,9 @@ def tir_runtime_type(ir_module):
     was generated in. See ``runtime/cpp_module.py``.
     """
 
+    if ir_module.metadata.get("qwen4_decode_abi") == 1:
+        from flagmega.runtime.qwen4 import GeneratedQwen4DecodeModule
+        return GeneratedQwen4DecodeModule
     if ir_module.metadata.get("expert_bank") is not None:
         return GeneratedTirCallGraphModule
     function = ir_module.function_map[ir_module.entry]

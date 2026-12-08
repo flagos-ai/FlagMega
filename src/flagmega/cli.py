@@ -33,6 +33,7 @@ from flagmega.errors import (
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module
 from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
 from flagmega.optimize import cli as _optimize_cli
+from flagmega.optimize import stage_ir
 from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
@@ -122,6 +123,7 @@ def _parser() -> argparse.ArgumentParser:
     compile_rdata_cache = compile_command.add_mutually_exclusive_group()
     compile_rdata_cache.add_argument("--rdata-cache-dir")
     compile_rdata_cache.add_argument("--no-rdata-cache", action="store_true")
+    _stage_evidence_option(compile_command)
     _compiler_options(compile_command)
 
     for name in ("resume", "replay"):
@@ -136,6 +138,7 @@ def _parser() -> argparse.ArgumentParser:
         rdata_cache = command.add_mutually_exclusive_group()
         rdata_cache.add_argument("--rdata-cache-dir")
         rdata_cache.add_argument("--no-rdata-cache", action="store_true")
+        _stage_evidence_option(command)
         _compiler_options(command)
 
     analyze = subparsers.add_parser(
@@ -185,6 +188,14 @@ def _parser() -> argparse.ArgumentParser:
 
 def _json_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", dest="json_output")
+
+
+def _stage_evidence_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--dump-stages", metavar="all|none|STAGE,...",
+        help="Keep all or selected IR stage boundaries in the opt job directory, or disable capture with 'none'. "
+        "Executable builds in a job capture distribution and bufferized TIR boundaries by default.",
+    )
 
 
 def _codegen_option(parser: argparse.ArgumentParser) -> None:
@@ -415,28 +426,35 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
         if (args.command == "compile" and args.input is not None and args.numerical_profile is not None
                 and args.numerical_profile != source.metadata.get("numerical_contract", "nncase")):
             raise IRSchemaError("--numerical-profile does not match the saved IR; select the contract at import.")
-        result = compiler.compile(source, stop_after=args.stop_after)
-        checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
-            args, "checkpoint", None))
-        checkpoint = None if checkpoint_path is None else checkpoint_from_path(checkpoint_path)
-        integrity_report = getattr(args, "checkpoint_integrity_report", None)
-        if integrity_report is not None:
-            if not isinstance(checkpoint, DirectoryCheckpoint):
-                raise CheckpointError("Checkpoint integrity reports require a safetensors directory.")
-            checkpoint.attach_integrity_report(integrity_report)
-        rdata_cache_dir = _rdata_cache_dir(args, checkpoint)
-        artifact = write_artifact(
-            result.module,
-            args.output,
-            target=args.target,
-            checkpoint=checkpoint,
-            emit_executable=bool(getattr(args, "emit_executable", False)),
-            codegen_backend=args.codegen_backend,
-            cpp_max_registers=args.cpp_max_registers,
-            cpp_operator_profile=args.cpp_operator_profile,
-            dumper=compiler.diagnostics.dumper,
-            rdata_cache_dir=rdata_cache_dir,
-        )
+        evidence = None
+        with stage_ir.capture(args.dump_stages, executable=args.emit_executable) as capture:
+            result = compiler.compile(source, stop_after=args.stop_after,
+                                      on_boundary=capture.record if capture is not None else None)
+            if capture is not None:
+                capture.check_requested()
+            checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
+                args, "checkpoint", None))
+            checkpoint = None if checkpoint_path is None else checkpoint_from_path(checkpoint_path)
+            integrity_report = getattr(args, "checkpoint_integrity_report", None)
+            if integrity_report is not None:
+                if not isinstance(checkpoint, DirectoryCheckpoint):
+                    raise CheckpointError("Checkpoint integrity reports require a safetensors directory.")
+                checkpoint.attach_integrity_report(integrity_report)
+            rdata_cache_dir = _rdata_cache_dir(args, checkpoint)
+            artifact = write_artifact(
+                result.module,
+                args.output,
+                target=args.target,
+                checkpoint=checkpoint,
+                emit_executable=args.emit_executable,
+                codegen_backend=args.codegen_backend,
+                cpp_max_registers=args.cpp_max_registers,
+                cpp_operator_profile=args.cpp_operator_profile,
+                dumper=compiler.diagnostics.dumper,
+                rdata_cache_dir=rdata_cache_dir,
+            )
+            if capture is not None:
+                evidence = capture.publish(artifact)
         return _ok(
             args.command,
             input_semantic_hash=source.semantic_hash,
@@ -446,6 +464,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             reports=[report.to_data() for report in result.reports],
             dump_flags=dump_flags_text(compiler.options.effective_dump_flags),
             rdata_cache_dir=(None if rdata_cache_dir is None else str(rdata_cache_dir)),
+            **({"stage_evidence": str(evidence)} if evidence is not None else {}),
         )
     if args.command == "analyze":
         return _run_analyze(args)
@@ -493,7 +512,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                     runtime.prepare(step_inputs[0], state, output=output)
                     for input_ids in step_inputs:
                         runtime.run_into(output, input_ids, state)
-                elif result_kind == "composite_logits_token_state":
+                elif result_kind in {"composite_logits_token_state", "qwen4_logits_token_state"}:
                     output, next_token = runtime.create_outputs()
                     runtime.prepare(
                         step_inputs[0], state, logits=output, next_token=next_token)
@@ -524,6 +543,17 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                         "hidden": output.detach().cpu(),
                         "convolution_state": state.convolution.detach().cpu(),
                         "recurrent_state": state.recurrent.detach().cpu(),
+                    }
+                elif result_kind == "qwen4_logits_token_state":
+                    serialized_output = {
+                        "logits": output.detach().cpu(),
+                        "next_token": next_token.detach().cpu(),
+                        "convolution_state": state.gdn.convolution.detach().cpu(),
+                        "recurrent_state": state.gdn.recurrent.detach().cpu(),
+                        "kv_caches": state.paged.kv_caches.detach().cpu(),
+                        "index_caches": state.index.kv_caches.detach().cpu(),
+                        "ple_history": tuple(value.detach().cpu() for value in state.history),
+                        "seq_lens": state.paged.seq_lens.detach().cpu(),
                     }
                 elif result_kind == "composite_logits_token_state":
                     serialized_output = {

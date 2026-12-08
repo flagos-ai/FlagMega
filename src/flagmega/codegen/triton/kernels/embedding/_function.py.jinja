@@ -15,27 +15,33 @@ def {{ call.symbol }}({{ call.signature }}):
     for local_start in tl.range(0, {{ call.local_capacity }}, {{ call.tile }}):
         local_offsets = local_start + tl.arange(0, {{ call.tile }})
         local_mask = local_offsets < ({{ call.active }})
-{% if call.weight_encoding == "Q8_0" %}
+{% if call.weight_encoding == "IQ4_NL" %}
+        value = _flagmega_iq4_nl_embedding(
+            {{ call.weight }} + ({{ call.native_weight_row_offset }}),
+            {{ call.global_feature }}, local_mask, {{ call.native_value_type }},
+        )
+{% elif call.weight_encoding == "Q8_0" %}
         value = _flagmega_q8_0_embedding(
             {{ call.weight }} + ({{ call.native_weight_row_offset }}),
             {{ call.global_feature }},
             local_mask & (token_id >= 0) & (token_id < {{ call.vocab_size }}),
+            {{ call.native_value_type }},
         )
 {% elif call.weight_encoding in ("IQ4_XS", "Q4_K") %}
 {% if call.weight_encoding == "IQ4_XS" %}
         value = _flagmega_iq4_xs_embedding(
 {% if call.native_weight_row_offset is defined and call.native_weight_row_offset is not none %}
-            {{ call.weight }} + ({{ call.native_weight_row_offset }}), 0, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }},
+            {{ call.weight }} + ({{ call.native_weight_row_offset }}), 0, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% else %}
-            {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }},
+            {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% endif %}
         )
 {% else %}
         value = _flagmega_q4_k_embedding(
 {% if call.native_weight_row_offset is defined and call.native_weight_row_offset is not none %}
-            {{ call.weight }} + ({{ call.native_weight_row_offset }}), 0, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }},
+            {{ call.weight }} + ({{ call.native_weight_row_offset }}), 0, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% else %}
-            {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }},
+            {{ call.weight }}, token_id, {{ call.global_feature }}, local_mask, {{ call.weight_hidden }}, {{ call.native_value_type }},
 {% endif %}
         )
 {% endif %}
@@ -43,13 +49,13 @@ def {{ call.symbol }}({{ call.signature }}):
         value = tl.load(
             {{ call.weight }} + ({{ call.weight_offset }}),
             mask=local_mask,
-            other=0.0,
-        ).to(tl.bfloat16)
+            other=0,
+        ).to({{ "tl.uint8" if call.weight_scalar_dtype == "tl.uint8" else "tl.bfloat16" }})
 {% endif %}
         if {{ call.padding_idx }} >= 0:
             value = tl.where(
                 token_id == {{ call.padding_idx }}, 0.0, value,
-            ).to(tl.bfloat16)
+            ).to(value.dtype)
 {% for line in call.fusion_post_lines | default(()) %}
         {{ line }}
 {% endfor %}

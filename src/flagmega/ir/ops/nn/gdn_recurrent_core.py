@@ -52,9 +52,11 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
     round_core = attribute_parameter(default=False)
     gate_math_mode = attribute_parameter(default="accurate")
     norm_math_mode = attribute_parameter(default="fast")
+    output_gate = attribute_parameter(default="silu")
     b_weight_encoding = attribute_parameter(default=None)
     a_weight_encoding = attribute_parameter(default=None)
     value_head_order = attribute_parameter(default="grouped")
+    packed_projection_q8_1 = attribute_parameter(default=False)
     phase_plan = attribute_parameter(default=None)
 
     @classmethod
@@ -93,6 +95,10 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             raise IRSchemaError("GatedDeltaNetRecurrentCore norm_math_mode must be fast or accurate.")
         if attrs["norm_math_mode"] != "fast":
             values["norm_math_mode"] = attrs["norm_math_mode"]
+        if attrs["output_gate"] not in ("silu", "sigmoid"):
+            raise IRSchemaError("GDN output_gate must be silu or sigmoid.")
+        if attrs["output_gate"] != "silu":
+            values["output_gate"] = attrs["output_gate"]
         for name in ("b_weight_encoding", "a_weight_encoding"):
             value = attrs.get(name)
             if value is not None and not isinstance(value, str):
@@ -104,6 +110,10 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             raise IRSchemaError("GatedDeltaNetRecurrentCore value_head_order must be grouped or tiled.")
         if head_order != "grouped":
             values["value_head_order"] = head_order
+        if type(attrs["packed_projection_q8_1"]) is not bool:
+            raise IRSchemaError("GDN packed_projection_q8_1 must be a boolean.")
+        if attrs["packed_projection_q8_1"]:
+            values["packed_projection_q8_1"] = True
         if attrs.get("phase_plan") is not None:
             from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan
             values["phase_plan"] = validate_phase_plan(attrs["phase_plan"])
@@ -260,9 +270,13 @@ def gated_delta_net_recurrent_core(
     if int(qkv.shape[-1]) != conv_dim or int(z.shape[-1]) != value_dim:
         raise EvaluationError("GatedDeltaNet recurrent QKV/Z dimensions do not match attributes.")
     recurrent_state = state.recurrent_layer(0).float()
+    from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
     from flagmega.ir.ops.math._quantized import native_linear
     def project(weight, encoding):
         if encoding is not None:
+            if attrs.get("packed_projection_q8_1", False):
+                return native_linear(ggml_q8_1_dequantize(projection_input), weight, encoding,
+                                     output_dtype=torch.float32)
             return native_linear(projection_input, weight, encoding, output_dtype=projection_input.dtype)
         return torch.matmul(projection_input, weight.to(projection_input.dtype).transpose(0, 1))
     b_projection = project(b_weight, attrs.get("b_weight_encoding"))
@@ -307,7 +321,9 @@ def gated_delta_net_recurrent_core(
             core = core.to(z.dtype).float()
         inverse_rms = torch.rsqrt(core.pow(2).mean(dim=-1, keepdim=True) + epsilon)
         normalized = core * inverse_rms * norm_weight.float()
-        gate = torch.nn.functional.silu(z[token].float().reshape(num_value_heads, value_head_dim))
+        gate_input = z[token].float().reshape(num_value_heads, value_head_dim)
+        gate = (torch.sigmoid(gate_input) if attrs.get("output_gate", "silu") == "sigmoid"
+                else torch.nn.functional.silu(gate_input))
         outputs.append((normalized * gate).reshape(1, value_dim).to(dtype=z.dtype))
     state.update_recurrent_layer(recurrent_state, 0)
     return torch.cat(outputs, dim=0), state

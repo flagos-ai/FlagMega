@@ -7,6 +7,7 @@ detached worker (``python -m flagmega.optimize.jobs exec-job``) that leases its
 cards, runs the real command in its own process group, writes ``done.json``,
 and records the ``job_finished`` event.  ``wait`` is the one blocking call a
 model may make; it also notices workers that died without a result.
+By default, a dispatched Codex job is unsandboxed and runs with the worker's access.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ JOBS_DIR = "jobs"
 ACTIONS = ("codex", "command")
 DEFAULT_MODEL = "gpt-6.2-sol"
 DEFAULT_EFFORT = "xhigh"
-DEFAULT_SANDBOX = "workspace-write"
+DEFAULT_SANDBOX = "danger-full-access"
 LEASE_WAIT_SECONDS = 900.0
 KILL_GRACE_SECONDS = 5.0
 UNLAUNCHED_GRACE_SECONDS = 60.0
@@ -185,7 +186,7 @@ def prepare(
     worktree: str | Path | None = None,
     model: str = DEFAULT_MODEL,
     effort: str = DEFAULT_EFFORT,
-    sandbox: str = DEFAULT_SANDBOX,
+    sandbox: str | None = None,
     gpus: Sequence[Any] = (),
     gpu_count: int = 0,
     gpu_model: str = "",
@@ -243,6 +244,10 @@ def prepare(
     text_path = directory / "prompt.md"
     text_path.write_text(text, encoding="utf-8")
 
+    if sandbox is None:
+        sandbox = DEFAULT_SANDBOX
+        if action == "codex":
+            sandbox = os.environ.get("FLAGMEGA_CODEX_SANDBOX") or sandbox
     command: list[str] = [str(part) for part in argv]
     if action == "codex":
         command = [

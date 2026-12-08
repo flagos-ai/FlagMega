@@ -35,6 +35,7 @@ from typing import Any, Iterable, Mapping
 WORK_ENV = "FLAGMEGA_OPT_WORK_DIR"
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 PYTHON_ENV = "FLAGMEGA_PYTHON"
+LOCAL_DIR_NAME = ".local"
 WORK_DIR_NAME = "optimize"
 WAITERS_DIR = ".waiters"
 POINTER_FILE = ".claude/flagmega-opt.json"
@@ -63,7 +64,7 @@ CONTRACT = (
 
 MIN_WAIT_TIMEOUT_SECONDS = 60.0
 
-#: Paths only ``flagmega opt`` and its job workers may write.
+#: Match both run layouts by their shared ``optimize/`` component.
 _PROTECTED = re.compile(r"(^|/)optimize/((state|jobs)(/|$)|task\.frozen\.(yaml|sha256)$)")
 _OPTIMIZE_ROOT = re.compile(r"(^|/)optimize/?$")
 _PROTECTED_TEXT = re.compile(r"optimize/(state|jobs)\b|optimize/task\.frozen\.")
@@ -87,9 +88,24 @@ _COPIERS = {"cp", "install", "ln", "rsync"}
 # discovery
 
 
+def optimize_dir(work: Path) -> Path:
+    """Resolve the run directory, preserving legacy runs even without a draft."""
+
+    legacy = work / WORK_DIR_NAME
+    if (legacy / "task.yaml").is_file() or (legacy / "state").exists():
+        return legacy
+    return work / LOCAL_DIR_NAME / WORK_DIR_NAME
+
+
 def _has_task(directory: Path) -> bool:
-    candidate = directory / WORK_DIR_NAME
-    return (candidate / "task.yaml").is_file() or (candidate / "state" / "run.json").is_file()
+    legacy = directory / WORK_DIR_NAME
+    if (legacy / "task.yaml").is_file():
+        return True
+    legacy_state = legacy / "state"
+    if legacy_state.exists():
+        return (legacy_state / "run.json").is_file()
+    local = directory / LOCAL_DIR_NAME / WORK_DIR_NAME
+    return (local / "task.yaml").is_file() or (local / "state" / "run.json").is_file()
 
 
 def _read_project_pointer(project: Path) -> Path | None:
@@ -142,7 +158,7 @@ def read_state(work: Path) -> dict[str, Any] | None:
     on any exception, so a broken state never blocks the session.
     """
 
-    path = work / WORK_DIR_NAME / "state" / "run.json"
+    path = optimize_dir(work) / "state" / "run.json"
     if not path.is_file():
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -161,7 +177,7 @@ def is_active(work: Path | None, state: Mapping[str, Any] | None) -> bool:
     if work is None:
         return False
     if state is None:
-        return (work / WORK_DIR_NAME / "task.frozen.yaml").is_file()
+        return (optimize_dir(work) / "task.frozen.yaml").is_file()
     return not (state.get("phase") == "DONE" and state.get("report"))
 
 
@@ -174,7 +190,7 @@ def running_jobs(state: Mapping[str, Any] | None) -> list[str]:
 
 
 def waiters_dir(work: Path) -> Path:
-    return work / WORK_DIR_NAME / "jobs" / WAITERS_DIR
+    return optimize_dir(work) / "jobs" / WAITERS_DIR
 
 
 def process_start(pid: int) -> int | None:
@@ -402,15 +418,12 @@ def _inside_state(path_text: str, work: Path, cwd: str | None = None) -> bool:
     if not path_text:
         return False
     path = _resolve_target(path_text, cwd)
-    optimize = (work / WORK_DIR_NAME).resolve()
-    if path in {optimize / "task.frozen.yaml", optimize / "task.frozen.sha256"}:
-        return True
-    for protected in (optimize / "state", optimize / "jobs"):
-        try:
-            path.relative_to(protected)
-        except ValueError:
-            continue
-        return True
+    for run_root in (work, work / LOCAL_DIR_NAME):
+        optimize = (run_root / WORK_DIR_NAME).resolve()
+        if path in {optimize / "task.frozen.yaml", optimize / "task.frozen.sha256"}:
+            return True
+        if path.is_relative_to(optimize / "state") or path.is_relative_to(optimize / "jobs"):
+            return True
     return False
 
 

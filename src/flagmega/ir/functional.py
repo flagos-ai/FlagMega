@@ -47,6 +47,9 @@ from flagmega.ir.ops.nn.delta_rule_coefficients import DeltaRuleCoefficients
 from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
 from flagmega.ir.ops.nn.delta_rule_log_prefix import DeltaRuleLogPrefix
 from flagmega.ir.ops.nn.dense_matmul_glu import DenseMatMulGlu
+from flagmega.ir.ops.nn.ple import PleGate, PleShortConv
+from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
+from flagmega.ir.ops.nn.qwen4_hc_pre import Qwen4HcPre
 from flagmega.ir.ops.nn.dsa_indexer import DsaIndexer
 from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
 from flagmega.ir.ops.nn.embedding import Embedding
@@ -1566,6 +1569,41 @@ class _nn:
             slots, state, layer_id, advance_sequence, layout=layout, shared_kv=shared_kv, name=name, metadata=metadata)
 
     @staticmethod
+    @_op_function(QsaIndexer)
+    def qsa_indexer(query: Node, state: Node, layer_id: Node, key_norm: Node, *, compress_ratio: int,
+                    token_budget: int, rotary_dim: int, theta: float, epsilon: float,
+                    name: str | None = None, metadata: Metadata = None) -> Node:
+        return QsaIndexer.construct(query, state, layer_id, key_norm, compress_ratio=compress_ratio,
+                                    token_budget=token_budget, rotary_dim=rotary_dim, theta=theta,
+                                    epsilon=epsilon, name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(PleGate)
+    def ple_gate(value: Node, *, name: str | None = None, metadata: Metadata = None) -> Node:
+        return PleGate.construct(value, name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(PleShortConv)
+    def ple_short_conv(value: Node, history: Node, weight: Node, *, dilation: int,
+                       name: str | None = None, metadata: Metadata = None) -> Node:
+        return PleShortConv.construct(value, history, weight, dilation=dilation, name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(Qwen4HcPre)
+    def qwen4_hc_pre(streams: Node, norm_weight: Node, down_weight: Node, up_weight: Node,
+                     injection_weight: Node | None, *, hc_count: int, epsilon: float, stream_scale: float,
+                     mix_product_cast_dtype: DType | str, collapsed_dtype: DType | str, injection_scale: float,
+                     name: str | None = None, metadata: Metadata = None) -> Node:
+        """Collapse Qwen4 streams with explicit rounding and optional injection."""
+        if injection_weight is None:
+            injection_weight = NoneValue.construct()
+        return Qwen4HcPre.construct(
+            streams, norm_weight, down_weight, up_weight, injection_weight, hc_count=hc_count,
+            epsilon=epsilon, stream_scale=stream_scale, mix_product_cast_dtype=mix_product_cast_dtype,
+            collapsed_dtype=collapsed_dtype, injection_scale=injection_scale, name=name, metadata=metadata,
+        )
+
+    @staticmethod
     @_op_function(DsaPagedAttention)
     def dsa_paged_attention(q: Node, topk: Node, state: Node, layer_id: Node, *, scale: float,
                             layout: tuple[str, ...], hidden_size: int, lanes: int = 8,
@@ -1781,9 +1819,11 @@ class _nn:
         round_core: bool = False,
         gate_math_mode: str = "accurate",
         norm_math_mode: str = "fast",
+        output_gate: str = "silu",
         b_weight_encoding: str | None = None,
         a_weight_encoding: str | None = None,
         value_head_order: str = "grouped",
+        packed_projection_q8_1: bool = False,
         phase_plan: Mapping[str, object] | None = None,
         name: str | None = None,
         metadata: Metadata = None,
@@ -1812,9 +1852,11 @@ class _nn:
             round_core=round_core,
             gate_math_mode=gate_math_mode,
             norm_math_mode=norm_math_mode,
+            output_gate=output_gate,
             b_weight_encoding=b_weight_encoding,
             a_weight_encoding=a_weight_encoding,
             value_head_order=value_head_order,
+            packed_projection_q8_1=packed_projection_q8_1,
             phase_plan=phase_plan,
             name=name,
             metadata=metadata,

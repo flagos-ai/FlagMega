@@ -23,6 +23,9 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.rope",
         "nn.update_paged_attention_kv_cache",
         "nn.update_paged_attention_kv_cache_pair",
+        "nn.qsa_indexer",
+        "nn.ple_gate",
+        "nn.ple_short_conv",
         "nn.dsa_indexer",
         "nn.dsa_paged_attention",
         "ftt.vectorized_rope", 'ntt.vectorized_rope'})

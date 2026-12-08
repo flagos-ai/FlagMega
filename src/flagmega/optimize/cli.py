@@ -29,6 +29,7 @@ from flagmega.optimize import brief as brief_mod
 from flagmega.optimize import clock, evidence as evidence_mod, figures as figures_mod, gates, hook, jobs, resources
 from flagmega.optimize import kernel_trace as kernel_trace_mod
 from flagmega.optimize import profile as profile_mod
+from flagmega.optimize import stage_ir
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
 from flagmega.optimize.errors import (
@@ -105,7 +106,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
 
     subparsers = parser.add_subparsers(dest="opt_command", required=True)
 
-    init = subparsers.add_parser("init", help="Write or apply the optimization task contract")
+    init = subparsers.add_parser("init", help="Set up a work directory and draft or freeze its task contract")
     init.add_argument("--work-dir", help="The work directory (default: $FLAGMEGA_OPT_WORK_DIR, else the cwd)")
     init.add_argument("--answers", help="JSON object merged into the draft (`@file` reads a file)")
     init.add_argument("--apply", action="store_true", help="Freeze the answered contract")
@@ -442,10 +443,12 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     render.add_argument("--output", help="The SVG to write (default: <source name>.svg beside sources/)")
     _json_option(render)
     publish = figures_subparsers.add_parser(
-        "publish", help="Collect the run's figures and copy a self-contained bundle to --output"
+        "publish", help="Collect the run's figures and publish a self-contained bundle"
     )
     publish.add_argument("--work-dir")
-    publish.add_argument("--output", required=True, help="The directory to write the sources, pinned state and SVGs into")
+    publish.add_argument(
+        "--output", help="Bundle directory (defaults to figures/ in the work directory, or optimize/figures/ for legacy runs)"
+    )
     _json_option(publish)
 
     check = subparsers.add_parser("check", help="Dry-run an action without recording it")
@@ -632,7 +635,11 @@ def _emit(args: argparse.Namespace, data: dict[str, Any], lines: list[str]) -> N
 def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = Path(args.work_dir or os.environ.get(hook.WORK_ENV, "").strip() or ".")
     answers = _json_arg(args.answers, "--answers")
-    path = task_mod.task_path(root)
+    run = task_mod.optimize_dir(root)
+    legacy = run == root / hook.WORK_DIR_NAME
+    if not legacy:
+        task_mod.prepare_local_layout(root, run)
+    path = run / task_mod.TASK_FILE
 
     written = False
     if args.force or not path.is_file():
@@ -659,6 +666,16 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         if unresolved:
             lines.append("ask the user for: " + ", ".join(unresolved))
         lines.append("next: fill every ASK value, then `flagmega opt init --apply`")
+    if legacy:
+        try:
+            (run / ".layout-hint-shown").touch(exist_ok=False)
+        except OSError:
+            # A previous init or a read-only directory needs no new marker.
+            pass
+        else:
+            hint = "This run uses optimize/. A new work directory would use .local/optimize/."
+            data["layout_hint"] = hint
+            lines.insert(0, hint)
     return data, lines
 
 
@@ -1242,12 +1259,16 @@ def _cmd_analyze(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             f"  open: {item['severity']} {item['rule']} at {symbol} "
             f"[{str(item['fingerprint'])[:12]}]"
         )
+    stage_manifest = stage_ir.find_manifest(jobs.jobs_root(root), digest)
+    if stage_manifest is not None:
+        lines.append(f"stage IR evidence: {stage_manifest}")
     return (
         {
             "artifact": {"path": str(artifact), "sha256": digest},
             "analysis_dir": str(output),
             "subjects": written,
             "findings": open_findings,
+            **({"stage_evidence": str(stage_manifest)} if stage_manifest is not None else {}),
         },
         lines,
     )
@@ -1374,10 +1395,12 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
             f"`flagmega artifact verify {path}` failed (exit {receipt['exit_code']}): "
             f"{detail}; recorded as unverified for loop {loop_id}"
         )
-    return data, [
-        f"artifact {path} verified (sha256 {before[:12]}) for loop {loop_id}",
-        "next: " + brief_mod.next_action(state),
-    ]
+    lines = [f"artifact {path} verified (sha256 {before[:12]}) for loop {loop_id}"]
+    stage_manifest = stage_ir.find_manifest(jobs.jobs_root(root), before)
+    if stage_manifest is not None:
+        data["stage_evidence"] = str(stage_manifest)
+        lines.append(f"stage IR evidence: {stage_manifest}")
+    return data, [*lines, "next: " + brief_mod.next_action(state)]
 
 
 def _cmd_gate(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:

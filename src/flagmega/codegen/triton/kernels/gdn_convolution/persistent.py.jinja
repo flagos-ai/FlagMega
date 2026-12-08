@@ -49,7 +49,7 @@ def _flagmega_gdn_convolution_local_tile(
         + (HISTORY - 1) * 8
         + global_channels % 8
     )
-    tl.store({{ 'conv_output' if mtp_state_snapshots | default(false) else 'conv_state' }} + final_state_offset, current.to(tl.bfloat16), mask=active)
+    tl.store({{ 'conv_output' if mtp_state_snapshots | default(false) else 'conv_state' }} + final_state_offset, current, mask=active)
     if not CURRENT_FIRST:
         if ROUND_PRODUCTS:
             accumulator += (current * current_coefficient).to(tl.bfloat16).to(tl.float32)
@@ -59,7 +59,7 @@ def _flagmega_gdn_convolution_local_tile(
         accumulator = accumulator.to(tl.bfloat16).to(tl.float32)
     tl.store(
         destination + result_offsets,
-        _flagmega_silu(accumulator).to(tl.bfloat16),
+        _flagmega_silu(accumulator),
         mask=active,
     )
 

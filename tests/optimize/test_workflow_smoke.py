@@ -18,6 +18,7 @@ import pytest
 
 import flagmega.cli as cli
 from flagmega.optimize import state as state_mod
+from flagmega.optimize import task
 
 from .conftest import record_bench_job, record_profile_job
 
@@ -54,7 +55,7 @@ def _sota_per_op(kernel: str, value: float, job: str) -> dict:
     }
 
 
-def test_a_stage1_loop_through_the_cli(tmp_path, manifest, capsys, built_artifact) -> None:
+def test_a_stage1_loop_through_the_cli(tmp_path, manifest, capsys, built_artifact, monkeypatch) -> None:
     work = tmp_path
     answers = work / "answers.json"
     answers.write_text(json.dumps(manifest()), encoding="utf-8")
@@ -66,7 +67,16 @@ def test_a_stage1_loop_through_the_cli(tmp_path, manifest, capsys, built_artifac
     assert "no verified best yet; target 30 tokens/s" in brief
     assert "opt measure --kind baseline" in brief.splitlines()[-1]
 
-    digest = hashlib.sha256((built_artifact / "artifact.json").read_bytes()).hexdigest()
+    job = task.optimize_dir(work) / "jobs" / "build"
+    job.mkdir()
+    monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job))
+    artifact = work / "artifacts" / "candidate"
+    code = cli.main(["resume", "--input", str(built_artifact / "ir" / "final.py"),
+                     "--output", str(artifact), "--emit-executable", "--json"])
+    out = capsys.readouterr()
+    assert code == 0, out.out + out.err
+    stage_manifest = json.loads(out.out)["stage_evidence"]
+    digest = hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest()
     _run(capsys, work, "measure", "--kind", "baseline", "--run", "20", "--run", "20.1",
          "--artifact-sha256", digest, "--job", record_bench_job(work, [20.0, 20.1]))
     assert "opt start" in _next(capsys, work)
@@ -79,13 +89,13 @@ def test_a_stage1_loop_through_the_cli(tmp_path, manifest, capsys, built_artifac
     _run(capsys, work, "loop", "start")
     assert "opt profile capture" in _next(capsys, work)
     profile_job, profile_path = record_profile_job(
-        work, artifact=built_artifact, digest=digest, device="RTX 5090"
+        work, artifact=artifact, digest=digest, device="RTX 5090"
     )
     _run(capsys, work, "profile", "--file", str(profile_path), "--job", profile_job)
     assert "loop advance --to GRAPH_PLAN" in _next(capsys, work)
     _run(capsys, work, "loop", "advance", "--to", "GRAPH_PLAN")
     assert "opt analyze" in _next(capsys, work)
-    _run(capsys, work, "analyze")
+    assert stage_manifest in _run(capsys, work, "analyze")
     assert "opt plan" in _next(capsys, work)
 
     plan = work / "plan.json"
@@ -126,7 +136,7 @@ def test_a_stage1_loop_through_the_cli(tmp_path, manifest, capsys, built_artifac
     _run(capsys, work, "loop", "advance", "--to", "INTEGRATE")
     assert "opt loop artifact --path" in _next(capsys, work)
 
-    _run(capsys, work, "loop", "artifact", "--path", str(built_artifact))
+    assert stage_manifest in _run(capsys, work, "loop", "artifact", "--path", str(artifact))
     assert "loop advance --to VERIFY_MEASURE" in _next(capsys, work)
     _run(capsys, work, "loop", "advance", "--to", "VERIFY_MEASURE")
     assert "opt measure --kind candidate" in _next(capsys, work)

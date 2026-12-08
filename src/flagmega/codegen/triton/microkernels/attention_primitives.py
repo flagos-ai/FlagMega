@@ -18,6 +18,9 @@ _FAMILY_BY_OP = {
     "nn.rope": "rope",
     "nn.update_paged_attention_kv_cache": "update_paged_attention_kv_cache",
     "nn.update_paged_attention_kv_cache_pair": "update_paged_attention_kv_cache_pair",
+    "nn.qsa_indexer": "qsa_indexer",
+    "nn.ple_gate": "ple_gate",
+    "nn.ple_short_conv": "ple_short_conv",
     "nn.dsa_indexer": "dsa_indexer",
     "nn.dsa_paged_attention": "dsa_paged_attention",
     "nn.mla_projection": "mla_projection",
@@ -28,6 +31,9 @@ _ARITY_BY_OP = {
     "nn.rope": (3, 1),
     "nn.update_paged_attention_kv_cache": (4, 1),
     "nn.update_paged_attention_kv_cache_pair": (4, 1),
+    "nn.qsa_indexer": (4, 1),
+    "nn.ple_gate": (1, 1),
+    "nn.ple_short_conv": (3, 2),
     "nn.dsa_indexer": (10, 1),
     "nn.dsa_paged_attention": (4, 1),
     "nn.mla_projection": (3, 1),
@@ -110,7 +116,8 @@ def _validate_semantic_contract(
             raise CodegenError(str(error)) from error
         _attention_layout(attrs, operation)
         return
-    if operation in {"nn.dsa_indexer", "nn.dsa_paged_attention", "nn.mla_projection"}:
+    if operation in {"nn.dsa_indexer", "nn.dsa_paged_attention", "nn.mla_projection",
+                     "nn.qsa_indexer", "nn.ple_gate", "nn.ple_short_conv"}:
         try:
             get_definition(operation).normalize_attrs(attrs)
         except IRSchemaError as error:

@@ -88,7 +88,7 @@ def _propagation_round(module, rules, boundary_rules, dumper):
     mhc_pre_producer_rule = _ntt_mhc_pre_producer_rule if backend_for(module) == "ntt" else _ftt_mhc_pre_producer_rule
     reduce_sum_producer_rule = _ntt_reduce_sum_producer_rule if backend_for(module) == "ntt" else _ftt_reduce_sum_producer_rule
     rotary_embedding_producer_rule = _ntt_rotary_embedding_producer_rule if backend_for(module) == "ntt" else _ftt_rotary_embedding_producer_rule
-    if len(module.nodes) > 20_000:
+    if len(module.nodes) > EGraphRulesPass("budget", ()).class_limit / 2:
         current = DataflowPass(
             "PostFunctionBoundaryPackPropagationLargeModel",
             tuple(rules),

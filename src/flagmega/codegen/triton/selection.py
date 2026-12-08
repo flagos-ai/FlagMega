@@ -140,7 +140,7 @@ class TritonTirSelectionPolicy:
                 raise CodegenError(
                     f"Target launch geometry hook returned {type(geometry).__name__} "
                     f"for {node.id!r}.")
-            identifier = geometry.candidate_id(default_candidate)
+            identifier = geometry.candidate_id(geometry.base_candidate or default_candidate)
             if identifier in seen:
                 raise CodegenError(
                     f"Target launch geometry hook proposed duplicate candidate {identifier!r}.")

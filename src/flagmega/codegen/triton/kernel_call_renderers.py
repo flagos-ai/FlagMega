@@ -8,7 +8,7 @@ import itertools
 import keyword
 import re
 from collections.abc import Mapping, Sequence
-from math import prod
+from math import log2, prod
 
 from flagmega.codegen.triton.broadcast_renderer import broadcast_to_call
 from flagmega.codegen.triton.concat_renderer import concat_call
@@ -738,6 +738,10 @@ def _static_shape(abi: Mapping[str, object], key: str) -> tuple[int, ...]:
     return values
 
 
+def _next_power_of_two(value: int) -> int:
+    return 1 << (value - 1).bit_length()
+
+
 def _embedding_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.fusion import producer_post_program
     indices = _buffer(raw, "inputs", "indices")
@@ -751,12 +755,13 @@ def _embedding_call(raw) -> dict[str, object]:
     encoding = raw.get("semantic_attrs", {}).get("weight_encoding")
     if encoding is not None:
         declared = tuple(raw.get("semantic_attrs", {}).get("output_lanes", ()))
-        if (encoding not in {"IQ4_XS", "Q4_K", "Q8_0"} or weight["abi"].get("scalar_dtype") != "uint8"
+        if (encoding not in {"IQ4_NL", "IQ4_XS", "Q4_K", "Q8_0"} or weight["abi"].get("scalar_dtype") != "uint8"
                 or tuple(weight["abi"].get("scalar_lane_shape", ()))
-                or (result_abi.get("scalar_dtype") != "bfloat16" and not raw.get("semantic_attrs", {}).get("post_ops"))
+                or (result_abi.get("scalar_dtype") != raw.get("semantic_attrs", {}).get("output_data_type", "bfloat16")
+                    and not raw.get("semantic_attrs", {}).get("post_ops"))
                 or tuple(result_abi.get("scalar_lane_shape", ())) != declared
                 or lanes != prod(declared)):
-            raise CodegenError("Native embedding requires scalar UINT8 rows and declared BF16 decoded output lanes.")
+            raise CodegenError("Native embedding requires scalar UINT8 rows and the declared output lanes and dtype.")
     if encoding is None and (tuple(weight["abi"].get("scalar_lane_shape", ())) != tuple(result_abi.get("scalar_lane_shape", ()))):
         raise CodegenError("Embedding weight and output must have identical vector element lanes.")
     local_feature = "local_offsets" if lanes == 1 else f"(local_offsets // {lanes})"
@@ -840,6 +845,8 @@ def _embedding_call(raw) -> dict[str, object]:
         -1 if padding_idx is None else int(padding_idx),
         "weight_encoding":
         encoding,
+        "weight_scalar_dtype": _triton_dtype(str(weight_abi["scalar_dtype"])),
+        "native_value_type": _triton_dtype(raw.get("semantic_attrs", {}).get("output_data_type", "bfloat16")),
         "weight_block_bytes":
         block_bytes,
         "weight_hidden":
@@ -1019,13 +1026,13 @@ def _block_fp8_call(raw) -> dict[str, object]:
         owner="TIR block-FP8",
     )
     encoding = raw.get("semantic_attrs", {}).get("weight_encoding")
-    if encoding not in (None, "IQ4_XS", "Q4_K", "Q8_0", "Q6_K"):
+    if encoding not in (None, "IQ4_XS", "Q4_K", "Q5_K", "Q8_0", "Q6_K"):
         raise CodegenError(f"Unsupported native GGUF weight encoding {encoding!r}.")
     try:
         precision = normalize_block_scaled_precision(raw["semantic_attrs"], "TIR block-FP8")
     except IRSchemaError as error:
         raise CodegenError(str(error)) from error
-    if precision and (value_abi["scalar_dtype"] not in {"float16", "bfloat16", "float32"}
+    if precision and encoding is None and (value_abi["scalar_dtype"] not in {"float16", "bfloat16", "float32"}
                       or weight["abi"]["scalar_dtype"] != "float8_e4m3fn"
                       or scale_abi["scalar_dtype"] != "float32"
                       or int(value_abi.get("scalar_lane_count", 1)) != 1
@@ -1045,7 +1052,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
             raw.get("variant") != "mma" or precision.get("activation_quantization") != "none"
             or value_domain["capacity"] % (dequant_mma_splits * block_k)):
         raise CodegenError("TIR block-FP8 dequant_mma_splits requires complete dequantized MMA scale blocks.")
-    if encoding in ("Q8_0", "Q6_K"):
+    if encoding is not None:
         from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
 
         block_elements_k = block_elements(encoding)
@@ -1057,13 +1064,10 @@ def _block_fp8_call(raw) -> dict[str, object]:
                 or tuple(weight_abi["scalar_storage_strides"])[-1] != 1):
             raise CodegenError(f"{encoding} GEMV requires complete K{block_elements_k} blocks in contiguous "
                                "UINT8 rows and full local K.")
-    if encoding in (None, "Q8_0", "Q6_K"):
-        weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
+    if encoding in ("IQ4_XS", "Q4_K", "Q5_K") and weight["abi"]["coordinate_space"] == "canonical_global":
+        weight_row = emit_global_scalar_offset(weight["abi"], (global_n, "0"))
     else:
-        bytes_per_block = 136 if encoding == "IQ4_XS" else 144
-        if global_k_size % 256:
-            raise CodegenError("Native GGUF quantized GEMV requires K divisible by 256.")
-        weight_row = f"({global_n}) * ({global_k_size} // 256) * {bytes_per_block}"
+        weight_row = emit_local_scalar_offset(weight["abi"], (local_n, "0"))
     scale_row = emit_global_scalar_offset(
         scale_abi,
         (f"({global_n}) // {block_n}", f"({value_domain['global_scalar']}) // {block_k}"),
@@ -1104,6 +1108,37 @@ def _block_fp8_call(raw) -> dict[str, object]:
         from flagmega.codegen.triton.block_fp8_cooperative_renderer import cooperative_block_context
 
         return cooperative_block_context(raw, context, {"value": value, "weight": weight, "weight_scale": scale}, result)
+    if raw["parameters"].get("q6_k_dp4a"):
+        if (encoding != "Q6_K" or context["activation_quantization"] != "ggml_q8_1"
+                or local_m != 1 or global_k_size % 512
+                or tuple(weight["abi"]["scalar_storage_strides"]) != (row_bytes, 1)):
+            raise CodegenError("Q6_K DP4A requires one Q8_1 activation row and dense pairs of K256 blocks.")
+        context["q6_k_dp4a"] = True
+        weight_abi = weight["abi"]
+        context["q6_k_aligned_words"] = (
+            weight_abi["alignment_bytes"] >= 4 and weight_abi["pool_byte_offset"] % 4 == 0
+        )
+    if raw["parameters"].get("q5_k_dp4a"):
+        weight_abi = weight["abi"]
+        tile = raw["parameters"].get("dp4a_tile_n")
+        if (encoding != "Q5_K" or context["activation_quantization"] != "ggml_q8_1_ds4"
+                or local_m != 1 or global_k_size % 256 or tile not in (4, 8)
+                or tuple(weight_abi["scalar_storage_strides"]) != (row_bytes, 1)):
+            raise CodegenError("Q5_K DP4A requires one DS4 activation row and dense K256 blocks.")
+        context.update(q5_k_dp4a=True, dp4a_tile_n=tile, q5_k_aligned_words=(
+            weight_abi["alignment_bytes"] >= 4 and weight_abi["pool_byte_offset"] % 4 == 0
+        ))
+    if raw["parameters"].get("q5_k_dp4a_v2"):
+        tile = raw["parameters"].get("dp4a_tile_n")
+        warps = raw["parameters"].get("dp4a_warps")
+        weight_abi = weight["abi"]
+        if (encoding != "Q5_K" or context["activation_quantization"] != "ggml_q8_1_ds4"
+                or local_m != 1 or global_k_size <= 0 or global_k_size % 512
+                or tuple(weight_abi["scalar_storage_strides"]) != (row_bytes, 1)):
+            raise CodegenError("Warp Q5_K DP4A requires one DS4 activation row and dense K512 pairs.")
+        context.update(q5_k_dp4a_v2=True, dp4a_tile_n=tile, dp4a_warps=warps, q5_k_aligned_words=(
+            weight_abi["alignment_bytes"] >= 4 and weight_abi["pool_byte_offset"] % 4 == 0
+        ))
     return context
 
 
@@ -2534,9 +2569,11 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
         "round_core": bool(attrs.get("round_core", False)),
         "gate_math_mode": attrs.get("gate_math_mode", "accurate"),
         "accurate_norm_silu": attrs.get("norm_math_mode", "fast") == "accurate",
+        "output_gate": attrs.get("output_gate", "silu"),
         "writer_active": _distributed_unique_writer_active(result_abi),
         "b_weight_encoding": b_encoding,
         "a_weight_encoding": a_encoding,
+        "packed_projection_q8_1": bool(attrs.get("packed_projection_q8_1", False)),
         "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
     }
     if raw.get("implementation") == gdn_head_cta.SM120_IMPLEMENTATION.id:
@@ -7657,6 +7694,76 @@ def _dsa_indexer_call(raw) -> dict[str, object]:
     }
 
 
+def _qsa_indexer_call(raw) -> dict[str, object]:
+    query = _buffer(raw, "inputs", "query")
+    state = tuple(_buffer(raw, "inputs", "state", i) for i in range(5))
+    norm = _buffer(raw, "inputs", "key_norm")
+    layer = _buffer(raw, "inputs", "layer_id")
+    result = _buffer(raw, "outputs", "result")
+    attrs = raw["semantic_attrs"]
+    tokens, heads, dim = _static_shape(query["abi"], "logical_shape")
+    strides = tuple(int(x) for x in state[0]["abi"]["scalar_storage_strides"])
+    pages, _, _, page_size, _, _ = _static_shape(state[0]["abi"], "logical_shape")
+    for value in (query, norm, result):
+        abi = value["abi"]
+        if _static_shape(abi, "logical_shape") != _static_shape(abi, "local_capacity_shape"):
+            raise CodegenError("QSA index selection requires complete owner-local tensors.")
+    if tokens != 1:
+        raise CodegenError("QSA index selection requires one query token.")
+    ratio = int(attrs["compress_ratio"])
+    budget = int(attrs["token_budget"])
+    width = budget + ratio - 1
+    groups = pages * page_size // ratio
+    can_rank = groups * ratio > budget
+    return {
+        "query": _pointer(query), "cache": _pointer(state[0]), "position": _pointer(state[3]),
+        "table": _pointer(state[4]), "layer": _scalar_expression(layer), "norm": _pointer(norm),
+        "result": _pointer(result), "writer_active": _tensor_output_writer_active(result["abi"]),
+        "page_size": page_size, "cache_strides": strides, "heads": heads, "dim": dim,
+        "ratio": ratio, "budget": budget, "width": width, "can_rank": can_rank,
+        "rank_keys": _pointer(_buffer(raw, "workspaces", "rank_keys")) if can_rank else None,
+        "score_tile": int(raw["parameters"]["groups_per_tile"]),
+        "winner_tile": _next_power_of_two(budget // ratio),
+        "group_tile": _next_power_of_two(max(1, groups)), "output_tile": _next_power_of_two(width),
+        "ratio_tile": _next_power_of_two(ratio), "head_tile": _next_power_of_two(heads),
+        "dim_tile": _next_power_of_two(dim), "rotary_half": int(attrs["rotary_dim"]) // 2,
+        "log2_theta": repr(log2(float(attrs["theta"]))), "epsilon": repr(float(attrs["epsilon"])),
+        "scale": repr(dim**-0.5),
+    }
+
+
+def _ple_short_conv_call(raw, *, channel_tile: int | None = None) -> dict[str, object]:
+    value = _buffer(raw, "inputs", "value")
+    history = _buffer(raw, "inputs", "history")
+    weight = _buffer(raw, "inputs", "weight")
+    result = _buffer(raw, "outputs", "result_0")
+    updated = _buffer(raw, "outputs", "result_1")
+    for binding in (value, history, weight, result, updated):
+        abi = binding["abi"]
+        if _static_shape(abi, "logical_shape") != _static_shape(abi, "local_capacity_shape"):
+            raise CodegenError("PLE dilated convolution requires complete owner-local tensors.")
+    rows, width = _static_shape(history["abi"], "logical_shape")
+    _, _, taps = _static_shape(weight["abi"], "logical_shape")
+    return {"value": _pointer(value), "history": _pointer(history), "weight": _pointer(weight),
+            "result": _pointer(result), "updated": _pointer(updated), "rows": rows, "width": width,
+            "tile": min(256, _next_power_of_two(width)) if channel_tile is None else channel_tile,
+            "channel_sharded": channel_tile is not None, "taps": taps,
+            "dilation": int(raw["semantic_attrs"]["dilation"]),
+            "writer_active": _tensor_output_writer_active(result["abi"])}
+
+
+def _ple_gate_call(raw) -> dict[str, object]:
+    value = _buffer(raw, "inputs", "value")
+    result = _buffer(raw, "outputs", "result")
+    shape = _static_shape(value["abi"], "logical_shape")
+    for binding in (value, result):
+        if shape != _static_shape(binding["abi"], "local_capacity_shape"):
+            raise CodegenError("PLE scalar gates require complete owner-local tensors.")
+    count = prod(shape)
+    return {"value": _pointer(value), "result": _pointer(result), "count": count,
+            "tile": _next_power_of_two(count), "writer_active": _tensor_output_writer_active(result["abi"])}
+
+
 def _dsa_paged_attention_call(raw) -> dict[str, object]:
     query = _buffer(raw, "inputs", "q")
     topk = _buffer(raw, "inputs", "topk")
@@ -9088,6 +9195,9 @@ _FAMILY_ENCODERS = {
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
     "paged_attention_gated_combine": _paged_attention_gated_combine_call,
+    "qsa_indexer": _qsa_indexer_call,
+    "ple_gate": _ple_gate_call,
+    "ple_short_conv": _ple_short_conv_call,
     "dsa_indexer": _dsa_indexer_call,
     "dsa_paged_attention": _dsa_paged_attention_call,
     "mla_projection": mla_projection_call,
