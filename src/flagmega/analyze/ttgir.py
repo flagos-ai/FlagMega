@@ -341,12 +341,8 @@ def collect_ttgir_facts(evidence_dir: str | Path) -> TtgirFacts:
 
 
 def require_matching_artifact(facts: TtgirFacts, artifact_facts: Any) -> None:
-    """Refuse pinned evidence that was collected from another build."""
+    """Bind pinned evidence to the build's manifest digest."""
 
-    if Path(facts.artifact).resolve() != Path(artifact_facts.artifact).resolve():
-        raise ArtifactError(
-            f"The pinned TTGIR evidence was collected from {facts.artifact}, not from "
-            f"the analyzed artifact {artifact_facts.artifact}.")
     if facts.manifest_sha256 != artifact_facts.manifest_sha256:
         raise ArtifactError(
             "The pinned TTGIR evidence was collected from a different build of the artifact "

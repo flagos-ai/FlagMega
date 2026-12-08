@@ -919,7 +919,12 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                 self._cross_pointer_values=pointers
         specs = getattr(self, "_bank_launch_specs", None) or self._kernel_launch_specs()
         target = self.manifest.get("target", "")
+        from flagmega.codegen.triton.iq4_q8_four_rows_renderer import (
+            V2, V2_MIN_CTAS_PER_SM, V2_STATIC_SHARED_BYTES, v2_parameters,
+        )
         from flagmega.rules.ntt.mtp4_gdn_cooperative import REQUEST_KEY, RESIDENT_GRID
+        v2_calls = {call['call'] for call in self.ir_module.metadata.get('codegen_package_plan', {}).get('calls', ())
+                    if call.get('variant') == V2}
         with compilation_knobs(target):
             prepared = []
             for index, (kernel, spec) in enumerate(zip(self.kernels, specs, strict=True)):
@@ -954,6 +959,20 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     contract = replace(contract, resident_blocks_per_sm=RESIDENT_GRID.ctas_per_sm,
                                        shared_memory_capacity_bytes=Sm120Capability().max_shared_memory_bytes)
                 declared_occupancy = spec.get("compile_options", {})
+                if v2_calls.intersection(spec.get('calls', ())):
+                    params = v2_parameters('iq4_q8_projection')
+                    if (target != 'nvidia-sm120' or contract.requires_grid_wide_sync
+                            or tuple(grid) != (5120, 1, 1)
+                            or any(declared_occupancy.get(key) != params[key]
+                                   for key in ('num_warps', 'num_ctas', 'maxnreg', 'ptx_options'))):
+                        raise ArtifactError('Invalid four-row v2 residency contract.')
+                    from flagmega.targets.nvidia_sm120 import Sm120Capability
+                    # The cubin owns the inline PTX allocation, which is absent from
+                    # Triton's shared-memory metadata. Budget it before prepare.
+                    contract = replace(contract, resident_blocks_per_sm=V2_MIN_CTAS_PER_SM,
+                                       shared_memory_capacity_bytes=Sm120Capability().max_shared_memory_bytes)
+                    if V2_STATIC_SHARED_BYTES * V2_MIN_CTAS_PER_SM > contract.shared_memory_capacity_bytes:
+                        raise ArtifactError('Four-row v2 static shared memory exceeds SM capacity.')
                 if declared_occupancy.get("ptx_options") == "--minnctapersm=6":
                     recipe = spec.get("launch_recipe", {})
                     native_four_rows = declared_occupancy.get('consumer_barrier_abi') == 'H003ConsumerPartial-f32-4x4x32/native-four-rows/v1'
@@ -1057,6 +1076,7 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                             options['ptx_options'] = consumer_ptx_options
                         static_staging = recipe.get('identity') == 'r046_glu_staging_v1'
                         occupancy_staging = recipe.get('identity') in ('r047_glu_occupancy_v1', 'r048_glu_larger_tiles_v1')
+                        dynamic_occupancy = False
                         if occupancy_staging:
                             from flagmega.ir.launch_recipe import OccupancyStagingRowLaunchRecipe
                             from flagmega.codegen.triton.iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS as occupancy_ptx_options
@@ -1064,16 +1084,19 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                                 from flagmega.ir.launch_recipe import LargerTileStagingRowLaunchRecipe
                                 occupancy_recipe = LargerTileStagingRowLaunchRecipe.from_data(recipe)
                                 expected_barrier_abi = ''
+                                compile_warps = occupancy_recipe.cta_warps
                             else:
                                 occupancy_recipe = OccupancyStagingRowLaunchRecipe.from_data(recipe)
-                                expected_barrier_abi = barrier_abi(occupancy_recipe.cta_warps)
+                                dynamic_occupancy = occupancy_recipe.explicit_split
+                                expected_barrier_abi = barrier_abi(occupancy_recipe.cta_warps, explicit_split=dynamic_occupancy)
+                                compile_warps = occupancy_recipe.compile_warps
                             if (target != 'nvidia-sm120' or declared['consumer_barrier_abi'] != expected_barrier_abi
                                     or declared.get('maxnreg') != occupancy_recipe.register_budget
                                     or declared.get('num_stages') != occupancy_recipe.capacity
-                                    or declared.get('num_warps') != occupancy_recipe.to_data()['consumer_warps']
+                                    or declared.get('num_warps') != compile_warps
                                     or declared.get('ptx_options') != occupancy_ptx_options
                                     or tuple(spec.get('grid', ())) != (occupancy_recipe.max_ctas, 1, 1)
-                                    or self.ir_module.metadata.get('tokens_per_call') != 2):
+                                    or self.ir_module.metadata.get('tokens_per_call') != occupancy_recipe.token_rows):
                                 raise ArtifactError('R047 occupancy compile/launch recipe mismatch.')
                             options['ptx_options'] = occupancy_ptx_options
                         if static_staging:
@@ -1089,7 +1112,7 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                                 raise ArtifactError('R046 staging compile/launch recipe mismatch.')
                             options['ptx_options'] = staging_ptx_options
                         if ((declared['consumer_barrier_abi'] not in ('H003ConsumerPartial-f32-3x32/bar5-count128/v2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v9-continuous-stream', 'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v10-bounded-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous', 'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v13-q8-work-queue', 'H003ConsumerPartial-f32-3x32/bar3-count128/v8-padding-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding', 'H003ConsumerPartial-f32-3x32/bar3-count128/v5-producer64-padding2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v6-dual-independent', 'H003ConsumerPartial-f32-3x32/bar5-count128/v7-named-transport160', 'H003ConsumerPartial-f32-3x32/bar5-count128/v3-persistent-recycle') and not multirow_abi and not static_global and not static_staging and not occupancy_staging and not consumer_prefetch and not native_four_rows)
-                            or declared.get('enable_static_shared') is not True
+                            or declared.get('enable_static_shared') is not (not dynamic_occupancy)
                             or (declared.get('num_warps') != 4 and not occupancy_staging and not consumer_prefetch) or declared.get('num_ctas') != 1):
                             raise ArtifactError('Invalid consumer barrier ABI declaration.')
                         allowed.add('consumer_barrier_abi')

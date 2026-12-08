@@ -385,7 +385,7 @@ def register():
 
 # Transport version dispatch is local to the isolated r006 experiment.
 def _dispatch_validate(raw):
-    if raw.get('variant') == 'four_rows_native_v1':
+    if raw.get('variant') in ('four_rows_native_v1', 'four_rows_native_v2'):
         from .iq4_q8_four_rows_renderer import validate_raw as check
         return check(raw)
     if raw.get('variant') == 'r050_projection_consumer_prefetch_v1':
@@ -434,7 +434,7 @@ def _dispatch_validate(raw):
 
 
 def _dispatch(raw):
-    if raw.get('variant') == 'four_rows_native_v1':
+    if raw.get('variant') in ('four_rows_native_v1', 'four_rows_native_v2'):
         from .iq4_q8_four_rows_renderer import materialize as encode
         return {**encode(raw), 'schema': SCHEMA}
     if raw.get('variant') == 'r050_projection_consumer_prefetch_v1':

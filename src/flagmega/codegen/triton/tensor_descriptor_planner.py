@@ -269,6 +269,37 @@ def _compact_owner_tensor_map_table_request(
     }
 
 
+def packed_affine_tensor_map_table_request(
+    *, parameter: str, dtype: str,
+    views: Sequence[tuple[str, int, Sequence[int], Sequence[int], Sequence[int]]],
+) -> dict[str, object]:
+    """Build one table for affine views with independent sources and copy boxes.
+
+    Each view specifies its source, byte offset, shape, element strides and
+    block shape. All entries share the element type and zero-padding policy.
+    """
+    item_size = _DTYPE_ITEM_SIZES.get(dtype)
+    if not views or item_size is None:
+        raise CodegenError("Affine tensor-map tables require views and a supported dtype.")
+    entries = []
+    for source, offset, shape, strides, block in views:
+        shape = _positive_int_tuple(shape, "descriptor shape")
+        strides = _positive_int_tuple(strides, "descriptor strides")
+        block = _positive_int_tuple(block, "descriptor block shape")
+        if (not source or offset < 0 or offset % 16 or not 1 <= len(shape) <= 5
+                or len(shape) != len(strides) or len(shape) != len(block)
+                or strides[-1] != 1 or any(stride * item_size % 16 for stride in strides[:-1])
+                or any(extent & (extent - 1) for extent in block)):
+            raise CodegenError("Invalid affine tensor-map view.")
+        entries.append(dict(source=source, offset_bytes=offset, shape=shape, strides=strides,
+                            source_shape_axes=tuple(() for _ in shape), block_shape=block,
+                            swizzle_mode=_tma_swizzle_mode(block, item_size)))
+    first = entries[0]
+    return dict(parameter=parameter, source=first["source"], kind="table", dtype=dtype,
+                block_shape=first["block_shape"], padding="zero", swizzle_mode=first["swizzle_mode"],
+                entry_size_bytes=128, entries=tuple(entries))
+
+
 def packed_owner_prefix_tensor_map_table_request(
     abi: Mapping[str, object],
     *,
@@ -388,6 +419,7 @@ def _tma_swizzle_mode(block_shape: tuple[int, ...], item_size: int) -> int:
 
 
 __all__ = [
+    "packed_affine_tensor_map_table_request",
     "packed_distributed_tensor_map_table_request",
     "packed_owner_prefix_tensor_map_table_request",
 ]

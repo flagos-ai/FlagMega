@@ -18,12 +18,12 @@ from flagmega.optimize.errors import DecisionRequired, StateError, TaskError
 from .conftest import FAKE_DIGEST, KERNEL_BOUNDARY, make_measurement, record_profile_job
 
 
-def to_kernel_loops(harness, *, kernel: str = "k"):
+def to_kernel_loops(harness, *, kernel: str = "k", no_sota: bool = False):
     h = harness()
     h.baseline()
     h.begin()
     h.sota_e2e()
-    h.to_kernel_loops([h.plan_kernel(kernel)])
+    h.to_kernel_loops([h.plan_kernel(kernel, no_sota=no_sota)])
     return h
 
 
@@ -527,6 +527,48 @@ def _record_profile(h, job_id: str, path):
     )
 
 
+def test_best_artifact_prefers_the_best_scoring_measurement() -> None:
+    good = "a" * 64
+    worse = "b" * 64
+    state = {
+        "measurements": {"top": {"artifact_sha256": good}},
+        "artifacts": {
+            "loops": {
+                "g001": {"artifact_sha256": good, "verified": True},
+                "g002": {"artifact_sha256": worse, "verified": True},
+            },
+        },
+    }
+
+    assert state_mod.best_artifact_digest(state) == good
+
+
+def test_best_artifact_falls_back_to_latest_when_unmeasured() -> None:
+    good = "a" * 64
+    worse = "b" * 64
+    state = {
+        "measurements": {},
+        "artifacts": {
+            "loops": {
+                "g001": {"artifact_sha256": good, "verified": True},
+                "g002": {"artifact_sha256": worse, "verified": True},
+            },
+        },
+    }
+
+    assert state_mod.best_artifact_digest(state) == worse
+
+
+def test_best_artifact_falls_back_to_baseline() -> None:
+    baseline = "c" * 64
+    state = {
+        "measurements": {"baseline": {"artifact_sha256": baseline}},
+        "artifacts": {"loops": {}},
+    }
+
+    assert state_mod.best_artifact_digest(state) == baseline
+
+
 def test_a_profile_must_cite_a_recorded_job(harness) -> None:
     h = to_profile(harness)
     _, path = record_profile_job(h.work, artifact=h.work / "artifact", digest=FAKE_DIGEST)
@@ -706,6 +748,38 @@ def test_a_per_op_sota_can_be_pinned_after_the_plan(harness) -> None:
 
 # ---------------------------------------------------------------------------
 # small loops
+
+
+def test_no_sota_kernel_accepts_an_attempt_and_a_result(harness) -> None:
+    h = to_kernel_loops(harness, no_sota=True)
+    row = gates.kernel_row(h.state, "k", h.state["kernels"]["k"], "s2")
+    assert not row["ok"]
+
+    h.attempt("k")
+    h.kernel_result("k", 0.9, attempt=False, id="k-result")
+
+    record = h.state["kernels"]["k"]
+    assert record["attempts"] == 1
+    (result,) = record["results"]
+    assert result["id"] == "k-result"
+    assert result["attempt"] == 1
+    assert record["best"] == record["latest"] == result
+
+    row = gates.kernel_row(h.state, "k", record, "s1")
+    assert row["status"] == "no_sota"
+    assert row["ok"]
+    row = gates.kernel_row(h.state, "k", record, "s2")
+    assert row["status"] == "measured"
+    assert row["ok"]
+
+
+def test_no_sota_kernel_attempts_respect_the_limit(harness) -> None:
+    h = to_kernel_loops(harness, no_sota=True)
+    limit = gates.policy_of(h.state)["max_attempts_per_kernel"]
+    for _ in range(limit):
+        h.attempt("k")
+    with pytest.raises(StateError, match=f"used all {limit} attempts"):
+        h.attempt("k")
 
 
 def test_attempts_are_capped_per_kernel_per_loop(harness) -> None:
@@ -1297,3 +1371,35 @@ def test_a_new_loop_starts_without_the_previous_profile_and_plan(harness) -> Non
     assert h.state["plan"] is None
     with pytest.raises(StateError, match="record profile results"):
         h.advance("GRAPH_PLAN")
+
+
+def test_a_measurement_may_cite_a_runs_document_inside_its_job(harness) -> None:
+    """One job that measures several arms keeps one runs.json per arm."""
+
+    h = harness()
+    job = h.job([20.0, 20.1])
+    directory = h.work / "optimize" / "jobs" / job / "measurements" / "arm-1"
+    directory.mkdir(parents=True)
+    (directory / "runs.json").write_text(
+        json.dumps({"runs": [30.0, 30.2], "runs_ms": [33.3, 33.1], "unit": "tokens/s"}),
+        encoding="utf-8",
+    )
+
+    measurement = make_measurement(kind="baseline", id="baseline-1", runs=[30.0, 30.2], job=job)
+    del measurement["value"]
+    measurement["runs_document"] = "measurements/arm-1/runs.json"
+    state = h.apply({"type": "record_measurement", "measurement": measurement})
+
+    assert state["measurements"]["baseline"]["value"] == pytest.approx(30.1)
+    assert state["measurements"]["baseline"]["runs_ms"] == pytest.approx([33.3, 33.1])
+
+
+def test_a_runs_document_may_not_escape_its_job(harness) -> None:
+    h = harness()
+    job = h.job([20.0, 20.1])
+    measurement = make_measurement(kind="baseline", id="baseline-1", runs=[20.0, 20.1], job=job)
+    del measurement["value"]
+    measurement["runs_document"] = "../../../runs.json"
+
+    with pytest.raises(StateError, match="inside the cited job"):
+        h.apply({"type": "record_measurement", "measurement": measurement})

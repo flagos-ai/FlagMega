@@ -166,3 +166,46 @@ def test_cli_collects_ttgir_evidence(tmp_path, capsys):
     assert envelope["command"] == "analyze.ttgir"
     assert envelope["evidence"]["schema"] == TTGIR_SCHEMA
     assert (output / "manifest.json").is_file()
+
+
+def _facts(artifact, manifest_sha256):
+    from flagmega.analyze.ttgir import TtgirFacts
+
+    return TtgirFacts(
+        evidence="/evidence",
+        artifact=str(artifact),
+        manifest_sha256=manifest_sha256,
+        target="nvidia-sm120",
+        triton_target="cuda:120",
+        programs=(),
+    )
+
+
+def test_evidence_from_an_identical_copy_of_the_artifact_is_accepted(tmp_path):
+    """The evidence is pinned to the build, not to the directory it was captured in.
+
+    A hardlinked or copied artifact directory has the same ``artifact.json``
+    bytes; refusing it would force a re-capture of evidence that provably
+    describes the same build.
+    """
+
+    from types import SimpleNamespace
+
+    from flagmega.analyze.ttgir import require_matching_artifact
+
+    facts = _facts(tmp_path / "captured" / "artifact", "b6ac9edadf06")
+    analyzed = SimpleNamespace(artifact=str(tmp_path / "shipped" / "artifact"), manifest_sha256="b6ac9edadf06")
+
+    require_matching_artifact(facts, analyzed)
+
+
+def test_evidence_from_another_build_is_refused(tmp_path):
+    from types import SimpleNamespace
+
+    from flagmega.analyze.ttgir import require_matching_artifact
+
+    facts = _facts(tmp_path / "artifact", "b6ac9edadf06")
+    analyzed = SimpleNamespace(artifact=str(tmp_path / "artifact"), manifest_sha256="487566e26d5f")
+
+    with pytest.raises(ArtifactError, match="different build"):
+        require_matching_artifact(facts, analyzed)

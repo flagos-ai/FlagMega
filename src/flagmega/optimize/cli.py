@@ -179,6 +179,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     measure.add_argument("--direction", choices=("higher", "lower"))
     measure.add_argument("--artifact-sha256")
     measure.add_argument("--job", help="The job that produced the measurement")
+    measure.add_argument("--runs-document", help="Timing JSON path relative to the job directory (default: runs.json)")
     measure.add_argument("--id")
     measure.add_argument("--kernel")
     measure.add_argument("--note")
@@ -564,6 +565,7 @@ def _measurement(args: argparse.Namespace, frozen: dict[str, Any]) -> dict[str, 
         "workload": args.workload,
         "artifact_sha256": args.artifact_sha256,
         "job": args.job,
+        "runs_document": args.runs_document,
     }
     measurement.update({key: value for key, value in optional.items() if value is not None})
     return measurement
@@ -1093,6 +1095,12 @@ def _require_frozen_ruleset(subject: str, document: Any, frozen: Mapping[str, An
         )
 
 
+def _analysis_expected_digest(state: Mapping[str, Any]) -> str | None:
+    """Use the active loop's verified build once it reaches integration."""
+
+    return state_mod.analysis_artifact_digest(state)
+
+
 def _cmd_analyze(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     """Analyze the artifact this loop would ship and record the findings."""
 
@@ -1127,7 +1135,7 @@ def _cmd_analyze(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             )
         artifact = Path(str(record["path"])).resolve()
 
-    digest = state_mod.best_artifact_digest(state)
+    digest = _analysis_expected_digest(state)
     if digest is None:
         raise TaskError(
             "no artifact is known yet: record the baseline with --artifact-sha256 first"

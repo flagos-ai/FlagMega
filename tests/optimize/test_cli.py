@@ -407,6 +407,23 @@ def test_measure_requires_the_runs_and_checks_a_stated_value(tmp_path, manifest,
     assert state_mod.load_state(tmp_path) is None or state_mod.load_state(tmp_path)["measurements"]["baseline"] is None
 
 
+def test_measure_cites_a_job_relative_runs_document(tmp_path, manifest, capsys) -> None:
+    assert _apply(tmp_path, manifest) == 0
+    capsys.readouterr()
+    job = record_bench_job(tmp_path, [10.0, 10.1])
+    relative = "arm/runs.json"
+    timing = tmp_path / "optimize" / "jobs" / job / relative
+    timing.parent.mkdir()
+    timing.write_text(json.dumps({"runs": [20.0, 20.1]}), encoding="utf-8")
+
+    output = _opt(
+        capsys, tmp_path, "measure", "--kind", "baseline", *BASELINE,
+        "--job", job, "--runs-document", relative, "--json",
+    )
+
+    assert json.loads(output)["measurement"]["runs_document"] == relative
+
+
 def test_verify_measurement_needs_no_job_unless_one_is_named(tmp_path, manifest, capsys) -> None:
     work = tmp_path / "work"
     assert _apply(work, manifest) == 0

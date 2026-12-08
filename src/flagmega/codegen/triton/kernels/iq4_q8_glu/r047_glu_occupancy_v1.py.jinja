@@ -2,7 +2,10 @@
 {# Full-column staging with the accepted multi-token arithmetic. #}
 import triton.experimental.tle.language.gpu as gpu
 {% for call in render_calls %}
-{% if call.variant == "r047_glu_occupancy_v1" and call.family == "iq4_q8_glu" and call.cta_warps != 8 %}
+{% if call.variant == "r047_glu_occupancy_v1" and call.family == "iq4_q8_glu" %}
+{% if call.consumer_partitions is defined %}
+{% include "kernels/iq4_q8_glu/_r047_multiwarp.py.jinja" %}
+{% elif call.cta_warps != 8 %}
 E = tl.constexpr(gpu.BlockEncoding([1,1],[1,32],[{{ call.cta_warps }},1],[1,0]))
 
 @triton.jit
@@ -209,5 +212,6 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.symbol }}__producer({{ call.pointers[1] }},{{ call.pointers[2] }},G,H,row_index,slot)
     gpu.async_wait_group(0)
     tl.debug_barrier()
+{% endif %}
 {% endif %}
 {% endfor %}

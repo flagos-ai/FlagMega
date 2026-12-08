@@ -284,7 +284,7 @@ above the current one that holds `optimize/task.yaml`. Output uses the
 | `init [--answers JSON\|@FILE] [--apply]` | Write the task draft; list the `ASK` fields; freeze the answered contract. |
 | `brief [--hook]` | The current phase, numbers, and the one next action (`--hook`: silent without an active run). |
 | `status`, `devices` | The run state summary; GPUs, leases, and which match the task device. |
-| `measure --kind K --run V --run V ...` | Record a measurement; its value is the statistic of its runs. A verified measurement cites the succeeded job (`--job`) whose `runs.json` holds those runs. |
+| `measure --kind K --run V --run V ...` | Record a measurement whose value is the statistic of its runs. A verified measurement cites the succeeded job (`--job`) whose `runs.json` holds those runs. Use `--runs-document` to cite another timing JSON file by its path relative to the job directory. |
 | `start` | Pass the baseline gate and enter stage 1. |
 | `loop start\|advance --to S\|attempt --kernel K\|replan\|artifact --path P\|close` | The big loop. `artifact` runs `flagmega artifact verify` itself and binds the digest. |
 | `profile capture --artifact D --input F [--input F ...]`, `profile --file F --job J` | Run the tool-owned profile inside a job; record the validated document for this loop. Each `--input` binds one value the runtime's `prepare` takes, in slot order; one dict/tuple `.pt` may hold the whole bundle instead. Capture also pins TTGIR evidence for every compiled program (`--no-ttgir` opts out) and a device graph trace of one decode step, `graph-trace.json`, timed by CUDA events at every program boundary (`--no-graph` opts out). PROFILE may not advance to GRAPH_PLAN without the trace. |

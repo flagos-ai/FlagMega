@@ -984,15 +984,25 @@ def _instantiate_descriptor_requests(
                 entry_expected = {
                     "offset_bytes", "shape", "strides", "source_shape_axes",
                 }
-                if set(entry) != entry_expected:
+                entry_view_fields = {"source", "block_shape", "swizzle_mode"}
+                if set(entry) not in (entry_expected, entry_expected | entry_view_fields):
                     raise CodegenError(
                         f"TIR descriptor table {parameter!r} entry {index} "
                         "fields differ."
                     )
-                rebased_entries.append({
-                    **dict(entry),
-                    "offset_bytes": root_offset + int(entry["offset_bytes"]),
-                })
+                entry = dict(entry)
+                entry_offset = root_offset
+                if "source" in entry:
+                    local_entry_source = entry["source"]
+                    try:
+                        entry["source"], entry_offset = storage_roots[local_entry_source]
+                    except KeyError as error:
+                        raise CodegenError(
+                            f"Tensor-map table {parameter!r} cannot resolve "
+                            f"entry source {local_entry_source!r}."
+                        ) from error
+                entry["offset_bytes"] = entry_offset + int(entry["offset_bytes"])
+                rebased_entries.append(entry)
             spec = {
                 key: value
                 for key, value in request.items()

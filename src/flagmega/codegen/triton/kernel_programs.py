@@ -406,11 +406,16 @@ def _q8_program_options(selected, launch):
                     or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
                 raise CodegenError('R048 staging launch/compile recipe mismatch.')
         elif calls[0].get('variant') == 'r047_glu_occupancy_v1':
-            from .iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS, checked_config
-            transport, warps, stages, registers, grid = checked_config(calls[0]['parameters']['staging_config'])
-            if (options.get('consumer_barrier_abi') != barrier_abi(warps) or options.get('ptx_options') != PTX_OPTIONS
-                    or options.get('maxnreg') != registers or options.get('num_stages') != stages
-                    or options.get('num_warps') != (4 if warps == 8 else warps)
+            from .iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS, recipe
+            params = calls[0]['parameters']
+            occupancy = recipe(params['token_rows'], config=params['staging_config'])
+            grid = occupancy.max_ctas
+            if (options.get('consumer_barrier_abi') != barrier_abi(occupancy.cta_warps, explicit_split=occupancy.explicit_split)
+                    or options.get('ptx_options') != PTX_OPTIONS
+                    or options.get('maxnreg') != occupancy.register_budget
+                    or options.get('num_stages') != occupancy.capacity
+                    or options.get('num_warps') != occupancy.compile_warps
+                    or occupancy.explicit_split and options.get('enable_static_shared') is not False
                     or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
                 raise CodegenError('R047 occupancy launch/compile recipe mismatch.')
         elif calls[0].get('variant') == 'r046_glu_staging_v1':
@@ -498,6 +503,21 @@ def _q8_program_options(selected, launch):
                 or options['maxnreg'] != 80 or options['num_warps'] != 4
                 or options['ptx_options'] != '--minnctapersm=6'):
             raise CodegenError('Four-row native consumer launch recipe mismatch.')
+    if calls[0].get('variant') == 'four_rows_native_v2':
+        from .iq4_q8_four_rows_renderer import V2_STATIC_SHARED_BYTES, v2_parameters
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+        params = v2_parameters(calls[0]['family'])
+        mapping = TaskLaunchRecipe(5120, 1, 'ordinary')
+        grid = list(mapping.grid_upper_bound)
+        if (calls[0]['constexprs'] != {'N': 5120, 'K': 17408, 'ROWS': 4, 'MODE': 0, 'COLS': 1}
+                or calls[0]['grid'] != grid or launch.get('grid') != grid
+                or launch.get('launch_recipe') != mapping.to_data()
+                or calls[0]['logical_static_shared_bytes'] != V2_STATIC_SHARED_BYTES
+                or any(options[key] != params[key] for key in expected_keys)
+                or type(launch.get('maxnreg')) is not int or launch['maxnreg'] < params['maxnreg']):
+            raise CodegenError('Four-row v2 consumer launch recipe mismatch.')
+        launch['maxnreg'] = params['maxnreg']
     for key in ("num_warps","maxnreg","enable_static_shared"):
         if key not in launch or type(launch[key]) is not type(options[key]) or launch[key]!=options[key]:
             raise CodegenError(f"Q8 program option differs from selected call: {key}.")
