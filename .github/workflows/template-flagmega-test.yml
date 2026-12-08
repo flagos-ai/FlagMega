@@ -437,9 +437,10 @@ jobs:
             echo "::error::the test environment has no PyTorch; the runner must provide a CUDA or ROCm build"
             exit 1
           fi
-          # --force-reinstall: the runner may already carry a FlagTree build of
-          # the same version, and the wheel under test must win.
-          PIP_CONSTRAINT=/dev/null python -m pip install --force-reinstall --no-deps "${wheels[0]}"
+          # Install FlagMega from a wheel on every run so the suite covers
+          # package data and uses the current checkout even on a cache hit.
+          # Force the exact FlagTree wheel too, even if its version is unchanged.
+          PIP_CONSTRAINT=/dev/null python -m pip install --force-reinstall --no-deps . "${wheels[0]}"
           python -c "import torch; print('torch', torch.__version__, 'hip', torch.version.hip)"
           python -c "import triton, flagmega; print('triton', triton.__version__, triton.__file__); print('flagmega', flagmega.__file__)"
           python -c "from triton._flagtree_backend import FLAGTREE_BACKEND; print('baked backend', repr(FLAGTREE_BACKEND))"

@@ -15,6 +15,10 @@ from tests.devices import is_nvidia_sm90
 pytestmark = pytest.mark.requires_flagcx
 
 
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_PROBE_MODULE = 'tests.codegen.triton.distribution.test_context_handle_abi'
+
+
 def _compile_context(package_path, memory, communication, mode_token):
     import torch
     from flagmega.runtime.module import _torch_dtype
@@ -87,11 +91,10 @@ def test_context_addresses_do_not_recompile_the_same_generated_kernel(tmp_path):
     hashes = []
     for base in (0x7F1000000000, 0x7F2000000000):
         result = subprocess.run(
-            [sys.executable,
-             str(Path(__file__).resolve()),
+            [sys.executable, '-m', _PROBE_MODULE,
              str(tmp_path),
              str(base + 0x1000),
-             str(base + 0xE00), '0'], capture_output=True, text=True, timeout=120, check=False,
+             str(base + 0xE00), '0'], cwd=_REPO_ROOT, capture_output=True, text=True, timeout=120, check=False,
             env=dict(os.environ, FLAGTREE_LITE_DIST='0'))
         assert result.returncode == 0, result.stdout + result.stderr
         report = json.loads(result.stdout.splitlines()[-1])
@@ -112,12 +115,11 @@ def test_injected_context_mode_has_a_distinct_compilation_identity(tmp_path):
         # fixed so unrelated injected-parameter passes cannot hide a missing
         # discriminator in the generated signature. Never execute fake handles.
         result = subprocess.run([
-            sys.executable,
-            str(Path(__file__).resolve()),
+            sys.executable, '-m', _PROBE_MODULE,
             str(tmp_path),
             str(0x7F1000001000),
             str(0x7F1000000E00), mode
-        ], capture_output=True, text=True, timeout=120, check=False,
+        ], cwd=_REPO_ROOT, capture_output=True, text=True, timeout=120, check=False,
                                 env=dict(os.environ, FLAGTREE_LITE_DIST='0',
                                          TRITON_CACHE_DIR=str(tmp_path / f'cache-{mode}')))
         assert result.returncode == 0, result.stdout + result.stderr
