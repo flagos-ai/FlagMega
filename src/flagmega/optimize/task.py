@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The frozen optimization contract.
 
-The contract is written as ``<work>/optimize/task.yaml``, reviewed in git, and
-frozen to ``task.frozen.yaml`` plus a canonical SHA-256.  Every gate reads the
+The contract is written as ``<work>/.local/optimize/task.yaml`` for new runs and
+frozen to ``task.frozen.yaml`` plus a canonical SHA-256. Every gate reads the
 frozen copy, so editing the working draft cannot silently move a gate.
 
 ``init`` writes a draft with a small number of ``ASK`` placeholders; the
@@ -14,6 +14,7 @@ orchestrator asks the user those questions and records the answers, and
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -30,7 +31,6 @@ TASK_SCHEMA = "flagmega.optimize.task/v1"
 ASK = "ASK"
 USER_SUPPLIED = "USER_SUPPLIED"
 
-WORK_DIR_NAME = "optimize"
 TASK_FILE = "task.yaml"
 FROZEN_FILE = "task.frozen.yaml"
 FROZEN_SHA_FILE = "task.frozen.sha256"
@@ -355,7 +355,29 @@ def task_sha256(task: Mapping[str, Any]) -> str:
 # filesystem
 
 def optimize_dir(work_dir: os.PathLike[str] | str) -> Path:
-    return Path(work_dir) / WORK_DIR_NAME
+    return hook.optimize_dir(Path(work_dir))
+
+
+def prepare_local_layout(work: Path, run: Path) -> None:
+    """Create the ignored run directories and the roots for curated output."""
+
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        entry = ("/" + hook.LOCAL_DIR_NAME).encode()
+        with (work / ".gitignore").open("a+b") as ignore:
+            fcntl.flock(ignore, fcntl.LOCK_EX)
+            ignore.seek(0)
+            content = ignore.read()
+            if entry not in content.splitlines():
+                newline = b"\n" if content and not content.endswith(b"\n") else b""
+                ignore.write(newline + entry + b"\n")
+
+        for directory in (run / "state", run / "jobs", run / "figures", work / "figures", work / "artifacts"):
+            directory.mkdir(parents=True, exist_ok=True)
+        with (work / "artifacts" / ".gitkeep").open("ab"):
+            pass
+    except OSError as error:
+        raise TaskError(f"{work}: cannot prepare the optimization work directory: {error}") from error
 
 
 def task_path(work_dir: os.PathLike[str] | str) -> Path:
@@ -479,7 +501,7 @@ def write_draft(
     answers: Mapping[str, Any] | None = None,
     force: bool = False,
 ) -> Path:
-    """Write ``optimize/task.yaml`` with the smallest useful set of questions."""
+    """Write the run's ``task.yaml`` with the smallest useful set of questions."""
 
     root = Path(work_dir)
     path = task_path(root)
@@ -493,7 +515,7 @@ def write_draft(
     header = (
         "# FlagMega optimization task contract.\n"
         "# Fill every ASK/USER_SUPPLIED value, then run `flagmega opt init --apply`.\n"
-        "# This file is committed; `task.frozen.yaml` is what gates read.\n"
+        "# Gates read the frozen contract in `task.frozen.yaml`.\n"
     )
     atomic_write_text(path, header + _dump_yaml(draft))
     return path

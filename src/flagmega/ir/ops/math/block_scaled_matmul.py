@@ -39,6 +39,9 @@ class BlockScaledMatMul(OpDefinition):
     """Project from FP8 storage with explicit operand quantization/rounding.
 
     ``activation_quantization='none'`` preserves the original activation.
+    Packed GGUF weights support ``activation_quantization='ggml_q8_1'`` for Q8_1 with FP16
+    scales, ``'ggml_q8_1_fp32'`` for FP32 activation scales and group sums, and
+    ``'ggml_q8_1_ds4'`` for independently rounded FP16 scales and sums in Q4_K/Q5_K.
     ``weight_dequant_dtype`` optionally rounds FP32(code * block_scale) to
     F16/BF16 before multiplication, independently of the stored FP8 dtype.
     Defaults retain dynamic activation quantization and unrounded weights.

@@ -392,6 +392,17 @@ def _type_summary(value: IRType) -> str:
     return type(value).__name__
 
 
+def distribution_selection_buckets(graph):
+    """Return the decisions that must survive proposal and application."""
+    return (
+        bucket for bucket in graph.buckets
+        if bucket.executable and (len(bucket.candidates) > 1 or (
+            len(bucket.candidates) == 1
+            and graph.module.node_map[bucket.node_id].metadata.get("record_distribution_selection") is True
+        ))
+    )
+
+
 def distribution_selection_state(
     result: SearchResult,
     *,
@@ -405,9 +416,8 @@ def distribution_selection_state(
     prior_records = dict(proposal_records or {})
     points: list[SelectionPoint] = []
     records: list[SelectionRecord] = []
-    for bucket in result.graph.buckets:
-        if not bucket.executable or len(bucket.candidates) <= 1:
-            continue
+    for bucket in distribution_selection_buckets(result.graph):
+        source = result.graph.module.node_map[bucket.node_id]
         selected = result.selected[bucket.node_id]
         point_id = f"distribution.{bucket.node_id}"
         generated = SelectionPoint(
@@ -420,8 +430,10 @@ def distribution_selection_state(
                         "return_type": _type_summary(candidate.return_type),
                         "reason": candidate.reason,
                         "target_op": candidate.target_op
-                        or result.graph.module.node_map[bucket.node_id].op,
-                        "placement": str(result.graph.placement),
+                        or source.op,
+                        "placement": str(candidate.return_type.placement
+                                         if isinstance(candidate.return_type, DistributedType)
+                                         else result.graph.placement),
                     },
                     {
                         "objective": {

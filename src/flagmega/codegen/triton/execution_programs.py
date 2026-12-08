@@ -20,15 +20,19 @@ def _tile_one_owner_programs(module, target, kernels):
     """Cut independent GEMVs and whole-head recurrence before memory planning."""
     from flagmega.codegen.triton.candidates import gdn_head_cta
     from flagmega.codegen.triton.kernel_programs import native_gemv_task_geometry, q8_k256_tile
+    from flagmega.ir.program_execution import ProgramExecution, ProgramInvocation
     from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
     from flagmega.ir.types.data_type import DType, VectorType
 
     requests = module.metadata['kernel_program_partition']
-    if (getattr(target, 'codegen_architecture', None) != 'sm120'
-            or module.metadata.get('expert_bank') is None
-            or module.metadata.get('tokens_per_call') != 1
-            or any(tuple(req.get('depends_on', (None,))) != (() if i == 0 else (requests[i - 1]['symbol'],))
-                   for i, req in enumerate(requests))):
+    structured = 'kernel_program_execution' in module.metadata
+    native_bank = (getattr(target, 'codegen_architecture', None) == 'sm120'
+                   and module.metadata.get('expert_bank') is not None)
+    has_dependencies = any('depends_on' in req for req in requests)
+    if (module.metadata.get('tokens_per_call') != 1
+            or (has_dependencies and any(
+                tuple(req.get('depends_on', (None,))) != (() if i == 0 else (requests[i - 1]['symbol'],))
+                for i, req in enumerate(requests)))):
         return module
     tasks = {}
     recurrence_symbols = {}
@@ -36,7 +40,8 @@ def _tile_one_owner_programs(module, target, kernels):
     q8_schedule = module.metadata.get("q8_schedule", {})
     for node in kernels:
         dispatch = kernel_dispatch_for_call(module, module.node_map[node.id])
-        if dispatch is not None and dispatch.microkernel.implementation == gdn_head_cta.SM120_IMPLEMENTATION.id:
+        if (native_bank and dispatch is not None
+                and dispatch.microkernel.implementation == gdn_head_cta.SM120_IMPLEMENTATION.id):
             tasks[node.id] = (gdn_head_cta.VALUE_HEADS, dispatch.resolved_parameters['num_warps'])
             recurrence_symbols[node.id] = node.metadata.get('kernel_program_symbol', f'{node.id}_head_cta')
             continue
@@ -50,6 +55,8 @@ def _tile_one_owner_programs(module, target, kernels):
         rows, width = (dim.fixed_value for dim in result.shape)
         width *= prod(dispatch.semantic_attrs.get('output_lanes', ()))
         encoding = dispatch.semantic_attrs.get('weight_encoding')
+        if not native_bank and encoding not in ('Q6_K', 'Q5_K'):
+            continue
         k = None
         if encoding == "Q8_0" and q8_schedule.get("requested") == "vectorized":
             value = module.node_map[node.inputs[0]].type
@@ -62,9 +69,12 @@ def _tile_one_owner_programs(module, target, kernels):
                     and output_dtype in (DType.BFLOAT16, DType.FLOAT32)):
                 k = value.shape[1].fixed_value
         tile = q8_k256_tile(width, k) if rows == 1 else None
-        geometry = native_gemv_task_geometry(encoding, rows, width, dispatch.resolved_parameters['tile_n'],
-                                             q8_k=k if tile is not None else None)
-        if geometry is not None:
+        params = dispatch.resolved_parameters
+        geometry = native_gemv_task_geometry(encoding, rows, width, params['tile_n'],
+                                             q8_k=k if tile is not None else None,
+                                             q5_tile=params.get('dp4a_tile_n'),
+                                             q5_warps=params.get('dp4a_warps'))
+        if geometry is not None and node.metadata.get('kernel_num_warps', geometry[1]) == geometry[1]:
             tasks[node.id] = geometry
             if tile is not None:
                 vectorized.add(node.id)
@@ -72,14 +82,16 @@ def _tile_one_owner_programs(module, target, kernels):
         return module
 
     programs = []
+    replacements = {}
     vectorized_calls = []
     changed = False
     for request in requests:
         calls = tuple(request['calls'])
+        tiled_calls = {call for call in calls if call in tasks and request['num_warps'] in (4, tasks[call][1])}
         if ('tasks_per_owner' in request or 'launch_recipe' in request
                 or tuple(request.get('grid', ())) != (1, 1, 1)
-                or request['num_warps'] != 4 or request.get('requires_grid_wide_sync') is not None
-                or not any(call in tasks for call in calls)):
+                or request.get('requires_grid_wide_sync') is not None
+                or not tiled_calls):
             programs.append(dict(request))
             continue
         mesh_fields = {}
@@ -91,31 +103,47 @@ def _tile_one_owner_programs(module, target, kernels):
                 continue
             mesh_fields['program_kind'] = KernelProgramKind.ORDINARY.value
         changed = True
+        first_part = len(programs)
         start = 0
         for index, call in enumerate(calls):
-            if call not in tasks:
+            if call not in tiled_calls:
                 continue
             if start < index:
                 programs.append(dict(request, symbol=f"{request['symbol']}_part_{start}", calls=calls[start:index]))
             task_count, warps = tasks[call]
             symbol = f"{request['symbol']}_gemv_{index}"
-            call_fields = mesh_fields
+            call_fields = {**mesh_fields, **({'requires_grid_wide_sync': False} if structured else {})}
             if call in recurrence_symbols:
                 symbol = recurrence_symbols[call]
                 call_fields = {**mesh_fields, 'requires_grid_wide_sync': False}
+            compile_fields = (
+                {'maxnreg': 64}
+                if not native_bank and getattr(target, 'codegen_architecture', None) == 'sm90'
+                and 'maxnreg' not in request
+                else {}
+            )
             programs.append(dict(request, symbol=symbol, calls=(call,),
                                  grid=(task_count, 1, 1), num_warps=warps, tasks_per_owner=task_count,
-                                 **call_fields))
+                                 **call_fields, **compile_fields))
             if call in vectorized:
                 vectorized_calls.append(call)
             start = index + 1
         if start < len(calls):
             programs.append(dict(request, calls=calls[start:]))
+        replacements[request['symbol']] = tuple(ProgramInvocation(p['symbol']) for p in programs[first_part:])
     if not changed:
         return module
-    for index, program in enumerate(programs):
-        program['depends_on'] = () if index == 0 else (programs[index - 1]['symbol'],)
     metadata = {**module.metadata, 'kernel_program_partition': programs}
+    if structured:
+        plan = ProgramExecution.from_data(metadata['kernel_program_execution'])
+        functions = tuple(replace(function, steps=tuple(
+            new_step for step in function.steps for new_step in (
+                replacements.get(step.symbol, (step,)) if isinstance(step, ProgramInvocation) else (step,)
+            ))) for function in plan.functions)
+        metadata['kernel_program_execution'] = replace(plan, functions=functions).to_data()
+    else:
+        for index, program in enumerate(programs):
+            program['depends_on'] = () if index == 0 else (programs[index - 1]['symbol'],)
     if vectorized_calls:
         metadata["q8_schedule"] = {
             "requested": "vectorized", "resolved": "vectorized", "vectorized_calls": vectorized_calls,
@@ -333,7 +361,7 @@ def plan_execution_programs(module, target, kernels):
     else:
         # Uniform fixed regions retain their existing flat invocation ABI.
         metadata['kernel_program_partition'] = [{k: v for k, v in p.items() if k != 'function'} for p in programs]
-    return replace(module, metadata=metadata)
+    return _tile_one_owner_programs(replace(module, metadata=metadata), target, kernels)
 
 
 def verify_program_mesh(module, request):

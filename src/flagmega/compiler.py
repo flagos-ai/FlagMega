@@ -8,6 +8,7 @@ import time
 from copy import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Callable
 
 from flagmega.diagnostics import DiagnosticSession, DumpFlags, StageReport
 from flagmega.errors import ReviewRequired, StageError
@@ -152,7 +153,10 @@ class Compiler:
         selected = {**dict(module.metadata["shape_bucket"]), "segment": index}
         return replace(module, metadata={**dict(module.metadata), "shape_bucket": selected})
 
-    def compile(self, module: IRModule, *, stop_after: str | None = None) -> CompileResult:
+    def compile(
+        self, module: IRModule, *, stop_after: str | None = None,
+        on_boundary: Callable[[IRModule], None] | None = None,
+    ) -> CompileResult:
         verify_module(module)
         self._verify_bufferize_level(module)
         module = self._select_shape_bucket_segment(module)
@@ -172,6 +176,8 @@ class Compiler:
         )
         reports: list[StageReport] = []
         current = module
+        if on_boundary is not None:
+            on_boundary(current)
         # A trusted checkpoint may already be at the requested boundary.
         # Checking only after scheduling another pass consumes later stages
         # (including decisions/freeze) before an agent can edit the proposal.
@@ -229,7 +235,7 @@ class Compiler:
                     break
             source = current
             started = time.perf_counter()
-            pass_result = pass_manager.run(current)
+            pass_result = pass_manager.run(current, after_pass=on_boundary)
             current = pass_result.module
             if not stopped and review_stage is None and current.stage != group.output_stage:
                 raise StageError(

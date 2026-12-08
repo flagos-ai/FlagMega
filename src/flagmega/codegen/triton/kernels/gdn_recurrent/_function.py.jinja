@@ -50,11 +50,13 @@ def {{ call.symbol }}({{ call.signature }}):
                 {{ call.projection_input }}, {{ call.b_weight }}, value_heads, {% if call.uniform_projection_rows | default(false) %}projection_active{% else %}recurrent_mask{% endif %},
                 {{ call.projection_dim }}, {{ call.projection_tile }},
                 False, "{{ call.b_weight_encoding | default('') }}",
+                {{ call.packed_projection_q8_1 | default(false) }},
             )
             a_projection = _flagmega_dense_rows(
                 {{ call.projection_input }}, {{ call.a_weight }}, value_heads, {% if call.uniform_projection_rows | default(false) %}projection_active{% else %}recurrent_mask{% endif %},
                 {{ call.projection_dim }}, {{ call.projection_tile }},
                 False, "{{ call.a_weight_encoding | default('') }}",
+                {{ call.packed_projection_q8_1 | default(false) }},
             )
             beta, decay = _flagmega_gdn_head_gates(
                 beta_projection, a_projection, value_heads, {% if call.uniform_projection_rows | default(false) %}projection_active{% else %}recurrent_mask{% endif %},
@@ -92,6 +94,7 @@ def {{ call.symbol }}({{ call.signature }}):
             {{ call.core_scratch }}, {{ call.z_offset }}, {{ call.result_offset }}, global_values,
             recurrent_norm_mask, {{ call.value_dim }}, {{ call.epsilon }},
             ACCURATE_SILU={{ call.accurate_norm_silu | default(false) }},
+            OUTPUT_GATE="{{ call.output_gate | default('silu') }}",
         )
 {% if call.whole_head_cta | default(false) and call.local_m | default(1) != 1 %}
     if recurrent_token + 1 < {{ call.local_m }}:

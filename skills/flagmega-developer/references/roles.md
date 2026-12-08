@@ -44,17 +44,25 @@ data ownership; mesh and SBP remain graph-level decisions.
 
 ## Executors — `assets/prompts/executor.md`
 
-`codex exec` workers. Each owns one plan or one kernel and writes:
+`codex exec` workers (dispatched with `--effort high` by default; use `xhigh`
+only for open-ended root-cause debugging, and use isolated `--worktree`
+checkouts when running parallel kernel small loops). Each owns one plan or one
+kernel and writes:
 
 | Output | Meaning |
 | --- | --- |
-| `result.json` | `{"status": "succeeded"\|"failed", "summary": "...", "measurement": {...}\|null, "files": [...], "notes": "..."}` |
-| `runs.json` | The raw timing runs, when it measured: `{"runs": [ ... ], "command": "...", "environment": "..."}` |
+| `result.json` | `{"status": "succeeded"\|"failed", "summary": "...", "numerics": "pass"\|"fail", "runs_file": "runs.json", "artifact": "...", "files": [...], "notes": "..."}` |
+| `runs.json` | The raw timing runs, when it measured: `{"runs": [ ... ], "command": "...", "environment": {...}}` |
 | files | The code it changed, in the worktree it was given |
 
-A job that exits 0 without `result.json` is recorded as failed. A job that
-measured must also hand the runs to the orchestrator, which records them with
-`opt measure`; the job never records state itself.
+A job that exits 0 without `result.json` is recorded as failed. Report
+`"status": "succeeded"` whenever the build, verification, numerical gate, and
+timing commands all ran cleanly and produced valid `runs.json` measurements —
+even if the measured number missed the SOTA target — so `opt measure` can record
+the verified attempt; reserve `"status": "failed"` for build, verification,
+numerical-gate, or command crashes. A job that measured must hand the runs to
+the orchestrator, which records them with `opt measure`; the job never records
+state itself.
 
 ## Collector — `assets/prompts/collector.md`
 

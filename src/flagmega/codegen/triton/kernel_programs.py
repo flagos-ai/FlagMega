@@ -157,13 +157,21 @@ def q8_k256_tile(n, k):
     return None
 
 
-def native_gemv_task_geometry(encoding, rows, width, serial_tile, *, q8_k=None):
+def native_gemv_task_geometry(encoding, rows, width, serial_tile, *, q8_k=None, q5_tile=None, q5_warps=None):
     """Return the CTA count and warps for a complete native GEMV partition."""
-    if encoding not in ("Q8_0", "Q6_K") or rows != 1 or serial_tile != 16:
+    if encoding not in ("Q8_0", "Q6_K", "Q5_K") or rows != 1 or serial_tile != 16:
         return None
     # The K256 fold uses four output rows per warp. Two warps admit more
     # resident CTAs at the head's register footprint.
     tile, warps = (8, 2) if encoding == "Q6_K" else (16, 4)
+    if encoding == "Q5_K":
+        if q5_warps is None and q5_tile not in (4, 8):
+            return None
+        if q5_warps is not None:
+            if (q5_tile, q5_warps) not in ((16, 8), (32, 8), (16, 4), (8, 4)):
+                return None
+            warps = q5_warps
+        tile = q5_tile
     if q8_k is not None:
         tile = q8_k256_tile(width, q8_k) if encoding == "Q8_0" else None
         if tile is None:
@@ -268,7 +276,9 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
         call = selected[0]
         width = call["local_n_capacity"]
         geometry = native_gemv_task_geometry(call["weight_encoding"], call["local_m"], width, call["tile_n"],
-                                             q8_k=call["k"] if vectorized else None)
+                                             q8_k=call["k"] if vectorized else None,
+                                             q5_tile=call.get("dp4a_tile_n"),
+                                             q5_warps=call.get("dp4a_warps"))
         mesh = request.get('execution_mesh', {})
         if (call["variant"] != "simt" or logical != [1, 1, 1]
                 or geometry != (tasks, request["num_warps"])

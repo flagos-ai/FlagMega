@@ -20,6 +20,7 @@ import yaml
 
 import flagmega.cli as cli
 from flagmega.optimize import gates
+from flagmega.optimize import jobs as jobs_mod
 from flagmega.optimize import profile as profile_mod
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
@@ -412,7 +413,7 @@ def test_measure_cites_a_job_relative_runs_document(tmp_path, manifest, capsys) 
     capsys.readouterr()
     job = record_bench_job(tmp_path, [10.0, 10.1])
     relative = "arm/runs.json"
-    timing = tmp_path / "optimize" / "jobs" / job / relative
+    timing = jobs_mod.job_dir(tmp_path, job) / relative
     timing.parent.mkdir()
     timing.write_text(json.dumps({"runs": [20.0, 20.1]}), encoding="utf-8")
 
@@ -677,7 +678,7 @@ def test_analyze_records_the_artifact_and_hands_over_to_the_plan(
     out = _opt(capsys, tmp_path, "analyze")
 
     assert f"analysis recorded for artifact {digest[:12]}" in out
-    directory = tmp_path / "optimize" / "analysis" / "g001"
+    directory = tmp_path / ".local" / "optimize" / "analysis" / "g001"
     document = json.loads((directory / "artifact.json").read_text(encoding="utf-8"))
     assert document["subject"]["kind"] == "artifact"
     assert document["subject"]["manifest_sha256"] == digest
@@ -698,7 +699,7 @@ def test_analyze_pins_ttgir_evidence_and_records_convert_layout(
     assert "ttgir 2 finding(s)" in out
     assert "open: warning ttgir/convert-layout at program_first" in out
     document = json.loads(
-        (tmp_path / "optimize" / "analysis" / "g001" / "ttgir.json").read_text(encoding="utf-8")
+        (tmp_path / ".local" / "optimize" / "analysis" / "g001" / "ttgir.json").read_text(encoding="utf-8")
     )
     assert [item["rule"] for item in document["findings"]] == ["ttgir/convert-layout"] * 2
     assert state_mod.load_state(tmp_path)["analysis"]["records"]["ttgir"]["artifact_sha256"] == digest
@@ -836,7 +837,7 @@ def test_report_refreshes_the_figures_from_the_state(tmp_path, manifest, capsys)
     assert "figures:" in out
 
     state = state_mod.load_state(tmp_path)
-    figures = tmp_path / "optimize" / "figures"
+    figures = tmp_path / ".local" / "optimize" / "figures"
     assert (figures / "dashboard.md").is_file()
     snapshots = list((figures / "snapshots").glob("state-*.json"))
     assert len(snapshots) == 1

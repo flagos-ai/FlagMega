@@ -207,6 +207,9 @@ def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "trit
     kernel_parameters = dict(node.attrs.get("parameters", {}))
     raw_workspaces = tuple(kernel_parameters.pop("workspaces", ()))
     workspaces = tuple(_workspace_requirement(value) for value in raw_workspaces)
+    if definition.op_name == "nn.qsa_indexer":
+        state_type = module.node_map[definition.state.read(node.inputs)].type
+        workspaces += definition.rank_workspace(state_type, node.attrs["semantic_attrs"])
     if kernel_parameters.get("variant") in ("r004_reference_v4", "r004_column_v4", "r004_column_v6", 'r017_w1', 'r017_w2', 'r017_w4', 'r017_w8', 'r017_w16', 'r017_w32', 'r017_w64', 'r017_split', 'r017_split4', 'r017_split8', 'r017_split4lut'):
         from flagmega.rules.ntt.r004_gdn_phase_bindings import (
             standalone_request, validate_phase_plan,

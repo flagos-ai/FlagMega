@@ -54,15 +54,17 @@ projects searched. Pinning a SOTA and claiming `no_sota` at once is refused.
 reason. A later plan moves earlier kernels to `kernel_archive`, where their
 records stay.
 
-## Jobs
+## Jobs & Fast-Iteration Policy
 
 `opt dispatch` starts a detached worker that leases its cards by UUID, runs the
 command in its own process group, writes `done.json`, and appends
 `job_finished`. Kinds:
 
-- `--kind codex` takes `--prompt`/`--prompt-file`; the model and effort default
-  to `gpt-6.2-sol` and `xhigh`. A codex job must write `result.json` in its job
-  directory (see [roles](roles.md)) or it is recorded as failed.
+- `--kind codex` takes `--prompt`/`--prompt-file`; the model defaults to
+  `gpt-6.2-sol` and executor dispatches should use `--effort high` (reserving
+  `xhigh` for open-ended root-cause debugging). A codex job must write
+  `result.json` in its job directory (see [roles](roles.md)) or it is recorded
+  as failed.
 - `--kind command` takes the argv after `--`, e.g.
   `opt dispatch --kind command -- python bench.py --out r.json`.
 
@@ -71,6 +73,33 @@ more than one. `--timeout` kills a job that overruns. `opt wait --any` blocks
 until the first job ends and wakes you — run it in the background and end your
 turn. `opt devices` shows cards, free/busy state, and whether each matches the
 task device. `max_parallel_jobs` bounds running jobs.
+
+### Mandatory Fast-Iteration Discipline (`KERNEL_LOOPS`)
+
+To prevent multi-hour single-kernel turns while keeping every verification gate
+100% intact:
+
+1. **Parallel Isolated Worktrees (`--worktree`)**: When `max_parallel_jobs >= 2`
+   and multiple task GPUs are free, run independent kernel small loops in
+   parallel across isolated `git worktree` checkouts (`opt dispatch --worktree
+   <wt> --gpu auto --effort high ...`), ensuring `<wt>/src` precedes the main
+   checkout on `PYTHONPATH`. Merge verified kernel diffs once at `INTEGRATE`.
+2. **Standalone GPU Parity & Micro-Bench First — Full-Model Build Once**:
+   Validate standalone operator numerical parity (`<= 1e-5` vs reference/SIMT)
+   and run standalone micro-benchmark geometry sweeps (`tile / warps / maxnreg`,
+   zero spills) in seconds *before* building a full-model executable artifact.
+   Build the full-model executable **once** for the winning configuration.
+3. **Reuse `rdata`, Integrity, and Triton Cubin Caches**: Do not pass
+   `--no-rdata-cache` unless debugging weight-packing layout itself; reuse a
+   shared `--rdata-cache-dir` and `--checkpoint-integrity-report`, and pre-seed
+   `$FLAGMEGA_JOB_DIR/triton-cache` (e.g. via `cp -al`) from a shared warmed
+   cubin seed cache so unmodified background programs do not cold-compile.
+4. **Scoped Small-Loop Testing & Conditional Heavy Profiling**: Run targeted
+   unit tests (`< 5s`) during iteration and run the full non-GPU CPU suite once
+   on the final diff. Do not re-measure baseline E2E inside `KERNEL_LOOPS`. Run
+   heavy `ncu --set full` only when a kernel misses its target and needs
+   hardware stall counters to guide the next attempt; keep `report.md` concise
+   (`<= 100` lines of key tables and log paths).
 
 ## Gates and waivers
 

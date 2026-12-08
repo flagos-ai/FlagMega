@@ -843,6 +843,13 @@ def _slot_label(slot: Mapping[str, object], index: int) -> str:
     return str(index)
 
 
+_LOGITS_TOKEN_STATE_KINDS = (
+    "logits_token_state",
+    "composite_logits_token_state",
+    "qwen4_logits_token_state",
+)
+
+
 class _ArtifactRunner:
     """Run one artifact step at a time, mirroring ``flagmega artifact run``.
 
@@ -871,7 +878,7 @@ class _ArtifactRunner:
                 "a stateful artifact takes one reusable input tensor or one per step",
             )
             _require(
-                self.result_kind in ("tensor_state", "logits_token_state", "composite_logits_token_state"),
+                self.result_kind in ("tensor_state", *_LOGITS_TOKEN_STATE_KINDS),
                 f"stateful runtime has unsupported result contract {self.result_kind!r}",
             )
         self.state: Any = None
@@ -887,7 +894,7 @@ class _ArtifactRunner:
         if not self.stateful:
             return
         self.state = self.runtime.create_state()
-        if self.result_kind in ("logits_token_state", "composite_logits_token_state"):
+        if self.result_kind in _LOGITS_TOKEN_STATE_KINDS:
             self.outputs = self.runtime.create_outputs()
             self.runtime.prepare(
                 self._input(),
@@ -915,7 +922,7 @@ class _ArtifactRunner:
                 # ``run_into`` only; the external buffers are the ABI.
                 self.runtime.run_into(*self.arguments)
             return
-        if self.result_kind in ("logits_token_state", "composite_logits_token_state"):
+        if self.result_kind in _LOGITS_TOKEN_STATE_KINDS:
             self.runtime.run_into(self.outputs[0], self.outputs[1], self._input(), self.state)
         else:
             self.runtime.run_into(self.outputs, self._input(), self.state)

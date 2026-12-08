@@ -207,6 +207,7 @@ class NvidiaSm90Machine:
 
 @lru_cache(maxsize=2)
 def _sm90_implementation_model(backend: str):
+    from flagmega.targets.nvidia.block_fp8 import Q5_K_DP4A, Q5_K_DP4A_ROW4, Q5_K_DP4A_WARP, Q6_K_DP4A
     from flagmega.targets.nvidia.split_k_dense_glu import split_k_dense_glu_implementations
     from flagmega.targets.nvidia.delta_rule import resident_delta_rule_implementations
     from flagmega.targets.nvidia.sparse_experts_ordered import ordered_sparse_experts_implementations
@@ -247,7 +248,8 @@ def _sm90_implementation_model(backend: str):
         'split_k_dense_glu': tuple(value.id for value in split_glu),
     }
     return replace(base, name="nvidia-sm90-ordered/v1", implementations=(
-        *implementations, *ordered, *glu, *recurrent, *experts, *split_glu), preferences=preferences)
+        *implementations, *ordered, *glu, *recurrent, *experts, *split_glu,
+        Q6_K_DP4A, Q5_K_DP4A, Q5_K_DP4A_ROW4, *Q5_K_DP4A_WARP), preferences=preferences)
 
 
 class NvidiaSm89Machine(NvidiaSm90Machine):

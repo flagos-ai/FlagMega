@@ -1,5 +1,5 @@
 @triton.jit
-def _flagmega_iq4_xs_linear_local_tile(
+def _flagmega_amd_iq4_xs_linear_local_tile(
     source, weight, destination, weight_row_offsets, destination_offsets,
     n_mask, K: tl.constexpr, q8_words, q8_scales, q8_tail_words, q8_tail_scales,
     Q8_MAIN_GROUPS: tl.constexpr,
@@ -20,7 +20,7 @@ def _flagmega_iq4_xs_linear_local_tile(
     tl.store(destination + destination_offsets, result.to(destination.dtype.element_ty), mask=n_mask)
 
 @triton.jit
-def _flagmega_q4_k_linear_local_tile(
+def _flagmega_amd_q4_k_linear_local_tile(
     source, weight, destination, weight_row_offsets, destination_offsets,
     n_mask, K: tl.constexpr,
 ):

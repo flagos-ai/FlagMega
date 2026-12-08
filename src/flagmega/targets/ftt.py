@@ -196,18 +196,20 @@ class FttTarget(ABC):
         if base is None:
             return ()
         variants: list[LaunchGeometry] = []
-        declared = base.facts.get("launch_geometry")
-        if declared is not None:
+        for candidate in candidates:
+            declared = candidate.facts.get("launch_geometry")
+            if declared is None:
+                continue
             if not isinstance(declared, Mapping):
                 raise IRSchemaError("launch_geometry facts must be a mapping.")
-            required = base.parameters.get("compute_num_warps", 1)
+            required = candidate.parameters.get("compute_num_warps", 1)
             required = required if type(required) is int and required > 0 else 1
             for value in _declared_launch_values(declared, "num_warps"):
-                geometry = LaunchGeometry(num_warps=value, base_candidate=base.id)
+                geometry = LaunchGeometry(num_warps=value, base_candidate=candidate.id)
                 if geometry.num_warps >= required:
                     variants.append(geometry)
             variants.extend(
-                LaunchGeometry(maxnreg=value, base_candidate=base.id)
+                LaunchGeometry(maxnreg=value, base_candidate=candidate.id)
                 for value in _declared_launch_values(declared, "maxnreg"))
         mesh = effective_execution_mesh(module, node)
         if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
@@ -230,7 +232,7 @@ class FttTarget(ABC):
         seen: set[str] = set()
         unique = []
         for geometry in variants:
-            identifier = geometry.candidate_id(base.id)
+            identifier = geometry.candidate_id(geometry.base_candidate or base.id)
             if identifier not in seen:
                 seen.add(identifier)
                 unique.append(geometry)

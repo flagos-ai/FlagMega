@@ -14,11 +14,14 @@ def {{ call.symbol }}({{ call.signature }}):
     for {{ names.linear_row }} in tl.range(0, {{ call.local_m }}):
 {% endif %}
 {% filter indent(4 if call.local_m | default(1) != 1 else 0, first=True) %}
-{% if call.weight_encoding in ("IQ4_XS", "Q4_K", "Q8_0", "Q6_K") %}
+{% if call.weight_encoding in ("IQ4_XS", "Q4_K", "Q5_K", "Q8_0", "Q6_K") %}
 {% set tiled = tasks_per_owner | default(1) > 1 %}
+{% set q8_1_fp32 = call.activation_quantization == "ggml_q8_1_fp32" %}
+{% set q8_1_ds4 = call.activation_quantization == "ggml_q8_1_ds4" %}
+{% set q8_1 = q8_1_fp32 or q8_1_ds4 or call.activation_quantization == "ggml_q8_1" %}
 {#- Platform hooks (activation prologue, tile rows, tile rotation) are default-off
     and apply only to the single-row, untiled IQ4_XS/Q4_K loop. #}
-{% set native_hooks = not tiled and call.local_m | default(1) == 1 and call.weight_encoding in ("IQ4_XS", "Q4_K") %}
+{% set native_hooks = not tiled and call.local_m | default(1) == 1 and not q8_1 and call.weight_encoding in ("IQ4_XS", "Q4_K") %}
 {#- The IR's activation_quantization decides the numerics: q8_1_rne needs a
     platform activation prologue, and a platform whose IQ4_XS helpers take Q8
     activations implements only q8_1_rne calls. #}
@@ -35,6 +38,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% set tile_n = call.tile_n %}
 {% endif %}
 {% set native_tiles = (call.local_n_capacity + tile_n - 1) // tile_n %}
+{% set amd_native_helper = native_hooks and block_fp8_native_gguf_helpers is defined %}
 {% if native_activation %}
 {% include native_gguf_activation_prologue %}
 {% endif %}
@@ -47,10 +51,27 @@ def {{ call.symbol }}({{ call.signature }}):
     for {{ names.local_n_start }} in tl.range(0, {{ call.local_n_capacity }}, {{ tile_n }}):
 {% endif %}
 {% filter indent(0 if tiled else 4, first=True) %}
+{% if call.q5_k_dp4a_v2 | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Warp Q5_K DP4A requires its selected native GEMV tile.") %}
+    {{ names.local_n_offsets }} = {{ names.local_n_start }}
+    _flagmega_q5_k_dp4a_warp_tile(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }},
+        {{ call.weight_row_offset }}, {{ call.destination_offset }}, {{ call.n_mask }},
+        {{ call.k }}, {{ tile_n }}, {{ call.dp4a_warps }}, {{ call.q5_k_aligned_words }},
+    )
+{% elif call.q5_k_dp4a | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Q5_K DP4A requires its selected native GEMV tile.") %}
+    {{ names.local_n_offsets }} = {{ names.local_n_start }}
+    _flagmega_q5_k_dp4a_tile(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }},
+        {{ call.weight_row_offset }}, {{ call.destination_offset }}, {{ call.n_mask }},
+        {{ call.k }}, {{ tile_n }}, {{ call.q5_k_aligned_words }},
+    )
+{% else %}
     {{ names.local_n_offsets }} = {{ names.local_n_start }} + tl.arange(0, {{ tile_n }})
     {{ names.n_mask }} = {{ call.n_mask }}
 {% if call.weight_encoding == "IQ4_XS" %}
-    _flagmega_iq4_xs_linear_local_tile(
+    {{ "_flagmega_amd_iq4_xs_linear_local_tile" if amd_native_helper else "_flagmega_iq4_xs_linear_local_tile" }}(
 {% elif call.weight_encoding == "Q8_0" %}
 {% if call.q8_schedule | default("legacy") == "vectorized" %}
     _flagmega_q8_0_k256_local_tile(
@@ -58,24 +79,45 @@ def {{ call.symbol }}({{ call.signature }}):
     _flagmega_q8_0_linear_local_tile(
 {% endif %}
 {% elif call.weight_encoding == "Q6_K" %}
-{% if tiled %}
+{% if call.q6_k_dp4a | default(false) %}
+{% do require_codegen(tiled and tile_n == 8, "Q6_K DP4A requires eight-row native GEMV tasks.") %}
+    _flagmega_q6_k_dp4a_tile(
+{% elif tiled %}
     _flagmega_q6_k_linear_coalesced_tile(
 {% else %}
     _flagmega_q6_k_linear_local_tile(
 {% endif %}
+{% elif call.weight_encoding == "Q4_K" and amd_native_helper %}
+    _flagmega_amd_q4_k_linear_local_tile(
 {% else %}
-    _flagmega_q4_k_linear_local_tile(
+    _flagmega_q4_q5_k_linear_local_tile(
 {% endif %}
         {{ call.value_row | default(call.value) }}, {{ call.weight }}, {{ call.result }},
         {{ call.weight_row_offset }},
         {{ call.destination_offset }}, {{ names.n_mask }}, {{ call.k }},
-{% if tiled and (call.weight_encoding == "Q6_K" or call.q8_schedule | default("legacy") == "vectorized") %}
+{% if (q8_1 and call.weight_encoding == "Q6_K") or (tiled and (call.weight_encoding == "Q6_K" or call.q8_schedule | default("legacy") == "vectorized")) %}
         {{ tile_n }},
+{% endif %}
+{% if call.weight_encoding in ("Q4_K", "Q5_K") and not amd_native_helper %}
+        {{ call.weight_encoding == "Q5_K" }},
+{% endif %}
+{% if q8_1 %}
+        Q8_1=True,
+{% endif %}
+{% if call.q6_k_dp4a | default(false) %}
+        ALIGNED_WORDS={{ call.q6_k_aligned_words }},
+{% endif %}
+{% if q8_1_fp32 %}
+        Q8_1_FP32=True,
+{% endif %}
+{% if q8_1_ds4 %}
+        Q8_1_DS4=True,
 {% endif %}
 {% if native_activation %}
         {{ call.native_activation_arguments | default(native_gguf_activation_arguments) }},
 {% endif %}
     )
+{% endif %}
 {% endfilter %}
 {% else %}
     for {{ names.local_n_start }} in tl.range(

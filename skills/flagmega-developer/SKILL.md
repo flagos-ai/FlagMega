@@ -21,10 +21,10 @@ them again before recording.
 
 | Who | Model | Writes |
 | --- | --- | --- |
-| You, orchestrator | the session model | Nothing under `optimize/`; only questions, dispatches, reports |
+| You, orchestrator | the session model | Questions, dispatches, and reports through `flagmega opt` |
 | Graph expert | Opus 5.5 xhigh | `plan.json`, per-op SOTA pins, the graph rationale |
 | Kernel expert | Opus 5.5 xhigh | Per-kernel targets, a bound, the approach |
-| Executors (one per plan or kernel) | `codex exec` `gpt-6.2-sol`, effort `xhigh` | Code, measurements, `result.json` |
+| Executors (one per plan or kernel) | `codex exec` `gpt-6.2-sol`, effort `high` (`xhigh` only for open-ended root-cause debugging) | Code, measurements, `result.json` |
 | Collector | `codex exec` | `flagmega opt figures collect` output only |
 
 Prompt files for each role are in [`assets/prompts/`](assets/prompts/); dispatch
@@ -51,6 +51,17 @@ Fill the task contract. `flagmega opt init` writes a draft with `ASK` where the
 user must decide (checkpoint, device, metric boundary, target); ask for those,
 then `flagmega opt init --answers '<json>' --apply`. The frozen contract is
 what every gate reads. You cannot re-freeze a run that has started.
+
+`flagmega opt init --work-dir DIR` keeps the live task, state, jobs, loop plans,
+executor briefs, shared caches (`rdata`, `triton-seed`, `integrity`),
+intermediate per-kernel trial artifacts, and generated figures under
+`DIR/.local/` (`DIR/.local/optimize/...`), with `/.local` and packed binary
+assets (`**/assets/*.bin`, `.flagmega-rdata-cache/`) in `DIR/.gitignore`. Never
+place scratch `plans/`, `briefs/`, `.cache/`, or uncurated multi-gigabyte trial
+artifacts directly at the top level of `DIR/`. Commit only curated reviewable
+outputs from `DIR/artifacts/`, benchmark/numerics scripts, and published figure
+bundles from `DIR/figures/`. Legacy runs that still have `DIR/optimize/` should
+be migrated to `DIR/.local/optimize/` when no jobs are running.
 
 `examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/` is a full worked run on one
 RTX 5060 Ti. Start your work dir from it when the task is similar.
@@ -98,8 +109,8 @@ comparison. See [`references/measurement.md`](references/measurement.md).
 Never draw a figure by hand. Derive them from the recorded state:
 
 ```sh
-flagmega opt figures collect     # sources, SVGs, and dashboard.md under optimize/figures/
-flagmega opt figures publish --output <dir>   # the same bundle, for a tutorial to commit
+flagmega opt figures collect     # sources, SVGs, and dashboard.md in the run directory's figures/ folder
+flagmega opt figures publish     # a bundle in the work directory's figures/ folder for new runs
 ```
 
 The history and comparison charts always plot decode throughput in tokens/s,

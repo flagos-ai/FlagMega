@@ -109,8 +109,11 @@ class _StructuredPrograms:
             local = [plain_package_value(p) for p in requests if p['function'] == name]
             descriptor = self.function_descriptor(name)
             owned = {value for p in local for value in p['calls']}
-            dynamic_entries = {p['calls'][0]: p['symbol'] for p in local
-                               if p.get('execution_mesh', {}).get('kind') == 'dynamic'}
+            independent_entries = {
+                p['calls'][0]: p['symbol'] for p in local
+                if p.get('execution_mesh', {}).get('kind') == 'dynamic'
+                or (len(p['calls']) == 1 and p.get('tasks_per_owner', 1) > 1 and p['program_kind'] == 'ordinary')
+            }
             projected_events, pending = [], []
             for event in descriptor['entry_events']:
                 if event['kind'] in {'barrier', 'drain', 'handoff', 'pipe_close'}:
@@ -121,8 +124,8 @@ class _StructuredPrograms:
                     # A first-call rendezvous is an incoming boundary, rather
                     # than part of the independent dynamic task algorithm.
                     # Preserve true peer completion as its own device entry.
-                    if identity in dynamic_entries and all(e['kind'] == 'barrier' for e in pending):
-                        self.program_controls[name, dynamic_entries[identity]] = tuple(pending)
+                    if identity in independent_entries and all(e['kind'] == 'barrier' for e in pending):
+                        self.program_controls[name, independent_entries[identity]] = tuple(pending)
                         pending = []
                     projected_events.extend((*pending, event))
                 else:
@@ -131,7 +134,7 @@ class _StructuredPrograms:
             self.trailing_controls[name] = tuple(pending)
             if not local:
                 continue
-            if pending and not (local[-1]['symbol'] in dynamic_entries.values()
+            if pending and not (local[-1]['symbol'] in independent_entries.values()
                                 and all(e['kind'] == 'barrier' for e in pending)):
                 projected_events.extend(pending)
                 self.trailing_controls[name] = ()
@@ -141,7 +144,7 @@ class _StructuredPrograms:
                 for request in local:
                     schedule = native[request['symbol']]
                     events = schedule['consumer_events']
-                    if request['symbol'] in dynamic_entries.values():
+                    if request['symbol'] in independent_entries.values():
                         incoming = tuple(takewhile(lambda event: event['kind'] == 'barrier', events))
                         self.program_controls[name, request['symbol']] = incoming
                         events = events[len(incoming):]
@@ -228,7 +231,8 @@ class _StructuredPrograms:
         bindings = [dict(environment[value]) for value in program['signature_arguments']]
         scoped = tuple((value, b['scope_stride_bytes'], b['dtype'])
                        for value, b in zip(program['signature_arguments'], bindings, strict=True)
-                       if name != self.module.entry and b['kind'] == 'pointer' and b['scope_stride_bytes'])
+                       if program.get('tasks_per_owner', 1) == 1 and name != self.module.entry
+                       and b['kind'] == 'pointer' and b['scope_stride_bytes'])
         key = (program['symbol'], scoped)
         symbol = self.variants.get(key)
         if symbol is None:

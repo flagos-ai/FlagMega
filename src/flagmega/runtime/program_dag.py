@@ -17,15 +17,22 @@ def verify_joint_resources(specs, prepared, sm_count):
     rounded = lambda value, unit: -(-value // unit) * unit
     for spec, kernel in zip(specs, prepared, strict=True):
         report, contract = kernel.resource_report, kernel.contract
-        if contract.warp_size != 32 or report["num_warps"] % 4:
+        if contract.warp_size != 32:
+            raise RuntimeContractError("Joint SM90 residency requires 32-thread warps.")
+        warps = report["num_warps"]
+        grid_sync = spec["requires_grid_wide_sync"]
+        # Whole warp groups are required by the joint placement model for grids
+        # that must be resident together. Ordinary CTAs can run in waves.
+        if grid_sync and warps % 4:
             raise RuntimeContractError("Joint SM90 residency currently requires complete four-warp groups.")
-        resident = -(-prod(spec["grid"]) // sm_count) if spec["requires_grid_wide_sync"] else 1
+        resident = -(-prod(spec["grid"]) // sm_count) if grid_sync else 1
+        threads = warps * contract.warp_size
         footprint = (
-            rounded(report["registers_per_thread"], 8) * report["num_warps"] * contract.warp_size * resident,
+            rounded(report["registers_per_thread"], 8) * threads * resident,
             # CUDA also reserves 1 KiB per resident CTA on Hopper:
             # https://docs.nvidia.com/cuda/hopper-tuning-guide/index.html
             (rounded(report["shared_memory_bytes"], 256) + 1024) * resident,
-            report["num_warps"] * contract.warp_size * resident,
+            threads * resident,
             resident,
         )
         parents = set(spec["depends_on"])

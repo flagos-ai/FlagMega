@@ -200,6 +200,72 @@ def test_collects_facts_from_a_real_executable_artifact(tmp_path):
     assert facts.manifest_sha256 == hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest()
 
 
+@pytest.mark.parametrize("declare_program", [False, True], ids=["entry-events", "source-declaration"])
+def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, declare_program):
+    from flagmega.artifacts import write_artifact
+    from flagmega.artifacts import module as artifact_module
+    from flagmega.codegen.triton import renderer
+    from flagmega.compiler import CompileOptions, Compiler
+    from tests.codegen.triton.test_kernel_programs import graph
+
+    module = Compiler(CompileOptions(target="nvidia-sm90")).compile(graph()).module
+    if declare_program:
+        render_program_sources = renderer.render_program_source_files
+        render_package = artifact_module.render_triton_package
+
+        def program_sources(descriptor, version, render, destination, source):
+            symbol = descriptor["symbol"]
+            program = {
+                "symbol": symbol, "calls": ["first", "second"], "program_kind": "ordinary",
+                "invocation_kind": "program", "maxnreg": 64, "requires_grid_wide_sync": True,
+            }
+            execution = {
+                "schema": "flagmega.structured-program-execution/v1",
+                "functions": [{"function": "main", "steps": [{"kind": "program", "symbol": symbol}]}],
+            }
+            source += f"\nFLAGMEGA_KERNEL_PROGRAMS = {[program]!r}\nFLAGMEGA_PROGRAM_EXECUTION = {execution!r}\n"
+            return render_program_sources(descriptor, version, render, destination, source)
+
+        def package(*args, **kwargs):
+            # Keep the call list in the source declaration for this fixture.
+            return {**render_package(*args, **kwargs), "kernels": [], "entry_events": []}
+
+        monkeypatch.setattr(renderer, "render_program_source_files", program_sources)
+        monkeypatch.setattr(artifact_module, "render_triton_package", package)
+
+    artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
+    codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
+    source, = codegen["program_sources"]
+    assert source["symbol"] == codegen["symbol"]
+    declaration = _literal_assignment(artifact / source["source"], "FLAGMEGA_KERNEL_PROGRAMS")
+    if declare_program:
+        assert codegen["kernels"] == codegen["entry_events"] == []
+        assert declaration[0]["calls"] == ["first", "second"]
+    else:
+        assert "kernels" not in codegen
+        assert declaration is None
+
+    facts = collect_artifact_facts(artifact)
+
+    kernel, = facts.kernels
+    assert kernel.entry_symbol == codegen["symbol"]
+    assert kernel.grid == tuple(codegen["grid"])
+    assert kernel.num_warps == codegen["num_warps"]
+    assert kernel.launches == facts.launches == 1
+    assert kernel.functions == facts.functions == ("main",)
+    assert kernel.calls == kernel.resolved_calls
+    assert tuple(call.name for call in kernel.calls) == ("first", "second")
+    assert all(call.kernel and call.lowered_from for call in kernel.calls)
+    assert kernel.semantic_ops == ("math.matmul",)
+    assert facts.semantic_ops == {"math.matmul": 1}
+    if declare_program:
+        assert kernel.program_kind == "ordinary"
+        assert kernel.invocation_kind == "program"
+        assert kernel.maxnreg == 64
+        assert kernel.requires_grid_wide_sync
+        assert facts.program_execution_schema == "flagmega.structured-program-execution/v1"
+
+
 def test_cli_prints_the_analysis_envelope(tmp_path, capsys):
     from flagmega.artifacts import write_artifact
     from flagmega.cli import main

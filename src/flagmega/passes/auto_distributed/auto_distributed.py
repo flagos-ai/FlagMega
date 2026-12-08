@@ -11,6 +11,7 @@ from flagmega.ir import IRModule, verify_module
 from flagmega.passes.auto_distributed.candidates import DistributedCandidateProviderRegistry
 from flagmega.passes.auto_distributed.materializer import (
     DistributedMaterializer,
+    distribution_selection_buckets,
     distribution_selection_state,
 )
 from flagmega.passes.auto_distributed.search import build_search_graph, solve_search_graph
@@ -96,8 +97,7 @@ class AutoDistributedPass:
         }
         expected = {
             f"distribution.{bucket.node_id}": bucket.node_id
-            for bucket in graph.buckets
-            if bucket.executable and len(bucket.candidates) > 1
+            for bucket in distribution_selection_buckets(graph)
         }
         missing = sorted(set(expected) - set(proposal_points))
         missing_records = sorted(set(expected) - set(proposal_records))
