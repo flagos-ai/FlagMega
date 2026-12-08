@@ -28,7 +28,7 @@ not charged to the stage budget.
 | --- | --- | --- |
 | `PROFILE` | `opt profile capture` in a job, then `opt profile --file <profile.json> --job <job>` | a succeeded job recorded a valid `flagmega.profile/v1` |
 | `GRAPH_PLAN` | `opt plan --file plan.json` | every hotspot is planned or has an `unplanned` reason |
-| `KERNEL_LOOPS` | `opt loop attempt --kernel X`, then `opt measure --kind kernel_result`; for each accepted kernel, `opt kernel trace --kernel X` inside a dispatched job, then `opt kernel record --file <trace> --job <job>` | every kernel is qualified, `no_sota`, or replanned/waived, and every accepted kernel pins its swimlane (or the user waives it) |
+| `KERNEL_LOOPS` | `opt loop attempt --kernel X`, then `opt measure --kind kernel_result` (including for `no_sota` kernels); for each accepted kernel, `opt kernel trace --kernel X` inside a dispatched job, then `opt kernel record --file <trace> --job <job>` | every kernel is qualified, `no_sota`, or replanned/waived, and every accepted kernel pins its swimlane (or the user waives it) |
 | `INTEGRATE` | `opt loop artifact --path <artifact dir>` | the artifact verified (the CLI runs `flagmega artifact verify`) |
 | `VERIFY_MEASURE` | `opt measure --kind candidate ...` | at least one verified candidate for this loop |
 | `DECIDE` | `opt loop close` | the outcome matches what `opt decide` reports |

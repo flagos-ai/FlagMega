@@ -20,6 +20,7 @@ from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 VARIANT = 'four_rows_native_v1'
+V2 = 'four_rows_native_v2'
 SCHEMA = 'flagmega.iq4-q8-four-rows/v1'
 ABI = 'H003ConsumerPartial-f32-4x4x32/native-four-rows/v1'
 SHAPES = {'in_proj_qkv': ('iq4_q8_projection', 10240, 5120),
@@ -27,6 +28,12 @@ SHAPES = {'in_proj_qkv': ('iq4_q8_projection', 10240, 5120),
           'out_proj': ('iq4_q8_projection', 5120, 6144),
           'mlp_down': ('iq4_q8_projection', 5120, 17408),
           'logits': ('iq4_q8_projection', 248320, 5120)}
+QUALIFICATIONS = {VARIANT: frozenset(SHAPES), V2: frozenset({'mlp_down'})}
+# SM120A offline assembly uses 46–47 registers and zero spill bytes at this cap.
+V2_MAXNREG = 48
+V2_MIN_CTAS_PER_SM = 10
+V2_PTX_OPTIONS = f'--minnctapersm={V2_MIN_CTAS_PER_SM}'
+V2_STATIC_SHARED_BYTES = 2048
 
 
 def qualify(family, n, k):
@@ -38,17 +45,27 @@ def parameters(family):
             'num_stages': 1, 'maxnreg': 80, 'ptx_options': '--minnctapersm=6'}
 
 
-def implementation(qualification):
+def v2_parameters(family):
+    return {**parameters(family), 'tile_n': 1, 'maxnreg': V2_MAXNREG,
+            'ptx_options': V2_PTX_OPTIONS}
+
+
+def implementation(qualification, *, variant=VARIANT):
+    if qualification not in QUALIFICATIONS.get(variant, ()):
+        raise CodegenError(f'Unqualified four-row implementation: {variant!r} for {qualification!r}.')
     family, n, _ = SHAPES[qualification]
+    params = v2_parameters(family) if variant == V2 else parameters(family)
     return TritonImplementation(
-        'tir.' + family + '.' + VARIANT + '.' + qualification, family, VARIANT,
-        parameters=parameters(family),
+        'tir.' + family + '.' + variant + '.' + qualification, family, variant,
+        parameters=params,
         facts={'internal_grid_barriers': 0, 'required_codegen_backend': 'triton'},
-        contract={'mapping_identity': VARIANT,
-                  'row_epoch_recipe': TaskLaunchRecipe(n, 2, 'ordinary').to_data()})
+        contract={'mapping_identity': variant,
+                  'row_epoch_recipe': TaskLaunchRecipe(n, params['tile_n'], 'ordinary').to_data()})
 
 
 def validate_raw(raw):
+    if raw.get('variant') == V2:
+        return _validate_v2(raw)
     attrs = raw['semantic_attrs']
     if (raw['variant'] != VARIANT or
             qualify(raw['family'], attrs['logical_n'], attrs['logical_k']) is None):
@@ -66,8 +83,30 @@ def validate_raw(raw):
                           'parameters': accepted.implementation_parameters(raw['family'])})
 
 
+def _validate_v2(raw):
+    attrs = raw['semantic_attrs']
+    family, n, k = raw['family'], attrs['logical_n'], attrs['logical_k']
+    if qualify(family, n, k) not in QUALIFICATIONS[V2]:
+        raise CodegenError('Four-row v2 consumer requires a qualified projection.')
+    rows = accepted._shape(accepted._bindings(raw, 'inputs', 'q8')[0]['abi'], 'logical_shape')[0]
+    if rows != 4:
+        raise CodegenError('Four-row native consumer requires exactly four token rows.')
+    params = raw['parameters']
+    for key, expected in v2_parameters(family).items():
+        value = params.get(key)
+        if type(value) is not type(expected) or accepted._canonical(value) != accepted._canonical(expected):
+            raise CodegenError('Four-row v2 parameter mismatch: ' + key)
+    expected = TaskLaunchRecipe(n, 1, 'ordinary').to_data()
+    mapping = params.get('task_mapping')
+    if (accepted._canonical(mapping) != expected
+            or any(type(mapping[key]) is not type(value) for key, value in expected.items())):
+        raise CodegenError('Four-row v2 task mapping mismatch.')
+    accepted.validate_raw({**raw, 'variant': accepted.VARIANT,
+                          'parameters': accepted.implementation_parameters(family)})
+
+
 @lru_cache(maxsize=None)
-def inline_ptx(n, k, mode, f32):
+def inline_ptx(n, k, mode, f32, columns=2):
     nvcc = shutil.which('nvcc')
     if nvcc is None:
         raise CodegenError('Four-row native code generation requires nvcc on PATH.')
@@ -77,6 +116,7 @@ def inline_ptx(n, k, mode, f32):
         result = subprocess.run([nvcc, '-ptx', '-O3', '-arch=sm_120',
                                  '-DFM_N=' + str(n), '-DFM_K=' + str(k),
                                  '-DFM_MODE=' + str(mode), '-DFM_F32=' + str(f32),
+                                 '-DFM_COLS=' + str(columns),
                                  str(source), '-o', str(output)], capture_output=True, text=True)
         if result.returncode:
             raise CodegenError('Four-row CUDA lowering failed: ' + result.stderr)
@@ -104,6 +144,17 @@ def materialize(raw):
     result = accepted.materialize({**raw, 'variant': accepted.VARIANT,
                                    'parameters': accepted.implementation_parameters(raw['family'])})
     c = result['constexprs']
+    if raw['variant'] == V2:
+        params = v2_parameters(raw['family'])
+        mapping = TaskLaunchRecipe.from_data(raw['parameters']['task_mapping'])
+        return {**result, 'schema': SCHEMA, 'grid': list(mapping.grid_upper_bound),
+                'jit_module': '', 'jit_entry': '',
+                'compile_options': {key: params[key] for key in result['compile_options']},
+                'logical_static_shared_bytes': V2_STATIC_SHARED_BYTES,
+                'constexprs': {**c, 'COLS': params['tile_n']},
+                'native_ptx': inline_ptx(c['N'], c['K'], c['MODE'],
+                                         int(raw['semantic_attrs']['output_data_type'] == 'float32'),
+                                         columns=params['tile_n'])}
     options = {key: parameters(raw['family'])[key] for key in result['compile_options']}
     options['consumer_barrier_abi'] = ABI
     return {**result, 'schema': SCHEMA, 'grid': [c['N'] // 2, 1, 1],

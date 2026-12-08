@@ -69,6 +69,7 @@ _MEASUREMENT_KEYS = {
     "precision",
     "workload",
     "runs",
+    "runs_document",
     "runs_ms",
     "status",
     "at",
@@ -335,8 +336,17 @@ def _job_evidence(
         f"{receipt_path}: the worker exited {receipt.get('exit_code')!r}",
     )
 
+    runs_document = measurement.get("runs_document")
     runs_path = directory / "runs.json"
-    _require(runs_path.is_file(), f"{runs_path}: the worker recorded no runs.json")
+    if runs_document is not None:
+        relative = Path(runs_document)
+        runs_path = (directory / relative).resolve()
+        _require(
+            not relative.is_absolute() and ".." not in relative.parts
+            and runs_path.is_relative_to(directory.resolve()),
+            "measurement.runs_document must be a relative path inside the cited job directory",
+        )
+    _require(runs_path.is_file(), f"{runs_path}: the worker recorded no {runs_document or 'runs.json'}")
     try:
         document = json.loads(runs_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -553,6 +563,9 @@ def normalize_measurement(
     for key in ("software", "precision", "workload", "note", "candidate_id", "job", "verified_by"):
         if key in document:
             measurement[key] = _nonempty(document[key], f"measurement.{key}")
+    if "runs_document" in document:
+        _require("job" in measurement, "measurement.runs_document requires a cited job (`--job`)")
+        measurement["runs_document"] = _nonempty(document["runs_document"], "measurement.runs_document")
     if "verified_at" in document:
         measurement["verified_at"] = _nonempty(document["verified_at"], "measurement.verified_at")
     if "artifact_sha256" in document:
@@ -866,6 +879,18 @@ def best_artifact_digest(state: Mapping[str, Any]) -> str | None:
     return _best_known_artifact_digest(state)
 
 
+def analysis_artifact_digest(state: Mapping[str, Any]) -> str | None:
+    """The artifact to analyze at the current stage of the loop."""
+
+    if state.get("stage") in ("INTEGRATE", "VERIFY_MEASURE", "DECIDE"):
+        record = gates.artifact_latest(state)
+        if record is not None and gates.artifact_verified(record):
+            digest = record["artifact_sha256"]
+            if _SHA256.fullmatch(digest):
+                return digest
+    return _best_known_artifact_digest(state)
+
+
 #: State keys that never change what a figure shows: the revision counter and
 #: the timestamp are bookkeeping, so hashing them would make every collection
 #: invalidate itself.
@@ -1028,12 +1053,18 @@ def _loop_order(loop_id: str) -> tuple[int, str]:
 
 
 def _best_known_artifact_digest(state: Mapping[str, Any]) -> str | None:
-    """The artifact a new loop should profile: the latest verified one.
+    """Return the best-scoring verified artifact for a new loop to profile.
 
-    A loop's PROFILE stage runs before that loop builds anything, so the
-    artifact it must profile is whatever the run currently believes is best:
-    the latest loop artifact, or the baseline's artifact before loop one.
+    The latest verified build can score lower than an earlier one after a
+    regression, so prefer the top measurement when it has an artifact digest.
     """
+
+    measurements = state.get("measurements") or {}
+    top = measurements.get("top")
+    if isinstance(top, Mapping):
+        digest = top.get("artifact_sha256")
+        if isinstance(digest, str) and _SHA256.fullmatch(digest):
+            return digest
 
     artifacts = (state.get("artifacts") or {}).get("loops") or {}
     verified = [
@@ -1045,7 +1076,7 @@ def _best_known_artifact_digest(state: Mapping[str, Any]) -> str | None:
     ]
     if verified:
         return str(verified[-1])
-    baseline = (state.get("measurements") or {}).get("baseline")
+    baseline = measurements.get("baseline")
     if isinstance(baseline, Mapping):
         digest = baseline.get("artifact_sha256")
         if isinstance(digest, str) and bool(_SHA256.match(digest)):
@@ -1228,7 +1259,7 @@ def _record_analysis(state: dict[str, Any], event: Mapping[str, Any], now: str) 
     )
     digest = _nonempty(event.get("artifact_sha256"), "artifact_sha256")
     _require(bool(_SHA256.match(digest)), "artifact_sha256 must be a sha256 hex digest")
-    expected = _best_known_artifact_digest(state)
+    expected = analysis_artifact_digest(state)
     _require(
         expected is not None,
         "no artifact is known yet: record the baseline with --artifact-sha256 before analyzing",
@@ -1501,7 +1532,8 @@ def _start_attempt(state: dict[str, Any], event: Mapping[str, Any], now: str) ->
     if record.get("attempts_loop") != loop["id"]:
         record["attempts"] = 0
         record["attempts_loop"] = loop["id"]
-    _require(record.get("status") == "open", f"kernel {kernel_id!r} is already {record.get('status')}")
+    status = record.get("status")
+    _require(status in ("open", "no_sota"), f"kernel {kernel_id!r} is already {status}")
     limit = int(gates.policy_of(state)["max_attempts_per_kernel"])
     _require(
         int(record.get("attempts", 0)) < limit,

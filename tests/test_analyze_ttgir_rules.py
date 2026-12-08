@@ -246,11 +246,11 @@ def test_a_rule_filtered_pack_keeps_its_subject_and_prefix():
 # CLI
 
 
-def _executable_artifact(tmp_path: Path) -> Path:
+def _executable_artifact(tmp_path: Path, first_variant: str = "tir.dense_matmul.packed_k_major_mma") -> Path:
     from flagmega.artifacts import write_artifact
     from tests.codegen.triton.test_program_source_cache import compile_pair
 
-    module = compile_pair("tir.dense_matmul.packed_k_major_mma")
+    module = compile_pair(first_variant)
     return write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
 
 
@@ -297,7 +297,7 @@ def test_cli_refuses_ttgir_evidence_from_another_artifact(tmp_path: Path, capsys
     from flagmega.cli import main
 
     first = _executable_artifact(tmp_path / "first")
-    second = _executable_artifact(tmp_path / "second")
+    second = _executable_artifact(tmp_path / "second", "tir.dense_matmul.packed_k_major_gemv")
     evidence = _pin_dumps(first, tmp_path / "evidence", dirty=True)
 
     code = main([
@@ -308,4 +308,4 @@ def test_cli_refuses_ttgir_evidence_from_another_artifact(tmp_path: Path, capsys
 
     assert code == 50
     assert envelope["ok"] is False
-    assert "TTGIR evidence" in envelope["error"]["message"]
+    assert "different build" in envelope["error"]["message"]

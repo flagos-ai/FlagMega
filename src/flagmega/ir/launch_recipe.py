@@ -240,22 +240,87 @@ class OccupancyStagingRowLaunchRecipe(TaskLaunchRecipe):
     register_budget: int = 56
     token_rows: int = 2
     cta_warps: int = 8
+    consumer_warps: int | None = None
+    producer_warps: int | None = None
+    producer_transport: str | None = None
+
+    @property
+    def explicit_split(self):
+        return self.consumer_warps is not None or self.producer_warps is not None
+
+    @property
+    def compile_warps(self):
+        if self.column_banked:
+            # NVIDIA warp specialization requires a four-warp default partition.
+            return 4
+        if self.explicit_split:
+            return 8 if self.consumer_warps >= 8 else 4
+        return 4 if self.cta_warps == 8 else self.cta_warps
+
+    @property
+    def stage_columns(self):
+        if self.producer_transport is not None:
+            return 16
+        return 1 << (self.consumer_warps - 1).bit_length() if self.explicit_split else 1
+
+    @property
+    def column_banked(self):
+        return self.explicit_split and self.producer_warps > 2
+
+    @property
+    def columns_per_bank(self):
+        if self.producer_transport is not None:
+            return 4
+        return (self.consumer_warps + self.producer_warps - 1) // self.producer_warps
+
+    @property
+    def bank_columns(self):
+        return max(self.compile_warps, 1 << (self.columns_per_bank - 1).bit_length())
+
+    @property
+    def ring_bytes(self):
+        if self.column_banked:
+            return self.capacity * self.producer_warps * (1088 * self.bank_columns + 16)
+        # Four 136-byte blocks in each bank, plus two 8-byte barriers per bank.
+        # TLE allocates the close tags and warp-specialization scratch separately.
+        return self.capacity * (1088 * self.stage_columns + 32) if self.explicit_split else 0
 
     def __post_init__(self):
         super().__post_init__()
-        if ((self.work_size, self.tile_size) != (17408, 1)
-                or self.max_ctas not in (288, 432, 864, 2176)
-                or self.ctas_per_sm != (self.max_ctas + 35) // 36
+        if (self.work_size != 17408
                 or self.program_kind is not KernelProgramKind.PERSISTENT
                 or type(self.capacity) is not int or self.capacity not in (2, 3, 4)
                 or self.transport_kind != 'cp_async'
-                or type(self.register_budget) is not int or self.register_budget not in (32, 40, 48, 56)
-                or type(self.cta_warps) is not int or self.cta_warps not in (2, 4, 8)
-                or type(self.token_rows) is not int or self.token_rows != 2):
+                or type(self.register_budget) is not int
+                or type(self.cta_warps) is not int
+                or type(self.token_rows) is not int):
+            raise IRSchemaError('R047 requires its exact shape, physical CTA, ring and register recipe')
+        if self.producer_transport is not None and (
+                self.producer_transport not in ('cp_async', 'tma')
+                or self.producer_warps != 4 or self.consumer_warps not in (8, 16)
+                or self.token_rows != 4 or self.capacity != 2):
+            raise IRSchemaError('R047 producer transport requires a four-row, four-bank, two-stage split')
+        if self.explicit_split:
+            if (type(self.consumer_warps) is not int or type(self.producer_warps) is not int
+                    or not 1 <= self.producer_warps <= 4
+                    or not 1 <= self.consumer_warps <= 16
+                    or (self.column_banked and self.consumer_warps < 4 + self.producer_warps - 1)
+                    or self.cta_warps not in range(8, 21, 4)
+                    or self.consumer_warps + self.producer_warps != self.cta_warps
+                    or (self.tile_size, self.max_ctas, self.ctas_per_sm) != (16 if self.producer_transport is not None else self.consumer_warps, 36, 1)
+                    or self.token_rows not in (2, 4)
+                    or not 32 <= self.register_budget <= 65536 // (32 * self.cta_warps)
+                    or (not self.column_banked and self.register_budget % 8 != 0)
+                    or self.ring_bytes > 99 * 1024):
+                raise IRSchemaError('R047 explicit warp split exceeds its launch or resource contract')
+        elif (self.tile_size != 1 or self.max_ctas not in (288, 432, 864, 2176)
+              or self.ctas_per_sm != (self.max_ctas + 35) // 36
+              or self.register_budget not in (32, 40, 48, 56)
+              or self.cta_warps not in (2, 4, 8) or self.token_rows != 2):
             raise IRSchemaError('R047 requires its exact shape, physical CTA, ring and register recipe')
 
     def to_data(self):
-        return {**super().to_data(), 'schema': 'flagmega.r047-glu-occupancy-row/v1',
+        data = {**super().to_data(), 'schema': 'flagmega.r047-glu-occupancy-row/v1',
                 'identity': 'r047_glu_occupancy_v1', 'capacity': self.capacity,
                 'transport_kind': self.transport_kind, 'register_budget': self.register_budget,
                 'token_rows': self.token_rows, 'cta_warps': self.cta_warps,
@@ -264,12 +329,25 @@ class OccupancyStagingRowLaunchRecipe(TaskLaunchRecipe):
                 'partial_sync': 'mbarrier-count128' if self.cta_warps == 8 else 'named-physical-CTA-count',
                 'payload_bytes_per_bank': 2720,
                 'stage_bytes': 5632, 'weight_staging': True}
+        if self.explicit_split:
+            data.update(consumer_warps=self.consumer_warps, producer_warps=self.producer_warps,
+                        partial_sync='mbarrier-ready-and-recycle', payload_bytes_per_bank=544 * self.consumer_warps,
+                        stage_bytes=1088 * self.stage_columns)
+        if self.column_banked:
+            data.update(bank_count=self.producer_warps,
+                        payload_bytes_per_bank=1088 * max(self.compile_warps, self.columns_per_bank),
+                        stage_bytes=1088 * self.bank_columns * self.producer_warps)
+        if self.producer_transport is not None:
+            data['producer_transport'] = self.producer_transport
+        return data
 
     @classmethod
     def from_data(cls, data):
         value = cls(data['work_size'], data['tile_size'], data['program_kind'],
                     data['max_ctas'], data['ctas_per_sm'], data['capacity'],
-                    data['transport_kind'], data['register_budget'], data['token_rows'], data['cta_warps'])
+                    data['transport_kind'], data['register_budget'], data['token_rows'], data['cta_warps'],
+                    data.get('consumer_warps') if 'producer_warps' in data else None,
+                    data.get('producer_warps'), data.get('producer_transport'))
         if dict(data) != value.to_data():
             raise IRSchemaError('R047 mapping keys or payload mismatch')
         return value

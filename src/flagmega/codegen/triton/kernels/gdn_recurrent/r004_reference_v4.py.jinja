@@ -156,7 +156,7 @@ def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Cor
     s15 = extract_r(state,15)
     k15 = extract_r(k,15)
     q15 = extract_r(q,15)
-    partial = tle.gpu.set_layout(tl.full([16,8],0.0,tl.float32),R)
+    partial = tl.full([16,8],0.0,tl.float32)
     partial = partial + s0*k0
     partial = partial + s1*k1
     partial = partial + s2*k2
@@ -176,10 +176,11 @@ def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Cor
     recall = gdn_reduce8_xor_v4(partial)
     decay = libdevice.exp(tl.load(G+h))
     beta = tl.load(Beta+h)
-    c = tle.gpu.set_layout(tl.arange(0,16),tle.gpu.SlicedEncoding(1,R.value)) + 16*z
+    # Infer the column slice from recall's linear encoding, including the load.
+    c = tl.arange(0,16) + 16*z
     v = tl.load(QKV+4096+h*128+c).to(tl.float32)
     delta = (v[:,None] - decay*recall)*beta
-    partial = tle.gpu.set_layout(tl.full([16,8],0.0,tl.float32),R)
+    partial = tl.full([16,8],0.0,tl.float32)
     n0 = decay*s0 + k0*delta
     partial = partial + n0*q0
     n1 = decay*s1 + k1*delta
@@ -213,7 +214,7 @@ def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Cor
     n15 = decay*s15 + k15*delta
     partial = partial + n15*q15
     readout = gdn_reduce8_xor_v4(partial) * 0.08838834764831845
-    elected = tle.gpu.set_layout(tl.broadcast_to((tl.arange(0,8)==0)[None,:],[16,8]),R)
+    elected = tl.broadcast_to((tl.arange(0,8)==0)[None,:],[16,8])
     tl.store(Core+h*128+tl.broadcast_to(c[:,None],[16,8]),readout,elected)
     joined_0_0 = tl.join(n0,n1)
     joined_0_1 = tl.join(n2,n3)
@@ -237,7 +238,8 @@ def _r004_reference_core_v4(QN,KN,QKV,Beta,G,GatheredState,StateParent,Layer,Cor
     joined_2_1 = tl.reshape(tl.trans(joined_2_1,0,1,3,2),[16,8,8])
     joined_3_0 = tl.join(joined_2_0,joined_2_1)
     joined_3_0 = tl.reshape(tl.trans(joined_3_0,0,1,3,2),[16,8,16])
-    new3 = tle.gpu.set_layout(tl.trans(joined_3_0,0,2,1),L3)
+    # Infer join operand encodings from the extract chain and final store layout.
+    new3 = tl.trans(joined_3_0,0,2,1)
     new = tle.gpu.set_layout(tl.reshape(new3,[16,128]),L)
     tl.store(state_ptr,new)
 

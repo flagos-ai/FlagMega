@@ -2,7 +2,9 @@
 
 MTP_PROJECTION_CONFIG optionally names a JSON sweep configuration. Each shape
 maps to {config: [warps, distance, registers, grid], columns: n}, "stock", or
-"r038". Unspecified projections use the renderer's promoted R050 configuration.
+"r038". For four token rows, a native variant name selects a renderer-qualified
+option, for example {"mlp_down": "four_rows_native_v2"}. Unspecified projections
+use the renderer's promoted configuration.
 Stock multi-column callers use the renderer's column tile in their task
 recipe. A one-column task recipe overlaunches masked CTAs by COLS times.
 """
@@ -98,7 +100,11 @@ def configure(target, rows, staging_config=None):
         choice = overrides.get(shape, None if shape in projection.SELECTED else 'r038')
         if choice == 'stock':
             continue
-        if choice == 'r038':
+        if isinstance(choice, str) and choice in four_rows.QUALIFICATIONS:
+            if rows != 4:
+                raise CodegenError('Four-row native options require exactly four token rows.')
+            schedules[shape] = four_rows.implementation(shape, variant=choice)
+        elif choice == 'r038':
             schedules[shape] = global_prefetch.implementation(rows, shape)
         elif shape in projection.SHAPES:
             schedules[shape] = projection.implementation(rows, shape,

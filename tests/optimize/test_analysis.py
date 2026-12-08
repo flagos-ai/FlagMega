@@ -19,11 +19,13 @@ import yaml
 from flagmega.analyze.engine import RULESET_SCHEMA, build_ruleset, select_packs
 from flagmega.analyze.model import finding_fingerprint
 from flagmega.optimize import brief as brief_mod
+from flagmega.optimize import state as state_mod
 from flagmega.optimize.errors import DecisionRequired, StateError, TaskError
 from flagmega.optimize.task import freeze_task, load_frozen, task_path, validate_task
 
 from tests.optimize.conftest import FAKE_DIGEST, Harness, task_document
 
+_TOP_ARTIFACT = "a" * 64
 _REBUILT = "b" * 64
 
 
@@ -173,6 +175,63 @@ def test_start_stage1_initialises_empty_records_and_findings(harness: Any):
 
 # ---------------------------------------------------------------------------
 # C. record_analysis lifecycle
+
+
+@pytest.fixture
+def recorder_state(harness: Any) -> dict[str, Any]:
+    h: Harness = harness()
+    h.baseline()
+    h.begin()
+    h.start()
+    state = h.state
+    state["loop"]["id"] = "g002"
+    state["measurements"]["top"] = {"artifact_sha256": _TOP_ARTIFACT}
+    state["artifacts"]["loops"] = {
+        "g001": {"artifact_sha256": _TOP_ARTIFACT, "verified": True},
+        "g002": {"artifact_sha256": _REBUILT, "verified": True},
+    }
+    return state
+
+
+def test_recorder_accepts_the_integrated_loop_artifact(recorder_state: dict[str, Any]) -> None:
+    recorder_state["stage"] = "INTEGRATE"
+
+    state = state_mod.transition(recorder_state, _record_analysis_event(artifact_sha256=_REBUILT))
+
+    assert state["analysis"]["records"]["artifact"]["artifact_sha256"] == _REBUILT
+
+
+def test_recorder_rejects_a_non_top_analysis_at_graph_plan(recorder_state: dict[str, Any]) -> None:
+    recorder_state["stage"] = "GRAPH_PLAN"
+
+    with pytest.raises(StateError) as caught:
+        state_mod.transition(recorder_state, _record_analysis_event(artifact_sha256=_REBUILT))
+
+    assert str(caught.value) == (
+        f"the analysis names artifact {_REBUILT[:12]}, but the current artifact is "
+        f"{_TOP_ARTIFACT[:12]}; analyze the artifact this loop would ship"
+    )
+
+
+def test_recorder_falls_back_to_top_without_a_verified_loop_artifact(
+    recorder_state: dict[str, Any],
+) -> None:
+    recorder_state["stage"] = "INTEGRATE"
+    del recorder_state["artifacts"]["loops"]["g001"]
+    recorder_state["artifacts"]["loops"]["g002"]["verified"] = False
+
+    state = state_mod.transition(
+        recorder_state, _record_analysis_event(artifact_sha256=_TOP_ARTIFACT)
+    )
+    assert state["analysis"]["records"]["artifact"]["artifact_sha256"] == _TOP_ARTIFACT
+
+    with pytest.raises(StateError) as caught:
+        state_mod.transition(state, _record_analysis_event(artifact_sha256=_REBUILT))
+
+    assert str(caught.value) == (
+        f"the analysis names artifact {_REBUILT[:12]}, but the current artifact is "
+        f"{_TOP_ARTIFACT[:12]}; analyze the artifact this loop would ship"
+    )
 
 
 def test_record_analysis_opens_the_findings_of_the_recorded_subject(harness: Any):

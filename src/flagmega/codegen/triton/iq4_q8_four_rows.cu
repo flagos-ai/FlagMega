@@ -140,7 +140,11 @@ __device__ __forceinline__ void consumer(
 }
 
 
+#ifndef FM_COLS
+#define FM_COLS 2
+#endif
+
 extern "C" __global__ __launch_bounds__(128,6) void four_rows(
     const unsigned *W, const unsigned *Q, void *Y, void *Z) {
-    consumer<4, FM_K, 2, false>(W,W,Q,Y,Z,FM_N,FM_MODE,FM_F32,FM_N/2);
+    consumer<4, FM_K, FM_COLS, false>(W,W,Q,Y,Z,FM_N,FM_MODE,FM_F32,FM_N/FM_COLS);
 }
