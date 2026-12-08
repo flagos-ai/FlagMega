@@ -10,6 +10,7 @@ import yaml
 
 import flagmega.cli as cli
 from flagmega.optimize import hook
+from flagmega.optimize import jobs
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
 
@@ -33,6 +34,87 @@ def test_init_creates_the_local_layout(tmp_path, manifest, capsys) -> None:
     assert cli.main([*init, "--answers", json.dumps(manifest()), "--apply"]) == 0
     assert (run / "task.frozen.yaml").is_file()
     assert (run / "task.frozen.sha256").is_file()
+
+
+def test_init_creates_ignored_trial_directories(tmp_path) -> None:
+    assert cli.main(["opt", "init", "--work-dir", str(tmp_path)]) == 0
+    local = tmp_path / ".local"
+    for name in ("plans", "briefs", "cache", "artifacts"):
+        assert (local / "optimize" / name).is_dir()
+    for name in ("rdata-cache", "triton-seed"):
+        assert (local / "cache" / name).is_dir()
+
+
+def test_migrate_layout_rewrites_snapshot_and_repairable_events(
+    harness, capsys, monkeypatch,
+) -> None:
+    work = harness().work
+    legacy = work / "optimize"
+    local = work / ".local" / "optimize"
+    for name in ("plans", "briefs", "artifacts"):
+        (work / name).mkdir()
+        (work / name / "keep.txt").write_text(name)
+    (work / ".gitignore").write_text("/keep")
+    job_id = jobs.prepare(
+        work, action="command", argv=["unused"], worktree=work / "plans",
+    )
+    snapshot = (legacy / "state" / "run.json").read_bytes()
+    job = jobs.job_dir(work, job_id)
+    result_path = job / "result.json"
+    result_path.write_text("{}")
+    state_mod.apply_event(work, {
+        "type": "job_finished", "job_id": job_id, "status": "succeeded",
+        "exit_code": 0, "result": str(result_path),
+    })
+    brief_job = jobs.prepare(
+        work, action="command", argv=["unused"], worktree=work / "briefs",
+    )
+    state_mod.apply_event(work, {
+        "type": "job_finished", "job_id": brief_job, "status": "succeeded",
+        "exit_code": 0,
+    })
+    (legacy / "state" / "run.json").write_bytes(snapshot)
+    monkeypatch.chdir(work.parent)
+    command = ["opt", "migrate-layout", "--work-dir", work.name, "--json"]
+
+    assert cli.main(command) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["already_local"] is False
+    assert not legacy.exists()
+    assert not (work / "plans").exists()
+    assert not (work / "briefs").exists()
+    for name in ("plans", "briefs"):
+        assert (local / name / "keep.txt").read_text() == name
+    assert (work / "artifacts" / "keep.txt").read_text() == "artifacts"
+    assert (work / ".gitignore").read_text().splitlines() == ["/keep", "/.local"]
+    assert state_mod.ensure_state(work) == state_mod.load_state(work)
+    record = state_mod.load_state(work)["jobs"][job_id]
+    assert record["job_file"] == str(local / "jobs" / job_id)
+    assert record["log"] == str(local / "jobs" / job_id / "log.txt")
+    assert record["result"] == str(local / "jobs" / job_id / "result.json")
+    assert record["worktree"] == str(local / "plans")
+    assert state_mod.load_state(work)["jobs"][brief_job]["worktree"] == str(local / "briefs")
+    assert Path(record["result"]).is_file()
+    events = state_mod.read_events(work)
+    assert events[-4]["event"]["job_file"] == record["job_file"]
+    assert events[-3]["event"]["result"] == record["result"]
+    job_events = [item["event"] for item in events if item["event"]["type"] == "record_job"]
+    assert job_events[-2]["worktree"] == str(local / "plans")
+    assert job_events[-1]["worktree"] == str(local / "briefs")
+    assert record["status"] == "succeeded"
+    assert cli.main(command) == 0
+    assert json.loads(capsys.readouterr().out)["already_local"] is True
+
+
+def test_migrate_layout_refuses_a_running_job(harness, capsys) -> None:
+    work = harness().work
+    jobs.prepare(work, action="command", argv=["unused"])
+    assert cli.main(["opt", "migrate-layout", "--work-dir", str(work), "--json"]) == 1
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert error["code"] == "optimize_state_error"
+    assert "cannot migrate layout while jobs are running" in error["message"]
+    assert (work / "optimize" / "state" / "run.json").is_file()
+    assert not (work / ".local").exists()
 
 
 @pytest.mark.parametrize("original", [b"# existing\r\n/keep\r\n", b"/keep"])

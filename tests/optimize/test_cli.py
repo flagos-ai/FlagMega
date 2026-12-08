@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from flagmega.optimize import jobs as jobs_mod
 from flagmega.optimize import profile as profile_mod
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
+from flagmega.optimize.errors import StateError
 
 from .conftest import (
     KERNEL_BOUNDARY,
@@ -269,28 +271,45 @@ def test_kernel_trace_capture_records_nothing_while_its_job_runs(
     assert "never recorded" in out
 
 
-def test_kernel_record_pins_the_trace_of_a_succeeded_job(harness, capsys) -> None:
+@pytest.mark.parametrize(
+    ("program", "accepted"),
+    [
+        ("flagmega_main", True),
+        ("flagmega_main_program_2_gemv_0", True),
+        ("other_program", False),
+        ("flagmega_mainless", False),
+    ],
+)
+def test_kernel_record_pins_the_trace_of_a_succeeded_job(harness, capsys, program, accepted) -> None:
     h = harness()
     h.baseline()
     h.begin()
-    h.to_kernel_loops([h.plan_kernel("k", covers=["attn"])])
+    h.to_kernel_loops([h.plan_kernel("k", covers=["flagmega_main"])])
     job_id = h.job([1.0, 1.0])
     directory = h.work / "optimize" / "jobs" / job_id
     path, _, _ = make_kernel_trace(
         directory,
         job_id=job_id,
         kernel="k",
-        programs=["attn"],
+        programs=[program],
         artifact_path=str(h.work / "artifact"),
         job_dir=directory,
         now=at(0),
     )
 
-    out = _opt(capsys, h.work, "kernel", "record", "--file", str(path), "--job", job_id)
+    out = _opt(
+        capsys, h.work, "kernel", "record", "--file", str(path), "--job", job_id,
+        expect=0 if accepted else 1,
+    )
+    kernel = state_mod.load_state(h.work)["kernels"]["k"]
+    if not accepted:
+        assert "the kernel trace does not time program(s) the plan assigns to 'k': flagmega_main" in out
+        assert kernel.get("trace") is None
+        return
 
     assert "kernel trace recorded" in out
-    record = state_mod.load_state(h.work)["kernels"]["k"]["trace"]
-    assert record["programs"] == ["attn"]
+    record = kernel["trace"]
+    assert record["programs"] == [program]
     assert record["job"]["id"] == job_id
     assert Path(record["path"]) == path
 
@@ -303,6 +322,74 @@ def test_opt_is_a_flagmega_subcommand() -> None:
     args = cli._parser().parse_args(["opt", "brief"])
     assert args.command == "opt"
     assert args.opt_command == "brief"
+
+
+def test_scale_replays_the_limit_and_allows_more_running_jobs(harness, capsys) -> None:
+    h = harness()
+    h.baseline()
+    h.begin()
+
+    def prepare(index: int) -> str:
+        return jobs_mod.prepare(h.work, action="command", argv=["true"], job_id=f"scale-{index}")
+
+    prepare(1)
+    prepare(2)
+    with pytest.raises(StateError, match="max_parallel_jobs is 2"):
+        prepare(3)
+
+    snapshot = state_mod.state_path(h.work)
+    previous_snapshot = snapshot.read_bytes()
+    previous = state_mod.load_state(h.work)
+    frozen = task_mod.frozen_path(h.work)
+    frozen_bytes = frozen.read_bytes()
+    reason = "Six GPUs are available"
+    payload = json.loads(
+        _opt(capsys, h.work, "scale", "--max-parallel-jobs", "6", "--reason", reason, "--json")
+    )
+    assert payload["max_parallel_jobs"] == 6
+    assert payload["reason"] == reason
+
+    scaled = state_mod.load_state(h.work)
+    event = state_mod.read_events(h.work)[-1]
+    assert event["event"] == {"type": "set_parallel_jobs", "max_parallel_jobs": 6, "reason": reason}
+    snapshot.write_bytes(previous_snapshot)
+    assert state_mod.load_state(h.work) == scaled
+    assert scaled["policy"] == {**previous["policy"], "max_parallel_jobs": 6}
+    assert scaled["budget"] == {
+        **previous["budget"],
+        "scaling": [{"at": event["at"], "max_parallel_jobs": 6, "reason": reason}],
+    }
+    assert frozen.read_bytes() == frozen_bytes
+
+    for index in range(3, 7):
+        prepare(index)
+    state = state_mod.load_state(h.work)
+    assert sum(job["status"] == "running" for job in state["jobs"].values()) == 6
+    with pytest.raises(StateError, match="max_parallel_jobs is 6"):
+        prepare(7)
+
+
+@pytest.mark.parametrize(
+    ("limit", "reason", "error"),
+    [
+        ("0", "reason", "max_parallel_jobs"),
+        ("-1", "reason", "max_parallel_jobs"),
+        ("6", "", "reason must be a non-empty string"),
+        ("6", "  ", "reason must be a non-empty string"),
+    ],
+)
+def test_scale_rejects_invalid_arguments(harness, capsys, limit, reason, error) -> None:
+    h = harness()
+    out = _opt(capsys, h.work, "scale", "--max-parallel-jobs", limit, "--reason", reason, expect=1)
+    assert error in out
+    assert state_mod.load_state(h.work) == h.state
+    assert [item["event"]["type"] for item in state_mod.read_events(h.work)] == ["task_frozen"]
+
+
+def test_scale_event_rejects_bool(harness) -> None:
+    h = harness()
+    with pytest.raises(StateError, match="max_parallel_jobs"):
+        h.apply({"type": "set_parallel_jobs", "max_parallel_jobs": True, "reason": "reason"})
 
 
 def test_init_freezes_the_answered_contract(tmp_path, manifest, capsys) -> None:
@@ -919,6 +1006,145 @@ def test_plan_output_lists_each_kernel_row(tmp_path, manifest, capsys, built_art
     rows = gates.kernel_rows(state_mod.load_state(work))
     assert rows[0]["status"] == "qualified"
     assert yaml.safe_load(task_mod.frozen_path(work).read_text(encoding="utf-8"))["task"] == "demo"
+
+
+@pytest.fixture
+def worktree_repo(tmp_path, manifest, capsys):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(cwd, *args):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    git(repo, "init", "-q")
+    relative = Path("examples") / "example run"
+    work = repo / relative
+    assert _apply(work, lambda: manifest(budgets={"max_parallel_jobs": 3})) == 0
+    state_mod.ensure_state(work)
+    capsys.readouterr()
+    tracked = repo / "src" / "nested" / "kernels.py"
+    tracked.parent.mkdir(parents=True)
+    tracked.write_text("committed")
+    (work / "prompts.json").write_text("{}")
+    (work / "figures" / "published").write_text("published")
+    git(repo, "add", "src", str(relative))
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "initial")
+    return repo, work, tracked, git
+
+
+def test_worktree_prepare_shares_leaves_and_syncs_dirty_files(worktree_repo, capsys) -> None:
+    repo, work, tracked, git = worktree_repo
+    relative = work.relative_to(repo)
+    tracked.write_text("working tree")
+    git(repo, "add", str(tracked.relative_to(repo)))
+    tracked.write_text("newer than the index")
+    untracked = repo / "tests" / "new test.py"
+    untracked.parent.mkdir()
+    untracked.write_text("new")
+    (repo / "unrelated").write_text("outside src and tests")
+
+    command = ("worktree", "prepare", "--sync-dirty", "--json")
+    payload = json.loads(_opt(capsys, work, *command))
+    roots = [Path(item["worktree"]) for item in payload["slots"]]
+    assert roots == [work / ".local" / "worktrees" / f"slot-{i}" for i in range(3)]
+    for root, entry in zip(roots, payload["slots"]):
+        slot_work = root / relative
+        assert Path(entry["work_dir"]) == slot_work
+        assert slot_work.is_dir() and not slot_work.is_symlink()
+        assert git(slot_work, "rev-parse", "--show-toplevel") == str(root)
+        assert git(root, "rev-parse", "HEAD") == git(repo, "rev-parse", "HEAD")
+        for name in (".local", "artifacts", "figures", "prompts.json"):
+            assert (slot_work / name).is_symlink()
+            assert (slot_work / name).resolve() == work / name
+        assert (root / tracked.relative_to(repo)).read_text() == "newer than the index"
+        assert (root / untracked.relative_to(repo)).read_text() == "new"
+        assert not (root / "unrelated").exists()
+
+    tracked.write_text("refreshed")
+    assert json.loads(_opt(capsys, work, *command, "--slots", "1"))["slots"][0] == payload["slots"][0]
+    assert (roots[0] / tracked.relative_to(repo)).read_text() == "refreshed"
+
+
+@pytest.mark.parametrize("directory", ["src", "tests"])
+def test_worktree_prepare_syncs_tracked_deletion(worktree_repo, capsys, directory) -> None:
+    repo, work, tracked, git = worktree_repo
+    if directory == "tests":
+        tracked = repo / "tests" / "nested" / "test_kernel.py"
+        tracked.parent.mkdir(parents=True)
+        tracked.write_text("committed test")
+        git(repo, "add", str(tracked.relative_to(repo)))
+        git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "add test")
+    tracked.unlink()
+
+    payload = json.loads(_opt(capsys, work, "worktree", "prepare", "--sync-dirty", "--json"))
+    for item in payload["slots"]:
+        slot = Path(item["worktree"])
+        assert not (slot / tracked.relative_to(repo)).exists()
+        assert not (slot / tracked.parent.relative_to(repo)).exists()
+
+
+def test_worktree_prepare_removes_previous_dirty_state(worktree_repo, capsys) -> None:
+    repo, work, tracked, _ = worktree_repo
+    tracked.write_text("modified")
+    untracked = repo / "tests" / "new test.py"
+    untracked.parent.mkdir()
+    untracked.write_text("new")
+    command = ("worktree", "prepare", "--sync-dirty", "--json")
+    payload = json.loads(_opt(capsys, work, *command))
+    for item in payload["slots"]:
+        slot = Path(item["worktree"])
+        assert (slot / tracked.relative_to(repo)).read_text() == "modified"
+        assert (slot / untracked.relative_to(repo)).read_text() == "new"
+
+    tracked.write_text("committed")
+    untracked.unlink()
+
+    assert json.loads(_opt(capsys, work, *command)) == payload
+    for item in payload["slots"]:
+        slot = Path(item["worktree"])
+        assert (slot / tracked.relative_to(repo)).read_text() == "committed"
+        assert not (slot / untracked.relative_to(repo)).exists()
+
+
+def test_worktree_prepare_recovers_deleted_slot(worktree_repo, capsys) -> None:
+    repo, work, tracked, _ = worktree_repo
+    command = ("worktree", "prepare", "--slots", "1", "--json")
+    payload = json.loads(_opt(capsys, work, *command))
+    slot = Path(payload["slots"][0]["worktree"])
+    shutil.rmtree(slot)
+
+    assert json.loads(_opt(capsys, work, *command)) == payload
+    assert (slot / tracked.relative_to(repo)).read_text() == "committed"
+
+
+@pytest.mark.parametrize("replacement", ["directory", "file", "symlink"])
+def test_worktree_prepare_syncs_path_type_replacements(worktree_repo, capsys, replacement) -> None:
+    repo, work, tracked, _ = worktree_repo
+    command = ("worktree", "prepare", "--slots", "1", "--sync-dirty", "--json")
+    slot = Path(json.loads(_opt(capsys, work, *command))["slots"][0]["worktree"])
+    tracked.unlink()
+    if replacement == "directory":
+        tracked.mkdir()
+        path = tracked / "new.py"
+        path.write_text("replacement")
+    else:
+        path = tracked.parent
+        path.rmdir()
+        if replacement == "symlink":
+            destination = repo / "outside"
+            destination.mkdir()
+            (destination / tracked.name).write_text("outside src")
+            path.symlink_to(destination, target_is_directory=True)
+        else:
+            path.write_text("replacement")
+
+    _opt(capsys, work, *command)
+    target = slot / path.relative_to(repo)
+    if replacement == "symlink":
+        assert target.readlink() == path.readlink()
+        assert (path / tracked.name).read_text() == "outside src"
+    else:
+        assert target.read_text() == "replacement"
 
 
 def test_the_cli_reference_lists_every_opt_subcommand(capsys) -> None:

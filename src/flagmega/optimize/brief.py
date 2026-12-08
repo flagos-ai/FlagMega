@@ -63,7 +63,8 @@ def _question(state: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _kernel_action(state: Mapping[str, Any]) -> str:
     loop = state.get("loop") or {}
-    limit = int(gates.policy_of(state)["max_attempts_per_kernel"])
+    policy = gates.policy_of(state)
+    limit = int(policy["max_attempts_per_kernel"])
     failing = gates.failing_kernel_ids(state)
     if not failing or gates.kernels_waived(state, str(state.get("phase")).lower()):
         traces = gates.missing_kernel_traces(state)
@@ -86,9 +87,14 @@ def _kernel_action(state: Mapping[str, Any]) -> str:
     fresh = [kernel_id for kernel_id in failing if kernel_id not in exhausted]
     if fresh:
         kernel = fresh[0]
+        parallel = min(len(fresh), int(policy["max_parallel_jobs"]) - len(_running_jobs(state)))
+        dispatch = (
+            f"dispatch up to {parallel} independent kernel jobs with --worktree"
+            if parallel >= 2 else "dispatch the kernel job"
+        )
         return (
             f"small loop for {', '.join(fresh)}: `flagmega opt loop attempt --kernel {kernel}`, "
-            "dispatch the kernel job, `flagmega opt wait --any`, then "
+            f"{dispatch}, `flagmega opt wait --any`, then "
             f"`flagmega opt measure --kind kernel_result --kernel {kernel} --job <job id>`"
         )
     return (

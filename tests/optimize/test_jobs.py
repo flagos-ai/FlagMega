@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import sys
 
 import pytest
@@ -14,6 +16,96 @@ from flagmega.optimize import resources
 from flagmega.optimize import state as state_mod
 
 GPU0 = {"index": 0, "name": "NVIDIA GeForce RTX 5090"}
+
+
+def test_codex_defaults_to_high_effort(harness) -> None:
+    h = harness()
+    job_id = jobs.prepare(h.work, action="codex", prompt="implement the plan")
+    document = json.loads((jobs.job_dir(h.work, job_id) / "command.json").read_text())
+    assert jobs.DEFAULT_EFFORT == document["effort"] == "high"
+    assert "model_reasoning_effort=high" in document["argv"]
+
+
+@pytest.mark.parametrize("layout", ["src", "."])
+def test_worktree_package_takes_precedence_in_the_child(tmp_path, harness, layout) -> None:
+    h = harness()
+    checkout = tmp_path / "checkout"
+    package = checkout / layout / "flagmega"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("MARKER = 'executor checkout'\n")
+    cwd = checkout / "examples" / "nested"
+    cwd.mkdir(parents=True)
+    job_id = jobs.prepare(
+        h.work, action="command", worktree=cwd,
+        argv=[sys.executable, "-c", "import flagmega; print(flagmega.MARKER)"],
+    )
+
+    done = jobs.exec_job(h.work, job_id)
+    assert done["status"] == "succeeded", done
+    assert "executor checkout" in (jobs.job_dir(h.work, job_id) / "log.txt").read_text()
+    paths = jobs.worker_environment(cwd)["PYTHONPATH"].split(os.pathsep)
+    assert paths[0] == str(package.parent)
+    assert paths[1] == jobs.worker_environment()["PYTHONPATH"].split(os.pathsep)[0]
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+@pytest.mark.parametrize("cross_device", [False, True])
+def test_worker_seeds_and_harvests_triton_files(
+    harness, monkeypatch, exit_code, cross_device,
+) -> None:
+    h = harness()
+    for variable in (
+        "FLAGMEGA_OPT_CACHE_DIR", "FLAGMEGA_OPT_RDATA_CACHE_DIR",
+        "FLAGMEGA_OPT_TRITON_SEED_DIR", "TRITON_CACHE_DIR",
+    ):
+        monkeypatch.delenv(variable, raising=False)
+    cache_root = h.work / ".local" / "cache"
+    seed = cache_root / "triton-seed"
+    warmed = seed / "digest" / "existing.cubin"
+    warmed.parent.mkdir(parents=True)
+    warmed.write_bytes(b"warmed")
+    occupied = seed / "digest" / "keep.cubin"
+    occupied.write_bytes(b"shared")
+    script = (
+        "import os, sys; from pathlib import Path; "
+        "cache = Path(os.environ['FLAGMEGA_OPT_CACHE_DIR']); "
+        "assert Path(os.environ['FLAGMEGA_OPT_RDATA_CACHE_DIR']) == cache / 'rdata-cache'; "
+        "assert Path(os.environ['FLAGMEGA_OPT_TRITON_SEED_DIR']) == cache / 'triton-seed'; "
+        "triton = Path(os.environ['TRITON_CACHE_DIR']); "
+        "assert triton == Path(os.environ['FLAGMEGA_JOB_DIR']) / 'triton-cache'; "
+        "assert (triton / 'digest/existing.cubin').read_bytes() == b'warmed'; "
+        "assert (triton / 'digest/keep.cubin').read_bytes() == b'job'; "
+        "(triton / 'digest/new.cubin').write_bytes(b'compiled'); "
+        "sys.exit(int(sys.argv[1]))"
+    )
+    job_id = jobs.prepare(
+        h.work, action="command", argv=[sys.executable, "-c", script, str(exit_code)],
+    )
+    job_cache = jobs.job_dir(h.work, job_id) / "triton-cache" / "digest"
+    job_cache.mkdir(parents=True)
+    (job_cache / "keep.cubin").write_bytes(b"job")
+    if cross_device:
+        real_link = os.link
+
+        def link(source, target, *args, **kwargs):
+            if (seed in source.parents) != (seed in target.parents):
+                raise OSError(errno.EXDEV, "cross-device link")
+            return real_link(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(os, "link", link)
+
+    done = jobs.exec_job(h.work, job_id)
+    assert done["exit_code"] == exit_code, done
+    assert (cache_root / "rdata-cache").is_dir()
+    assert (cache_root / "integrity").is_dir()
+    assert (job_cache / "existing.cubin").samefile(warmed) is not cross_device
+    assert occupied.read_bytes() == b"shared"
+    harvested = seed / "digest" / "new.cubin"
+    if exit_code == 0:
+        assert harvested.read_bytes() == b"compiled"
+        assert (job_cache / "new.cubin").samefile(harvested) is not cross_device
+    else:
+        assert not harvested.exists()
 
 
 @pytest.mark.parametrize("sandbox", [None, "", "read-only"])
