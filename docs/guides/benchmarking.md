@@ -130,10 +130,10 @@ with the baseline FlagTree and FlagMega installed.
 The script compiles and verifies an artifact in each environment. Both must
 produce finite logits and matching greedy tokens before timing. It takes two
 samples per revision on one GPU in baseline, candidate, candidate, baseline
-order. Each sample measures synchronized host time per token for 100 decode
-steps after 128 warmup tokens. GPU token selection and feedback are included.
-The gate reports all four samples and fails if median candidate latency is more
-than 10% above baseline.
+order, with five samples per revision. Each sample measures synchronized host
+time per token for 100 decode steps after 128 warmup tokens. GPU token selection
+and feedback are included. The gate reports all ten samples and fails if median
+candidate latency is more than 10% above baseline.
 
 The script generates one checkpoint locally with the full Qwen3-1.7B tensor
 shapes and seeded random BF16 weights. The baseline and candidate share that

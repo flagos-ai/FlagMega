@@ -37,6 +37,9 @@ PROFILE = "vllm-493bd8323-inductor-level3"
 PROMPT_TOKEN = 9707
 CONTEXT = 128
 STEPS = 100
+SAMPLES_PER_REVISION = 5
+SAMPLE_ORDER = ("baseline", "candidate", "candidate", "baseline", "candidate", "baseline", "baseline",
+                "candidate", "baseline", "candidate")
 MAX_SLOWDOWN = 0.10
 
 
@@ -170,8 +173,8 @@ def run_sample(python, artifact, mode):
 
 
 def compare_latency(baseline, candidate):
-    if len(baseline) != 2 or len(candidate) != 2:
-        raise ValueError("The gate requires two samples per revision.")
+    if len(baseline) != SAMPLES_PER_REVISION or len(candidate) != SAMPLES_PER_REVISION:
+        raise ValueError(f"The gate requires {SAMPLES_PER_REVISION} samples per revision.")
     if any(not math.isfinite(value) or value <= 0 for value in (*baseline, *candidate)):
         raise ValueError("All latency samples must be finite and positive.")
     baseline_median = statistics.median(baseline)
@@ -194,7 +197,7 @@ def run_gate(args, work):
     print(f"Numerical gate passed for {len(tokens['baseline'])} tokens.", flush=True)
 
     samples = {side: [] for side in interpreters}
-    for side in ("baseline", "candidate", "candidate", "baseline"):
+    for side in SAMPLE_ORDER:
         latency = run_sample(interpreters[side], artifacts[side], "measure")
         samples[side].append(latency)
         print(f"{side} sample {len(samples[side])}: {latency:.6f} ms/token", flush=True)

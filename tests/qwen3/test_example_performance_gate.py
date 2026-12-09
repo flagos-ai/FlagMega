@@ -40,19 +40,26 @@ def test_generates_reproducible_bf16_checkpoint(tmp_path):
 
 
 def test_compares_medians_against_baseline():
-    baseline = [1.0, 1.2]
-    assert compare_latency(baseline, [1.2, 1.0]) == (0, False)
-    assert compare_latency(baseline, [1.25, 1.15])[1] is False
-    assert compare_latency(baseline, [1.35, 1.15])[1] is True
+    baseline = [1.0, 1.2, 1.1, 1.2, 1.1]
+    assert compare_latency(baseline, [1.2, 1.0, 1.1, 1.2, 1.1]) == (0, False)
+    assert compare_latency(baseline, [1.25, 1.15, 1.2, 1.1, 1.15])[1] is False
+    assert compare_latency(baseline, [1.35, 1.25, 1.3, 1.2, 1.25])[1] is True
+
+
+def test_ignores_one_transient_latency_spike_per_revision():
+    slowdown, regressed = compare_latency([1.0, 1.0, 1.0, 1.0, 5.0], [1.0, 1.0, 1.0, 1.0, 5.0])
+    assert slowdown == pytest.approx(0)
+    assert not regressed
 
 
 def test_slowdown_at_the_limit_passes():
-    slowdown, regressed = compare_latency([1.0, 1.0], [1.1, 1.1])
+    slowdown, regressed = compare_latency([1.0] * 5, [1.1] * 5)
     assert slowdown == pytest.approx(0.1)
     assert not regressed
 
 
-@pytest.mark.parametrize("invalid", [[1.0], [1.0, float("nan")], [float("inf"), 1.0], [1.0, 0.0], [-1.0, 1.0]])
+@pytest.mark.parametrize("invalid", [[1.0] * 4, [1.0] * 4 + [float("nan")], [float("inf")] + [1.0] * 4,
+                                     [1.0] * 4 + [0.0], [-1.0] + [1.0] * 4])
 def test_rejects_missing_or_invalid_measurements(invalid):
     with pytest.raises(ValueError):
-        compare_latency([1.0, 1.0], invalid)
+        compare_latency([1.0] * 5, invalid)
