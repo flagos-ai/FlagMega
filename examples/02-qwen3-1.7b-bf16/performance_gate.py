@@ -3,6 +3,7 @@
 """Gate batch-one Qwen3-1.7B BF16 decode against the PR base on the same GPU."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -16,12 +17,12 @@ import time
 
 MODEL = "Qwen/Qwen3-1.7B"
 REVISION = "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
-CHECKPOINT_FILES = (
-    "config.json",
-    "model.safetensors.index.json",
-    "model-00001-of-00002.safetensors",
-    "model-00002-of-00002.safetensors",
-)
+CHECKPOINT_FILES = {
+    "config.json": "1ddb5b89ebc90dcb417a45c213d818577e65976454d29385c8f6140771d95197",
+    "model.safetensors.index.json": "0d660e94b165eb912669a5249dff44b83188c4777a07ddb9611fb78d91b0578d",
+    "model-00001-of-00002.safetensors": "169ad53ec313c3a34b06c0809216e4fc072cce444a5d4ff2b59690d064130ed5",
+    "model-00002-of-00002.safetensors": "912becff8d60672aa8628ef08c05898d9adf17c2ad4ae3caf99b065622fdeff9",
+}
 PROFILE = "vllm-493bd8323-inductor-level3"
 PROMPT_TOKEN = 9707  # "Hello", as in example 02.
 CONTEXT = 128
@@ -42,14 +43,56 @@ def target_for_device(torch):
     raise RuntimeError(f"The Qwen3-1.7B gate has no target for {props.name}.")
 
 
+def download_modelscope_checkpoint(cache):
+    cache.mkdir(parents=True, exist_ok=True)
+    for filename, expected_digest in CHECKPOINT_FILES.items():
+        destination = cache / filename
+        if destination.is_file():
+            continue
+        print(f"Resolving {MODEL}@{REVISION}/{filename} from ModelScope", flush=True)
+        url = f"https://modelscope.cn/models/{MODEL}/resolve/master/{filename}"
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            download = Path(work) / filename
+            command = [
+                "curl", "--fail", "--silent", "--show-error", "--location",
+                "--connect-timeout", "10", "--speed-limit", "1024", "--speed-time", "60",
+                "--continue-at", "-", "--output", str(download), url,
+            ]
+            for attempt in range(3):
+                result = subprocess.run(command, check=False)
+                if result.returncode == 0:
+                    break
+                if attempt == 2:
+                    result.check_returncode()
+                time.sleep(2 ** attempt)
+            digest = hashlib.sha256()
+            with download.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected_digest:
+                raise ValueError(f"ModelScope checkpoint file {filename} differs from {MODEL}@{REVISION}.")
+            download.replace(destination)
+
+
 def resolve_checkpoint(local_path):
     if local_path is None:
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import constants, hf_hub_download
 
-        for filename in CHECKPOINT_FILES:
-            print(f"Resolving {MODEL}@{REVISION}/{filename}", flush=True)
-            path = Path(hf_hub_download(MODEL, filename, revision=REVISION)).parent
-        return path, f"{MODEL}@{REVISION}"
+        source = f"{MODEL}@{REVISION}"
+        mirror_cache = Path(constants.HF_HOME) / "flagmega" / "Qwen3-1.7B" / REVISION
+        if all((mirror_cache / filename).is_file() for filename in CHECKPOINT_FILES):
+            return mirror_cache, source
+        try:
+            for filename in CHECKPOINT_FILES:
+                print(f"Resolving {source}/{filename}", flush=True)
+                path = Path(hf_hub_download(MODEL, filename, revision=REVISION)).parent
+        except Exception as error:
+            if constants.HF_HUB_OFFLINE:
+                raise
+            print(f"Hugging Face download failed ({type(error).__name__}), trying ModelScope.", flush=True)
+            download_modelscope_checkpoint(mirror_cache)
+            return mirror_cache, source
+        return path, source
 
     path = local_path.resolve()
     missing = [filename for filename in CHECKPOINT_FILES if not (path / filename).is_file()]

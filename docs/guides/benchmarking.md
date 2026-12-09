@@ -137,6 +137,8 @@ than 10% above baseline.
 
 The default checkpoint is a pinned public Qwen3-1.7B snapshot. Install
 `huggingface_hub` for automatic downloads into the runner's Hugging Face cache.
+If Hugging Face is unavailable, the script uses `curl` to fetch the same
+checkpoint from ModelScope and checks each file's SHA-256 before caching it.
 Use `--checkpoint` with a trusted local copy of the pinned snapshot to run
 offline. The baseline and candidate share the same checkpoint.
 - [ ] Figures have pinned sources.
