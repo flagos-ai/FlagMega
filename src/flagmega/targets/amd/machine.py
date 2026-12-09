@@ -160,8 +160,8 @@ class _AmdRdnaMachine:
         # model uncapped let its compute_num_warps=16 kernels blow the RDNA
         # register budget (needs ~127K regs, SM capacity 65536) and deadlock the
         # grid barrier. A caller-supplied model is preserved (its other params
-        # survive) -- only the cap is applied -- taking precedence over the
-        # machine's own model, then the placeholder default.
+        # survive), subject to the cap and the exclusion of NVIDIA's threaded
+        # FMA template.
         model = (
             supplied
             if supplied is not None
@@ -185,7 +185,11 @@ class _AmdRdnaMachine:
 
         return replace(
             model,
-            implementations=tuple(_cap_cooperative_warps(_rdna_parameters(i)) for i in model.implementations),
+            implementations=tuple(
+                _cap_cooperative_warps(_rdna_parameters(impl))
+                for impl in model.implementations
+                if impl.variant != "packed_k_major_threaded_fma"
+            ),
         )
 
     def bufferization_options(self):
