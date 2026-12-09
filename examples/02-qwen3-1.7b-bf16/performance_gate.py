@@ -3,7 +3,6 @@
 """Gate batch-one Qwen3-1.7B BF16 decode against the PR base on the same GPU."""
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -15,16 +14,27 @@ import sys
 import tempfile
 import time
 
-MODEL = "Qwen/Qwen3-1.7B"
-REVISION = "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e"
-CHECKPOINT_FILES = {
-    "config.json": "1ddb5b89ebc90dcb417a45c213d818577e65976454d29385c8f6140771d95197",
-    "model.safetensors.index.json": "0d660e94b165eb912669a5249dff44b83188c4777a07ddb9611fb78d91b0578d",
-    "model-00001-of-00002.safetensors": "169ad53ec313c3a34b06c0809216e4fc072cce444a5d4ff2b59690d064130ed5",
-    "model-00002-of-00002.safetensors": "912becff8d60672aa8628ef08c05898d9adf17c2ad4ae3caf99b065622fdeff9",
+MODEL_CONFIG = {
+    "architectures": ["Qwen3ForCausalLM"],
+    "model_type": "qwen3",
+    "vocab_size": 151936,
+    "num_hidden_layers": 28,
+    "hidden_size": 2048,
+    "intermediate_size": 6144,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "hidden_act": "silu",
+    "attention_bias": False,
+    "mlp_bias": False,
+    "rms_norm_eps": 1e-6,
+    "rope_theta": 1000000,
+    "max_position_embeddings": 40960,
+    "tie_word_embeddings": True,
 }
+WEIGHT_SEED = 2026
 PROFILE = "vllm-493bd8323-inductor-level3"
-PROMPT_TOKEN = 9707  # "Hello", as in example 02.
+PROMPT_TOKEN = 9707
 CONTEXT = 128
 STEPS = 100
 MAX_SLOWDOWN = 0.10
@@ -43,62 +53,52 @@ def target_for_device(torch):
     raise RuntimeError(f"The Qwen3-1.7B gate has no target for {props.name}.")
 
 
-def download_modelscope_checkpoint(cache):
-    cache.mkdir(parents=True, exist_ok=True)
-    for filename, expected_digest in CHECKPOINT_FILES.items():
-        destination = cache / filename
-        if destination.is_file():
-            continue
-        print(f"Resolving {MODEL}@{REVISION}/{filename} from ModelScope", flush=True)
-        url = f"https://modelscope.cn/models/{MODEL}/resolve/master/{filename}"
-        with tempfile.TemporaryDirectory(dir=cache) as work:
-            download = Path(work) / filename
-            command = [
-                "curl", "--fail", "--silent", "--show-error", "--location",
-                "--connect-timeout", "10", "--speed-limit", "1024", "--speed-time", "60",
-                "--continue-at", "-", "--output", str(download), url,
-            ]
-            for attempt in range(3):
-                result = subprocess.run(command, check=False)
-                if result.returncode == 0:
-                    break
-                if attempt == 2:
-                    result.check_returncode()
-                time.sleep(2 ** attempt)
-            digest = hashlib.sha256()
-            with download.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            if digest.hexdigest() != expected_digest:
-                raise ValueError(f"ModelScope checkpoint file {filename} differs from {MODEL}@{REVISION}.")
-            download.replace(destination)
+def generate_checkpoint(root, config):
+    import torch
+    from safetensors.torch import save_file
 
+    root.mkdir()
+    generator = torch.Generator(device="cpu").manual_seed(WEIGHT_SEED)
+    weight_map = {}
+    hidden = config["hidden_size"]
+    intermediate = config["intermediate_size"]
+    head_dim = config["head_dim"]
+    query_size = config["num_attention_heads"] * head_dim
+    kv_size = config["num_key_value_heads"] * head_dim
 
-def resolve_checkpoint(local_path):
-    if local_path is None:
-        from huggingface_hub import constants, hf_hub_download
+    def save_shard(filename, shapes):
+        weights = {}
+        for name, shape in shapes.items():
+            mean = 1.0 if name.endswith("norm.weight") else 0.0
+            weight = torch.empty(shape, dtype=torch.bfloat16, device="cpu")
+            weights[name] = weight.normal_(mean, 0.02, generator=generator)
+        save_file(weights, root / filename)
+        weight_map.update(dict.fromkeys(weights, filename))
 
-        source = f"{MODEL}@{REVISION}"
-        mirror_cache = Path(constants.HF_HOME) / "flagmega" / "Qwen3-1.7B" / REVISION
-        if all((mirror_cache / filename).is_file() for filename in CHECKPOINT_FILES):
-            return mirror_cache, source
-        try:
-            for filename in CHECKPOINT_FILES:
-                print(f"Resolving {source}/{filename}", flush=True)
-                path = Path(hf_hub_download(MODEL, filename, revision=REVISION)).parent
-        except Exception as error:
-            if constants.HF_HUB_OFFLINE:
-                raise
-            print(f"Hugging Face download failed ({type(error).__name__}), trying ModelScope.", flush=True)
-            download_modelscope_checkpoint(mirror_cache)
-            return mirror_cache, source
-        return path, source
+    save_shard("embeddings.safetensors", {
+        "model.embed_tokens.weight": (config["vocab_size"], hidden),
+        "model.norm.weight": (hidden,),
+    })
+    layer_shapes = {
+        "input_layernorm.weight": (hidden,),
+        "self_attn.q_proj.weight": (query_size, hidden),
+        "self_attn.k_proj.weight": (kv_size, hidden),
+        "self_attn.v_proj.weight": (kv_size, hidden),
+        "self_attn.q_norm.weight": (head_dim,),
+        "self_attn.k_norm.weight": (head_dim,),
+        "self_attn.o_proj.weight": (hidden, query_size),
+        "post_attention_layernorm.weight": (hidden,),
+        "mlp.gate_proj.weight": (intermediate, hidden),
+        "mlp.up_proj.weight": (intermediate, hidden),
+        "mlp.down_proj.weight": (hidden, intermediate),
+    }
+    # Keep only one shard of weights in memory while writing the checkpoint.
+    for layer in range(config["num_hidden_layers"]):
+        prefix = f"model.layers.{layer}."
+        save_shard(f"layer-{layer:02d}.safetensors", {prefix + name: shape for name, shape in layer_shapes.items()})
 
-    path = local_path.resolve()
-    missing = [filename for filename in CHECKPOINT_FILES if not (path / filename).is_file()]
-    if missing:
-        raise ValueError(f"Incomplete Qwen3-1.7B checkpoint at {path}: {', '.join(missing)}.")
-    return path, str(path)
+    (root / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (root / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}), encoding="utf-8")
 
 
 def run_cli(python, log, *args):
@@ -183,7 +183,9 @@ def run_gate(args, work):
     import torch
 
     target = target_for_device(torch)
-    checkpoint, checkpoint_source = resolve_checkpoint(args.checkpoint)
+    checkpoint = work / "checkpoint"
+    print(f"Generating Qwen3-1.7B BF16 weights on CPU with seed {WEIGHT_SEED}.", flush=True)
+    generate_checkpoint(checkpoint, MODEL_CONFIG)
     interpreters = {"baseline": args.baseline_python, "candidate": Path(sys.executable)}
     artifacts = {side: build_artifact(python, work / side, checkpoint, target) for side, python in interpreters.items()}
     tokens = {side: run_sample(python, artifacts[side], "check") for side, python in interpreters.items()}
@@ -200,7 +202,7 @@ def run_gate(args, work):
     gpu_runtime = f"ROCm {torch.version.hip}" if torch.version.hip else f"CUDA {torch.version.cuda}"
     summary = ("### FlagMega Qwen3-1.7B decode performance\n\n"
                f"- GPU: {torch.cuda.get_device_name(0)} (`{target}`), PyTorch {torch.__version__}, {gpu_runtime}\n"
-               f"- Checkpoint: `{checkpoint_source}`, BF16, greedy from token `{PROMPT_TOKEN}`\n"
+               f"- Checkpoint: generated BF16 weights (seed `{WEIGHT_SEED}`), greedy from token `{PROMPT_TOKEN}`\n"
                f"- Boundary: synchronized host time for {STEPS} decode steps after {CONTEXT} context tokens, "
                "including in-device greedy feedback. Excludes loading, JIT, state allocation and warmup.\n"
                f"- Baseline: FlagTree `{args.baseline_revision}`, FlagMega `{args.baseline_flagmega}`, "
@@ -221,11 +223,10 @@ def main():
     parser.add_argument("--artifact", type=Path)
     parser.add_argument("--mode", choices=("check", "measure"))
     parser.add_argument("--baseline-python", type=Path)
-    parser.add_argument("--checkpoint", type=Path, help="Local copy of the pinned Qwen3-1.7B checkpoint")
     for field in ("baseline-revision", "candidate-revision", "baseline-flagmega", "candidate-flagmega"):
         parser.add_argument(f"--{field}")
     args = parser.parse_args()
-    if args.artifact and args.mode and not args.checkpoint and not args.baseline_python:
+    if args.artifact and args.mode and not args.baseline_python:
         print(json.dumps(decode(args.artifact, args.mode)), flush=True)
     elif not args.artifact and not args.mode and all(
         (args.baseline_python, args.baseline_revision, args.candidate_revision, args.baseline_flagmega,

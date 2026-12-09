@@ -1,59 +1,42 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
+import json
 from pathlib import Path
 import runpy
-import subprocess
-import sys
-from types import SimpleNamespace
 
 import pytest
+
+from .helpers import config, tensor_specs
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/02-qwen3-1.7b-bf16"
 gate = runpy.run_path(str(EXAMPLE / "performance_gate.py"))
 compare_latency = gate["compare_latency"]
 
 
-def test_uses_local_checkpoint(tmp_path):
-    for filename in gate["CHECKPOINT_FILES"]:
-        (tmp_path / filename).touch()
-    assert gate["resolve_checkpoint"](tmp_path) == (tmp_path, str(tmp_path))
+def test_generates_reproducible_bf16_checkpoint(tmp_path):
+    import torch
+    from flagmega.importer import DirectoryCheckpoint
 
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    model_config = config()
+    for path in (first, second):
+        gate["generate_checkpoint"](path, model_config)
 
-def test_reports_missing_checkpoint_shards(tmp_path):
-    with pytest.raises(ValueError, match=r"model-00002-of-00002\.safetensors"):
-        gate["resolve_checkpoint"](tmp_path)
+    base = DirectoryCheckpoint(first)
+    repeat = DirectoryCheckpoint(second)
+    assert json.loads((first / "config.json").read_text()) == model_config
+    assert set(base.keys) == set(tensor_specs())
+    for key, shape in tensor_specs().items():
+        tensor = base.load_tensor(key)
+        assert tensor.shape == shape
+        assert tensor.dtype == torch.bfloat16
+        assert torch.isfinite(tensor).all()
+        assert torch.equal(tensor, repeat.load_tensor(key))
 
-
-@pytest.mark.parametrize("valid", [True, False])
-def test_uses_verified_mirror_on_hub_download_error(tmp_path, monkeypatch, valid):
-    def hub_download(*args, **kwargs):
-        raise OSError("proxy failed")
-
-    def curl(command, *, check):
-        download = Path(command[command.index("--output") + 1])
-        download.write_bytes(b"checkpoint" if valid else b"invalid")
-        return subprocess.CompletedProcess(command, 0)
-
-    resolve = gate["resolve_checkpoint"]
-    hub = SimpleNamespace(
-        constants=SimpleNamespace(HF_HOME=str(tmp_path), HF_HUB_OFFLINE=False),
-        hf_hub_download=hub_download,
-    )
-    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
-    monkeypatch.setitem(resolve.__globals__, "CHECKPOINT_FILES",
-                        {"config.json": hashlib.sha256(b"checkpoint").hexdigest()})
-    monkeypatch.setattr(subprocess, "run", curl)
-    revision = gate["REVISION"]
-    cache = tmp_path / "flagmega" / "Qwen3-1.7B" / revision
-    if valid:
-        assert resolve(None) == (cache, f"{gate['MODEL']}@{revision}")
-        assert (cache / "config.json").read_bytes() == b"checkpoint"
-    else:
-        with pytest.raises(ValueError, match="ModelScope checkpoint file config.json differs"):
-            resolve(None)
-        assert not (cache / "config.json").exists()
+    weights = base.load_tensor("model.embed_tokens.weight")
+    assert weights.min() < 0 < weights.max()
 
 
 def test_compares_medians_against_baseline():

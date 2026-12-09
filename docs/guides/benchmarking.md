@@ -135,12 +135,9 @@ steps after 128 warmup tokens. GPU token selection and feedback are included.
 The gate reports all four samples and fails if median candidate latency is more
 than 10% above baseline.
 
-The default checkpoint is a pinned public Qwen3-1.7B snapshot. Install
-`huggingface_hub` for automatic downloads into the runner's Hugging Face cache.
-If Hugging Face is unavailable, the script uses `curl` to fetch the same
-checkpoint from ModelScope and checks each file's SHA-256 before caching it.
-Use `--checkpoint` with a trusted local copy of the pinned snapshot to run
-offline. The baseline and candidate share the same checkpoint.
+The script generates one checkpoint locally with the full Qwen3-1.7B tensor
+shapes and seeded random BF16 weights. The baseline and candidate share that
+checkpoint. Generation and artifact compilation run before timing.
 - [ ] Figures have pinned sources.
 - [ ] The artifact was verified before timing.
 
