@@ -118,6 +118,27 @@ A chart without provenance is decoration. A chart with provenance is evidence.
 - [ ] Warmup discarded; at least two measured runs.
 - [ ] All runs reported; ties and regressions included.
 - [ ] Speculative results carry acceptance rate and tokens/step.
+
+## Qwen3-1.7B example performance gate
+
+FlagTree's `FlagMega-Test` runs the Qwen3-1.7B BF16 example gate on NVIDIA SM90
+and AMD RDNA. The script lives in the FlagMega checkout at
+`examples/02-qwen3-1.7b-bf16/performance_gate.py`. Run it with the candidate
+environment's Python and point `--baseline-python` to a separate environment
+with the baseline FlagTree and FlagMega installed.
+
+The script compiles and verifies an artifact in each environment. Both must
+produce finite logits and matching greedy tokens before timing. It takes two
+samples per revision on one GPU in baseline, candidate, candidate, baseline
+order. Each sample measures synchronized host time per token for 100 decode
+steps after 128 warmup tokens. GPU token selection and feedback are included.
+The gate reports all four samples and fails if median candidate latency is more
+than 10% above baseline.
+
+The default checkpoint is a pinned public Qwen3-1.7B snapshot. Install
+`huggingface_hub` for automatic downloads into the runner's Hugging Face cache.
+Use `--checkpoint` with a trusted local copy of the pinned snapshot to run
+offline. The baseline and candidate share the same checkpoint.
 - [ ] Figures have pinned sources.
 - [ ] The artifact was verified before timing.
 
