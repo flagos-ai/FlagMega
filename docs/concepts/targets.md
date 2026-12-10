@@ -101,6 +101,18 @@ how the kernel is launched, never which data it owns. A different warp count spl
 program group, because the program key includes warps. When the target offers no alternative
 the point is absent; add one at the `selected_tir_variants` checkpoint if the kernel needs it.
 
+`ScheduleGeometry` is the v2 IR representation for tile, split, warp, transport, and
+staging choices. Its optional `StagedTaskLaunchRecipe` describes a task domain and
+per-SM residency, and resolves the grid from the device's SM count. Use
+`validate_resources(capability)` to check the thread, register, and staged
+shared-memory demands. Existing `LaunchGeometry` v1 checkpoints retain their
+original fields and schema.
+
+The NVIDIA Python targets accept a `DeviceTopologyProfile` or its registered ID.
+The profile sets the default cooperative placement and distribution cost model.
+The target's ISA capability still specifies the legal instruction and resource
+limits.
+
 ## Codegen backends
 
 The backend is a property of the artifact, not of the calling process:

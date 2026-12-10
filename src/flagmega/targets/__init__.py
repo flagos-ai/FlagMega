@@ -3,7 +3,7 @@
 """FlagMega target registry."""
 
 from flagmega.targets.base import Target, get_target, register_target, target_names
-from flagmega.targets.nvidia_sm90 import NvidiaSm90Target, Sm90Capability
+from flagmega.targets.nvidia_sm90 import NvidiaSm90Target, NvidiaSm90TargetNtt, Sm90Capability
 from flagmega.targets.nvidia_sm120 import NvidiaSm120Target, NvidiaSm120TargetFtt, NvidiaSm120Machine, Sm120Capability
 from flagmega.targets.ntt import NttTarget
 from flagmega.targets.ntt_options import NttTargetOptions, PyNttTargetOptions
@@ -12,7 +12,20 @@ from flagmega.targets.ftt import FttTarget
 from flagmega.targets.ftt_options import FttTargetOptions, PyFttTargetOptions
 from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.machine import FttTargetMachine, NttTargetMachine
-from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
+from flagmega.targets.topology import (
+    DEVICE_TOPOLOGY_SCHEMA,
+    DeviceTopologyProfile,
+    H800_SXM_132SM,
+    H20_SXM_78SM,
+    RTX_4090_128SM,
+    RTX_5060TI_36SM,
+    RTX_5090_170SM,
+    bound_transfer_pipeline_to_shared_memory,
+    cost_model_from_topology,
+    default_cooperative_placement,
+    resolve_device_topology,
+)
 from flagmega.targets.iluvatar_bi_v150 import (
     IluvatarBiV150Capability,
     IluvatarBiV150Machine,
@@ -30,6 +43,17 @@ register_target(AmdGfx1100Target())
 register_target(AmdGfx1201Target())
 
 __all__ = [
+    "DEVICE_TOPOLOGY_SCHEMA",
+    "DeviceTopologyProfile",
+    "H800_SXM_132SM",
+    "H20_SXM_78SM",
+    "RTX_4090_128SM",
+    "RTX_5060TI_36SM",
+    "RTX_5090_170SM",
+    "bound_transfer_pipeline_to_shared_memory",
+    "cost_model_from_topology",
+    "default_cooperative_placement",
+    "resolve_device_topology",
     "IluvatarBiV150Capability",
     "IluvatarBiV150Machine",
     "IluvatarBiV150Target",
@@ -44,7 +68,9 @@ __all__ = [
     "PyNttTarget",
     "NvidiaSm120TargetFtt",
     "PyFttTarget",
+    "NvidiaSm89Machine",
     "NvidiaSm90Target",
+    "NvidiaSm90TargetNtt",
     "NvidiaSm90Machine",
     "NvidiaSm120Target",
     "NvidiaSm120Machine",

@@ -99,9 +99,9 @@ def verify_module(
     expected_stage: str | None = None,
     expected_dialect: str | None = None,
 ) -> IRModule:
-    if 'r004_native_model_request' in module.metadata:
-        from flagmega.rules.ntt.r004_native_model import native_model_request
-        native_model_request(module)
+    from flagmega.ir._legacy_launch_recipes import verify_legacy_module_metadata
+
+    verify_legacy_module_metadata(module)
     try:
         phase = ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
     except ValueError as error:

@@ -29,6 +29,7 @@ from typing import Any, Callable, Mapping
 from flagmega.optimize import artifacts as artifacts_mod
 from flagmega.optimize import brief as brief_mod
 from flagmega.optimize import clock, evidence as evidence_mod, figures as figures_mod, gates, hook, jobs, resources
+from flagmega.optimize import generalization_gate
 from flagmega.optimize import kernel_trace as kernel_trace_mod
 from flagmega.optimize import profile as profile_mod
 from flagmega.optimize import stage_ir
@@ -1509,6 +1510,24 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
     if not event["verified"] and event["verify_exit_code"] == 0:
         event["verify_exit_code"] = 50
     event["verify_report"] = json.dumps(receipt, sort_keys=True)
+    if event["verified"]:
+        evidence = generalization_gate.evaluate_generalization_gate()
+        if not evidence["ok"]:
+            details = []
+            if (evidence.get("hygiene") or {}).get("violations"):
+                first = evidence["hygiene"]["violations"][0]
+                details.append(f"{first['path']}:{first['line']} {first['rule']} ({first['match']})")
+            details.extend(
+                f"{case['target']} {case['shape']}: {case['error']}"
+                for case in (evidence.get("heterogeneous_compile") or {}).get("cases", ()) if not case["ok"]
+            )
+            summary = "; ".join((evidence["summary"], *details))
+            raise TaskError(f"Generalization gate failed: {summary}")
+        event["generalization"] = {
+            key: evidence[key] for key in ("schema", "ok", "summary")
+        }
+        if _sha256_file(manifest) != before:
+            raise ArtifactCheckError(f"{manifest} changed during the generalization gate; record the artifact again")
     state = state_mod.apply_event(root, event)
     loop_id = state["loop"]["id"]
     data = {
@@ -1536,6 +1555,7 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
             f"`flagmega artifact verify {path}` failed (exit {receipt['exit_code']}): "
             f"{detail}; recorded as unverified for loop {loop_id}"
         )
+    data["generalization"] = event["generalization"]
     lines = [f"artifact {path} verified (sha256 {before[:12]}) for loop {loop_id}"]
     stage_manifest = stage_ir.find_manifest(jobs.jobs_root(root), before)
     if stage_manifest is not None:

@@ -17,7 +17,7 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionState
+from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionState, _scalar_bool, _scalar_int
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
@@ -186,22 +186,6 @@ def qwen3_paged_attention(
     attention = torch.einsum("hs,hsd->hd", probabilities, expanded_value)
     merged = attention.reshape(1, num_attention_heads * head_dim)
     return torch.nn.functional.linear(merged, output_weight), state
-
-
-def _scalar_int(value) -> int:
-    result = value.item() if hasattr(value, "item") else value
-    if isinstance(result, bool) or not isinstance(result, int):
-        raise EvaluationError(f"Qwen3 layer_id must evaluate to int32, got {result!r}.")
-    return int(result)
-
-
-def _scalar_bool(value) -> bool:
-    result = value.item() if hasattr(value, "item") else value
-    if not isinstance(result, bool):
-        raise EvaluationError(
-            f"Qwen3 advance_sequence must evaluate to bool, got {result!r}."
-        )
-    return result
 
 
 def _rms_norm(value, weight, epsilon: float):

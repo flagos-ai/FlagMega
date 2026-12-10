@@ -15,6 +15,12 @@ class WorkspaceLifetime(str, Enum):
 
     INVOCATION = "invocation"
     FUNCTION = "function"
+    PERSISTENT_ZEROED = "persistent_zeroed"
+
+    @property
+    def buffer_role(self) -> str:
+        return ("kernel_workspace_zeroed" if self is WorkspaceLifetime.PERSISTENT_ZEROED
+                else "kernel_workspace")
 
 
 @tir_node("workspace_requirement")

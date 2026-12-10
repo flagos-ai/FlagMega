@@ -19,6 +19,7 @@ from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, kern
 from flagmega.ir.launch_geometry import LaunchGeometry
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.entry_abi import redirect_entry_abi
+from flagmega.ir.ops.math.q6_k_q8_1_prepare import Q6KQ8_1Prepare
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
@@ -268,6 +269,42 @@ class TritonTirLoweringPolicy:
                     kernel_program_kind="ordinary",
                     kernel_enable_static_shared=bool(parameters.get("enable_static_shared", False)),
                 )
+            if parameters.get("prequantize_q8_1"):
+                source = module.node_map[inputs[0]]
+                value = tensor_of(source.type)
+                k = value.shape[1].fixed_value
+                prep_attrs = {"k": k}
+                prep_type = Q6KQ8_1Prepare.infer_type((source,), prep_attrs)
+                prep = target.triton_implementation_model.implementation("tir.q6_k_q8_1_prepare.simt")
+                prep_id = f"{node.id}.q8_prepare"
+                mesh_metadata = {key: node.metadata[key] for key in ("execution_mesh",) if key in node.metadata}
+                nodes.append(Node(
+                    id=prep_id,
+                    op="tir.kernel",
+                    inputs=(inputs[0],),
+                    type=prep_type,
+                    effect=Q6KQ8_1Prepare.infer_effect((source,), prep_attrs),
+                    attrs={
+                        "semantic_op": "math.q6_k_q8_1_prepare",
+                        "semantic_attrs": prep_attrs,
+                        "candidate": prep.id,
+                        "parameters": {"family": prep.family, "variant": prep.variant, **prep.parameters},
+                        "facts": dict(prep.facts),
+                    },
+                    metadata={
+                        **mesh_metadata,
+                        "lowered_from": "math.q6_k_q8_1_prepare",
+                        "kernel_program_kind": "ordinary",
+                        "kernel_num_warps": prep.parameters["num_warps"],
+                    },
+                ))
+                semantic_inputs = (prep_id, *inputs[1:])
+                semantic_attrs["output_data_type"] = "float32"
+                if "distribution" in parameters:
+                    distribution = parameters["distribution"]
+                    parameters["distribution"] = {
+                        **distribution, "input_types": (prep_type, *distribution["input_types"][1:]),
+                    }
             dispatch_attrs = {
                 "semantic_op": semantic_op,
                 "semantic_attrs": semantic_attrs,

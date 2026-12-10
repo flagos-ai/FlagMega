@@ -16,6 +16,7 @@ from typing import Protocol
 from flagmega.ir import IRModule
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.ntt_options import NttTargetOptions
+from flagmega.targets.topology import DeviceTopologyProfile
 
 
 class FttTargetMachine(Protocol):
@@ -26,6 +27,7 @@ class FttTargetMachine(Protocol):
     codegen_platform: str
     codegen_architecture: str
     capability: object
+    topology: DeviceTopologyProfile
 
     def default_ftt_options(self) -> FttTargetOptions: ...
 

@@ -10,7 +10,7 @@ from flagmega.codegen.triton.vectorization import (
     vectorization_contract,
 )
 from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, DistributedType, DType, Node, TensorType, VectorType
+from flagmega.ir import Candidate, DistributedType, DType, Node, TensorType, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import is_fully_sharded_across_placement
 from flagmega.ir.ops.math._block_scaled import (
@@ -91,16 +91,113 @@ class BlockFp8CandidateProvider:
             for implementation in context.implementations("block_fp8")
             if (native_quant is None or implementation.variant == "simt")
             and (implementation.variant != "mma" or mma_legal)
+            and (not implementation.parameters.get("iq4_xs_dp4a")
+                 or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
             and (not implementation.parameters.get("q6_k_dp4a") or _supports_q6_k_dp4a(node, context))
+            and (not implementation.parameters.get("prequantize_q8_1")
+                 or _supports_prepared_q6_k(node, context))
             and (not implementation.parameters.get("q5_k_dp4a")
                  or _supports_q5_k_dp4a(node, context, implementation.parameters["dp4a_tile_n"]))
             and (not implementation.parameters.get("q5_k_dp4a_v2")
                  or _supports_q5_k_dp4a_v2(node, context, implementation.parameters["dp4a_tile_n"]))
+            and (not implementation.parameters.get("q5_k_dp4a_v3")
+                 or _supports_q5_k_dp4a_v3(node, context, implementation.parameters["dp4a_tile_n"]))
+            and (not implementation.parameters.get("q5_k_dp4a_v4")
+                 or _supports_q5_k_dp4a_v4(node, context, implementation.parameters))
             and (not implementation.contract.get("requires_chip_projection_blocks", False)
                  or _supports_chip_projection_blocks(node, context)))
         if not candidates:
             return None
+        from flagmega.ir.execution_mesh import effective_execution_mesh
+
+        mesh = effective_execution_mesh(context.module, node)
+        if mesh is not None and mesh.fixed_size == 1 and node.metadata.get("kernel_program_kind") == "ordinary":
+            for candidate in candidates:
+                if candidate.id in ("tir.block_fp8.iq4_xs_dp4a_pipelined_cs_t4w4", "tir.block_fp8.q5_k_dp4a_v4_t4w4"):
+                    return _proposal(candidates, candidate.id)
         return _proposal(candidates, context.choose_default("block_fp8", candidates))
+
+
+class GatedBlockFp8CandidateProvider:
+    op_names = frozenset({"nn.gated_block_scaled_matmul"})
+
+    def propose(self, node, context):
+        candidates = tuple(context.configure_implementation(implementation)
+                           for implementation in context.implementations("gated_block_fp8")
+                           if not implementation.parameters.get("iq4_xs_dp4a")
+                           or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
+        return _proposal(candidates) if candidates else None
+
+
+class HcPreCandidateProvider:
+    op_names = frozenset({"nn.hc_pre_norm", "nn.hc_pre_down_gate", "nn.hc_pre_collapse"})
+
+    def propose(self, node, context):
+        from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+        tokens = None
+        if (node.op != "nn.hc_pre_down_gate"
+                and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()):
+            streams = tensor_of(context.module.node_map[node.inputs[0]].type)
+            rows, packed = streams.shape
+            tokens = rows.fixed_value if rows.is_fixed else context.module.metadata.get("tokens_per_call")
+            count = int(node.attrs["hc_count"])
+            width = packed.fixed_value // count
+
+        candidates = []
+        for impl in context.implementations(node.op.removeprefix("nn.")):
+            semantic = {}
+            if type(tokens) is int and tokens > 0:
+                tile = int(impl.parameters["elements_per_program"])
+                tasks_per_token = count if node.op == "nn.hc_pre_norm" else (width + tile - 1) // tile
+                recipe = TaskLaunchRecipe(tokens * tasks_per_token, 1, "ordinary")
+                semantic["task_mapping"] = recipe.to_data()
+            candidates.append(context.configure_implementation(impl, semantic_parameters=semantic))
+        return _proposal(tuple(candidates)) if candidates else None
+
+
+class HyperInjectCandidateProvider:
+    op_names = frozenset({"nn.hyper_inject"})
+
+    def propose(self, node, context):
+        candidates = tuple(context.configure_implementation(impl) for impl in context.implementations("hyper_inject"))
+        return _proposal(candidates) if candidates else None
+
+
+def _supports_iq4_xs_dp4a(node, context, parameters):
+    from flagmega.ir.execution_mesh import effective_execution_mesh
+
+    if (node.attrs.get("weight_encoding") != "IQ4_XS"
+            or node.attrs.get("activation_quantization") != "ggml_q8_1_fp32"
+            or node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
+        return False
+    mesh = effective_execution_mesh(context.module, node)
+    if mesh is None or mesh.fixed_size != 1 or mesh.mapping != "row_major":
+        return False
+    value, weight = (tensor_of(context.module.node_map[i].type) for i in node.inputs[:2])
+    if any(len(t.shape) != 2 or not all(d.is_fixed for d in t.shape) for t in (value, weight)):
+        return False
+    rows, k = (dim.fixed_value for dim in value.shape)
+    width = weight.shape[0].fixed_value
+    tile = parameters["dp4a_tile_n"]
+    if rows != 1 or value.dtype != DType.FLOAT32 or width <= tile or width % tile:
+        return False
+    from flagmega.codegen.triton.kernel_programs import iq4_schedule_supports_k
+
+    if node.attrs.get("weight_block_k") != 256 or not iq4_schedule_supports_k(parameters, k):
+        return False
+
+    if node.op == "nn.interleaved_projection":
+        return (k == 2048 and isinstance(node.type, TupleType)
+                and node.attrs.get("output_data_type") == "float32"
+                and len(node.attrs["feature_shape"]) == 2
+                and node.attrs["feature_shape"][-1] % tile == 0)
+    result = tensor_of(node.type)
+    dtype = result.dtype
+    if parameters.get("iq4_schedule") and isinstance(dtype, VectorType):
+        dtype = dtype.elem_type
+    return len(result.shape) == 2 and all(d.is_fixed for d in result.shape) and dtype == DType.FLOAT32
 
 
 def _supports_q6_k_dp4a(node, context):
@@ -108,7 +205,6 @@ def _supports_q6_k_dp4a(node, context):
 
     if (node.attrs.get("weight_encoding") != "Q6_K"
             or node.attrs.get("activation_quantization") != "ggml_q8_1"
-            or context.module.metadata.get("tokens_per_call") != 1
             or node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
         return False
     mesh = effective_execution_mesh(context.module, node)
@@ -124,13 +220,23 @@ def _supports_q6_k_dp4a(node, context):
             and value.shape[1].fixed_value % 512 == 0)
 
 
-def _supports_q5_k_dp4a(node, context, tile):
+def _supports_prepared_q6_k(node, context):
+    from flagmega.ir.distributed_inference import all_broadcast
+    from flagmega.ir.model import DistributedType
+
+    source = context.module.node_map[node.inputs[0]].type
+    value = tensor_of(source)
+    return (value.dtype == tensor_of(node.type).dtype == DType.FLOAT32
+            and value.shape[1].fixed_value > 0
+            and (not isinstance(source, DistributedType) or all_broadcast(source)))
+
+
+def _supports_q5_k_dp4a(node, context, tile, *, allow_packed=False):
     from flagmega.ir.execution_mesh import effective_execution_mesh
 
     if (node.attrs.get("weight_encoding") != "Q5_K"
             or node.attrs.get("activation_quantization") != "ggml_q8_1_ds4"
             or node.attrs.get("weight_block_k") != 256
-            or context.module.metadata.get("tokens_per_call") != 1
             or node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
         return False
     mesh = effective_execution_mesh(context.module, node)
@@ -138,17 +244,38 @@ def _supports_q5_k_dp4a(node, context, tile):
         return False
     value = tensor_of(context.module.node_map[node.inputs[0]].type)
     result = tensor_of(node.type)
-    if result.dtype != DType.FLOAT32 or any(
+    dtype = result.dtype
+    lanes = 1
+    if allow_packed and isinstance(dtype, VectorType):
+        lanes = dtype.lane_count
+        dtype = dtype.elem_type
+    if dtype != DType.FLOAT32 or any(
             len(t.shape) != 2 or not all(d.is_fixed for d in t.shape) for t in (value, result)):
         return False
     rows, width = (d.fixed_value for d in result.shape)
     _, k = (d.fixed_value for d in value.shape)
+    width *= lanes
     return rows == value.shape[0].fixed_value == 1 and width > tile and width % tile == 0 and k > 0 and k % 256 == 0
 
 
 def _supports_q5_k_dp4a_v2(node, context, tile):
     return (_supports_q5_k_dp4a(node, context, tile)
             and tensor_of(context.module.node_map[node.inputs[0]].type).shape[1].fixed_value % 512 == 0)
+
+
+def _supports_q5_k_dp4a_v3(node, context, tile):
+    return (_supports_q5_k_dp4a(node, context, tile)
+            and tensor_of(context.module.node_map[node.inputs[0]].type).shape[1].fixed_value in (512, 2048))
+
+
+def _supports_q5_k_dp4a_v4(node, context, parameters):
+    from flagmega.codegen.triton.kernel_programs import q5_v4_geometry_supports_k
+
+    tile = parameters["dp4a_tile_n"]
+    allow_packed = tile == 4 and node.metadata.get("kernel_program_kind") == "ordinary"
+    return (_supports_q5_k_dp4a(node, context, tile, allow_packed=allow_packed)
+            and q5_v4_geometry_supports_k(parameters, tensor_of(
+                context.module.node_map[node.inputs[0]].type).shape[1].fixed_value))
 
 
 def _supports_chip_projection_blocks(node, context):
@@ -207,14 +334,21 @@ class GreedySampleCandidateProvider:
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
         from .. import greedy_sample_sm120
+        from flagmega.ir.execution_mesh import effective_execution_mesh
+
+        mesh = effective_execution_mesh(context.module, node)
+        local = mesh is not None and mesh.fixed_size == 1 and mesh.mapping == "row_major"
+        implementations = context.implementations("greedy_sample", tie_break="lowest_index")
+        single_owner = tuple(impl for impl in implementations if impl.contract.get("single_owner"))
+        implementations = single_owner if local and single_owner else tuple(
+            impl for impl in implementations if not impl.contract.get("single_owner")
+        )
         candidates = tuple(
             context.configure_implementation(
                 implementation,
                 semantic_parameters={"tie_break": "lowest_index"},
             )
-            for implementation in context.implementations(
-                "greedy_sample", tie_break="lowest_index"
-            )
+            for implementation in implementations
             if implementation.variant != greedy_sample_sm120.VARIANT or greedy_sample_sm120.applicable(node, context)
         )
         if not candidates:
@@ -305,6 +439,15 @@ def _gdn_applicable(node, context, implementation):
     from . import gdn_sm120
     if implementation.variant in gdn_sm120.VARIANTS:
         return gdn_sm120.applicable(node, context, implementation.variant)
+
+    from flagmega.targets.nvidia.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
+
+    if implementation in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
+        if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module):
+            return False
+        output = node.type.fields[0]
+        return (isinstance(output, DistributedType) and output.partial is None and output.exclusive is None
+                and output.placement.hierarchy == (1,) and output.placement.hierarchy_levels == "b")
     if implementation.contract.get("scalar_head_gates"):
         from .gdn_head_gates import applicable
         return applicable(node, context)

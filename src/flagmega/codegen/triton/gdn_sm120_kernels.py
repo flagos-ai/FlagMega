@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Ordinary SM120 CTAs for batch-one Qwen GDN (16 Q/K heads, 48 V heads)."""
+"""Ordinary SM120 CTAs for batch-one GDN (16 Q/K heads, 48 V heads)."""
 
 import triton
 import triton.language as tl

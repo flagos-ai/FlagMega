@@ -106,14 +106,15 @@ def _validate_v2(raw):
 
 
 @lru_cache(maxsize=None)
-def inline_ptx(n, k, mode, f32, columns=2):
+def inline_ptx(n, k, mode, f32, columns=2, *, virtual_cta=False):
     nvcc = shutil.which('nvcc')
     if nvcc is None:
         raise CodegenError('Four-row native code generation requires nvcc on PATH.')
     source = Path(__file__).with_name('iq4_q8_four_rows.cu')
     with tempfile.TemporaryDirectory(prefix='flagmega-four-rows-') as directory:
         output = Path(directory) / 'consumer.ptx'
-        result = subprocess.run([nvcc, '-ptx', '-O3', '-arch=sm_120',
+        tile_options = ['-DFM_VIRTUAL_CTA'] if virtual_cta else []
+        result = subprocess.run([nvcc, '-ptx', '-O3', '-arch=sm_120', *tile_options,
                                  '-DFM_N=' + str(n), '-DFM_K=' + str(k),
                                  '-DFM_MODE=' + str(mode), '-DFM_F32=' + str(f32),
                                  '-DFM_COLS=' + str(columns),
@@ -132,6 +133,11 @@ def inline_ptx(n, k, mode, f32, columns=2):
     for index in range(4):
         body = re.sub(r'ld\.param\.[ub]64\s+(%\w+),\s*\[four_rows_param_' + str(index) + r'\];',
                       lambda m: 'mov.u64 ' + m[1] + ', $' + str(index + 1) + ';', body)
+    if virtual_cta:
+        body, count = re.subn(r'ld\.param\.[ubs]32\s+(%\w+),\s*\[four_rows_param_4\];',
+                              lambda match: f'mov.u32 {match[1]}, $5;', body)
+        if count == 0 or '%ctaid.x' in body or '%nctaid' in body:
+            raise CodegenError('Four-row PTX does not bind a virtual CTA tile operand.')
     if 'ld.param' in body or re.search(r'\bcall(?:\.|\s)', body):
         raise CodegenError('Four-row PTX contains an unresolved parameter or device call.')
     body = re.sub(r'\bret;', 'bra FM_DONE;', body)
@@ -160,5 +166,13 @@ def materialize(raw):
     return {**result, 'schema': SCHEMA, 'grid': [c['N'] // 2, 1, 1],
             'jit_module': '', 'jit_entry': '', 'compile_options': options,
             'constexprs': {**c, 'COLS': 2},
+            'native_output_f32': int(raw['semantic_attrs']['output_data_type'] == 'float32'),
             'native_ptx': inline_ptx(c['N'], c['K'], c['MODE'],
                                      int(raw['semantic_attrs']['output_data_type'] == 'float32'))}
+
+
+def cooperative_ptx(call):
+    """Compile the same consumer with its tile bound by an inline operand."""
+    constexprs = call['constexprs']
+    return inline_ptx(constexprs['N'], constexprs['K'], constexprs['MODE'], call['native_output_f32'],
+                      columns=constexprs['COLS'], virtual_cta=True)

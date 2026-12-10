@@ -304,7 +304,7 @@ By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A
 | `status`, `devices` | The run state summary; GPUs, leases, and which match the task device. |
 | `measure --kind K --run V --run V ...` | Record a measurement whose value is the statistic of its runs. A verified measurement cites the succeeded job (`--job`) whose `runs.json` holds those runs. Use `--runs-document` to cite another timing JSON file by its path relative to the job directory. |
 | `start` | Pass the baseline gate and enter stage 1. |
-| `loop start\|advance --to S\|attempt --kernel K\|replan\|artifact --path P\|close` | The big loop. `artifact` runs `flagmega artifact verify` itself and binds the digest. |
+| `loop start\|advance --to S\|attempt --kernel K\|replan\|artifact --path P\|close` | The big loop. `artifact` verifies the artifact, checks compiler generalization, and records the digest and gate summary. |
 | `profile capture --artifact D --input F [--input F ...]`, `profile --file F --job J` | Run the tool-owned profile inside a job; record the validated document for this loop. Each `--input` binds one value the runtime's `prepare` takes, in slot order; one dict/tuple `.pt` may hold the whole bundle instead. Capture also pins TTGIR evidence for every compiled program (`--no-ttgir` opts out) and a device graph trace of one decode step, `graph-trace.json`, timed by CUDA events at every program boundary (`--no-graph` opts out). PROFILE may not advance to GRAPH_PLAN without the trace. |
 | `kernel trace --kernel K --artifact D --input F [--input F ...] [--program P]` | Inside the dispatching job, time one untimed decode step and write `kernel-trace.json` for kernel `K`'s programs (`--program` defaults to the plan's `covers`). Inputs bind like `profile capture`: one `--input` per `prepare` slot, or one dict/tuple `.pt` bundle. It records nothing itself: the job is still running, and recording needs a succeeded receipt. |
 | `kernel record --file F --job J` | Pin the trace file `kernel trace` wrote, once job `J` succeeded, and bind it to the artifact. Split-program names match a planned program prefix, such as `flagmega_main` matching `flagmega_main_program_2_gemv_0`. Every accepted kernel needs one before INTEGRATE; only the user's answer may waive it (`unblock --waive-trace K`). |
@@ -321,6 +321,10 @@ By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH]` | Export lightweight reviewable IR/TIR checkpoints and `generated_kernels.py` (without binary weight `.bin` files, `.gitkeep`, or `__pycache__`) into `DIR/artifacts/` and pin every exported file by sha256 in `published.json`. |
 | `finish --reason R`, `report --file F` | Stop at the user's request; record the final report, refresh derived and published figures, and verify embedded `figures/*.svg` links. |
 | `check --action A` | Dry-run an action against the current state. A refused action lists every missing requirement with the command that records it. |
+
+`opt loop artifact` runs a source hygiene scan and compiles two synthetic projection
+shapes for both SM90 and SM120 on CPU. A generalization failure returns exit code
+10. The recorded generalization check is unwaivable in both optimization phases.
 
 Executable builds made with `compile`, `resume`, or `replay` in a dispatched job save the
 reached distribution proposal (`distribution_candidates`), auto-distribution output

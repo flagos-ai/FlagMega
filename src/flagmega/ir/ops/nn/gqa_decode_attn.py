@@ -9,9 +9,8 @@ from flagmega.ir.model import DType, DistributedType, TupleType, effect, tensor_
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
-from ._paged_attention_state import paged_attention_state_config_from_type
+from ._paged_attention_state import _scalar_bool, _scalar_int, paged_attention_state_config_from_type
 from .paged_attention import paged_attention_scalar_value
-from .qwen3_paged_attention import _scalar_bool, _scalar_int
 from .rope import RoPE
 
 def operands_for_rows(rows: int):

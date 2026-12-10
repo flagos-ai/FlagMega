@@ -48,11 +48,14 @@ from flagmega.ir.ops.nn.delta_rule_coefficients import DeltaRuleCoefficients
 from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
 from flagmega.ir.ops.nn.delta_rule_log_prefix import DeltaRuleLogPrefix
 from flagmega.ir.ops.nn.dense_matmul_glu import DenseMatMulGlu
-from flagmega.ir.ops.nn.ple import PleGate, PleShortConv
+from flagmega.ir.ops.nn.routed_bank_gate_up import RoutedBankGateUp
+from flagmega.ir.ops.nn.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.ple import PleGate, PleGatedNorm, PleGroupedGate, PleShortConv
 from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
 from flagmega.ir.ops.nn.qwen4_hc_pre import Qwen4HcPre
 from flagmega.ir.ops.nn.dsa_indexer import DsaIndexer
 from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
+from flagmega.ir.ops.nn.dsa_paged_attention_gated import DsaPagedAttentionGated
 from flagmega.ir.ops.nn.embedding import Embedding
 from flagmega.ir.ops.nn.interleaved_projection import InterleavedProjection
 from flagmega.ir.ops.nn.gated_delta_net import GatedDeltaNet
@@ -86,6 +89,7 @@ from flagmega.ir.ops.nn.qkv_rope_with_cache import QKVRoPEWithCache
 from flagmega.ir.ops.nn.qwen3_paged_attention import Qwen3PagedAttention
 from flagmega.ir.ops.nn.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
 from flagmega.ir.ops.nn.rms_norm import RMSNorm
+from flagmega.ir.ops.nn.rms_norm_rope import RMSNormRoPE
 from flagmega.ir.ops.nn.rope import RoPE
 from flagmega.ir.ops.nn.rotary_embedding import RotaryEmbedding
 from flagmega.ir.ops.nn.rotary_cache_table import RotaryCacheTable
@@ -97,6 +101,11 @@ from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsCombine, Spar
 from flagmega.ir.ops.nn.sparse_experts_dispatch import SparseExpertsDispatch
 from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
+from flagmega.ir.ops.nn.gated_block_scaled_matmul import GatedBlockScaledMatMul
+from flagmega.ir.ops.nn.hyper_inject import HyperInject
+from flagmega.ir.ops.nn.hc_pre import HcPreCollapse, HcPreDownGate, HcPreNorm
+from flagmega.ir.ops.nn.gated_residual_inject import GatedResidualInject
+from flagmega.ir.ops.nn.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
 from flagmega.ir.ops.nn.mhc_post import MhcPost
 from flagmega.ir.ops.nn.mhc_pre import MhcPre
 from flagmega.ir.ops.nn.mla_projection import MlaProjection
@@ -226,6 +235,7 @@ class _math:
         transpose_b: bool = False,
         output_data_type: DType | str | None = None,
         reduction_order: str = "relaxed",
+        round_product: bool = False,
         name: str | None = None,
         metadata: Metadata = None,
     ) -> Node:
@@ -238,6 +248,7 @@ class _math:
             transpose_b=transpose_b,
             output_data_type=output_data_type,
             reduction_order=reduction_order,
+            round_product=round_product,
             name=name,
             metadata=metadata,
         )
@@ -410,6 +421,35 @@ class _math:
 
 
 class _nn:
+    @_op_function(HcPreNorm)
+    def hc_pre_norm(streams: Node, residual: Node | None, norm_weight: Node, **kwargs) -> Node:
+        return HcPreNorm.construct(streams, _builtin.none() if residual is None else residual, norm_weight, **kwargs)
+
+    @_op_function(HcPreDownGate)
+    def hc_pre_down_gate(down: Node, **kwargs) -> Node:
+        return HcPreDownGate.construct(down, **kwargs)
+
+    @_op_function(HcPreCollapse)
+    def hc_pre_collapse(norm_x: Node, up: Node, **kwargs) -> Node:
+        return HcPreCollapse.construct(norm_x, up, **kwargs)
+
+    @_op_function(GatedBlockScaledMatMul)
+    def gated_block_scaled_matmul(value: Node, weight: Node, weight_scale: Node, gate: Node, **kwargs) -> Node:
+        return GatedBlockScaledMatMul.construct(value, weight, weight_scale, gate, **kwargs)
+
+    @_op_function(SwigluBlockScaledMatMul)
+    def swiglu_block_scaled_matmul(activation, gate_weight, gate_scale, up_weight, up_scale, **kwargs):
+        return SwigluBlockScaledMatMul.construct(activation, gate_weight, gate_scale, up_weight, up_scale, **kwargs)
+
+    @_op_function(GatedResidualInject)
+    def gated_residual_inject(streams, activation, gate_weight, shared_down, routed_out, inject_gate, **kwargs):
+        return GatedResidualInject.construct(streams, activation, gate_weight, shared_down, routed_out, inject_gate,
+                                             **kwargs)
+
+    @_op_function(HyperInject)
+    def hyper_inject(streams: Node, value: Node, injection: Node, **kwargs) -> Node:
+        return HyperInject.construct(streams, value, injection, **kwargs)
+
     @staticmethod
     def iq4_xs_q8_1_glu(q8, gate_weight, gate_weight_scale, up_weight, up_weight_scale, **kwargs):
         from flagmega.ir.ops.nn.iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
@@ -692,17 +732,27 @@ class _nn:
 
     @staticmethod
     @_op_function(routed_experts.RoutedExpertsGather)
-    def routed_experts_gather(cold_mapped_base, layer_desc, expert_offsets, ids, *, layer_id, name=None, metadata=None):
+    def routed_experts_gather(
+        cold_mapped_base, layer_desc, expert_offsets, ids, *, layer_id,
+        stage_slot_bytes=routed_experts.STAGE_SLOT_BYTES, hidden_dim=None, intermediate_dim=None,
+        gate_weight_encoding=None, down_weight_encoding=None, name=None, metadata=None,
+    ):
         return routed_experts.RoutedExpertsGather.construct(
             cold_mapped_base, layer_desc, expert_offsets, ids,
-            layer_id=layer_id, name=name, metadata=metadata)
+            layer_id=layer_id, stage_slot_bytes=stage_slot_bytes, hidden_dim=hidden_dim,
+            intermediate_dim=intermediate_dim, gate_weight_encoding=gate_weight_encoding,
+            down_weight_encoding=down_weight_encoding, name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(routed_experts.RoutedExpertsGateUp)
-    def routed_experts_gate_up(resident_base, stage_base, layer_desc, expert_offsets, ids, packets, iq3s_grid, *, layer_id, gate_weight_encoding, up_weight_encoding, name=None, metadata=None):
+    def routed_experts_gate_up(
+        resident_base, stage_base, layer_desc, expert_offsets, ids, packets, iq3s_grid, *,
+        layer_id, gate_weight_encoding, up_weight_encoding, intermediate_dim=512, name=None, metadata=None,
+    ):
         return routed_experts.RoutedExpertsGateUp.construct(
             resident_base, stage_base, layer_desc, expert_offsets, ids, packets, iq3s_grid,
-            layer_id=layer_id, gate_weight_encoding=gate_weight_encoding, up_weight_encoding=up_weight_encoding, name=name, metadata=metadata)
+            layer_id=layer_id, gate_weight_encoding=gate_weight_encoding, up_weight_encoding=up_weight_encoding,
+            intermediate_dim=intermediate_dim, name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(routed_experts.RoutedExpertsSwiGLUQ8)
@@ -713,10 +763,14 @@ class _nn:
 
     @staticmethod
     @_op_function(routed_experts.RoutedExpertsDown)
-    def routed_experts_down(resident_base, stage_base, layer_desc, expert_offsets, ids, packets, *, layer_id, down_weight_encoding, name=None, metadata=None):
+    def routed_experts_down(
+        resident_base, stage_base, layer_desc, expert_offsets, ids, packets, *,
+        layer_id, down_weight_encoding, hidden_dim=2048, name=None, metadata=None,
+    ):
         return routed_experts.RoutedExpertsDown.construct(
             resident_base, stage_base, layer_desc, expert_offsets, ids, packets,
-            layer_id=layer_id, down_weight_encoding=down_weight_encoding, name=name, metadata=metadata)
+            layer_id=layer_id, down_weight_encoding=down_weight_encoding, hidden_dim=hidden_dim,
+            name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(routed_experts.RoutedExpertsCombine)
@@ -1115,10 +1169,12 @@ class _nn:
                               weight_block_n: int, weight_block_k: int, weight_encoding: str,
                               feature_shape: Sequence[int], field_count: int = 2,
                               output_lanes: Sequence[Sequence[int]] = ((), ()),
+                              activation_quantization: str = "none", output_data_type: str = "bfloat16",
                               name: str | None = None, metadata: Metadata = None) -> Node:
         return InterleavedProjection.construct(value, weight, weight_scale,
             weight_block_n=weight_block_n, weight_block_k=weight_block_k, weight_encoding=weight_encoding,
-            feature_shape=feature_shape, field_count=field_count, output_lanes=output_lanes, name=name, metadata=metadata)
+            feature_shape=feature_shape, field_count=field_count, output_lanes=output_lanes,
+            activation_quantization=activation_quantization, output_data_type=output_data_type, name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(Embedding)
@@ -1617,15 +1673,56 @@ class _nn:
                                     epsilon=epsilon, name=name, metadata=metadata)
 
     @staticmethod
+    @_op_function(RoutedBankGateUp)
+    def routed_bank_gate_up(value, router_expert_ids, gate_weight, up_weight, *, name=None, metadata=None,
+                            weight_encoding="IQ4_XS", activation_quantization="ggml_q8_1_fp32",
+                            activation="silu", output_dtype="float32"):
+        return RoutedBankGateUp.construct(
+            value, router_expert_ids, gate_weight, up_weight, name=name, metadata=metadata,
+            weight_encoding=weight_encoding, activation_quantization=activation_quantization,
+            activation=activation, output_dtype=output_dtype,
+        )
+
+
+    @staticmethod
+    @_op_function(RoutedBankDown)
+    def routed_bank_down(value, router_expert_ids, down_weight, router_expert_weights, *,
+                         name=None, metadata=None, weight_encoding="IQ4_XS",
+                         activation_quantization="ggml_q8_1_fp32", output_dtype="float32"):
+        return RoutedBankDown.construct(
+            value, router_expert_ids, down_weight, router_expert_weights, name=name, metadata=metadata,
+            weight_encoding=weight_encoding, activation_quantization=activation_quantization,
+            output_dtype=output_dtype,
+        )
+
+
+    @staticmethod
     @_op_function(PleGate)
     def ple_gate(value: Node, *, name: str | None = None, metadata: Metadata = None) -> Node:
         return PleGate.construct(value, name=name, metadata=metadata)
 
     @staticmethod
-    @_op_function(PleShortConv)
-    def ple_short_conv(value: Node, history: Node, weight: Node, *, dilation: int,
+    @_op_function(PleGroupedGate)
+    def ple_grouped_gate(key: Node, query: Node, key_scale: Node, query_scale: Node, *,
+                         key_epsilon: float, query_epsilon: float, dot_scale: float,
+                         name: str | None = None, metadata: Metadata = None) -> Node:
+        return PleGroupedGate.construct(key, query, key_scale, query_scale, key_epsilon=key_epsilon,
+                                        query_epsilon=query_epsilon, dot_scale=dot_scale,
+                                        name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(PleGatedNorm)
+    def ple_gated_norm(gate: Node, value: Node, conv_scale: Node, *, epsilon: float,
                        name: str | None = None, metadata: Metadata = None) -> Node:
-        return PleShortConv.construct(value, history, weight, dilation=dilation, name=name, metadata=metadata)
+        return PleGatedNorm.construct(gate, value, conv_scale, epsilon=epsilon,
+                                      name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(PleShortConv)
+    def ple_short_conv(value: Node, history: Node, weight: Node, *residuals: Node, dilation: int,
+                       name: str | None = None, metadata: Metadata = None) -> Node:
+        return PleShortConv.construct(value, history, weight, *residuals, dilation=dilation,
+                                      name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(Qwen4HcPre)
@@ -1654,6 +1751,28 @@ class _nn:
                                            probability_rounding=probability_rounding,
                                            index_traversal=index_traversal,
                                            name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(DsaPagedAttentionGated)
+    def dsa_paged_attention_gated(q: Node, topk: Node, state: Node, layer_id: Node, gate: Node, *,
+                                  scale: float, layout: tuple[str, ...], hidden_size: int, lanes: int = 8,
+                                  probability_rounding: str = "normalized", index_traversal: str = "slots",
+                                  name: str | None = None, metadata: Metadata = None) -> Node:
+        return DsaPagedAttentionGated.construct(
+            q, topk, state, layer_id, gate, scale=scale, layout=layout, hidden_size=hidden_size, lanes=lanes,
+            probability_rounding=probability_rounding, index_traversal=index_traversal, name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(RMSNormRoPE)
+    def rms_norm_rope(value: Node, weight: Node, cos: Node, sin: Node, *bias: Node,
+                      epsilon: float, rotary_dim: int | None = None, weight_bias: float = 0.0,
+                      compute_profile: str = "default", output_dtype: DType | str | None = None,
+                      output_lanes: tuple[int, ...] = (), round_before_scale: bool = False,
+                      math_mode: str = "fast", name: str | None = None, metadata: Metadata = None) -> Node:
+        return RMSNormRoPE.construct(
+            value, weight, cos, sin, *bias, epsilon=epsilon, rotary_dim=rotary_dim, weight_bias=weight_bias,
+            compute_profile=compute_profile, output_dtype=output_dtype, output_lanes=output_lanes,
+            round_before_scale=round_before_scale, math_mode=math_mode, name=name, metadata=metadata)
 
     @staticmethod
     @_op_function(MlaProjection)

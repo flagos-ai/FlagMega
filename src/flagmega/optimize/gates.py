@@ -33,11 +33,11 @@ S1_OUTCOMES = ("s1_pass", "s1_blocked")
 S2_OUTCOMES = ("s2_done", "s2_stalled", "s2_budget", "continue")
 E2E_KINDS = ("baseline", "sota_e2e", "candidate")
 KERNEL_KINDS = ("sota_per_op", "kernel_result")
-INTEGRITY_CHECKS = ("best", "kernels", "artifact", "hardware")
+INTEGRITY_CHECKS = ("best", "kernels", "artifact", "hardware", "generalization")
 #: Checks no answer can waive: shipping needs a verified best, a verified
 #: artifact, and numbers from the task device; completion is decided by the
 #: target or a stop rule, never by a waiver.
-UNWAIVABLE_CHECKS = ("best", "artifact", "hardware", "completion")
+UNWAIVABLE_CHECKS = ("best", "artifact", "hardware", "generalization", "completion")
 
 
 # ---------------------------------------------------------------------------
@@ -607,6 +607,20 @@ def _artifact_check(state: Mapping[str, Any], checks: list[dict[str, Any]]) -> N
     _check(checks, "artifact", ok, detail)
 
 
+def _generalization_check(state: Mapping[str, Any], checks: list[dict[str, Any]]) -> None:
+    best = (state.get("measurements") or {}).get("best")
+    record = artifact_for(state, best)
+    if record is None:
+        record = artifact_latest(state)
+    evidence = (record or {}).get("generalization", state.get("generalization"))
+    if evidence is None:
+        _check(checks, "generalization", True, "legacy artifact has no generalization evidence")
+        return
+    ok = isinstance(evidence, Mapping) and bool(evidence.get("ok"))
+    summary = evidence.get("summary") if isinstance(evidence, Mapping) else None
+    _check(checks, "generalization", ok, str(summary or "generalization evidence is incomplete"))
+
+
 def _profile_digests(state: Mapping[str, Any]) -> set[str]:
     """Every artifact digest this run has recorded: the baseline and its loops."""
 
@@ -737,6 +751,7 @@ def _s1_checks(state: Mapping[str, Any], policy: Mapping[str, Any], checks: list
         else "; ".join(failures),
     )
     _artifact_check(state, checks)
+    _generalization_check(state, checks)
 
     plan = state.get("plan") or {}
     kernels = state.get("kernels") or {}
@@ -778,6 +793,7 @@ def _s2_checks(
         "every planned kernel has a verified result or is exempt" if ready else "; ".join(failures),
     )
     _artifact_check(state, checks)
+    _generalization_check(state, checks)
     _hardware_checks(state, policy, checks)
 
     target = policy.get("target")

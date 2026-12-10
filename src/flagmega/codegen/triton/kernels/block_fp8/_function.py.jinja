@@ -1,7 +1,9 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "block_fp8" and call.variant == block_fp8_variant %}
-{{ entry.kernel_decorator(call) }}
+{{ entry.kernel_decorator(call, prefer_inline=(
+    (call.q5_k_dp4a_v4 | default(false)) or (call.iq4_xs_dp4a_v2 | default(false)) or call.iq4_schedule is defined
+)) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
 {% if call.local_m | default(1) != 1 %}
@@ -23,7 +25,78 @@ def {{ call.symbol }}({{ call.signature }}):
     for local_n_start in tl.range(0, {{ call.local_n_capacity }}, {{ call.tile_n }}):
 {% endif %}
 {% filter indent(0 if tiled else 4, first=True) %}
-{% if call.q5_k_dp4a_v2 | default(false) %}
+{% set gate = call.fused_down_gate | default(none) %}
+{% set collapse = call.fused_collapse | default(none) %}
+{% if collapse is not none %}
+    local_n_offsets = 0
+    _flagmega_iq4_k256_collapse_fp32(
+        {{ call.value }}, {{ call.weight }} + ({{ call.weight_row_offset }}),
+        {{ collapse.norm }}, {{ collapse.result }}, _flagmega_task_index.to(tl.int32) * {{ collapse.tile_c }},
+        {{ collapse.width }}, {{ collapse.hc_count }}, {{ collapse.tile_c }}, {{ call.dp4a_warps }},
+        {{ call.iq4_weight_alignment }}, {{ call.iq4_wide_source }}, {{ collapse.stream_scale }},
+    )
+{% elif call.q6_k_dp4a_prequantized | default(false) %}
+{% do require_codegen(tiled and tile_n == 8, "Prepared Q6_K DP4A requires eight-row native GEMV tasks.") %}
+    _flagmega_q6_k_dp4a_q8_tile(
+        {{ call.value }}, {{ call.weight }} + ({{ call.weight_base_offset }}),
+        {{ call.result }} + ({{ call.destination_base_offset }}),
+        local_n_start, {{ call.active_n }}, {{ call.k }}, {{ tile_n }}, {{ num_warps }},
+        ALIGNED_WORDS={{ call.q6_k_aligned_words }},
+    )
+{% elif call.q5_k_dp4a_v4 | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Swizzled Q5_K DP4A requires its selected native GEMV tile.") %}
+    local_n_offsets = local_n_start
+    # The native GEMV task grid partitions the fixed output width into complete tiles.
+    _flagmega_q5_k_dp4a_v4_tile(
+        {{ call.value }}, {{ call.weight }}, {{ gate.up_result if gate is not none else call.result }},
+        {{ call.weight_row_offset }}, {{ "local_n_start" if gate is not none else call.destination_offset }}, True,
+        {{ call.k }}, {{ tile_n }}, {{ call.dp4a_warps }}, {{ call.q5_k_aligned_vectors }},
+        {{ call.q5_vector_source }}, {{ call.q5_v4_cache | tojson }}, {{ call.q5_v4_header }},
+        {{ call.q5_v4_prefetch | tojson }}, {{ call.q5_v4_pipeline }},
+{% if gate is not none %}
+        inject_result={{ gate.inject_result | default("None") }}, UP_RANK={{ gate.up_rank }},
+        DOWN_SCALE={{ gate.down_scale }}, INJECT_IN_SCALE={{ gate.inject_in_scale }},
+        INJECT_OUT_SCALE={{ gate.inject_out_scale }},
+{% endif %}
+    )
+{% elif call.q5_k_dp4a_v3 | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Direct Q5_K DP4A requires its selected native GEMV tile.") %}
+    local_n_offsets = local_n_start
+    _flagmega_q5_k_dp4a_v3_tile(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }},
+        {{ call.weight_row_offset }}, {{ call.destination_offset }}, {{ call.n_mask }},
+        {{ call.k }}, {{ tile_n }}, {{ call.dp4a_warps }}, {{ call.q5_k_aligned_vectors }},
+    )
+{% elif call.iq4_schedule is defined %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "IQ4_XS DP4A requires its selected native GEMV tile.") %}
+{% do require_codegen(call.iq4_weight_alignment is defined, "IQ4_XS DP4A requires dense projection rows.") %}
+    local_n_offsets = local_n_start
+    _flagmega_iq4_xs_dp4a_rows(
+        {{ call.value }}, {{ call.weight }} + ({{ call.weight_row_offset }}),
+        {{ gate.up_result if gate is not none else call.result ~ " + (" ~ call.destination_offset ~ ")" }},
+        {{ call.k }}, {{ tile_n }}, {{ call.dp4a_warps }}, {{ call.iq4_weight_alignment }}, {{ call.iq4_wide_source }},
+        SIMT_K128_ORDER=True, EXACT_DIV={{ call.iq4_exact_div }}, SCHEDULE="{{ call.iq4_schedule }}",
+{% if gate is not none %}
+        inject_result={{ gate.inject_result | default("None") }}, output_row=local_n_start,
+        UP_RANK={{ gate.up_rank }}, DOWN_SCALE={{ gate.down_scale }},
+        INJECT_IN_SCALE={{ gate.inject_in_scale }}, INJECT_OUT_SCALE={{ gate.inject_out_scale }},
+{% endif %}
+    )
+{% elif call.iq4_xs_dp4a_v2 | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Warp IQ4_XS DP4A requires its selected native GEMV tile.") %}
+    _flagmega_iq4_xs_dp4a_v2(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }}, {{ call.value }},
+        local_n_start, {{ call.local_n_capacity }}, {{ call.k }}, {{ tile_n }}, {{ call.dp4a_warps }},
+        {{ call.iq4_weight_alignment }}, {{ call.iq4_wide_source }}, False, EXACT_DIV=True,
+    )
+{% elif call.iq4_xs_dp4a | default(false) %}
+{% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "IQ4_XS DP4A requires its selected native GEMV tile.") %}
+    _flagmega_iq4_xs_dp4a_tile(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }}, {{ call.value }},
+        local_n_start, {{ call.local_n_capacity }}, {{ call.k }}, {{ tile_n }},
+        {{ call.iq4_aligned_words }}, False,
+    )
+{% elif call.q5_k_dp4a_v2 | default(false) %}
 {% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Warp Q5_K DP4A requires its selected native GEMV tile.") %}
     local_n_offsets = local_n_start
     _flagmega_q5_k_dp4a_warp_tile(
@@ -39,18 +112,43 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.weight_row_offset }}, {{ call.destination_offset }}, {{ call.n_mask }},
         {{ call.k }}, {{ tile_n }}, {{ call.q5_k_aligned_words }},
     )
+{% elif call.weight_encoding in ("IQ4_XS", "Q4_K", "Q5_K") %}
+{% if tile_n <= 16 and call.weight_encoding == "IQ4_XS" and use_iq4_tle | default(false) %}
+    local_n_offsets = local_n_start + tle.gpu.set_layout(tl.arange(0, {{ tile_n }}), _flagmega_iq4_row_layout)
+{% elif tile_n <= 16 and call.weight_encoding in ("Q4_K", "Q5_K") and use_q45_tle | default(false) %}
+    local_n_offsets = local_n_start + tle.gpu.set_layout(tl.arange(0, {{ tile_n }}), _flagmega_q45_row_layout)
+{% else %}
+    local_n_offsets = local_n_start + tl.arange(0, {{ tile_n }})
+{% endif %}
+    n_mask = {{ call.n_mask }}
+{% if not tiled and call.local_n_capacity % tile_n %}
+    n_mask = n_mask & (local_n_offsets < {{ call.local_n_capacity }})
+{% endif %}
+{% if call.weight_encoding == "IQ4_XS" %}
+    _flagmega_iq4_xs_linear_local_tile(
+{% else %}
+    _flagmega_q4_q5_k_linear_local_tile(
+{% endif %}
+        {{ call.value_row | default(call.value) }}, {{ call.weight }}, {{ call.result }},
+        {{ call.weight_row_offset }}, {{ call.destination_offset }}, n_mask, {{ call.k }},
+{% if call.weight_encoding in ("Q4_K", "Q5_K") %}
+        {{ call.weight_encoding == "Q5_K" }},
+{% endif %}
+        Q8_1={{ q8_1 }}, Q8_1_FP32={{ q8_1_fp32 }}, TN={{ tile_n }},
+{% if call.weight_encoding in ("Q4_K", "Q5_K") %}
+        Q8_1_DS4={{ q8_1_ds4 }},
+{% endif %}
+    )
 {% else %}
     local_n_offsets = local_n_start + tl.arange(0, {{ tile_n }})
     n_mask = {{ call.n_mask }}
-{% if call.weight_encoding == "IQ4_XS" %}
-    _flagmega_iq4_xs_linear_local_tile(
-{% elif call.weight_encoding == "Q8_0" %}
+{% if call.weight_encoding == "Q8_0" %}
 {% if call.q8_schedule | default("legacy") == "vectorized" %}
     _flagmega_q8_0_k256_local_tile(
 {% else %}
     _flagmega_q8_0_linear_local_tile(
 {% endif %}
-{% elif call.weight_encoding == "Q6_K" %}
+{% else %}
 {% if call.q6_k_dp4a | default(false) %}
 {% do require_codegen(tiled and tile_n == 8, "Q6_K DP4A requires eight-row native GEMV tasks.") %}
     _flagmega_q6_k_dp4a_tile(
@@ -59,17 +157,12 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     _flagmega_q6_k_linear_local_tile(
 {% endif %}
-{% else %}
-    _flagmega_q4_q5_k_linear_local_tile(
 {% endif %}
         {{ call.value_row | default(call.value) }}, {{ call.weight }}, {{ call.result }},
         {{ call.weight_row_offset }},
         {{ call.destination_offset }}, n_mask, {{ call.k }},
 {% if (q8_1 and call.weight_encoding == "Q6_K") or (tiled and (call.weight_encoding == "Q6_K" or call.q8_schedule | default("legacy") == "vectorized")) %}
         {{ tile_n }},
-{% endif %}
-{% if call.weight_encoding in ("Q4_K", "Q5_K") %}
-        {{ call.weight_encoding == "Q5_K" }},
 {% endif %}
 {% if q8_1 %}
         Q8_1=True,

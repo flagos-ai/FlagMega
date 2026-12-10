@@ -6,7 +6,17 @@ from flagmega._version import __version__
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import CompileResult, Compiler
 from flagmega.diagnostics import DumpFlags
-from flagmega.ir import IRBuilder, IRModule, emit_module, load_module, verify_module
+from flagmega.ir import (
+    SCHEDULE_GEOMETRY_SCHEMA,
+    STAGED_TASK_LAUNCH_SCHEMA,
+    IRBuilder,
+    IRModule,
+    ScheduleGeometry,
+    StagedTaskLaunchRecipe,
+    emit_module,
+    load_module,
+    verify_module,
+)
 from flagmega.options import CompileOptions, RunOptions
 from flagmega.runtime import load
 
@@ -18,6 +28,10 @@ __all__ = [
     "IRBuilder",
     "IRModule",
     "RunOptions",
+    "SCHEDULE_GEOMETRY_SCHEMA",
+    "STAGED_TASK_LAUNCH_SCHEMA",
+    "ScheduleGeometry",
+    "StagedTaskLaunchRecipe",
     "__version__",
     "emit_module",
     "load",

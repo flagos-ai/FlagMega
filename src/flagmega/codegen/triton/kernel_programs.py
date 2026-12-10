@@ -10,17 +10,32 @@ Explicit concurrency requires the corresponding lifetime/dependency proof.
 
 import hashlib
 import keyword
+import re
 from math import prod
 from collections.abc import Mapping
 
+from flagmega.codegen.triton.iq4_q8_renderer import (
+    cooperative_calls,
+    q8_program_options as _q8_program_options,
+)
 from flagmega.codegen.triton.package_plan import plain_package_value
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
+from flagmega.ir.launch_geometry import is_register_budget
 
 KERNEL_PROGRAM_SCHEMA = "flagmega.kernel-programs/v1"
 KERNEL_PROGRAM_DAG_SCHEMA = "flagmega.kernel-programs/v2-dag"
 KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA = "flagmega.kernel-programs/v3-dag-completion"
 KERNEL_PROGRAM_MESH_SCHEMA = "flagmega.kernel-programs/v5-mesh"
 KERNEL_PROGRAM_MESH_DAG_SCHEMA = "flagmega.kernel-programs/v7-mesh-dag"
+
+# (selection suffix, output rows per CTA, warps per CTA)
+IQ4_V2_ROW_GEOMETRIES = (
+    ("", 4, 4), ("_t8w8", 8, 8), ("_t8w4", 8, 4), ("_t16w8", 16, 8),
+    ("_t16w16", 16, 16), ("_t32w16", 32, 16), ("_t32w32", 32, 32),
+)
+IQ4_V2_SPLIT_K_GEOMETRIES = (
+    ("_t16w32", 16, 32), ("_t8w16", 8, 16), ("_t8w32", 8, 32), ("_t4w16", 4, 16),
+)
 
 
 def _valid_symbol(symbol):
@@ -82,12 +97,12 @@ def target_kernel_programs(module, capability):
         symbols.add(symbol)
         maxnreg = request.get('maxnreg')
         if maxnreg is not None:
-            if (type(maxnreg) is not int or maxnreg < 8 or maxnreg > 256 or maxnreg % 8
+            if (not is_register_budget(maxnreg)
                     or 'maxnreg' not in getattr(capability, 'supported_program_compile_options', ())):
                 raise IRVerificationError('Program register cap is unsupported by this target/resource contract.', stage=module.stage)
         if 'enable_static_shared' in request:
-            from flagmega.rules.ntt.r004_gdn_phase_bindings import supports_static_shared
-            if type(request['enable_static_shared']) is not bool or not supports_static_shared(capability):
+            from flagmega.codegen.triton.tir_package import supports_legacy_static_shared
+            if type(request['enable_static_shared']) is not bool or not supports_legacy_static_shared(capability):
                 raise IRVerificationError('Program enable_static_shared must be a supported strict bool.', stage=module.stage)
         if 'requires_grid_wide_sync' in request and type(request['requires_grid_wide_sync']) is not bool:
             raise IRVerificationError('Program requires_grid_wide_sync must be a strict bool.', stage=module.stage)
@@ -140,6 +155,23 @@ def _incoming_completion(events):
     return events
 
 
+def _single_cta_barriers(events):
+    """Render chip-local hazards as CTA barriers when the launch has one CTA."""
+    result = []
+    for original in events:
+        event = dict(original)
+        if event["kind"] == "loop":
+            event["events"] = _single_cta_barriers(event["events"])
+        elif event["kind"] == "barrier" and event["scope"] == "grid":
+            event["scope"] = "block"
+            event.pop("axis_group_key", None)
+        elif event.get("barrier_before") and event.get("barrier_scope", "grid") == "grid":
+            event["barrier_scope"] = "block"
+            event.pop("barrier_axis_group_key", None)
+        result.append(event)
+    return result
+
+
 def _entry_item_id(event, function):
     # Match the structured identity used by describe_function_schedule.
     # A loop is one indivisible region; its body is never unrolled for cuts.
@@ -157,18 +189,42 @@ def q8_k256_tile(n, k):
     return None
 
 
-def native_gemv_task_geometry(encoding, rows, width, serial_tile, *, q8_k=None, q5_tile=None, q5_warps=None):
+def native_gemv_task_geometry(
+    encoding, rows, width, serial_tile, *, q8_k=None, q5_tile=None, q5_warps=None,
+    prepared_warps=None, iq4_tile=None, iq4_warps=None, iq4_gated=False, iq4_scheduled=False,
+):
     """Return the CTA count and warps for a complete native GEMV partition."""
-    if encoding not in ("Q8_0", "Q6_K", "Q5_K") or rows != 1 or serial_tile != 16:
+    if prepared_warps is not None:
+        if (encoding == "Q6_K" and rows == 1 and serial_tile == 8
+                and width > 8 and width % 8 == 0 and prepared_warps in (2, 4, 8)):
+            return width // 8, prepared_warps
+        return None
+    if encoding not in ("Q8_0", "Q6_K", "Q5_K", "IQ4_XS") or rows != 1 or serial_tile != 16:
         return None
     # The K256 fold uses four output rows per warp. Two warps admit more
     # resident CTAs at the head's register footprint.
     tile, warps = (8, 2) if encoding == "Q6_K" else (16, 4)
+    if encoding == "IQ4_XS" and iq4_scheduled:
+        from flagmega.targets.nvidia.block_fp8 import IQ4_DP4A_GEOMETRIES
+
+        tile, warps = iq4_tile, 4 if iq4_warps is None else iq4_warps
+        if (tile, warps) not in IQ4_DP4A_GEOMETRIES:
+            return None
+    elif encoding == "IQ4_XS":
+        if iq4_warps is None and iq4_tile not in (1, 2, 4):
+            return None
+        if iq4_warps is not None:
+            if not iq4_v2_geometry_supported(iq4_tile, iq4_warps, gated=iq4_gated):
+                return None
+            warps = iq4_warps
+        tile = iq4_tile
     if encoding == "Q5_K":
         if q5_warps is None and q5_tile not in (4, 8):
             return None
         if q5_warps is not None:
-            if (q5_tile, q5_warps) not in ((16, 8), (32, 8), (16, 4), (8, 4)):
+            if (q5_tile, q5_warps) not in (
+                (16, 8), (32, 8), (16, 4), (8, 4), (24, 8), (32, 16), (16, 16), (4, 4), *Q5_V4_SPLIT_GEOMETRIES,
+            ):
                 return None
             warps = q5_warps
         tile = q5_tile
@@ -180,6 +236,58 @@ def native_gemv_task_geometry(encoding, rows, width, serial_tile, *, q8_k=None, 
     if width > tile and width % tile == 0:
         return width // tile, warps
     return None
+
+
+Q5_V4_SPLIT_GEOMETRIES = ((2, 4), (2, 8), (4, 8), (4, 16), (1, 8), (1, 16), (2, 16))
+
+
+def iq4_schedule_supports_k(parameters, k):
+    schedule = parameters.get("iq4_schedule")
+    if not schedule:
+        return 0 < k <= 4096 and k % 256 == 0 and (not parameters.get("iq4_xs_dp4a_v2") or k == 4096)
+    tile, warps = (parameters[name] for name in ("dp4a_tile_n", "dp4a_warps"))
+    split_k = max(1, warps // tile)
+    if schedule == "fp32_simt":
+        return (k == 256 and tile >= 2 * warps) or (512 <= k <= 8192 and k % (512 * split_k) == 0)
+    if k < 256 or k % 256 or (split_k > 1 and k % (512 * split_k)):
+        return False
+    if schedule == "coalesced128":
+        return k == 2048 and split_k == 1
+    if schedule in ("pipelined_cs", "pipelined_nc"):
+        return k == 256 or k % 512 == 0
+    return schedule == "v3"
+
+
+def q5_v4_geometry_supports_k(parameters, k):
+    tile, warps = (parameters[name] for name in ("dp4a_tile_n", "dp4a_warps"))
+    pairs = k // 512
+    # Unsplit row tiles use a compact power-of-two shared allocation.
+    return k > 0 and k % (512 * max(1, warps // tile)) == 0 and (
+        pairs & (pairs - 1) == 0 or (tile, warps) in Q5_V4_SPLIT_GEOMETRIES
+    )
+
+
+def iq4_v2_geometry_supported(tile, warps, *, gated):
+    geometries = IQ4_V2_ROW_GEOMETRIES + (IQ4_V2_SPLIT_K_GEOMETRIES if gated else ())
+    return any((tile, warps) == (rows_per_cta, warps_per_cta) for _, rows_per_cta, warps_per_cta in geometries)
+
+
+def greedy_sample_chunk(vocab_size, vocab_tile, owner_ctas):
+    total_tiles = -(-vocab_size // vocab_tile)
+    return -(-total_tiles // owner_ctas) * vocab_tile
+
+
+def greedy_sample_phase_geometry(vocab_size, vocab_tile, workspace_slots, sm_count):
+    if vocab_size <= 0 or vocab_tile <= 0 or workspace_slots <= 1:
+        return None
+    if -(-vocab_size // vocab_tile) <= 4:
+        return None
+    max_owners = min(workspace_slots, sm_count) if sm_count and sm_count > 0 else workspace_slots
+    if max_owners <= 1:
+        return None
+    chunk = greedy_sample_chunk(vocab_size, vocab_tile, max_owners)
+    owner_ctas = -(-vocab_size // chunk)
+    return (owner_ctas, chunk, 4, 1) if owner_ctas > 1 else None
 
 
 def _task_owner_partition(request, descriptor, selected, *, events=()):
@@ -194,17 +302,16 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
         raise CodegenError("Vectorized Q8_0 requires one explicit ordinary task-owner launch.")
     head_ctas = [call for call in selected if call.get("whole_head_cta")]
     if head_ctas:
-        from .candidates.gdn_head_cta import VALUE_HEADS
-
+        expected_tasks = head_ctas[0]["task_partition"]["tasks_per_owner"]
         mesh = request.get("execution_mesh", {})
         placement = request.get("data_placement", {})
-        if (len(selected) != 1 or tasks != VALUE_HEADS or grid != [VALUE_HEADS, 1, 1]
+        if (len(selected) != 1 or tasks != expected_tasks or grid != [expected_tasks, 1, 1]
                 or request["num_warps"] != head_ctas[0]["parameters"]["num_warps"]
                 or request.get("program_kind") != "ordinary" or request.get("requires_grid_wide_sync") is not False
                 or mesh.get("kind") != "fixed" or mesh.get("mapping") != "row_major"
                 or tuple(mesh.get("shape", ())) != (1,) or tuple(placement.get("hierarchy", ())) != (1,)
                 or placement.get("hierarchy_levels") != "b" or "launch_recipe" in request):
-            raise CodegenError("Whole-head GDN requires an independent ordinary four-warp launch for one owner.")
+            raise CodegenError("Whole-head execution requires an independent ordinary launch with the selected one-owner task geometry.")
     native = [call for call in selected if "routed_grid" in call]
     if native:
         # The native call owns its output tiles within one complete buffer
@@ -249,9 +356,9 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
         # physical-access verifier. Explicit x-fast phase meshes additionally
         # bind the complete scalar census to the selected contract.
         if request['execution_mesh'].get('mapping') == 'x-fast' or len(mesh_shape) == 3:
-            from flagmega.rules.ntt.r004_gdn_phase_bindings import verify_scalar_writer_proof
+            from flagmega.codegen.triton.tir_package import verify_scalar_writer_mapping
             for call in selected:
-                verify_scalar_writer_proof(call, grid)
+                verify_scalar_writer_mapping(call, grid)
         return None
     if (len(grid) != 3 or any(type(v) is not int or v <= 0 for v in grid)
             or tasks == 1 and grid != logical
@@ -272,13 +379,46 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
                     or request["num_warps"] != routers[0]["parameters"]["num_warps"]
                     or request.get("requires_grid_wide_sync") is not False):
         raise CodegenError("FP32 router logits require an independent four-warp launch for one owner.")
-    if len(selected) == 1 and selected[0]["family"] == "block_fp8":
+    if len(selected) == 1 and selected[0]["family"] == "q6_k_q8_1_prepare":
+        if (logical != [1, 1, 1] or request["num_warps"] != 4
+                or request.get("program_kind", "ordinary") != "ordinary"
+                or request.get("requires_grid_wide_sync") is not False):
+            raise CodegenError("Q6_K activation preparation requires independent four-warp tasks for one owner.")
+    if any(call["family"] == "greedy_sample" for call in selected):
+        call = selected[0]
+        if (len(selected) != 1 or call["variant"] != "distributed_argmax" or call.get("single_owner") is not True
+                or logical != [1, 1, 1] or request.get("program_kind") != "ordinary"
+                or request["num_warps"] != 4 or request.get("requires_grid_wide_sync") is not False
+                or not 1 < tasks <= call.get("partial_workspace_slots", 0)):
+            raise CodegenError("Greedy argmax tasks require one ordinary owner and disjoint partial workspace slots.")
+        capacity = call["local_capacity"]
+        chunk = greedy_sample_chunk(capacity, call["tile"], tasks)
+        if -(-capacity // chunk) != tasks:
+            raise CodegenError("Greedy argmax tasks must partition the complete owner-local vocabulary.")
+        selected = [{**call, "task_partition": {
+            "tasks_per_owner": tasks, "disjoint_writes": True, "owner_extent": tasks * chunk, "task_extent": chunk,
+        }}]
+    if len(selected) == 1 and selected[0]["variant"] == "warp_gemv":
+        call = selected[0]
+        width, tile = call["local_n_capacity"], call["tile_n"]
+        if (logical != [1, 1, 1] or width != tasks * tile
+                or request.get("program_kind") != "ordinary" or request["num_warps"] != 4):
+            raise CodegenError("Warp GEMV tasks require one ordinary CTA per complete output tile.")
+        selected = [{**call, "task_partition": {"tasks_per_owner": tasks, "disjoint_writes": True,
+                                               "owner_extent": width, "task_extent": tile}}]
+    if len(selected) == 1 and selected[0]["family"] in ("block_fp8", "gated_block_fp8", "interleaved_projection"):
         call = selected[0]
         width = call["local_n_capacity"]
         geometry = native_gemv_task_geometry(call["weight_encoding"], call["local_m"], width, call["tile_n"],
                                              q8_k=call["k"] if vectorized else None,
                                              q5_tile=call.get("dp4a_tile_n"),
-                                             q5_warps=call.get("dp4a_warps"))
+                                             q5_warps=call.get("dp4a_warps"),
+                                             iq4_tile=call.get("dp4a_tile_n") if call.get("iq4_xs_dp4a") else None,
+                                             iq4_warps=call.get("dp4a_warps") if call.get("iq4_xs_dp4a") else None,
+                                             iq4_gated=call["family"] == "gated_block_fp8",
+                                             iq4_scheduled=bool(call.get('iq4_schedule')),
+                                             prepared_warps=request["num_warps"]
+                                             if call.get("q6_k_dp4a_prequantized") else None)
         mesh = request.get('execution_mesh', {})
         if (call["variant"] != "simt" or logical != [1, 1, 1]
                 or geometry != (tasks, request["num_warps"])
@@ -336,7 +476,8 @@ def _verify_q8_k256_views(call, descriptor, plan):
             raise CodegenError(f"Vectorized Q8_0 cannot prove the named {formal} view for {call['call']}.")
         return abi
 
-    if (descriptor["target_architecture"] != "sm120" or call["variant"] != "simt"
+    from .kernel_call_renderers import supports_vectorized_q8
+    if (not supports_vectorized_q8(descriptor) or call["variant"] != "simt"
             or call["weight_encoding"] != "Q8_0" or call["local_m"] != 1
             or q8_k256_tile(n, k) is None or row_bytes % 16):
         raise CodegenError(f"Invalid vectorized Q8_0 dispatch for {call['call']}.")
@@ -352,12 +493,278 @@ def _verify_q8_k256_views(call, descriptor, plan):
     view("outputs", "result", (1, n // lanes), (n, lanes), floats)
 
 
+def _hc_single_call(program):
+    if (program is None or program.get("pipeline_schedule") or program["device_functions"]
+            or len(program["render_calls"]) != 1
+            or len(program["entry_events"]) != 1):
+        return None
+    event, = program["entry_events"]
+    call, = program["render_calls"]
+    if (event["kind"] != "tir.kernel_call" or event["call"] != call["call"] or event.get("barrier_before")
+            or event.get("participation_active") != "True"):
+        return None
+    scoped = {v["name"] for v in program.get("scoped_entry_arguments", ())}
+    if scoped:
+        import ast
+
+        arguments = ast.parse(f"_({event['arguments']})", mode="eval")
+        if any(isinstance(node, ast.Name) and node.id in scoped for node in ast.walk(arguments)):
+            return None
+    return call
+
+
+def _hc_static_view(binding, buffers):
+    abi = binding["abi"]
+    view = buffers.get(binding["actual"])
+    if (view is None or not view.mem_span.absolute_start.is_fixed or not view.mem_span.size.is_fixed
+            or "view_byte_offset" in abi or abi.get("pool_scope_stride_bytes")
+            or abi.get("owner_count") != 1 or abi.get("placement_owner_count") != 1):
+        return None
+    return view
+
+
+def _hc_buffers(call, side):
+    return (buffer for group in call.get(side, ()) for buffer in group["buffers"])
+
+
+def _hc_same_value(left, right):
+    return (left.mem_span.buffer.id == right.mem_span.buffer.id
+            and left.offset == right.offset and left.mem_span.nbytes == right.mem_span.nbytes)
+
+
+def _hc_overlaps(left, right):
+    return (left.storage == right.storage and left.offset < right.offset + right.mem_span.nbytes
+            and right.offset < left.offset + left.mem_span.nbytes
+            and (left.mem_span.buffer.memory_space != "external"
+                 or left.mem_span.buffer.id == right.mem_span.buffer.id))
+
+
+def _hc_available_earlier(view, start, elided, allocations):
+    """Prove an earlier write against allocator reuse within the function pool."""
+    physical = view.mem_span.buffer
+    if physical.live_start is None:
+        return physical.role == "function_result"
+    return all(
+        other.id in elided or other.memory_space != physical.memory_space
+        or other.live_start is not None and (other.live_end < start or other.live_start > physical.live_start)
+        or other.start.is_fixed and other.size.is_fixed
+        and (other.offset + other.nbytes <= view.offset or view.offset + view.mem_span.nbytes <= other.offset)
+        for other in allocations
+    )
+
+
+def _hc_arguments(program, call):
+    # The source event already resolved the typed bindings in this function
+    # frame. Split the rendered argument list without interpreting its pointers.
+    import ast
+
+    source = f"_({program['entry_events'][0]['arguments']})"
+    arguments = ast.parse(source, mode="eval").body.args
+    return dict(zip(call["arguments"], (ast.get_source_segment(source, a) for a in arguments), strict=True))
+
+
+def _hc_epilogue_program(program, call, consumer, epilogue, **metadata):
+    from .tir_package import _substitute
+
+    arguments = _hc_arguments(program, call)
+    extra = _hc_arguments(consumer, epilogue)
+    names = {}
+    for formal, expression in extra.items():
+        if formal in arguments and arguments[formal] != expression:
+            name = f"_hc_epilogue_{len(arguments)}"
+            while name in arguments or name in extra:
+                name += "_"
+            names[formal] = name
+        arguments[names.get(formal, formal)] = expression
+    for key, fields in metadata.items():
+        metadata[key] = {field: _substitute(value, names) if isinstance(value, str) else value
+                         for field, value in fields.items()}
+    event, = program["entry_events"]
+    return {**program, "entry_events": [{**event, "arguments": ", ".join(arguments.values())}],
+            "render_calls": [{**call, **metadata, "arguments": list(arguments), "signature": ", ".join(arguments)}]}
+
+
+def _fuse_structured_hc_epilogues(module, projected):
+    """Fold stream-ordered HC pairs after assigning the program identities.
+
+    The selected implementation advertises epilogue support in TIR, so
+    runtime verification can also reproduce artifacts emitted before fusion.
+    """
+    from collections import Counter, defaultdict
+    from itertools import pairwise
+
+    from flagmega.ir import verify_buffer_plan
+    from .kernel_call_renderers import _buffer, _pointer
+
+    programs = {p["symbol"]: p for p in projected["programs"]}
+    launches = projected["kernels"]
+    indices = defaultdict(list)
+    for index, launch in enumerate(launches):
+        indices[launch["entry_symbol"]].append(index)
+    if not any(c["family"] in ("hc_pre_down_gate", "hc_pre_collapse")
+               for p in programs.values() for c in p["render_calls"]):
+        return projected
+
+    buffers = verify_buffer_plan(module)
+    removed = set()
+    for function in projected["program_execution"]["functions"]:
+        name = function["function"]
+        frame = buffers.function_map[name]
+        allocations = [a for a in buffers.physical_buffers if a.function == name]
+        readers = Counter()
+        definitions = Counter()
+        seen = set()
+        for program in programs.values():
+            if program["owning_function"] != name:
+                continue
+            for call in program["render_calls"]:
+                definitions[call["call"]] += 1
+                if call["call"] in seen:
+                    continue
+                seen.add(call["call"])
+                for binding in _hc_buffers(call, "inputs"):
+                    if (view := buffers.buffer_map.get(binding["actual"])) is not None:
+                        readers[view.mem_span.buffer.id] += 1
+        for identity in (identity for _, identities in frame.outputs for identity in identities):
+            readers[buffers.buffer_map[identity].mem_span.buffer.id] += 1
+        for edge in frame.calls:
+            for _, identity in edge.arguments:
+                readers[buffers.buffer_map[identity].mem_span.buffer.id] += 1
+
+        gates = {}
+        steps = function["steps"]
+        for step_index, (first, second) in enumerate(pairwise(steps)):
+            a, b = first.get("symbol"), second.get("symbol")
+            if (first["kind"] != "program" or second["kind"] != "program" or {a, b} & removed
+                    or a not in programs or b not in programs or not indices[a] or not indices[b]
+                    or len(indices[a]) != len(indices[b])):
+                continue
+            pa, pb = programs[a], programs[b]
+            ca, cb = _hc_single_call(pa), _hc_single_call(pb)
+            # A scoped function can instantiate one program with different
+            # physical entry signatures. Replace a definition only when all
+            # of its invocations share the same projected signature.
+            if (ca is None or cb is None or ca["family"] != "block_fp8" or ca["variant"] != "simt"
+                    or definitions[ca["call"]] != 1 or definitions[cb["call"]] != 1
+                    or not ca["parameters"].get("hc_epilogue_fusion")
+                    or ca["local_m"] != 1 or cb.get("tokens") != 1
+                    or cb["family"] not in ("hc_pre_down_gate", "hc_pre_collapse")
+                    or pa["owning_function"] != name or pb["owning_function"] != name
+                    or pa["signature_arguments"] != pb["signature_arguments"]):
+                continue
+            if any(j != i + 1 or launches[i]["call_path"] != launches[j]["call_path"]
+                   or launches[i]["argument_bindings"] != launches[j]["argument_bindings"]
+                   or any(l["requires_grid_wide_sync"] or l.get("stream_index", 0)
+                          or l.get("invocation_kind") != "program" for l in (launches[i], launches[j]))
+                   for i, j in zip(indices[a], indices[b], strict=True)):
+                continue
+
+            down_gate = cb["family"] == "hc_pre_down_gate"
+            iq4 = ca.get("weight_encoding") == "IQ4_XS" and ca.get("iq4_schedule") == "fp32_simt"
+            q5 = ca.get("weight_encoding") == "Q5_K" and ca.get("q5_k_dp4a_v4")
+            if not (iq4 or down_gate and q5):
+                continue
+            tile = ca["dp4a_tile_n"]
+            n = ca["local_n_capacity"]
+            if pa.get("tasks_per_owner", 1) * tile != n:
+                continue
+            source_binding = _buffer(ca, "inputs", "value")
+            result_binding = _buffer(ca, "outputs", "result")
+            intermediate_binding = _buffer(cb, "inputs", "down" if down_gate else "up")
+            source, intermediate, use = (
+                _hc_static_view(binding, buffers.buffer_map)
+                for binding in (source_binding, result_binding, intermediate_binding)
+            )
+            outputs = [_hc_static_view(binding, buffers.buffer_map) for binding in _hc_buffers(cb, "outputs")]
+            if (source is None or intermediate is None or use is None or any(v is None for v in outputs)
+                    or result_binding["abi"]["scalar_dtype"] != "float32"
+                    or not _hc_same_value(intermediate, use) or readers[intermediate.mem_span.buffer.id] != 1
+                    or intermediate.mem_span.buffer.live_start is None):
+                continue
+
+            start = intermediate.mem_span.buffer.live_start
+            elided = {intermediate.mem_span.buffer.id, *(v.mem_span.buffer.id for v in outputs)}
+            geometry = {}
+            if down_gate:
+                if (cb["rank"] != n or any(_hc_overlaps(source, v) for v in outputs)
+                        or not all(_hc_available_earlier(v, start, elided, allocations) for v in outputs)):
+                    continue
+                metadata = {key: cb[key] for key in ("up_rank", "down_scale", "inject_in_scale", "inject_out_scale")}
+                metadata["up_result"] = cb["result"]
+                if "inject" in cb:
+                    metadata["inject_result"] = cb["inject"]
+                programs[a] = _hc_epilogue_program(pa, ca, pb, cb, fused_down_gate=metadata)
+                gates[b] = (a, source, intermediate, outputs)
+            else:
+                count, width = cb["hc_count"], cb["width"]
+                tile_c = tile // count
+                if (ca["k"] != 256 or n != count * width or tile % count or width % tile_c
+                        or width == tile_c):
+                    continue
+                result, = outputs
+                norm = _hc_static_view(_buffer(cb, "inputs", "norm_x"), buffers.buffer_map)
+                if norm is None or _hc_overlaps(norm, result):
+                    continue
+                if _hc_overlaps(source, result):
+                    # The immediately preceding gate may write a replacement
+                    # activation into the otherwise dead up projection slot.
+                    gate = gates.get(steps[step_index - 1].get("symbol")) if step_index else None
+                    if gate is None:
+                        continue
+                    down_symbol, down_norm, down, (up_act, *inject) = gate
+                    if (not _hc_same_value(source, up_act) or readers[source.mem_span.buffer.id] != 1
+                            or intermediate.mem_span.nbytes < up_act.mem_span.nbytes
+                            or result_binding["abi"]["alignment_bytes"] < source_binding["abi"]["alignment_bytes"]
+                            or any(_hc_overlaps(intermediate, v) for v in (down_norm, *inject, norm, result))
+                            or not _hc_available_earlier(
+                                intermediate, down.mem_span.buffer.live_start,
+                                {intermediate.mem_span.buffer.id, down.mem_span.buffer.id}, allocations)):
+                        continue
+                    elided.add(source.mem_span.buffer.id)
+                    down_program = programs[down_symbol]
+                    down_call, = down_program["render_calls"]
+                    pool = result_binding["runtime_argument"]
+                    if (pool not in down_call["arguments"] or pool not in ca["arguments"]
+                            or _hc_arguments(down_program, down_call)[pool] != _hc_arguments(pa, ca)[pool]):
+                        continue
+                    redirect = _pointer(result_binding)
+                else:
+                    redirect = None
+                if not _hc_available_earlier(result, start, elided, allocations):
+                    continue
+                if redirect is not None:
+                    gate_fields = {**down_call["fused_down_gate"], "up_result": redirect}
+                    programs[down_symbol] = {**down_program, "render_calls": [{**down_call, "fused_down_gate": gate_fields}]}
+                    ca = {**ca, "value": redirect}
+                tasks = width // tile_c
+                geometry = {"grid": [tasks, 1, 1]}
+                pa = {**pa, **geometry, "tasks_per_owner": tasks}
+                programs[a] = _hc_epilogue_program(
+                    pa, ca, pb, cb, fused_collapse={**{key: cb[key] for key in
+                        ("norm", "result", "width", "hc_count", "stream_scale")}, "tile_c": tile_c})
+                geometry["task_owner_partition"] = {**launches[indices[a][0]]["task_owner_partition"],
+                                                    "tasks_per_owner": tasks}
+            for i, j in zip(indices[a], indices[b], strict=True):
+                launches[i] = {**launches[i], **geometry, "calls": [*launches[i]["calls"], *launches[j]["calls"]]}
+            programs[a]["calls"] = launches[indices[a][0]]["calls"]
+            removed.add(b)
+
+    if not removed:
+        return projected
+    for function in projected["program_execution"]["functions"]:
+        function["steps"] = [step for step in function["steps"]
+                             if step["kind"] != "program" or step["symbol"] not in removed]
+    return {**projected, "programs": [p for symbol, p in programs.items() if symbol not in removed],
+            "kernels": [launch for launch in launches if launch["entry_symbol"] not in removed]}
+
+
 def describe_kernel_programs(module, plan, descriptor):
     """Bind complete entries or project cuts without changing buffer ownership."""
     raw = plan.get("programs")
     if module.metadata.get('kernel_program_execution') is not None:
         from .structured_programs import describe_structured_programs
-        return describe_structured_programs(module, plan, descriptor)
+        projected = describe_structured_programs(module, plan, descriptor)
+        return _fuse_structured_hc_epilogues(module, projected)
     requested = module.metadata.get("kernel_program_partition")
     if raw is None:
         if requested is not None:
@@ -370,354 +777,6 @@ def describe_kernel_programs(module, plan, descriptor):
     if plain_package_value(raw) != plain_package_value(requested):
         raise CodegenError("Kernel program plan differs from its target-owned partition request.")
     return _describe_program_partition(module, raw, descriptor)
-
-
-def _q8_program_options(selected, launch):
-    """Propagate validated family options into the normal runtime spec."""
-    from flagmega.ir.ops.math._iq4_q8 import OPS
-    calls=[c for c in selected if c.get("family") in OPS.values()]
-    if not calls: return
-    if len(selected)!=1 or len(calls)!=1 or launch.get("program_kind") != ("persistent" if calls[0].get("variant") in ("r050_projection_consumer_prefetch_v1","r049_glu_consumer_prefetch_v1","r048_glu_larger_tiles_v1","r047_glu_occupancy_v1","r046_glu_staging_v1","r041_glu_transport_t3_compact","r041_glu_transport_t3","r038_glu_global_prefetch_v1","r006_glu_persistent_v1","r006_glu_transport_t1","r006_glu_transport_t2","r006_glu_transport_t3") else "ordinary"):
-        raise CodegenError("Q8 requires one independent ordinary call per program.")
-    options=calls[0].get("compile_options")
-    expected_keys={"num_warps","num_ctas","num_stages","maxnreg","enable_fp_fusion","enable_static_shared","ptx_options"}
-    if calls[0].get('variant') == 'four_rows_native_v1':
-        expected_keys.add('consumer_barrier_abi')
-    if calls[0].get("variant") in ('r050_projection_consumer_prefetch_v1','r049_glu_consumer_prefetch_v1','r048_glu_larger_tiles_v1','r047_glu_occupancy_v1','r046_glu_staging_v1','q8_r006_consumer_barrier_v3','r041_glu_transport_t3_compact','r041_glu_transport_t3','r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3'):
-        expected_keys.add("consumer_barrier_abi")
-        if calls[0].get('variant') in ('r041_glu_transport_t3','r041_glu_transport_t3_compact'):
-            from .iq4_q8_static_t3_renderer import ABI, MAXNREG, PTX_OPTIONS
-            if (options.get('consumer_barrier_abi') != ABI or options.get('maxnreg') != MAXNREG
-                    or options.get('num_warps') != 4 or options.get('ptx_options') != PTX_OPTIONS
-                    or calls[0].get('grid') != [17408,1,1]
-                    or launch.get('grid') != [17408,1,1]):
-                raise CodegenError('Static t3 launch/compile recipe mismatch.')
-        elif calls[0].get('variant') in ('r049_glu_consumer_prefetch_v1', 'r050_projection_consumer_prefetch_v1'):
-            if calls[0]['variant'] == 'r050_projection_consumer_prefetch_v1':
-                from .iq4_q8_projection_consumer_renderer import PTX_OPTIONS, checked_config
-                qualification = calls[0]['persistent_row_recipe']['qualification']
-                warps, distance, registers, grid = checked_config(qualification, calls[0]['parameters']['prefetch_config'], calls[0]['persistent_row_recipe']['columns'])
-            else:
-                from .iq4_q8_consumer_prefetch_renderer import PTX_OPTIONS, checked_config
-                warps, distance, registers, grid = checked_config(calls[0]['parameters']['prefetch_config'])
-            if (options.get('consumer_barrier_abi') != '' or options.get('ptx_options') != PTX_OPTIONS
-                    or options.get('maxnreg') != registers or options.get('num_stages') != 1
-                    or options.get('num_warps') != warps or calls[0].get('prefetch_distance') != distance
-                    or calls[0].get('producer_warps') != 0
-                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
-                raise CodegenError('R049 consumer prefetch launch/compile recipe mismatch.')
-        elif calls[0].get('variant') == 'r048_glu_larger_tiles_v1':
-            from .iq4_q8_larger_tiles_renderer import PTX_OPTIONS, checked_config
-            columns, stages, warps, registers, grid = checked_config(calls[0]['parameters']['staging_config'])
-            if (options.get('consumer_barrier_abi') != '' or options.get('ptx_options') != PTX_OPTIONS
-                    or options.get('maxnreg') != registers or options.get('num_stages') != stages
-                    or options.get('num_warps') != warps
-                    or calls[0].get('columns') != columns
-                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
-                raise CodegenError('R048 staging launch/compile recipe mismatch.')
-        elif calls[0].get('variant') == 'r047_glu_occupancy_v1':
-            from .iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS, recipe
-            params = calls[0]['parameters']
-            occupancy = recipe(params['token_rows'], config=params['staging_config'])
-            grid = occupancy.max_ctas
-            if (options.get('consumer_barrier_abi') != barrier_abi(occupancy.cta_warps, explicit_split=occupancy.explicit_split)
-                    or options.get('ptx_options') != PTX_OPTIONS
-                    or options.get('maxnreg') != occupancy.register_budget
-                    or options.get('num_stages') != occupancy.capacity
-                    or options.get('num_warps') != occupancy.compile_warps
-                    or occupancy.explicit_split and options.get('enable_static_shared') is not False
-                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
-                raise CodegenError('R047 occupancy launch/compile recipe mismatch.')
-        elif calls[0].get('variant') == 'r046_glu_staging_v1':
-            from .iq4_q8_staging_renderer import ABI, PTX_OPTIONS, checked_config
-            transport, stages, registers, grid = checked_config(calls[0]['parameters']['staging_config'])
-            if (options.get('consumer_barrier_abi') != ABI or options.get('ptx_options') != PTX_OPTIONS
-                    or options.get('maxnreg') != registers or options.get('num_stages') != stages
-                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
-                raise CodegenError('R046 staging launch/compile recipe mismatch.')
-        elif calls[0].get('variant') == 'r038_glu_global_prefetch_v1':
-            from .iq4_q8_global_prefetch_renderer import ABI
-            if options.get('consumer_barrier_abi') != ABI:
-                raise CodegenError('Static global-prefetch reduction ABI mismatch.')
-        elif calls[0].get('variant') == 'r006_glu_persistent_v1' and calls[0].get('constexprs', {}).get('ROWS', 1) > 1:
-            from .iq4_q8_persistent_renderer import MULTIROW_ABI
-            if options.get('consumer_barrier_abi') != MULTIROW_ABI:
-                raise CodegenError('Persistent multirow reduction ABI mismatch.')
-        elif options.get("consumer_barrier_abi") not in (('H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v10-bounded-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous', 'H003ConsumerPartial-f32-3x32/bar3-count128/v8-padding-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding', 'H003ConsumerPartial-f32-3x32/bar3-count128/v5-producer64-padding2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v6-dual-independent', 'H003ConsumerPartial-f32-3x32/bar5-count128/v7-named-transport160','H003ConsumerPartial-f32-3x32/bar5-count128/v3-persistent-recycle') if calls[0].get('variant') in ('r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3') else ('H003ConsumerPartial-f32-3x32/bar5-count128/v2',)):
-            raise CodegenError("Consumer barrier ABI mismatch.")
-    if not isinstance(options,Mapping) or set(options)!=expected_keys:
-        raise CodegenError("Q8 checked compile options missing from native call.")
-    call = calls[0]
-    if call.get("variant") in ("iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1", "q8_prepare_w8_v1"):
-        from . import iq4_q8_glu_wpr_renderer as wpr
-
-        expected = wpr.materialize(call)
-        mapping = wpr.recipe(call["family"], call["semantic_attrs"], rows=wpr.token_rows(call)).to_data()
-        if (any(call.get(key) != expected[key] for key in (
-                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
-                or options != expected["compile_options"]
-                or tuple(launch.get("grid", ())) != tuple(expected["grid"])
-                or launch.get("launch_recipe") != mapping
-                or launch.get("num_warps") != options["num_warps"]
-                or launch.get("maxnreg") != options["maxnreg"]
-                or launch.get("enable_static_shared") is not False):
-            raise CodegenError("Warp-per-row Q8 launch recipe differs from the qualified schedule.")
-        launch["compile_options"] = dict(options)
-        return
-    if call.get("variant") == "warp_row_m_v1":
-        from . import iq4_q8_warp_row_renderer as warp_row
-
-        expected = warp_row.materialize(call)
-        if (any(call.get(key) != expected[key] for key in (
-                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
-                or options != expected["compile_options"]
-                or launch.get("grid") != expected["grid"]
-                or launch.get("launch_recipe") != call["parameters"]["task_mapping"]
-                or call.get("dynamic_shared_bytes") != 0):
-            raise CodegenError("warp_row_m_v1 ordinary launch recipe mismatch.")
-    if calls[0].get("variant") == "warp_row_v1":
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
-        from .iq4_q8_warp_row_renderer import JIT_MODULE, PTX_OPTIONS
-
-        call = calls[0]
-        c = call["constexprs"]
-        prepare = call["family"] == "q8_1_prepare"
-        work, tile = (c.get("ROWS", 1) * (c["K"] // 32), c["NUM_WARPS"]) if prepare else (
-            c["N"], c["ROWS_PER_WARP"] * c["NUM_WARPS"])
-        recipe = TaskLaunchRecipe(work, tile, "ordinary")
-        grid = list(recipe.grid_upper_bound)
-        if (call["jit_module"] != JIT_MODULE
-                or call["jit_entry"] != ("q8_prepare_warp_row" if prepare else "iq4_q8_gemv_warp_row")
-                or call["grid"] != grid or launch.get("grid") != grid
-                or launch.get("launch_recipe") != recipe.to_data()
-                or options["num_warps"] != c["NUM_WARPS"]
-                or options["num_ctas"] != 1 or options["num_stages"] != 1
-                or options["enable_fp_fusion"] or options["enable_static_shared"]
-                or options["ptx_options"] != PTX_OPTIONS
-                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0):
-            raise CodegenError("warp_row_v1 ordinary launch recipe mismatch.")
-    if calls[0].get("variant") == "lm_head_warp_row_v1":
-        call = calls[0]
-        from .iq4_q8_lm_head_renderer import compile_options, JIT_ENTRY, JIT_MODULE
-
-        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != JIT_ENTRY
-                or call["grid"] != launch.get("grid")
-                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0
-                or options != compile_options(call["constexprs"]["NUM_WARPS"], options["maxnreg"])):
-            raise CodegenError("Warp-row LM-head launch/compile recipe mismatch.")
-    if calls[0].get("variant") == "lm_head_warp_row_m_v1":
-        from dataclasses import replace
-        from .iq4_q8_lm_head_renderer import JIT_MODULE, MULTIROW_CONFIG, task_mapping
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
-
-        call = calls[0]
-        c = call["constexprs"]
-        config = replace(MULTIROW_CONFIG, warps=options["num_warps"], registers=options["maxnreg"])
-        recipe = task_mapping(c["N"], config.warps, variant=call["variant"])
-        grid = list(TaskLaunchRecipe.from_data(recipe).grid_upper_bound)
-        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != config.jit_entry
-                or not 2 <= c["ROWS"] <= 6 or c["MODE"] != 0
-                or c != {"N": c["N"], "K": c["K"], "ROWS": c["ROWS"], "MODE": 0,
-                         **config.constexprs()}
-                or call["grid"] != grid or launch.get("grid") != grid
-                or launch.get("launch_recipe") != recipe
-                or launch.get("num_warps") != config.warps
-                or launch.get("maxnreg") != config.registers
-                or launch.get("enable_static_shared") is not bool(config.shared_bytes)
-                or call["logical_static_shared_bytes"] != config.shared_bytes
-                or call["dynamic_shared_bytes"] != 0 or options != config.options()):
-            raise CodegenError("Multi-row LM-head launch/compile recipe mismatch.")
-    # A transport lowering may tighten the accepted per-node register upper
-    # bound. Keep the selected native call and generated program in agreement.
-    if calls[0].get('variant') in ('r050_projection_consumer_prefetch_v1','r049_glu_consumer_prefetch_v1','r048_glu_larger_tiles_v1','r047_glu_occupancy_v1', 'r046_glu_staging_v1'):
-        if type(launch.get('maxnreg')) is not int or options['maxnreg'] > launch['maxnreg']:
-            raise CodegenError('R046 register budget exceeds TIR upper bound.')
-        launch['maxnreg'] = options['maxnreg']
-    if calls[0].get('variant') in ('r041_glu_transport_t3_compact', 'r041_glu_transport_t3', 'r006_glu_transport_t3', 'r038_glu_global_prefetch_v1') and options.get('maxnreg') in (40,48,56,64):
-        if type(launch.get('maxnreg')) is not int or options['maxnreg'] > launch['maxnreg']:
-            raise CodegenError("Transport register budget exceeds TIR upper bound.")
-        launch['maxnreg'] = options['maxnreg']
-    if calls[0].get('variant') in ('q8_r003_v2', 'r040_q8_prepare_rows_v1', 'r040_down_pair_columns_v1'):
-        constants = calls[0].get('constexprs', {})
-        rows = constants.get('ROWS', 1)
-        if (calls[0].get('variant') == 'r040_q8_prepare_rows_v1'
-                and calls[0].get('jit_entry') != 'q8_prepare_rows'):
-            raise CodegenError('R040 parallel Q8 prepare entry differs from the qualified schedule.')
-        if (calls[0].get('variant') == 'r040_down_pair_columns_v1'
-                and constants != {'N':5120, 'K':17408, 'ROWS':5, 'MODE':0, 'COLS':2}):
-            raise CodegenError('R040 down pair differs from the qualified schedule.')
-        if calls[0].get('jit_entry') == 'q8_prepare_rows':
-            if (calls[0].get('variant') != 'r040_q8_prepare_rows_v1'
-                    or calls[0].get('family') != 'q8_1_prepare'
-                    or type(rows) is not int or not 1 < rows <= 5
-                    or type(constants.get('K')) is not int or constants['K'] % 128
-                    or set(constants) != {'K', 'ROWS'}
-                    or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_prepare_rows'
-                    or calls[0].get('grid') != [rows * (constants['K'] // 128), 1, 1]):
-                raise CodegenError('R040 parallel Q8 prepare differs from the qualified schedule.')
-            if launch.get('grid') != calls[0]['grid']:
-                raise CodegenError('R040 parallel Q8 prepare launch does not cover every token row.')
-        if type(rows) is int and 1 < rows <= 5 and 'MODE' in constants:
-            if calls[0].get('variant') == 'r040_down_pair_columns_v1':
-                if (calls[0].get('family') != 'iq4_q8_projection'
-                        or calls[0].get('jit_entry') != 'dp4a_pair_columns'
-                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_pair_columns'
-                        or constants != {'N':5120, 'K':17408, 'ROWS':5, 'MODE':0, 'COLS':2}
-                        or calls[0].get('grid') != [2560,1,1]
-                        or launch.get('grid') != [2560,1,1]):
-                    raise CodegenError('R040 down pair differs from the qualified schedule.')
-                budget = 80
-            elif calls[0].get('jit_entry') == 'dp4a_two_columns':
-                # A separate exact contract for R039; the accepted four-column
-                # contract and its register upper bound remain intact.
-                if (constants.get('COLS') != 2 or constants['MODE'] not in (0, 2)
-                        or constants['K'] == 17408
-                        or constants['N'] * (constants['K'] // 256) * 34 >= 2147483648
-                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_multi_column'):
-                    raise CodegenError('R039 two-column Q8 differs from the qualified schedule.')
-                budget = 56
-            else:
-                budget = 80 if constants.get('COLS') == 4 else 80 if constants['MODE'] == 1 else 80 if constants['K'] == 17408 else 56
-                if 'COLS' in constants and (constants['COLS'] != 4 or constants['MODE'] not in (0, 2)
-                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_multi_column'):
-                    raise CodegenError('Multi-column Q8 differs from the qualified schedule.')
-            if (options['maxnreg'] != budget or type(launch.get('maxnreg')) is not int
-                    or budget > launch['maxnreg']):
-                raise CodegenError("Multirow Q8 register budget exceeds TIR upper bound or differs from qualified budget.")
-            launch['maxnreg'] = budget
-    if calls[0].get('variant') == 'four_rows_native_v1':
-        c = calls[0]['constexprs']
-        if (c.get('ROWS') != 4 or c.get('COLS') != 2 or c.get('MODE') != 0
-                or calls[0]['grid'] != [c['N'] // 2, 1, 1]
-                or launch['grid'] != [c['N'] // 2, 1, 1]
-                or options['maxnreg'] != 80 or options['num_warps'] != 4
-                or options['ptx_options'] != '--minnctapersm=6'):
-            raise CodegenError('Four-row native consumer launch recipe mismatch.')
-    if calls[0].get('variant') == 'four_rows_native_v2':
-        from .iq4_q8_four_rows_renderer import V2_STATIC_SHARED_BYTES, v2_parameters
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
-
-        params = v2_parameters(calls[0]['family'])
-        mapping = TaskLaunchRecipe(5120, 1, 'ordinary')
-        grid = list(mapping.grid_upper_bound)
-        if (calls[0]['constexprs'] != {'N': 5120, 'K': 17408, 'ROWS': 4, 'MODE': 0, 'COLS': 1}
-                or calls[0]['grid'] != grid or launch.get('grid') != grid
-                or launch.get('launch_recipe') != mapping.to_data()
-                or calls[0]['logical_static_shared_bytes'] != V2_STATIC_SHARED_BYTES
-                or any(options[key] != params[key] for key in expected_keys)
-                or type(launch.get('maxnreg')) is not int or launch['maxnreg'] < params['maxnreg']):
-            raise CodegenError('Four-row v2 consumer launch recipe mismatch.')
-        launch['maxnreg'] = params['maxnreg']
-    from . import iq4_q8_mlp_down_renderer as down
-    if call.get("variant") in down.ALL_VARIANTS:
-        family = call["family"]
-        rows = call.get("constexprs", {}).get("ROWS", 1)
-        params = down.parameters(family, rows)
-        mapping = down.recipe(family, rows)
-        entry, constants = down.kernel_entry(family, rows)
-        if (call["variant"] != down.variant_for(family, rows)
-                or call.get("jit_entry") != entry
-                or call.get("constexprs") != constants
-                or call.get("grid") != list(mapping.grid_upper_bound)
-                or launch.get("grid") != list(mapping.grid_upper_bound)
-                or launch.get("launch_recipe") != mapping.to_data()
-                or call.get("logical_static_shared_bytes") != down.static_shared_bytes(family, rows)
-                or any(options[key] != params[key] for key in expected_keys)):
-            raise CodegenError("SM120 MLP down launch/compile recipe mismatch.")
-        budgets = down.DOWN_BUDGETS if rows == 1 else down.DOWN_MULTIROW_BUDGETS
-        if family == "iq4_q8_projection" and launch.get("maxnreg") in budgets:
-            options = {**options, "maxnreg": launch["maxnreg"]}
-    for key in ("num_warps","maxnreg","enable_static_shared"):
-        if key not in launch or type(launch[key]) is not type(options[key]) or launch[key]!=options[key]:
-            raise CodegenError(f"Q8 program option differs from selected call: {key}.")
-    launch["compile_options"]=dict(options)
-
-
-def _cooperative_calls(selected, segment, pipeline):
-    """Adapt the checked native calls to virtual CTA tiles of one launch."""
-    from ast import literal_eval
-
-    prepares = [call for call in selected.values() if call['family'] == 'q8_1_prepare']
-    projections = [call for call in selected.values() if call['family'] in {'iq4_q8_projection', 'iq4_q8_glu'}]
-    glu = [call for call in projections if call['family'] == 'iq4_q8_glu']
-    if (len(prepares) != 5 or len(projections) != 5 or len(glu) != 1
-            or sum(bool(call.get('native_model_coarse')) for call in selected.values()) != 1
-            or any(call['variant'] != 'q8_r003_v2' or call['constexprs']['ROWS'] != 4 for call in prepares)
-            or any(call['variant'] != ('r038_glu_global_prefetch_v1' if call in glu else 'four_rows_native_v1')
-                   or call['constexprs']['ROWS'] != 4 for call in projections)
-            or any(call['internal_grid_barriers'] or 'grid_sync' in call.get('facts', {}).get('requires', ())
-                   for call in selected.values())):
-        raise CodegenError('Cooperative GDN requires the qualified four-row Q8 and native GDN calls.')
-    if (pipeline is None or [stage['call'] for stage in pipeline['stages']] != [glu[0]['call']]
-            or pipeline['handoffs'] or pipeline['auxiliary_events']
-            or glu[0]['pipeline_commits_per_invocation'] != 0 or not glu[0]['no_shared_staging']):
-        raise CodegenError('Cooperative GDN can only replace the independent R038 L2 prefetch role.')
-
-    tasks = {call['call']: call['grid'][0] for call in prepares + projections}
-    tasks[glu[0]['call']] = glu[0]['constexprs']['N']
-    projection_ids = {call['call'] for call in projections}
-    projections_by_prepare = {call['call'] + '.q8_prepare': call for call in projections}
-    glu_id = glu[0]['call']
-    projected_arguments = {}
-    for event in segment:
-        if event.get('call') not in projection_ids:
-            continue
-        call_id = event['call']
-        args = event['arguments']
-        if call_id == glu_id:
-            if event['kind'] != 'pipeline_kernel_call' or event['trip_scoped_dynamic'] or event['trip_scoped_pipe']:
-                raise CodegenError('Cooperative GDN requires one complete R038 consumer invocation.')
-            endpoint_count = len(glu[0]['pipeline_consumer_parameters'])
-            args = args.split(', ', endpoint_count)[endpoint_count]
-        projected_arguments[call_id] = args
-    for call in prepares + projections:
-        selected[call['call']] = {**call, 'cooperative_tile': True}
-        if call['variant'] == 'four_rows_native_v1':
-            ptx = literal_eval(call['native_ptx'])
-            if '%ctaid.x' not in ptx or '%nctaid' in ptx:
-                raise CodegenError('Four-row native PTX does not expose its one-dimensional CTA tile.')
-            selected[call['call']]['native_ptx'] = repr(ptx.replace('%ctaid.x', '$5'))
-    selected[glu_id]['bounded_prefetch'] = False
-
-    events = []
-    for event in segment:
-        if event['kind'] == 'barrier' and event.get('scope') in {'grid', 'block'}:
-            continue  # Every previous tile already has full-grid publication.
-        if event['kind'] == 'drain':
-            if not set(event['endpoints']) <= set(pipeline['consumer_endpoints']):
-                raise CodegenError('Cooperative GDN cannot drop a foreign pipeline drain.')
-            continue
-        if (event['kind'] not in {'tir.kernel_call', 'pipeline_kernel_call'}
-                or event.get('barrier_scope') == 'device'):
-            raise CodegenError('Cooperative GDN requires straight-line chip-local effects.')
-        call_id = event['call']
-        event = {**event, 'kind': 'tir.kernel_call', 'barrier_before': False}
-        if call_id == glu_id:
-            event.update(symbol=glu[0]['symbol'], arguments=projected_arguments[glu_id])
-        if call_id in tasks:
-            event['cooperative_tasks'] = tasks[call_id]
-            event['participation_active'] = 'True'
-        elif not selected[call_id].get('native_model_coarse'):
-            active = event.get('participation_active', 'True')
-            event['participation_active'] = (
-                'tl.program_id(0) == 0' if active == 'True' else f'(tl.program_id(0) == 0) & ({active})')
-        if selected[call_id]['family'] == 'q8_1_prepare':
-            # Prepare's typed result is the next projection's sole Q8 source.
-            prepare = selected[call_id]
-            projection = projections_by_prepare.get(call_id)
-            if projection is None or projection['pointers'][0] != prepare['pointers'][1]:
-                raise CodegenError('Cooperative prefetch is not bound to the prepared Q8 result.')
-            projection_id = projection['call']
-            cols = projection['constexprs'].get('COLS', 1)
-            selected[projection_id]['prefetch_weights'] = dict(
-                weights=projection['pointers'][1:3 if projection_id == glu_id else 2],
-                cols=cols, row_bytes=136 * (projection['constexprs']['K'] // 256),
-                n=projection['constexprs']['N'],
-            )
-            event['cooperative_prefetch'] = dict(
-                symbol=projection['symbol'] + '__prefetch', arguments=projected_arguments[projection_id])
-        events.extend((event, {'kind': 'barrier', 'scope': 'grid', 'reason': 'cooperative_publication'}))
-    return events
 
 
 def _describe_program_partition(module, raw, descriptor, *, function_name=None, complete_scope=True):
@@ -811,12 +870,10 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             segment, completion_elisions = elide_completed_device_barriers(
                 segment, symbol, raw, accesses, device_completion)
             segment = _incoming_completion(segment)
-        if grid == [1, 1, 1] and request.get('program_kind') == 'ordinary' and len(request['calls']) > 1:
-            # A chip-scoped hazard within a single-CTA launch only needs a
-            # CTA rendezvous. Device-scoped barriers still order peer access.
-            for event in segment:
-                if event['kind'] == 'barrier' and event['scope'] == 'grid':
-                    event['scope'] = 'block'
+        if (grid == [1, 1, 1] and request.get("program_kind") == "ordinary"
+                and "launch_recipe" not in request and request.get("tasks_per_owner", 1) == 1
+                and not cooperative):
+            segment = _single_cta_barriers(segment)
         selected = {}
         used_functions = {}
         visited_events = []
@@ -847,7 +904,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         if cooperative:
             if streams is not None or used_functions:
                 raise CodegenError('Cooperative GDN requires one serial program over leaf calls.')
-            segment = _cooperative_calls(selected, segment, pipeline)
+            segment = cooperative_calls(selected, segment, pipeline)
             visited_events = segment
             pipeline = None
         mesh_context = {}
@@ -930,7 +987,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             )
             if module.metadata.get("paged_attention_kv_lookahead") is True:
                 templates["paged_attention_kv_lookahead"] = True
-        if task_owner and (whole_head_cta or any(call["family"] == "fp32_router_logits" for call in selected.values())):
+        if task_owner and (whole_head_cta or any(
+                call["family"] in ("fp32_router_logits", "greedy_sample") for call in selected.values())):
             callee, = selected.values()
             # These standalone entries use a family-specific task count.
             # Dense GEMV templates interpret it as an output tile schedule.
@@ -943,7 +1001,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             templates["kernel_templates"] = (template,)
         if whole_head_cta:
             mesh_context["single_owner_cta_tasks"] = True
-            templates.update(gdn_helper_variant="persistent", shared_silu=True)
+            if not any(call.get("phased_whole_head") for call in selected.values()):
+                templates.update(gdn_helper_variant="persistent", shared_silu=True)
         programs.append(
             {
                 "symbol": symbol,
@@ -972,6 +1031,18 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 raise CodegenError("Unordered device rendezvous require distinct distributed synchronization channels.")
     if tuple(seen_vectorized) != vectorized:
         raise CodegenError("Vectorized Q8_0 schedule differs from its ordered launch bindings.")
+    if any(_is_phased_greedy_sample(program) or any(
+            call.get("phased_whole_head") or call.get("phased_qsa") for call in program["render_calls"])
+           for program in programs):
+        if streams is not None or "kernel_program_execution" not in module.metadata:
+            raise CodegenError("Phased kernels require serial structured program execution.")
+        expanded = [
+            phase for program, launch in zip(programs, launches, strict=True)
+            for head_program, head_launch in _expand_whole_head_phases(program, launch)
+            for qsa_program, qsa_launch in _expand_qsa_phases(head_program, head_launch)
+            for phase in _expand_greedy_sample_phases(qsa_program, qsa_launch)
+        ]
+        programs, launches = (list(values) for values in zip(*expanded, strict=True))
     from flagmega.codegen.triton.function_programs import project_function_programs, KERNEL_PROGRAM_FUNCTION_SCHEMA
     has_mesh = any('execution_mesh' in p for p in raw)
     if has_mesh and not all('execution_mesh' in p for p in raw):
@@ -992,6 +1063,99 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         from .continuous_iq4_stream import fuse_programs
         result = fuse_programs(module, result)
     return result
+
+
+def _is_phased_greedy_sample(program):
+    calls = program["render_calls"]
+    return (program.get("tasks_per_owner", 1) > 1 and len(calls) == 1
+            and calls[0]["family"] == "greedy_sample" and calls[0]["variant"] == "distributed_argmax")
+
+
+def _expand_greedy_sample_phases(program, launch):
+    if not _is_phased_greedy_sample(program):
+        yield program, launch
+        return
+    if (len(program["entry_events"]) != 1 or program["device_functions"] or program["pipeline_schedule"] is not None
+            or launch["requires_grid_wide_sync"] or "launch_recipe" in launch):
+        raise CodegenError("Phased greedy argmax requires an isolated, barrier-free call.")
+    event, = program["entry_events"]
+    if event["kind"] != "tir.kernel_call" or event.get("barrier_before"):
+        raise CodegenError("Phased greedy argmax requires a direct call with stream-ordered phases.")
+    call, = program["render_calls"]
+    parent = program["symbol"]
+    owner_ctas = program["tasks_per_owner"]
+    capacity = call["local_capacity"]
+    chunk = greedy_sample_chunk(capacity, call["tile"], owner_ctas)
+    vocab_index = f"(_flagmega_task_index * {chunk} + vocab_offsets)"
+    call = {**call, "partial_owner_count": owner_ctas}
+    partials = {**call, "local_capacity": chunk, "partial_owner_index": "_flagmega_task_index"}
+    for field in ("active", "logits_offset", "logical_index"):
+        partials[field] = re.sub(r"\bvocab_offsets\b", vocab_index, call[field])
+    partials["active"] = f"({partials['active']}) & ({vocab_index} < {capacity})"
+    partial_geometry = {"symbol": f"{parent}_partials", "grid": [owner_ctas, 1, 1], "num_warps": 4}
+    yield (
+        {**program, **partial_geometry, "phased_parent": parent, "single_owner_cta_tasks": True,
+         "mesh_context": {**program.get("mesh_context", {}), "single_owner_cta_tasks": True},
+         "render_calls": [partials], "entry_events": [{**event, "symbol": f"{event['symbol']}__partials"}]},
+        {**launch, **partial_geometry},
+    )
+    finalize_geometry = {"grid": [1, 1, 1], "num_warps": 1}
+    finalize_launch = {**launch, **finalize_geometry}
+    finalize_launch.pop("task_owner_partition")
+    yield (
+        {**program, **finalize_geometry, "tasks_per_owner": 1, "phased_parent": parent,
+         "render_calls": [call], "entry_events": [{**event, "symbol": f"{event['symbol']}__finalize"}]},
+        finalize_launch,
+    )
+
+
+def _expand_qsa_phases(program, launch):
+    calls = program["render_calls"]
+    if not any(call.get("phased_qsa") for call in calls):
+        yield program, launch
+        return
+    if (len(calls) != 1 or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
+            or launch["grid"] != [1, 1, 1] or launch.get("program_kind") != "ordinary"):
+        raise CodegenError("Phased QSA requires one isolated ordinary owner.")
+    call, = calls
+    parent = program["symbol"]
+    phases = (("score", call["score_tasks"]), ("merge", 1)) if call["can_rank"] else (("merge", 1),)
+    for phase, tasks in phases:
+        geometry = {"symbol": f"{parent}_score" if phase == "score" else parent, "grid": [tasks, 1, 1]}
+        yield ({**program, **geometry, "phased_parent": parent,
+                "render_calls": [{**call, "qsa_phase": phase}]},
+               {**launch, **geometry})
+
+
+def _expand_whole_head_phases(program, launch):
+    if not any(call.get("phased_whole_head") for call in program["render_calls"]):
+        yield program, launch
+        return
+    if (len(program["render_calls"]) != 1 or len(program["entry_events"]) != 1
+            or program["device_functions"] or program["pipeline_schedule"] is not None
+            or launch["requires_grid_wide_sync"] or "launch_recipe" in launch):
+        raise CodegenError("Phased whole-head GDN requires an isolated, barrier-free call.")
+    call, = program["render_calls"]
+    parent = program["symbol"]
+    for phase, tasks, warps in call["phase_launches"]:
+        symbol = parent if phase == "core" else f"{parent}_{phase}"
+        geometry = dict(symbol=symbol, grid=[tasks, 1, 1], num_warps=warps)
+        phase_program = {**program, **geometry, "tasks_per_owner": tasks, "phased_parent": parent,
+                         "render_calls": [{**call, "whole_head_phase": phase}]}
+        if phase == "core" and "whole_head_core_operands" in call:
+            event, = program["entry_events"]
+            core = {**event["whole_head_core_operands"], "grid": tasks, "warps": warps,
+                    "load_modifier": call["state_load_modifier"], "store_modifier": call["state_store_modifier"]}
+            phase_program["entry_events"] = [{**event, "whole_head_core": core}]
+        phase_launch = {**launch, **geometry}
+        if phase != "core":
+            phase_program.pop("maxnreg", None)
+            phase_launch.pop("maxnreg", None)
+            phase_launch.pop("task_owner_partition", None)
+        cap = call.get("phase_maxnreg", {}).get(phase)
+        if cap is not None:
+            phase_program["maxnreg"] = phase_launch["maxnreg"] = cap
+        yield phase_program, phase_launch
 
 
 def verify_q8_schedule_export(manifest, module, records):
@@ -1035,33 +1199,18 @@ def verified_option_programs(codegen, kernels, module):
     from flagmega.runtime.kernel_programs import _verify_source_program_literals
     from flagmega.codegen.triton.tir_package import describe_tir_package
     from flagmega.errors import ArtifactError
-    from flagmega.rules.ntt.r004_gdn_phase_bindings import _same_contract
+    from flagmega.codegen.triton.tir_package import same_program_contract
     expected=describe_tir_package(module)
     raw=codegen.get('kernels')
     if (not isinstance(raw,(list,tuple)) or len(raw)!=len(kernels)
             or expected.get('kernel_program_schema')!=codegen.get('kernel_program_schema')
-            or not _same_contract(raw,plain_package_value(expected.get('kernels')))):
+            or not same_program_contract(raw,plain_package_value(expected.get('kernels')))):
         raise ArtifactError('Program options/resources differ from the rebuilt typed package.')
     _verify_source_program_literals(codegen,raw,kernels)
     return tuple({**s,'grid':tuple(s['grid']),'dynamic_argument_indices':tuple(s['dynamic_argument_indices'])} for s in raw)
 
 
 def verified_phase_programs(codegen, kernels, module):
-    from flagmega.rules.ntt.r004_gdn_phase_bindings import verify_phase_runtime_binding, PROGRAM_SCHEMA, DYNAMIC_ROOTS
-    from flagmega.errors import ArtifactError, IRSchemaError
-    try:
-        verify_phase_runtime_binding(codegen['runtime_binding'])
-    except (IRSchemaError,KeyError) as error:
-        raise ArtifactError(str(error)) from error
-    if codegen.get('kernel_program_schema')!=PROGRAM_SCHEMA or tuple(codegen.get('dynamic_argument_indices',()))!=tuple(codegen['runtime_binding']['root_dynamic_indices']):
-        raise ArtifactError('Phase module dynamic projection/schema differs from interface v4.')
-    specs=verified_option_programs(codegen,kernels,module)
-    from flagmega.codegen.triton.tir_package import describe_tir_package
-    rebuilt=describe_tir_package(module)
-    if any(plain_package_value(codegen.get(k)) != plain_package_value(rebuilt.get(k))
-           for k in ('runtime_binding','phase_cache_key','phase_interface','phase_variants','plan_body_sha256','delta_sha256')):
-        raise ArtifactError('Phase roots/interface/source-toolchain cache identity differs from typed package.')
-    if any(s.get('stream_index')!=0 or s.get('requires_grid_wide_sync') is not False
-           or s.get('program_kind')!='ordinary' or 'enable_static_shared' not in s for s in specs):
-        raise ArtifactError('Phase entries require explicit serial ordinary options.')
-    return specs
+    from flagmega.codegen.triton.tir_package import verify_legacy_phase_programs
+
+    return verify_legacy_phase_programs(codegen, kernels, module)

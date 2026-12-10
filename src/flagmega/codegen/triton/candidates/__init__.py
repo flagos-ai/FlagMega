@@ -19,6 +19,7 @@ from .core import (
 from .delta_rule import DeltaRuleCandidateProvider
 from .fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .interleaved_projection import InterleavedProjectionCandidateProvider
+from .shared_expert_and_inject import GatedResidualInjectCandidateProvider, SwigluBlockScaledMatMulCandidateProvider
 from .dense_matmul import DenseMatmulCandidateProvider, MatMulNormStatsCandidateProvider
 from .dense_matmul_glu import DenseMatmulGluCandidateProvider
 from .rms_packed_dense_matmul_glu import RmsPackedDenseMatmulGluCandidateProvider
@@ -40,6 +41,8 @@ from .packed_qkv import PackedQKVSemanticTIRCandidateProvider
 from .paged_attention_split import PagedAttentionSplitSemanticTIRCandidateProvider
 from .qkv_rope_with_cache import QKVRoPEWithCacheSemanticTIRCandidateProvider
 from .reduction import ReductionCandidateProvider
+from .routed_bank_gate_up import RoutedBankGateUpCandidateProvider
+from .routed_bank_down import RoutedBankDownCandidateProvider
 from .routing import (
     KdaCandidateProvider,
     MhcCandidateProvider,
@@ -47,6 +50,9 @@ from .routing import (
 )
 from .simple import (
     BlockFp8CandidateProvider,
+    GatedBlockFp8CandidateProvider,
+    HcPreCandidateProvider,
+    HyperInjectCandidateProvider,
     ElementwiseCandidateProvider,
     EmbeddingCandidateProvider,
     GdnCandidateProvider,
@@ -74,10 +80,17 @@ def default_triton_candidate_registry(
             PartitionedBlockScaledLinearCandidateProvider(),
             MhcCandidateProvider(),
             StagedRoutingCandidateProvider(),
+            RoutedBankGateUpCandidateProvider(),
+            RoutedBankDownCandidateProvider(),
             DeltaRuleCandidateProvider(),
             SparseExpertsCandidateProvider(),
             Fp32RouterLogitsCandidateProvider(),
             BlockFp8CandidateProvider(),
+            GatedBlockFp8CandidateProvider(),
+            HcPreCandidateProvider(),
+            HyperInjectCandidateProvider(),
+            SwigluBlockScaledMatMulCandidateProvider(),
+            GatedResidualInjectCandidateProvider(),
             InterleavedProjectionCandidateProvider(),
             MatmulGluCandidateProvider(),
             DenseMatmulGluCandidateProvider(),

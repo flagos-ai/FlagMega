@@ -8,40 +8,47 @@ from flagmega.ir.distributed_inference import tensor_of
 
 
 OPT_IN = "gdn_recurrent_head_cta"
-VALUE_HEADS = 32
-HEAD_DIM = 128
-OWNER_EXTENT = VALUE_HEADS * HEAD_DIM
 SM120_IMPLEMENTATION = TritonImplementation(
     "tir.gdn_recurrent.head_cta_sm120_v1",
     "gdn_recurrent",
     "persistent",
     {"tile_state": (128, 4), "projection_tile": 128, "num_warps": 4},
-    {"architecture": "sm120"},
-    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0},
+    {},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0, "whole_head_cta": True},
 )
 
-# The convolution leaf passes through the call's existing state alias.
-VIEWS = {
-    "recurrent": (VectorType(DType.FLOAT32, (4,)), (1, VALUE_HEADS, HEAD_DIM, HEAD_DIM // 4)),
-    "qkv": (DType.BFLOAT16, (1, 8192)),
-    "z": (DType.BFLOAT16, (1, OWNER_EXTENT)),
-    "projection_input": (DType.BFLOAT16, (1, 2048)),
-    "b_weight": (DType.FLOAT32, (VALUE_HEADS, 2048)),
-    "a_weight": (DType.FLOAT32, (VALUE_HEADS, 2048)),
-    "a_log": (DType.FLOAT32, (VALUE_HEADS,)),
-    "dt_bias": (DType.FLOAT32, (VALUE_HEADS,)),
-    "norm_weight": (DType.FLOAT32, (HEAD_DIM,)),
-    "result": (DType.BFLOAT16, (1, OWNER_EXTENT)),
-    "core_scratch": (DType.FLOAT32, (VALUE_HEADS, HEAD_DIM)),
-}
+# The convolution leaf passes through the existing state alias.
+INPUT_VIEWS = ("qkv", "z", "projection_input", "b_weight", "a_weight",
+               "a_log", "dt_bias", "norm_weight")
+
+
+def views_for(attrs, projection_dim):
+    kh, vh = attrs["num_key_heads"], attrs["num_value_heads"]
+    kd, vd = attrs["key_head_dim"], attrs["value_head_dim"]
+    owner_extent = vh * vd
+    return {
+        "recurrent": (VectorType(DType.FLOAT32, (4,)), (1, vh, kd, vd // 4)),
+        "qkv": (DType.BFLOAT16, (1, 2 * kh * kd + owner_extent)),
+        "z": (DType.BFLOAT16, (1, owner_extent)),
+        "projection_input": (DType.BFLOAT16, (1, projection_dim)),
+        "b_weight": (DType.FLOAT32, (vh, projection_dim)),
+        "a_weight": (DType.FLOAT32, (vh, projection_dim)),
+        "a_log": (DType.FLOAT32, (vh,)),
+        "dt_bias": (DType.FLOAT32, (vh,)),
+        "norm_weight": (DType.FLOAT32, (vd,)),
+        "result": (DType.BFLOAT16, (1, owner_extent)),
+        "core_scratch": (DType.FLOAT32, (vh, vd)),
+    }
 
 
 def matches_arithmetic(attrs):
-    required = {
-        "num_key_heads": 16, "num_value_heads": VALUE_HEADS,
-        "key_head_dim": HEAD_DIM, "value_head_dim": HEAD_DIM,
-        "value_head_order": "tiled", "epsilon": 9.999999974752427e-07,
-    }
+    kh, vh, kd, vd = (attrs.get(name) for name in
+                      ("num_key_heads", "num_value_heads", "key_head_dim", "value_head_dim"))
+    if not all(type(d) is int and d > 0 for d in (kh, vh, kd, vd)):
+        return False
+    if vh % kh or vd % 4 or not 0 < float(attrs.get("epsilon", 0)) < 1:
+        return False
+    required = {"value_head_order": "tiled"}
     defaults = {
         "qk_norm_mode": "clamp", "qk_norm_epsilon": 1e-12,
         "round_normalized_qk": False, "round_beta": True, "round_core": False,
@@ -52,22 +59,37 @@ def matches_arithmetic(attrs):
             and all(attrs.get(name, value) == value for name, value in defaults.items()))
 
 
-def _matches_tensor(value, view):
-    dtype, shape = VIEWS[view]
+def _matches_tensor(value, spec):
+    dtype, shape = spec
     tensor = tensor_of(value) if isinstance(value, (TensorType, DistributedType)) else None
     return (tensor is not None and tensor.dtype == dtype and len(tensor.shape) == len(shape)
             and all(dim.is_fixed and dim.fixed_value == extent for dim, extent in zip(tensor.shape, shape)))
 
 
-def applicable(node, context):
-    if (context.codegen_backend != "triton" or context.module.metadata.get("floating_point_contract") != "strict"
+def matches_task_domain(node, module):
+    if (node.metadata.get(OPT_IN) is not True
+            or module.metadata.get("floating_point_contract") != "strict"
             or not matches_arithmetic(node.attrs) or not isinstance(node.type, TupleType)):
         return False
     output, _ = node.type.fields
-    if (not isinstance(output, DistributedType) or output.partial is not None or output.exclusive is not None
-            or output.placement.hierarchy != (1,) or output.placement.hierarchy_levels != "b"
-            or not _matches_tensor(output, "result")):
+    state, *inputs = (module.node_map[value].type for value in node.inputs)
+    if len(inputs) != len(INPUT_VIEWS) or not isinstance(state, RefType):
         return False
-    state, *inputs = (context.module.node_map[value].type for value in node.inputs)
-    return (isinstance(state, RefType) and _matches_tensor(dict(state.fields).get("recurrent"), "recurrent")
-            and all(_matches_tensor(typ, name) for typ, name in zip(inputs, tuple(VIEWS)[1:-2], strict=True)))
+    projection = tensor_of(inputs[2])
+    if projection is None or projection.rank != 2 or not projection.shape[1].is_fixed:
+        return False
+    views = views_for(node.attrs, projection.shape[1].fixed_value)
+    return (_matches_tensor(output, views["result"])
+            and _matches_tensor(dict(state.fields).get("recurrent"), views["recurrent"])
+            and all(_matches_tensor(typ, views[name])
+                    for typ, name in zip(inputs, INPUT_VIEWS, strict=True)))
+
+
+def applicable(node, context):
+    capability = context.target.capability
+    if (context.codegen_backend != "triton" or getattr(capability, "compute_major", 0) < 12
+            or not matches_task_domain(node, context.module)):
+        return False
+    output, _ = node.type.fields
+    return (isinstance(output, DistributedType) and output.partial is None and output.exclusive is None
+            and output.placement.hierarchy == (1,) and output.placement.hierarchy_levels == "b")

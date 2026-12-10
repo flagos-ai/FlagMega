@@ -102,7 +102,9 @@ class QsaIndexer(OpDefinition):
                   * (1 + norm.float())).to(keys.dtype)
         rotary_dim = node.attrs["rotary_dim"]
         starts = torch.arange(complete, device=query.device) * ratio
-        inv = node.attrs["theta"] ** (-torch.arange(0, rotary_dim, 2, device=query.device).float() / rotary_dim)
+        # Round the inverse frequency once, before applying the position in FP32.
+        exponent = -torch.arange(0, rotary_dim, 2, dtype=torch.float64, device=query.device) / rotary_dim
+        inv = (node.attrs["theta"] ** exponent).float()
         phase = (starts[:, None] * inv).repeat(1, 2)
         pooled = RoPE.apply_rotary(pooled, phase.cos(), phase.sin(), rotary_dim, torch)
         scores = (query[0].float() @ pooled.float().T).relu().sum(dim=0) * dim**-0.5

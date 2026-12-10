@@ -35,6 +35,8 @@ def routing_call(raw):
     domain = local_reduction_domain(source["abi"], (axis, ), int(raw["parameters"]["elements_per_program"]))
     if not 0 < domain["capacity"] <= domain["tile"]:
         raise CodegenError("Staged routing implementation requires one complete local reduction tile.")
+    if raw["variant"] == "warp" and (domain["rows"] != 1 or attrs["arithmetic"] != "standard"):
+        raise CodegenError("Warp routing requires one local row and standard routing arithmetic.")
     coordinates = list(domain["coordinates"])
     coordinates[axis] = "_fm_selected_offsets"
     return {

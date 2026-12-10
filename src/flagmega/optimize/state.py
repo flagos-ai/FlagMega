@@ -2028,7 +2028,7 @@ def _record_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) 
     _require(type(exit_status) is int, "verify_exit_code must be the exit code of `flagmega artifact verify`")
     verified = _flag(event.get("verified"), "verified")
     _require(verified == (exit_status == 0), "verified must match the verify exit code")
-    state["artifacts"]["loops"][loop["id"]] = {
+    record = {
         "path": path,
         "artifact_sha256": digest,
         "verified": verified,
@@ -2037,6 +2037,12 @@ def _record_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) 
         "loop": loop["id"],
         "at": now,
     }
+    if "generalization" in event:
+        evidence = event["generalization"]
+        _require(isinstance(evidence, Mapping), "generalization evidence must be an object")
+        _flag(evidence.get("ok"), "generalization.ok")
+        record["generalization"] = copy.deepcopy(dict(evidence))
+    state["artifacts"]["loops"][loop["id"]] = record
 
 
 def _publish_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:

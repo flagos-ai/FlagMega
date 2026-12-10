@@ -9,9 +9,17 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from flagmega.errors import StageError
-from flagmega.ir import IRModule, Placement, ProvenanceRecord, logical_type, verify_module
+from flagmega.ir import IRModule, Placement, ProvenanceRecord, verify_module
+from flagmega.passes.auto_distributed.independent_task_domain import apply_independent_task_domains
+from flagmega.passes.form_dense_linear import form_dense_linear
+from flagmega.passes.form_hc_pre import form_hc_pre
+from flagmega.passes.form_hyper_inject import form_hyper_inject, hoist_gated_projection_gates
+from flagmega.passes.interleaved_projection import form_interleaved_projection
 from flagmega.passes.shape_bucket import bind_shape_buckets
 from flagmega.passes.target_independent import decompose_complex_ops
+from flagmega.passes.form_dense_routing import form_dense_routing
+from flagmega.passes.form_parallel_ple import form_parallel_ple
+from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
 from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
@@ -158,29 +166,36 @@ def _auto_distribute(module: IRModule, target: Target) -> IRModule:
 
 
 def _prepare_distribution(module: IRModule, target: Target) -> IRModule:
-    module = _pre_distribution_freeze(module, target)
-    if (target.codegen_architecture != "sm90"
-            or module.metadata.get("qwen4_decode_abi") != 1
-            or module.metadata.get("tokens_per_call") != 1):
-        return module
-    from flagmega.ir.execution_mesh import with_execution_mesh
+    module = _form_dsa_attention(module, target)
+    module = _mark_parallel_ple_domains(module)
+    return apply_independent_task_domains(_pre_distribution_freeze(module, target), target)
 
-    def assign_projection_owner(node):
-        if node.op != "math.block_scaled_matmul" or node.metadata.get("execution_mesh") is not None:
-            return node
-        encoding = node.attrs.get("weight_encoding")
-        if node.id == "logits" and encoding == "Q6_K":
-            node = replace(node, metadata={**node.metadata, "record_distribution_selection": True})
-        elif node.id in {"decode_linear_gguf_0_qkvz", "decode_linear_gguf_5_qkvz"} and encoding == "Q5_K":
-            weight = logical_type(module.node_map[node.inputs[1]].type)
-            if len(weight.shape) != 2 or any(not d.is_fixed for d in weight.shape) or tuple(
-                    d.fixed_value for d in weight.shape) != (12288, 1408):
-                return node
-        else:
-            return node
-        return with_execution_mesh(node, (1,))
 
-    return replace(module, nodes=tuple(map(assign_projection_owner, module.nodes)))
+def _mark_parallel_ple_domains(module: IRModule) -> IRModule:
+    short_convs = {node.id for node in module.nodes if node.op == "nn.ple_short_conv"}
+    residuals = {node.id for node in module.nodes if node.op == "builtin.get_item"
+                 and node.attrs["index"] == 0 and node.inputs[0] in short_convs}
+    warps = {"nn.ple_grouped_gate": 8, "nn.ple_gated_norm": 8, "nn.ple_short_conv": 4}
+    updated = []
+    for node in module.nodes:
+        add = (node.op == "math.add" or (node.op == "math.vectorized_binary" and
+                                        node.attrs.get("binary_op") == "add"))
+        residual = add and node.effect.is_pure and any(name in residuals for name in node.inputs)
+        if residual:
+            residuals.add(node.id)
+        if (node.op in warps or residual) and node_execution_mesh(node) is None:
+            metadata = {**node.metadata, "execution_mesh": ExecutionMesh.dynamic().to_data(),
+                        "kernel_program_kind": "ordinary"}
+            if node.op in warps:
+                metadata.setdefault("kernel_num_warps", warps[node.op])
+            node = replace(node, metadata=metadata)
+        updated.append(node)
+    return replace(module, nodes=tuple(updated))
+
+
+def _form_dsa_attention(module: IRModule, target: Target) -> IRModule:
+    form = getattr(target, "form_dsa_attention", None)
+    return form(module) if form is not None else module
 
 
 def _lower_vectorization_contracts(module: IRModule, _target: Target) -> IRModule:
@@ -192,7 +207,9 @@ def _propose_vectorization(module: IRModule, target: Target) -> IRModule:
 
 
 def _apply_vectorization(module: IRModule, target: Target) -> IRModule:
-    return target.apply_vectorization(module)
+    # E-graph extraction emits the gate near its consumer. Restore the order
+    # established during hyper-inject formation before scheduling programs.
+    return hoist_gated_projection_gates(target.apply_vectorization(module))
 
 
 def _propose_packing(module: IRModule, target: Target) -> IRModule:
@@ -230,7 +247,9 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
 def _propose_tir(module: IRModule, target: Target) -> IRModule:
     # A direct stage call can resume a pre-normalization Python checkpoint.
     # The grouped pipeline exposes the transformation and its own dumps.
-    return target.propose_tir(lower_tuple_boxing(module))
+    module = lower_tuple_boxing(module)
+    # Packed function-boundary rewrites can also sink the gate after qkvz.
+    return target.propose_tir(hoist_gated_projection_gates(module))
 
 
 def _lower_to_tir(module: IRModule, target: Target) -> IRModule:
@@ -327,13 +346,81 @@ register_stage(
         lambda module, _target: decompose_complex_ops(module),
         compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
     ))
+
+register_stage(Stage(
+    "form-dense-routing", "decomposed", "dense_routing_formed",
+    lambda module, _target: form_dense_routing(module),
+))
+
+register_stage(Stage(
+    "form-parallel-ple", "dense_routing_formed", "dense_routing_formed",
+    lambda module, _target: form_parallel_ple(module), target_extension=True,
+))
+
+def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:
+    from flagmega.codegen.triton.candidates.routed_bank_down import supports_routed_bank_down
+    from flagmega.passes.routed_bank_down import fuse_routed_bank_down
+    from flagmega.passes.routed_bank_gate_up import fuse_routed_bank_gate_up
+
+    catalog = getattr(target, "triton_implementation_model", None)
+    if (backend_for(module, target=target) == "ftt"
+            and getattr(target, "codegen_backend", None) in (None, "triton")
+            and catalog is not None):
+        catalog = catalog() if callable(catalog) else catalog
+        down_impls = catalog.find("routed_bank_down")
+        if down_impls and catalog.find("routed_bank_gate_up"):
+            def admit_down(encoding, routes, width, rows):
+                return any(supports_routed_bank_down(impl, encoding, routes, width, rows) for impl in down_impls)
+
+            return fuse_routed_bank_down(fuse_routed_bank_gate_up(module), admit=admit_down)
+    return module
+
+
+register_stage(Stage(
+    "fuse-routed-expert-banks", "dense_routing_formed", "routed_expert_banks_fused",
+    _fuse_routed_expert_banks,
+    compatible_input_stages=frozenset({
+        "decomposed", "iq4_q8_prepared", "hyper_inject_formed", "dsa_attention_formed",
+        "interleaved_projection_formed", "dense_linear_formed",
+    }),
+    target_extension=True,
+))
+
+
+def _fuse_shared_expert_and_inject(module: IRModule, target: Target) -> IRModule:
+    from flagmega.passes.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+
+    if getattr(target, "codegen_backend", None) in (None, "triton") and target.codegen_architecture == "sm90":
+        return fuse_shared_expert_and_inject(module)
+    return module
+
+
+register_stage(Stage(
+    "fuse-shared-expert-and-inject", "routed_expert_banks_fused", "shared_expert_and_inject_fused",
+    _fuse_shared_expert_and_inject,
+    compatible_input_stages=frozenset({"hc_pre_formed"}),
+    target_extension=True,
+))
+
+
+def _hoist_call_invariants(module: IRModule, target: Target) -> IRModule:
+    if module.stage not in {"routed_expert_banks_fused", "hc_pre_formed", "shared_expert_and_inject_fused"}:
+        # Keep explicit stage calls and generic backend entry points working.
+        module = _fuse_routed_expert_banks(module, target)
+    return hoist_call_invariant_expressions(module)
+
+
 register_stage(
     Stage(
         "hoist-call-invariants",
-        "decomposed",
+        "dense_routing_formed",
         "call_invariants_hoisted",
-        lambda module, _target: hoist_call_invariant_expressions(module),
-        compatible_input_stages=frozenset({"iq4_q8_prepared"}),
+        _hoist_call_invariants,
+        compatible_input_stages=frozenset({
+            "decomposed", "iq4_q8_prepared", "hyper_inject_formed", "dsa_attention_formed",
+            "interleaved_projection_formed", "dense_linear_formed",
+            "routed_expert_banks_fused", "hc_pre_formed", "shared_expert_and_inject_fused",
+        }),
     ))
 register_stage(
     Stage(
@@ -342,7 +429,7 @@ register_stage(
         "vectorization_candidates",
         _propose_vectorization,
         selection_point=True,
-        compatible_input_stages=frozenset({"decomposed"}),
+        compatible_input_stages=frozenset({"decomposed", "hc_pre_formed"}),
     ))
 def _bind_shape_buckets(module: IRModule, _target: Target) -> IRModule:
     # The declaration is imported metadata, not a target option: a checkpoint
@@ -696,7 +783,50 @@ register_stage(
     ))
 
 register_stage(Stage(
-    "insert-iq4-q8-preparation", "decomposed", "iq4_q8_prepared",
+    "insert-iq4-q8-preparation", "dense_routing_formed", "iq4_q8_prepared",
     lambda module, target: __import__("flagmega.passes.insert_iq4_q8_preparation", fromlist=["insert_iq4_q8_preparation"]).insert_iq4_q8_preparation(module, target),
+    compatible_input_stages=frozenset({"decomposed"}),
+    target_extension=True,
+))
+
+register_stage(Stage(
+    "form-hyper-inject", "dense_routing_formed", "hyper_inject_formed",
+    lambda module, _target: form_hyper_inject(module),
+    compatible_input_stages=frozenset({"decomposed", "iq4_q8_prepared"}),
+    target_extension=True,
+))
+
+register_stage(Stage(
+    "form-dsa-attention", "decomposed", "dsa_attention_formed",
+    _form_dsa_attention,
+    compatible_input_stages=frozenset({"dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed"}),
+    target_extension=True,
+))
+
+register_stage(Stage(
+    "form-interleaved-projection", "dense_routing_formed", "interleaved_projection_formed",
+    lambda module, _target: form_interleaved_projection(module, allow_q8_fp32=True),
+    compatible_input_stages=frozenset({"decomposed", "iq4_q8_prepared", "hyper_inject_formed", "dsa_attention_formed"}),
+    target_extension=True,
+))
+
+register_stage(Stage(
+    "form-dense-linear", "decomposed", "dense_linear_formed",
+    lambda module, _target: form_dense_linear(module),
+    compatible_input_stages=frozenset({
+        "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
+        "dsa_attention_formed", "interleaved_projection_formed",
+    }),
+    target_extension=True,
+))
+
+register_stage(Stage(
+    "form-hc-pre", "decomposed", "hc_pre_formed",
+    lambda module, _target: form_hc_pre(module),
+    compatible_input_stages=frozenset({
+        "dense_routing_formed", "iq4_q8_prepared", "hyper_inject_formed",
+        "dsa_attention_formed", "interleaved_projection_formed",
+        "dense_linear_formed", "routed_expert_banks_fused",
+    }),
     target_extension=True,
 ))

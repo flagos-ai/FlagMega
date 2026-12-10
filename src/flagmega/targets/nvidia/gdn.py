@@ -3,107 +3,141 @@
 """Masked owner-row state prefetch profiles for recurrent GDN."""
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir import T, tensor_type
+from flagmega.ir import DType, RefType, T, TensorType, TupleType, VectorType, logical_type, tensor_type
 
 
-R004_REFERENCE_ID = "tir.gdn_recurrent.r004_reference_v4"
+SM90_DIRECT32 = TritonImplementation(
+    "tir.gdn_recurrent.head_cta_sm90_direct32_v1", "gdn_recurrent", "whole_head_sm90_direct32",
+    {"tile_state": (128, 128), "projection_tile": 256, "num_warps": 8},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0,
+           "whole_head_cta": True, "packed_head_projection": True, "tasks_per_owner": 32,
+           "launch_geometry": {"maxnreg": (96, 112, 128, 168, 255)}},
+)
+SM90_DIRECT128 = TritonImplementation(
+    "tir.gdn_recurrent.head_cta_sm90_direct128_v1", "gdn_recurrent", "whole_head_sm90_direct128",
+    {"tile_state": (128, 32), "projection_tile": 256, "num_warps": 4},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0,
+           "whole_head_cta": True, "packed_head_projection": True, "tasks_per_owner": 128,
+           "launch_geometry": {"maxnreg": (64, 96, 128)}},
+)
+SM90_DIRECT_V3 = TritonImplementation(
+    "tir.gdn_recurrent.head_cta_sm90_direct256_w4_v3", "gdn_recurrent", "whole_head_sm90_direct256_w4_v3",
+    {"tile_state": (128, 16), "projection_tile": 256, "num_warps": 4},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0,
+           "whole_head_cta": True, "packed_head_projection": True, "tasks_per_owner": 256,
+           "launch_geometry": {"maxnreg": (96,)}},
+)
+SM90_DIRECT_IMPLEMENTATIONS = (SM90_DIRECT_V3, SM90_DIRECT32, SM90_DIRECT128)
+
+SM90_PHASED_V4 = TritonImplementation(
+    "tir.gdn_recurrent.head_cta_sm90_phased_v4", "gdn_recurrent", "whole_head_sm90_phased_v4",
+    {"tile_state": (128, 4), "projection_tile": 128, "num_warps": 1,
+     "prep_grid": 96, "prep_warps": 4, "state_eviction_policy": "evict_last"},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0,
+           "whole_head_cta": True, "packed_head_projection": True, "phased_whole_head": True, "tasks_per_owner": 1024,
+           "launch_geometry": {"maxnreg": (24, 32, 40)}},
+)
+SM90_PHASED_V5 = TritonImplementation(
+    "tir.gdn_recurrent.head_cta_sm90_phased_v5", "gdn_recurrent", "whole_head_sm90_phased_v5",
+    {"tile_state": (128, 8), "projection_tile": 128, "num_warps": 4,
+     "prep_grid": 96, "prep_warps": 4, "state_load_modifier": ".L2::256B", "state_store_modifier": ".cs"},
+    facts={**SM90_PHASED_V4.facts, "tasks_per_owner": 512, "launch_geometry": {"maxnreg": (32,)}},
+)
+SM90_PHASED_IMPLEMENTATIONS = (SM90_PHASED_V4, SM90_PHASED_V5)
+SM90_WHOLE_HEAD_IMPLEMENTATIONS = (*SM90_DIRECT_IMPLEMENTATIONS, *SM90_PHASED_IMPLEMENTATIONS)
+
+SM90_DIRECT_VIEWS = {
+    "recurrent": (VectorType(DType.FLOAT32, (4,)), (1, 32, 128, 32)),
+    "qkv": (DType.FLOAT32, (1, 8192)),
+    "z": (DType.FLOAT32, (1, 4096)),
+    "projection_input": (DType.FLOAT32, (1, 2048)),
+    "b_weight": (DType.UINT8, (32, 1088)),
+    "a_weight": (DType.UINT8, (32, 1088)),
+    "a_log": (DType.FLOAT32, (32,)),
+    "dt_bias": (DType.FLOAT32, (32,)),
+    "norm_weight": (DType.FLOAT32, (128,)),
+    "result": (DType.FLOAT32, (1, 4096)),
+    "core_scratch": (DType.FLOAT32, (32, 128)),
+    "partial_ss": (DType.FLOAT32, (32, 4)),
+    "head_arrival_counter": (DType.INT32, (32,)),
+}
+SM90_PHASED_SCRATCH = {
+    "core_scratch": (DType.FLOAT32, (32, 128)),
+    "qk_norm_scratch": (DType.FLOAT32, (32, 128)),
+    "gate_scratch": (DType.FLOAT32, (2, 32)),
+}
 
 
-def r004_reference_implementations():
-    """Frozen C comparator; applicability requires the versioned standalone plan."""
-    yield TritonImplementation(
-        R004_REFERENCE_ID, "gdn_recurrent", "r004_reference_v4",
-        {"tile_state": (128, 16), "projection_tile": 128,
-         "phase_schema": "r004.gdn.column-register/v4"},
-        {"standalone_module": "r004_C_full_p5_v4",
-         "standalone_schema": "r004.gdn.standalone/v4"},
-        facts={"internal_grid_barriers": 0},
-    )
+def matches_sm90_direct_arithmetic(attrs):
+    required = {
+        "qk_norm_mode": "add", "b_weight_encoding": "IQ4_XS", "a_weight_encoding": "IQ4_XS",
+        "packed_projection_q8_1": True, "round_beta": False, "output_gate": "sigmoid",
+        "value_head_order": "tiled", "norm_math_mode": "accurate",
+    }
+    defaults = {
+        "round_normalized_qk": False, "round_core": False, "gate_math_mode": "accurate",
+        "phase_plan": None,
+    }
+    return (all(attrs.get(name) == value for name, value in required.items())
+            and all(attrs.get(name, value) == value for name, value in defaults.items()))
 
-    yield TritonImplementation(
-        "tir.gdn_recurrent.r004_column_v4", "gdn_recurrent", "r004_column_v4",
-        {"tile_state": (128, 16), "projection_tile": 128, "phase_schema": "r004.gdn.column-register/v4"},
-        {"standalone_module": "r004_T_full_p5_v4", "standalone_schema": "r004.gdn.standalone/v4"},
-        facts={"internal_grid_barriers": 0},
-    )
 
-    yield TritonImplementation(
-        "tir.gdn_recurrent.r004_column_v6", "gdn_recurrent", "r004_column_v6",
-        {"tile_state": (128, 16), "projection_tile": 128, "phase_schema": "r004.gdn.column-register/v6"},
-        {"standalone_module": "r004_T_full_p5_v6", "standalone_schema": "r004.gdn.standalone/v4"},
-        facts={"internal_grid_barriers": 0},
-    )
-
-    yield TritonImplementation('tir.gdn_recurrent.r017_w1', 'gdn_recurrent', 'r017_w1',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':1, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w1', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w2', 'gdn_recurrent', 'r017_w2',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':2, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w2', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w4', 'gdn_recurrent', 'r017_w4',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':4, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w4', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w8', 'gdn_recurrent', 'r017_w8',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':8, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w8', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w16', 'gdn_recurrent', 'r017_w16',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':16, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w16', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w32', 'gdn_recurrent', 'r017_w32',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':32, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w32', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_w64', 'gdn_recurrent', 'r017_w64',
-        {'tile_state':(128,16), 'projection_tile':128, 'projection_window':64, 'phase_schema':'r017.gdn.ordered-window/v1'},
-        {'standalone_module':'r017_T_full_p5_w64', 'standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-
-    yield TritonImplementation('tir.gdn_recurrent.r017_split','gdn_recurrent','r017_split',
-        {'tile_state':(128,16),'projection_tile':128,'phase_schema':'r017.gdn.split-ordered/v1'},
-        {'standalone_module':'r017_T_full_p5_split','standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-
-    yield TritonImplementation('tir.gdn_recurrent.r017_split4','gdn_recurrent','r017_split4',
-        {'tile_state':(128,16),'projection_tile':128,'phase_schema':'r017.gdn.split-ordered/v1'},
-        {'standalone_module':'r017_T_full_p5_split4','standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-    yield TritonImplementation('tir.gdn_recurrent.r017_split8','gdn_recurrent','r017_split8',
-        {'tile_state':(128,16),'projection_tile':128,'phase_schema':'r017.gdn.split-ordered/v1'},
-        {'standalone_module':'r017_T_full_p5_split8','standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-
-    yield TritonImplementation('tir.gdn_recurrent.r017_split4lut','gdn_recurrent','r017_split4lut',
-        {'tile_state':(128,16),'projection_tile':128,'phase_schema':'r017.gdn.split-ordered/v1'},
-        {'standalone_module':'r017_T_full_p5_split4lut','standalone_schema':'r004.gdn.standalone/v4'},
-        facts={'internal_grid_barriers':0})
-
-def r004_reference_applicable(node, context, implementation):
-    """Fail closed: no default model, unvalidated plan, or other implementation."""
-    from collections.abc import Mapping
-    from flagmega.rules.ntt.r004_gdn_phase_bindings import (
-        standalone_request, validate_phase_plan,
-    )
-
-    request = standalone_request(context.module)
-    plan = node.attrs.get("phase_plan")
-    if not (
-        implementation.id == R004_REFERENCE_ID
-        and node.op == "nn.gdn_recurrent_core"
-        and isinstance(request, Mapping)
-        and request.get("schema") == "r004.gdn.standalone/v4"
-        and request.get("module") == "r004_C_full_p5_v4"
-        and type(request.get("readonly_layer")) is int
-        and 0 <= request["readonly_layer"] < 48
-        and isinstance(plan, Mapping)
-    ):
+def matches_sm90_direct(node, module):
+    if (node.op != "nn.gdn_recurrent_core" or not isinstance(node.type, TupleType)
+            or not matches_sm90_direct_arithmetic(node.attrs)):
         return False
-    validate_phase_plan(plan)
-    return True
+    state, *inputs = (logical_type(module.node_map[value].type) for value in node.inputs)
+    if not isinstance(state, RefType) or len(inputs) != 8:
+        return False
+    projection = inputs[2]
+    if not isinstance(projection, TensorType) or projection.rank != 2 or not projection.shape[1].is_fixed:
+        return False
+    k = projection.shape[1].fixed_value
+    if k < 256 or k % 256:
+        return False
+    attrs = node.attrs
+    key_heads, value_heads = attrs["num_key_heads"], attrs["num_value_heads"]
+    key_dim, value_dim = attrs["key_head_dim"], attrs["value_head_dim"]
+    lanes = 4
+    if value_dim % lanes:
+        return False
+    from flagmega.codegen.triton.formats import require_block_format_trait
+
+    row_bytes = require_block_format_trait(attrs["b_weight_encoding"]).row_bytes(k)
+    output_width = value_heads * value_dim
+    views = (logical_type(dict(state.fields)["recurrent"]), *inputs, logical_type(node.type.fields[0]))
+    expected = (
+        (VectorType(DType.FLOAT32, (lanes,)), (1, value_heads, key_dim, value_dim // lanes)),
+        (DType.FLOAT32, (1, 2 * key_heads * key_dim + output_width)),
+        (DType.FLOAT32, (1, output_width)),
+        (DType.FLOAT32, (1, k)),
+        (DType.UINT8, (value_heads, row_bytes)),
+        (DType.UINT8, (value_heads, row_bytes)),
+        (DType.FLOAT32, (value_heads,)),
+        (DType.FLOAT32, (value_heads,)),
+        (DType.FLOAT32, (value_dim,)),
+        (DType.FLOAT32, (1, output_width)),
+    )
+    return all(value == tensor_type(dtype, shape) for value, (dtype, shape) in zip(views, expected, strict=True))
+
+
+def matches_sm90_direct_kernel(node, module):
+    """The tuned direct emitters still use their original static storage geometry."""
+    if not matches_sm90_direct(node, module):
+        return False
+    state, *inputs = (logical_type(module.node_map[value].type) for value in node.inputs)
+    views = (logical_type(dict(state.fields)["recurrent"]), *inputs, logical_type(node.type.fields[0]))
+    return all(value == tensor_type(dtype, shape)
+               for value, (dtype, shape) in zip(views, tuple(SM90_DIRECT_VIEWS.values())[:10], strict=True))
+
+
+from . import _legacy_gdn_reference
+
+
+def __getattr__(name):
+    if name in _legacy_gdn_reference.LEGACY_EXPORTS:
+        return getattr(_legacy_gdn_reference, name)
+    raise AttributeError(name)
 
 
 def gdn_state_pipeline_implementations():
@@ -168,5 +202,4 @@ def gdn_sm120_implementations():
 
 
 __all__ = ["gdn_state_pipeline_implementations", "gdn_large_key_implementations",
-           "gdn_scalar_head_gate_implementations", "gdn_sm120_implementations",
-           "r004_reference_implementations", "r004_reference_applicable", "R004_REFERENCE_ID"]
+           "gdn_scalar_head_gate_implementations", "gdn_sm120_implementations", *_legacy_gdn_reference.LEGACY_EXPORTS]

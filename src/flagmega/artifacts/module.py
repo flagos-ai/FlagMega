@@ -13,6 +13,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from flagmega.artifacts.host_staging import (
+    HOST_STAGING_SOURCE_KIND, pack_host_staging, verify_host_staging, verify_host_staging_abi,
+)
 from flagmega.artifacts.manifest import (
     ARTIFACT_SCHEMA,
     module_abi,
@@ -32,7 +35,6 @@ from flagmega.artifacts.program_sources import (
 from flagmega.codegen.triton import render_triton_package
 from flagmega.codegen.triton.diagnostics import dump_schedules
 from flagmega.errors import ArtifactError, IRSchemaError
-from flagmega.importer.checkpoint import Checkpoint
 from flagmega.ir import (
     IRModule,
     KernelDefinition,
@@ -46,6 +48,7 @@ from flagmega.ir.model import _to_data
 
 if TYPE_CHECKING:
     from flagmega.diagnostics import Dumper
+    from flagmega.importer.checkpoint import Checkpoint
 
 
 ARTIFACT_VERSION = 2
@@ -129,6 +132,9 @@ def write_artifact(
         raise ArtifactError(
             "Executable artifacts with readonly-data buffers require a checkpoint to materialize rdata; "
             "pass --checkpoint when compiling or resuming edited Python IR.")
+    if (emit_executable and checkpoint is None and
+            (module.metadata.get("host_staging_tables") is not None or module.metadata.get("ple_layer_ids"))):
+        raise ArtifactError("Executable artifacts with host staging require a checkpoint to snapshot lookup tables.")
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=expert_bank_pins is None)
     bank = None if plan is None else plan.expert_bank
@@ -143,6 +149,10 @@ def write_artifact(
             pins=expert_bank_pins)
     elif expert_bank_manifest is not None or expert_bank_grid is not None or expert_bank_pins is not None:
         raise ArtifactError("Expert bank assets require an executable with a typed expert bank plan.")
+    host_staging, host_staging_sections = (
+        pack_host_staging(module, checkpoint, destination, require_reflink=require_reflink)
+        if emit_executable and checkpoint is not None else (None, [])
+    )
     ir_dir = destination / "ir"
     ir_dir.mkdir(exist_ok=True)
     # IR and source emission read immutable compiler objects; packing writes
@@ -238,7 +248,7 @@ def write_artifact(
         "stage": module.stage,
         "semantic_hash": module.semantic_hash,
         "abi": module_abi(module),
-        "sections": [section.to_data() for section in (*sections, *bank_sections)],
+        "sections": [section.to_data() for section in (*sections, *bank_sections, *host_staging_sections)],
         "final_ir": str(final_ir.relative_to(destination)),
         "final_text": str(final_ir.with_suffix(companion_suffix(module)).relative_to(destination)),
         "selections": [record.to_data() for record in module.selections],
@@ -250,6 +260,7 @@ def write_artifact(
             "sha256": rdata["sha256"],
             "digest_kind": rdata.get("digest_kind", "sha256"),
         },
+        **({"host_staging": host_staging} if host_staging is not None else {}),
         **({"expert_bank": bank_descriptor} if bank_descriptor is not None else {}),
         "codegen": codegen,
         # Stated even for a compiler_ir artifact: "which backend would emit
@@ -385,9 +396,9 @@ def load_artifact(
 ) -> tuple[dict[str, object], IRModule]:
     """Load and verify an artifact's manifest, sections and IR.
 
-    ``verify_rdata_payload=False`` defers the rdata and expert image payload
-    digests to the runtime that installs those bytes. Expert tables and every
-    metadata and contract check still run. Leave it enabled for artifact audits.
+    ``verify_rdata_payload=False`` defers rdata, expert image, and host staging
+    payload digests to the runtime. Expert tables and every metadata and
+    contract check still run. Leave it enabled for artifact audits.
     """
 
     artifact = Path(path).resolve()
@@ -404,6 +415,8 @@ def load_artifact(
     if version == 1:
         if expert_bank_pins is not None:
             raise ArtifactError("Expert bank run pins require a typed expert bank artifact.")
+        if "host_staging" in manifest:
+            raise ArtifactError("Host staging source sections require a v2 artifact.")
         return _load_legacy_v1(
             artifact, manifest, verify_rdata_payload=verify_rdata_payload
         )
@@ -418,8 +431,13 @@ def load_artifact(
         else frozenset()
     )
     bank_section_names = {section.name for section in sections if section.name.startswith("expert_bank.")}
-    verify_sections(artifact, sections, defer_hashes=deferred_hashes | bank_section_names)
+    host_section_names = {section.name for section in sections if section.kind == HOST_STAGING_SOURCE_KIND}
+    verify_sections(artifact, sections, defer_hashes=deferred_hashes | bank_section_names | host_section_names)
     by_name = section_map(sections)
+    host_staging = manifest.get("host_staging")
+    if "host_staging" in manifest and (host_staging is None or manifest.get("status") != "executable"):
+        raise ArtifactError("Host staging requires a descriptor on an executable artifact.")
+    verify_host_staging(artifact, host_staging, by_name, verify_payload=verify_rdata_payload)
     required = {"ir.python": "ir.python/v1", "ir.text": "ir.text/v1"}
     if rdata_descriptor is not None:
         if not isinstance(rdata_descriptor, Mapping):
@@ -445,6 +463,8 @@ def load_artifact(
         raise ArtifactError("Artifact final_text does not identify the ir.text section.")
     module = _load_ir(resolve_artifact_path(artifact, by_name["ir.python"].path))
     _verify_manifest_module_contract(manifest, module)
+    if host_staging is not None:
+        verify_host_staging_abi(module, host_staging)
     bank_descriptor = manifest.get("expert_bank")
     bank_request = module.metadata.get("expert_bank")
     if bank_request is not None and manifest["status"] == "executable":

@@ -330,12 +330,11 @@ def make_pair_lut(tid):
     return LUT
 
 @tr.jit
-def packets_cached_tables(word):
-    word = gpu.set_layout(word,E)
-    t0=gpu.set_layout(tl.full((4,32),0xbfad9881,tl.uint32),E)
-    t1=gpu.set_layout(tl.full((4,32),0xf6eaddcf,tl.uint32),E)
-    t2=gpu.set_layout(tl.full((4,32),0x26190d01,tl.uint32),E)
-    t3=gpu.set_layout(tl.full((4,32),0x71594535,tl.uint32),E)
+def iq4_xs_packets(word):
+    t0 = tl.full((), 0xbfad9881, tl.uint32)
+    t1 = tl.full((), 0xf6eaddcf, tl.uint32)
+    t2 = tl.full((), 0x26190d01, tl.uint32)
+    t3 = tl.full((), 0x71594535, tl.uint32)
     a,b = tl.inline_asm_elementwise('''{
 .reg .b32 sel,idx,lo,hi,t0,t1;
 shr.u32 idx,$2,16;
@@ -349,4 +348,9 @@ and.b32 hi,idx,0x7777; prmt.b32 hi,$5,$6,hi;
 prmt.b32 t1,lo,hi,sel;
 prmt.b32 $0,t0,t1,0x6420; prmt.b32 $1,t0,t1,0x7531;
 }''', constraints='=r,=r,r,r,r,r,r',args=[word,t0,t1,t2,t3],dtype=(tl.int32,tl.int32),is_pure=True,pack=1)
-    return gpu.set_layout(a,E),gpu.set_layout(b,E)
+    return a, b
+
+
+@tr.jit
+def packets_cached_tables(word):
+    return iq4_xs_packets(gpu.set_layout(word, E))

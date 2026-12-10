@@ -936,6 +936,7 @@ _LOGITS_TOKEN_STATE_KINDS = (
     "logits_token_state",
     "composite_logits_token_state",
     "qwen4_logits_token_state",
+    "host_staged_logits_token_state",
 )
 
 

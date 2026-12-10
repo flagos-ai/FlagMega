@@ -1,66 +1,151 @@
 # flagmega-kernel: block_fp8/simt platform=generic
+{% if render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | selectattr("iq4_schedule", "defined") | list %}
+from flagmega.codegen.triton.iq4_xs_dp4a import iq4_xs_dp4a_rows as _flagmega_iq4_xs_dp4a_rows
+{% if render_calls | selectattr("fused_collapse", "defined") | list %}
+from flagmega.codegen.triton.iq4_xs_dp4a import _flagmega_iq4_k256_collapse_fp32
+{% endif %}
+{% endif %}
 {% set block_fp8_variant = "simt" %}
+{% set iq4_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | selectattr("iq4_xs_dp4a", "defined") | list %}
+{% if iq4_calls | rejectattr("iq4_xs_dp4a_v2", "defined") | rejectattr("iq4_schedule", "defined") | list %}
+{% include "kernels/block_fp8/_iq4_xs_dp4a.py.jinja" %}
+{% endif %}
+{% if iq4_calls | selectattr("iq4_xs_dp4a_v2", "defined") | list %}
+{% include "kernels/block_fp8/_iq4_xs_dp4a_v2.py.jinja" %}
+{% endif %}
 {% include "kernels/_activation_quantization.py.jinja" %}
+{% if render_calls | default(()) | selectattr("q6_k_dp4a_prequantized", "defined") | list %}
+{% include "kernels/block_fp8/_q6_k_dp4a_q8.py.jinja" %}
+{% endif %}
 {% if render_calls | default(()) | selectattr("q6_k_dp4a", "defined") | list %}
 {% include "kernels/block_fp8/_q6_k_dp4a.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q5_k_dp4a", "defined") | list
-      or render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list %}
+      or render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list
+      or render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list
+      or render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
 {% include "kernels/block_fp8/_q5_k_dp4a.py.jinja" %}
 {% endif %}
-{% if render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list %}
+{% if render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list
+      or render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list
+      or render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
 {% include "kernels/block_fp8/_q5_k_dp4a_v2.py.jinja" %}
+{% endif %}
+{% if render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list %}
+{% include "kernels/block_fp8/_q5_k_dp4a_v3.py.jinja" %}
+{% endif %}
+{% if render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
+{% include "kernels/block_fp8/_q5_k_dp4a_v4.py.jinja" %}
 {% endif %}
 from flagmega.codegen.triton.ggml_quantization import q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
 from flagmega.codegen.triton.ggml_quantization import q8_1_quantize as _flagmega_ggml_q8_1_quantize
 
-@triton.jit
-def _flagmega_iq4_xs_linear_local_tile(
-    source, weight, destination, weight_row_offsets, destination_offsets,
-    n_mask, K: tl.constexpr, Q8_1: tl.constexpr = False, Q8_1_FP32: tl.constexpr = False,
-):
-    """IQ4_XS GEMV over packed GGML bytes; storage stays quantized."""
-    weight_u8 = weight.to(tl.pointer_type(tl.uint8))
-    weight_f16 = weight.to(tl.pointer_type(tl.float16))
-    weight_u16 = weight.to(tl.pointer_type(tl.uint16))
-    accumulator = tl.zeros(({{ tn }},), tl.float32)
-    for k_start in tl.range(0, K, 128):
-        k = k_start + tl.arange(0, 128)
-        k_mask = k < K
-        block = k // 256
-        inside = k % 256
-        group = inside // 32
-        lane = inside % 32
-        byte_index = lane % 16
-        nibble = lane // 16
-        block_base = weight_row_offsets[:, None] + block[None, :] * 136
-        active = n_mask[:, None] & k_mask[None, :]
-        scale_l = tl.load(weight_u8 + block_base + 4 + group[None, :] // 2, mask=active, other=0)
-        scale_h = tl.load(weight_u16 + (block_base + 2) // 2, mask=active, other=0)
-        scale_code = ((scale_l >> ((group[None, :] % 2) * 4)) & 0xF) | (((scale_h >> (group[None, :] * 2)) & 0x3) * 16)
-        scale = scale_code.to(tl.float32) - 32.0
-        delta = tl.load(weight_f16 + block_base // 2, mask=active, other=0.0).to(tl.float32)
-        packed = tl.load(weight_u8 + block_base + 8 + group[None, :] * 16 + byte_index[None, :], mask=active, other=0)
-        code = tl.where(nibble[None, :] == 0, packed & 0xF, packed >> 4)
-        code_value = tl.where(code == 0, -127.0, tl.where(code == 1, -104.0, tl.where(code == 2, -83.0, tl.where(code == 3, -65.0, tl.where(code == 4, -49.0, tl.where(code == 5, -35.0, tl.where(code == 6, -22.0, tl.where(code == 7, -10.0, tl.where(code == 8, 1.0, tl.where(code == 9, 13.0, tl.where(code == 10, 25.0, tl.where(code == 11, 38.0, tl.where(code == 12, 53.0, tl.where(code == 13, 69.0, tl.where(code == 14, 89.0, 113.0)))))))))))))))
-        source_value = tl.load(source + k, mask=k_mask, other=0.0).to(tl.float32)
-        if Q8_1:
-            source_value = _flagmega_ggml_q8_1_dequantize(source_value, 128, Q8_1_FP32)
-        accumulator += tl.sum(delta * scale * code_value * source_value[None, :], axis=1)
-    tl.store(destination + destination_offsets, accumulator.to(destination.dtype.element_ty), mask=n_mask)
+{% set use_native_tle = platform | default("") == "nvidia" and use_tle | default(false) %}
+{% set warps = num_warps | default(4) %}
+{% set use_iq4_tle = use_native_tle and warps >= 4 and warps % 4 == 0 %}
+{% include "kernels/block_fp8/_iq4_xs_simt.py.jinja" %}
+
+{% set q45_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | selectattr("weight_encoding", "in", ("Q4_K", "Q5_K")) | list %}
+{% set use_q45_tle = use_native_tle and warps in (4, 8) and q45_calls %}
+{% if use_q45_tle %}
+from triton.language.extra import libdevice
+
+{# Each warp contains all 32 K values for each of its rows. #}
+{% if warps == 4 %}
+_flagmega_q45_tile32_layout = tl.constexpr(tle.gpu.BlockEncoding([1, 4], [4, 8], [4, 1], [1, 0]))
+{% else %}
+_flagmega_q45_tile32_layout = tl.constexpr(tle.gpu.BlockEncoding([1, 2], [2, 16], [8, 1], [1, 0]))
+{% endif %}
+_flagmega_q45_row_layout = tl.constexpr(tle.gpu.SlicedEncoding(1, _flagmega_q45_tile32_layout.value))
+_flagmega_q45_k32_layout = tl.constexpr(tle.gpu.SlicedEncoding(0, _flagmega_q45_tile32_layout.value))
+{% endif %}
 
 @triton.jit
 def _flagmega_q4_q5_k_linear_local_tile(
     source, weight, destination, weight_row_offsets, destination_offsets,
     n_mask, K: tl.constexpr, Q5: tl.constexpr, Q8_1: tl.constexpr = False, Q8_1_FP32: tl.constexpr = False,
-    Q8_1_DS4: tl.constexpr = False,
+    Q8_1_DS4: tl.constexpr = False, TN: tl.constexpr = {{ tn | default(16) }},
 ):
     """GEMV over packed Q4_K or Q5_K super-blocks."""
     block_bytes: tl.constexpr = 176 if Q5 else 144
     low_offset: tl.constexpr = 48 if Q5 else 16
     weight_u8 = weight.to(tl.pointer_type(tl.uint8))
     weight_f16 = weight.to(tl.pointer_type(tl.float16))
-    accumulator = tl.zeros(({{ tn }},), tl.float32)
+{% if use_q45_tle %}
+    if TN <= 16:
+        weight_row_offsets = tle.gpu.set_layout(weight_row_offsets, _flagmega_q45_row_layout)
+        destination_offsets = tle.gpu.set_layout(destination_offsets, _flagmega_q45_row_layout)
+        n_mask = tle.gpu.set_layout(n_mask, _flagmega_q45_row_layout)
+        accumulator = tle.gpu.set_layout(tl.zeros((TN,), tl.float32), _flagmega_q45_row_layout)
+        lane = tle.gpu.set_layout(tl.arange(0, 32), _flagmega_q45_k32_layout)
+        for k_start in tl.range(0, K, 128):
+            strip_sum = tle.gpu.set_layout(tl.zeros((TN,), tl.float32), _flagmega_q45_row_layout)
+            for sub in tl.static_range(4):
+                k_sub = k_start + sub * 32
+                group = (k_sub % 256) // 32
+                k = k_sub + lane
+                km = k < K
+                row_active = n_mask & (k_sub < K)
+                base = weight_row_offsets + (k_sub // 256) * block_bytes
+                d = tle.gpu.set_layout(
+                    tl.load(weight_f16 + base // 2, mask=row_active, other=0.0), _flagmega_q45_row_layout,
+                ).to(tl.float32)
+                dmin = tle.gpu.set_layout(
+                    tl.load(weight_f16 + (base + 2) // 2, mask=row_active, other=0.0), _flagmega_q45_row_layout,
+                ).to(tl.float32)
+                scales = weight_u8 + base + 4 + group % 4
+                s0 = tle.gpu.set_layout(tl.load(scales, mask=row_active, other=0), _flagmega_q45_row_layout)
+                s1 = tle.gpu.set_layout(tl.load(scales + 4, mask=row_active, other=0), _flagmega_q45_row_layout)
+                s2 = tle.gpu.set_layout(tl.load(scales + 8, mask=row_active, other=0), _flagmega_q45_row_layout)
+                sc = tl.where(group < 4, s0 & 0x3F, (s2 & 0xF) | ((s0 >> 2) & 0x30))
+                mn = tl.where(group < 4, s1 & 0x3F, (s2 >> 4) | ((s1 >> 2) & 0x30))
+                weight_scale = d * sc.to(tl.float32)
+                weight_min = dmin * mn.to(tl.float32)
+
+                active = n_mask[:, None] & km[None, :]
+                packed = tle.gpu.set_layout(
+                    tl.load(weight_u8 + base[:, None] + low_offset + (group // 2) * 32 + lane[None, :],
+                            mask=active, other=0), _flagmega_q45_tile32_layout,
+                )
+                code = tl.where(group % 2 == 0, packed & 0xF, packed >> 4)
+                if Q5:
+                    high = tle.gpu.set_layout(
+                        tl.load(weight_u8 + base[:, None] + 16 + lane[None, :], mask=active, other=0),
+                        _flagmega_q45_tile32_layout,
+                    )
+                    code |= ((high >> group) & 1) << 4
+                x = tle.gpu.set_layout(tl.load(source + k, mask=km, other=0.0), _flagmega_q45_k32_layout)
+                x = x.to(tl.float32)
+                if Q8_1_FP32 or Q8_1_DS4:
+                    maximum = tl.max(tl.abs(x), axis=0)
+                    inverse = tl.div_rn(127.0, tl.where(maximum > 0.0, maximum, 1.0))
+                    act_scale = tl.where(maximum > 0.0, tl.div_rn(1.0, inverse), 0.0)
+                    codes = libdevice.round(x * inverse).to(tl.int32)
+                    group_sum = tl.sum(codes, axis=0).to(tl.float32) * act_scale
+                    if Q8_1_DS4:
+                        # DS4 rounds the two header fields independently to FP16.
+                        act_scale = act_scale.to(tl.float16).to(tl.float32)
+                        group_sum = group_sum.to(tl.float16).to(tl.float32)
+                    dot = tl.sum(code.to(tl.int32) * codes[None, :], axis=1)
+                    contribution = weight_scale * (dot.to(tl.float32) * act_scale) - weight_min * group_sum
+                else:
+                    if Q8_1:
+                        maximum = tl.max(tl.abs(x), axis=0)
+                        act_scale = maximum * (1.0 / 127.0)
+                        normalized = x / tl.where(act_scale > 0.0, act_scale, 1.0)
+                        x = libdevice.round(normalized) * act_scale.to(tl.float16).to(tl.float32)
+                    products = (weight_scale[:, None] * code.to(tl.float32) - weight_min[:, None]) * x[None, :]
+                    contribution = tl.sum(products, axis=1)
+                if sub % 2 == 0:
+                    first_in_pair = contribution
+                else:
+                    strip_sum += first_in_pair + contribution
+            accumulator += strip_sum
+        tl.store(destination + destination_offsets, accumulator.to(destination.dtype.element_ty), mask=n_mask)
+    else:
+{% endif %}
+{% filter indent(4 if use_q45_tle else 0, first=True) %}
+    accumulator = tl.zeros((TN,), tl.float32)
     for k_start in tl.range(0, K, 128):
         k = k_start + tl.arange(0, 128)
         km = k < K
@@ -90,15 +175,15 @@ def _flagmega_q4_q5_k_linear_local_tile(
             # activation scale, independently of the integer dot product.
             codes, scale = _flagmega_ggml_q8_1_quantize(source_value, 128, True)
             codes = codes.to(tl.int32)
-            weights = tl.reshape(code.to(tl.int32), ({{ tn }}, 4, 32))
+            weights = tl.reshape(code.to(tl.int32), (TN, 4, 32))
             dot = tl.sum(weights * codes[None, :, :], axis=2)
             group_sum = tl.sum(codes, axis=1).to(tl.float32) * scale
             if Q8_1_DS4:
                 # DS4 rounds the two header fields independently to FP16.
                 scale = scale.to(tl.float16).to(tl.float32)
                 group_sum = group_sum.to(tl.float16).to(tl.float32)
-            weight_scale = tl.max(tl.reshape(d * sc, ({{ tn }}, 4, 32)), axis=2)
-            weight_min = tl.max(tl.reshape(dmin * mn, ({{ tn }}, 4, 32)), axis=2)
+            weight_scale = tl.max(tl.reshape(d * sc, (TN, 4, 32)), axis=2)
+            weight_min = tl.max(tl.reshape(dmin * mn, (TN, 4, 32)), axis=2)
             accumulator += tl.sum(weight_scale * (dot.to(tl.float32) * scale[None, :])
                                   - weight_min * group_sum[None, :], axis=1)
         else:
@@ -106,6 +191,8 @@ def _flagmega_q4_q5_k_linear_local_tile(
                 source_value = _flagmega_ggml_q8_1_dequantize(source_value, 128)
             accumulator += tl.sum((d * sc * code.to(tl.float32) - dmin * mn) * source_value[None, :], axis=1)
     tl.store(destination + destination_offsets, accumulator.to(destination.dtype.element_ty), mask=n_mask)
+{% endfilter %}
+
 
 @triton.jit
 def _flagmega_q4_k_linear_local_tile(
@@ -218,7 +305,7 @@ def _flagmega_q6_k_linear_local_tile(
         accumulator += tl.sum(((delta * scale) * (code.to(tl.float32) - 32.0)) * value[None, :], axis=1)
     tl.store(destination + destination_offsets, accumulator, mask=n_mask)
 
-{% if tasks_per_owner | default(1) > 1 and render_calls | selectattr("weight_encoding", "equalto", "Q6_K") | list %}
+{% if tasks_per_owner | default(1) > 1 and render_calls | selectattr("weight_encoding", "defined") | selectattr("weight_encoding", "equalto", "Q6_K") | list %}
 @triton.jit
 def _flagmega_q6_k_load_words(weight_u32, byte_offsets, active):
     index = byte_offsets // 4

@@ -211,6 +211,9 @@ class PreparedKernel:
                 _allocation._allocator.reset(token)
 
 
+_BASE_PREPARED_LAUNCH = PreparedKernel.launch
+
+
 def _compiled_pointer_alignments(compiled, arguments):
     """Retain actual JIT pointer facts, without inferring them from dtype lanes.
 

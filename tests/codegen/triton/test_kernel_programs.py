@@ -386,3 +386,18 @@ def test_device_programs_keep_packed_mma_layouts_private(tmp_path):
             assert all(bool((v[:16] == -123).all() & (v[-16:] == -123).all()) for v in stores)
     finally:
         runtime.close()
+
+
+def test_single_cta_projects_grid_hazards_to_block_barriers():
+    from flagmega.codegen.triton.kernel_programs import _single_cta_barriers
+
+    grid = {"kind": "barrier", "scope": "grid", "axis_group_key": "x"}
+    device = {"kind": "barrier", "scope": "device"}
+    call = {"kind": "tir.kernel_call", "barrier_before": True, "barrier_scope": "grid"}
+    loop = {"kind": "loop", "events": [grid, device, call]}
+    assert _single_cta_barriers([loop]) == [{"kind": "loop", "events": [
+        {"kind": "barrier", "scope": "block"},
+        device,
+        {**call, "barrier_scope": "block"},
+    ]}]
+    assert grid["scope"] == call["barrier_scope"] == "grid"

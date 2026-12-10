@@ -3,7 +3,6 @@
 """Form execution programs from edited IR, before allocation and scheduling."""
 from collections.abc import Mapping
 from dataclasses import replace
-from math import prod
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, TupleType, local_tensor_type
@@ -13,70 +12,55 @@ from flagmega.ir.execution_mesh import (
     node_execution_mesh, placement_for_execution_mesh,
 )
 from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.launch_geometry import is_register_budget
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 
 def _tile_one_owner_programs(module, target, kernels):
-    """Cut independent GEMVs and whole-head recurrence before memory planning."""
-    from flagmega.codegen.triton.candidates import gdn_head_cta
-    from flagmega.codegen.triton.kernel_programs import native_gemv_task_geometry, q8_k256_tile
-    from flagmega.ir.program_execution import ProgramExecution, ProgramInvocation
+    """Cut independent task programs before memory planning."""
+    from flagmega.ir.program_execution import FunctionProgramExecution, ProgramExecution, ProgramInvocation
     from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-    from flagmega.ir.types.data_type import DType, VectorType
 
     requests = module.metadata['kernel_program_partition']
     structured = 'kernel_program_execution' in module.metadata
-    native_bank = (getattr(target, 'codegen_architecture', None) == 'sm120'
-                   and module.metadata.get('expert_bank') is not None)
     has_dependencies = any('depends_on' in req for req in requests)
-    if (module.metadata.get('tokens_per_call') != 1
-            or (has_dependencies and any(
-                tuple(req.get('depends_on', (None,))) != (() if i == 0 else (requests[i - 1]['symbol'],))
-                for i, req in enumerate(requests)))):
+    if has_dependencies and any(
+            tuple(req.get('depends_on', (None,))) != (() if i == 0 else (requests[i - 1]['symbol'],))
+            for i, req in enumerate(requests)):
         return module
+    catalog = getattr(target, 'triton_implementation_model', None)
+    catalog = catalog() if callable(catalog) else catalog
+    if catalog is None:
+        return module
+    machine = getattr(target, 'machine', None)
+    capability = getattr(machine, 'capability', None)
+    topology = getattr(machine, 'topology', None)
     tasks = {}
-    recurrence_symbols = {}
+    phased = False
+    by_id = {node.id: node for node in kernels}
     vectorized = set()
-    q8_schedule = module.metadata.get("q8_schedule", {})
+    q8_requested = module.metadata.get('q8_schedule', {}).get('requested') == 'vectorized'
     for node in kernels:
         dispatch = kernel_dispatch_for_call(module, module.node_map[node.id])
-        if (native_bank and dispatch is not None
-                and dispatch.microkernel.implementation == gdn_head_cta.SM120_IMPLEMENTATION.id):
-            tasks[node.id] = (gdn_head_cta.VALUE_HEADS, dispatch.resolved_parameters['num_warps'])
-            recurrence_symbols[node.id] = node.metadata.get('kernel_program_symbol', f'{node.id}_head_cta')
+        if dispatch is None or dispatch.microkernel is None:
             continue
-        if dispatch is None or dispatch.microkernel.family != 'block_fp8' or dispatch.microkernel.variant != 'simt':
+        implementation = catalog.implementation(dispatch.microkernel.implementation)
+        if implementation is None:
             continue
-        if node.metadata.get('kernel_program_kind') not in (None, 'ordinary'):
-            continue
-        result = local_tensor_type(node.type) if isinstance(node.type, DistributedType) else node.type
-        if len(result.shape) != 2 or any(not dim.is_fixed for dim in result.shape):
-            continue
-        rows, width = (dim.fixed_value for dim in result.shape)
-        width *= prod(dispatch.semantic_attrs.get('output_lanes', ()))
-        encoding = dispatch.semantic_attrs.get('weight_encoding')
-        if not native_bank and encoding not in ('Q6_K', 'Q5_K'):
-            continue
-        k = None
-        if encoding == "Q8_0" and q8_schedule.get("requested") == "vectorized":
-            value = module.node_map[node.inputs[0]].type
-            if isinstance(value, DistributedType):
-                value = local_tensor_type(value)
-            output_dtype = result.dtype.elem_type if isinstance(result.dtype, VectorType) else result.dtype
-            if (len(value.shape) == 2 and all(d.is_fixed for d in value.shape)
-                    and value.shape[0].fixed_value == 1
-                    and value.dtype in (DType.BFLOAT16, DType.FLOAT32)
-                    and output_dtype in (DType.BFLOAT16, DType.FLOAT32)):
-                k = value.shape[1].fixed_value
-        tile = q8_k256_tile(width, k) if rows == 1 else None
-        params = dispatch.resolved_parameters
-        geometry = native_gemv_task_geometry(encoding, rows, width, params['tile_n'],
-                                             q8_k=k if tile is not None else None,
-                                             q5_tile=params.get('dp4a_tile_n'),
-                                             q5_warps=params.get('dp4a_warps'))
-        if geometry is not None and node.metadata.get('kernel_num_warps', geometry[1]) == geometry[1]:
-            tasks[node.id] = geometry
-            if tile is not None:
+        q8_vectorized = q8_requested and dispatch.semantic_attrs.get('weight_encoding') == 'Q8_0'
+        cut = implementation.plan_task_launch(
+            semantic_attrs=dispatch.semantic_attrs, resolved_parameters=dispatch.resolved_parameters,
+            result_type=node.type, input_types=tuple(module.node_map[value].type for value in node.inputs),
+            capability=capability, topology=topology, requested_warps=node.metadata.get('kernel_num_warps'),
+            q8_vectorized=q8_vectorized, workspaces=dispatch.workspaces,
+        )
+        if cut is not None and (cut.symbol_kind in ('recurrent', 'q8_prepare')
+                                or node.metadata.get('kernel_program_kind') in (None, 'ordinary')):
+            tasks[node.id] = cut
+            phased |= (implementation.facts.get('phased_whole_head') is True
+                       or implementation.facts.get('phased_qsa') is True
+                       or cut.symbol_kind == 'greedy_sample')
+            if q8_vectorized:
                 vectorized.add(node.id)
     if not tasks:
         return module
@@ -87,7 +71,7 @@ def _tile_one_owner_programs(module, target, kernels):
     changed = False
     for request in requests:
         calls = tuple(request['calls'])
-        tiled_calls = {call for call in calls if call in tasks and request['num_warps'] in (4, tasks[call][1])}
+        tiled_calls = {call for call in calls if call in tasks and request['num_warps'] in (4, tasks[call].num_warps)}
         if ('tasks_per_owner' in request or 'launch_recipe' in request
                 or tuple(request.get('grid', ())) != (1, 1, 1)
                 or request.get('requires_grid_wide_sync') is not None
@@ -110,21 +94,23 @@ def _tile_one_owner_programs(module, target, kernels):
                 continue
             if start < index:
                 programs.append(dict(request, symbol=f"{request['symbol']}_part_{start}", calls=calls[start:index]))
-            task_count, warps = tasks[call]
-            symbol = f"{request['symbol']}_gemv_{index}"
-            call_fields = {**mesh_fields, **({'requires_grid_wide_sync': False} if structured else {})}
-            if call in recurrence_symbols:
-                symbol = recurrence_symbols[call]
-                call_fields = {**mesh_fields, 'requires_grid_wide_sync': False}
-            compile_fields = (
-                {'maxnreg': 64}
-                if not native_bank and getattr(target, 'codegen_architecture', None) == 'sm90'
-                and 'maxnreg' not in request
-                else {}
-            )
+            cut = tasks[call]
+            node = by_id[call]
+            suffix = 'gemv' if cut.symbol_kind == 'prepared_gemv' else cut.symbol_kind
+            symbol = f"{request['symbol']}_{suffix}_{index}"
+            call_fields = dict(mesh_fields)
+            if structured or cut.symbol_kind != 'gemv' or cut.requires_grid_wide_sync:
+                call_fields['requires_grid_wide_sync'] = cut.requires_grid_wide_sync
+            cap = cut.default_maxnreg
+            if cut.symbol_kind == 'recurrent':
+                symbol = node.metadata.get('kernel_program_symbol') or symbol
+                cap = node.metadata.get('kernel_maxnreg', cap)
+            elif cut.symbol_kind == 'greedy_sample' and len(calls) == 1:
+                symbol = request['symbol']
+            compile_fields = {'maxnreg': cap} if cap is not None and 'maxnreg' not in request else {}
             programs.append(dict(request, symbol=symbol, calls=(call,),
-                                 grid=(task_count, 1, 1), num_warps=warps, tasks_per_owner=task_count,
-                                 **call_fields, **compile_fields))
+                                 grid=(cut.task_count, 1, 1), num_warps=cut.num_warps,
+                                 tasks_per_owner=cut.task_count, **call_fields, **compile_fields))
             if call in vectorized:
                 vectorized_calls.append(call)
             start = index + 1
@@ -141,6 +127,15 @@ def _tile_one_owner_programs(module, target, kernels):
                 replacements.get(step.symbol, (step,)) if isinstance(step, ProgramInvocation) else (step,)
             ))) for function in plan.functions)
         metadata['kernel_program_execution'] = replace(plan, functions=functions).to_data()
+    elif phased:
+        # A serial root partition needs the structured ABI for phased device launches.
+        for program in programs:
+            program.pop('depends_on', None)
+            program['function'] = module.entry
+        steps = tuple(ProgramInvocation(program['symbol']) for program in programs)
+        metadata['kernel_program_execution'] = ProgramExecution(
+            module.entry, (FunctionProgramExecution(module.entry, steps),)
+        ).to_data()
     else:
         for index, program in enumerate(programs):
             program['depends_on'] = () if index == 0 else (programs[index - 1]['symbol'],)
@@ -206,17 +201,25 @@ def _execution_policy(module, node, default):
                 mesh = ExecutionMesh.fixed(shape)
     kind = KernelProgramKind(node.metadata.get('kernel_program_kind', module.metadata.get('kernel_program_kind',
         'ordinary' if mesh.kind is ExecutionMeshKind.DYNAMIC else 'persistent')))
-    warps = node.metadata.get('kernel_num_warps')
-    if warps is not None and (type(warps) is not int or warps not in (1, 2, 4, 8, 16, 32)):
-        raise IRVerificationError('kernel_num_warps must be a supported positive power of two.',
-                                  stage=module.stage, node_id=node.id)
-    maxnreg = node.metadata.get('kernel_maxnreg')
-    if maxnreg is not None and (type(maxnreg) is not int or maxnreg < 8 or maxnreg > 256 or maxnreg % 8):
-        raise IRVerificationError('kernel_maxnreg must be a multiple of eight in [8, 256].',
-                                  stage=module.stage, node_id=node.id)
     from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
     dispatch = kernel_dispatch_for_call(module, node)
     parameters = dispatch.parameters if dispatch is not None else node.attrs.get('parameters', {})
+    standalone_geometry = parameters.get('family') in (
+        'routed_bank_gate_up', 'swiglu_block_scaled_matmul', 'gated_residual_inject',
+    )
+    phased_qsa = dispatch is not None and dispatch.facts.get('phased_qsa') is True
+    default_warps = parameters.get('compute_num_warps') if standalone_geometry or phased_qsa else None
+    warps = node.metadata.get('kernel_num_warps', default_warps)
+    if warps is not None and (type(warps) is not int or warps not in (1, 2, 4, 8, 16, 32)):
+        raise IRVerificationError('kernel_num_warps must be a supported positive power of two.',
+                                  stage=module.stage, node_id=node.id)
+    # Task-cut register caps apply after grouping. The direct bank kernel
+    # already has an independent program when its execution policy is formed.
+    default_maxnreg = dispatch.facts.get('default_maxnreg') if standalone_geometry and dispatch is not None else None
+    maxnreg = node.metadata.get('kernel_maxnreg', default_maxnreg)
+    if maxnreg is not None and not is_register_budget(maxnreg):
+        raise IRVerificationError('kernel_maxnreg must be 255 or a multiple of eight in [8, 256].',
+                                  stage=module.stage, node_id=node.id)
     if parameters.get('variant') == 'warp_row_v1':
         if mesh.kind is not ExecutionMeshKind.DYNAMIC or kind is not KernelProgramKind.ORDINARY:
             raise IRVerificationError('warp_row_v1 requires an ordinary dynamic execution mesh.',
@@ -317,18 +320,17 @@ def plan_execution_programs(module, target, kernels):
         recipe = selected_task_recipe(nodes[0]) if mesh.kind is ExecutionMeshKind.DYNAMIC else None
         symbol = f'flagmega_{module.entry}_program_{len(programs)}'
         maxnreg = group['key'][3]
-        if maxnreg is None and module.metadata.get('r004_native_model_request') is not None:
-            from flagmega.rules.ntt.r004_native_model import native_model_request
-            from flagmega.ir.ops.math._iq4_q8 import OPS
-            from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-            native_model_request(module)
-            # Q8 entries carry their already qualified 80/96/104 options.
-            # Every ordinary neighbour keeps the frozen cap80 after rebuild.
-            dispatches = (kernel_dispatch_for_call(module,n) for n in nodes)
-            q8 = any((d.parameters if d is not None else n.attrs.get('parameters', {})).get('family')
-                     in OPS.values() for n,d in zip(nodes,dispatches,strict=True))
-            if not q8:
-                maxnreg = 80
+        if maxnreg is None and mesh.kind is ExecutionMeshKind.DYNAMIC and len(nodes) == 1:
+            if nodes[0].op == 'tir.kernel':
+                maxnreg = nodes[0].attrs.get('parameters', {}).get('maxnreg')
+            else:
+                from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+                dispatch = kernel_dispatch_for_call(module, nodes[0])
+                if dispatch is not None:
+                    maxnreg = dispatch.resolved_parameters.get('maxnreg')
+        if maxnreg is None:
+            from flagmega.codegen.triton.tir_package import inherited_program_register_cap
+            maxnreg = inherited_program_register_cap(module, nodes)
         from flagmega.rules.ntt.mtp4_gdn_cooperative import cooperative_program_options
         cooperative = cooperative_program_options(module, function, nodes)
         symbol = cooperative.get('symbol', symbol)

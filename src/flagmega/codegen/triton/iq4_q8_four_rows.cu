@@ -43,11 +43,11 @@ __device__ __forceinline__ float glu(float gate,float up) {
 template<int T,int K,int C,bool G>
 __device__ __forceinline__ void consumer(
     const unsigned *__restrict__ W,const unsigned *__restrict__ U,
-    const unsigned *__restrict__ Q,void *Y,void *Z,int N,int mode,int f32,int grid) {
+    const unsigned *__restrict__ Q,void *Y,void *Z,int N,int mode,int f32,int grid,int tile) {
     __shared__ float partial[C][T][G?2:1][128];
     const int tid=threadIdx.x, warp=tid/32,lane=tid%32,g=tid%8;
     for(int rowit=0;rowit<(N+grid*C-1)/(grid*C);++rowit) {
-        const int rowbase=(blockIdx.x+rowit*grid)*C;
+        const int rowbase=(tile+rowit*grid)*C;
         float p[C][T]={},u[C][T]={};
         // Inline the bounded future-column prefetch; no polling producer warp.
         if constexpr(G) {
@@ -145,6 +145,13 @@ __device__ __forceinline__ void consumer(
 #endif
 
 extern "C" __global__ __launch_bounds__(128,6) void four_rows(
-    const unsigned *W, const unsigned *Q, void *Y, void *Z) {
-    consumer<4, FM_K, FM_COLS, false>(W,W,Q,Y,Z,FM_N,FM_MODE,FM_F32,FM_N/FM_COLS);
+    const unsigned *W, const unsigned *Q, void *Y, void *Z
+#ifdef FM_VIRTUAL_CTA
+    , int tile
+#endif
+) {
+#ifndef FM_VIRTUAL_CTA
+    const int tile=blockIdx.x;
+#endif
+    consumer<4, FM_K, FM_COLS, false>(W,W,Q,Y,Z,FM_N,FM_MODE,FM_F32,FM_N/FM_COLS,tile);
 }

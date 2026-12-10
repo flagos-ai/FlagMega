@@ -512,7 +512,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                     runtime.prepare(step_inputs[0], state, output=output)
                     for input_ids in step_inputs:
                         runtime.run_into(output, input_ids, state)
-                elif result_kind in {"composite_logits_token_state", "qwen4_logits_token_state"}:
+                elif result_kind in {"composite_logits_token_state", "qwen4_logits_token_state", "host_staged_logits_token_state"}:
                     output, next_token = runtime.create_outputs()
                     runtime.prepare(
                         step_inputs[0], state, logits=output, next_token=next_token)
@@ -544,7 +544,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                         "convolution_state": state.convolution.detach().cpu(),
                         "recurrent_state": state.recurrent.detach().cpu(),
                     }
-                elif result_kind == "qwen4_logits_token_state":
+                elif result_kind in {"qwen4_logits_token_state", "host_staged_logits_token_state"}:
                     serialized_output = {
                         "logits": output.detach().cpu(),
                         "next_token": next_token.detach().cpu(),

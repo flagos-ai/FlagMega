@@ -13,6 +13,7 @@ from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.ir import Placement
 from flagmega.targets.nvidia import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.targets.topology import DeviceTopologyProfile
 
 
 class NvidiaSm90Target(PyFttTarget):
@@ -27,6 +28,7 @@ class NvidiaSm90Target(PyFttTarget):
         self,
         capability: Sm90Capability | None = None,
         *,
+        topology: DeviceTopologyProfile | str | None = None,
         options: FttTargetOptions | None = None,
         vectorization_policy=None,
         distribution_policy=None,
@@ -40,6 +42,7 @@ class NvidiaSm90Target(PyFttTarget):
     ) -> None:
         machine = NvidiaSm90Machine(
             capability,
+            topology=topology,
             implementation_model=triton_implementation_model,
         )
         active_options = options or machine.default_ftt_options()
@@ -59,6 +62,28 @@ class NvidiaSm90Target(PyFttTarget):
             triton_implementation_model=triton_implementation_model,
         )
 
+    def form_dsa_attention(self, module):
+        from flagmega.passes.form_dsa_attention import form_dsa_attention_blocks
+
+        if (getattr(self, "codegen_backend", None) in (None, "triton")
+                and any(impl.variant == "gqa_split_kv"
+                        for impl in self.triton_implementation_model.find("dsa_paged_attention", mode="decode"))
+                and self.triton_implementation_model.find("rms_norm_rope", mode="decode")):
+            return form_dsa_attention_blocks(module)
+        return module
+
+    def register_iq4_q8_preparation_passes(self, registry) -> None:
+        super().register_iq4_q8_preparation_passes(registry)
+        registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
+        registry.add("FormHyperInject", "form-hyper-inject")
+        registry.add("FormDsaAttention", "form-dsa-attention")
+        registry.add("FormInterleavedProjection", "form-interleaved-projection")
+        if getattr(self, "codegen_backend", None) in (None, "triton"):
+            registry.add("FormDenseLinear", "form-dense-linear")
+            registry.add("FuseRoutedExpertBanks", "fuse-routed-expert-banks")
+            registry.add("FormHcPre", "form-hc-pre")
+            registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+
     def with_placement(self, placement: Placement) -> "NvidiaSm90Target":
         """Return the same SM90 policy with one explicit physical placement.
 
@@ -72,6 +97,7 @@ class NvidiaSm90Target(PyFttTarget):
         options = replace(self.options, placements=(placement,))
         return type(self)(
             self.machine.capability,
+            topology=self.machine.topology,
             options=options,
             triton_implementation_model=self.triton_implementation_model,
         )
@@ -89,6 +115,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
         self,
         capability: Sm90Capability | None = None,
         *,
+        topology: DeviceTopologyProfile | str | None = None,
         options: NttTargetOptions | None = None,
         vectorization_policy=None,
         distribution_policy=None,
@@ -102,6 +129,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
     ) -> None:
         machine = NvidiaSm90Machine(
             capability,
+            topology=topology,
             implementation_model=triton_implementation_model,
             backend="ntt",
         )
@@ -122,7 +150,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
             triton_implementation_model=triton_implementation_model,
         )
 
-    def with_placement(self, placement: Placement) -> "NvidiaSm90Target":
+    def with_placement(self, placement: Placement) -> "NvidiaSm90TargetNtt":
         """Return the same SM90 policy with one explicit physical placement.
 
         Placement is a target configuration, so it is applied before
@@ -135,6 +163,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
         options = replace(self.options, placements=(placement,))
         return type(self)(
             self.machine.capability,
+            topology=self.machine.topology,
             options=options,
             triton_implementation_model=self.triton_implementation_model,
         )

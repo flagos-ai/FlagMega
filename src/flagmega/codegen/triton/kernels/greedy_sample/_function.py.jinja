@@ -51,7 +51,15 @@ def {{ call.symbol }}__finalize({{ call.signature }}):
                      greedy_result.to(tl.int32), mask={{ call.result_active }})
 
 
+{% if call.single_owner | default(false) %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    {{ call.symbol }}__partials({{ call.signature }})
+    tl.debug_barrier()
+    {{ call.symbol }}__finalize({{ call.signature }})
+{% else %}
 {{ entry.phase_schedule(call, ("partials", "finalize")) }}
+{% endif %}
 
 
 {% endif %}

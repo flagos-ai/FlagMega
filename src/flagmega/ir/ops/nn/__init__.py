@@ -10,11 +10,14 @@ from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
 from flagmega.ir.ops.nn.delta_rule_log_prefix import DeltaRuleLogPrefix
 from flagmega.ir.ops.nn.dense_matmul_glu import DenseMatMulGlu
 from flagmega.ir.ops.nn._dsa_indexer_state import DsaIndexerState, DsaIndexerStateConfig
-from flagmega.ir.ops.nn.ple import PleGate, PleShortConv
+from flagmega.ir.ops.nn.routed_bank_gate_up import RoutedBankGateUp
+from flagmega.ir.ops.nn.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.ple import PleGate, PleGatedNorm, PleGroupedGate, PleShortConv
 from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
 from flagmega.ir.ops.nn.qwen4_hc_pre import Qwen4HcPre
 from flagmega.ir.ops.nn.dsa_indexer import DsaIndexer
 from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
+from flagmega.ir.ops.nn.dsa_paged_attention_gated import DsaPagedAttentionGated
 from flagmega.ir.ops.nn.embedding import Embedding
 from flagmega.ir.ops.nn.interleaved_projection import InterleavedProjection
 from flagmega.ir.ops.nn.gated_delta_net import GatedDeltaNet
@@ -33,6 +36,11 @@ from flagmega.ir.ops.nn.partitioned_block_scaled_linear import PartitionedBlockS
 from flagmega.ir.ops.nn.l2_normalization import L2Normalization
 from flagmega.ir.ops.nn.layer_norm import LayerNorm
 from flagmega.ir.ops.nn.matmul_glu import MatMulGlu
+from flagmega.ir.ops.nn.gated_block_scaled_matmul import GatedBlockScaledMatMul
+from flagmega.ir.ops.nn.hyper_inject import HyperInject
+from flagmega.ir.ops.nn.hc_pre import HcPreCollapse, HcPreDownGate, HcPreNorm
+from flagmega.ir.ops.nn.gated_residual_inject import GatedResidualInject
+from flagmega.ir.ops.nn.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
 from flagmega.ir.ops.nn.mhc_post import MhcPost
 from flagmega.ir.ops.nn.mhc_pre import MhcPre
 from flagmega.ir.ops.nn.mla_projection import MlaProjection
@@ -51,6 +59,7 @@ from flagmega.ir.ops.nn.qkv_rope_with_cache import QKVRoPEWithCache
 from flagmega.ir.ops.nn.qwen3_paged_attention import Qwen3PagedAttention
 from flagmega.ir.ops.nn.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
 from flagmega.ir.ops.nn.rms_norm import RMSNorm
+from flagmega.ir.ops.nn.rms_norm_rope import RMSNormRoPE
 from flagmega.ir.ops.nn import routed_experts
 from flagmega.ir.ops.nn import fp32_router_logits
 from flagmega.ir.ops.nn.rope import RoPE
@@ -70,13 +79,15 @@ from flagmega.ir.ops.nn.update_paged_attention_kv_cache_pair import UpdatePagedA
 from flagmega.ir.ops.nn.vectorized_rms_norm import VectorizedRMSNorm
 
 __all__ = [
+    "PleGroupedGate",
+    "PleGatedNorm",
     "DeltaRuleGates",
     "L2Normalization",
     "DeltaRuleBlockUpdate",
     "DeltaRuleLogPrefix",
     "DeltaRuleCoefficients",
     "Softmax", "KdaConvolution", "KdaRecurrentCore", "KdaGatedRecurrentCore", "KdaGatedStep", "StagedRouting",
-    "MhcPre", "MhcPost",
+    "MhcPre", "MhcPost", "GatedBlockScaledMatMul", "HyperInject", "GatedResidualInject", "SwigluBlockScaledMatMul",
     "MlaProjection", "KdaInputProjection", "PartitionedLinear", "PartitionedBlockScaledLinear",
     "RequantizeBlockScaledFP8",
     "Embedding", "InterleavedProjection",
