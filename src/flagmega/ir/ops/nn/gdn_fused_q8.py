@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Batch-one packed GDN state update with an H003-N-v2 Q8_1 output."""
+"""Batch-one packed GDN state update with a Q8_1 output."""
 
 import math
 from types import SimpleNamespace
@@ -132,6 +132,7 @@ class GdnFusedQ8(OpDefinition):
     @classmethod
     def evaluate(cls, node, arguments, context):
         from flagmega.evaluator.iq4_q8 import evaluate_prepare
+        from flagmega.ir.ops.math._iq4_q8 import Q8Contract
 
         state, qkv, weight, z, x, wb, wa, a_log, dt, gamma, *outputs = arguments
         state_out = outputs[0] if outputs else None
@@ -147,5 +148,5 @@ class GdnFusedQ8(OpDefinition):
             a_log=a_log, dt_bias=dt, norm_weight=gamma, attrs=attrs, torch=context.torch, state_out=state_out,
         )
         q8 = SimpleNamespace(attrs={"logical_k": 6144, "padded_k": 6144, "group_count": 192,
-                                    "numerical_profile": "H003-N-v2"})
+                                    "numerical_profile": Q8Contract.numerical_profile.default})
         return evaluate_prepare(q8, output, context), state

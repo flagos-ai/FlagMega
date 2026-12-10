@@ -7,7 +7,8 @@ from flagmega.ir import VectorType, TupleType
 from flagmega.errors import IRVerificationError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.rules.neutral._utility import make_node
-from flagmega.ir.ops.math._iq4_q8 import SCHEMA, PLAN, NUM, INTERFACE, ABI
+from flagmega.ir.ops.math._iq4_q8 import SCHEMA, PLAN, NUM, INTERFACE, ABI, Q8Contract
+from flagmega.codegen.triton.formats import get_block_format_trait
 from flagmega.passes.functions.graph import function_nodes
 
 class InsertIQ4Q8Preparation:
@@ -29,7 +30,9 @@ class InsertIQ4Q8Preparation:
         for node in module.nodes:
             glu=node.op=='nn.matmul_glu' and node.attrs.get('gate_weight_encoding')=='IQ4_XS'
             linear=node.op in ('math.block_scaled_matmul','nn.interleaved_projection') and node.attrs.get('weight_encoding')=='IQ4_XS'
-            if not (glu or linear): result.append(node); continue
+            encoding = node.attrs.get('gate_weight_encoding' if glu else 'weight_encoding')
+            trait = get_block_format_trait(encoding)
+            if not (glu or linear) or trait is None or not trait.supports_int8_dp4a: result.append(node); continue
             source=original[node.inputs[0]]; t=tensor_of(source.type)
             weight=original[node.inputs[1]]
             k=t.shape[1].fixed_value if t.rank == 2 else None
@@ -51,7 +54,9 @@ class InsertIQ4Q8Preparation:
                     result.append(node)
                     continue
             if node.attrs.get('native_compute_profile','f32')!='f32' or node.attrs.get('activation_quantization','none')!='none':
-                raise IRVerificationError('Q8 cannot replace a different activation/numerical boundary.',node_id=node.id)
+                # Existing quantized contracts own their activation boundary.
+                result.append(node)
+                continue
             if glu and (node.attrs.get('up_weight_encoding')!='IQ4_XS' or node.attrs.get('gate_clamp_max') is not None or node.attrs.get('up_clamp') is not None):
                 raise IRVerificationError('Q8 GLU requires frozen IQ4 gate/up order and no clamp.',node_id=node.id)
             # The static token bucket may widen the activation rows; the feature
@@ -62,7 +67,7 @@ class InsertIQ4Q8Preparation:
             scope = tuple(scopes[node.id])
             share_key = (scope, source.id) if self.share_same_source and scope else ((), node.id)
             version=f'{source.id}:current-call-step/rewrite-every-replay:{node.id}'
-            common=dict(graph_schema=SCHEMA,plan_hash=PLAN,numerical_profile='H003-N-v2',numerical_profile_hash=NUM,
+            common=dict(graph_schema=SCHEMA,plan_hash=PLAN,numerical_profile=Q8Contract.numerical_profile.default,numerical_profile_hash=NUM,
                         native_interface=INTERFACE,q8_abi=ABI,logical_k=k,padded_k=32*((k+31)//32),group_count=(k+31)//32,
                         group_size=32,record_bytes=36,source_dtype=t.dtype.value,source_version_key=version)
             md={**node.metadata,'iq4_q8_origin_id':node.id,'iq4_q8_source_ssa':source.id,
@@ -100,6 +105,8 @@ class InsertIQ4Q8Preparation:
                 new=make_node('builtin.tuple',node.id,tuple(fields),{},md)
             if new.type!=node.type: raise IRVerificationError('Q8 rewrite changed original result type.',node_id=node.id)
             result.append(new); origins.append(node.id)
+        if not origins:
+            return module
         return replace(module,nodes=tuple(result),metadata={**module.metadata,'iq4_q8_insertion':
             {'schema':SCHEMA,'plan_hash':PLAN,'numerical_profile_hash':NUM,'origins':origins,
              'sharing':'same-source' if self.share_same_source else 'unshared',

@@ -1,14 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""SM120 kernels for the r000 routed Q8_1 and expert-bank ABI."""
+"""SM120 kernels for the routed Q8_1 and expert-bank ABI."""
 
 import triton as tr
 import triton.language as tl
 from triton.experimental.tle.language import gpu
 from flagmega.codegen.triton.iq4_q8_kernels import E as WARP_ROWS, packets as iq4_codes
-from flagmega.ir.ops.nn.routed_experts import STAGE_SLOT_BYTES
-
-_STAGE_SLOT = tl.constexpr(STAGE_SLOT_BYTES)
+from flagmega.ir.ops.nn.routed_experts import STAGE_SLOT_BYTES as DEFAULT_STAGE_SLOT_BYTES
 _COPY_LAYOUT = tl.constexpr(gpu.BlockEncoding([4], [32], [4], [0]))
 
 
@@ -99,14 +97,14 @@ def swiglu_cuda_fast(gate, up):
 
 
 @tr.jit
-def swiglu_q8_cuda_v1(GateUp, Q):
+def swiglu_q8_cuda_v1(GateUp, Q, TOP_K: tl.constexpr = 8, INTERMEDIATE_DIM: tl.constexpr = 512):
     warp, lane = warp_coords()
     route = tl.program_id(1).to(tl.int64)
     group = 4 * tl.program_id(0).to(tl.int64) + warp
-    pos = route * 512 + group * 32 + lane
+    pos = route * INTERMEDIATE_DIM + group * 32 + lane
     gate = gpu.set_layout(tl.load(GateUp + pos), WARP_ROWS)
-    up = gpu.set_layout(tl.load(GateUp + 8 * 512 + pos), WARP_ROWS)
-    store_q8_1_cuda_v1(swiglu_cuda_fast(gate, up), Q, route * 16 + group, lane)
+    up = gpu.set_layout(tl.load(GateUp + TOP_K * INTERMEDIATE_DIM + pos), WARP_ROWS)
+    store_q8_1_cuda_v1(swiglu_cuda_fast(gate, up), Q, route * (INTERMEDIATE_DIM // 32) + group, lane)
 
 
 @tr.jit
@@ -238,68 +236,78 @@ def add_rn(a, b):
 
 @tr.jit
 def routed_project(Resident, Stage, Layers, Offsets, Ids, Q, LUT, Y,
-                   LAYER: tl.constexpr, GATE_UP: tl.constexpr, FORMAT: tl.constexpr):
+                   LAYER: tl.constexpr, GATE_UP: tl.constexpr, FORMAT: tl.constexpr,
+                   TOP_K: tl.constexpr = 8, HIDDEN_DIM: tl.constexpr = 2048,
+                   INTERMEDIATE_DIM: tl.constexpr = 512, NUM_EXPERTS: tl.constexpr = 256,
+                   STAGE_SLOT_BYTES: tl.constexpr = DEFAULT_STAGE_SLOT_BYTES):
     warp, lane = warp_coords()
     route = tl.program_id(1).to(tl.int64)
     expert = tl.load(Ids + route).to(tl.int64)
-    if (0 <= expert) & (expert < 256):
+    if (0 <= expert) & (expert < NUM_EXPERTS):
         layer = Layers + 18 * LAYER
-        pair = Offsets + 2 * (256 * LAYER + expert)
+        pair = Offsets + 2 * (NUM_EXPERTS * LAYER + expert)
         resident_offset = tl.load(pair)
         cold_offset = tl.load(pair + 1)
         if resident_offset >= 0:
             bank = Resident + tl.load(layer + 2) + resident_offset
         else:
-            bank = Stage + route * _STAGE_SLOT
+            bank = Stage + route * STAGE_SLOT_BYTES
         if (resident_offset >= 0) | (cold_offset >= 0):
             if GATE_UP:
                 plane = tl.program_id(2).to(tl.int64)
                 packets = Q
-                out = Y + (plane * 8 + route) * 512
+                out = Y + (plane * TOP_K + route) * INTERMEDIATE_DIM
+                groups: tl.constexpr = HIDDEN_DIM // 32
             else:
                 plane = 2
-                packets = Q + route * 16 * 36
-                out = Y + route * 2048
+                groups: tl.constexpr = INTERMEDIATE_DIM // 32
+                packets = Q + route * groups * 36
+                out = Y + route * HIDDEN_DIM
             row = 4 * tl.program_id(0).to(tl.int64) + warp
             component = layer + 6 + 4 * plane
             address = bank + tl.load(component) + row * tl.load(component + 2)
-            if GATE_UP:
-                a = group_product(address, packets, lane, LUT, lane < 32, FORMAT)
-                b = group_product(address, packets, lane + 32, LUT, lane < 32, FORMAT)
-                value = add_rn(a, b)
-            else:
-                value = group_product(address, packets, lane, LUT, lane < 16, FORMAT)
-                value = tl.where(lane < 16, value, 0.0)
+            value = group_product(address, packets, lane, LUT, lane < groups, FORMAT)
+            value = tl.where(lane < groups, value, 0.0)
+            for start in tl.static_range(32, groups, 32):
+                index = lane + start
+                partial = group_product(address, packets, index, LUT, index < groups, FORMAT)
+                value = tl.where(index < groups, add_rn(value, partial), value)
             for i in tl.static_range(5):
                 value = warp_add(gpu.set_layout(value, WARP_ROWS), 16 >> i, False)
             tl.store(out + row, value, lane == 0)
 
 
 @tr.jit
-def gather_mapped_experts(ColdMapped, Layers, Offsets, Ids, Stage, LAYER: tl.constexpr):
+def gather_mapped_experts(ColdMapped, Layers, Offsets, Ids, Stage, LAYER: tl.constexpr,
+                          NUM_EXPERTS: tl.constexpr = 256,
+                          STAGE_SLOT_BYTES: tl.constexpr = DEFAULT_STAGE_SLOT_BYTES):
     route = tl.program_id(1).to(tl.int64)
     expert = tl.load(Ids + route).to(tl.int64)
-    if (0 <= expert) & (expert < 256):
-        cold_offset = tl.load(Offsets + 2 * (256 * LAYER + expert) + 1)
+    if (0 <= expert) & (expert < NUM_EXPERTS):
+        cold_offset = tl.load(Offsets + 2 * (NUM_EXPERTS * LAYER + expert) + 1)
         layer = Layers + 18 * LAYER
         size = tl.load(layer + 1)
         tile = tl.program_id(0).to(tl.int64) * 4096
-        # All r000 expert extents are 4 KiB multiples. The loader proves
-        # 128 B alignment for the relocated source and destination starts.
-        if (cold_offset >= 0) & (tile + 4096 <= size):
+        # The loader proves aligned bases and whole words within each expert.
+        if (cold_offset >= 0) & (tile < size) & (size <= STAGE_SLOT_BYTES):
             source = ColdMapped + tl.load(layer + 4) + cold_offset + tile
-            destination = Stage + route * _STAGE_SLOT + tile
+            destination = Stage + route * STAGE_SLOT_BYTES + tile
             word = gpu.set_layout(tl.arange(0, 1024), _COPY_LAYOUT).to(tl.int64)
             src = tl.multiple_of(source.to(tl.pointer_type(tl.uint32)), 4)
             dst = tl.multiple_of(destination.to(tl.pointer_type(tl.uint32)), 4)
-            tl.store(dst + word, tl.load(src + word))
-
+            if tile + 4096 <= size:
+                tl.store(dst + word, tl.load(src + word))
+            else:
+                active = tile + 4 * word < size
+                tl.store(dst + word, tl.load(src + word, active, 0), active)
 
 
 @tr.jit
-def routed_combine(Parts, Scores, Y):
+def routed_combine(Parts, Scores, Y, TOP_K: tl.constexpr = 8, HIDDEN_DIM: tl.constexpr = 2048):
     col = 128 * tl.program_id(0).to(tl.int64) + tl.arange(0, 128)
-    value = mul_rn(tl.load(Parts + col), tl.load(Scores))
-    for rank in tl.static_range(1, 8):
-        value = add_rn(value, mul_rn(tl.load(Parts + rank * 2048 + col), tl.load(Scores + rank)))
-    tl.store(Y + col, value)
+    active = col < HIDDEN_DIM
+    value = mul_rn(tl.load(Parts + col, active, 0), tl.load(Scores))
+    for rank in tl.static_range(1, TOP_K):
+        part = tl.load(Parts + rank * HIDDEN_DIM + col, active, 0)
+        value = add_rn(value, mul_rn(part, tl.load(Scores + rank)))
+    tl.store(Y + col, value, active)

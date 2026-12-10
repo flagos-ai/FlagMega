@@ -23,6 +23,22 @@ from flagmega.ir.model import IRType, RefType, TensorType, tensor_type
 from flagmega.ir.types import DType, VectorType
 
 
+def _scalar_int(value) -> int:
+    result = value.item() if hasattr(value, "item") else value
+    if isinstance(result, bool) or not isinstance(result, int):
+        raise EvaluationError(f"Paged attention layer_id must evaluate to int32, got {result!r}.")
+    return int(result)
+
+
+def _scalar_bool(value) -> bool:
+    result = value.item() if hasattr(value, "item") else value
+    if not isinstance(result, bool):
+        raise EvaluationError(
+            f"Paged attention advance_sequence must evaluate to bool, got {result!r}."
+        )
+    return result
+
+
 @dataclass(frozen=True)
 class PagedAttentionStateConfig:
     num_layers: int

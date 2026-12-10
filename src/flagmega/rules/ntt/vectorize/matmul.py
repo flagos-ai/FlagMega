@@ -27,7 +27,8 @@ class VectorizeMatMul:
         self.max_axes = max_axes
 
     def candidates(self, node: Node, module: IRModule) -> tuple[VectorizeCandidate, ...]:
-        if node.op != "math.matmul" or not node.effect.is_pure or not isinstance(node.type, TensorType):
+        if (node.op != "math.matmul" or node.attrs.get("round_product")
+                or not node.effect.is_pure or not isinstance(node.type, TensorType)):
             return ()
         lhs = module.node_map[node.inputs[0]].type
         rhs = module.node_map[node.inputs[1]].type
@@ -35,7 +36,7 @@ class VectorizeMatMul:
             not isinstance(lhs, TensorType) or not isinstance(rhs, TensorType)
             or lhs.rank != 2 or rhs.rank != 2 or node.type.rank != 2
             or isinstance(lhs.dtype, VectorType) or lhs.dtype != rhs.dtype or not isinstance(lhs.dtype, DType)
-            or lhs.dtype not in {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}
+            or lhs.dtype not in {DType.FLOAT16, DType.BFLOAT16}
         ):
             return ()
         lane = self.lane_bytes // lhs.dtype.itemsize

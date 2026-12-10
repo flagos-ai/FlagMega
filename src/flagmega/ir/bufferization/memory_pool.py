@@ -43,7 +43,7 @@ class ExpertBank:
 
     @property
     def roots(self) -> dict[str, ExpertBankRoot]:
-        from flagmega.ir.ops.nn.routed_experts import STAGE_SHAPE
+        from flagmega.ir.ops.nn.routed_experts import STAGE_SLOT_BYTES
 
         return {root.name: root for root in (
             ExpertBankRoot("resident_base", "uint8", (max(128, self.resident_bytes),), 128, "resident_expert_image"),
@@ -51,7 +51,7 @@ class ExpertBank:
             ExpertBankRoot("layer_desc", "int64", (40, 18), 8, "device_readonly"),
             ExpertBankRoot("expert_offsets", "int64", (40, 256, 2), 8, "device_readonly"),
             ExpertBankRoot("iq3s_grid", "int32", (512,), 4, "device_readonly"),
-            ExpertBankRoot("stage_base", "uint8", STAGE_SHAPE, 128, "context_stage"),
+            ExpertBankRoot("stage_base", "uint8", (8 * STAGE_SLOT_BYTES,), 128, "context_stage"),
         )}
 
     def to_data(self) -> dict[str, object]:

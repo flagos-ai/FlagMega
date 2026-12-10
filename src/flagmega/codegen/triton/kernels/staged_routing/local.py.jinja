@@ -11,7 +11,7 @@ def _flagmega_staged_routing_pair_max(a, ai, b, bi):
 
 
 {% for call in render_calls %}
-{% if call.family == "staged_routing" %}
+{% if call.family == "staged_routing" and call.variant == "local" %}
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}

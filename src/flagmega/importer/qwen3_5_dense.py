@@ -17,6 +17,17 @@ from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
 from flagmega.passes.shape_bucket import DECLARATION_SCHEMA
 
 
+def supports_sm120_ordinary_decode(metadata):
+    """Identify the imported decode geometry qualified for SM120 ordinary programs."""
+    if metadata.get("model_type") != "qwen3_5" or metadata.get("hidden_size") != 5120:
+        return False
+    if metadata.get("tokens_per_call") not in range(1, 7):
+        return False
+    scope, mode = metadata.get("scope"), metadata.get("mode")
+    return ((scope, mode) == ("text-decoder", "decode-1")
+            or scope == "mtp-draft" and mode in ("mtp-1", "mtp-kv-sync"))
+
+
 def token_extent(num_tokens):
     """Return ``(extent, range)`` for a static count or a bucketed range.
 

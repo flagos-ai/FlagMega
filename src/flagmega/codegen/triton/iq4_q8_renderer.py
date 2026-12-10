@@ -516,3 +516,348 @@ def _dispatch(raw):
         # independently versioned transfer identity remains in the result.
         return {**result, 'schema': SCHEMA, 'transfer_schema': result['schema']}
     return materialize(raw)
+
+
+def q8_program_options(selected, launch):
+    """Propagate validated family options into the normal runtime spec."""
+    from flagmega.ir.ops.math._iq4_q8 import OPS
+    calls=[c for c in selected if c.get("family") in OPS.values()]
+    if not calls: return
+    if len(selected)!=1 or len(calls)!=1 or launch.get("program_kind") != ("persistent" if calls[0].get("variant") in ("r050_projection_consumer_prefetch_v1","r049_glu_consumer_prefetch_v1","r048_glu_larger_tiles_v1","r047_glu_occupancy_v1","r046_glu_staging_v1","r041_glu_transport_t3_compact","r041_glu_transport_t3","r038_glu_global_prefetch_v1","r006_glu_persistent_v1","r006_glu_transport_t1","r006_glu_transport_t2","r006_glu_transport_t3") else "ordinary"):
+        raise CodegenError("Q8 requires one independent ordinary call per program.")
+    options=calls[0].get("compile_options")
+    expected_keys={"num_warps","num_ctas","num_stages","maxnreg","enable_fp_fusion","enable_static_shared","ptx_options"}
+    if calls[0].get('variant') == 'four_rows_native_v1':
+        expected_keys.add('consumer_barrier_abi')
+    if calls[0].get("variant") in ('r050_projection_consumer_prefetch_v1','r049_glu_consumer_prefetch_v1','r048_glu_larger_tiles_v1','r047_glu_occupancy_v1','r046_glu_staging_v1','q8_r006_consumer_barrier_v3','r041_glu_transport_t3_compact','r041_glu_transport_t3','r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3'):
+        expected_keys.add("consumer_barrier_abi")
+        if calls[0].get('variant') in ('r041_glu_transport_t3','r041_glu_transport_t3_compact'):
+            from .iq4_q8_static_t3_renderer import ABI, MAXNREG, PTX_OPTIONS
+            if (options.get('consumer_barrier_abi') != ABI or options.get('maxnreg') != MAXNREG
+                    or options.get('num_warps') != 4 or options.get('ptx_options') != PTX_OPTIONS
+                    or calls[0].get('grid') != [17408,1,1]
+                    or launch.get('grid') != [17408,1,1]):
+                raise CodegenError('Static t3 launch/compile recipe mismatch.')
+        elif calls[0].get('variant') in ('r049_glu_consumer_prefetch_v1', 'r050_projection_consumer_prefetch_v1'):
+            if calls[0]['variant'] == 'r050_projection_consumer_prefetch_v1':
+                from .iq4_q8_projection_consumer_renderer import PTX_OPTIONS, checked_config
+                qualification = calls[0]['persistent_row_recipe']['qualification']
+                warps, distance, registers, grid = checked_config(qualification, calls[0]['parameters']['prefetch_config'], calls[0]['persistent_row_recipe']['columns'])
+            else:
+                from .iq4_q8_consumer_prefetch_renderer import PTX_OPTIONS, checked_config
+                warps, distance, registers, grid = checked_config(calls[0]['parameters']['prefetch_config'])
+            if (options.get('consumer_barrier_abi') != '' or options.get('ptx_options') != PTX_OPTIONS
+                    or options.get('maxnreg') != registers or options.get('num_stages') != 1
+                    or options.get('num_warps') != warps or calls[0].get('prefetch_distance') != distance
+                    or calls[0].get('producer_warps') != 0
+                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
+                raise CodegenError('R049 consumer prefetch launch/compile recipe mismatch.')
+        elif calls[0].get('variant') == 'r048_glu_larger_tiles_v1':
+            from .iq4_q8_larger_tiles_renderer import PTX_OPTIONS, checked_config
+            columns, stages, warps, registers, grid = checked_config(calls[0]['parameters']['staging_config'])
+            if (options.get('consumer_barrier_abi') != '' or options.get('ptx_options') != PTX_OPTIONS
+                    or options.get('maxnreg') != registers or options.get('num_stages') != stages
+                    or options.get('num_warps') != warps
+                    or calls[0].get('columns') != columns
+                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
+                raise CodegenError('R048 staging launch/compile recipe mismatch.')
+        elif calls[0].get('variant') == 'r047_glu_occupancy_v1':
+            from .iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS, recipe
+            params = calls[0]['parameters']
+            occupancy = recipe(params['token_rows'], config=params['staging_config'])
+            grid = occupancy.max_ctas
+            if (options.get('consumer_barrier_abi') != barrier_abi(occupancy.cta_warps, explicit_split=occupancy.explicit_split)
+                    or options.get('ptx_options') != PTX_OPTIONS
+                    or options.get('maxnreg') != occupancy.register_budget
+                    or options.get('num_stages') != occupancy.capacity
+                    or options.get('num_warps') != occupancy.compile_warps
+                    or occupancy.explicit_split and options.get('enable_static_shared') is not False
+                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
+                raise CodegenError('R047 occupancy launch/compile recipe mismatch.')
+        elif calls[0].get('variant') == 'r046_glu_staging_v1':
+            from .iq4_q8_staging_renderer import ABI, PTX_OPTIONS, checked_config
+            transport, stages, registers, grid = checked_config(calls[0]['parameters']['staging_config'])
+            if (options.get('consumer_barrier_abi') != ABI or options.get('ptx_options') != PTX_OPTIONS
+                    or options.get('maxnreg') != registers or options.get('num_stages') != stages
+                    or calls[0].get('grid') != [grid, 1, 1] or launch.get('grid') != [grid, 1, 1]):
+                raise CodegenError('R046 staging launch/compile recipe mismatch.')
+        elif calls[0].get('variant') == 'r038_glu_global_prefetch_v1':
+            from .iq4_q8_global_prefetch_renderer import ABI
+            if options.get('consumer_barrier_abi') != ABI:
+                raise CodegenError('Static global-prefetch reduction ABI mismatch.')
+        elif calls[0].get('variant') == 'r006_glu_persistent_v1' and calls[0].get('constexprs', {}).get('ROWS', 1) > 1:
+            from .iq4_q8_persistent_renderer import MULTIROW_ABI
+            if options.get('consumer_barrier_abi') != MULTIROW_ABI:
+                raise CodegenError('Persistent multirow reduction ABI mismatch.')
+        elif options.get("consumer_barrier_abi") not in (('H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v10-bounded-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous', 'H003ConsumerPartial-f32-3x32/bar3-count128/v8-padding-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding', 'H003ConsumerPartial-f32-3x32/bar3-count128/v5-producer64-padding2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v6-dual-independent', 'H003ConsumerPartial-f32-3x32/bar5-count128/v7-named-transport160','H003ConsumerPartial-f32-3x32/bar5-count128/v3-persistent-recycle') if calls[0].get('variant') in ('r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3') else ('H003ConsumerPartial-f32-3x32/bar5-count128/v2',)):
+            raise CodegenError("Consumer barrier ABI mismatch.")
+    if not isinstance(options,Mapping) or set(options)!=expected_keys:
+        raise CodegenError("Q8 checked compile options missing from native call.")
+    call = calls[0]
+    if call.get("variant") in ("iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1", "q8_prepare_w8_v1"):
+        from . import iq4_q8_glu_wpr_renderer as wpr
+
+        expected = wpr.materialize(call)
+        mapping = wpr.recipe(call["family"], call["semantic_attrs"], rows=wpr.token_rows(call)).to_data()
+        if (any(call.get(key) != expected[key] for key in (
+                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
+                or options != expected["compile_options"]
+                or tuple(launch.get("grid", ())) != tuple(expected["grid"])
+                or launch.get("launch_recipe") != mapping
+                or launch.get("num_warps") != options["num_warps"]
+                or launch.get("maxnreg") != options["maxnreg"]
+                or launch.get("enable_static_shared") is not False):
+            raise CodegenError("Warp-per-row Q8 launch recipe differs from the qualified schedule.")
+        launch["compile_options"] = dict(options)
+        return
+    if call.get("variant") == "warp_row_m_v1":
+        from . import iq4_q8_warp_row_renderer as warp_row
+
+        expected = warp_row.materialize(call)
+        if (any(call.get(key) != expected[key] for key in (
+                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
+                or options != expected["compile_options"]
+                or launch.get("grid") != expected["grid"]
+                or launch.get("launch_recipe") != call["parameters"]["task_mapping"]
+                or call.get("dynamic_shared_bytes") != 0):
+            raise CodegenError("warp_row_m_v1 ordinary launch recipe mismatch.")
+    if calls[0].get("variant") == "warp_row_v1":
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from .iq4_q8_warp_row_renderer import JIT_MODULE, PTX_OPTIONS
+
+        call = calls[0]
+        c = call["constexprs"]
+        prepare = call["family"] == "q8_1_prepare"
+        work, tile = (c.get("ROWS", 1) * (c["K"] // 32), c["NUM_WARPS"]) if prepare else (
+            c["N"], c["ROWS_PER_WARP"] * c["NUM_WARPS"])
+        recipe = TaskLaunchRecipe(work, tile, "ordinary")
+        grid = list(recipe.grid_upper_bound)
+        if (call["jit_module"] != JIT_MODULE
+                or call["jit_entry"] != ("q8_prepare_warp_row" if prepare else "iq4_q8_gemv_warp_row")
+                or call["grid"] != grid or launch.get("grid") != grid
+                or launch.get("launch_recipe") != recipe.to_data()
+                or options["num_warps"] != c["NUM_WARPS"]
+                or options["num_ctas"] != 1 or options["num_stages"] != 1
+                or options["enable_fp_fusion"] or options["enable_static_shared"]
+                or options["ptx_options"] != PTX_OPTIONS
+                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0):
+            raise CodegenError("warp_row_v1 ordinary launch recipe mismatch.")
+    if calls[0].get("variant") == "lm_head_warp_row_v1":
+        call = calls[0]
+        from .iq4_q8_lm_head_renderer import compile_options, JIT_ENTRY, JIT_MODULE
+
+        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != JIT_ENTRY
+                or call["grid"] != launch.get("grid")
+                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0
+                or options != compile_options(call["constexprs"]["NUM_WARPS"], options["maxnreg"])):
+            raise CodegenError("Warp-row LM-head launch/compile recipe mismatch.")
+    if calls[0].get("variant") == "lm_head_warp_row_m_v1":
+        from dataclasses import replace
+        from .iq4_q8_lm_head_renderer import JIT_MODULE, MULTIROW_CONFIG, task_mapping
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+        call = calls[0]
+        c = call["constexprs"]
+        config = replace(MULTIROW_CONFIG, warps=options["num_warps"], registers=options["maxnreg"])
+        recipe = task_mapping(c["N"], config.warps, variant=call["variant"])
+        grid = list(TaskLaunchRecipe.from_data(recipe).grid_upper_bound)
+        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != config.jit_entry
+                or not 2 <= c["ROWS"] <= 6 or c["MODE"] != 0
+                or c != {"N": c["N"], "K": c["K"], "ROWS": c["ROWS"], "MODE": 0,
+                         **config.constexprs()}
+                or call["grid"] != grid or launch.get("grid") != grid
+                or launch.get("launch_recipe") != recipe
+                or launch.get("num_warps") != config.warps
+                or launch.get("maxnreg") != config.registers
+                or launch.get("enable_static_shared") is not bool(config.shared_bytes)
+                or call["logical_static_shared_bytes"] != config.shared_bytes
+                or call["dynamic_shared_bytes"] != 0 or options != config.options()):
+            raise CodegenError("Multi-row LM-head launch/compile recipe mismatch.")
+    # A transport lowering may tighten the accepted per-node register upper
+    # bound. Keep the selected native call and generated program in agreement.
+    if calls[0].get('variant') in ('r050_projection_consumer_prefetch_v1','r049_glu_consumer_prefetch_v1','r048_glu_larger_tiles_v1','r047_glu_occupancy_v1', 'r046_glu_staging_v1'):
+        if type(launch.get('maxnreg')) is not int or options['maxnreg'] > launch['maxnreg']:
+            raise CodegenError('R046 register budget exceeds TIR upper bound.')
+        launch['maxnreg'] = options['maxnreg']
+    if calls[0].get('variant') in ('r041_glu_transport_t3_compact', 'r041_glu_transport_t3', 'r006_glu_transport_t3', 'r038_glu_global_prefetch_v1') and options.get('maxnreg') in (40,48,56,64):
+        if type(launch.get('maxnreg')) is not int or options['maxnreg'] > launch['maxnreg']:
+            raise CodegenError("Transport register budget exceeds TIR upper bound.")
+        launch['maxnreg'] = options['maxnreg']
+    if calls[0].get('variant') in ('q8_r003_v2', 'r040_q8_prepare_rows_v1', 'r040_down_pair_columns_v1'):
+        constants = calls[0].get('constexprs', {})
+        rows = constants.get('ROWS', 1)
+        if (calls[0].get('variant') == 'r040_q8_prepare_rows_v1'
+                and calls[0].get('jit_entry') != 'q8_prepare_rows'):
+            raise CodegenError('R040 parallel Q8 prepare entry differs from the qualified schedule.')
+        if (calls[0].get('variant') == 'r040_down_pair_columns_v1'
+                and constants != {'N':5120, 'K':17408, 'ROWS':5, 'MODE':0, 'COLS':2}):
+            raise CodegenError('R040 down pair differs from the qualified schedule.')
+        if calls[0].get('jit_entry') == 'q8_prepare_rows':
+            if (calls[0].get('variant') != 'r040_q8_prepare_rows_v1'
+                    or calls[0].get('family') != 'q8_1_prepare'
+                    or type(rows) is not int or not 1 < rows <= 5
+                    or type(constants.get('K')) is not int or constants['K'] % 128
+                    or set(constants) != {'K', 'ROWS'}
+                    or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_prepare_rows'
+                    or calls[0].get('grid') != [rows * (constants['K'] // 128), 1, 1]):
+                raise CodegenError('R040 parallel Q8 prepare differs from the qualified schedule.')
+            if launch.get('grid') != calls[0]['grid']:
+                raise CodegenError('R040 parallel Q8 prepare launch does not cover every token row.')
+        if type(rows) is int and 1 < rows <= 5 and 'MODE' in constants:
+            if calls[0].get('variant') == 'r040_down_pair_columns_v1':
+                if (calls[0].get('family') != 'iq4_q8_projection'
+                        or calls[0].get('jit_entry') != 'dp4a_pair_columns'
+                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_pair_columns'
+                        or constants != {'N':5120, 'K':17408, 'ROWS':5, 'MODE':0, 'COLS':2}
+                        or calls[0].get('grid') != [2560,1,1]
+                        or launch.get('grid') != [2560,1,1]):
+                    raise CodegenError('R040 down pair differs from the qualified schedule.')
+                budget = 80
+            elif calls[0].get('jit_entry') == 'dp4a_two_columns':
+                # A separate exact contract for R039; the accepted four-column
+                # contract and its register upper bound remain intact.
+                if (constants.get('COLS') != 2 or constants['MODE'] not in (0, 2)
+                        or constants['K'] == 17408
+                        or constants['N'] * (constants['K'] // 256) * 34 >= 2147483648
+                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_multi_column'):
+                    raise CodegenError('R039 two-column Q8 differs from the qualified schedule.')
+                budget = 56
+            else:
+                budget = 80 if constants.get('COLS') == 4 else 80 if constants['MODE'] == 1 else 80 if constants['K'] == 17408 else 56
+                if 'COLS' in constants and (constants['COLS'] != 4 or constants['MODE'] not in (0, 2)
+                        or calls[0].get('jit_module') != 'flagmega.codegen.triton.iq4_q8_multi_column'):
+                    raise CodegenError('Multi-column Q8 differs from the qualified schedule.')
+            if (options['maxnreg'] != budget or type(launch.get('maxnreg')) is not int
+                    or budget > launch['maxnreg']):
+                raise CodegenError("Multirow Q8 register budget exceeds TIR upper bound or differs from qualified budget.")
+            launch['maxnreg'] = budget
+    if calls[0].get('variant') == 'four_rows_native_v1':
+        c = calls[0]['constexprs']
+        if (c.get('ROWS') != 4 or c.get('COLS') != 2 or c.get('MODE') != 0
+                or calls[0]['grid'] != [c['N'] // 2, 1, 1]
+                or launch['grid'] != [c['N'] // 2, 1, 1]
+                or options['maxnreg'] != 80 or options['num_warps'] != 4
+                or options['ptx_options'] != '--minnctapersm=6'):
+            raise CodegenError('Four-row native consumer launch recipe mismatch.')
+    if calls[0].get('variant') == 'four_rows_native_v2':
+        from .iq4_q8_four_rows_renderer import V2_STATIC_SHARED_BYTES, v2_parameters
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+        params = v2_parameters(calls[0]['family'])
+        mapping = TaskLaunchRecipe(5120, 1, 'ordinary')
+        grid = list(mapping.grid_upper_bound)
+        if (calls[0]['constexprs'] != {'N': 5120, 'K': 17408, 'ROWS': 4, 'MODE': 0, 'COLS': 1}
+                or calls[0]['grid'] != grid or launch.get('grid') != grid
+                or launch.get('launch_recipe') != mapping.to_data()
+                or calls[0]['logical_static_shared_bytes'] != V2_STATIC_SHARED_BYTES
+                or any(options[key] != params[key] for key in expected_keys)
+                or type(launch.get('maxnreg')) is not int or launch['maxnreg'] < params['maxnreg']):
+            raise CodegenError('Four-row v2 consumer launch recipe mismatch.')
+        launch['maxnreg'] = params['maxnreg']
+    from . import iq4_q8_mlp_down_renderer as down
+    if call.get("variant") in down.ALL_VARIANTS:
+        family = call["family"]
+        rows = call.get("constexprs", {}).get("ROWS", 1)
+        params = down.parameters(family, rows)
+        mapping = down.recipe(family, rows)
+        entry, constants = down.kernel_entry(family, rows)
+        if (call["variant"] != down.variant_for(family, rows)
+                or call.get("jit_entry") != entry
+                or call.get("constexprs") != constants
+                or call.get("grid") != list(mapping.grid_upper_bound)
+                or launch.get("grid") != list(mapping.grid_upper_bound)
+                or launch.get("launch_recipe") != mapping.to_data()
+                or call.get("logical_static_shared_bytes") != down.static_shared_bytes(family, rows)
+                or any(options[key] != params[key] for key in expected_keys)):
+            raise CodegenError("SM120 MLP down launch/compile recipe mismatch.")
+        budgets = down.DOWN_BUDGETS if rows == 1 else down.DOWN_MULTIROW_BUDGETS
+        if family == "iq4_q8_projection" and launch.get("maxnreg") in budgets:
+            options = {**options, "maxnreg": launch["maxnreg"]}
+    for key in ("num_warps","maxnreg","enable_static_shared"):
+        if key not in launch or type(launch[key]) is not type(options[key]) or launch[key]!=options[key]:
+            raise CodegenError(f"Q8 program option differs from selected call: {key}.")
+    launch["compile_options"]=dict(options)
+
+
+def cooperative_calls(selected, segment, pipeline):
+    """Adapt the checked native calls to virtual CTA tiles of one launch."""
+    from .iq4_q8_four_rows_renderer import cooperative_ptx
+
+    prepares = [call for call in selected.values() if call['family'] == 'q8_1_prepare']
+    projections = [call for call in selected.values() if call['family'] in {'iq4_q8_projection', 'iq4_q8_glu'}]
+    glu = [call for call in projections if call['family'] == 'iq4_q8_glu']
+    if (len(prepares) != 5 or len(projections) != 5 or len(glu) != 1
+            or sum(bool(call.get('native_model_coarse')) for call in selected.values()) != 1
+            or any(call['variant'] != 'q8_r003_v2' or call['constexprs']['ROWS'] != 4 for call in prepares)
+            or any(call['variant'] != ('r038_glu_global_prefetch_v1' if call in glu else 'four_rows_native_v1')
+                   or call['constexprs']['ROWS'] != 4 for call in projections)
+            or any(call['internal_grid_barriers'] or 'grid_sync' in call.get('facts', {}).get('requires', ())
+                   for call in selected.values())):
+        raise CodegenError('Cooperative GDN requires the qualified four-row Q8 and native GDN calls.')
+    if (pipeline is None or [stage['call'] for stage in pipeline['stages']] != [glu[0]['call']]
+            or pipeline['handoffs'] or pipeline['auxiliary_events']
+            or glu[0]['pipeline_commits_per_invocation'] != 0 or not glu[0]['no_shared_staging']):
+        raise CodegenError('Cooperative GDN can only replace the independent R038 L2 prefetch role.')
+
+    tasks = {call['call']: call['grid'][0] for call in prepares + projections}
+    tasks[glu[0]['call']] = glu[0]['constexprs']['N']
+    projection_ids = {call['call'] for call in projections}
+    projections_by_prepare = {call['call'] + '.q8_prepare': call for call in projections}
+    glu_id = glu[0]['call']
+    projected_arguments = {}
+    for event in segment:
+        if event.get('call') not in projection_ids:
+            continue
+        call_id = event['call']
+        args = event['arguments']
+        if call_id == glu_id:
+            if event['kind'] != 'pipeline_kernel_call' or event['trip_scoped_dynamic'] or event['trip_scoped_pipe']:
+                raise CodegenError('Cooperative GDN requires one complete R038 consumer invocation.')
+            endpoint_count = len(glu[0]['pipeline_consumer_parameters'])
+            args = args.split(', ', endpoint_count)[endpoint_count]
+        projected_arguments[call_id] = args
+    for call in prepares + projections:
+        selected[call['call']] = {**call, 'cooperative_tile': True}
+        if call['variant'] == 'four_rows_native_v1':
+            selected[call['call']]['native_ptx'] = cooperative_ptx(call)
+    selected[glu_id]['bounded_prefetch'] = False
+
+    events = []
+    for event in segment:
+        if event['kind'] == 'barrier' and event.get('scope') in {'grid', 'block'}:
+            continue  # Every previous tile already has full-grid publication.
+        if event['kind'] == 'drain':
+            if not set(event['endpoints']) <= set(pipeline['consumer_endpoints']):
+                raise CodegenError('Cooperative GDN cannot drop a foreign pipeline drain.')
+            continue
+        if (event['kind'] not in {'tir.kernel_call', 'pipeline_kernel_call'}
+                or event.get('barrier_scope') == 'device'):
+            raise CodegenError('Cooperative GDN requires straight-line chip-local effects.')
+        call_id = event['call']
+        event = {**event, 'kind': 'tir.kernel_call', 'barrier_before': False}
+        if call_id == glu_id:
+            event.update(symbol=glu[0]['symbol'], arguments=projected_arguments[glu_id])
+        if call_id in tasks:
+            event['cooperative_tasks'] = tasks[call_id]
+            event['participation_active'] = 'True'
+        elif not selected[call_id].get('native_model_coarse'):
+            active = event.get('participation_active', 'True')
+            event['participation_active'] = (
+                'tl.program_id(0) == 0' if active == 'True' else f'(tl.program_id(0) == 0) & ({active})')
+        if selected[call_id]['family'] == 'q8_1_prepare':
+            # Prepare's typed result is the next projection's sole Q8 source.
+            prepare = selected[call_id]
+            projection = projections_by_prepare.get(call_id)
+            if projection is None or projection['pointers'][0] != prepare['pointers'][1]:
+                raise CodegenError('Cooperative prefetch is not bound to the prepared Q8 result.')
+            projection_id = projection['call']
+            cols = projection['constexprs'].get('COLS', 1)
+            selected[projection_id]['prefetch_weights'] = dict(
+                weights=projection['pointers'][1:3 if projection_id == glu_id else 2],
+                cols=cols, row_bytes=136 * (projection['constexprs']['K'] // 256),
+                n=projection['constexprs']['N'],
+            )
+            event['cooperative_prefetch'] = dict(
+                symbol=projection['symbol'] + '__prefetch', arguments=projected_arguments[projection_id])
+        events.extend((event, {'kind': 'barrier', 'scope': 'grid', 'reason': 'cooperative_publication'}))
+    return events

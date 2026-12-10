@@ -6,15 +6,18 @@ from copy import copy
 from dataclasses import dataclass, replace
 from typing import ClassVar
 
-from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir import Placement, tensor_type
+from flagmega.ir import Placement
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.targets.ftt import FttTarget
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.pyntt import PyNttTarget
+from flagmega.targets.topology import (
+    DeviceTopologyProfile,
+    RTX_5060TI_36SM,
+    bound_transfer_pipeline_to_shared_memory,
+    resolve_device_topology,
+)
 
 
 @dataclass(frozen=True)
@@ -30,24 +33,6 @@ class Sm120Capability(Sm90Capability):
     supports_mma_v3: bool = False
 
 
-def _bound_bf16_projection_pipeline(implementation: TritonImplementation) -> TritonImplementation:
-    pipeline = implementation.transfer_pipeline
-    if (implementation.family != "dense_matmul" or pipeline is None or pipeline.capacity != 4
-            or implementation.parameters.get("block_k") != 1024 or implementation.parameters.get("tile_n") != 16
-            or "accumulation_mode" in implementation.parameters or len(implementation.shared_workspaces) != 1):
-        return implementation
-    workspace, = implementation.shared_workspaces
-    if workspace.name != "weight_stage" or workspace.maximum_nbytes != 131072:
-        return implementation
-    # Keep the SIMT reduction geometry and shrink the ring from four K1024 ×
-    # N16 BF16 tiles to two. The descriptor for an individual tile is identical.
-    depth = 2
-    workspace = replace(workspace, type=tensor_type(workspace.type.dtype, (depth, *workspace.type.shape[1:]),
-                                                   layout=workspace.type.layout))
-    return replace(implementation, parameters={**implementation.parameters, "num_stages": depth},
-                   shared_workspaces=(workspace,), transfer_pipeline=replace(pipeline, capacity=depth))
-
-
 class NvidiaSm120Machine(NvidiaSm90Machine):
     """Reuse portable NVIDIA services with SM120 resource limits."""
 
@@ -55,8 +40,16 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
     policy_version = "nvidia-sm120-machine/v1"
     codegen_architecture = "sm120"
 
-    def __init__(self, capability=None, *, implementation_model=None, backend: str = "ntt"):
-        super().__init__(capability or Sm120Capability(), implementation_model=implementation_model, backend=backend)
+    def __init__(
+        self, capability=None, *, topology: DeviceTopologyProfile | str | None = None,
+        implementation_model=None, backend: str = "ntt",
+    ):
+        super().__init__(
+            capability or Sm120Capability(),
+            topology=resolve_device_topology(topology, default=RTX_5060TI_36SM),
+            implementation_model=implementation_model,
+            backend=backend,
+        )
 
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:
@@ -77,7 +70,8 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         from flagmega.targets.nvidia.gdn import gdn_sm120_implementations
 
         base = super().triton_implementation_model()
-        bounded = tuple(_bound_bf16_projection_pipeline(value) for value in base.implementations)
+        bounded = tuple(bound_transfer_pipeline_to_shared_memory(value, self.capability)
+            for value in (*base.implementations, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA))
         bounded = tuple(
             replace(value, parameters={**value.parameters, "elements_per_program": 1024})
             if value.id == "tir.embedding.decode" else value for value in bounded
@@ -93,31 +87,11 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
                                  SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION.id),
                 "greedy_sample": (GREEDY_SAMPLE.id, *base.preferences["greedy_sample"]),
             },
-            implementations=(*bounded, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA,
+            implementations=(*bounded,
                              *iq4_q8(), *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
                              SM120_GDN_FUSED_Q8_IMPLEMENTATION,
                              SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION,
                              GREEDY_SAMPLE, *NORM_Q8),
-        )
-
-    def default_ftt_options(self):
-        # Keep the persistent grid within the 36-SM RTX 5060 Ti's capacity.
-        return FttTargetOptions(
-            placements=(Placement((4, 8), "yx", "bb"), ),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
-        )
-
-    def default_ntt_options(self):
-        # Keep the persistent grid within the 36-SM RTX 5060 Ti's capacity.
-        return NttTargetOptions(
-            placements=(Placement((4, 8), "yx", "bb"), ),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
         )
 
 
@@ -127,16 +101,18 @@ class NvidiaSm120TargetFtt(PyFttTarget):
     codegen_platform = "nvidia"
     codegen_architecture = "sm120"
 
-    def __init__(self, capability=None, *, options=None, **policies):
+    def __init__(
+        self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None, **policies,
+    ):
         super().__init__(
-            NvidiaSm120Machine(capability, backend="ftt"),
+            NvidiaSm120Machine(capability, topology=topology, backend="ftt"),
             target_name=self.name,
             policy_version=self.policy_version,
             options=options,
             **policies,
         )
 
-    def with_placement(self, placement: Placement) -> "NvidiaSm120Target":
+    def with_placement(self, placement: Placement) -> "NvidiaSm120TargetFtt":
         """Reconfigure distribution before proposal, retaining installed kernels.
 
         The local TIR registry and other independent policy overrides belong
@@ -147,6 +123,7 @@ class NvidiaSm120TargetFtt(PyFttTarget):
             raise TypeError("placement must be a Placement")
         return type(self)(
             self.machine.capability,
+            topology=self.machine.topology,
             options=replace(self.options, placements=(placement,)),
             vectorization_policy=self.vectorization_policy,
             selection_policy=self.selection_policy,
@@ -164,9 +141,11 @@ class NvidiaSm120Target(PyNttTarget):
     codegen_platform = "nvidia"
     codegen_architecture = "sm120"
 
-    def __init__(self, capability=None, *, options=None, **policies):
+    def __init__(
+        self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None, **policies,
+    ):
         super().__init__(
-            NvidiaSm120Machine(capability),
+            NvidiaSm120Machine(capability, topology=topology),
             target_name=self.name,
             policy_version=self.policy_version,
             options=options,
@@ -186,17 +165,13 @@ class NvidiaSm120Target(PyNttTarget):
             Sm120NormStatsCandidateProvider,
         )
         from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
+        from flagmega.importer import supports_sm120_ordinary_decode
 
         metadata = module.metadata
         shared_projection = (metadata.get("iq4_q8_share_same_source") is True
                              or metadata.get("iq4_q8_insertion", {}).get("sharing") == "same-source")
-        scope_mode = (metadata.get("scope"), metadata.get("mode"))
-        rows = metadata.get("tokens_per_call")
-        ordinary = (metadata.get("model_type") == "qwen3_5" and metadata.get("hidden_size") == 5120
-                    and not metadata.get("kernel_program_partition")
-                    and (scope_mode == ("text-decoder", "decode-1") and rows in range(1, 7)
-                         or scope_mode[0] == "mtp-draft" and scope_mode[1] in ("mtp-1", "mtp-kv-sync")
-                         and rows in range(1, 7)))
+        ordinary = (not metadata.get("kernel_program_partition")
+                    and supports_sm120_ordinary_decode(metadata))
         has_gdn_fused = any(node.op == "nn.gdn_fused_q8" for node in module.nodes)
         if (getattr(self, "codegen_backend", None) not in (None, "triton")
                 or self.options.placements != (Placement((1,), "x", "b"),)
@@ -265,6 +240,7 @@ class NvidiaSm120Target(PyNttTarget):
             raise TypeError("placement must be a Placement")
         return type(self)(
             self.machine.capability,
+            topology=self.machine.topology,
             options=replace(self.options, placements=(placement,)),
             vectorization_policy=self.vectorization_policy,
             selection_policy=self.selection_policy,

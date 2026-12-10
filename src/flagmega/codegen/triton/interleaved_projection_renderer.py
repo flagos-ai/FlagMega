@@ -5,7 +5,7 @@
 from math import prod
 
 from flagmega.codegen.triton.physical_access import (
-    emit_active_extent, emit_local_scalar_offset,
+    emit_active_extent, emit_global_scalar_offset, emit_local_scalar_offset,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, type_from_data
@@ -14,7 +14,7 @@ from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit, scale_split_uni
 
 def interleaved_projection_call(raw):
     from flagmega.codegen.triton.kernel_call_renderers import (
-        _MAX_OWNER_LOCAL_ROWS, _buffer, _pointer, _static_shape,
+        _MAX_OWNER_LOCAL_ROWS, _buffer, _iq4_projection_alignment, _iq4_schedule_context, _pointer, _static_shape,
     )
 
     bindings = {name: _buffer(raw, section, name) for section, name in (
@@ -62,15 +62,17 @@ def interleaved_projection_call(raw):
     if (type(bn) is not int or type(bk) is not int or bn <= 0 or bk <= 0
             or shape["weight_scale"] != ((heads * 2 * width + bn - 1) // bn, (k + bk - 1) // bk)):
         raise CodegenError("InterleavedProjection scales must retain the logical N/K placeholder shape.")
+    output_dtype = attrs.get("output_data_type", "bfloat16")
+    activation_quantization = attrs.get("activation_quantization", "none")
     for index, result in enumerate((first, second)):
         name = f"result_{index}"
         if (shape[name] != (tokens, heads, width // lane_counts[index])
-                or result["abi"].get("scalar_dtype") != "bfloat16"
+                or result["abi"].get("scalar_dtype") != output_dtype
                 or tuple(result["abi"].get("scalar_lane_shape", ())) != declared_lanes[index]
                 or int(result["abi"].get("scalar_lane_count", 1)) != lane_counts[index]
                 or len(local[name]) != 3 or local[name][0] != tokens
                 or local[name][2] != width // lane_counts[index]):
-            raise CodegenError("InterleavedProjection physical results must match both declared BF16 fields.")
+            raise CodegenError("InterleavedProjection physical results must match both declared output fields.")
     if local["result_0"][:2] != local["result_1"][:2]:
         raise CodegenError("InterleavedProjection result fields must share complete token/head owners.")
 
@@ -105,13 +107,30 @@ def interleaved_projection_call(raw):
     # unnecessary floor divisions into the C++ expression contract.
     local_row = f"(({local_head} * 2 + {field}) * {width} + {scalar_d})"
     mask = f"(interleaved_offsets < {local['result_0'][1] * 2 * width}) & ({local_head} < ({emit_active_extent(first['abi'], 1)})) & (interleaved_m < ({emit_active_extent(first['abi'], 0)}))"
+    parameters = raw["parameters"]
+    dp4a = {}
+    weight_row = emit_local_scalar_offset(w["abi"], (local_row, "0"))
+    if parameters.get("iq4_xs_dp4a"):
+        task_tile = parameters.get("dp4a_tile_n")
+        if (encoding != "IQ4_XS" or activation_quantization != "ggml_q8_1_fp32"
+                or output_dtype != "float32" or k != 2048 or bk != 256 or tokens != 1
+                or task_tile not in (4, 8, 16, 32) or width % task_tile
+                or local["weight"] != shape["weight"]
+                or tuple(w["abi"]["scalar_storage_strides"]) != (payload, 1)
+                or any(tuple(result["abi"]["scalar_storage_strides"])[-1] != lanes
+                       for result, lanes in zip((first, second), lane_counts, strict=True))):
+            raise CodegenError("IQ4_XS DP4A requires dense, complete row tasks inside each FP32 field.")
+        if w["abi"]["coordinate_space"] == "canonical_global":
+            weight_row = emit_global_scalar_offset(w["abi"], (local_row, "0"))
+        dp4a = {**_iq4_schedule_context(parameters), **_iq4_projection_alignment(x["abi"], w["abi"])}
     return {
         "value": _pointer(x), "weight": _pointer(w), "result_0": _pointer(first), "result_1": _pointer(second),
         "source_row_offset": emit_local_scalar_offset(x["abi"], ("interleaved_m", "0")),
-        "weight_row_offset": emit_local_scalar_offset(w["abi"], (local_row, "0")),
+        "weight_row_offset": weight_row,
         "destination_0_offset": emit_local_scalar_offset(first["abi"], coords[0], lane_coordinate=f"({scalar_d} % {lane_counts[0]})" if lane_counts[0] > 1 else None),
         "destination_1_offset": emit_local_scalar_offset(second["abi"], coords[1], lane_coordinate=f"({scalar_d} % {lane_counts[1]})" if lane_counts[1] > 1 else None),
         "field": field, "n_mask": mask, "local_m": tokens,
         "local_n_capacity": local["result_0"][1] * 2 * width,
         "k": k, "weight_encoding": encoding, "tile_n": tile,
+        "activation_quantization": activation_quantization, **dp4a,
     }

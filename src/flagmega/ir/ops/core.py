@@ -483,10 +483,9 @@ class OpDefinition:
             broadcast_placement_of,
         )
 
-        placement = broadcast_placement_of(*(value.type for value in inputs))
+        placement = broadcast_placement_of(*(value.type for value in inputs)) if cls.supports_broadcast_lifting else None
         if (
-            cls.supports_broadcast_lifting
-            and placement is not None
+            placement is not None
             and (result is None or not contains_distributed(result))
         ):
             logical_inputs = tuple(

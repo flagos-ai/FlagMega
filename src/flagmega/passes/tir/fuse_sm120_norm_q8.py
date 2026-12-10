@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Fuse single-owner BF16 RMS normalization into H003-N-v2 preparation."""
+"""Fuse single-owner BF16 RMS normalization into Q8_1 preparation."""
 
 from dataclasses import replace
 from math import copysign

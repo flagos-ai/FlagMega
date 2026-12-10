@@ -143,6 +143,26 @@ class Checkpoint(Protocol):
         ...
 
 
+def _file_identity(stat) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _source_digest(source, cache):
+    before = _file_identity(source.stat())
+    cached = cache.get(source)
+    if cached is not None and cached[0] == before:
+        return cached[1]
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        while chunk := stream.read(8 * 1024 * 1024):
+            digest.update(chunk)
+    if _file_identity(source.stat()) != before:
+        raise ImporterError(f"Checkpoint source {source} changed during its digest.")
+    value = digest.hexdigest()
+    cache[source] = (before, value)
+    return value
+
+
 class DirectoryCheckpoint:
     """A metadata-first checkpoint reader that never instantiates a model."""
 
@@ -195,7 +215,7 @@ class DirectoryCheckpoint:
 
     @staticmethod
     def _source_identity(stat) -> tuple[int, ...]:
-        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        return _file_identity(stat)
 
     def verified_source_digest(self, path: str | Path) -> str | None:
         """Return an existing digest proof for this unchanged version, without payload I/O.
@@ -215,20 +235,14 @@ class DirectoryCheckpoint:
         """Digest one source file once, or reuse an unchanged audited identity."""
         source = Path(path).resolve()
         if source not in set(self._resolved_shards.values()):
-            raise ImporterError(f"Digest source {source} is not a resolved checkpoint shard.")
-        before = self._source_identity(source.stat())
-        cached = self._source_digests.get(source)
-        if cached is not None and cached[0] == before:
-            return cached[1]
-        digest = hashlib.sha256()
-        with source.open("rb") as stream:
-            while chunk := stream.read(8 * 1024 * 1024):
-                digest.update(chunk)
-        if self._source_identity(source.stat()) != before:
-            raise ImporterError(f"Checkpoint source {source} changed during its digest.")
-        value = digest.hexdigest()
-        self._source_digests[source] = (before, value)
-        return value
+            # A host lookup can name an indexed shard by byte range before any
+            # tensor in it has been resolved by the checkpoint reader.
+            for name in dict.fromkeys(self._weight_map.values()):
+                if self._resolve_shard(name, require_exists=False) == source and self._resolve_shard(name) == source:
+                    break
+            else:
+                raise ImporterError(f"Digest source {source} is not a resolved checkpoint shard.")
+        return _source_digest(source, self._source_digests)
 
     @property
     def config(self) -> Mapping[str, Any]:
@@ -548,6 +562,8 @@ class GGUFCheckpoint:
     model importers can consume the same semantic graph.
     """
 
+    # GGUF already packs its readonly weights from native byte ranges.
+    supports_source_layout = False
     _QWEN_PREFIX = "model.language_model."
     _SPLIT_NAME = re.compile(r"(.+)-(\d{5})-of-(\d{5})\.gguf")
     _QUANTIZED = frozenset({
@@ -609,6 +625,7 @@ class GGUFCheckpoint:
             stem, files = self.path.stem, (self.path,)
         self._reader = read(self.path)
         self._readers = {self.path: self._reader}
+        self._source_digests: dict[Path, tuple[tuple[int, ...], str]] = {}
         self._raw = {}
         self._tensor_files = {}
         arch = self._metadata("general.architecture")
@@ -641,6 +658,7 @@ class GGUFCheckpoint:
                     raise ImporterError(f"Qwen4 PLE sidecar must contain only {table!r}: {sidecar}.")
                 self._readers[sidecar] = reader
                 add(sidecar, reader)
+        self._digest_sources = frozenset(file.resolve() for file in self._readers)
         if count is not None and count not in {backbone_count, len(self._raw)}:
             raise ImporterError(f"GGUF split tensor count is {backbone_count}, expected {count}: {self.path}.")
         if not self._raw:
@@ -794,6 +812,12 @@ class GGUFCheckpoint:
             offset += rows.start * row_bytes
             size = (rows.stop - rows.start) * row_bytes
         return TensorByteRange(self._tensor_files[raw], offset, size, info.quant_type)
+
+    def source_file_digest(self, path: str | Path) -> str:
+        source = Path(path).resolve()
+        if source not in self._digest_sources:
+            raise ImporterError(f"Digest source {source} is not a resolved checkpoint shard.")
+        return _source_digest(source, self._source_digests)
 
     def cache_identity(self, keys: Iterable[str]) -> Mapping[str, Any]:
         stat = self.path.stat()

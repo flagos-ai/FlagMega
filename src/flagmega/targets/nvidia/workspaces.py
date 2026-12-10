@@ -25,12 +25,13 @@ def attach_workspace_requirements(
     module: IRModule,
     *,
     mesh_hierarchy: tuple[int, ...],
+    topology=None,
 ) -> tuple[Candidate, ...]:
     """Make internal scratch explicit before candidate selection is frozen."""
 
     result = []
     for candidate in candidates:
-        requirements = _requirements(node, candidate, module, mesh_hierarchy)
+        requirements = _requirements(node, candidate, module, mesh_hierarchy, topology)
         result.append(
             replace(candidate, parameters={
                 **dict(candidate.parameters),
@@ -41,7 +42,7 @@ def attach_workspace_requirements(
     return tuple(result)
 
 
-def _requirements(node, candidate, module, mesh_hierarchy):
+def _requirements(node, candidate, module, mesh_hierarchy, topology):
     family = str(candidate.parameters.get("family", ""))
     variant = str(candidate.parameters.get("variant", ""))
     mesh_size = prod(mesh_hierarchy)
@@ -57,6 +58,17 @@ def _requirements(node, candidate, module, mesh_hierarchy):
             "alignment": alignment,
             "lifetime": lifetime,
         })
+
+    if family == "dsa_paged_attention" and variant == "gqa_split_kv":
+        from flagmega.targets.nvidia.dsa_paged_attention import dsa_decode_extents, dsa_decode_geometry
+
+        inputs = tuple(module.node_map[value].type for value in node.inputs)
+        geometry = dsa_decode_geometry(node.attrs, inputs, candidate.parameters, topology)
+        extents = dsa_decode_extents(node.attrs, inputs)
+        stats = (extents["num_query_heads"], geometry.num_splits)
+        workspace("partial_max", DType.FLOAT32, stats)
+        workspace("partial_sum", DType.FLOAT32, stats)
+        workspace("partial_acc", DType.FLOAT32, (*stats, extents["head_dim"]))
 
     if family == "mhc_pre" and variant in {"cooperative_stream_fma", "cooperative_contiguous_tf32"}:
         streams = tensor_of(module.node_map[node.inputs[0]].type)
@@ -127,7 +139,12 @@ def _requirements(node, candidate, module, mesh_hierarchy):
         for name, (dtype, shape) in workspaces_for(rows).items():
             workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
 
-    if family == "gdn_recurrent":
+    if family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
+        from flagmega.targets.nvidia.gdn import SM90_PHASED_SCRATCH
+
+        for name, (dtype, shape) in SM90_PHASED_SCRATCH.items():
+            workspace(name, dtype, shape, 128)
+    elif family == "gdn_recurrent" and variant != "whole_head_sm90_direct32":
         from flagmega.codegen.triton.candidates.gdn_sm120 import RECURRENT
         if variant == RECURRENT:
             workspace("normalized_qkv", DType.FLOAT32, (10240,))
@@ -146,6 +163,13 @@ def _requirements(node, candidate, module, mesh_hierarchy):
             ),
             128,
         )
+
+        if variant == "whole_head_sm90_direct128" or variant.endswith("_v3") and variant.startswith("whole_head_sm90_direct"):
+            partials = 4 if variant == "whole_head_sm90_direct128" else (
+                128 // candidate.parameters["tile_state"][1] * candidate.parameters["num_warps"]
+            )
+            workspace("partial_ss", DType.FLOAT32, (32, partials), 128)
+            workspace("head_arrival_counter", DType.INT32, (32,), 128, lifetime="persistent_zeroed")
 
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type

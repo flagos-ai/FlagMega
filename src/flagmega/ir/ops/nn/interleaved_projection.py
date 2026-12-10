@@ -23,10 +23,9 @@ def _output(tensor, placement, head):
 class InterleavedProjection(OpDefinition):
     """Project original rows ``(head*2+field)*D+d`` once, then store each field.
 
-    Native activations and FP16 header scales widen to FP32. Each projection
-    sum rounds once to BF16 at its result; no activation quantization, copied
-    weight recipe, or intermediate split tensor is implied. Fields have final
-    D-axis dense packet lanes and share whole-head owners. K remains complete.
+    The projection accumulates in FP32 and stores the requested output dtype.
+    IQ4_XS inputs may use FP32 Q8_1 activation quantization. The fields use
+    dense D-axis packet lanes and share whole-head owners with complete K.
     """
     const_evaluable = True
     value = input_parameter(is_tensor() & has_rank(2))
@@ -38,6 +37,8 @@ class InterleavedProjection(OpDefinition):
     feature_shape = attribute_parameter()
     field_count = attribute_parameter(default=2)
     output_lanes = attribute_parameter(default=((), ()))
+    activation_quantization = attribute_parameter(default="none")
+    output_data_type = attribute_parameter(default="bfloat16")
 
     @classmethod
     def normalize_attrs(cls, attributes):
@@ -52,6 +53,12 @@ class InterleavedProjection(OpDefinition):
         for name in ("weight_block_n", "weight_block_k"):
             if type(attrs[name]) is not int or attrs[name] <= 0:
                 raise IRSchemaError(f"InterleavedProjection {name} must be positive.")
+        if attrs["output_data_type"] not in {"bfloat16", "float32"}:
+            raise IRSchemaError("InterleavedProjection output_data_type must be bfloat16 or float32.")
+        if attrs["activation_quantization"] not in {"none", "ggml_q8_1_fp32"}:
+            raise IRSchemaError("InterleavedProjection activation quantization is unsupported.")
+        if attrs["activation_quantization"] == "ggml_q8_1_fp32" and attrs["weight_encoding"] != "IQ4_XS":
+            raise IRSchemaError("FP32 Q8_1 InterleavedProjection requires IQ4_XS weights.")
         lanes = attrs["output_lanes"]
         if not isinstance(lanes, (tuple, list)) or len(lanes) != 2:
             raise IRSchemaError("InterleavedProjection output_lanes requires two lane shapes.")
@@ -60,7 +67,7 @@ class InterleavedProjection(OpDefinition):
 
     @classmethod
     def ir_attrs(cls, attrs):
-        return {k: v for k, v in attrs.items() if not (k == "output_lanes" and v == ((), ())) and k != "field_count"}
+        return {k: v for k, v in attrs.items() if not (k == "output_lanes" and v == ((), ())) and k != "field_count" and not (k == "activation_quantization" and v == "none") and not (k == "output_data_type" and v == "bfloat16")}
 
     @classmethod
     def infer_type(cls, inputs, attrs):
@@ -80,11 +87,14 @@ class InterleavedProjection(OpDefinition):
         if (scale.dtype != DType.FLOAT32 or not k.is_fixed
                 or scale.shape != tensor_type(DType.FLOAT32, ((heads * 2 * width + bn - 1)//bn, (k.fixed_value+bk-1)//bk)).shape):
             raise IRSchemaError("InterleavedProjection requires logical-N/K FP32 placeholder scales.")
+        if attrs.get("activation_quantization") == "ggml_q8_1_fp32" and value.dtype != DType.FLOAT32:
+            raise IRSchemaError("FP32 Q8_1 InterleavedProjection requires FP32 activations.")
+        elem = DType.FLOAT32 if attrs.get("output_data_type") == "float32" else DType.BFLOAT16
         fields = []
         for lanes in attrs.get("output_lanes", ((), ())):
             if width % prod(lanes):
                 raise IRSchemaError("InterleavedProjection field width must divide output_lanes.")
-            fields.append(tensor_type(VectorType(DType.BFLOAT16, lanes) if lanes else DType.BFLOAT16,
+            fields.append(tensor_type(VectorType(elem, lanes) if lanes else elem,
                                       (value.shape[0], heads, width // prod(lanes))))
         if not any(isinstance(t, DistributedType) for t in kinds):
             return TupleType(tuple(fields))
@@ -131,9 +141,9 @@ class InterleavedProjection(OpDefinition):
         results = []
         for placement in dict.fromkeys(t.placement for options in choices for t in options if isinstance(t, DistributedType)):
             axes = tuple(range(placement.rank))
-            for count in range(1, len(axes) + 1):
+            for count in range(0, len(axes) + 1):
                 for selected in combinations(axes, count):
-                    head = SBP.split_contiguous(selected)
+                    head = SBP.split_contiguous(selected) if selected else SBP.broadcast()
                     try:
                         results.append(TupleType(tuple(_output(tensor_of(f), placement, head) for f in output_type.fields)))
                     except IRSchemaError:
@@ -143,7 +153,8 @@ class InterleavedProjection(OpDefinition):
     @classmethod
     def evaluate(cls, node, arguments, context):
         projected = block_scaled_linear(*arguments, block_n=node.attrs["weight_block_n"],
-            block_k=node.attrs["weight_block_k"], weight_encoding=node.attrs["weight_encoding"], output_dtype=context.torch.bfloat16)
+            block_k=node.attrs["weight_block_k"], weight_encoding=node.attrs["weight_encoding"], activation_quantization=node.attrs.get("activation_quantization", "none"),
+            output_dtype=context.torch.float32 if node.attrs.get("output_data_type") == "float32" else context.torch.bfloat16)
         heads, width = node.attrs["feature_shape"]
         projected = projected.reshape(projected.shape[0], heads, 2, width)
         return tuple(projected[:, :, index, :].contiguous().reshape(projected.shape[0], heads,
@@ -162,7 +173,7 @@ class InterleavedProjection(OpDefinition):
         k = tensor_of(inputs[0].type).shape[1]
         if not k.is_fixed or any(not d.is_fixed for t in fields for d in t.shape):
             return None
-        outputs = sum(tensor_nbytes(t)//2 for t in fields)
-        return OpCostFactors(cpu_cycles=2*outputs*k.fixed_value,
+        outputs = sum(tensor_nbytes(t) for t in fields)
+        return OpCostFactors(cpu_cycles=outputs*k.fixed_value,
                              chip_aggregate_memory_load_bytes=sum(tensor_nbytes(t) for t in tensors),
-                             chip_aggregate_memory_store_bytes=2*outputs)
+                             chip_aggregate_memory_store_bytes=outputs)

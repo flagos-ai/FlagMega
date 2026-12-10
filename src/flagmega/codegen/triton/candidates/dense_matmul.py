@@ -35,6 +35,8 @@ from flagmega.ir.distributed_type import (
     local_shape,
 )
 from flagmega.ir.local_shard import local_shard_descriptor
+from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.ftt._matmul_promotion import promoted_projection_type as _ftt_promoted_projection_type
 from flagmega.ir.ops.ntt._matmul_promotion import promoted_projection_type as _ntt_promoted_projection_type
@@ -57,6 +59,16 @@ class DenseMatmulCandidateProvider:
         node: Node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
+        if node.attrs.get("round_product"):
+            mesh = effective_execution_mesh(context.module, node)
+            if mesh is None or mesh.fixed_size != 1:
+                return None
+            options = tuple(_configure_dense_implementation(
+                                context, implementation, vectorization_contract(node),
+                                dense_matmul_distribution_contract(node, context.module))
+                            for implementation in context.implementations("dense_matmul")
+                            if implementation.variant == "warp_gemv")
+            return TritonCandidateProposal(options, options[0].id) if options else None
         output_type = logical_type(node.type)
         if (
             not isinstance(output_type, TensorType)
@@ -276,8 +288,26 @@ class DenseMatmulCandidateProvider:
             else None
         )
         local_output_extent = _local_scalar_last_axis_extent(node.type)
+        mesh = effective_execution_mesh(context.module, node)
+        dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
+        rhs_type = logical_type(context.module.node_map[node.inputs[1]].type)
+        output_type = logical_type(node.type)
 
         def applicable(implementation) -> bool:
+            task_launch = implementation.contract.get("supports_task_launch_recipe", False)
+            if (implementation.contract.get("requires_dynamic_mesh", False) and not dynamic
+                    or dynamic and not task_launch):
+                return False
+            if task_launch and (
+                node.op != "math.matmul" or node.attrs.get("transpose_a", False)
+                or any(not isinstance(value, TensorType) or value.rank != 2 or value.dtype != DType.FLOAT32
+                       or not all(dim.is_fixed for dim in value.shape)
+                       for value in (input_type, rhs_type, output_type))
+                or input_type.shape[0].fixed_value != 1 or reduction_extent < 256
+                or local_output_extent is None or local_output_extent < 16
+                or node.metadata.get("kernel_program_kind", "ordinary") != "ordinary"
+            ):
+                return False
             if not _supports_reduction_order(implementation, node.attrs):
                 return False
             if not _supports_local_rows(implementation, context.module.node_map[node.inputs[0]].type):
@@ -323,7 +353,11 @@ class DenseMatmulCandidateProvider:
 
         variants = tuple(
             _configure_dense_implementation(
-                context, implementation, vector_contract, distribution_contract
+                context, implementation, vector_contract, distribution_contract,
+                semantic_parameters={
+                    "task_mapping": TaskLaunchRecipe(
+                        local_output_extent, implementation.parameters["tile_n"], "ordinary").to_data(),
+                } if implementation.contract.get("supports_task_launch_recipe") else None,
             )
             for implementation in context.implementations(
                 "dense_matmul",
@@ -380,7 +414,6 @@ class DenseMatmulCandidateProvider:
                 )
                 if applicable(implementation)
             )
-        output_type = logical_type(node.type)
         assert isinstance(output_type, TensorType)
         output_dimension = output_type.shape[-1]
         output_extent = (

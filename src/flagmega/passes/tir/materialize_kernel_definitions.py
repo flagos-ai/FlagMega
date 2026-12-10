@@ -116,13 +116,21 @@ def _native_formal_alignment(node, name):
     if op in {"nn.add_rms_norm_q8_prepare", "nn.norm_apply_q8_prepare"}:
         tuple_result = op == "nn.add_rms_norm_q8_prepare" or node.attrs["semantic_attrs"]["dual_output"]
         return 4 if name == ("result_1" if tuple_result else "result") else None
+    if op == "math.q6_k_q8_1_prepare":
+        return 16 if name == "result" else 4
+    if name == "value" and node.attrs.get("parameters", {}).get("prequantize_q8_1"):
+        return 16
+    if op == "nn.swiglu_block_scaled_matmul":
+        return 8 if name in ("gate_weight", "up_weight") else 4
+    if op == "nn.gated_residual_inject":
+        return 4
     if op == Fp32RouterLogits.op_name:
         return 4 if name == "result" else INPUT_ALIGNMENT
     from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
     if op in ROUTED_STAGES:
         stage = ROUTED_STAGES[op]
         if name == "result":
-            return stage.result_spec[2]
+            return stage.result_alignment
         return next(spec[2] for parameter, spec in zip(stage.input_parameters, stage.operands, strict=True)
                     if parameter.name == name)
     if op not in OPS:

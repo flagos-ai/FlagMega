@@ -171,9 +171,14 @@ class _StructuredPrograms:
                     complete_scope=not any(n == name for n, _ in self.controls)))
             for projected in projections:
                 for program, launch in zip(projected['programs'], projected['kernels'], strict=True):
-                    self.templates[program['symbol']] = (name, {
+                    parent = program.get('phased_parent', program['symbol'])
+                    if program['symbol'] != parent:
+                        if program['symbol'] in self.symbols:
+                            raise CodegenError('Phased whole-head GDN entry symbol collides with another program.')
+                        self.symbols.add(program['symbol'])
+                    self.templates.setdefault(parent, []).append(({
                         **program, **{key: descriptor[key] for key in (
-                            'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}, launch)
+                            'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}, launch))
 
     def edge_value(self, edge, environment, induction):
         kind, abi = edge['actual_runtime_value_kind'], edge['actual_abi']
@@ -458,10 +463,10 @@ class _StructuredPrograms:
     def execute(self, name, environment, path=()):
         for step in self.functions[name].steps:
             if isinstance(step, ProgramInvocation):
-                _, program, launch = self.templates[step.symbol]
                 self.control(self.program_controls.get((name, step.symbol), ()), environment,
                              (*path, step.symbol, 'incoming'))
-                self.invoke_program(name, program, launch, environment, path)
+                for program, launch in self.templates[step.symbol]:
+                    self.invoke_program(name, program, launch, environment, path)
             elif isinstance(step, CallInvocation):
                 self.control(self.controls.get((name, step.call), ()), environment, path)
                 self.execute(step.callee, self.call_environment(name, step, environment, {}), (*path, step.call))

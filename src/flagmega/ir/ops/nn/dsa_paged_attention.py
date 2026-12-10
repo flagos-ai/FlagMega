@@ -140,6 +140,12 @@ class DsaPagedAttention(OpDefinition):
         layer = _scalar_int(cls.layer_id.read(arguments))
         base = int(state.slot_mapping[0].item())
         keys, values = state.gather(layer_id=layer, length=base + q.shape[0])
+        if q.shape[1] % keys.shape[1]:
+            raise EvaluationError("DSA query heads must be divisible by KV heads.")
+        group = q.shape[1] // keys.shape[1]
+        if group != 1:
+            keys = keys.repeat_interleave(group, dim=1)
+            values = values.repeat_interleave(group, dim=1)
         results = []
         for row, query in enumerate(q):
             length = base + row + 1

@@ -6,6 +6,8 @@ from typing import ClassVar
 
 from flagmega.errors import CodegenError
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 from .core import TritonCandidateProposal
 
@@ -86,12 +88,17 @@ class StagedRoutingCandidateProvider:
         source = context.module.node_map[node.inputs[0]]
         value_type = tensor_of(source.type)
         extent = value_type.shape[-1].fixed_value
+        mesh = effective_execution_mesh(context.module, node)
+        dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
+        single_row = all(dim.is_fixed and dim.fixed_value == 1 for dim in value_type.shape[:-1])
+        warp = dynamic and single_row and node.attrs.get("arithmetic", "standard") == "standard"
+        mapping = {"task_mapping": TaskLaunchRecipe(1, 1, "ordinary").to_data()} if dynamic and single_row else {}
         implementations = context.implementations("staged_routing", indexing="local")
         candidates = []
         for implementation in implementations:
             tile = int(implementation.parameters["elements_per_program"])
-            if tile >= extent:
-                candidates.append(context.configure_implementation(implementation))
+            if tile >= extent and (implementation.variant != "warp" or warp):
+                candidates.append(context.configure_implementation(implementation, semantic_parameters=mapping))
         if not candidates:
             available = tuple(int(implementation.parameters["elements_per_program"])
                              for implementation in implementations)

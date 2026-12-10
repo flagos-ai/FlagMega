@@ -1,6 +1,6 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
-{% if call.family == cache_update_family and call.variant == "decode" %}
+{% if call.family == cache_update_family and call.variant in ("decode", "decode_local") %}
 @triton.jit(noinline=True)
 def {{ call.symbol }}__write({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
@@ -61,7 +61,11 @@ def {{ call.symbol }}({{ call.signature }}):
     if {{ call.advance_sequence }}:
         # Every owner must finish reading the old base before it is advanced.
         # Keep grid synchronization in the caller's entry-relative scope.
+{% if call.variant == "decode_local" %}
+        tl.debug_barrier()
+{% else %}
 {{ entry.stage_barrier() | indent(4, true) }}
+{% endif %}
         {{ call.symbol }}__advance({{ call.signature }})
 
 

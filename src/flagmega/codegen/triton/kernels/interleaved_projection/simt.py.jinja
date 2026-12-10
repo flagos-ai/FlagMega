@@ -1,9 +1,14 @@
 # flagmega-kernel: interleaved_projection/simt platform=generic
 # Each original native row is projected once and writes its producer-owned field.
+from flagmega.codegen.triton.ggml_quantization import q8_1_dequantize as _flagmega_interleaved_q8_1_dequantize
+{% if render_calls | default(()) | selectattr("family", "equalto", "interleaved_projection") | selectattr("iq4_xs_dp4a", "defined") | list %}
+from flagmega.codegen.triton.iq4_xs_dp4a import iq4_xs_dp4a_rows as _flagmega_iq4_xs_dp4a_rows
+{% endif %}
+
 @triton.jit
 def _flagmega_interleaved_iq4_xs_local_tile(
     source, weight, destination, weight_row_offsets, destination_offsets,
-    n_mask, K: tl.constexpr, TILE_N: tl.constexpr,
+    n_mask, K: tl.constexpr, TILE_N: tl.constexpr, Q8_1_FP32: tl.constexpr = False,
 ):
     """IQ4_XS GEMV over packed GGML bytes; storage stays quantized."""
     weight_u8 = weight.to(tl.pointer_type(tl.uint8))
@@ -30,6 +35,8 @@ def _flagmega_interleaved_iq4_xs_local_tile(
         code = tl.where(nibble[None, :] == 0, packed & 0xF, packed >> 4)
         code_value = tl.where(code == 0, -127.0, tl.where(code == 1, -104.0, tl.where(code == 2, -83.0, tl.where(code == 3, -65.0, tl.where(code == 4, -49.0, tl.where(code == 5, -35.0, tl.where(code == 6, -22.0, tl.where(code == 7, -10.0, tl.where(code == 8, 1.0, tl.where(code == 9, 13.0, tl.where(code == 10, 25.0, tl.where(code == 11, 38.0, tl.where(code == 12, 53.0, tl.where(code == 13, 69.0, tl.where(code == 14, 89.0, 113.0)))))))))))))))
         source_value = tl.load(source + k, mask=k_mask, other=0.0).to(tl.float32)
+        if Q8_1_FP32:
+            source_value = _flagmega_interleaved_q8_1_dequantize(source_value, 128, True)
         accumulator += tl.sum(delta * scale * code_value * source_value[None, :], axis=1)
     tl.store(destination + destination_offsets, accumulator.to(destination.dtype.element_ty), mask=n_mask)
 
@@ -70,9 +77,24 @@ def _flagmega_interleaved_q4_k_local_tile(
 {% if render_calls is defined %}
 {% for call in render_calls %}
 {% if call.family == "interleaved_projection" and call.variant == "simt" %}
-{{ entry.kernel_decorator(call) }}
+{{ entry.kernel_decorator(call, prefer_inline=call.iq4_xs_dp4a | default(false)) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% if call.iq4_xs_dp4a | default(false) %}
+{% do require_codegen(tasks_per_owner | default(1) == call.local_n_capacity // call.dp4a_tile_n,
+                      "Interleaved IQ4_XS DP4A requires disjoint row tasks within each field.") %}
+    interleaved_m = 0
+    interleaved_offsets = _flagmega_task_index.to(tl.int32) * {{ call.dp4a_tile_n }}
+    destination = tl.where({{ call.field }} == 0,
+        {{ call.result_0 }} + ({{ call.destination_0_offset }}),
+        {{ call.result_1 }} + ({{ call.destination_1_offset }}))
+    _flagmega_iq4_xs_dp4a_rows(
+        {{ call.value }} + ({{ call.source_row_offset }}),
+        {{ call.weight }} + ({{ call.weight_row_offset }}), destination,
+        {{ call.k }}, {{ call.dp4a_tile_n }}, {{ call.dp4a_warps }}, {{ call.iq4_weight_alignment }}, {{ call.iq4_wide_source }},
+        SIMT_K128_ORDER=True, EXACT_DIV={{ call.iq4_exact_div }}, SCHEDULE="{{ call.iq4_schedule }}",
+    )
+{% else %}
     for interleaved_m in tl.range(0, {{ call.local_m }}):
         for interleaved_start in tl.range(0, {{ call.local_n_capacity }}, {{ call.tile_n }}):
             interleaved_offsets = interleaved_start + tl.arange(0, {{ call.tile_n }})
@@ -83,7 +105,11 @@ def {{ call.symbol }}({{ call.signature }}):
             _flagmega_interleaved_{{ "iq4_xs" if call.weight_encoding == "IQ4_XS" else "q4_k" }}_local_tile(
                 {{ call.value }} + ({{ call.source_row_offset }}), {{ call.weight }}, destination,
                 {{ call.weight_row_offset }}, 0, n_mask, {{ call.k }}, {{ call.tile_n }},
+{% if call.activation_quantization == "ggml_q8_1_fp32" %}
+                True,
+{% endif %}
             )
+{% endif %}
 
 {% endif %}
 {% endfor %}

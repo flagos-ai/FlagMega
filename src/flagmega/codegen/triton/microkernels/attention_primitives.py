@@ -21,8 +21,12 @@ _FAMILY_BY_OP = {
     "nn.qsa_indexer": "qsa_indexer",
     "nn.ple_gate": "ple_gate",
     "nn.ple_short_conv": "ple_short_conv",
+    "nn.ple_grouped_gate": "ple_grouped_gate",
+    "nn.ple_gated_norm": "ple_gated_norm",
     "nn.dsa_indexer": "dsa_indexer",
     "nn.dsa_paged_attention": "dsa_paged_attention",
+    "nn.dsa_paged_attention_gated": "dsa_paged_attention",
+    "nn.rms_norm_rope": "rms_norm_rope",
     "nn.mla_projection": "mla_projection",
     "ftt.vectorized_rope": "rope", 'ntt.vectorized_rope': "rope"}
 
@@ -34,8 +38,12 @@ _ARITY_BY_OP = {
     "nn.qsa_indexer": (4, 1),
     "nn.ple_gate": (1, 1),
     "nn.ple_short_conv": (3, 2),
+    "nn.ple_grouped_gate": (4, 1),
+    "nn.ple_gated_norm": (3, 2),
     "nn.dsa_indexer": (10, 1),
     "nn.dsa_paged_attention": (4, 1),
+    "nn.dsa_paged_attention_gated": (5, 1),
+    "nn.rms_norm_rope": (4, 1),
     "nn.mla_projection": (3, 1),
     "ftt.vectorized_rope": (3, 1), 'ntt.vectorized_rope': (3, 1)}
 
@@ -60,15 +68,33 @@ class AttentionPrimitiveMicroKernelProvider:
         )
         _validate_semantic_contract(operation, dispatch.semantic_attrs)
         implementations = context.implementations(family, mode="decode")
+        if family == "ple_short_conv":
+            # The sharded path has a physical TIR selection and task recipe.
+            implementations = tuple(impl for impl in implementations if not impl.facts.get("independent_ple_tasks"))
+        if family == "dsa_paged_attention":
+            # Split-KV candidates carry a workspace ABI through physical TIR selection.
+            implementations = tuple(impl for impl in implementations if not impl.facts.get("phased_whole_head"))
         if not implementations:
             raise CodegenError(
                 f"Implementation model {context.implementation_model.name!r} has no "
                 f"decode implementation for semantic op {operation!r}."
             )
+        local = tuple(value for value in implementations if value.contract.get("single_owner_ordinary"))
+        if local:
+            from flagmega.ir.execution_mesh import effective_execution_mesh
+
+            callers = tuple(node for node in context.module.nodes
+                            if node.op == "tir.call" and node.attrs.get("callee") == context.function.name)
+            if callers and all(node.metadata.get("kernel_program_kind") == "ordinary"
+                               and (mesh := effective_execution_mesh(context.module, node)) is not None
+                               and mesh.fixed_size == 1 and mesh.mapping == "row_major" for node in callers):
+                implementations = local
+            else:
+                implementations = tuple(value for value in implementations if value not in local)
         candidates = tuple(context.candidate(value) for value in implementations)
         return TIRMicroKernelProposal(
             candidates,
-            context.choose_default(family, candidates),
+            candidates[0].id if len(candidates) == 1 else context.choose_default(family, candidates),
         )
 
 
@@ -81,6 +107,10 @@ def _validate_arity(
     argument_count_matches = len(arguments) == expected_arguments
     if operation == "nn.rotary_embedding":
         argument_count_matches = len(arguments) in (2, 3)
+    elif operation == "nn.rms_norm_rope":
+        argument_count_matches = len(arguments) in (4, 5)
+    elif operation == "nn.ple_short_conv":
+        argument_count_matches = len(arguments) >= expected_arguments
     if not argument_count_matches or len(outputs) != expected_outputs:
         raise CodegenError(
             f"Semantic op {operation!r} requires {expected_arguments} arguments and "
@@ -117,12 +147,14 @@ def _validate_semantic_contract(
         _attention_layout(attrs, operation)
         return
     if operation in {"nn.dsa_indexer", "nn.dsa_paged_attention", "nn.mla_projection",
-                     "nn.qsa_indexer", "nn.ple_gate", "nn.ple_short_conv"}:
+                     "nn.qsa_indexer", "nn.ple_gate", "nn.ple_short_conv",
+                     "nn.dsa_paged_attention_gated", "nn.rms_norm_rope",
+                     "nn.ple_grouped_gate", "nn.ple_gated_norm"}:
         try:
             get_definition(operation).normalize_attrs(attrs)
         except IRSchemaError as error:
             raise CodegenError(str(error)) from error
-        if operation == "nn.dsa_paged_attention":
+        if operation in {"nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"}:
             _attention_layout(attrs, operation)
         return
     raise CodegenError(f"Unknown attention semantic op {operation!r}.")

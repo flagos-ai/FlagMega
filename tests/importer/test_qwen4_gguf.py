@@ -46,6 +46,10 @@ def write_shard(path, tensors, *, number=None, total=None, metadata=None):
 
 @pytest.fixture
 def split_checkpoint(tmp_path):
+    return build_split_checkpoint(tmp_path)
+
+
+def build_split_checkpoint(tmp_path, *, finite_weights=False):
     metadata = {
         "embedding_length": 256, "block_count": 2, "attention.head_count": 4, "attention.head_count_kv": 2,
         "attention.key_length": 64, "rope.dimension_count": 16, "ssm.inner_size": 256, "ssm.state_size": 64,
@@ -64,6 +68,17 @@ def split_checkpoint(tmp_path):
         dims = (*shape[:-1], shape[-1] // block * size)
         # Use nonuniform bytes so a wrong source shard or offset is observable.
         values = (np.arange(prod(dims), dtype=np.uint32) % 251).astype(np.uint8).reshape(dims)
+        if finite_weights:
+            # Bound the encoded weights while keeping distinct rows and blocks.
+            values &= 0x1F
+            blocks = values.reshape(-1, size)
+            scale = np.array([2**-16], dtype="<f2").view(np.uint8)
+            if encoding == q6:
+                blocks[:, -2:] = scale
+            else:
+                blocks[:, :2] = scale
+            if encoding == q5:
+                blocks[:, 2:4] = scale
         return name, values, encoding
 
     def dense(name, *shape, value=1.0):

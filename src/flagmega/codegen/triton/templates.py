@@ -68,7 +68,10 @@ class TritonTemplateRegistry:
             keep_trailing_newline=True,
             autoescape=False,
         )
-        self.environment.globals["require_codegen"] = _require_codegen
+        from .pipeline_geometry import phase_alignment, PREFETCH_PROGRESS_SLOTS
+
+        self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
+                                        prefetch_slots=PREFETCH_PROGRESS_SLOTS)
 
     def counter_slots(self, platform: str, architecture: str) -> int:
         """int64 device counters each call of ``counter_families`` may use.

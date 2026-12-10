@@ -211,6 +211,10 @@ class FttTarget(ABC):
             variants.extend(
                 LaunchGeometry(maxnreg=value, base_candidate=candidate.id)
                 for value in _declared_launch_values(declared, "maxnreg"))
+            for warps, cap in declared.get("warp_register_pairs", ()):
+                geometry = LaunchGeometry(num_warps=warps, maxnreg=cap, base_candidate=candidate.id)
+                if geometry.num_warps >= required:
+                    variants.append(geometry)
         mesh = effective_execution_mesh(module, node)
         if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
             from flagmega.codegen.triton.execution_programs import task_recipe

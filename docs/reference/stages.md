@@ -24,6 +24,9 @@ extension can insert a stage on a branch (marked **ext**).
 | `bind-shape-buckets` | `imported → shape_buckets_bound` | Specialize declared shape buckets. |
 | `decompose-gdn` | `shape_buckets_bound → decomposed` | Lower gated delta-net blocks. |
 | `insert-iq4-q8-preparation` **(ext)** | `decomposed → iq4_q8_prepared` | Prepare IQ4 weights / Q8 activations for the quantized path. |
+| `form-hyper-inject` **(ext)** | `decomposed → hyper_inject_formed` | Fuse gated stream updates and replace repeated concatenations with broadcasts. |
+| `form-interleaved-projection` **(ext)** | `decomposed → interleaved_projection_formed` | Fuse complementary head-interleaved views into their projection. |
+| `fuse-routed-expert-banks` | `decomposed → routed_expert_banks_fused` | Fuse complete routed projection groups where the target provides a legal lowering. |
 | `hoist-call-invariants` | `decomposed → call_invariants_hoisted` | Hoist call-invariant expressions. |
 
 ### Vectorization and packing

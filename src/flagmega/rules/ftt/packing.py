@@ -834,7 +834,8 @@ class FttPackingPolicy:
         return RewriteResult(replacement, tuple(helpers))
 
     def _can_pack_dense_matmul(self, node: Node, module: IRModule) -> bool:
-        if (bool(node.attrs.get("transpose_a", False)) or not bool(node.attrs.get("transpose_b", False))):
+        if (node.attrs.get("round_product") or bool(node.attrs.get("transpose_a", False))
+                or not bool(node.attrs.get("transpose_b", False))):
             return False
         value = module.node_map[node.inputs[1]]
         value_type = value.type
