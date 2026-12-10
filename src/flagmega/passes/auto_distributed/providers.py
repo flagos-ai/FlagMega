@@ -1247,6 +1247,8 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
         replicated = _replicated(context, 900_000_000)
+        if len(logical_inputs) == 4:
+            return (replicated,)
         assert isinstance(node.type, TupleType) and len(node.type.fields) == 2
         qkv = tensor_of(logical_inputs[0])
         conv_weight = tensor_of(logical_inputs[2])
@@ -1320,6 +1322,8 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
         replicated = _replicated(context, 1_200_000_000)
+        if len(logical_inputs) == 10:
+            return (replicated,)
         assert isinstance(node.type, TupleType) and isinstance(node.type.fields[0], TensorType)
         z = tensor_of(logical_inputs[2])
         output = tensor_of(node.type.fields[0])

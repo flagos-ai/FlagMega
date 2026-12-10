@@ -28,7 +28,7 @@ def _collected(h) -> dict:
 
 
 def _snapshot(source: dict, sources_dir: Path) -> dict:
-    [pin] = source["provenance"]
+    [pin] = [item for item in source["provenance"] if "snapshots/" in str(item.get("path", ""))]
     path = (sources_dir / pin["path"]).resolve()
     assert renderer.sha(path) == pin["sha256"]
     return json.loads(path.read_text(encoding="utf-8"))
@@ -67,6 +67,17 @@ def _two_loops(harness):
     return h
 
 
+@pytest.fixture
+def worker_work(harness, monkeypatch):
+    worker = harness()
+    worker.apply({"type": "record_job", "job_id": "job-self", "action": "command"})
+    monkeypatch.chdir(worker.work)
+    monkeypatch.setenv("FLAGMEGA_JOB_ID", "job-self")
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(worker.work))
+    monkeypatch.setenv("FLAGMEGA_OPT_WORK_DIR", str(worker.work))
+    return worker.work
+
+
 def test_a_kernel_moved_to_the_archive_keeps_its_figure(harness) -> None:
     """A new plan moves earlier kernels to the archive; their reports must not vanish."""
 
@@ -85,6 +96,7 @@ def test_collect_derives_every_value_from_the_pinned_snapshot(harness) -> None:
     assert set(collected) == {
         "history",
         "comparison",
+        "operator-latency",
         "kernel-k_attn",
         "kernel-k_mlp",
         "graph-trace",
@@ -95,11 +107,11 @@ def test_collect_derives_every_value_from_the_pinned_snapshot(harness) -> None:
     for name, source in collected.items():
         figures.validate_source(sources_dir / f"{name}.json")
         assert (figures.figures_dir(h.work) / f"{name}.svg").is_file()
-        if name == "graph-trace" or name.startswith("kernel-swimlane-"):
-            # The graph trace draws the launches pinned with the profile and a
-            # swimlane draws one kernel's pinned program lifetimes; both carry
-            # panels instead of measurement rows.  test_graph_trace.py and
-            # test_kernel_trace.py check their derivations.
+        if name in {"graph-trace", "operator-latency"} or name.startswith("kernel-swimlane-"):
+            # The graph trace draws the launches pinned with the profile,
+            # operator-latency draws per-operator device_ms/step validated by
+            # _check_profile_rows, and a swimlane draws one kernel's pinned
+            # program lifetimes.
             continue
         snapshot = _snapshot(source, sources_dir)
         assert snapshot["revision"] == state_mod.load_state(h.work)["revision"]
@@ -134,7 +146,118 @@ def test_history_marks_a_gain_inside_the_noise_as_no_gain(harness) -> None:
     ]
     [milestone] = history["milestones"]
     assert (milestone["baseline_value"], milestone["value"]) == (20.0, 38.0)
-    assert history["template_binding"]["template_id"] == "milestones"
+    assert history["template_binding"]["template_id"] == "history"
+    assert [row["point_id"] for row in history["revision_table"]] == ["baseline", "g001", "g002"]
+    svg = (figures.figures_dir(h.work) / "history.svg").read_text(encoding="utf-8")
+    assert "Main optimization" in svg
+
+
+def test_history_svg_renders_per_loop_optimization_highlights(harness) -> None:
+    h = harness(goal={"target": 60.0}, stop={"target_metric": 60.0})
+    h.baseline(note="Default 32-CTA SIMT megakernel baseline")
+    h.sota_e2e()
+    h.begin()
+    h.start()
+    h.profile(hotspots=["k_glu"])
+    h.advance("GRAPH_PLAN")
+    h.analysis()
+    h.plan([h.plan_kernel("k_glu")])
+    h.advance("KERNEL_LOOPS")
+    h.kernel_result("k_glu", 0.7, note="Zero-SMEM warp-per-row DP4A SwiGLU")
+    h.kernel_trace("k_glu")
+    h.advance("INTEGRATE")
+    h.artifact()
+    h.advance("VERIFY_MEASURE")
+    h.candidate(42.0, note="S1 ordinary multi-CTA + transactional GDN commit")
+    h.advance("DECIDE")
+    h.close("s1_pass")
+
+    figures.collect(h.work)
+    svg = (figures.figures_dir(h.work) / "history.svg").read_text(encoding="utf-8")
+    assert "Main optimization" in svg
+    assert "Default 32-CTA SIMT megakernel baseline" in svg
+    assert "S1 ordinary multi-CTA + transactional GDN commit" in svg
+    assert "Zero-SMEM warp-per-row DP4A SwiGLU" in svg
+
+
+def test_comparison_plots_only_final_flagmega_against_sota(harness) -> None:
+    h = _two_loops(harness)
+    collected = _collected(h)
+    assert "backend-comparison" not in collected
+    comparison = collected["comparison"]
+    assert comparison["frameworks"] == ["FlagMega", "SOTA"]
+    labels = [row["label"] for row in comparison["rows"]]
+    assert labels == ["FlagMega", "SOTA"]
+    assert all("baseline" not in label.lower() and "g00" not in label.lower() for label in labels)
+
+
+def test_comparison_expands_per_mtp_scenarios_and_verifies_round_mean_provenance(harness, capsys) -> None:
+    h = harness(goal={"target": 90.0}, stop={"target_metric": 90.0})
+    h.baseline(value=10.0, runs_ms=[100.0, 100.0, 100.0])
+    # SOTA across mtp=1,2: round means = (25 + 15)/2 = 20 ms
+    h.sota_e2e(value=80.0, runs_ms=[20.0, 20.0, 20.0], software="llama.cpp@aa631e0")
+    sota_job = state_mod.load_state(h.work)["measurements"]["sota_e2e"]["job"]
+    sota_dir = Path(state_mod.load_state(h.work)["jobs"][sota_job]["job_file"])
+    (sota_dir / "sota_e2e_mtp.json").write_text(
+        json.dumps(
+            {
+                "revisions": {"strata": "379f0950"},
+                "strata": {"status": "unsupported", "exit_code": 2, "reason": "dense qwen35 unsupported"},
+                "per_k": {
+                    "1": [
+                        {"run_idx": 0, "ms_per_token": 25.0},
+                        {"run_idx": 1, "ms_per_token": 25.0},
+                        {"run_idx": 2, "ms_per_token": 25.0},
+                    ],
+                    "2": [
+                        {"run_idx": 0, "ms_per_token": 15.0},
+                        {"run_idx": 1, "ms_per_token": 15.0},
+                        {"run_idx": 2, "ms_per_token": 15.0},
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    h.begin()
+    # Best across mtp=1,2: round means = (20 + 10)/2 = 15 ms
+    h.loop(value=91.0, runs_ms=[15.0, 15.0, 15.0])
+    best_job = state_mod.load_state(h.work)["measurements"]["best"]["job"]
+    best_dir = Path(state_mod.load_state(h.work)["jobs"][best_job]["job_file"])
+    (best_dir / "detail.json").write_text(
+        json.dumps(
+            {
+                "measurements": [
+                    {"mtp": 1, "run": 0, "ms_per_token": 20.0},
+                    {"mtp": 1, "run": 1, "ms_per_token": 20.0},
+                    {"mtp": 1, "run": 2, "ms_per_token": 20.0},
+                    {"mtp": 2, "run": 0, "ms_per_token": 10.0},
+                    {"mtp": 2, "run": 1, "ms_per_token": 10.0},
+                    {"mtp": 2, "run": 2, "ms_per_token": 10.0},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    h.close("s2_done" if state_mod.load_state(h.work)["phase"] == "S2" else "s1_pass")
+
+    comparison = _collected(h)["comparison"]
+    assert comparison["scenarios"] == ["mtp=1", "mtp=2"]
+    assert comparison["frameworks"] == ["FlagMega", "llama.cpp@aa631e0", "strata@379f0950"]
+    by_cell = {(r["scenario"], r["label"]): r for r in comparison["rows"]}
+    assert by_cell[("mtp=1", "FlagMega")]["value"] == pytest.approx(50.0)
+    assert by_cell[("mtp=2", "FlagMega")]["value"] == pytest.approx(100.0)
+    assert by_cell[("mtp=1", "llama.cpp@aa631e0")]["value"] == pytest.approx(40.0)
+    assert by_cell[("mtp=2", "llama.cpp@aa631e0")]["value"] == pytest.approx(1000.0 / 15.0)
+    assert by_cell[("mtp=1", "strata@379f0950")]["value"] is None
+
+    # Tampering with a scenario value in comparison.json must be rejected by render.
+    source = figures.figures_dir(h.work) / "sources" / "comparison.json"
+    tampered = json.loads(source.read_text(encoding="utf-8"))
+    tampered["rows"][0]["value"] = 55.0
+    source.write_text(json.dumps(tampered), encoding="utf-8")
+    assert cli.main(["opt", "figures", "render", "--source", str(source)]) == 40
+    assert "derived throughput" in capsys.readouterr().err
 
 
 def test_an_unverified_or_failed_result_never_reaches_a_figure(harness) -> None:
@@ -185,7 +308,7 @@ def test_collect_is_reproducible(harness) -> None:
     assert {item["name"]: Path(item["svg"]).read_bytes() for item in second["figures"]} == svgs
 
 
-def test_the_cli_collects_and_renders(harness, capsys) -> None:
+def test_the_cli_collects_and_renders(harness, capsys, worker_work) -> None:
     h = _two_loops(harness)
     assert cli.main(["opt", "figures", "collect", "--work-dir", str(h.work), "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -225,7 +348,7 @@ def test_render_refuses_to_overwrite_its_source(harness, capsys) -> None:
     assert "overwrite the figure source" in capsys.readouterr().err
 
 
-def test_render_refuses_to_write_the_run_state(harness, capsys) -> None:
+def test_render_refuses_to_write_the_run_state(harness, capsys, worker_work) -> None:
     h = _two_loops(harness)
     figures.collect(h.work)
     source = figures.figures_dir(h.work) / "sources" / "comparison.json"
@@ -284,20 +407,23 @@ def test_the_comparison_plots_throughput_from_the_recorded_times(harness) -> Non
     )
     h.baseline(value=10.0, runs_ms=[80.0, 100.0, 120.0])
     h.sota_e2e(value=4.0, runs_ms=[400.0, 500.0, 600.0])
+    h.begin()
+    h.loop(value=15.0, runs_ms=[80.0, 100.0, 120.0])
     comparison = _collected(h)["comparison"]
 
     assert (comparison["metric"], comparison["unit"]) == ("Decode throughput", "tokens/s")
     rows = {row["label"]: row for row in comparison["rows"]}
-    assert rows["baseline"]["value"] == pytest.approx(20.0)  # median(2*1000 / [80, 100, 120])
+    assert "baseline" not in rows
+    assert rows["FlagMega"]["value"] == pytest.approx(20.0)  # median(2*1000 / [80, 100, 120])
     assert rows["SOTA"]["value"] == pytest.approx(4.0)  # median(2*1000 / [400, 500, 600])
-    assert rows["baseline"]["derivation"] == {
+    assert rows["FlagMega"]["derivation"] == {
         "kind": "throughput",
         "statistic": "median",
         "tokens_per_step": 2.0,
         "runs_ms": [80.0, 100.0, 120.0],
         "source_metric": "bandwidth_utilization",
         "source_unit": "%",
-        "source_value": 10.0,
+        "source_value": 15.0,
     }
 
 
@@ -340,9 +466,11 @@ def test_a_measurement_without_raw_times_is_a_reason_not_a_number(harness) -> No
     )
     h.baseline(value=10.0, runs_ms=[80.0, 100.0, 120.0])
     h.sota_e2e(value=4.0, timed=False)
+    h.begin()
+    h.loop(value=15.0, runs_ms=[80.0, 100.0, 120.0])
     rows = {row["label"]: row for row in _collected(h)["comparison"]["rows"]}
 
-    assert rows["baseline"]["value"] == pytest.approx(10.0)  # 1 token / 100 ms
+    assert rows["FlagMega"]["value"] == pytest.approx(10.0)  # 1 token / 100 ms
     assert rows["SOTA"]["value"] is None
     assert "per-run times" in rows["SOTA"]["reason"]
 
@@ -368,7 +496,7 @@ def test_render_refuses_a_derived_value_that_disagrees_with_the_times(harness, c
     assert "runs_ms" in capsys.readouterr().err
 
 
-def test_publish_writes_a_movable_self_contained_bundle(harness, tmp_path) -> None:
+def test_publish_writes_a_movable_self_contained_bundle(harness, tmp_path, worker_work) -> None:
     h = _two_loops(harness)
     first, second = tmp_path / "one", tmp_path / "two"
     figures.publish(h.work, first)

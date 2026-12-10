@@ -83,6 +83,10 @@ class Compiler:
                 stage=module.stage,
             )
 
+    def _target_for_module(self, module: IRModule):
+        configure = getattr(self.target, "for_module", None)
+        return self.target if configure is None else configure(module)
+
     def run_stage(
         self,
         module: IRModule,
@@ -93,6 +97,7 @@ class Compiler:
     ) -> CompileResult:
         verify_module(module)
         self._verify_bufferize_level(module)
+        target = self._target_for_module(module)
         if plan is not None:
             module = apply_plan(module, plan)
             verify_module(module)
@@ -107,7 +112,7 @@ class Compiler:
         pass_manager.add(
             FunctionalPass(
                 stage.name,
-                lambda value: stage.run(value, self.target, require_adapter_free=self.options.require_adapter_free)))
+                lambda value: stage.run(value, target, require_adapter_free=self.options.require_adapter_free)))
         pass_result = pass_manager.run(module)
         result = pass_result.module
         checkpoint = None
@@ -159,6 +164,7 @@ class Compiler:
     ) -> CompileResult:
         verify_module(module)
         self._verify_bufferize_level(module)
+        target = self._target_for_module(module)
         module = self._select_shape_bucket_segment(module)
         if stop_after is not None:
             # An agent's misspelled boundary must not run the remaining
@@ -190,7 +196,7 @@ class Compiler:
                 break
             if current.stage not in group.active_stages:
                 continue
-            members = expand_pipeline_passes(group, self.target)
+            members = expand_pipeline_passes(group, target)
             # The static import path keeps its exact pass inventory: a module
             # that neither declares a bucket nor carries a symbolic dimension
             # has nothing to bind, so the specialization pass is not even
@@ -219,7 +225,7 @@ class Compiler:
                     FunctionalPass(
                         member.name,
                         lambda value, selected_stage=stage: selected_stage.run(
-                            value, self.target, require_adapter_free=self.options.require_adapter_free),
+                            value, target, require_adapter_free=self.options.require_adapter_free),
                         # Only the proposal annotation pass preserves this graph.
                         # An intervening agent pass invalidates it by default;
                         # another compile/resume owns a fresh AnalysisManager.

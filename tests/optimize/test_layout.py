@@ -27,6 +27,7 @@ def test_init_creates_the_local_layout(tmp_path, manifest, capsys) -> None:
     for name in ("state", "jobs", "figures"):
         assert (run / name).is_dir()
     assert list((work / "artifacts").iterdir()) == [work / "artifacts" / ".gitkeep"]
+    assert (work / "benchmark" / "kernels").is_dir()
     assert (work / "figures").is_dir()
     assert (work / ".gitignore").read_text().splitlines() == ["/.local"]
     assert not (work / "optimize").exists()

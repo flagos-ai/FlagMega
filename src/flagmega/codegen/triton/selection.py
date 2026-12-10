@@ -78,8 +78,10 @@ class TritonTirSelectionPolicy:
                 continue
             provider = self.registry.provider_for(node.op)
             if provider is None:
-                continue
-            proposal = provider.propose(node, context)
+                from .iq4_q8_warp_row_renderer import propose as propose_warp_row
+                proposal = propose_warp_row(node, context)
+            else:
+                proposal = provider.propose(node, context)
             if proposal is None:
                 continue
             for candidate in proposal.candidates:

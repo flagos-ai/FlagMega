@@ -17,7 +17,9 @@ writes, under `optimize/figures/`:
 | --- | --- |
 | `snapshots/state-<sha12>.json` | The frozen run state every source pins by sha256. |
 | `sources/history.json`, `history.svg` | One point per closed big loop: the best verified candidate, plotted as decode throughput. A gain within the noise band is drawn as no-gain. |
-| `sources/comparison.json`, `comparison.svg` | Baseline, best, and the SOTA end-to-end reference, plotted as decode throughput. |
+| `sources/comparison.json`, `comparison.svg` | Final FlagMega best against external SOTA backends side by side, plotted as decode throughput (expanded across scenarios such as `mtp=1..5` when the pinned timing job records a per-scenario breakdown; no FlagMega baseline or intermediate iterations). |
+| `sources/operator-latency.json`, `operator-latency.svg` | Mean per-step device time per operator from the recorded profile when its artifact matches a verified measurement. |
+| `sources/graph-trace.json`, `graph-trace.svg` | The device timeline of every program launch in one profiled step. |
 | `sources/kernel-<id>.json`, `kernel-<id>.svg` | Each planned kernel's SOTA against its verified best, at its boundary. |
 | `sources/kernel-swimlane-<id>.json`, `kernel-swimlane-<id>.svg` | The pinned device swimlane of each kernel that recorded one; see [kernel traces](kernel-trace-method.md). |
 | `dashboard.md` | Phase, next action, end-to-end numbers, kernel rows, loops, jobs, figures. |
@@ -54,13 +56,16 @@ render. A measurement without raw times is drawn as a reason, never as a value.
 ## Publish a bundle
 
 ```sh
-flagmega opt figures publish --output <dir> [--json]
+flagmega opt figures publish [--output <dir>] [--clean] [--json]
 ```
 
-collects first, then copies the sources, the pinned snapshot and the SVGs into
-`<dir>/sources/`, `<dir>/snapshots/` and `<dir>/`, keeping the relative layout
-so every source still validates after the bundle is moved (an example's
-committed `figures/` is such a bundle). It refuses to write the run state.
+collects first, copies the sources, pinned data, pinned snapshot, and SVGs into
+`<dir>/sources/`, `<dir>/data/`, `<dir>/snapshots/`, and `<dir>/`, and by
+default (`--clean`) removes stale snapshots, sources, data, and SVGs from
+earlier runs in `<dir>/` so the bundle pins a single state snapshot. It refuses
+to write the run state. `flagmega opt report --file <report.md>` automatically
+refreshes `<dir>` when present (or when `<report.md>` embeds `figures/*.svg`)
+and validates every embedded SVG link.
 
 
 ## Render one source
@@ -79,8 +84,8 @@ writes no SVG and exits 40.
 
 | Template | Kind | Use |
 | --- | --- | --- |
-| `milestones` | series | progress per big loop (used by `history`) |
-| `history` | series | progress per revision, with a revision table |
+| `milestones` | series | compact milestone curve without an optimization table |
+| `history` | series | progress per big loop/revision, with a wrapped `Main optimization` table (used by `history`) |
 | `backends` | grouped bars | implementations side by side per scenario (used by `comparison`, `kernel-*`) |
 | `operators` | bars | per-operator device time from a full-model trace, longest first |
 | `graph` | timeline | start/end of every kernel invocation in one full-model step |

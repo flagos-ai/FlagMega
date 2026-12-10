@@ -14,7 +14,7 @@ from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit, scale_split_uni
 
 def interleaved_projection_call(raw):
     from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer, _pointer, _static_shape,
+        _MAX_OWNER_LOCAL_ROWS, _buffer, _pointer, _static_shape,
     )
 
     bindings = {name: _buffer(raw, section, name) for section, name in (
@@ -43,6 +43,10 @@ def interleaved_projection_call(raw):
     if len(shape["value"]) != 2:
         raise CodegenError("InterleavedProjection requires rank-two scalar activations.")
     tokens, k = shape["value"]
+    if raw.get("variant") == "simt" and tokens > _MAX_OWNER_LOCAL_ROWS:
+        raise CodegenError(
+            f"TIR InterleavedProjection supports at most {_MAX_OWNER_LOCAL_ROWS} owner-local rows; got {tokens}."
+        )
     payload = (136 if encoding == "IQ4_XS" else 144) * (k // 256)
     if (k <= 0 or k % 256 or shape["weight"] != (heads * 2 * width, payload)
             or local["value"] != (tokens, k) or local["weight"][1:] != (payload,)):

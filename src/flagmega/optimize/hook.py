@@ -30,7 +30,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 WORK_ENV = "FLAGMEGA_OPT_WORK_DIR"
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
@@ -68,6 +68,8 @@ MIN_WAIT_TIMEOUT_SECONDS = 60.0
 _PROTECTED = re.compile(r"(^|/)optimize/((state|jobs)(/|$)|task\.frozen\.(yaml|sha256)$)")
 _OPTIMIZE_ROOT = re.compile(r"(^|/)optimize/?$")
 _PROTECTED_TEXT = re.compile(r"optimize/(state|jobs)\b|optimize/task\.frozen\.")
+_JOB_DIR_VAR = re.compile(r"\$(?:\{FLAGMEGA_JOB_DIR\}|FLAGMEGA_JOB_DIR\b)")
+_COMMAND_PATH = re.compile(r"""[^\s'"<>()=,;|&]+""")
 _WRITE_CALL = re.compile(
     r"\.write\(|write_(text|bytes)|json\.dump|yaml\.(safe_)?dump|os\.(replace|rename|remove|unlink)"
     r"|shutil\.|\.unlink\(|\.rename\(|truncate|open\([^)]*[\'\"][wax+]"
@@ -169,6 +171,31 @@ def read_state(work: Path) -> dict[str, Any] | None:
     ):
         raise ValueError(f"{path}: not a {STATE_SCHEMA} snapshot")
     return data
+
+
+def active_worker_job(work: Path, state: Mapping[str, Any] | None = None) -> str | None:
+    """Identify a dispatched executor only in the run that owns it."""
+
+    job_id = os.environ.get("FLAGMEGA_JOB_ID", "").strip()
+    if not job_id:
+        return None
+    worker_work = os.environ.get("FLAGMEGA_WORK_DIR", "").strip()
+    if worker_work and Path(worker_work).expanduser().resolve() == work.resolve():
+        return job_id
+    if (((state or {}).get("jobs") or {}).get(job_id) or {}).get("status") == "running":
+        return job_id
+    return None
+
+
+def worker_command_allowed(command: str, subcommand: str | None = None) -> bool:
+    return command == "devices" or (command, subcommand) in {("profile", "capture"), ("kernel", "trace")}
+
+
+def worker_command_error(command: str, job_id: str) -> str:
+    return (
+        f"cannot run `flagmega opt {command}` inside dispatched worker job {job_id!r}; "
+        "execute the job directly and write $FLAGMEGA_JOB_DIR/result.json"
+    )
 
 
 def is_active(work: Path | None, state: Mapping[str, Any] | None) -> bool:
@@ -384,14 +411,32 @@ def launches_codex(command: str) -> bool:
     return False
 
 
-def touches_state(command: str) -> bool:
+def _orchestrator_command(command: str) -> str | None:
+    for program, args in commands(command)[0]:
+        if program != "flagmega":
+            if not re.fullmatch(r"python[\d.]*", program) or args[:2] != ["-m", "flagmega"]:
+                continue
+            args = args[2:]
+        if args[:1] == ["opt"] and len(args) > 1 and not args[1].startswith("-"):
+            name = args[1]
+            position = 2
+            while position < len(args) and args[position].startswith("--"):
+                position += 2 if args[position] in {"--work-dir", "--file", "--job"} else 1
+            subcommand = args[position] if position < len(args) else None
+            if not worker_command_allowed(name, subcommand):
+                return name
+    return None
+
+
+def touches_state(command: str, *, protected: Callable[[str], bool] | None = None) -> bool:
     """True when a shell line writes the run state, the job table, or the frozen contract."""
 
     found, targets = commands(command)
-    if any(_PROTECTED.search(target) for target in targets):
+    protected_path = protected or _PROTECTED.search
+    if any(protected_path(target) for target in targets):
         return True
     for program, args in found:
-        operands = [arg for arg in args if _PROTECTED.search(arg)]
+        operands = [arg for arg in args if protected_path(arg)]
         if program == "sed" and operands and any(arg.startswith("-i") or arg == "--in-place" for arg in args):
             return True
         if program == "perl" and operands and any(arg.startswith("-") and "i" in arg for arg in args):
@@ -400,10 +445,13 @@ def touches_state(command: str) -> bool:
             return True
         if program in {"rm", "rmdir", "mv", "shred"} and any(_OPTIMIZE_ROOT.search(arg) for arg in args):
             return True
-        if program in _COPIERS and args and _PROTECTED.search(args[-1]):
+        if program in _COPIERS and args and protected_path(args[-1]):
             return True
-        if _INTERPRETERS.match(program) and _PROTECTED_TEXT.search(command) and _WRITE_CALL.search(command):
-            return True
+        if _INTERPRETERS.match(program) and _WRITE_CALL.search(command):
+            if protected is None and _PROTECTED_TEXT.search(command):
+                return True
+            if protected is not None and any(protected_path(path) for path in _COMMAND_PATH.findall(command)):
+                return True
     return False
 
 
@@ -443,25 +491,55 @@ def writes_source(path_text: str, work: Path, cwd: str | None = None) -> bool:
     )
 
 
+def _worker_path(path: str, work: Path, job_id: str) -> str:
+    directory = str(optimize_dir(work) / "jobs" / job_id)
+    return _JOB_DIR_VAR.sub(lambda _: os.environ.get("FLAGMEGA_JOB_DIR") or directory, path)
+
+
+def _inside_worker_job(path: str, work: Path, cwd: str | None, job_id: str) -> bool:
+    jobs = (optimize_dir(work) / "jobs").resolve()
+    directory = (jobs / job_id).resolve()
+    return directory.parent == jobs and directory.name == job_id and _resolve_target(path, cwd).is_relative_to(directory)
+
+
 def guard(payload: Mapping[str, Any], work: Path | None = None) -> str | None:
     """The reason to refuse this tool call, or ``None`` to let it run."""
 
     work = work if work is not None else find_work_dir(payload.get("cwd") or None)
     state = read_state(work) if work is not None else None
-    if work is None or not is_active(work, state):
+    if work is None:
+        return None
+    worker_job = active_worker_job(work, state)
+    if not worker_job and not is_active(work, state):
         return None
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, Mapping):
         return None
+    cwd = payload.get("cwd") or None
 
     if tool == "Bash":
         command = str(tool_input.get("command") or "")
         if launches_codex(command):
+            if worker_job:
+                return f"dispatched worker job {worker_job!r} cannot launch another codex executor"
             return (
                 "launch codex through `flagmega opt dispatch --prompt-file <prompt.md> --label <what>` "
                 "so the job is recorded, leased to a GPU, and awaitable with `flagmega opt wait`"
             )
+        if worker_job:
+            if name := _orchestrator_command(command):
+                return worker_command_error(name, worker_job)
+
+            def protected(target: str) -> bool:
+                path = _worker_path(target, work, worker_job)
+                if target != path and not _inside_worker_job(path, work, cwd, worker_job):
+                    return True
+                return bool(_PROTECTED.search(path) or _inside_state(path, work, cwd)) and not (
+                    _inside_worker_job(path, work, cwd, worker_job)
+                )
+
+            return STATE_REASON if touches_state(command, protected=protected) else None
         if touches_state(command):
             return STATE_REASON
         jobs = running_jobs(state)
@@ -475,10 +553,15 @@ def guard(payload: Mapping[str, Any], work: Path | None = None) -> str | None:
 
     if tool in {"Write", "Edit", "MultiEdit", "NotebookEdit"}:
         target = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
-        cwd = payload.get("cwd") or None
+        if worker_job:
+            path = _worker_path(target, work, worker_job)
+            if _inside_worker_job(path, work, cwd, worker_job):
+                return None
+            if path != target:
+                return STATE_REASON
         if _inside_state(target, work, cwd):
             return STATE_REASON
-        if writes_source(target, work, cwd):
+        if not worker_job and writes_source(target, work, cwd):
             return SOURCE_REASON
     return None
 
@@ -494,7 +577,7 @@ def stop(payload: Mapping[str, Any], work: Path | None = None) -> str | None:
         return None
     work = work if work is not None else find_work_dir(payload.get("cwd") or None)
     state = read_state(work) if work is not None else None
-    if work is None or not is_active(work, state) or state is None:
+    if work is None or active_worker_job(work, state) or not is_active(work, state) or state is None:
         return None
     if state.get("phase") in ("BLOCKED_USER", "DONE"):
         return None
@@ -563,6 +646,11 @@ def _short_brief(work: Path, state: Mapping[str, Any] | None) -> str:
 def context(payload: Mapping[str, Any], work: Path | None = None) -> str | None:
     work = work if work is not None else find_work_dir(payload.get("cwd") or None)
     state = read_state(work) if work is not None else None
+    if work is not None and (worker_job := active_worker_job(work, state)):
+        return (
+            f"[flagmega opt worker] job {worker_job} in {work}: execute your assigned task directly and "
+            "write $FLAGMEGA_JOB_DIR/result.json; do not call orchestrator `flagmega opt` commands."
+        )
     if work is None or not is_active(work, state):
         return None
     brief = _full_brief(work) or _short_brief(work, state)

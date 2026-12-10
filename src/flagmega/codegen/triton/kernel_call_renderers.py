@@ -123,10 +123,9 @@ def register_family_encoder(family, encoder, *, schema, validate_raw):
 
 _LOCAL_FAMILY_ENCODERS = {}
 
-# Decode-1 arithmetic is replayed one owner-local row at a time inside one
-# projection kernel. This is the widest bucket r033 validated; a wider row
-# count needs its own measurement before it may claim the same contract.
-_MAX_OWNER_LOCAL_ROWS = 5
+# The multi-row baseline replays decode-1 arithmetic for one owner-local row
+# at a time and verifies up to five draft tokens plus the pending token.
+_MAX_OWNER_LOCAL_ROWS = 6
 
 
 def prepare_kernel_calls(
@@ -2336,6 +2335,75 @@ def _flatten_leading_logical_row(
     return " + ".join(terms) if terms else "0"
 
 
+def _gdn_sm120_views(raw, specs):
+    return _checked_native_views(
+        raw, specs, writable={"result", "state", "normalized_qkv", "beta", "gate", "core_scratch"},
+        label="SM120 GDN", alignment=16, layer_slices={"state"})
+
+
+def _checked_native_views(raw, specs, *, writable, label, alignment, layer_slices=(), exact_aliases=(),
+                          state_aliases=True, state_alias_input="state"):
+    """Prove the complete, single-owner physical views used by the native grids."""
+    from flagmega.ir import VectorType
+    from flagmega.ir.dim_expr import Dimension, DimVar
+
+    ranges = {}
+    pointers = {}
+    for name, (binding, spec) in specs.items():
+        dtype, shape = spec
+        abi = binding["abi"]
+        lanes = dtype.lanes if isinstance(dtype, VectorType) else ()
+        scalar = dtype.elem_type if lanes else dtype
+        dtypes = scalar if isinstance(scalar, tuple) else (scalar,)
+        strides = tuple(prod((*shape[axis + 1:], *lanes)) for axis in range(len(shape)))
+        identity = tuple(f"local_coord_{axis}" for axis in range(len(shape)))
+        offset = abi["pool_byte_offset"]
+        nbytes = prod(shape) * prod(lanes) * abi["scalar_itemsize"]
+        last_offset = offset
+        view = abi.get("view_byte_offset")
+        address_arguments = binding.get("address_arguments", ())
+        if view is not None:
+            variables = tuple(abi.get("offset_bindings", ()))
+            expression = Dimension.from_data(view)
+            variable = next((term for term in getattr(expression, "operands", ())
+                             if isinstance(term, DimVar)), None)
+            if (name not in layer_slices or abi["storage"] != "parameter"
+                    or variable is None or variables != (variable.symbol,)
+                    or variable.minimum != 0 or variable.maximum is None
+                    or expression != variable * nbytes or len(address_arguments) != 1
+                    or nbytes % alignment):
+                raise CodegenError(f"{label} requires a complete bounded layer slice for {name!r}.")
+            last_offset += variable.maximum * nbytes
+        if (_static_shape(abi, "local_capacity_shape") != shape or _static_shape(abi, "logical_shape") != shape
+                or tuple(map(str, abi["active_shape_expressions"])) != tuple(map(str, shape))
+                or tuple(abi["scalar_storage_strides"]) != strides
+                or tuple(abi["storage_coordinate_expressions"]) != identity
+                or tuple(abi["logical_coordinate_expressions"]) != identity
+                or abi["scalar_dtype"] not in {value.value for value in dtypes}
+                or tuple(abi["scalar_lane_shape"]) != lanes or abi["scalar_lane_count"] != prod(lanes)
+                or abi["memory_sharing_scope"] != "chip" or abi["owner_count"] != 1
+                or abi.get("placement_owner_count", 1) != 1 or abi["component_stride_scalar_elements"]
+                or abi.get("pool_scope_stride_bytes", 0) or (view is None and address_arguments)
+                or offset < 0 or offset % max(alignment, abi["scalar_itemsize"])):
+            raise CodegenError(f"{label} requires a complete contiguous CHIP view for {name!r}.")
+        ranges[name] = (binding["runtime_argument"], offset, last_offset + nbytes)
+        pointers[name] = _pointer(binding)
+    if state_aliases:
+        for source, destination in zip(_buffers(raw, "inputs", state_alias_input), _buffers(raw, "outputs", "result_1"),
+                                       strict=True):
+            if (_pointer(source) != _pointer(destination)
+                    or source["abi"]["physical_buffer"] != destination["abi"]["physical_buffer"]):
+                raise CodegenError(f"{label} requires state fields to retain their input aliases.")
+    for name in pointers.keys() & set(writable):
+        base, start, end = ranges[name]
+        if any(other != name and base == other_base and start < other_end and other_start < end
+               and not ((name, other) in exact_aliases and start == other_start and end == other_end
+                        and pointers[name] == pointers[other])
+               for other, (other_base, other_start, other_end) in ranges.items()):
+            raise CodegenError(f"{label} writable view {name!r} overlaps another live view.")
+    return pointers
+
+
 def _gdn_convolution_call(raw) -> dict[str, object]:
     qkv = _buffer(raw, "inputs", "qkv")
     state = _buffer(raw, "inputs", "state", 0)
@@ -2351,6 +2419,21 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
     )
     attrs = raw.get("semantic_attrs", {})
     kernel = int(attrs["conv_kernel_size"])
+    if raw["variant"] == "sm120_conv_l2":
+        from .candidates import gdn_sm120 as contract
+        weight_shape = _static_shape(weight["abi"], "logical_shape")
+        weight_spec = next((spec for spec in contract.CONV_WEIGHTS if spec[1] == weight_shape), None)
+        if kernel != 4 or weight_spec is None:
+            raise CodegenError("SM120 GDN convolution requires four weights per channel.")
+        return {
+            **_gdn_sm120_views(raw, {
+                "qkv": (qkv, contract.QKV), "state": (state, contract.HISTORY),
+                "weight": (weight, weight_spec), "result": (result, contract.QKV),
+            }),
+            "round_products": bool(attrs.get("round_products", True)),
+            "round_before_activation": bool(attrs.get("round_before_activation", True)),
+            "current_first": attrs.get("accumulation_order", "current_first") == "current_first",
+        }
     return {
         "qkv": _pointer(qkv),
         "state": _pointer(state),
@@ -2486,6 +2569,32 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
     norm_weight = _buffer(raw, "inputs", "norm_weight")
     result = _buffer(raw, "outputs", "result_0")
     scratch = _buffer(raw, "workspaces", "core_scratch")
+    if raw["variant"] == "sm120_v4_split":
+        from flagmega.ir import DType
+        from .candidates import gdn_sm120 as contract
+        views = {name: (_buffer(raw, "inputs", name), spec)
+                 for name, spec in contract.RECURRENT_INPUTS.items()}
+        views.update(state=(state, contract.STATE), result=(result, contract.Z),
+                     core_scratch=(scratch, (DType.FLOAT32, (48, 128))))
+        for name, size in (("normalized_qkv", 10240), ("beta", 48), ("gate", 48)):
+            views[name] = (_buffer(raw, "workspaces", name), (DType.FLOAT32, (size,)))
+        attrs = raw["semantic_attrs"]
+        key_tile, value_tile = raw["parameters"]["tile_state"]
+        if (key_tile != 128 or value_tile not in (8, 16)
+                or not contract.matches_recurrent_attrs(attrs)):
+            raise CodegenError("Invalid SM120 split-V GDN arithmetic or tile contract.")
+        return {
+            **_gdn_sm120_views(raw, views),
+            "value_tile": value_tile,
+            "epsilon": repr(float(attrs["epsilon"])),
+            "qk_norm_add": attrs.get("qk_norm_mode", "clamp") == "add",
+            "qk_norm_epsilon": repr(float(attrs.get("qk_norm_epsilon", 1e-12))),
+            "round_normalized_qk": bool(attrs.get("round_normalized_qk", False)),
+            "round_beta": bool(attrs.get("round_beta", True)),
+            "round_core": bool(attrs.get("round_core", False)),
+            "sigmoid_only": attrs.get("output_gate", "silu") == "sigmoid",
+            "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
+        }
     result_abi = result["abi"]
     local_shape = _static_shape(result_abi, "local_capacity_shape")
     local_value = "local_values"
@@ -2679,6 +2788,8 @@ def _chip_local_owner_group(abi: Mapping[str, object], owner_count: int) -> tupl
 
 
 def _add_norm_stats_call(raw) -> dict[str, object]:
+    if raw.get("variant") == "sm120_fast":
+        return _sm120_norm_q8_call(raw)
     source = _buffer(raw, "inputs", "input")
     residual = _buffer(raw, "inputs", "addend")
     result = _buffer(raw, "outputs", "result_0")
@@ -3447,6 +3558,8 @@ def _gather_reduce_add_norm_apply_call(raw) -> dict[str, object]:
 
 
 def _norm_apply_call(raw) -> dict[str, object]:
+    if raw.get("variant") == "sm120_fast":
+        return _sm120_norm_q8_call(raw)
     return _norm_apply_context(raw, stats_formal="stats")
 
 
@@ -3587,6 +3700,8 @@ def _norm_apply_context(
             lane_coordinate,
             "scale",
         ),
+        "bias_broadcast_scalar": lane_count == 1 and all(
+            extent == 1 for extent in _static_shape(bias_abi, "local_capacity_shape")),
         "bias_offset": _norm_apply_parameter_offset(
             bias_abi,
             result_abi,
@@ -4460,6 +4575,8 @@ def _canonical_norm_stats_execution_active(raw, call) -> str | None:
 
 
 def _norm_stats_call(raw) -> dict[str, object]:
+    if raw.get("variant") == "sm120_fast":
+        return _sm120_norm_q8_call(raw)
     reduction_layout = raw["parameters"].get("reduction_layout", "default")
     if not isinstance(reduction_layout, str) or reduction_layout not in {"default", "contiguous_8"}:
         raise CodegenError("TIR NormStats reduction_layout must be default or contiguous_8.")
@@ -7213,6 +7330,190 @@ def _cache_update_call(raw) -> dict[str, object]:
     }
 
 
+def _gdn_fused_q8_call(raw):
+    from .gdn_fused_q8_metadata import workspaces_for
+    from flagmega.ir.ops.nn.gdn_fused_q8 import (
+        BF16_F32, CONV_WEIGHT_SHAPES, GDN_ROWS, STATE_VIEWS, q8_view_for, tensor_views_for,
+    )
+
+    weight = _buffer(raw, "inputs", "conv_weight")
+    weight_shape = _static_shape(weight["abi"], "logical_shape")
+    key_tile, value_tile = raw["parameters"]["tile_state"]
+    if weight_shape not in CONV_WEIGHT_SHAPES or key_tile != 128 or value_tile not in (8, 16):
+        raise CodegenError("Invalid SM120 fused GDN convolution or state tile.")
+    shape = _static_shape(_buffer(raw, "inputs", "qkv")["abi"], "logical_shape")
+    if len(shape) != 2 or shape[0] not in GDN_ROWS:
+        raise CodegenError("SM120 fused GDN requires 1 to 6 static token rows.")
+    rows = shape[0]
+    workspaces = workspaces_for(rows)
+    views = {name: (_buffer(raw, "inputs", name), spec) for name, spec in tensor_views_for(rows).items()}
+    views.update({name: (_buffer(raw, "workspaces", name), spec) for name, spec in workspaces.items()})
+    views.update(conv_weight=(weight, (BF16_F32, weight_shape)),
+                 conv_state=(_buffer(raw, "inputs", "state", 0), STATE_VIEWS["convolution"]),
+                 rec_state=(_buffer(raw, "inputs", "state", 1), STATE_VIEWS["recurrent"]),
+                 result=(_buffer(raw, "outputs", "result_0"), q8_view_for(rows)))
+    state_out = any(parameter["formal"] == "state_out" for parameter in raw["inputs"])
+    state_views = {"conv_state", "rec_state"}
+    writable = {"result", *workspaces}
+    if state_out:
+        views.update(conv_state_out=(_buffer(raw, "inputs", "state_out", 0), STATE_VIEWS["convolution"]),
+                     rec_state_out=(_buffer(raw, "inputs", "state_out", 1), STATE_VIEWS["recurrent"]))
+        writable.update(("conv_state_out", "rec_state_out"))
+        state_views.update(("conv_state_out", "rec_state_out"))
+    else:
+        writable.update(state_views)
+    pointers = {"conv_state_out": "None", "rec_state_out": "None"}
+    pointers.update(_checked_native_views(raw, views, writable=writable,
+                                          label="SM120 GDN Fused Q8", alignment=16, layer_slices=state_views,
+                                          state_alias_input="state_out" if state_out else "state"))
+    attrs = raw["semantic_attrs"]
+    return {
+        **pointers, "value_tile": value_tile, "rows": rows,
+        "prep_conv_heads_per_cta": 80 // (raw["parameters"].get("prep_grid", 128) - 48),
+        "unroll_m": raw["parameters"].get("unroll_m", False),
+        "head_contiguous": raw["parameters"].get("head_contiguous", False),
+        "round_products": attrs["round_products"],
+        "round_before_activation": attrs["round_before_activation"],
+        "current_first": attrs["accumulation_order"] == "current_first",
+        "qk_norm_add": attrs["qk_norm_mode"] == "add",
+        "qk_norm_epsilon": repr(attrs["qk_norm_epsilon"]),
+        "epsilon": repr(attrs["epsilon"]),
+        "round_beta": attrs["round_beta"],
+        "round_core": attrs["round_core"],
+        "sigmoid_only": attrs["output_gate"] == "sigmoid",
+        "tiled_value_heads": attrs["value_head_order"] == "tiled",
+    }
+
+
+def _sm120_norm_q8_call(raw):
+    from math import isfinite
+
+    from flagmega.ir import VectorType
+    from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import (
+        SCALES, SUPPORTED_ROWS, WIDTH, activation_types, q8_type, stats_type,
+    )
+
+    from flagmega.ir.ops.nn.dual_rms_norm_q8_prepare import dual_q8_type
+
+    params = raw["parameters"]
+    attrs = raw["semantic_attrs"]
+    family = raw["family"]
+    warps = params["num_warps"]
+    source_formal = {"add_rms_norm_q8": "source", "norm_apply_q8": "value", "dual_rms_norm_q8": "left"}.get(family, "input")
+    activation_shape = _static_shape(_buffer(raw, "inputs", source_formal)["abi"], "logical_shape")
+    if (params["hidden_size"] != WIDTH or len(activation_shape) != 2
+            or activation_shape[0] not in SUPPORTED_ROWS):
+        raise CodegenError("SM120 norm kernels require 1..6 rows of D=5120.")
+    rows = activation_shape[0]
+    activations, stats, q8 = activation_types(rows), (stats_type(rows),), (q8_type(rows),)
+    groups_per_warp = params.get("groups_per_warp", 1)
+    col_share = params.get("col_share", False)
+    num_stages = params.get("num_stages", 3)
+    if num_stages not in (1, 3):
+        raise CodegenError("SM120 norm kernels require one or three pipeline stages.")
+
+    def view(group, formal, accepted):
+        binding = _buffer(raw, group, formal)
+        abi = binding["abi"]
+        spec = next((t for t in accepted if tuple(d.fixed_value for d in t.shape) == _static_shape(abi, "logical_shape")
+                     and (t.dtype.elem_type if isinstance(t.dtype, VectorType) else t.dtype).value == abi["scalar_dtype"]),
+                    None)
+        if spec is None:
+            raise CodegenError(f"SM120 norm kernel has an unsupported view for {formal!r}.")
+        return binding, (spec.dtype, tuple(dim.fixed_value for dim in spec.shape))
+
+    epsilon = attrs.get("epsilon")
+    dual = attrs.get("dual_output", False)
+    if family == "dual_rms_norm_q8":
+        if warps not in (8, 16, 32) or type(params["keep_in_regs"]) is not bool:
+            raise CodegenError("Invalid SM120 dual RMSNorm Q8 geometry.")
+        inputs = {name: view("inputs", name, accepted)
+                  for name, accepted in (("left", activations), ("left_scale", SCALES),
+                                         ("right", activations), ("right_scale", SCALES))}
+        outputs = {"q8": view("outputs", "result", (dual_q8_type(rows),))}
+        aliases = ()
+    elif family in {"norm_apply_q8", "norm_apply"}:
+        inputs = {"value": view("inputs", source_formal, activations),
+                  "stats": view("inputs", "stats", stats),
+                  "scale": view("inputs", "scale", SCALES)}
+        if family == "norm_apply_q8":
+            if (type(dual) is not bool or type(col_share) is not bool
+                    or warps not in ((2, 4, 8) if col_share else (4, 8))
+                    or groups_per_warp not in ((1, 2) if col_share else (1, 2, 4))
+                    or WIDTH % (warps * 32 * groups_per_warp)):
+                raise CodegenError("Invalid SM120 norm apply Q8 geometry or dual output.")
+            outputs = {"q8": view("outputs", "result_1" if dual else "result", q8)}
+            if dual:
+                outputs["bf16"] = view("outputs", "result_0", activations)
+        else:
+            inputs["bias"] = view("inputs", "bias", SCALES)
+            outputs = {"bf16": view("outputs", "result", activations)}
+        aliases = (("bf16", "value"),)
+    elif family == "norm_stats":
+        inputs = {"source": view("inputs", source_formal, activations)}
+        outputs = {"stats": view("outputs", "result", stats)}
+        aliases = ()
+    else:
+        inputs = {"source": view("inputs", source_formal, activations),
+                  "addend": view("inputs", "addend", activations)}
+        outputs = {"residual": view("outputs", "result_0", activations)}
+        aliases = (("residual", "source"), ("residual", "addend"))
+        if family == "add_rms_norm_q8":
+            if warps not in (8, 16, 32) or type(params["keep_in_regs"]) is not bool:
+                raise CodegenError("Invalid SM120 residual RMSNorm Q8 geometry.")
+            inputs["scale"] = view("inputs", "scale", SCALES)
+            outputs["q8"] = view("outputs", "result_1", q8)
+        else:
+            outputs["stats"] = view("outputs", "result_1", stats)
+    if raw["variant"] == "sm120_fast":
+        if (warps not in (4, 8, 16, 32) or params["vec"] not in (2, 4, 8)
+                or params["tile"] != warps * 32 * params["vec"]
+                or attrs["use_mean"] or attrs["axis"] not in (1, -1) or attrs.get("round_before_scale")):
+            raise CodegenError("SM120 fast norms require full-row RMS semantics and a valid tile.")
+    if "q8" in outputs or family == "norm_apply":
+        if epsilon is None or not isfinite(epsilon) or epsilon <= 0:
+            raise CodegenError("SM120 norm apply requires finite positive epsilon.")
+    if "q8" in outputs:
+        q8_abi = outputs["q8"][0]["abi"]
+        if q8_abi["pool_byte_offset"] % 4 or q8_abi["alignment_bytes"] % 4:
+            raise CodegenError("SM120 Q8 headers require 4-byte alignment.")
+    return {
+        **_checked_native_views(raw, {**inputs, **outputs}, writable=outputs, label="SM120 norm",
+                                alignment=1, exact_aliases=aliases, state_aliases=False),
+        "epsilon": epsilon, "dual_output": dual, "rows": rows,
+        "groups_per_warp": groups_per_warp, "col_share": col_share, "num_stages": num_stages,
+    }
+
+
+def _gqa_decode_attn_call(raw):
+    from flagmega.ir import DType, VectorType
+    from flagmega.ir.ops.nn.gqa_decode_attn import operands_for_rows
+
+    query_shape = _static_shape(_buffer(raw, "inputs", "query")["abi"], "logical_shape")
+    if len(query_shape) != 3 or not 1 <= query_shape[0] <= 6:
+        raise CodegenError(f"SM120 GQA requires [1..6, 24, 256] queries, got {query_shape}.")
+    rows = query_shape[0]
+    operands = operands_for_rows(rows)
+    state = _buffers(raw, "inputs", "state")
+    pages, layers, *_ = _static_shape(state[0]["abi"], "logical_shape")
+    state_views = {
+        "cache": (VectorType(DType.BFLOAT16, (8,)), (pages, layers, 2, 256, 4, 32)),
+        "query_start_loc": (DType.INT32, (2,)),
+        "seq_lens": (DType.INT32, (1,)),
+        "slot_mapping": (DType.INT64, (1,)),
+        "block_table": (DType.INT32, (1, pages)),
+    }
+    views = {name: (_buffer(raw, "inputs", name), spec) for name, spec in operands.items()}
+    views.update({name: (binding, spec)
+                  for (name, spec), binding in zip(state_views.items(), state, strict=True)})
+    views["result"] = (_buffer(raw, "outputs", "result_0"), operands["query"])
+    pointers = _checked_native_views(raw, views, writable=("result", *state_views.keys() - {"block_table"}),
+                                     label="SM120 GQA", alignment=1)
+    return {**pointers, "num_pages": pages, "num_layers": layers, "rows": rows,
+            "layer_id": _scalar_expression(_buffer(raw, "inputs", "layer_id")),
+            "advance": _scalar_expression(_buffer(raw, "inputs", "advance_sequence"))}
+
+
 def _paged_attention_partial_call(raw) -> dict[str, object]:
     query = _buffer(raw, "inputs", "q")
     state = tuple(
@@ -7884,6 +8185,24 @@ def _greedy_sample_call(raw) -> dict[str, object]:
     partial_max = _buffer(raw, "workspaces", "partial_max")
     partial_index = _buffer(raw, "workspaces", "partial_index")
     logits_abi = logits["abi"]
+    if raw["variant"] == "sm120_two_pass":
+        batch, vocab = _static_shape(logits_abi, "logical_shape")
+        tile = int(raw["parameters"]["vocab_tile"])
+        partials = (vocab + tile - 1) // tile
+        result_abi = result["abi"]
+        if (not 1 <= batch <= 6
+                or _static_shape(logits_abi, "local_capacity_shape") != (batch, vocab)
+                or tuple(logits_abi["scalar_storage_strides"]) != (vocab, 1)
+                or logits_abi["owner_count"] != 1 or result_abi["owner_count"] != 1
+                or _static_shape(result_abi, "local_capacity_shape") != (batch,)
+                or tuple(result_abi["scalar_storage_strides"]) != (1,)
+                or any(_static_shape(b["abi"], "local_capacity_shape") != (batch, partials)
+                       or tuple(b["abi"]["scalar_storage_strides"]) != (partials, 1)
+                       for b in (partial_max, partial_index))):
+            raise CodegenError("Ordinary greedy sampling requires complete contiguous logits and workspaces.")
+        return dict(logits=_pointer(logits), result=_pointer(result), partial_max=_pointer(partial_max),
+                    partial_index=_pointer(partial_index), vocab_size=vocab, tile=tile, partials=partials,
+                    batch=batch, finalize_tile=_next_power_of_two(partials))
     local_shape = _static_shape(logits_abi, "local_capacity_shape")
     coordinates = ("batch_local", "vocab_offsets")
     output_domain = _local_domain(result["abi"], "result_batch")
@@ -9174,6 +9493,9 @@ _FAMILY_ENCODERS = {
     "gdn_convolution": _gdn_convolution_call,
     "gdn_recurrent": _gdn_recurrent_call,
     "add_norm_stats": _add_norm_stats_call,
+    "add_rms_norm_q8": _sm120_norm_q8_call,
+    "norm_apply_q8": _sm120_norm_q8_call,
+    "dual_rms_norm_q8": _sm120_norm_q8_call,
     "vectorized_add_norm_stats": vectorized_add_norm_stats_call,
     "gather_reduce_add_norm_stats": _gather_reduce_add_norm_stats_call,
     "gather_reduce_add_norm_apply": _gather_reduce_add_norm_apply_call,
@@ -9192,6 +9514,8 @@ _FAMILY_ENCODERS = {
     "rope": _rope_call,
     "update_paged_attention_kv_cache": _cache_update_call,
     "update_paged_attention_kv_cache_pair": _cache_update_call,
+    "gdn_fused_q8": _gdn_fused_q8_call,
+    "gqa_decode_attn": _gqa_decode_attn_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
     "paged_attention_gated_combine": _paged_attention_gated_combine_call,

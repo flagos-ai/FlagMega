@@ -922,9 +922,17 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         from flagmega.codegen.triton.iq4_q8_four_rows_renderer import (
             V2, V2_MIN_CTAS_PER_SM, V2_STATIC_SHARED_BYTES, v2_parameters,
         )
+        from flagmega.codegen.triton import iq4_q8_glu_wpr_renderer as wpr
         from flagmega.rules.ntt.mtp4_gdn_cooperative import REQUEST_KEY, RESIDENT_GRID
-        v2_calls = {call['call'] for call in self.ir_module.metadata.get('codegen_package_plan', {}).get('calls', ())
+        planned_calls = self.ir_module.metadata.get('codegen_package_plan', {}).get('calls', ())
+        v2_calls = {call['call'] for call in planned_calls
                     if call.get('variant') == V2}
+        wpr_calls = {call["call"]: call for call in planned_calls if call.get("variant") in wpr.WPR_VARIANTS}
+        from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+        warp_row_calls = {call["call"]: call for call in planned_calls
+                          if call.get("variant") in warp_row.VARIANTS}
+        from flagmega.codegen.triton.iq4_q8_mlp_down_renderer import ALL_VARIANTS as down_variants
+        down_calls = {call["call"] for call in planned_calls if call.get("variant") in down_variants}
         with compilation_knobs(target):
             prepared = []
             for index, (kernel, spec) in enumerate(zip(self.kernels, specs, strict=True)):
@@ -959,6 +967,70 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     contract = replace(contract, resident_blocks_per_sm=RESIDENT_GRID.ctas_per_sm,
                                        shared_memory_capacity_bytes=Sm120Capability().max_shared_memory_bytes)
                 declared_occupancy = spec.get("compile_options", {})
+                if (target == "nvidia-sm120" and down_calls.intersection(spec.get("calls", ()))
+                        and isinstance(declared_occupancy, Mapping)
+                        and declared_occupancy.get("ptx_options", "").startswith("--minnctapersm=")):
+                    try:
+                        min_ctas = int(declared_occupancy["ptx_options"].removeprefix("--minnctapersm="))
+                    except ValueError as exc:
+                        raise ArtifactError("Invalid down-projection residency option.") from exc
+                    if min_ctas < 1:
+                        raise ArtifactError("Invalid down-projection residency option.")
+                    contract = replace(contract, resident_blocks_per_sm=min_ctas)
+                warp_row_entries = warp_row_calls.keys() & set(spec.get("calls", ()))
+                if warp_row_entries:
+                    name = next(iter(warp_row_entries))
+                    from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+
+                    dispatch = kernel_dispatch_for_call(self.ir_module, self.ir_module.node_map[name])
+                    call = warp_row_calls[name]
+                    if dispatch is None or dispatch.microkernel.variant != call["variant"]:
+                        raise ArtifactError("Missing typed warp-row Q8 call.")
+                    from flagmega.ir.distributed_inference import tensor_of
+                    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+                    node = self.ir_module.node_map[name]
+                    rows = tensor_of(self.ir_module.node_map[node.inputs[0]].type).shape[0].fixed_value
+                    params = dispatch.microkernel.parameters
+                    checked = warp_row.parameters(call["family"], dispatch.semantic_attrs,
+                                                  rows=rows, variant=call["variant"],
+                                                  num_warps=params["num_warps"], maxnreg=params["maxnreg"])
+                    expected = {key: checked[key] for key in (
+                        "num_warps", "num_ctas", "num_stages", "maxnreg",
+                        "enable_fp_fusion", "enable_static_shared", "ptx_options")}
+                    recipe = TaskLaunchRecipe.from_data(checked["task_mapping"])
+                    if (len(spec["calls"]) != 1 or target != "nvidia-sm120"
+                            or contract.requires_grid_wide_sync or spec.get("program_kind") != "ordinary"
+                            or tuple(grid) != recipe.grid_upper_bound or declared_occupancy != expected):
+                        raise ArtifactError("Invalid warp-row Q8 compile options.")
+                    contract = replace(contract, resident_blocks_per_sm=int(
+                        expected["ptx_options"].removeprefix("--minnctapersm=")))
+                wpr_entries = wpr_calls.keys() & set(spec.get("calls", ()))
+                if wpr_entries:
+                    from flagmega.ir.distributed_inference import tensor_of
+                    from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+
+                    name = next(iter(wpr_entries))
+                    call = wpr_calls[name]
+                    node = self.ir_module.node_map[name]
+                    dispatch = kernel_dispatch_for_call(self.ir_module, node)
+                    if dispatch is None or dispatch.microkernel.variant != call["variant"]:
+                        raise ArtifactError("Missing typed warp-per-row Q8 call.")
+                    family = call["family"]
+                    rows = tensor_of(self.ir_module.node_map[node.inputs[0]].type).shape[0].fixed_value
+                    if rows not in range(1, 7) or call["variant"] != wpr.variant_for(family, rows):
+                        raise ArtifactError("Invalid token extent for warp-per-row Q8.")
+                    recipe = wpr.recipe(family, dispatch.semantic_attrs, rows=rows)
+                    expected = wpr.compile_options(family, call["variant"], rows=rows)
+                    if (len(spec["calls"]) != 1 or target != "nvidia-sm120"
+                            or contract.requires_grid_wide_sync or spec.get("program_kind") != "ordinary"
+                            or spec.get("launch_recipe") != recipe.to_data()
+                            or tuple(grid) != recipe.grid_upper_bound
+                            or declared_occupancy != expected):
+                        raise ArtifactError("Invalid warp-per-row Q8 launch or compile options.")
+                    # The frozen ptxas CTA target also bounds resources when preparing the cubin.
+                    min_ctas = int(expected["ptx_options"].removeprefix("--minnctapersm="))
+                    contract = replace(contract, resident_blocks_per_sm=min_ctas)
                 if v2_calls.intersection(spec.get('calls', ())):
                     params = v2_parameters('iq4_q8_projection')
                     if (target != 'nvidia-sm120' or contract.requires_grid_wide_sync
@@ -1118,6 +1190,10 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                         allowed.add('consumer_barrier_abi')
                     if not isinstance(declared, Mapping) or set(declared) != allowed:
                         raise ArtifactError('Invalid checked program compile options.')
+                    if (target == "nvidia-sm120" and len(spec.get("calls", ())) == 1
+                            and down_calls.intersection(spec["calls"]) and declared["ptx_options"] == ""):
+                        # These ordinary entries use the qualified ptxas defaults.
+                        options.pop("ptx_options", None)
                     for key, value in declared.items():
                         if key in options and (type(options[key]) is not type(value) or options[key] != value):
                             if not (key == 'ptx_options' and declared.get('consumer_barrier_abi') == 'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2'):
@@ -1152,6 +1228,13 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     )
                 if cooperative_gdn and not getattr(instance.compiled_kernel.metadata, "launch_cooperative_grid", False):
                     raise ArtifactError("SM120 cooperative GDN requires the CUDA cooperative launcher.")
+                if wpr_entries:
+                    resources = instance.resource_report
+                    compiled = instance.compiled_kernel
+                    if (resources["shared_memory_bytes"] or compiled.n_spills
+                            or getattr(compiled.metadata, "ptxas_spill_store_bytes", 0)
+                            or getattr(compiled.metadata, "ptxas_spill_load_bytes", 0)):
+                        raise ArtifactError("Warp-per-row Q8 requires zero shared memory and register spills.")
                 if spec.get('launch_recipe', {}).get('identity') in ('r050_projection_consumer_prefetch_v1', 'r049_glu_consumer_prefetch_v1', 'r047_glu_occupancy_v1', 'r048_glu_larger_tiles_v1'):
                     metadata = instance.compiled_kernel.metadata
                     if metadata.ptxas_spill_store_bytes or metadata.ptxas_spill_load_bytes:

@@ -79,7 +79,7 @@ extension can insert a stage on a branch (marked **ext**).
 
 | Stage | States | Purpose |
 | --- | --- | --- |
-| `propose-tir` | `tuple_boxing_lowered → selected_tir_variants` | Propose TIR variants. |
+| `propose-tir` (alias `select-tir-variants`) | `tuple_boxing_lowered → selected_tir_variants` | Propose TIR variants. |
 | `lower-tir` | `selected_tir_variants → selected_tir` | Lower the selected graph to TIR. |
 | `canonicalize-packed-qkv-weights` | `selected_tir → canonicalized_tir` | Canonicalize packed QKV weights. |
 | `plan-tir-alignments` | `canonicalized_tir → aligned_tir` | Plan TIR alignments. |

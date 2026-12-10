@@ -576,8 +576,11 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             else:
                 if args.steps != 1:
                     raise RuntimeContractError("Stateless artifacts only support --steps 1.")
-                runtime.prepare(*inputs)
-                serialized_output = runtime.run(*inputs).detach().cpu()
+                if hasattr(runtime, "run"):
+                    runtime.prepare(*inputs)
+                    serialized_output = runtime.run(*inputs).detach().cpu()
+                else:
+                    serialized_output = _run_raw_tir_artifact(runtime, inputs, torch)
             # The FlagCX context replaces the CUDA-side state used by the caller's
             # NCCL process group.  Do not issue a second NCCL barrier here: the
             # generated cooperative kernel already synchronizes its participating
@@ -617,13 +620,18 @@ def _rdata_cache_dir(
     args: argparse.Namespace,
     checkpoint: Checkpoint | None,
 ) -> Path | None:
-    """Keep CLI cache entries beside artifacts so Linux FICLONE can apply."""
+    """Resolve an explicit cache, the job cache, or the artifact-local default."""
+
+    import os
 
     if checkpoint is None or bool(getattr(args, "no_rdata_cache", False)):
         return None
     requested = getattr(args, "rdata_cache_dir", None)
     if requested is not None:
         return Path(requested)
+    job_cache = os.environ.get("FLAGMEGA_OPT_RDATA_CACHE_DIR")
+    if job_cache:
+        return Path(job_cache)
     return Path(args.output).parent / ".flagmega-rdata-cache"
 
 
@@ -638,6 +646,29 @@ def _artifact_run_rank() -> int | None:
         return int(raw)
     except ValueError as error:
         raise RuntimeContractError(f"RANK must be an integer, got {raw!r}.") from error
+
+
+def _run_raw_tir_artifact(runtime, inputs, torch):
+    from flagmega.runtime.module import _torch_dtype
+
+    arguments = runtime.external_arguments
+    if len(inputs) != len(arguments):
+        raise RuntimeContractError(
+            f"TIR entry expects {len(arguments)} external buffers, got {len(inputs)}."
+        )
+    for argument, value in zip(arguments, inputs, strict=True):
+        if argument.get("runtime_value_kind") == "scalar":
+            continue
+        buffer = runtime.buffer_plan.buffer_map[argument["buffer"]]
+        extent = buffer.physical_access_span.end.maximum
+        if (extent is None or not isinstance(value, torch.Tensor)
+                or value.dtype != _torch_dtype(torch, buffer.dtype)
+                or value.numel() * value.element_size() < extent):
+            raise RuntimeContractError(f"TIR external buffer {buffer.id!r} has an invalid dtype or extent.")
+    runtime.prepare(*inputs)
+    runtime.run_into(*inputs)
+    return tuple(value.detach().cpu() for argument, value in zip(arguments, inputs, strict=True)
+                 if argument.get("role") == "result")
 
 
 def _artifact_run_device(requested: str, torch) -> str:
@@ -699,32 +730,50 @@ def _run_analyze(args: argparse.Namespace) -> dict[str, Any]:
 
     facts = collect_artifact_facts(
         args.artifact, verify_rdata_payload=not args.skip_rdata_verify)
-    document = run_analysis(facts, packs=tuple(args.packs), rules=tuple(args.rules))
-    data = document.to_data()
-    report = render_report(document)
+    requested_packs = tuple(args.packs)
+    # ``--ttgir-evidence`` makes the TTGIR pack directly selectable on the
+    # ordinary analyze command. This keeps the command useful for callers
+    # that already have a pinned evidence directory while preserving the
+    # artifact-only subject check when evidence is absent.
+    ttgir_only = bool(args.ttgir_evidence and requested_packs and
+                      set(requested_packs) <= {"triton-ttgir-v1"})
+    if ttgir_only:
+        data = None
+        report = None
+    else:
+        document = run_analysis(facts, packs=requested_packs, rules=tuple(args.rules))
+        data = document.to_data()
+        report = render_report(document)
     ttgir_data: dict[str, Any] | None = None
     ttgir_report: str | None = None
     if args.ttgir_evidence:
         ttgir_facts = collect_ttgir_facts(args.ttgir_evidence)
         require_matching_artifact(ttgir_facts, facts)
         ttgir_document = run_ttgir_analysis(
-            ttgir_facts, packs=tuple(args.packs), rules=tuple(args.rules))
+            ttgir_facts,
+            packs=requested_packs if ttgir_only else (),
+            rules=tuple(args.rules),
+        )
         ttgir_data = ttgir_document.to_data()
         ttgir_report = render_ttgir_report(ttgir_document)
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
         if args.format == "markdown":
-            text = report if ttgir_report is None else report + "\n" + ttgir_report
+            text = (report if ttgir_report is None else ttgir_report) if report is None else (
+                report if ttgir_report is None else report + "\n" + ttgir_report
+            )
         else:
-            payload = data if ttgir_data is None else {"artifact": data, "ttgir": ttgir_data}
+            payload = data if ttgir_data is None else (
+                ttgir_data if data is None else {"artifact": data, "ttgir": ttgir_data}
+            )
             text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
         output.write_text(text, encoding="utf-8")
     fields: dict[str, Any] = {
         "artifact": facts.artifact,
         "format": args.format,
-        "analysis": data,
-        "report": report,
+        "analysis": ttgir_data if data is None else data,
+        "report": ttgir_report if report is None else report,
     }
     if ttgir_data is not None:
         fields["ttgir"] = {

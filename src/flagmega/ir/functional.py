@@ -40,6 +40,7 @@ from flagmega.ir.ops.math.silu import Silu
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
 from flagmega.ir.ops.math.vectorized_matmul import VectorizedMatMul
 from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
+from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
 from flagmega.ir.ops.nn.bind_norm_stats import BindNormStats
 from flagmega.ir.ops.nn.delta_rule_block_update import DeltaRuleBlockUpdate
 from flagmega.ir.ops.nn.delta_rule_chunk_transfer import DeltaRuleChunkTransfer, DeltaRuleChunkFixup, DeltaRuleChunkedBlockUpdate
@@ -55,7 +56,9 @@ from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
 from flagmega.ir.ops.nn.embedding import Embedding
 from flagmega.ir.ops.nn.interleaved_projection import InterleavedProjection
 from flagmega.ir.ops.nn.gated_delta_net import GatedDeltaNet
+from flagmega.ir.ops.nn.gqa_decode_attn import GqaDecodeAttention
 from flagmega.ir.ops.nn.gdn_convolution import GatedDeltaNetConvolution
+from flagmega.ir.ops.nn.gdn_fused_q8 import GdnFusedQ8
 from flagmega.ir.ops.nn.gdn_recurrent_core import GatedDeltaNetRecurrentCore
 from flagmega.ir.ops.nn.gdn_state_slice import GatedDeltaNetStateSlice
 from flagmega.ir.ops.nn.greedy_sample import GreedySample
@@ -70,6 +73,8 @@ from flagmega.ir.ops.nn.layer_norm import LayerNorm
 from flagmega.ir.ops.nn.matmul_glu import MatMulGlu
 from flagmega.ir.ops.nn.gated_norm_apply import GatedNormApply
 from flagmega.ir.ops.nn.norm_apply import NormApply
+from flagmega.ir.ops.nn.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.ir.ops.nn.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.ir.ops.nn.norm_stats import NormStats
 from flagmega.ir.ops.nn.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.ops.nn.packed_matmul_glu import PackedMatMulGlu
@@ -414,6 +419,25 @@ class _nn:
     def iq4_xs_q8_1_interleaved_projection(q8, weight, weight_scale, **kwargs):
         from flagmega.ir.ops.nn.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
         return IQ4XSQ8_1InterleavedProjection.construct(q8, weight, weight_scale, **kwargs)
+
+    @staticmethod
+    @_op_function(GdnFusedQ8)
+    def gdn_fused_q8(state, qkv, conv_weight, z, projection_input, b_weight, a_weight,
+                     a_log, dt_bias, norm_weight, state_out=None, **kwargs):
+        return GdnFusedQ8.construct(state, qkv, conv_weight, z, projection_input, b_weight,
+                                    a_weight, a_log, dt_bias, norm_weight,
+                                    *((state_out,) if state_out is not None else ()), **kwargs)
+
+    @staticmethod
+    @_op_function(GqaDecodeAttention)
+    def gqa_decode_attn(query: Node, gate: Node, key: Node, value: Node,
+                        query_weight: Node, key_weight: Node, cosine: Node, sine: Node,
+                        state: Node, layer_id: Node, advance_sequence: Node,
+                        *, name: str | None = None, metadata: Metadata = None) -> Node:
+        return GqaDecodeAttention.construct(
+            query, gate, key, value, query_weight, key_weight, cosine, sine,
+            state, layer_id, advance_sequence, name=name, metadata=metadata,
+        )
 
 
     @staticmethod
@@ -966,6 +990,21 @@ class _nn:
             name=name,
             metadata=metadata,
         )
+
+    @staticmethod
+    @_op_function(AddRMSNormQ8Prepare)
+    def add_rms_norm_q8_prepare(source: Node, addend: Node, scale: Node, **kwargs) -> Node:
+        return AddRMSNormQ8Prepare.construct(source, addend, scale, **kwargs)
+
+    @staticmethod
+    @_op_function(DualRMSNormQ8Prepare)
+    def dual_rms_norm_q8_prepare(left: Node, left_scale: Node, right: Node, right_scale: Node, **kwargs) -> Node:
+        return DualRMSNormQ8Prepare.construct(left, left_scale, right, right_scale, **kwargs)
+
+    @staticmethod
+    @_op_function(NormApplyQ8Prepare)
+    def norm_apply_q8_prepare(value: Node, stats: Node, scale: Node, **kwargs) -> Node:
+        return NormApplyQ8Prepare.construct(value, stats, scale, **kwargs)
 
     @staticmethod
     @_op_function(GatedNormApply)
@@ -1772,6 +1811,7 @@ class _nn:
         qkv: Node,
         state: Node,
         conv_weight: Node,
+        state_out: Node | None = None,
         *,
         conv_kernel_size: int,
         round_products: bool = True,
@@ -1786,6 +1826,7 @@ class _nn:
             qkv,
             state,
             conv_weight,
+            *((state_out,) if state_out is not None else ()),
             conv_kernel_size=conv_kernel_size,
             round_products=round_products,
             round_before_activation=round_before_activation,
@@ -1806,6 +1847,7 @@ class _nn:
         a_log: Node,
         dt_bias: Node,
         norm_weight: Node,
+        state_out: Node | None = None,
         *,
         num_key_heads: int,
         num_value_heads: int,
@@ -1840,6 +1882,7 @@ class _nn:
             a_log,
             dt_bias,
             norm_weight,
+            *((state_out,) if state_out is not None else ()),
             num_key_heads=num_key_heads,
             num_value_heads=num_value_heads,
             key_head_dim=key_head_dim,

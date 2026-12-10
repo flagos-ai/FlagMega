@@ -815,7 +815,7 @@ class BufferPlanner:
                         for ordinal in range(leaf_offset, next_leaf_offset)
                     )
                     leaf_offset = next_leaf_offset
-                    ref_alias = self._ref_alias(node.inputs, field_type)
+                    ref_alias = self._ref_alias(node, field_type)
                     if ref_alias is not None:
                         # Ref values are physical identities, not newly
                         # allocated logical tensors.  Forwarding the binding
@@ -843,7 +843,7 @@ class BufferPlanner:
                     )
                     ids.extend(field_ids)
             elif isinstance(logical_type(node.type), RefType):
-                ref_alias = self._ref_alias(node.inputs, node.type)
+                ref_alias = self._ref_alias(node, node.type)
                 if ref_alias is None:
                     raise IRVerificationError(
                         f"Ref value {node.id!r} has no reference identity source.",
@@ -2080,12 +2080,16 @@ class BufferPlanner:
                 return "" if dispatch is None else dispatch.semantic_op
         return node.op
 
-    def _ref_alias(self, inputs, field_type):
+    def _ref_alias(self, node, field_type):
         if not isinstance(logical_type(field_type), RefType):
             return None
         candidates = [
-            input_id for input_id in inputs if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
+            input_id for input_id in node.inputs if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
         ]
+        if len(candidates) == 2 and self._semantic_op(node) in {
+            "nn.gdn_convolution", "nn.gdn_recurrent_core", "nn.gdn_fused_q8",
+        }:
+            candidates = [node.inputs[-1]]
         if len(candidates) > 1:
             # A loop may capture readonly parameter-bank storage alongside the
             # state it carries. Only a Ref of the same kind can be the identity

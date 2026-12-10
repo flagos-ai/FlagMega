@@ -212,9 +212,11 @@ flagmega artifact run PATH --input FILE.pt [--input FILE.pt ...] \
   --output FILE.pt [--device cuda:0] [--steps N] [--dump-ttgir DIR] [--json]
 ```
 
-Loads a `torch.save` tensor file, runs a stateful artifact, and saves the output dictionary.
-With one input, `--steps N` reuses it N times; with N inputs, each is one step. Other counts
-are rejected. Requires PyTorch.
+Loads `torch.save` tensor files and runs an executable artifact. Stateful artifacts save
+an output dictionary. With one input, `--steps N` reuses it N times. With N inputs,
+each is one step. Other counts are rejected. Raw stateless TIR call graphs take
+one file per external argument in ABI order, including caller-allocated result
+buffers, and save a tuple of those result buffers. Requires PyTorch.
 
 `--dump-ttgir DIR` compiles every program with Triton's IR dump enabled, writes the raw
 dumps below `DIR/raw/`, and pins them into `DIR/manifest.json` (one hashed TTGIR per program
@@ -242,7 +244,9 @@ artifact analysis: the `triton-ttgir-v1` pack warns on every program whose TTGIR
 have been collected from the same build (same `artifact.json` sha256) or the command exits
 50. The envelope gains a `ttgir` section with its own analysis document and report; with
 `--output` the JSON file holds `{"artifact": ..., "ttgir": ...}` and the Markdown file
-renders both reports.
+renders both reports. When `--pack triton-ttgir-v1` is supplied with evidence, `analysis`
+contains only the TTGIR analysis. Without an explicit pack, the command returns both
+artifact and TTGIR analyses.
 
 `analyze ttgir` collects Triton's TTGIR dumps (`TRITON_KERNEL_DUMP=1`,
 `TRITON_DUMP_DIR=...`) into a pinned evidence directory: every program entry the artifact
@@ -281,7 +285,8 @@ details every stage.
 `opt init` uses `--work-dir`, then `$FLAGMEGA_OPT_WORK_DIR`, then the current directory.
 For a new run, it creates `.local/optimize/` with the draft contract and directories for
 state, jobs, and derived figures. It adds `/.local` to the work directory's `.gitignore`
-and creates `artifacts/` with a `.gitkeep` and `figures/` for published output. Pass
+and creates `artifacts/` (with a `.gitkeep`), `benchmark/` (including `benchmark/kernels/`),
+and `figures/` for curated scripts and published output. Pass
 `--apply` to freeze the answered contract. If `optimize/task.yaml` or `optimize/state`
 already exists, the run stays in `optimize/` and `init` prints a one-time layout hint.
 
@@ -312,8 +317,9 @@ By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A
 | `migrate-layout` | Move a legacy `optimize/` run into `.local/optimize/`. |
 | `block`, `unblock`, `waive` | Ask the user and pause the clock; record the answer (optionally waiving findings with `--waive-finding FP=REASON` and accepted kernels' swimlanes with `--waive-trace K`); waive named failing checks. |
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (accepted while blocked). |
-| `figures collect\|render\|publish` | Derive figures and the dashboard from the state, draw one source, or publish a self-contained bundle to `DIR/figures/` (`DIR/optimize/figures/` for legacy runs). Use `publish --output DIR` to override the destination. |
-| `finish --reason R`, `report --file F` | Stop at the user's request; record the final report. |
+| `figures collect\|render\|publish [--clean]` | Derive figures and the dashboard from the state (`history`, `comparison`, `operator-latency`, `graph-trace`, `kernel-*`, `kernel-swimlane-*`), draw one source, or publish a clean self-contained bundle to `DIR/figures/` (`DIR/optimize/figures/` for legacy runs). Use `publish --output DIR` to override the destination, or `--no-clean` to retain pre-existing files. |
+| `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH]` | Export lightweight reviewable IR/TIR checkpoints and `generated_kernels.py` (without binary weight `.bin` files, `.gitkeep`, or `__pycache__`) into `DIR/artifacts/` and pin every exported file by sha256 in `published.json`. |
+| `finish --reason R`, `report --file F` | Stop at the user's request; record the final report, refresh derived and published figures, and verify embedded `figures/*.svg` links. |
 | `check --action A` | Dry-run an action against the current state. A refused action lists every missing requirement with the command that records it. |
 
 Executable builds made with `compile`, `resume`, or `replay` in a dispatched job save the

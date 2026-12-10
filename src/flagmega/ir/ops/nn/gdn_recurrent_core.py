@@ -16,6 +16,7 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     input_parameter,
     op_definition,
+    variadic_input_parameter,
 )
 from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetState
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
@@ -40,6 +41,8 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
     a_log = input_parameter(is_tensor())
     dt_bias = input_parameter(is_tensor())
     norm_weight = input_parameter(is_tensor())
+    state_out = variadic_input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(
+        recurrent=MemoryEffect.WRITE))
     num_key_heads = attribute_parameter()
     num_value_heads = attribute_parameter()
     key_head_dim = attribute_parameter()
@@ -124,6 +127,9 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         qkv_type = cls.qkv.type_of(inputs)
         z_type = cls.z.type_of(inputs)
         state_type = cls.state.type_of(inputs)
+        output_types = cls.state_out.type_of(inputs)
+        if output_types not in ((), (state_type,)):
+            raise IRSchemaError("GDN accepts at most one state_out with the same type as state.")
         z_tensor = tensor_of(z_type)
         projection = tensor_of(cls.projection_input.type_of(inputs))
         for parameter, attribute in ((cls.b_weight, "b_weight_encoding"), (cls.a_weight, "a_weight_encoding")):
@@ -137,13 +143,12 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             z_tensor.dtype,
             (z_tensor.shape[0], int(attrs["num_value_heads"]) * int(attrs["value_head_dim"])),
         )
-        placement = placement_of(*(parameter.type_of(inputs) for parameter in cls.input_parameters))
+        placement = placement_of(*(parameter.type_of(inputs) for parameter in cls.input_parameters[1:-1]))
         if placement is None:
             return TupleType((output, state_type))
         tensor_inputs = tuple(
             parameter.type_of(inputs)
-            for parameter in cls.input_parameters
-            if parameter is not cls.state
+            for parameter in cls.input_parameters[1:-1]
         )
         if not all(isinstance(value, DistributedType) for value in tensor_inputs):
             raise IRSchemaError(
@@ -174,6 +179,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
 
     @classmethod
     def evaluate(cls, node, arguments, context):
+        outputs = cls.state_out.read(arguments)
         return gated_delta_net_recurrent_core(
             state=cls.state.read(arguments),
             qkv=cls.qkv.read(arguments),
@@ -186,6 +192,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             norm_weight=cls.norm_weight.read(arguments),
             attrs=node.attrs,
             torch=context.torch,
+            state_out=outputs[0] if outputs else None,
         )
 
     @classmethod
@@ -254,6 +261,7 @@ def gated_delta_net_recurrent_core(
     norm_weight,
     attrs,
     torch=None,
+    state_out=None,
 ):
     torch = torch or _torch()
     if not isinstance(state, GatedDeltaNetState):
@@ -325,8 +333,9 @@ def gated_delta_net_recurrent_core(
         gate = (torch.sigmoid(gate_input) if attrs.get("output_gate", "silu") == "sigmoid"
                 else torch.nn.functional.silu(gate_input))
         outputs.append((normalized * gate).reshape(1, value_dim).to(dtype=z.dtype))
-    state.update_recurrent_layer(recurrent_state, 0)
-    return torch.cat(outputs, dim=0), state
+    state_out = state if state_out is None else state_out
+    state_out.update_recurrent_layer(recurrent_state, 0)
+    return torch.cat(outputs, dim=0), state_out
 
 
 def _torch():

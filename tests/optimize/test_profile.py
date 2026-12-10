@@ -10,8 +10,10 @@ contract without needing a GPU: the capture core accepts an injected backend.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -949,3 +951,71 @@ def test_capture_pins_ttgir_evidence_and_restores_the_environment(
     assert (job_dir / "profile" / "ttgir" / "manifest.json").is_file()
     for key in ("TRITON_KERNEL_DUMP", "TRITON_DUMP_DIR", "TRITON_ALWAYS_COMPILE"):
         assert key not in os.environ
+
+
+@pytest.mark.parametrize("warm_source", ["asm", "cache", "wrong-target", "missing"])
+def test_capture_recompiles_only_when_verified_ttgir_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_source: str
+) -> None:
+    from flagmega.runtime.prepared import PreparedKernel
+
+    ttgir = 'module attributes {"ttg.num-warps" = 4 : i32, ttg.target = "cuda:120"} {}\n'
+    artifact, _ = write_artifact(tmp_path / "evidence-artifact", json.dumps({
+        "status": "executable",
+        "target": "nvidia-sm120",
+        "codegen": {"kernels": [{"entry_symbol": name} for name in ("program_0", "program_1")]},
+    }).encode())
+    cache = tmp_path / "triton-cache"
+    monkeypatch.setenv("TRITON_CACHE_DIR", str(cache))
+    monkeypatch.setenv("TRITON_ALWAYS_COMPILE", "0")
+    compiled_hash = "ab" * 32
+    specialization = cache / base64.b32encode(bytes.fromhex(compiled_hash)).decode().rstrip("=")
+    if warm_source in ("cache", "wrong-target"):
+        specialization.mkdir(parents=True)
+        (specialization / "program_1.ttgir").write_text(
+            ttgir if warm_source == "cache" else ttgir.replace("cuda:120", "cuda:90"),
+            encoding="utf-8",
+        )
+    unrelated = cache / "another-specialization"
+    unrelated.mkdir(parents=True)
+    (unrelated / "program_1.ttgir").write_text(ttgir.replace("4 : i32", "8 : i32"), encoding="utf-8")
+
+    backend = fake_backend()
+    original_runner = backend.runner
+    forced_steps = []
+    runner_modes = []
+
+    def ttgir_runner(artifact_path: Path, inputs: tuple[str, ...], device: str) -> Any:
+        force = os.environ["TRITON_ALWAYS_COMPILE"] == "1"
+        runner_modes.append(force)
+        runner = original_runner(artifact_path, inputs, device)
+
+        def step() -> None:
+            if force:
+                forced_steps.append(True)
+                root = Path(os.environ["TRITON_DUMP_DIR"]) / "cold"
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "program_1.ttgir").write_text(ttgir, encoding="utf-8")
+            for name in ("program_0", "program_1"):
+                asm = {"ttgir": ttgir} if name == "program_0" or warm_source == "asm" else {}
+                compiled = SimpleNamespace(name=name, asm=asm, hash=compiled_hash)
+                PreparedKernel.launch(SimpleNamespace(compiled_kernel=compiled))
+
+        runner.step = step
+        return runner
+
+    backend.runner = ttgir_runner
+    document = capture(tmp_path, backend, artifact=artifact, dump_ttgir=True,
+                       warmup=0, graph=False)
+
+    needs_fallback = warm_source in ("wrong-target", "missing")
+    assert runner_modes == ([False, True] if needs_fallback else [False])
+    assert len(forced_steps) == int(needs_fallback)
+    assert os.environ["TRITON_ALWAYS_COMPILE"] == "0"
+    evidence = document["ttgir"]
+    assert [entry["symbol"] for entry in evidence["entries"]] == ["program_0", "program_1"]
+    assert evidence["manifest_sha256"] == document["artifact"]["sha256"]
+    evidence_dir = tmp_path / "jobs" / "job-1" / "profile" / "ttgir"
+    for entry in evidence["entries"]:
+        assert entry["sha256"] == hashlib.sha256(ttgir.encode()).hexdigest()
+        assert (evidence_dir / entry["path"]).read_bytes() == ttgir.encode()

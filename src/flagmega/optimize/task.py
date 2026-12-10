@@ -379,7 +379,8 @@ def prepare_local_layout(work: Path, run: Path) -> None:
         cache = work / hook.LOCAL_DIR_NAME / "cache"
         directories = (
             *(run / name for name in ("state", "jobs", "figures", "plans", "briefs", "cache", "artifacts")),
-            cache / "rdata-cache", cache / "triton-seed", work / "figures", work / "artifacts",
+            cache / "rdata-cache", cache / "triton-seed",
+            work / "figures", work / "artifacts", work / "benchmark" / "kernels",
         )
         for directory in directories:
             directory.mkdir(parents=True, exist_ok=True)

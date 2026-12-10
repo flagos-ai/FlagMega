@@ -292,6 +292,14 @@ def test_cli_joins_pinned_ttgir_findings_to_the_artifact_analysis(tmp_path: Path
     assert envelope["ttgir"]["analysis"]["findings"][0]["location"]["entry_symbol"] == (
         envelope["ttgir"]["analysis"]["facts"]["programs"][0]["symbol"])
 
+    assert main([
+        "analyze", "--artifact", str(artifact), "--ttgir-evidence", str(evidence),
+        "--pack", "triton-ttgir-v1", "--json",
+    ]) == 0
+    selected = json.loads(capsys.readouterr().out)
+    assert selected["analysis"]["subject"]["kind"] == "ttgir"
+    assert selected["analysis"]["summary"]["total"] == 1
+
 
 def test_cli_refuses_ttgir_evidence_from_another_artifact(tmp_path: Path, capsys):
     from flagmega.cli import main

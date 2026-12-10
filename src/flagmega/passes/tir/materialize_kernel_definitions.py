@@ -111,6 +111,11 @@ def _native_formal_alignment(node, name):
     from flagmega.ir.ops.math._iq4_q8 import OPS
     from flagmega.ir.ops.nn.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
     op=node.attrs.get("semantic_op")
+    if op == "nn.dual_rms_norm_q8_prepare":
+        return 4 if name == "result" else None
+    if op in {"nn.add_rms_norm_q8_prepare", "nn.norm_apply_q8_prepare"}:
+        tuple_result = op == "nn.add_rms_norm_q8_prepare" or node.attrs["semantic_attrs"]["dual_output"]
+        return 4 if name == ("result_1" if tuple_result else "result") else None
     if op == Fp32RouterLogits.op_name:
         return 4 if name == "result" else INPUT_ALIGNMENT
     from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
@@ -123,10 +128,21 @@ def _native_formal_alignment(node, name):
     if op not in OPS:
         return None
     from flagmega.codegen.triton.iq4_q8_renderer import parameter_alignments
+    params = node.attrs.get("parameters", {})
+    if params.get("variant") in ("warp_row_v1", "warp_row_m_v1"):
+        if name == "weight":
+            return 8
+        if name.startswith("result") and params.get("rows_per_warp") in (2, 4):
+            return 4
+    if params.get("variant") in ("lm_head_warp_row_v1", "lm_head_warp_row_m_v1") and name == "weight":
+        return 16
     if node.attrs.get('parameters', {}).get('variant') in ('q8_r006_consumer_barrier_v3','r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3') and name in ('weight','gate_weight','up_weight'):
         return 16
-    if node.attrs.get("parameters", {}).get("variant") in ("r046_glu_staging_v1", "r047_glu_occupancy_v1", "r048_glu_larger_tiles_v1") and name in ("gate_weight", "up_weight"):
+    if node.attrs.get("parameters", {}).get("variant") in ("r046_glu_staging_v1", "r047_glu_occupancy_v1", "r048_glu_larger_tiles_v1", "iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1") and name in ("gate_weight", "up_weight"):
         return 16
+    from flagmega.codegen.triton.iq4_q8_mlp_down_renderer import DOWN, DOWN_MULTIROW
+    if params.get("variant") in (DOWN, DOWN_MULTIROW) and name == "weight":
+        return 8
     return parameter_alignments(OPS[op],node.attrs["semantic_attrs"])[name]
 
 
@@ -135,8 +151,18 @@ def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "trit
     definition = get_definition(str(node.attrs["semantic_op"]))
     parameter_infos = tuple(_parameter_info(definition.input_parameters, index) for index in range(len(node.inputs)))
     parameter_names = _unique_parameter_names(parameter_infos)
+    has_state_out = "state_out" in parameter_names and definition.op_name in {
+        "nn.gdn_convolution", "nn.gdn_recurrent_core", "nn.gdn_fused_q8",
+    }
+
+    def operand_effect(parameter, name):
+        declared = _physical_memory_effect(parameter)
+        if has_state_out and name == "state":
+            return MemoryEffect.for_fields(**{field: MemoryEffect.READ for field, _ in declared.field_effects})
+        return declared
+
     parameter_effects = tuple(
-        _implementation_memory_effect(_physical_memory_effect(value), node, module,
+        _implementation_memory_effect(operand_effect(value, name), node, module,
                                       parameter_name=name, input_names=parameter_names)
         for value, name in zip(parameter_infos, parameter_names, strict=True)
     )

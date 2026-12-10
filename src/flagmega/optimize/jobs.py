@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import re
@@ -32,7 +33,7 @@ import flagmega
 from flagmega.optimize import clock, hook, resources
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
-from flagmega.optimize.errors import JobError, OptimizeError, ResourceError, TaskError
+from flagmega.optimize.errors import JobError, OptimizeError, ResourceError, StateError, TaskError
 
 JOB_SCHEMA = "flagmega.optimize.job/v1"
 DONE_SCHEMA = "flagmega.optimize.job.done/v1"
@@ -107,6 +108,14 @@ def _read_int(path: Path) -> int | None:
         return None
 
 
+@contextlib.contextmanager
+def _file_lock(path: Path) -> Iterator[None]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 # ---------------------------------------------------------------------------
 # process liveness
 
@@ -179,6 +188,36 @@ def _kill_group(pgid: int, grace: float = KILL_GRACE_SECONDS) -> None:
         pass
 
 
+def session_pid() -> int:
+    """The invoking terminal session, shared by its separate CLI invocations."""
+
+    try:
+        override = int(os.environ.get("FLAGMEGA_ORCHESTRATOR_PID", ""))
+    except ValueError:
+        override = 0
+    parent = os.getppid()
+    return override if override > 0 else parent if parent > 1 else os.getpid()
+
+
+def leader_info(work_dir: str | Path) -> dict[str, Any]:
+    lease = _read_json(jobs_root(work_dir) / ".leader.json") or {}
+    pid, ticks = lease.get("pid"), lease.get("start")
+    if type(pid) is int and (ticks is None or type(ticks) is int) and alive(pid, ticks):
+        return {"pid": pid, "live": True, "self": pid == session_pid(), "updated_at": lease.get("updated_at")}
+    return {"pid": None, "live": False, "self": False}
+
+
+def claim_leader(work_dir: str | Path, *, force: bool = False) -> dict[str, Any]:
+    path = jobs_root(work_dir) / ".leader.json"
+    with _file_lock(path.with_suffix(".lock")):
+        current = leader_info(work_dir)
+        if current["live"] and not current["self"] and not force:
+            return {**current, "claimed": False}
+        pid = session_pid()
+        _write_json(path, {"pid": pid, "start": start_ticks(pid), "updated_at": clock.utcnow()})
+        return {**leader_info(work_dir), "claimed": True}
+
+
 # ---------------------------------------------------------------------------
 # prepare / launch
 
@@ -248,7 +287,7 @@ def prepare(
             },
             clock.utcnow(),
         )
-    directory.mkdir(parents=True)
+    directory.mkdir(parents=True, exist_ok=True)
     text_path = directory / "prompt.md"
     text_path.write_text(text, encoding="utf-8")
 
@@ -468,6 +507,13 @@ def launch(work_dir: str | Path, job_id: str) -> int:
     directory = job_dir(work, job_id)
     if _read_json(directory / "command.json") is None:
         raise JobError(f"job {job_id!r} has no command.json")
+    with _file_lock(directory / ".lifecycle.lock"):
+        if (done := read_done(work, job_id)) is not None and done["status"] == "cancelled":
+            raise StateError(f"job {job_id!r} already ended as cancelled")
+        return _launch_worker(work, job_id, directory)
+
+
+def _launch_worker(work: Path, job_id: str, directory: Path) -> int:
     try:
         with (directory / "log.txt").open("ab") as log:
             process = subprocess.Popen(
@@ -676,7 +722,7 @@ def _link_cache_file(source: Path, target: Path) -> None:
                 os.link(copy, target)
 
 
-def _merge_triton_cache(source: Path, target: Path) -> None:
+def _merge_triton_cache(source: Path, target: Path, *, completed_only: bool = False) -> None:
     if source == target:
         return
     target.mkdir(parents=True, exist_ok=True)
@@ -684,14 +730,22 @@ def _merge_triton_cache(source: Path, target: Path) -> None:
         parent = Path(directory)
         subdirs[:] = [
             name for name in subdirs
-            if not name.startswith(_CACHE_COPY_PREFIX) and parent / name != target
+            if not name.startswith((".", "tmp")) and parent / name != target
         ]
+        entries = [
+            parent / name for name in files
+            if not name.startswith((".", "tmp"))
+            and not (parent / name).is_symlink() and (parent / name).is_file()
+        ]
+        if completed_only and not any(
+            entry.match("__grp__*.json") or entry.suffix == ".so" for entry in entries
+        ):
+            continue
         destination = target / parent.relative_to(source)
         destination.mkdir(parents=True, exist_ok=True)
-        for name in files:
-            entry = parent / name
-            if not entry.is_symlink() and entry.is_file():
-                _link_cache_file(entry, destination / name)
+        # A concurrent reader can use a group as soon as it sees its marker.
+        for entry in sorted(entries, key=lambda path: path.match("__grp__*.json")):
+            _link_cache_file(entry, destination / entry.name)
 
 
 def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
@@ -699,6 +753,10 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
 
     work = Path(work_dir).resolve()
     directory = job_dir(work, job_id)
+    lifecycle_lock = directory / ".lifecycle.lock"
+    if (existing := read_done(work, job_id)) is not None and existing["status"] == "cancelled":
+        _ingest(work, job_id, existing)
+        return existing
     document = _read_json(directory / "command.json")
     if document is None:
         raise JobError(f"job {job_id!r} has no command.json")
@@ -750,17 +808,24 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
             _merge_triton_cache(*cache_paths)
         # The workload runs in its own process group and inherits the lease
         # descriptors, so the cards stay held while any of it is alive.
-        child = subprocess.Popen(
-            [str(part) for part in document["argv"]],
-            cwd=cwd,
-            env=environment,
-            stdin=stdin,
-            stdout=stdout,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            pass_fds=tuple(lease.fileno() for lease in leases),
-        )
-        child_pid_path(work, job_id).write_text(f"{child.pid}\n", encoding="utf-8")
+        with _file_lock(lifecycle_lock):
+            existing = read_done(work, job_id)
+            if existing is not None and existing["status"] == "cancelled":
+                _ingest(work, job_id, existing)
+                return existing
+            child = subprocess.Popen(
+                [str(part) for part in document["argv"]],
+                cwd=cwd,
+                env=environment,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                pass_fds=tuple(lease.fileno() for lease in leases),
+            )
+            pid_file = child_pid_path(work, job_id)
+            pid_file.with_suffix(".start").write_text(f"{start_ticks(child.pid)}\n", encoding="utf-8")
+            pid_file.write_text(f"{child.pid}\n", encoding="utf-8")
         try:
             exit_code = child.wait(timeout=timeout)
             status = "succeeded" if exit_code == 0 else "failed"
@@ -775,10 +840,10 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         finally:
             # Whatever the workload left in its group must not outlive the lease.
             _kill_group(child.pid, grace=1.0)
-        if exit_code == 0 and cache_paths:
+        if cache_paths:
             seed_path, triton_path = cache_paths
             try:
-                _merge_triton_cache(triton_path, seed_path)
+                _merge_triton_cache(triton_path, seed_path, completed_only=exit_code != 0)
             except OSError as exception:
                 stdout.write(f"cannot harvest the Triton cache: {exception}\n".encode())
     except ResourceError as exception:
@@ -836,12 +901,17 @@ def exec_job(work_dir: str | Path, job_id: str) -> dict[str, Any]:
         "started_at": started,
         "finished_at": clock.utcnow(),
     }
-    _write_json(done_path(work, job_id), done)
-    if not _ingest(work, job_id, done):
-        record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id) or {}
-        if record.get("status") == "running":
-            done["state_error"] = "could not record job_finished"
-            _write_json(done_path(work, job_id), done)
+    with _file_lock(lifecycle_lock):
+        existing = read_done(work, job_id)
+        if existing is not None and existing["status"] == "cancelled":
+            _ingest(work, job_id, existing)
+            return existing
+        _write_json(done_path(work, job_id), done)
+        if not _ingest(work, job_id, done):
+            record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id) or {}
+            if record.get("status") == "running":
+                done["state_error"] = "could not record job_finished"
+                _write_json(done_path(work, job_id), done)
     return done
 
 
@@ -874,6 +944,85 @@ def _ingest(work_dir: str | Path, job_id: str, done: Mapping[str, Any]) -> bool:
     except OptimizeError:
         return False
     return True
+
+
+def _job_record(work: Path, job_id: str) -> Mapping[str, Any]:
+    record = ((state_mod.load_state(work) or {}).get("jobs") or {}).get(job_id)
+    if record is None:
+        raise JobError(f"job {job_id!r} does not exist")
+    if record.get("status") in _TERMINAL:
+        raise StateError(f"job {job_id!r} already ended as {record['status']}")
+    return record
+
+
+def _workload_alive(pid: int, worker_pid: int, pid_file: Path) -> bool:
+    ticks = _read_int(pid_file.with_suffix(".start"))
+    if ticks is not None:
+        return alive(pid, ticks)
+    # Older workers only publish the pid. Confirm that it is still their child.
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return bool(re.search(rf"^PPid:\s+{worker_pid}$", status, re.MULTILINE)) and alive(pid)
+
+
+def cancel(
+    work_dir: str | Path,
+    job_id: str,
+    *,
+    reason: str = "cancelled by orchestrator",
+    grace: float = KILL_GRACE_SECONDS,
+) -> dict[str, Any]:
+    """Cancel a job and release the processes holding its GPU leases."""
+
+    work = Path(work_dir).resolve()
+    _job_record(work, job_id)
+    with _file_lock(job_dir(work, job_id) / ".lifecycle.lock"):
+        record = _job_record(work, job_id)
+        done = read_done(work, job_id)
+        if done is not None and done["status"] != "cancelled":
+            _ingest(work, job_id, done)
+            raise StateError(f"job {job_id!r} already ended as {done['status']}")
+
+        pid = record.get("pid")
+        worker_pid = pid if isinstance(pid, int) else _read_int(pid_path(work, job_id))
+        ticks = record.get("start_ticks")
+        ticks = ticks if isinstance(ticks, int) else None
+        worker_alive = worker_pid is not None and alive(worker_pid, ticks)
+        child_file = child_pid_path(work, job_id)
+        child_pid = _read_int(child_file)
+        if done is None:
+            done = {
+                "schema": DONE_SCHEMA,
+                "job_id": job_id,
+                "action": str(record.get("action") or "command"),
+                "status": "cancelled",
+                "exit_code": None,
+                "error": str(reason or "cancelled by orchestrator"),
+                "result": "",
+                "result_ok": None,
+                "gpus": record.get("gpus") or [],
+                "started_at": str(record.get("started_at") or clock.utcnow()),
+                "finished_at": clock.utcnow(),
+            }
+            _write_json(done_path(work, job_id), done)
+
+    if worker_alive and worker_pid is not None:
+        if child_pid is not None and _workload_alive(child_pid, worker_pid, child_file):
+            _kill_group(child_pid, grace=grace)
+        deadline = time.monotonic() + min(grace, 2.0)
+        while alive(worker_pid, ticks) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if alive(worker_pid, ticks):
+            _kill_group(worker_pid, grace=1.0)
+            deadline = time.monotonic() + 1.0
+            while alive(worker_pid, ticks) and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+    _ingest(work, job_id, done)
+    final = (state_mod.load_state(work) or {}).get("jobs") or {}
+    return _report(job_id, final[job_id])
 
 
 def _worker_gone(work_dir: Path, job_id: str, record: Mapping[str, Any]) -> str | None:
@@ -917,22 +1066,22 @@ def reconcile(work_dir: str | Path, ids: Sequence[str] | None = None) -> list[st
             reason = _worker_gone(work, job_id, record)
             if reason is None:
                 continue
-            # The worker may have published its receipt between the two checks
-            # and exited; never overwrite a receipt that is now on disk.
-            done = read_done(work, job_id)
-            if done is None:
-                child = _read_int(child_pid_path(work, job_id))
-                if child is not None:
-                    _kill_group(child, grace=1.0)
-                done = {
-                    "schema": DONE_SCHEMA,
-                    "job_id": job_id,
-                    "status": "failed",
-                    "exit_code": None,
-                    "error": reason,
-                    "finished_at": clock.utcnow(),
-                }
-                _write_json(done_path(work, job_id), done)
+            with _file_lock(job_dir(work, job_id) / ".lifecycle.lock"):
+                # A worker or cancellation may have published in the meantime.
+                done = read_done(work, job_id)
+                if done is None:
+                    child = _read_int(child_pid_path(work, job_id))
+                    if child is not None:
+                        _kill_group(child, grace=1.0)
+                    done = {
+                        "schema": DONE_SCHEMA,
+                        "job_id": job_id,
+                        "status": "failed",
+                        "exit_code": None,
+                        "error": reason,
+                        "finished_at": clock.utcnow(),
+                    }
+                    _write_json(done_path(work, job_id), done)
         if _ingest(work, job_id, done):
             ended.append(job_id)
     return ended
@@ -973,21 +1122,44 @@ def wait(
     any_: bool = False,
     timeout: float | None = None,
     interval: float = 0.2,
+    follow_state: bool = False,
+    since_revision: int | None = None,
 ) -> dict[str, Any]:
     """Block until the requested jobs end (or the first one, with ``any_``).
 
     Returns ``{"timed_out": bool, "running": [id], "jobs": [record]}``.  A
-    failed job is reported in ``jobs``; only unfinished work sets ``timed_out``.
+    failed job is reported in ``jobs``. State observation includes the current
+    revision, phase, stage, and whether the revision changed during the wait.
     """
 
     work = Path(work_dir).resolve()
     state = state_mod.load_state(work) or {}
     known = state.get("jobs") or {}
+    observe = follow_state or since_revision is not None
+    base_rev = int(since_revision if since_revision is not None else state.get("revision", 0)) if observe else 0
+    followed_job = False
+
+    def report(
+        current: Mapping[str, Any], running: list[str], ended: list[str], *,
+        timed_out: bool = False, state_changed: bool | None = None,
+    ) -> dict[str, Any]:
+        records = current.get("jobs") or {}
+        result = {
+            "timed_out": timed_out,
+            "running": running,
+            "jobs": [_report(job_id, records[job_id]) for job_id in ended],
+        }
+        if observe:
+            revision = int(current.get("revision", 0))
+            result.update(
+                revision=revision, phase=current.get("phase"), stage=current.get("stage"),
+                state_changed=(followed_job or revision > base_rev) if state_changed is None else state_changed,
+            )
+        return result
+
     if ids is None:
-        running = [job_id for job_id, record in sorted(known.items()) if record.get("status") == "running"]
-        if running:
-            requested = running
-        elif any_:
+        requested = hook.running_jobs(state)
+        if not requested and any_ and not observe:
             # A job may finish between `dispatch` and `wait`; report that
             # receipt instead of saying there was nothing to wait for.
             ended = [job_id for job_id, record in known.items() if record.get("status") in _TERMINAL]
@@ -996,36 +1168,50 @@ def wait(
                 if ended
                 else []
             )
-        else:
-            requested = []
     else:
         requested = list(dict.fromkeys(ids))
-    if not requested:
-        return {"timed_out": False, "running": [], "jobs": []}
     for job_id in requested:
         if job_id not in known:
             raise JobError(f"job {job_id!r} does not exist")
 
+    idle = ids is None and not requested and observe
+    if not requested and (
+        not idle or state.get("phase") in ("DONE", "BLOCKED_USER") or int(state.get("revision", 0)) > base_rev
+    ):
+        return report(state, [], [])
+
     deadline = None if timeout is None else time.monotonic() + max(timeout, 0.0)
-    expired = False
     with _waiting(work, requested):
         while True:
-            reconcile(work, requested)
-            records = (state_mod.load_state(work) or {}).get("jobs") or {}
-            ended = [job_id for job_id in requested if records.get(job_id, {}).get("status") in _TERMINAL]
-            if ended and (any_ or len(ended) == len(requested)):
-                break
+            reconcile(work, None if idle else requested)
+            current = state_mod.load_state(work) or {}
+            records = current.get("jobs") or {}
+            if idle:
+                revision = int(current.get("revision", 0))
+                running = hook.running_jobs(current)
+                if since_revision is not None and revision > base_rev:
+                    return report(current, running, [])
+                if follow_state and running:
+                    requested = running
+                    idle = False
+                    followed_job = True
+                elif revision > base_rev or current.get("phase") in ("DONE", "BLOCKED_USER"):
+                    ended = [
+                        job_id for job_id, record in sorted(records.items())
+                        if record.get("status") in _TERMINAL
+                        and (known.get(job_id) or {}).get("status") not in _TERMINAL
+                    ]
+                    return report(current, [], ended, state_changed=True)
+                ended = []
+            else:
+                ended = [job_id for job_id in requested if records.get(job_id, {}).get("status") in _TERMINAL]
+                running = [job_id for job_id in requested if job_id not in ended]
+                if ended and (any_ or not running):
+                    return report(current, running, ended)
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
-                expired = True
-                break
+                return report(current, running, ended, timed_out=True, state_changed=False if idle else None)
             time.sleep(min(interval, remaining) if remaining is not None else interval)
-
-    return {
-        "timed_out": expired,
-        "running": [job_id for job_id in requested if job_id not in ended],
-        "jobs": [_report(job_id, records[job_id]) for job_id in requested if job_id in ended],
-    }
 
 
 # ---------------------------------------------------------------------------

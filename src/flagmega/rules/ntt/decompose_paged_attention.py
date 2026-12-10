@@ -238,8 +238,8 @@ def decompose_paged_attention_rule(
 
     if split_hierarchy_axis < 0:
         raise ValueError("split_hierarchy_axis must be non-negative.")
-    if split_count <= 1:
-        raise ValueError("split_count must be greater than one.")
+    if split_count < 1:
+        raise ValueError("split_count must be positive.")
     pattern = F.nn.is_paged_attention(
         wildcard("q"),
         wildcard("state"),

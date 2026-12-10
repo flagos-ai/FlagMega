@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ import flagmega.cli as cli
 from flagmega.optimize import gates
 from flagmega.optimize import jobs as jobs_mod
 from flagmega.optimize import profile as profile_mod
+from flagmega.optimize import resources
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
 from flagmega.optimize.errors import StateError
@@ -1170,3 +1172,147 @@ def test_the_cli_reference_lists_every_opt_subcommand(capsys) -> None:
     usage = capsys.readouterr().out.split("positional arguments:", 1)[0]
     choices = set(re.search(r"\{([^{}]+)\}", usage).group(1).split(","))
     assert documented == choices
+
+
+@pytest.mark.parametrize("argv", [
+    ("wait", "--any"), ("dispatch",), ("loop", "start"),
+    ("plan", "--file", "plan.json"), ("measure", "--kind", "baseline"),
+    ("brief",), ("init",),
+    ("profile", "--file", "profile.json"), ("kernel", "record", "--file", "trace", "--job", "job"),
+    ("figures", "render", "--source", "figure.json"),
+])
+def test_worker_cli_rejects_orchestrator_commands(harness, capsys, monkeypatch, argv) -> None:
+    h = harness()
+    monkeypatch.setenv("FLAGMEGA_JOB_ID", "job-self")
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work))
+    out = _opt(capsys, h.work, *argv, expect=60)
+    assert f"cannot run `flagmega opt {argv[0]}` inside dispatched worker job 'job-self'" in out
+
+
+def test_worker_cli_allows_capture_and_device_commands(harness, capsys, monkeypatch) -> None:
+    from flagmega.optimize import kernel_trace
+
+    h = harness()
+    h.baseline()
+    h.begin()
+    h.to_kernel_loops([h.plan_kernel("k", covers=["attn"])])
+    job_dir = jobs_mod.job_dir(h.work, "job-self")
+    job_dir.mkdir(parents=True)
+    monkeypatch.setenv("FLAGMEGA_JOB_ID", "job-self")
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work))
+    monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job_dir))
+    monkeypatch.setattr(resources, "detect_devices", lambda: [])
+    monkeypatch.setattr(profile_mod, "capture", lambda **kw: {
+        "summary": "captured", "control": {"overhead_pct": 1.0}, "hotspots": ["attn"],
+    })
+    monkeypatch.setattr(kernel_trace, "capture", lambda **kw: ({}, {
+        "path": str(job_dir / "trace.json"), "window_ns": [0, 1000],
+        "launches": 1, "job": {"id": "job-self"},
+    }))
+    assert "no GPU detected" in _opt(capsys, h.work, "devices")
+    _opt(capsys, h.work, "profile", "capture", "--artifact", "artifact", "--input", "input.pt")
+    _opt(capsys, h.work, "kernel", "trace", "--kernel", "k", "--artifact", "artifact", "--input", "input.pt")
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work / "other-run"))
+    assert "no running job" in _opt(capsys, h.work, "wait")
+
+
+@pytest.mark.parametrize("id_option", [(), ("--job-id",)])
+def test_job_cancel_cli_terminates_a_workload_and_releases_its_lease(
+    harness, capsys, id_option, lease_dir, monkeypatch
+) -> None:
+    h = harness()
+    gpu = {"index": 0, "name": "NVIDIA GeForce RTX 5090"}
+    assert resources.lease_path(gpu).parent == lease_dir
+    # Let the subprocess use its own caches when pytest runs inside a dispatched job.
+    monkeypatch.delenv("FLAGMEGA_OPT_TRITON_SEED_DIR", raising=False)
+    monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
+    script = "import time; time.sleep(30)"
+    job_id = jobs_mod.spawn(h.work, action="command", argv=[sys.executable, "-c", script], gpus=[gpu])
+    worker = state_mod.load_state(h.work)["jobs"][job_id]
+    try:
+        deadline = time.monotonic() + 10
+        child = None
+        while child is None and time.monotonic() < deadline:
+            child = jobs_mod._read_int(jobs_mod.child_pid_path(h.work, job_id))
+            if child is None:
+                time.sleep(0.02)
+        assert child is not None and jobs_mod.alive(child)
+        assert resources.holder(gpu)["job"] == job_id
+        out = _opt(capsys, h.work, "job", "cancel", *id_option, job_id, "--reason", "stuck", "--json")
+        assert json.loads(out)["status"] == "cancelled"
+        assert not jobs_mod.alive(worker["pid"], worker["start_ticks"])
+        assert not jobs_mod.alive(child)
+        assert resources.is_free(gpu)
+        assert jobs_mod.read_done(h.work, job_id)["error"] == "stuck"
+        assert state_mod.load_state(h.work)["jobs"][job_id]["status"] == "cancelled"
+        assert "already ended as cancelled" in _opt(capsys, h.work, "job", "cancel", job_id, expect=1)
+    finally:
+        if jobs_mod.alive(worker["pid"], worker["start_ticks"]):
+            jobs_mod.cancel(h.work, job_id, grace=0.1)
+
+
+def test_job_cancel_cli_requires_an_unambiguous_id(harness, capsys) -> None:
+    h = harness()
+    assert "pass the job id" in _opt(capsys, h.work, "job", "cancel", expect=10)
+    assert "disagree" in _opt(capsys, h.work, "job", "cancel", "one", "--job-id", "two", expect=10)
+
+
+def test_job_cancel_cli_records_a_receipt_for_a_job_without_a_worker(harness, capsys) -> None:
+    h = harness()
+    _opt(capsys, h.work, "job", "record", "--job-id", "manual", "--action", "command")
+    output = _opt(capsys, h.work, "job", "cancel", "manual")
+    assert "job manual: cancelled — cancelled by orchestrator" in output
+    assert jobs_mod.read_done(h.work, "manual")["exit_code"] is None
+    assert state_mod.load_state(h.work)["jobs"]["manual"]["status"] == "cancelled"
+    assert "does not exist" in _opt(capsys, h.work, "job", "cancel", "missing", expect=60)
+
+
+def test_wait_cli_formats_revision_changes_and_timeouts(harness, capsys) -> None:
+    h = harness()
+    revision = h.state["revision"]
+    h.baseline()
+    out = _opt(capsys, h.work, "wait", "--since-revision", str(revision))
+    assert f"state advanced to revision {h.state['revision']} (BASELINE)" in out
+    out = _opt(capsys, h.work, "wait", "--any", "--follow-state", "--timeout", "0", expect=60)
+    assert "timed out" in out
+
+
+@pytest.mark.parametrize("method", ["id", "inline", "measure"])
+def test_s2_cli_reuses_s1_sota_evidence(harness, capsys, method) -> None:
+    h = harness()
+    h.baseline()
+    h.begin()
+    h.sota_e2e()
+    h.loop(kernel="k", value=38.0)
+    old = h.state["kernels"]["k"]["sota"]
+    h.close("s1_pass")
+    h.start()
+    h.profile(hotspots=["k"])
+    h.advance("GRAPH_PLAN")
+    h.analysis()
+    snapshot = state_mod.state_path(h.work)
+    before = snapshot.read_bytes()
+
+    entry = {"id": "k", "spec": "v1"}
+    if method == "id":
+        entry["sota"] = old["id"]
+    elif method == "inline":
+        entry["sota"] = {**h.plan_kernel("k")["sota"], "job": old["job"]}
+    plan = h.work / "plan.json"
+    plan.write_text(json.dumps({"kernels": [entry]}))
+    _opt(capsys, h.work, "plan", "--file", str(plan))
+    if method == "measure":
+        _opt(
+            capsys, h.work, "measure", "--id", "previous-board-benchmark", "--kind", "sota_per_op",
+            "--kernel", "k", "--metric", "latency_ms", "--unit", "ms", "--direction", "lower",
+            "--boundary", KERNEL_BOUNDARY, "--run", str(old["runs"][0]), "--run", str(old["runs"][1]),
+            "--job", old["job"],
+        )
+    measurement_id = "previous-board-benchmark" if method == "measure" else old["id"]
+    _opt(capsys, h.work, "verify-measurement", "--id", measurement_id, "--status", "verified")
+    recorded = state_mod.load_state(h.work)
+    assert recorded["kernels"]["k"]["sota"]["loop"] == "g001"
+    assert recorded["kernels"]["k"]["sota"]["job"] == old["job"]
+    snapshot.write_bytes(before)
+    assert state_mod.load_state(h.work) == recorded
+    _opt(capsys, h.work, "figures", "collect")

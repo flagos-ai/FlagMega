@@ -206,7 +206,7 @@ class GreedySampleCandidateProvider:
     op_names = frozenset({"nn.greedy_sample"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        del node
+        from .. import greedy_sample_sm120
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -215,6 +215,7 @@ class GreedySampleCandidateProvider:
             for implementation in context.implementations(
                 "greedy_sample", tie_break="lowest_index"
             )
+            if implementation.variant != greedy_sample_sm120.VARIANT or greedy_sample_sm120.applicable(node, context)
         )
         if not candidates:
             return None
@@ -301,6 +302,9 @@ class GdnCandidateProvider:
 
 
 def _gdn_applicable(node, context, implementation):
+    from . import gdn_sm120
+    if implementation.variant in gdn_sm120.VARIANTS:
+        return gdn_sm120.applicable(node, context, implementation.variant)
     if implementation.contract.get("scalar_head_gates"):
         from .gdn_head_gates import applicable
         return applicable(node, context)

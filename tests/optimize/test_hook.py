@@ -606,6 +606,51 @@ def test_context_injects_the_full_brief(harness) -> None:
     assert "opt measure --kind baseline" in text.splitlines()[-1]
 
 
+def test_worker_hooks_scope_permissions_to_the_owning_run(harness, tmp_path, monkeypatch) -> None:
+    h = harness()
+    _running(h)
+    directory = hook.optimize_dir(h.work) / "jobs/j-slow"
+    monkeypatch.setenv("FLAGMEGA_JOB_ID", " j-slow ")
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(h.work))
+    monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(directory))
+    source = h.work / "src/flagmega/compile.py"
+
+    assert hook.stop({}, h.work) is None
+    notice = hook.context({}, h.work)
+    assert notice.startswith("[flagmega opt worker] job j-slow")
+    assert "opt wait --any" not in notice
+    for path in (source, directory / "result.json"):
+        assert hook.guard(_edit(path), h.work) is None
+    for path in ("state/run.json", "task.frozen.yaml", "jobs/another/result.json"):
+        assert hook.guard(_edit(hook.optimize_dir(h.work) / path), h.work)
+    for command in (
+        'echo "{}" > "$FLAGMEGA_JOB_DIR/result.json"',
+        f"tee {directory}/runs.json",
+        f"""python3 -c "open('{directory}/runs.json', 'w').write('[]')" """,
+        "flagmega opt profile capture --help",
+        "python3 -m flagmega opt kernel trace --help",
+        "flagmega opt devices",
+    ):
+        assert hook.guard(_bash(command, h.work), h.work) is None, command
+    for command in (
+        "flagmega opt wait --any",
+        "python3 -m flagmega opt profile --file capture",
+        "bash -c 'flagmega opt kernel record --file trace'",
+        "codex exec",
+        f"echo x > {directory}/runs.json >> optimize/state/run.json",
+        'echo x > "$FLAGMEGA_JOB_DIR/../another/result.json"',
+        "echo x > optimize/task.frozen.yaml",
+        "cp here optimize/jobs/another/result.json",
+    ):
+        assert hook.guard(_bash(command, h.work), h.work), command
+    monkeypatch.setenv("FLAGMEGA_WORK_DIR", str(tmp_path / "another-run"))
+    assert hook.active_worker_job(h.work, hook.read_state(h.work)) == "j-slow"
+    monkeypatch.setenv("FLAGMEGA_JOB_ID", "another-job")
+    assert hook.active_worker_job(h.work, hook.read_state(h.work)) is None
+    assert hook.guard(_edit(source), h.work) == hook.SOURCE_REASON
+    assert "opt wait --any" in hook.stop({}, h.work)
+
+
 def test_context_is_silent_without_an_active_task(tmp_path) -> None:
     assert hook.context({"cwd": str(tmp_path)}) is None
 

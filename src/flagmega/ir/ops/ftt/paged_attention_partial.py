@@ -64,8 +64,8 @@ class PagedAttentionPartial(OpDefinition):
         count = attrs["split_count"]
         if isinstance(axis, bool) or not isinstance(axis, int) or axis < 0:
             raise IRSchemaError("PagedAttentionPartial split_hierarchy_axis must be non-negative.")
-        if isinstance(count, bool) or not isinstance(count, int) or count <= 1:
-            raise IRSchemaError("PagedAttentionPartial split_count must exceed one.")
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise IRSchemaError("PagedAttentionPartial split_count must be positive.")
         result.update({
             "split_hierarchy_axis": axis,
             "split_count": count,

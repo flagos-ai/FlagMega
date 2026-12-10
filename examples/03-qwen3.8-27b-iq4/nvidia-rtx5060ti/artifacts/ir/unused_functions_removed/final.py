@@ -7,13 +7,13 @@ from flagmega.ir import F, T
 FLAGMEGA_IR_VERSION = 1
 DIALECT = 'high_level'
 STAGE = 'unused_functions_removed'
-PARENT_SEMANTIC_HASH = 'a77ff736ba4d853b9620063f691019e51013179df06defeb78f4f3d70d6a1449'
+PARENT_SEMANTIC_HASH = '7614b849bbd3387b9aedd6101f90c521dca2c164c4974083c124423262710226'
 
 
 # Shared immutable type definitions.
-TYPE_0000 = fm.tensor_type('float32', [1, 4, 1])
+TYPE_0000 = fm.tensor_type('float32', [1, 1, 1])
 
-TYPE_0001 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 640])
+TYPE_0001 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 640])
 
 TYPE_0002 = fm.RefType(
     'qwen3_5_gated_delta_net_state',
@@ -58,7 +58,7 @@ TYPE_0014 = fm.RefType(
 
 TYPE_0015 = fm.tensor_type('bool', [])
 
-TYPE_0016 = fm.tensor_type(fm.vector_type('float32', (2, 8,)), [4, 1, 4])
+TYPE_0016 = fm.tensor_type('float32', [1, 1, 64])
 
 TYPE_0017 = fm.tensor_type('uint8', [12288, 2720])
 
@@ -66,7 +66,7 @@ TYPE_0018 = fm.tensor_type('uint8', [1024, 2720])
 
 TYPE_0019 = fm.tensor_type('float32', [256])
 
-TYPE_0020 = fm.tensor_type('int32', [4])
+TYPE_0020 = fm.tensor_type('int32', [1])
 
 TYPE_0021 = fm.tensor_type('uint8', [248320, 2720])
 
@@ -74,31 +74,23 @@ TYPE_0022 = fm.tensor_type(fm.vector_type('float32', (4,)), [1280])
 
 TYPE_0023 = fm.tensor_type(fm.vector_type('float32', (8,)), [640])
 
-TYPE_0024 = fm.tensor_type('bfloat16', [4, 5120])
+TYPE_0024 = fm.tensor_type('bfloat16', [1, 5120])
 
-TYPE_0025 = fm.tensor_type('uint8', [4, 160, 36])
+TYPE_0025 = fm.tensor_type('uint8', [1, 160, 36])
 
-TYPE_0026 = fm.tensor_type('bfloat16', [4, 10240])
+TYPE_0026 = fm.tensor_type('bfloat16', [1, 6144])
 
-TYPE_0027 = fm.RefType(
-    'qwen3_5_gated_delta_net_state',
+TYPE_0027 = fm.tensor_type('uint8', [1, 192, 36])
+
+TYPE_0028 = fm.TupleType((fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 640]), fm.tensor_type('float32', [1, 1, 1]),))
+
+TYPE_0029 = fm.tensor_type('bfloat16', [1, 17408])
+
+TYPE_0030 = fm.tensor_type('uint8', [1, 544, 36])
+
+TYPE_0031 = fm.TupleType(
     (
-        ('convolution', fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 1280, 3]),),
-        ('recurrent', fm.tensor_type(fm.vector_type('float32', (4,)), [1, 48, 128, 32]),),
-    ),
-)
-
-TYPE_0028 = fm.tensor_type('bfloat16', [4, 6144])
-
-TYPE_0029 = fm.tensor_type('uint8', [4, 192, 36])
-
-TYPE_0030 = fm.tensor_type('bfloat16', [4, 17408])
-
-TYPE_0031 = fm.tensor_type('uint8', [4, 544, 36])
-
-TYPE_0032 = fm.TupleType(
-    (
-        fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 640]),
+        fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 640]),
         fm.RefType(
             'qwen3_5_gated_delta_net_state',
             (
@@ -106,25 +98,23 @@ TYPE_0032 = fm.TupleType(
                 ('recurrent', fm.tensor_type(fm.vector_type('float32', (4,)), [48, 48, 128, 32]),),
             ),
         ),
-        fm.tensor_type('float32', [1, 4, 1]),
+        fm.tensor_type('float32', [1, 1, 1]),
     ),
 )
 
-TYPE_0033 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 128])
+TYPE_0032 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 24, 32])
 
-TYPE_0034 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 4, 32])
+TYPE_0033 = fm.tensor_type('bfloat16', [1, 24, 256])
 
-TYPE_0035 = fm.tensor_type(fm.vector_type('float32', (4,)), [64])
+TYPE_0034 = fm.tensor_type('bfloat16', [1, 1024])
 
-TYPE_0036 = fm.tensor_type(fm.vector_type('float32', (8,)), [32])
+TYPE_0035 = fm.tensor_type('bfloat16', [1, 4, 256])
 
-TYPE_0037 = fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 24, 32])
+TYPE_0036 = fm.tensor_type(fm.vector_type('float32', (4,)), [64])
 
-TYPE_0038 = fm.tensor_type('float32', [4, 24, 1])
-
-TYPE_0039 = fm.TupleType(
+TYPE_0037 = fm.TupleType(
     (
-        fm.tensor_type(fm.vector_type('bfloat16', (8,)), [4, 640]),
+        fm.tensor_type(fm.vector_type('bfloat16', (8,)), [1, 640]),
         fm.RefType(
             'paged_attention_kv_cache',
             (
@@ -135,16 +125,10 @@ TYPE_0039 = fm.TupleType(
                 ('block_table', fm.tensor_type('int32', [1, 16]),),
             ),
         ),
-        fm.tensor_type('float32', [1, 4, 1]),
+        fm.tensor_type('float32', [1, 1, 1]),
     ),
 )
 
-
-
-@fm.fusion(TYPE_0037, name='math_vectorized_unary', parameter='value')
-def fusion_0(value):
-    result = F.math.vectorized_unary(value, unary_op='sigmoid', name='result')
-    return result
 
 
 class Graph(fm.Module):
@@ -228,7 +212,7 @@ class Graph(fm.Module):
                     63,
                 ),
                 'iq4_q8_insertion': {
-                    'launch_credit': 0,
+                    'launch_credit': 3,
                     'numerical_profile_hash': '2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
                     'origins': (
                         'decode_linear_0_in_proj_qkv',
@@ -246,7 +230,7 @@ class Graph(fm.Module):
                     ),
                     'plan_hash': 'eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
                     'schema': 'flagmega.iq4-q8-graph/r003-v2',
-                    'sharing': 'unshared',
+                    'sharing': 'same-source',
                 },
                 'layer_types': (
                     'linear_attention',
@@ -314,32 +298,15 @@ class Graph(fm.Module):
                     'linear_attention',
                     'full_attention',
                 ),
-                'mode': 'decode-bucket',
+                'mode': 'decode-1',
                 'model_prefix': 'model.language_model.',
                 'model_type': 'qwen3_5',
                 'num_hidden_layers': 64,
                 'numerical_contract': 'nncase',
                 'revision': None,
                 'scope': 'text-decoder',
-                'shape_bucket': {
-                    'enable': True,
-                    'fix_var_map': {},
-                    'range_info': {'tokens': (1, 4,)},
-                    'schema': 'flagmega.shape-bucket/v1',
-                    'segment': 1,
-                    'segments_count': 2,
-                },
-                'shape_bucket_binding': {
-                    'bindings': {'tokens': 4},
-                    'fix_var_map': {},
-                    'range_info': {'tokens': (1, 4,)},
-                    'schema': 'flagmega.shape-bucket-binding/v1',
-                    'segment': 1,
-                    'segments': (1, 4,),
-                    'tokens_per_call': 4,
-                },
                 'source_num_hidden_layers': 64,
-                'tokens_per_call': 4,
+                'tokens_per_call': 1,
                 'vocab_size': 248320,
             },
         )
@@ -660,9 +627,7 @@ class Graph(fm.Module):
             TYPE_0016,
             id='decode_attention_1_rotary_cos',
             metadata={
-                'boundary_layout': 'packed',
                 'function_parameter': 'decode_attention_1',
-                'introduced_by': 'FunctionBoundaryLayoutPropagation',
                 'source_location': {
                     'revision': None,
                     'schema': 'flagmega.import-source/v1',
@@ -676,9 +641,7 @@ class Graph(fm.Module):
             TYPE_0016,
             id='decode_attention_1_rotary_sin',
             metadata={
-                'boundary_layout': 'packed',
                 'function_parameter': 'decode_attention_1',
-                'introduced_by': 'FunctionBoundaryLayoutPropagation',
                 'source_location': {
                     'revision': None,
                     'schema': 'flagmega.import-source/v1',
@@ -904,15 +867,14 @@ class Graph(fm.Module):
             name='token_embedding.packed',
             metadata={'rewritten_by': 'VectorizeEmbeddingPropagation', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'token_embedding', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        position_embeddings_packed = F.nn.rotary_embedding(
+        position_embeddings = F.nn.rotary_embedding(
             token_embedding_packed,
             paged_state,
             head_dim=64,
             theta=10000000.0,
             attention_scaling=1.0,
-            output_lanes=(2, 8,),
-            name='position_embeddings.packed',
-            metadata={'rewritten_by': 'VectorizeRotaryEmbeddingPropagation', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'position_embeddings', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            name='position_embeddings',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'position_embeddings', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n4 = F.nn.bind_norm_stats(
             decode_linear_0_hidden,
@@ -991,7 +953,13 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_linear_0_input_norm:current-call-step/rewrite-every-replay:decode_linear_0_in_proj_qkv',
             name='decode_linear_0_in_proj_qkv.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_qkv', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=10240)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_qkv', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_qkv', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=10240)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_qkv', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        decode_linear_0_state_view = F.nn.gated_delta_net_state_slice(
+            decode_linear_0_state,
+            decode_linear_0_layer_id,
+            name='decode_linear_0_state_view',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_state_view', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n6 = F.builtin.splat_const(
             fm.tensor_type('float32', [80, 40]),
@@ -1023,54 +991,7 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=10240,
             name='decode_linear_0_in_proj_qkv',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_qkv', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=10240)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_qkv', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_state_view = F.nn.gated_delta_net_state_slice(
-            decode_linear_0_state,
-            decode_linear_0_layer_id,
-            name='decode_linear_0_state_view',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_state_view', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_convolution = F.nn.gated_delta_net_convolution(
-            decode_linear_0_in_proj_qkv,
-            decode_linear_0_state_view,
-            decode_linear_0_linear_attn_conv1d_weight,
-            conv_kernel_size=4,
-            round_products=True,
-            round_before_activation=True,
-            accumulation_order='current_first',
-            name='decode_linear_0_convolution',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_convolution', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_in_proj_z_q8_prepare = F.math.q8_1_prepare(
-            decode_linear_0_input_norm,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=5120,
-            padded_k=5120,
-            group_size=32,
-            group_count=160,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='decode_linear_0_input_norm:current-call-step/rewrite-every-replay:decode_linear_0_in_proj_z',
-            name='decode_linear_0_in_proj_z.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_z', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_z', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_conv_1 = F.tensors.get_item(
-            decode_linear_0_convolution,
-            1,
-            name='decode_linear_0_conv_1',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_conv_1', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_conv_0 = F.tensors.get_item(
-            decode_linear_0_convolution,
-            0,
-            name='decode_linear_0_conv_0',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_conv_0', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_qkv', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=10240)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_qkv', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n7 = F.builtin.splat_const(
             fm.tensor_type('float32', [48, 40]),
@@ -1079,7 +1000,7 @@ class Graph(fm.Module):
             metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n7', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_linear_0_in_proj_z = F.math.iq4_xs_q8_1_matmul(
-            decode_linear_0_in_proj_z_q8_prepare,
+            decode_linear_0_in_proj_qkv_q8_prepare,
             decode_linear_0_linear_attn_in_proj_z_weight,
             n7,
             graph_schema='flagmega.iq4-q8-graph/r003-v2',
@@ -1094,7 +1015,7 @@ class Graph(fm.Module):
             group_count=160,
             record_bytes=36,
             source_dtype='bfloat16',
-            source_version_key='decode_linear_0_input_norm:current-call-step/rewrite-every-replay:decode_linear_0_in_proj_z',
+            source_version_key='decode_linear_0_input_norm:current-call-step/rewrite-every-replay:decode_linear_0_in_proj_qkv',
             weight_encoding='IQ4_XS',
             weight_block_n=128,
             weight_block_k=128,
@@ -1102,11 +1023,12 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=6144,
             name='decode_linear_0_in_proj_z',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_z', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_z', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_in_proj_z', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_in_proj_z', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        decode_linear_0_recurrent = F.nn.gated_delta_net_recurrent_core(
-            decode_linear_0_conv_1,
-            decode_linear_0_conv_0,
+        decode_linear_0_recurrent_fused_q8 = F.nn.gdn_fused_q8(
+            decode_linear_0_state_view,
+            decode_linear_0_in_proj_qkv,
+            decode_linear_0_linear_attn_conv1d_weight,
             decode_linear_0_in_proj_z,
             decode_linear_0_input_norm,
             decode_linear_0_linear_attn_in_proj_b_weight,
@@ -1114,51 +1036,30 @@ class Graph(fm.Module):
             decode_linear_0_linear_attn_A_log,
             decode_linear_0_linear_attn_dt_bias,
             decode_linear_0_linear_attn_norm_weight,
-            num_key_heads=16,
-            num_value_heads=48,
-            key_head_dim=128,
-            value_head_dim=128,
+            round_products=True,
+            round_before_activation=True,
+            accumulation_order='current_first',
             epsilon=9.999999974752427e-07,
             qk_norm_mode='clamp',
             qk_norm_epsilon=1e-12,
-            round_normalized_qk=False,
             round_beta=True,
             round_core=False,
-            b_weight_encoding='IQ4_XS',
-            a_weight_encoding='IQ4_XS',
+            output_gate='silu',
             value_head_order='tiled',
-            name='decode_linear_0_recurrent',
+            name='decode_linear_0_recurrent.fused_q8',
             metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_recurrent', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n8 = F.tensors.get_item(
-            decode_linear_0_recurrent,
-            0,
-            name='n8',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n8', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_linear_0_out_proj_q8_prepare = F.math.q8_1_prepare(
-            n8,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=6144,
-            padded_k=6144,
-            group_size=32,
-            group_count=192,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='n8:current-call-step/rewrite-every-replay:decode_linear_0_out_proj',
-            name='decode_linear_0_out_proj.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_out_proj', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n8', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'n8', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_out_proj', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_linear_0_hidden_boundary_restore = F.tensors.bitcast(
             decode_linear_0_hidden,
             dtype='bfloat16',
             name='decode_linear_0_hidden.boundary_restore',
             metadata={'boundary_layout': 'raw_parameter_restore', 'callee': 'decode_linear_0', 'introduced_by': 'FunctionBoundaryLayoutPropagation', 'parameter_index': 0, 'rewritten_by': 'UnpackToBitcast'},
+        )
+        decode_linear_0_out_proj_q8_prepare = F.tensors.get_item(
+            decode_linear_0_recurrent_fused_q8,
+            0,
+            name='decode_linear_0_out_proj.q8_prepare',
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_out_proj', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n8', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'n8', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_out_proj', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n9 = F.builtin.splat_const(
             fm.tensor_type('float32', [40, 48]),
@@ -1190,23 +1091,39 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=5120,
             name='decode_linear_0_out_proj',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_out_proj', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n8', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'n8', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_out_proj', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_out_proj', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n8', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'n8', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_out_proj', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        decode_linear_0_attention_residual_vectorized_compute = F.math.vectorized_binary(
+        decode_linear_0_attention_residual_vectorized_compute_operand_pack0 = F.tensors.pack(
             decode_linear_0_hidden_boundary_restore,
-            decode_linear_0_out_proj,
-            binary_op='add',
-            lhs_pack={'axes': (1,), 'lanes': (8,)},
-            rhs_pack={'axes': (1,), 'lanes': (8,)},
-            name='decode_linear_0_attention_residual.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_hidden', 'decode_linear_0_out_proj',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+            lanes=(8,),
+            axes=(1,),
+            name='decode_linear_0_attention_residual.vectorized.compute.operand_pack0',
         )
-        n14 = F.nn.norm_stats(
-            decode_linear_0_attention_residual_vectorized_compute,
-            axis=-1,
+        decode_linear_0_attention_residual_vectorized_compute_operand_pack1 = F.tensors.pack(
+            decode_linear_0_out_proj,
+            lanes=(8,),
+            axes=(1,),
+            name='decode_linear_0_attention_residual.vectorized.compute.operand_pack1',
+        )
+        decode_linear_0_attention_residual_vectorized_compute_norm_stats_combine = F.ftt.add_norm_stats(
+            decode_linear_0_attention_residual_vectorized_compute_operand_pack0,
+            decode_linear_0_attention_residual_vectorized_compute_operand_pack1,
+            axis=1,
             use_mean=False,
+            name='decode_linear_0_attention_residual.vectorized.compute.norm_stats_combine',
+            metadata={'introduced_by': 'FormAddNormStats', 'norm_stats_consumers': ('n14',), 'residual_add': 'decode_linear_0_attention_residual.vectorized.compute', 'residual_input': 'decode_linear_0_attention_residual.vectorized.compute.operand_pack1', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_hidden', 'decode_linear_0_out_proj',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_linear_0_attention_residual_vectorized_compute = F.tensors.get_item(
+            decode_linear_0_attention_residual_vectorized_compute_norm_stats_combine,
+            0,
+            name='decode_linear_0_attention_residual.vectorized.compute',
+            metadata={'combine': 'decode_linear_0_attention_residual.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_hidden', 'decode_linear_0_out_proj',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        n14 = F.tensors.get_item(
+            decode_linear_0_attention_residual_vectorized_compute_norm_stats_combine,
+            1,
             name='n14',
-            metadata={'formed_by': 'FuseNormStatsInputCast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n14', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('decode_linear_0_attention_residual',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
+            metadata={'combine': 'decode_linear_0_attention_residual.vectorized.compute.norm_stats_combine', 'formed_by': 'FuseNormStatsInputCast', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n14', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('decode_linear_0_attention_residual',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
         )
         n13_vectorized_compute = F.math.vectorized_binary(
             decode_linear_0_post_attention_layernorm_weight,
@@ -1258,7 +1175,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_linear_0_post_norm:current-call-step/rewrite-every-replay:decode_linear_0_mlp_gate_up',
             name='decode_linear_0_mlp_gate_up.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_post_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_post_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n16 = F.builtin.splat_const(
             fm.tensor_type('float32', [136, 40]),
@@ -1295,7 +1212,7 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=17408,
             name='decode_linear_0_mlp_gate_up',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_post_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_post_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_linear_0_mlp_down_q8_prepare = F.math.q8_1_prepare(
             decode_linear_0_mlp_gate_up,
@@ -1313,7 +1230,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_linear_0_mlp_gate_up:current-call-step/rewrite-every-replay:decode_linear_0_mlp_down',
             name='decode_linear_0_mlp_down.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_mlp_gate_up', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_mlp_gate_up', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n18 = F.builtin.scalar_const(
             TYPE_0003,
@@ -1558,7 +1475,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_0_linear_attn_out_proj_weight,
             layer_0_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_0_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 0, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_0_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 0},
@@ -1817,7 +1734,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_1_linear_attn_out_proj_weight,
             layer_1_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_1_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 1, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_1_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 1},
@@ -2076,7 +1993,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_2_linear_attn_out_proj_weight,
             layer_2_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_2_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 2, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_2_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 2},
@@ -2139,201 +2056,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_q',
             name='decode_attention_1_q.q8_prepare',
-            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_k_q8_prepare = F.math.q8_1_prepare(
-            decode_attention_1_input_norm,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=5120,
-            padded_k=5120,
-            group_size=32,
-            group_count=160,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_k',
-            name='decode_attention_1_k.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_k', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_k', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_v_q8_prepare = F.math.q8_1_prepare(
-            decode_attention_1_input_norm,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=5120,
-            padded_k=5120,
-            group_size=32,
-            group_count=160,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_v',
-            name='decode_attention_1_v.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_v', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_v', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n33 = F.builtin.splat_const(
-            fm.tensor_type('float32', [8, 40]),
-            1.0,
-            name='n33',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n33', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_k_packed = F.math.iq4_xs_q8_1_matmul(
-            decode_attention_1_k_q8_prepare,
-            decode_attention_1_self_attn_k_proj_weight,
-            n33,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=5120,
-            padded_k=5120,
-            group_size=32,
-            group_count=160,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_k',
-            weight_encoding='IQ4_XS',
-            weight_block_n=128,
-            weight_block_k=128,
-            output_data_type='bfloat16',
-            output_lanes=(8,),
-            logical_n=1024,
-            name='decode_attention_1_k.packed',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_k', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'rewritten_by': 'VectorizeBlockScaledMatMulPropagation', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_k', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n47_vectorized_pack0 = F.tensors.reshape(
-            decode_attention_1_k_packed,
-            shape=(4, 4, 32,),
-            name='n47.vectorized.pack0',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n34', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'shape': (-1, 4, 256,)}, 'vectorization_candidate': 'vectorization.propagated', 'vectorization_inputs': ('decode_attention_1_k',), 'vectorization_internal': True, 'vectorization_role': 'propagated-reshape', 'vectorization_root': 'n47', 'vectorization_rule': 'VectorizeReshapePropagation', 'vectorization_semantic_id': 'n34', 'vectorized_from': 'tensors.reshape'},
-        )
-        n47 = F.nn.norm_stats(
-            n47_vectorized_pack0,
-            axis=-1,
-            use_mean=False,
-            name='n47',
-            metadata={'formed_by': 'FuseNormStatsInputCast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n47', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (2,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('n34',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
-        )
-        n39 = F.builtin.splat_const(
-            TYPE_0019,
-            1.0,
-            name='n39',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n39', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n46_vectorized_compute = F.math.vectorized_binary(
-            decode_attention_1_self_attn_k_norm_weight,
-            n39,
-            binary_op='add',
-            lhs_pack={'axes': (0,), 'lanes': (4,)},
-            rhs_pack={'axes': (0,), 'lanes': (4,)},
-            name='n46.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n46', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (0,), 'vector_lanes': (4,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_self_attn_k_norm_weight', 'n45',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'n46', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
-        )
-        decode_attention_1_k_norm_vectorized_pack2 = F.tensors.bitcast(
-            n46_vectorized_compute,
-            dtype={'elem_type': 'float32', 'kind': 'vector', 'lanes': (8,)},
-            name='decode_attention_1_k_norm.vectorized.pack2',
-            metadata={'rewritten_by': 'FoldPackBitcast', 'vectorization_internal': True, 'vectorization_role': 'pack', 'vectorization_root': 'decode_attention_1_k_norm'},
-        )
-        n42 = F.builtin.splat_const(
-            TYPE_0019,
-            0.0,
-            name='n42',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n42', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_q_norm_vectorized_pack3 = F.tensors.pack(
-            n42,
-            lanes=(8,),
-            axes=(0,),
-            name='decode_attention_1_q_norm.vectorized.pack3',
-            metadata={'vectorization_internal': True, 'vectorization_role': 'pack', 'vectorization_root': 'decode_attention_1_q_norm'},
-        )
-        decode_attention_1_k_norm_vectorized_compute = F.nn.norm_apply(
-            n47_vectorized_pack0,
-            n47,
-            decode_attention_1_k_norm_vectorized_pack2,
-            decode_attention_1_q_norm_vectorized_pack3,
-            axis=-1,
-            epsilon=9.999999974752427e-07,
-            use_mean=False,
-            round_before_scale=False,
-            output_dtype='bfloat16',
-            name='decode_attention_1_k_norm.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_k_norm', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (2,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'epsilon': 9.999999974752427e-07, 'output_dtype': 'bfloat16', 'round_before_scale': False, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_apply.reduction_axis', 'vectorization_inputs': ('n34', 'n47', 'n46', 'n48',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_k_norm', 'vectorization_rule': 'VectorizeNormApply', 'vectorized_from': 'nn.norm_apply'},
-        )
-        n50 = F.ntt.vectorized_rope(
-            decode_attention_1_k_norm_vectorized_compute,
-            decode_attention_1_rotary_cos,
-            decode_attention_1_rotary_sin,
-            rotary_dim=64,
-            name='n50',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n50', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vectorization_propagated': 'VectorizeRoPEPropagation'},
-        )
-        n52 = F.builtin.scalar_const(
-            TYPE_0015,
-            False,
-            name='n52',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n52', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n53 = F.nn.update_paged_attention_kv_cache(
-            n50,
-            decode_attention_1_state,
-            decode_attention_1_layer_id,
-            n52,
-            cache_kind='key',
-            layout=('seq', 'head', 'dim',),
-            name='n53',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n53', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_v_packed = F.math.iq4_xs_q8_1_matmul(
-            decode_attention_1_v_q8_prepare,
-            decode_attention_1_self_attn_v_proj_weight,
-            n33,
-            graph_schema='flagmega.iq4-q8-graph/r003-v2',
-            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
-            numerical_profile='H003-N-v2',
-            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
-            native_interface='K4L32-Q8_1-DP4A/r003-v2',
-            q8_abi='Q8_1-bytes36-le/v1',
-            logical_k=5120,
-            padded_k=5120,
-            group_size=32,
-            group_count=160,
-            record_bytes=36,
-            source_dtype='bfloat16',
-            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_v',
-            weight_encoding='IQ4_XS',
-            weight_block_n=128,
-            weight_block_k=128,
-            output_data_type='bfloat16',
-            output_lanes=(8,),
-            logical_n=1024,
-            name='decode_attention_1_v.packed',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_v', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'rewritten_by': 'VectorizeBlockScaledMatMulPropagation', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_v', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n51 = F.tensors.reshape(
-            decode_attention_1_v_packed,
-            shape=(4, 4, 32,),
-            name='n51',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n51', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vectorization_propagated': 'VectorizeReshapePropagation'},
-        )
-        n54 = F.nn.update_paged_attention_kv_cache(
-            n51,
-            n53,
-            decode_attention_1_layer_id,
-            decode_attention_1_advance_sequence,
-            cache_kind='value',
-            layout=('seq', 'head', 'dim',),
-            name='n54',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n54', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n27 = F.builtin.splat_const(
             fm.tensor_type('float32', [96, 40]),
@@ -2367,20 +2090,107 @@ class Graph(fm.Module):
             output_lanes=((8,), (8,),),
             logical_n=12288,
             name='decode_attention_1_q.q8',
-            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_attention_1_q_q8_field0 = F.tensors.get_item(
             decode_attention_1_q_q8,
             0,
             name='decode_attention_1_q.q8.field0',
-            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        n41 = F.nn.norm_stats(
+        decode_attention_1_q_q8_field0_scalar = F.tensors.bitcast(
             decode_attention_1_q_q8_field0,
-            axis=-1,
-            use_mean=False,
-            name='n41',
-            metadata={'formed_by': 'FuseNormStatsInputCast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n41', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (2,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('n30',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
+            dtype='bfloat16',
+            name='decode_attention_1_q.q8.field0.scalar',
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        decode_attention_1_q_q8_field1 = F.tensors.get_item(
+            decode_attention_1_q_q8,
+            1,
+            name='decode_attention_1_q.q8.field1',
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        decode_attention_1_q_q8_field1_scalar = F.tensors.bitcast(
+            decode_attention_1_q_q8_field1,
+            dtype='bfloat16',
+            name='decode_attention_1_q.q8.field1.scalar',
+            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        n33 = F.builtin.splat_const(
+            fm.tensor_type('float32', [8, 40]),
+            1.0,
+            name='n33',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n33', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        decode_attention_1_k = F.math.iq4_xs_q8_1_matmul(
+            decode_attention_1_q_q8_prepare,
+            decode_attention_1_self_attn_k_proj_weight,
+            n33,
+            graph_schema='flagmega.iq4-q8-graph/r003-v2',
+            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
+            numerical_profile='H003-N-v2',
+            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
+            native_interface='K4L32-Q8_1-DP4A/r003-v2',
+            q8_abi='Q8_1-bytes36-le/v1',
+            logical_k=5120,
+            padded_k=5120,
+            group_size=32,
+            group_count=160,
+            record_bytes=36,
+            source_dtype='bfloat16',
+            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_q',
+            weight_encoding='IQ4_XS',
+            weight_block_n=128,
+            weight_block_k=128,
+            output_data_type='bfloat16',
+            output_lanes=(),
+            logical_n=1024,
+            name='decode_attention_1_k',
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_k', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_k', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        n34 = F.tensors.reshape(
+            decode_attention_1_k,
+            shape=(1, 4, 256,),
+            name='n34',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n34', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        decode_attention_1_v = F.math.iq4_xs_q8_1_matmul(
+            decode_attention_1_q_q8_prepare,
+            decode_attention_1_self_attn_v_proj_weight,
+            n33,
+            graph_schema='flagmega.iq4-q8-graph/r003-v2',
+            plan_hash='eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4',
+            numerical_profile='H003-N-v2',
+            numerical_profile_hash='2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1',
+            native_interface='K4L32-Q8_1-DP4A/r003-v2',
+            q8_abi='Q8_1-bytes36-le/v1',
+            logical_k=5120,
+            padded_k=5120,
+            group_size=32,
+            group_count=160,
+            record_bytes=36,
+            source_dtype='bfloat16',
+            source_version_key='decode_attention_1_input_norm:current-call-step/rewrite-every-replay:decode_attention_1_q',
+            weight_encoding='IQ4_XS',
+            weight_block_n=128,
+            weight_block_k=128,
+            output_data_type='bfloat16',
+            output_lanes=(),
+            logical_n=1024,
+            name='decode_attention_1_v',
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_v', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=1024)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_v', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        n36 = F.tensors.reshape(
+            decode_attention_1_v,
+            shape=(1, 4, 256,),
+            name='n36',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n36', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        n39 = F.builtin.splat_const(
+            TYPE_0019,
+            1.0,
+            name='n39',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n39', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n40_vectorized_compute = F.math.vectorized_binary(
             decode_attention_1_self_attn_q_norm_weight,
@@ -2391,109 +2201,53 @@ class Graph(fm.Module):
             name='n40.vectorized.compute',
             metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n40', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (0,), 'vector_lanes': (4,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_self_attn_q_norm_weight', 'n39',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'n40', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
         )
-        decode_attention_1_q_norm_vectorized_pack2 = F.tensors.bitcast(
+        n40 = F.tensors.bitcast(
             n40_vectorized_compute,
-            dtype={'elem_type': 'float32', 'kind': 'vector', 'lanes': (8,)},
-            name='decode_attention_1_q_norm.vectorized.pack2',
-            metadata={'rewritten_by': 'FoldPackBitcast', 'vectorization_internal': True, 'vectorization_role': 'pack', 'vectorization_root': 'decode_attention_1_q_norm'},
+            dtype='float32',
+            name='n40',
+            metadata={'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n40', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (0,), 'vector_lanes': (4,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_self_attn_q_norm_weight', 'n39',), 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
         )
-        decode_attention_1_q_norm_vectorized_compute = F.nn.norm_apply(
-            decode_attention_1_q_q8_field0,
-            n41,
-            decode_attention_1_q_norm_vectorized_pack2,
-            decode_attention_1_q_norm_vectorized_pack3,
-            axis=-1,
-            epsilon=9.999999974752427e-07,
-            use_mean=False,
-            round_before_scale=False,
-            output_dtype='bfloat16',
-            name='decode_attention_1_q_norm.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q_norm', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (2,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'epsilon': 9.999999974752427e-07, 'output_dtype': 'bfloat16', 'round_before_scale': False, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_apply.reduction_axis', 'vectorization_inputs': ('n30', 'n41', 'n40', 'n42',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_q_norm', 'vectorization_rule': 'VectorizeNormApply', 'vectorized_from': 'nn.norm_apply'},
+        n46_vectorized_compute = F.math.vectorized_binary(
+            decode_attention_1_self_attn_k_norm_weight,
+            n39,
+            binary_op='add',
+            lhs_pack={'axes': (0,), 'lanes': (4,)},
+            rhs_pack={'axes': (0,), 'lanes': (4,)},
+            name='n46.vectorized.compute',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n46', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (0,), 'vector_lanes': (4,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_self_attn_k_norm_weight', 'n45',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'n46', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
         )
-        n49 = F.ntt.vectorized_rope(
-            decode_attention_1_q_norm_vectorized_compute,
+        n46 = F.tensors.bitcast(
+            n46_vectorized_compute,
+            dtype='float32',
+            name='n46',
+            metadata={'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n46', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (0,), 'vector_lanes': (4,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_self_attn_k_norm_weight', 'n45',), 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        n58_gqa = F.nn.gqa_decode_attn(
+            decode_attention_1_q_q8_field0_scalar,
+            decode_attention_1_q_q8_field1_scalar,
+            n34,
+            n36,
+            n40,
+            n46,
             decode_attention_1_rotary_cos,
             decode_attention_1_rotary_sin,
-            rotary_dim=64,
-            name='n49',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n49', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vectorization_propagated': 'VectorizeRoPEPropagation'},
-        )
-        n55_partial = F.ntt.paged_attention_partial(
-            n49,
-            n54,
+            decode_attention_1_state,
             decode_attention_1_layer_id,
-            scale=0.0625,
-            layout=('seq', 'head', 'dim',),
-            hidden_size=6144,
-            split_hierarchy_axis=1,
-            split_count=8,
-            name='n55.partial',
-            metadata={'decomposed_from': 'n55', 'decomposition_rule': 'DecomposePagedAttention', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n55', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            decode_attention_1_advance_sequence,
+            name='n58.gqa',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n58', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        n55_max_state = F.tensors.get_item(
-            n55_partial,
+        n58 = F.tensors.get_item(
+            n58_gqa,
             0,
-            name='n55.max_state',
-            metadata={'decomposed_from': 'n55', 'decomposition_rule': 'DecomposePagedAttention'},
+            name='n58',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n58', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        n55_sum_state = F.tensors.get_item(
-            n55_partial,
-            1,
-            name='n55.sum_state',
-            metadata={'decomposed_from': 'n55', 'decomposition_rule': 'DecomposePagedAttention'},
-        )
-        n55_acc_state = F.tensors.get_item(
-            n55_partial,
-            2,
-            name='n55.acc_state',
-            metadata={'decomposed_from': 'n55', 'decomposition_rule': 'DecomposePagedAttention'},
-        )
-        n55 = F.ntt.paged_attention_combine(
-            n55_max_state,
-            n55_sum_state,
-            n55_acc_state,
-            layout=('seq', 'head', 'dim',),
-            hidden_size=6144,
-            output_data_type={'elem_type': 'bfloat16', 'kind': 'vector', 'lanes': (8,)},
-            output_type=TYPE_0037,
-            split_hierarchy_axis=1,
-            split_count=8,
-            name='n55',
-            metadata={'decomposed_from': 'n55', 'decomposition_rule': 'DecomposePagedAttention', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n55', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n56 = F.tensors.bitcast(
-            n55,
-            dtype='bfloat16',
-            name='n56',
-            metadata={'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n56', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        decode_attention_1_q_q8_field1 = F.tensors.get_item(
-            decode_attention_1_q_q8,
-            1,
-            name='decode_attention_1_q.q8.field1',
-            metadata={'formed_by': 'FormInterleavedProjection', 'iq4_q8_origin_id': 'decode_attention_1_q', 'iq4_q8_original_result_type': "TupleType(fields=(TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense')), TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=24), DimConst(fixed=256)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))), is_variadic=False)", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_input_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_input_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_q', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
-        )
-        n58_vectorized_compute = F.with_ops(
-            F.math.vectorized_binary,
-            n56,
-            decode_attention_1_q_q8_field1,
-            binary_op='mul',
-            lhs_pack={'axes': (2,), 'lanes': (8,)},
-            name='n58.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n58', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (2,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('n56', 'n57',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'n58', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.mul'},
-            pre_ops={'rhs': fusion_0},
-        )
-        n59_propagated_reshape = F.tensors.reshape(
-            n58_vectorized_compute,
-            shape=(4, 768,),
-            name='n59.propagated.reshape',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n59', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'shape': (-1, 6144,)}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('n58',), 'vectorization_internal': True, 'vectorization_role': 'propagated-reshape', 'vectorization_root': 'n58', 'vectorization_rule': 'ReshapeDevectorizePropagation', 'vectorization_semantic_id': 'n59', 'vectorized_from': 'tensors.reshape'},
-        )
-        n59 = F.tensors.bitcast(
-            n59_propagated_reshape,
-            dtype='bfloat16',
+        n59 = F.tensors.reshape(
+            n58,
+            shape=(1, 6144,),
             name='n59',
-            metadata={'rewritten_by': 'UnpackToBitcast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n59', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'shape': (-1, 6144,)}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('n58',), 'vectorization_rule': 'ReshapeDevectorizePropagation', 'vectorization_semantic_id': 'n59', 'vectorized_from': 'tensors.reshape'},
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n59', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_attention_1_attention_output_q8_prepare = F.math.q8_1_prepare(
             n59,
@@ -2511,7 +2265,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='n59:current-call-step/rewrite-every-replay:decode_attention_1_attention_output',
             name='decode_attention_1_attention_output.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_attention_output', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n59', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'n59', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_attention_output', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n59', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'n59', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_attention_1_hidden_boundary_restore = F.tensors.bitcast(
             decode_attention_1_hidden,
@@ -2543,23 +2297,39 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=5120,
             name='decode_attention_1_attention_output',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_attention_output', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n59', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'n59', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_attention_output', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=6144)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'n59', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'n59', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        decode_attention_1_attention_residual_vectorized_compute = F.math.vectorized_binary(
+        decode_attention_1_attention_residual_vectorized_compute_operand_pack0 = F.tensors.pack(
             decode_attention_1_hidden_boundary_restore,
-            decode_attention_1_attention_output,
-            binary_op='add',
-            lhs_pack={'axes': (1,), 'lanes': (8,)},
-            rhs_pack={'axes': (1,), 'lanes': (8,)},
-            name='decode_attention_1_attention_residual.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_hidden', 'decode_attention_1_attention_output',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+            lanes=(8,),
+            axes=(1,),
+            name='decode_attention_1_attention_residual.vectorized.compute.operand_pack0',
         )
-        n65 = F.nn.norm_stats(
-            decode_attention_1_attention_residual_vectorized_compute,
-            axis=-1,
+        decode_attention_1_attention_residual_vectorized_compute_operand_pack1 = F.tensors.pack(
+            decode_attention_1_attention_output,
+            lanes=(8,),
+            axes=(1,),
+            name='decode_attention_1_attention_residual.vectorized.compute.operand_pack1',
+        )
+        decode_attention_1_attention_residual_vectorized_compute_norm_stats_combine = F.ftt.add_norm_stats(
+            decode_attention_1_attention_residual_vectorized_compute_operand_pack0,
+            decode_attention_1_attention_residual_vectorized_compute_operand_pack1,
+            axis=1,
             use_mean=False,
+            name='decode_attention_1_attention_residual.vectorized.compute.norm_stats_combine',
+            metadata={'introduced_by': 'FormAddNormStats', 'norm_stats_consumers': ('n65',), 'residual_add': 'decode_attention_1_attention_residual.vectorized.compute', 'residual_input': 'decode_attention_1_attention_residual.vectorized.compute.operand_pack1', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_hidden', 'decode_attention_1_attention_output',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_attention_1_attention_residual_vectorized_compute = F.tensors.get_item(
+            decode_attention_1_attention_residual_vectorized_compute_norm_stats_combine,
+            0,
+            name='decode_attention_1_attention_residual.vectorized.compute',
+            metadata={'combine': 'decode_attention_1_attention_residual.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_attention_residual', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_hidden', 'decode_attention_1_attention_output',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_attention_residual', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        n65 = F.tensors.get_item(
+            decode_attention_1_attention_residual_vectorized_compute_norm_stats_combine,
+            1,
             name='n65',
-            metadata={'formed_by': 'FuseNormStatsInputCast', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n65', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('decode_attention_1_attention_residual',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
+            metadata={'combine': 'decode_attention_1_attention_residual.vectorized.compute.norm_stats_combine', 'formed_by': 'FuseNormStatsInputCast', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n65', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {'axis': -1, 'use_mean': False}, 'vectorization_candidate': 'vectorization.norm_stats.reduction_axis', 'vectorization_inputs': ('decode_attention_1_attention_residual',), 'vectorization_rule': 'VectorizeNormStats', 'vectorized_from': 'nn.norm_stats'},
         )
         n64_vectorized_compute = F.math.vectorized_binary(
             decode_attention_1_post_attention_layernorm_weight,
@@ -2611,7 +2381,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_attention_1_post_norm:current-call-step/rewrite-every-replay:decode_attention_1_mlp_gate_up',
             name='decode_attention_1_mlp_gate_up.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_post_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_post_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_attention_1_mlp_gate_up = F.nn.iq4_xs_q8_1_glu(
             decode_attention_1_mlp_gate_up_q8_prepare,
@@ -2642,7 +2412,7 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=17408,
             name='decode_attention_1_mlp_gate_up',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_post_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_gate_up', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_post_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_post_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_gate_up', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         decode_attention_1_mlp_down_q8_prepare = F.math.q8_1_prepare(
             decode_attention_1_mlp_gate_up,
@@ -2660,7 +2430,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='decode_attention_1_mlp_gate_up:current-call-step/rewrite-every-replay:decode_attention_1_mlp_down',
             name='decode_attention_1_mlp_down.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_mlp_gate_up', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_mlp_gate_up', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         layer_2_0_boundary_packed = F.tensors.get_item(
             layer_2_call,
@@ -2668,17 +2438,23 @@ class Graph(fm.Module):
             name='layer_2_0.boundary_packed',
             metadata={'boundary_layout': 'packed', 'introduced_by': 'FunctionBoundaryLayoutPropagation', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_2_0', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        position_embeddings_packed_0 = F.tensors.get_item(
-            position_embeddings_packed,
-            0,
-            name='position_embeddings.packed.0',
-            metadata={'rewritten_by': 'VectorizeRotaryEmbeddingPropagation'},
+        n52 = F.builtin.scalar_const(
+            TYPE_0015,
+            False,
+            name='n52',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n52', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        position_embeddings_packed_1 = F.tensors.get_item(
-            position_embeddings_packed,
+        main_rotary_0 = F.tensors.get_item(
+            position_embeddings,
+            0,
+            name='main_rotary_0',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'main_rotary_0', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+        )
+        main_rotary_1 = F.tensors.get_item(
+            position_embeddings,
             1,
-            name='position_embeddings.packed.1',
-            metadata={'rewritten_by': 'VectorizeRotaryEmbeddingPropagation'},
+            name='main_rotary_1',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'main_rotary_1', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         w_model_language_model_layers_3_input_layernorm_weight = self.weight(
             'model.language_model.layers.3.input_layernorm.weight',
@@ -2856,8 +2632,8 @@ class Graph(fm.Module):
             paged_state,
             n18,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_3_input_layernorm_weight,
             w_model_language_model_layers_3_post_attention_layernorm_weight,
             w_model_language_model_layers_3_mlp_gate_proj_weight,
@@ -2871,7 +2647,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_3_self_attn_o_proj_weight,
             layer_3_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_3_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 3, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_3_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 0},
@@ -3130,7 +2906,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_4_linear_attn_out_proj_weight,
             layer_4_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_4_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 4, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_4_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 3},
@@ -3389,7 +3165,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_5_linear_attn_out_proj_weight,
             layer_5_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_5_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 5, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_5_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 4},
@@ -3648,7 +3424,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_6_linear_attn_out_proj_weight,
             layer_6_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_6_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 6, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_6_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 5},
@@ -3841,8 +3617,8 @@ class Graph(fm.Module):
             layer_3_1,
             n19,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_7_input_layernorm_weight,
             w_model_language_model_layers_7_post_attention_layernorm_weight,
             w_model_language_model_layers_7_mlp_gate_proj_weight,
@@ -3856,7 +3632,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_7_self_attn_o_proj_weight,
             layer_7_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_7_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 7, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_7_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 1},
@@ -4115,7 +3891,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_8_linear_attn_out_proj_weight,
             layer_8_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_8_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 8, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_8_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 6},
@@ -4374,7 +4150,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_9_linear_attn_out_proj_weight,
             layer_9_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_9_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 9, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_9_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 7},
@@ -4633,7 +4409,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_10_linear_attn_out_proj_weight,
             layer_10_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_10_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 10, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_10_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 8},
@@ -4826,8 +4602,8 @@ class Graph(fm.Module):
             layer_7_1,
             n20,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_11_input_layernorm_weight,
             w_model_language_model_layers_11_post_attention_layernorm_weight,
             w_model_language_model_layers_11_mlp_gate_proj_weight,
@@ -4841,7 +4617,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_11_self_attn_o_proj_weight,
             layer_11_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_11_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 11, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_11_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 2},
@@ -5100,7 +4876,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_12_linear_attn_out_proj_weight,
             layer_12_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_12_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 12, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_12_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 9},
@@ -5359,7 +5135,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_13_linear_attn_out_proj_weight,
             layer_13_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_13_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 13, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_13_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 10},
@@ -5618,7 +5394,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_14_linear_attn_out_proj_weight,
             layer_14_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_14_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 14, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_14_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 11},
@@ -5811,8 +5587,8 @@ class Graph(fm.Module):
             layer_11_1,
             n71,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_15_input_layernorm_weight,
             w_model_language_model_layers_15_post_attention_layernorm_weight,
             w_model_language_model_layers_15_mlp_gate_proj_weight,
@@ -5826,7 +5602,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_15_self_attn_o_proj_weight,
             layer_15_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_15_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 15, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_15_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 3},
@@ -6085,7 +5861,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_16_linear_attn_out_proj_weight,
             layer_16_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_16_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 16, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_16_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 12},
@@ -6344,7 +6120,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_17_linear_attn_out_proj_weight,
             layer_17_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_17_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 17, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_17_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 13},
@@ -6603,7 +6379,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_18_linear_attn_out_proj_weight,
             layer_18_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_18_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 18, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_18_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 14},
@@ -6796,8 +6572,8 @@ class Graph(fm.Module):
             layer_15_1,
             n72,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_19_input_layernorm_weight,
             w_model_language_model_layers_19_post_attention_layernorm_weight,
             w_model_language_model_layers_19_mlp_gate_proj_weight,
@@ -6811,7 +6587,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_19_self_attn_o_proj_weight,
             layer_19_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_19_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 19, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_19_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 4},
@@ -7070,7 +6846,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_20_linear_attn_out_proj_weight,
             layer_20_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_20_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 20, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_20_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 15},
@@ -7329,7 +7105,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_21_linear_attn_out_proj_weight,
             layer_21_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_21_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 21, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_21_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 16},
@@ -7588,7 +7364,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_22_linear_attn_out_proj_weight,
             layer_22_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_22_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 22, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_22_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 17},
@@ -7781,8 +7557,8 @@ class Graph(fm.Module):
             layer_19_1,
             n73,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_23_input_layernorm_weight,
             w_model_language_model_layers_23_post_attention_layernorm_weight,
             w_model_language_model_layers_23_mlp_gate_proj_weight,
@@ -7796,7 +7572,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_23_self_attn_o_proj_weight,
             layer_23_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_23_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 23, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_23_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 5},
@@ -8055,7 +7831,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_24_linear_attn_out_proj_weight,
             layer_24_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_24_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 24, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_24_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 18},
@@ -8314,7 +8090,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_25_linear_attn_out_proj_weight,
             layer_25_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_25_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 25, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_25_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 19},
@@ -8573,7 +8349,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_26_linear_attn_out_proj_weight,
             layer_26_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_26_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 26, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_26_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 20},
@@ -8766,8 +8542,8 @@ class Graph(fm.Module):
             layer_23_1,
             n76,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_27_input_layernorm_weight,
             w_model_language_model_layers_27_post_attention_layernorm_weight,
             w_model_language_model_layers_27_mlp_gate_proj_weight,
@@ -8781,7 +8557,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_27_self_attn_o_proj_weight,
             layer_27_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_27_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 27, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_27_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 6},
@@ -9040,7 +8816,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_28_linear_attn_out_proj_weight,
             layer_28_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_28_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 28, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_28_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 21},
@@ -9299,7 +9075,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_29_linear_attn_out_proj_weight,
             layer_29_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_29_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 29, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_29_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 22},
@@ -9558,7 +9334,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_30_linear_attn_out_proj_weight,
             layer_30_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_30_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 30, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_30_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 23},
@@ -9751,8 +9527,8 @@ class Graph(fm.Module):
             layer_27_1,
             n77,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_31_input_layernorm_weight,
             w_model_language_model_layers_31_post_attention_layernorm_weight,
             w_model_language_model_layers_31_mlp_gate_proj_weight,
@@ -9766,7 +9542,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_31_self_attn_o_proj_weight,
             layer_31_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_31_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 31, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_31_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 7},
@@ -10025,7 +9801,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_32_linear_attn_out_proj_weight,
             layer_32_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_32_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 32, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_32_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 24},
@@ -10284,7 +10060,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_33_linear_attn_out_proj_weight,
             layer_33_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_33_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 33, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_33_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 25},
@@ -10543,7 +10319,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_34_linear_attn_out_proj_weight,
             layer_34_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_34_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 34, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_34_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 26},
@@ -10736,8 +10512,8 @@ class Graph(fm.Module):
             layer_31_1,
             n78,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_35_input_layernorm_weight,
             w_model_language_model_layers_35_post_attention_layernorm_weight,
             w_model_language_model_layers_35_mlp_gate_proj_weight,
@@ -10751,7 +10527,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_35_self_attn_o_proj_weight,
             layer_35_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_35_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 35, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_35_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 8},
@@ -11010,7 +10786,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_36_linear_attn_out_proj_weight,
             layer_36_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_36_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 36, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_36_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 27},
@@ -11269,7 +11045,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_37_linear_attn_out_proj_weight,
             layer_37_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_37_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 37, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_37_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 28},
@@ -11528,7 +11304,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_38_linear_attn_out_proj_weight,
             layer_38_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_38_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 38, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_38_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 29},
@@ -11721,8 +11497,8 @@ class Graph(fm.Module):
             layer_35_1,
             n81,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_39_input_layernorm_weight,
             w_model_language_model_layers_39_post_attention_layernorm_weight,
             w_model_language_model_layers_39_mlp_gate_proj_weight,
@@ -11736,7 +11512,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_39_self_attn_o_proj_weight,
             layer_39_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_39_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 39, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_39_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 9},
@@ -11995,7 +11771,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_40_linear_attn_out_proj_weight,
             layer_40_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_40_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 40, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_40_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 30},
@@ -12254,7 +12030,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_41_linear_attn_out_proj_weight,
             layer_41_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_41_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 41, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_41_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 31},
@@ -12513,7 +12289,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_42_linear_attn_out_proj_weight,
             layer_42_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_42_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 42, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_42_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 32},
@@ -12706,8 +12482,8 @@ class Graph(fm.Module):
             layer_39_1,
             n82,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_43_input_layernorm_weight,
             w_model_language_model_layers_43_post_attention_layernorm_weight,
             w_model_language_model_layers_43_mlp_gate_proj_weight,
@@ -12721,7 +12497,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_43_self_attn_o_proj_weight,
             layer_43_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_43_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 43, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_43_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 10},
@@ -12980,7 +12756,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_44_linear_attn_out_proj_weight,
             layer_44_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_44_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 44, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_44_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 33},
@@ -13239,7 +13015,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_45_linear_attn_out_proj_weight,
             layer_45_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_45_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 45, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_45_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 34},
@@ -13498,7 +13274,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_46_linear_attn_out_proj_weight,
             layer_46_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_46_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 46, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_46_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 35},
@@ -13691,8 +13467,8 @@ class Graph(fm.Module):
             layer_43_1,
             n83,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_47_input_layernorm_weight,
             w_model_language_model_layers_47_post_attention_layernorm_weight,
             w_model_language_model_layers_47_mlp_gate_proj_weight,
@@ -13706,7 +13482,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_47_self_attn_o_proj_weight,
             layer_47_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_47_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 47, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_47_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 11},
@@ -13965,7 +13741,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_48_linear_attn_out_proj_weight,
             layer_48_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_48_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 48, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_48_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 36},
@@ -14224,7 +14000,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_49_linear_attn_out_proj_weight,
             layer_49_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_49_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 49, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_49_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 37},
@@ -14483,7 +14259,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_50_linear_attn_out_proj_weight,
             layer_50_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_50_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 50, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_50_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 38},
@@ -14676,8 +14452,8 @@ class Graph(fm.Module):
             layer_47_1,
             n86,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_51_input_layernorm_weight,
             w_model_language_model_layers_51_post_attention_layernorm_weight,
             w_model_language_model_layers_51_mlp_gate_proj_weight,
@@ -14691,7 +14467,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_51_self_attn_o_proj_weight,
             layer_51_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_51_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 51, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_51_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 12},
@@ -14950,7 +14726,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_52_linear_attn_out_proj_weight,
             layer_52_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_52_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 52, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_52_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 39},
@@ -15209,7 +14985,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_53_linear_attn_out_proj_weight,
             layer_53_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_53_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 53, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_53_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 40},
@@ -15468,7 +15244,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_54_linear_attn_out_proj_weight,
             layer_54_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_54_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 54, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_54_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 41},
@@ -15661,8 +15437,8 @@ class Graph(fm.Module):
             layer_51_1,
             n87,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_55_input_layernorm_weight,
             w_model_language_model_layers_55_post_attention_layernorm_weight,
             w_model_language_model_layers_55_mlp_gate_proj_weight,
@@ -15676,7 +15452,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_55_self_attn_o_proj_weight,
             layer_55_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_55_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 55, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_55_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 13},
@@ -15935,7 +15711,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_56_linear_attn_out_proj_weight,
             layer_56_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_56_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 56, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_56_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 42},
@@ -16194,7 +15970,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_57_linear_attn_out_proj_weight,
             layer_57_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_57_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 57, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_57_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 43},
@@ -16453,7 +16229,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_58_linear_attn_out_proj_weight,
             layer_58_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_58_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 58, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_58_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 44},
@@ -16646,8 +16422,8 @@ class Graph(fm.Module):
             layer_55_1,
             n88,
             n52,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_59_input_layernorm_weight,
             w_model_language_model_layers_59_post_attention_layernorm_weight,
             w_model_language_model_layers_59_mlp_gate_proj_weight,
@@ -16661,7 +16437,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_59_self_attn_o_proj_weight,
             layer_59_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_59_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 59, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_59_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 14},
@@ -16920,7 +16696,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_60_linear_attn_out_proj_weight,
             layer_60_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_60_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 60, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_60_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 45},
@@ -17179,7 +16955,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_61_linear_attn_out_proj_weight,
             layer_61_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_61_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 61, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_61_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 46},
@@ -17438,7 +17214,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_62_linear_attn_out_proj_weight,
             layer_62_call_norm_stats,
             callee='decode_linear_0',
-            result_type=TYPE_0032,
+            result_type=TYPE_0031,
             name='layer_62_call',
             effect=fm.effect('read_write', 'gated_delta_net_state'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 62, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_62_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 47},
@@ -17637,8 +17413,8 @@ class Graph(fm.Module):
             layer_59_1,
             n91,
             n145,
-            position_embeddings_packed_0,
-            position_embeddings_packed_1,
+            main_rotary_0,
+            main_rotary_1,
             w_model_language_model_layers_63_input_layernorm_weight,
             w_model_language_model_layers_63_post_attention_layernorm_weight,
             w_model_language_model_layers_63_mlp_gate_proj_weight,
@@ -17652,7 +17428,7 @@ class Graph(fm.Module):
             w_model_language_model_layers_63_self_attn_o_proj_weight,
             layer_63_call_norm_stats,
             callee='decode_attention_1',
-            result_type=TYPE_0039,
+            result_type=TYPE_0037,
             name='layer_63_call',
             effect=fm.effect('read_write', 'paged_attention_kv_cache'),
             metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'layer_index': 63, 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'layer_63_call', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'state_layer_index': 15},
@@ -17734,7 +17510,7 @@ class Graph(fm.Module):
             source_dtype='bfloat16',
             source_version_key='final_norm:current-call-step/rewrite-every-replay:logits',
             name='logits.q8_prepare',
-            metadata={'iq4_q8_origin_id': 'logits', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.FLOAT32: 'float32'>, shape=(DimConst(fixed=4), DimConst(fixed=248320)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'final_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'final_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'logits', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'logits', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.FLOAT32: 'float32'>, shape=(DimConst(fixed=1), DimConst(fixed=248320)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'final_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'final_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'logits', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         n17 = F.builtin.splat_const(
             fm.tensor_type('float32', [40, 136]),
@@ -17766,22 +17542,33 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=5120,
             name='decode_linear_0_mlp_down',
-            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_mlp_gate_up', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_linear_0_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_linear_0_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_linear_0_mlp_gate_up', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_linear_0_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        decode_linear_0_output_vectorized_compute = F.math.vectorized_binary(
-            decode_linear_0_attention_residual_vectorized_compute,
+        decode_linear_0_output_vectorized_compute_operand_pack1 = F.tensors.pack(
             decode_linear_0_mlp_down,
-            binary_op='add',
-            rhs_pack={'axes': (1,), 'lanes': (8,)},
-            name='decode_linear_0_output.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_attention_residual', 'decode_linear_0_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+            lanes=(8,),
+            axes=(1,),
+            name='decode_linear_0_output.vectorized.compute.operand_pack1',
         )
-        decode_linear_0_output_norm_stats = F.nn.norm_stats(
-            decode_linear_0_output_vectorized_compute,
+        decode_linear_0_output_vectorized_compute_norm_stats_combine = F.ftt.add_norm_stats(
+            decode_linear_0_attention_residual_vectorized_compute,
+            decode_linear_0_output_vectorized_compute_operand_pack1,
             axis=1,
             use_mean=False,
+            name='decode_linear_0_output.vectorized.compute.norm_stats_combine',
+            metadata={'introduced_by': 'FormAddNormStats', 'norm_stats_consumers': ('decode_linear_0.output_norm_stats',), 'residual_add': 'decode_linear_0_output.vectorized.compute', 'residual_input': 'decode_linear_0_output.vectorized.compute.operand_pack1', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_attention_residual', 'decode_linear_0_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_linear_0_output_vectorized_compute = F.tensors.get_item(
+            decode_linear_0_output_vectorized_compute_norm_stats_combine,
+            0,
+            name='decode_linear_0_output.vectorized.compute',
+            metadata={'combine': 'decode_linear_0_output.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_linear_0_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_linear_0_attention_residual', 'decode_linear_0_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_linear_0_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_linear_0_output_norm_stats = F.tensors.get_item(
+            decode_linear_0_output_vectorized_compute_norm_stats_combine,
+            1,
             name='decode_linear_0.output_norm_stats',
-            metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'role': 'output'},
+            metadata={'combine': 'decode_linear_0_output.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'role': 'output'},
         )
         decode_attention_1_mlp_down = F.math.iq4_xs_q8_1_matmul(
             decode_attention_1_mlp_down_q8_prepare,
@@ -17807,22 +17594,39 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=5120,
             name='decode_attention_1_mlp_down',
-            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_mlp_gate_up', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'decode_attention_1_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'decode_attention_1_mlp_down', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=17408)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'decode_attention_1_mlp_gate_up', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'decode_attention_1_mlp_gate_up', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_mlp_down', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
-        decode_attention_1_output_vectorized_compute = F.math.vectorized_binary(
-            decode_attention_1_attention_residual_vectorized_compute,
+        decode_attention_1_output_vectorized_compute_operand_pack1 = F.tensors.pack(
             decode_attention_1_mlp_down,
-            binary_op='add',
-            rhs_pack={'axes': (1,), 'lanes': (8,)},
-            name='decode_attention_1_output.vectorized.compute',
-            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_attention_residual', 'decode_attention_1_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+            lanes=(8,),
+            axes=(1,),
+            name='decode_attention_1_output.vectorized.compute.operand_pack1',
         )
-        decode_attention_1_output_norm_stats = F.nn.norm_stats(
-            decode_attention_1_output_vectorized_compute,
+        decode_attention_1_output_vectorized_compute_norm_stats_combine = F.ftt.add_norm_stats(
+            decode_attention_1_attention_residual_vectorized_compute,
+            decode_attention_1_output_vectorized_compute_operand_pack1,
             axis=1,
             use_mean=False,
+            name='decode_attention_1_output.vectorized.compute.norm_stats_combine',
+            metadata={'introduced_by': 'FormAddNormStats', 'norm_stats_consumers': ('decode_attention_1.output_norm_stats',), 'residual_add': 'decode_attention_1_output.vectorized.compute', 'residual_input': 'decode_attention_1_output.vectorized.compute.operand_pack1', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_attention_residual', 'decode_attention_1_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_attention_1_output_vectorized_compute = F.tensors.get_item(
+            decode_attention_1_output_vectorized_compute_norm_stats_combine,
+            0,
+            name='decode_attention_1_output.vectorized.compute',
+            metadata={'combine': 'decode_attention_1_output.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'decode_attention_1_output', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}, 'vector_axes': (1,), 'vector_lanes': (8,), 'vectorization_attrs': {}, 'vectorization_candidate': 'vectorization.last_axis', 'vectorization_inputs': ('decode_attention_1_attention_residual', 'decode_attention_1_mlp_down',), 'vectorization_internal': True, 'vectorization_role': 'compute', 'vectorization_root': 'decode_attention_1_output', 'vectorization_rule': 'VectorizeBinary', 'vectorized_from': 'math.add'},
+        )
+        decode_attention_1_output_norm_stats = F.tensors.get_item(
+            decode_attention_1_output_vectorized_compute_norm_stats_combine,
+            1,
             name='decode_attention_1.output_norm_stats',
-            metadata={'introduced_by': 'ThreadNormStatsAcrossFunctionBoundaries', 'role': 'output'},
+            metadata={'combine': 'decode_attention_1_output.vectorized.compute.norm_stats_combine', 'introduced_by': 'FormAddNormStats', 'role': 'output'},
+        )
+        n54 = F.tensors.get_item(
+            n58_gqa,
+            1,
+            name='n54',
+            metadata={'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'n54', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         w_lm_head_weight = self.weight(
             'lm_head.weight',
@@ -17869,7 +17673,7 @@ class Graph(fm.Module):
             output_lanes=(),
             logical_n=248320,
             name='logits',
-            metadata={'iq4_q8_origin_id': 'logits', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.FLOAT32: 'float32'>, shape=(DimConst(fixed=4), DimConst(fixed=248320)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=4), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'final_norm', 'iq4_q8_sharing': 'unshared-337', 'iq4_q8_source_ssa': 'final_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'logits', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
+            metadata={'iq4_q8_origin_id': 'logits', 'iq4_q8_original_result_type': "TensorType(dtype=<DType.FLOAT32: 'float32'>, shape=(DimConst(fixed=1), DimConst(fixed=248320)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_original_source_type': "TensorType(dtype=<DType.BFLOAT16: 'bfloat16'>, shape=(DimConst(fixed=1), DimConst(fixed=5120)), layout=TensorLayout(order=(), strides=(), vector_lanes=(), tag='dense'))", 'iq4_q8_ready_publication': 'final_norm', 'iq4_q8_sharing': 'same-source', 'iq4_q8_source_ssa': 'final_norm', 'source_location': {'revision': None, 'schema': 'flagmega.import-source/v1', 'symbol': 'logits', 'uri': 'huggingface://Qwen3_5ForConditionalGeneration'}},
         )
         next_token = F.nn.greedy_sample(
             logits,
@@ -17947,7 +17751,7 @@ class Graph(fm.Module):
             [decode_attention_1_output_vectorized_compute, n54, decode_attention_1_output_norm_stats],
             attrs={
                 'calling_convention': 'device',
-                'function_boundary_layout': {'inputs': (0, 4, 5,), 'outputs': (0,)},
+                'function_boundary_layout': {'inputs': (0,), 'outputs': (0,)},
                 'noinline': True,
                 'reusable': True,
             },
@@ -17979,7 +17783,7 @@ MODULE = Graph().build(
                 fm.Candidate(
                     'vectorization.axes_0',
                     parameters={'axes': (0,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (4, 0,)},
+                    facts={'egraph_equivalent': True, 'padding': (7, 0,)},
                 ),
                 fm.Candidate(
                     'vectorization.last_axis',
@@ -18026,7 +17830,7 @@ MODULE = Graph().build(
                 fm.Candidate(
                     'vectorization.axes_0',
                     parameters={'axes': (0,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (4, 0,)},
+                    facts={'egraph_equivalent': True, 'padding': (7, 0,)},
                 ),
                 fm.Candidate(
                     'vectorization.last_axis',
@@ -18052,94 +17856,32 @@ MODULE = Graph().build(
             owner='decode_attention_1_input_norm',
         ),
         fm.SelectionPoint(
-            id='vectorization.n41',
+            id='vectorization.n40',
             kind='vectorization',
             candidates=(
                 fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
-                fm.Candidate(
-                    'vectorization.norm_stats.reduction_axis',
-                    parameters={'axis': 2, 'lane': 8, 'rule': 'VectorizeNormStats', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (0, 0, 0,)},
-                ),
-            ),
-            default_candidate='vectorization.norm_stats.reduction_axis',
-            owner='n41',
-        ),
-        fm.SelectionPoint(
-            id='vectorization.decode_attention_1_q_norm',
-            kind='vectorization',
-            candidates=(
-                fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
-                fm.Candidate(
-                    'vectorization.norm_apply.reduction_axis',
-                    parameters={'lane': 8, 'parameter_axis': 0, 'rule': 'VectorizeNormApply', 'value_axis': 2, 'vector_bytes': 16},
-                    facts={
-                        'bias_padding': (0,),
-                        'egraph_equivalent': True,
-                        'scale_padding': (0,),
-                        'value_padding': (0, 0, 0,),
-                    },
-                ),
-            ),
-            default_candidate='vectorization.norm_apply.reduction_axis',
-            owner='decode_attention_1_q_norm.vectorized.compute',
-        ),
-        fm.SelectionPoint(
-            id='vectorization.n47',
-            kind='vectorization',
-            candidates=(
-                fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
-                fm.Candidate(
-                    'vectorization.norm_stats.reduction_axis',
-                    parameters={'axis': 2, 'lane': 8, 'rule': 'VectorizeNormStats', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (0, 0, 0,)},
-                ),
-            ),
-            default_candidate='vectorization.norm_stats.reduction_axis',
-            owner='n47',
-        ),
-        fm.SelectionPoint(
-            id='vectorization.decode_attention_1_k_norm',
-            kind='vectorization',
-            candidates=(
-                fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
-                fm.Candidate(
-                    'vectorization.norm_apply.reduction_axis',
-                    parameters={'lane': 8, 'parameter_axis': 0, 'rule': 'VectorizeNormApply', 'value_axis': 2, 'vector_bytes': 16},
-                    facts={
-                        'bias_padding': (0,),
-                        'egraph_equivalent': True,
-                        'scale_padding': (0,),
-                        'value_padding': (0, 0, 0,),
-                    },
-                ),
-            ),
-            default_candidate='vectorization.norm_apply.reduction_axis',
-            owner='decode_attention_1_k_norm.vectorized.compute',
-        ),
-        fm.SelectionPoint(
-            id='vectorization.n58',
-            kind='vectorization',
-            candidates=(
-                fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
-                fm.Candidate(
-                    'vectorization.axes_0',
-                    parameters={'axes': (0,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (4, 0, 0,)},
-                ),
-                fm.Candidate(
-                    'vectorization.axes_1',
-                    parameters={'axes': (1,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (0, 0, 0,)},
-                ),
                 fm.Candidate(
                     'vectorization.last_axis',
-                    parameters={'axes': (2,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (0, 0, 0,)},
+                    parameters={'axes': (0,), 'lanes': (4,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
+                    facts={'egraph_equivalent': True, 'padding': (0,)},
                 ),
             ),
             default_candidate='vectorization.last_axis',
-            owner='n59.propagated.reshape',
+            owner='n40',
+        ),
+        fm.SelectionPoint(
+            id='vectorization.n46',
+            kind='vectorization',
+            candidates=(
+                fm.Candidate('vectorization.scalar', parameters={'strategy': 'scalar'}, facts={'egraph_original': True}),
+                fm.Candidate(
+                    'vectorization.last_axis',
+                    parameters={'axes': (0,), 'lanes': (4,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
+                    facts={'egraph_equivalent': True, 'padding': (0,)},
+                ),
+            ),
+            default_candidate='vectorization.last_axis',
+            owner='n46',
         ),
         fm.SelectionPoint(
             id='vectorization.decode_attention_1_attention_residual',
@@ -18149,7 +17891,7 @@ MODULE = Graph().build(
                 fm.Candidate(
                     'vectorization.axes_0',
                     parameters={'axes': (0,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (4, 0,)},
+                    facts={'egraph_equivalent': True, 'padding': (7, 0,)},
                 ),
                 fm.Candidate(
                     'vectorization.last_axis',
@@ -18196,7 +17938,7 @@ MODULE = Graph().build(
                 fm.Candidate(
                     'vectorization.axes_0',
                     parameters={'axes': (0,), 'lanes': (8,), 'rule': 'VectorizeBinary', 'vector_bytes': 16},
-                    facts={'egraph_equivalent': True, 'padding': (4, 0,)},
+                    facts={'egraph_equivalent': True, 'padding': (7, 0,)},
                 ),
                 fm.Candidate(
                     'vectorization.last_axis',
@@ -18272,39 +18014,15 @@ MODULE = Graph().build(
             evidence=(),
         ),
         fm.SelectionRecord(
-            point_id='vectorization.n41',
-            candidate_id='vectorization.norm_stats.reduction_axis',
+            point_id='vectorization.n40',
+            candidate_id='vectorization.last_axis',
             origin='default-policy',
             policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)',
             rationale='Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.',
             evidence=(),
         ),
         fm.SelectionRecord(
-            point_id='vectorization.decode_attention_1_q_norm',
-            candidate_id='vectorization.norm_apply.reduction_axis',
-            origin='default-policy',
-            policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)',
-            rationale='Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.',
-            evidence=(),
-        ),
-        fm.SelectionRecord(
-            point_id='vectorization.n47',
-            candidate_id='vectorization.norm_stats.reduction_axis',
-            origin='default-policy',
-            policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)',
-            rationale='Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.',
-            evidence=(),
-        ),
-        fm.SelectionRecord(
-            point_id='vectorization.decode_attention_1_k_norm',
-            candidate_id='vectorization.norm_apply.reduction_axis',
-            origin='default-policy',
-            policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)',
-            rationale='Extract the target-preferred typed-vector EGraph alternative; the Python checkpoint may override it.',
-            evidence=(),
-        ),
-        fm.SelectionRecord(
-            point_id='vectorization.n58',
+            point_id='vectorization.n46',
             candidate_id='vectorization.last_axis',
             origin='default-policy',
             policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)',
@@ -18354,86 +18072,80 @@ MODULE = Graph().build(
     ),
     provenance=(
         fm.ProvenanceRecord(
-            stage='shape_buckets_bound',
-            parent_semantic_hash='aed9cbfd3295e9a8d64d0e2e11a12165a9d75074221b03be91fe0e51cc3e0bd9',
-            producer='flagmega.stage:bind-shape-buckets',
-            rationale='',
-        ),
-        fm.ProvenanceRecord(
             stage='decomposed',
-            parent_semantic_hash='60c2a9f20ad6193767974d841513428929efdfaf9e0875573ffe8ac491e2a453',
+            parent_semantic_hash='e835054664a8fb17192270e72a7008f5b877753c3f555650c4511d76fdaf5994',
             producer='flagmega.stage:decompose-gdn',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='iq4_q8_prepared',
-            parent_semantic_hash='2d4ada46c363e500b07dbe5fe0caf4486bfad200b0a9298555b4808b95d7b13a',
+            parent_semantic_hash='dfd7f9170fdc66044da1fbfab1767a48d07b0a8dabda25c1b3f6ba29e59ebabb',
             producer='flagmega.stage:insert-iq4-q8-preparation',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='call_invariants_hoisted',
-            parent_semantic_hash='f504c88d036097d24bb13c210108af1ff337b749d0fd4e4b132e365200b6d431',
+            parent_semantic_hash='37913b797c25478b0f7ebd6c005f7bb49368daa65d45a2863fb87355391ae479',
             producer='flagmega.stage:hoist-call-invariants',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='vectorization_candidates',
-            parent_semantic_hash='b6283bf3e0bcd272560a7b72d72e37047ccded3e53d0a0aa98e8569edb87505f',
+            parent_semantic_hash='839005b2c100c7d65ce630f2582c4c84ea3e0b1bc29c3a4798da8526181a4956',
             producer='flagmega.stage:propose-vectorization',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='vectorized',
-            parent_semantic_hash='7a4d15b4a985b79e13b792a5675a832ca158efa77a886df8da48687ef56eac4c',
+            parent_semantic_hash='8b18651b36f1f1a0a139c42e28c3db6e5a9be636cd8bb406a7f1de2ad17d300b',
             producer='flagmega.stage:apply-vectorization',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='packing_candidates',
-            parent_semantic_hash='9155e22c9c7ee197f5c818c4668caf9f9ebb14104f8d0c8733f8623ad8180676',
+            parent_semantic_hash='c4585f839547819665c66b6c50405107dc2e8c9910390eb8b9196aed390a8466',
             producer='flagmega.stage:propose-packing',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='packed',
-            parent_semantic_hash='3b77967578b2a3722d13a1e717c1fb016eaaff89b58d081301a89fff41ce0bf6',
+            parent_semantic_hash='1bd9c158e105b39e2b6b54cde32972e4f971efb5194a9b20f1dd80f6fc641443',
             producer='flagmega.stage:apply-packing',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='boundary_layout_propagated',
-            parent_semantic_hash='7465229fe1409d85f84db65ef7089a0bd4e7604549b68586fe8bd4eb59a64b63',
+            parent_semantic_hash='c7c91ed651bee993b606c89a63325f04c469b6a9ad42380d359b01a8ed49d7be',
             producer='flagmega.stage:propagate-function-boundary-layouts',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='boundary_layout_cleaned',
-            parent_semantic_hash='68b5ca88305cc32e740982f8629a2155974b926f09466f9ade6b3a87b13ebc1f',
+            parent_semantic_hash='7898950182c9d492ebce00a61069f46e7af1baf87de78a537d26520511135fc3',
             producer='flagmega.stage:post-function-boundary-pack-propagation',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='stats_threaded',
-            parent_semantic_hash='5a10afb8716485a57f12c47d3f17384a9d30faeec27011b3c751bd2b21152e1c',
+            parent_semantic_hash='6a5826498452927151144c8d348cb725d5824829dbea03a806d0ced88718d694',
             producer='flagmega.stage:thread-norm-stats',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='attention_decomposed',
-            parent_semantic_hash='0c71778459d84bf33c18b1cec1b1a341bafb6879b6f27c8eb31b54a264e27253',
+            parent_semantic_hash='af45e92e7d83fe94ded70fd3108a52650d3c9608b17417cd00dacbc2adbabc52',
             producer='flagmega.stage:decompose-paged-attention',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='stats_combined',
-            parent_semantic_hash='97f35c2a119bcd01fea48a143e966e4c686a09c21265382127a1b728651cef0e',
+            parent_semantic_hash='de48feb89da27c9f326c8e0035704b03a390996c14391eb9bb30bd4e3b16a4da',
             producer='flagmega.stage:form-add-norm-stats',
             rationale='',
         ),
         fm.ProvenanceRecord(
             stage='unused_functions_removed',
-            parent_semantic_hash='a77ff736ba4d853b9620063f691019e51013179df06defeb78f4f3d70d6a1449',
+            parent_semantic_hash='7614b849bbd3387b9aedd6101f90c521dca2c164c4974083c124423262710226',
             producer='flagmega.stage:remove-unused-functions',
             rationale='',
         ),

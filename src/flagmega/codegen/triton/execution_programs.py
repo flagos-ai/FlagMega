@@ -217,6 +217,11 @@ def _execution_policy(module, node, default):
     from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
     dispatch = kernel_dispatch_for_call(module, node)
     parameters = dispatch.parameters if dispatch is not None else node.attrs.get('parameters', {})
+    if parameters.get('variant') == 'warp_row_v1':
+        if mesh.kind is not ExecutionMeshKind.DYNAMIC or kind is not KernelProgramKind.ORDINARY:
+            raise IRVerificationError('warp_row_v1 requires an ordinary dynamic execution mesh.',
+                                      stage=module.stage, node_id=node.id)
+        return mesh, kind, parameters['num_warps'], parameters['maxnreg'], None, False
     geometry = parameters.get('program_grid')
     if geometry is not None:
         geometry = tuple(geometry)
@@ -226,12 +231,27 @@ def _execution_policy(module, node, default):
             raise IRVerificationError('Explicit fixed grid differs from its declared physical mesh/mapping.',
                                       stage=module.stage, node_id=node.id)
     static_shared = node.metadata.get("kernel_enable_static_shared")
+    from .iq4_q8_sm120 import ORDINARY_VARIANTS
+    if parameters.get("variant") in ORDINARY_VARIANTS:
+        warps = parameters["num_warps"] if warps is None else warps
+        maxnreg = parameters["maxnreg"] if maxnreg is None else maxnreg
+        static_shared = parameters["enable_static_shared"] if static_shared is None else static_shared
     if static_shared is not None and type(static_shared) is not bool:
         raise IRVerificationError("kernel_enable_static_shared must be a strict bool.", node_id=node.id)
     return mesh, kind, warps, maxnreg, geometry, static_shared
 
 
-def _root_unit(module, node, kernels, default, function_name=None):
+def _isolated_native(node):
+    from flagmega.codegen.triton.candidates.gdn_sm120 import VARIANTS
+    from flagmega.codegen.triton.norm_q8_sm120_metadata import native_norm_entry
+
+    parameters = node.attrs.get("parameters", {})
+    return (parameters.get("variant") in (*VARIANTS, "sm120_two_pass")
+            or parameters.get("family") in {"gqa_decode_attn", "gdn_fused_q8"}
+            or native_norm_entry(parameters) is not None)
+
+
+def _root_unit(module, node, kernels, default, function_name=None, *, structured=False):
     if node.id in kernels:
         return node.id, _execution_policy(module, node, default), (kernels[node.id],)
     if node.op not in {'tir.call', 'control.for'}:
@@ -245,7 +265,8 @@ def _root_unit(module, node, kernels, default, function_name=None):
     if explicit is not None and any(explicit != policy[0] for policy in policies):
         raise IRVerificationError('Execution region policy differs from its call closure; replan distribution.',
                                   stage=module.stage, node_id=node.id)
-    if first[0].fusion_key is None or any(policy != first for policy in policies[1:]):
+    if (structured or first[0].fusion_key is None or any(policy != first for policy in policies[1:])
+            or any(_isolated_native(member) for member in members)):
         from flagmega.ir.program_execution import CallInvocation, loop_invocation
         return (loop_invocation(module, node) if node.op == 'control.for'
                 else CallInvocation(node.id, str(node.attrs['callee'])))
@@ -263,10 +284,18 @@ def plan_execution_programs(module, target, kernels):
     """
     if 'kernel_program_partition' in module.metadata:
         return _tile_one_owner_programs(module, target, kernels)
-    if not any(effective_execution_mesh(module, node) is not None for node in module.nodes):
+    ordinary_decode = getattr(target, "ordinary_decode", False)
+    isolated = {node.id for node in kernels if _isolated_native(node)}
+    if not ordinary_decode and not isolated and not any(effective_execution_mesh(module, node) is not None for node in module.nodes):
         return module
     launch = module.metadata.get('launch_contract', {})
     data = launch.get('grid_mesh')
+    if data is None and ordinary_decode:
+        data = target.distributed_placements(module)[0].to_data()
+    if data is None and isolated:
+        placements = {node.type.fields[0].placement for node in kernels if node.id in isolated}
+        if len(placements) == 1:
+            data = next(iter(placements)).to_data()
     if not isinstance(data, Mapping):
         raise IRVerificationError('Execution mesh edits require a selected data placement.', stage=module.stage)
     placement = placement_from_data(data)
@@ -278,12 +307,13 @@ def plan_execution_programs(module, target, kernels):
     )
     programs = []
     functions, active = {}, set()
-    structured = False
+    structured = ordinary_decode or bool(isolated)
 
     def emit_group(function, group):
         mesh, nodes = group['mesh'], group['nodes']
         domain = placement_for_execution_mesh(placement, mesh)
-        warps = group['key'][2] or target.plan_launch(module, nodes)['num_warps']
+        defaults = nodes[0].attrs["parameters"] if nodes[0].id in isolated else {}
+        warps = group['key'][2] or defaults.get("num_warps") or target.plan_launch(module, nodes)['num_warps']
         recipe = selected_task_recipe(nodes[0]) if mesh.kind is ExecutionMeshKind.DYNAMIC else None
         symbol = f'flagmega_{module.entry}_program_{len(programs)}'
         maxnreg = group['key'][3]
@@ -328,7 +358,7 @@ def plan_execution_programs(module, target, kernels):
         functions[name] = None
         steps, group = [], None
         for node in function_nodes(module, module.function_map[name]):
-            unit = _root_unit(module, node, by_id, default, name)
+            unit = _root_unit(module, node, by_id, default, name, structured=ordinary_decode)
             if unit is None:
                 continue
             if isinstance(unit, (LoopInvocation, CallInvocation)):
@@ -340,7 +370,17 @@ def plan_execution_programs(module, target, kernels):
                 plan_function(unit.callee)
                 continue
             identity, (mesh, kind, requested_warps, maxnreg, geometry, static_shared), members = unit
-            key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared)
+            if ordinary_decode or identity in isolated:
+                kind = KernelProgramKind.ORDINARY
+            # Native phase entries and independent tiles own their launches.
+            # Compatible fixed single-CTA calls can share the entry launch.
+            single_cta_entry = (ordinary_decode and name == module.entry and identity not in isolated
+                                and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
+            if single_cta_entry:
+                geometry = (1, 1, 1)
+                requested_warps = requested_warps or target.plan_launch(module, members)['num_warps']
+            key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
+                   identity if (ordinary_decode and not single_cta_entry) or identity in isolated else None)
             if group is None or mesh.fusion_key is None or group['key'] != key:
                 if group is not None:
                     steps.append(emit_group(name, group))
@@ -356,6 +396,10 @@ def plan_execution_programs(module, target, kernels):
     if not programs:
         raise IRVerificationError('Execution mesh edits produced no executable programs.', stage=module.stage)
     metadata = {**module.metadata, 'kernel_program_partition': programs}
+    if ordinary_decode:
+        metadata['sm120_ordinary_decode'] = True
+    if launch.get('grid_mesh') is None and (ordinary_decode or isolated):
+        metadata['launch_contract'] = {**launch, 'grid_mesh': data}
     if structured:
         metadata['kernel_program_execution'] = ProgramExecution(module.entry, tuple(functions.values())).to_data()
     else:
