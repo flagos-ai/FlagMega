@@ -1,0 +1,275 @@
+{
+  "chart_role": "revision_history",
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "direction": "higher",
+  "kind": "series",
+  "metric": "Decode throughput",
+  "milestones": [
+    {
+      "baseline_id": "baseline",
+      "baseline_point_x": 0,
+      "baseline_value": 8.029051721347596,
+      "main_improvement": "prompt 128, batch 1, greedy, 64 output tokens = 63 decode intervals; runs 63.0615, 100.2799, 62.9184 ms/token (median 63.0615 ms = 15.8575 tokens/s, 1.975x baseline 8.0291 tokens/s); teacher-forced PPL 1.460481 vs baseline 1.466366 (-0.401%); 0/50 TTGIR convert_layout ops and 0 artifact findings | kernels: attention-output-projection-row-tasks (Mask 0111 (36/40 launches INT8 DP4A tir.gated_block_fp8.iq4_xs_int8_dp4a_t16w16_rni.maxnreg-48, 0 spills, 0 PTX/SASS CALLs; 4/40 early launches exact-FP32 SIMT v5); 40-layer rotated cold-HBM3 median 0.004799 ms <= 0.004910 ms; check-decode PASS); attention-qkv-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-qsa-qkv-dp4a-v4 (pipelined_cs, tile=32, warps=16, maxnreg=64, 0 kernel/slice): 0.005375 ms <= 0.00679 ms SOTA (126.3% of SOTA; 10-layer cold-HBM3 rotated banks 0.005498 ms)); gdn-in-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-gdn-q5k-dp4a-v4 (q5_k_dp4a_v4_t32w16, max_abs_dlogits=1.907e-6): 0.008952 ms <= 0.01217 ms SOTA (135.9% of SOTA; 30-layer cold-HBM3 rotated banks 0.009743 ms)); gdn-recurrent-whole-head (Matched test-backend-ops perf boundary (1 prep + 8097 recurrent_0) on verified iq4-decode-gdn-recurrent-sm90-v5 (whole_head_sm90_phased_v5, 256 CTAs x 4 warps, maxnreg=64, 0 scalar b32 loads, 0 grid.sync): 0.002282 ms <= 0.00231 ms SOTA (101.2% of SOTA)); routed-expert-down-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-down-v4 (tile=16, warps=32, pre_load=True, .cs): 0.005487 ms <= 0.00976 ms SOTA (177.9% of SOTA; 35-layer cold-HBM3 rotated banks 0.006608 ms; Q5_K 0.004582 ms <= 0.00842 ms SOTA; bit-exact 0.0 SIMT parity)); routed-expert-gate-up-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-gate-up-v4 (simt_iq4_xs_v4_t16w16, maxnreg=64, 640 gathers eliminated, bit-exact 0.0 SIMT parity): 0.004160 ms/op <= 0.00552 ms SOTA (132.7% of SOTA; 40-layer cold-HBM3 rotated banks 0.004347 ms/op))",
+      "milestone_id": "m000",
+      "point_x": 1,
+      "revision_id": "r001",
+      "series": "best verified",
+      "status": "achieved",
+      "value": 15.85753627668479
+    },
+    {
+      "baseline_id": "g001",
+      "baseline_point_x": 1,
+      "baseline_value": 15.85753627668479,
+      "main_improvement": "g003 integrated: 235.967402 tokens/s (137.90% of llama.cpp SOTA 171.114050 tokens/s, 9.52x g002 24.792395 tokens/s, 29.39x baseline 8.029052 tokens/s); prompt medians 32/128/1024/2048 = 236.079/235.967/235.507/221.080 tokens/s; pure GPU device time 3.8302 ms/step; PPL -0.2573% aggregate (32/128/1024/2048 = -1.9334%/-1.5209%/-0.0480%/-0.0837%); 0 static and 0 TTGIR findings across 252 dumps, 0 spills, 0 grid barriers | kernels: hc-pre-stream-parallel (4 covered hc_pre_norm programs: 0.145721 ms/step vs 0.721454 ms/step g002 baseline (4.95x); all 18 hc_pre_norm+collapse: 0.282023 ms/step vs 1.006456 ms/step; full-model GPU device time dropped to 4.172 ms/step); ple-parallel-and-cudagraph-runtime (3 parallel PLE programs (program_24, program_26, program_27 with fused double-residual add epilogue): median 0.008436 ms/step vs 0.216876 ms/step baseline (25.71x speedup); whole-step CUDAGraph + mmap/pinned host staging cut host overhead to 0.1387 ms/step (199.733 tokens/s E2E preview); 0 static and 0 TTGIR analyzer findings, 0 spills, PPL +0.0208%); vocab-argmax-parallel (Two-phase barrier-free 122-CTA + 1-warp argmax: 0.004660 ms/step (4.66 us; 3.77 us in CUDAGraph) vs 0.175742 ms/step matched baseline (37.71x speedup), 0 spills, 0 convert_layout, PPL -0.1118%)",
+      "milestone_id": "m001",
+      "point_x": 3,
+      "revision_id": "r003",
+      "series": "best verified",
+      "status": "achieved",
+      "value": 235.96740248918644
+    },
+    {
+      "baseline_id": "g003",
+      "baseline_point_x": 3,
+      "baseline_value": 235.96740248918644,
+      "main_improvement": "g004 integrated artifact iq4-decode-g004-integrated reached 258.0676 tokens/s (+9.37% over g003 235.9674 tokens/s, 150.82% of llama.cpp SOTA 171.1141 tokens/s) with -0.2642% aggregate PPL, 0 analyzer/TTGIR findings, 0 convert_layout, and 0 spills; continuing S2 free optimization",
+      "milestone_id": "m002",
+      "point_x": 4,
+      "revision_id": "r004",
+      "series": "best verified",
+      "status": "achieved",
+      "value": 258.0675785838204
+    },
+    {
+      "baseline_id": "g004",
+      "baseline_point_x": 4,
+      "baseline_value": 258.0675785838204,
+      "main_improvement": "g005 integrated Tier L1; prompt 128 median 292.0578 tokens/s (+13.171% vs g004 258.0676 tokens/s, 170.68% of SOTA 171.1141 tokens/s); prompt medians 32/128/1024/2048 = 291.138/292.058/291.199/270.093 tokens/s; pure GPU device time 3.0988 ms/step across 864 launches; PPL agg -0.0537% (32: +1.9000%, 128: -0.5443%, 1024: -0.0513%, 2048: -0.0384%)",
+      "milestone_id": "m003",
+      "point_x": 5,
+      "revision_id": "r005",
+      "series": "best verified",
+      "status": "achieved",
+      "value": 292.0578402843779
+    }
+  ],
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "revision_table": [
+    {
+      "main_improvement": "prompt 128; runs 125.202 and 123.900 ms/token. Numerics under the acceptance amended by the user on 2026-12-07 (strict llama.cpp first-token parity dropped because the reference is chunking-dependent): 32/128/1024 first ids 198/271/271 match the default reference; 2048 returns 271 vs the default 1049 while the same reference returns 561 with -ub 2048, so 2048 is not a failure under the amendment. Every checked logits tensor was finite at all four lengths (95/191/1087/2111 tensors, max |logit| 26.96/34.29/36.10/32.40)",
+      "measurement_ids": [
+        "baseline-5aed6b"
+      ],
+      "point_id": "baseline",
+      "value": 8.029051721347596
+    },
+    {
+      "main_improvement": "prompt 128, batch 1, greedy, 64 output tokens = 63 decode intervals; runs 63.0615, 100.2799, 62.9184 ms/token (median 63.0615 ms = 15.8575 tokens/s, 1.975x baseline 8.0291 tokens/s); teacher-forced PPL 1.460481 vs baseline 1.466366 (-0.401%); 0/50 TTGIR convert_layout ops and 0 artifact findings | kernels: attention-output-projection-row-tasks (Mask 0111 (36/40 launches INT8 DP4A tir.gated_block_fp8.iq4_xs_int8_dp4a_t16w16_rni.maxnreg-48, 0 spills, 0 PTX/SASS CALLs; 4/40 early launches exact-FP32 SIMT v5); 40-layer rotated cold-HBM3 median 0.004799 ms <= 0.004910 ms; check-decode PASS); attention-qkv-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-qsa-qkv-dp4a-v4 (pipelined_cs, tile=32, warps=16, maxnreg=64, 0 kernel/slice): 0.005375 ms <= 0.00679 ms SOTA (126.3% of SOTA; 10-layer cold-HBM3 rotated banks 0.005498 ms)); gdn-in-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-gdn-q5k-dp4a-v4 (q5_k_dp4a_v4_t32w16, max_abs_dlogits=1.907e-6): 0.008952 ms <= 0.01217 ms SOTA (135.9% of SOTA; 30-layer cold-HBM3 rotated banks 0.009743 ms)); gdn-recurrent-whole-head (Matched test-backend-ops perf boundary (1 prep + 8097 recurrent_0) on verified iq4-decode-gdn-recurrent-sm90-v5 (whole_head_sm90_phased_v5, 256 CTAs x 4 warps, maxnreg=64, 0 scalar b32 loads, 0 grid.sync): 0.002282 ms <= 0.00231 ms SOTA (101.2% of SOTA)); routed-expert-down-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-down-v4 (tile=16, warps=32, pre_load=True, .cs): 0.005487 ms <= 0.00976 ms SOTA (177.9% of SOTA; 35-layer cold-HBM3 rotated banks 0.006608 ms; Q5_K 0.004582 ms <= 0.00842 ms SOTA; bit-exact 0.0 SIMT parity)); routed-expert-gate-up-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-gate-up-v4 (simt_iq4_xs_v4_t16w16, maxnreg=64, 640 gathers eliminated, bit-exact 0.0 SIMT parity): 0.004160 ms/op <= 0.00552 ms SOTA (132.7% of SOTA; 40-layer cold-HBM3 rotated banks 0.004347 ms/op))",
+      "measurement_ids": [
+        "candidate-f7d65e"
+      ],
+      "point_id": "g001",
+      "value": 15.85753627668479
+    },
+    {
+      "main_improvement": "g002 integrated: 24.792395 tokens/s (+56.35% vs g001 15.857536, 3.09x vs baseline 8.02905); pure GPU device time 4.9086 ms/step (203.7 tok/s GPU rate, 12.63x faster than g001 62.004 ms/step); 0 grid barriers, 0 convert_layout, 0 spills, PPL -0.1118% | kernels: dsa-paged-attention-decode (gqa_split_kv median 0.007916 ms (7.92 us) vs llama.cpp FLASH_ATTN_EXT SOTA 0.02763 ms (3.49x faster than SOTA), max_abs_diff 9.69e-8, 0 spills, 0 convert_layout); hyper-connection-pre-mix (decode_linear_gguf_5 attn_hc: 0.567771 ms/step median vs 3.749782 ms/step baseline (6.60x); all 81 HC blocks: 1.848314 ms/step; Prompt-32 PPL -3.3285%, Aggregate PPL -0.1794%); moe-router-and-topk (Router-only 40 layers: 0.296030 ms/step median [0.296030, 0.296141, 0.295715] vs ~28.20 ms/step baseline (95.3x speedup); covered boundary 6.153718 ms/step vs 33.052 ms/step baseline); qsa-indexer-and-kv-proj (10 QSA layers indexer+KV: 0.265178 ms/step median vs ~15.17 ms/step baseline (57.2x speedup); including attn_hc prologues: 1.696850 ms/step vs 16.613975 ms/step baseline); shared-expert-and-gate (26 linear_5 layers: 0.238619 ms/step median [0.238619, 0.238322, 0.238643] vs 1.941138 ms/step baseline (8.13x); all 40 layers: 0.359231 ms/step vs 3.017803 ms/step baseline (8.40x); PPL delta -0.4798%)",
+      "model_status": "the measurement recorded no per-run times; re-verify it from a timing job",
+      "point_id": "g002",
+      "value": null
+    },
+    {
+      "main_improvement": "g003 integrated: 235.967402 tokens/s (137.90% of llama.cpp SOTA 171.114050 tokens/s, 9.52x g002 24.792395 tokens/s, 29.39x baseline 8.029052 tokens/s); prompt medians 32/128/1024/2048 = 236.079/235.967/235.507/221.080 tokens/s; pure GPU device time 3.8302 ms/step; PPL -0.2573% aggregate (32/128/1024/2048 = -1.9334%/-1.5209%/-0.0480%/-0.0837%); 0 static and 0 TTGIR findings across 252 dumps, 0 spills, 0 grid barriers | kernels: hc-pre-stream-parallel (4 covered hc_pre_norm programs: 0.145721 ms/step vs 0.721454 ms/step g002 baseline (4.95x); all 18 hc_pre_norm+collapse: 0.282023 ms/step vs 1.006456 ms/step; full-model GPU device time dropped to 4.172 ms/step); ple-parallel-and-cudagraph-runtime (3 parallel PLE programs (program_24, program_26, program_27 with fused double-residual add epilogue): median 0.008436 ms/step vs 0.216876 ms/step baseline (25.71x speedup); whole-step CUDAGraph + mmap/pinned host staging cut host overhead to 0.1387 ms/step (199.733 tokens/s E2E preview); 0 static and 0 TTGIR analyzer findings, 0 spills, PPL +0.0208%); vocab-argmax-parallel (Two-phase barrier-free 122-CTA + 1-warp argmax: 0.004660 ms/step (4.66 us; 3.77 us in CUDAGraph) vs 0.175742 ms/step matched baseline (37.71x speedup), 0 spills, 0 convert_layout, PPL -0.1118%)",
+      "measurement_ids": [
+        "candidate-3530f0"
+      ],
+      "point_id": "g003",
+      "value": 235.96740248918644
+    },
+    {
+      "main_improvement": "g004 integrated artifact iq4-decode-g004-integrated reached 258.0676 tokens/s (+9.37% over g003 235.9674 tokens/s, 150.82% of llama.cpp SOTA 171.1141 tokens/s) with -0.2642% aggregate PPL, 0 analyzer/TTGIR findings, 0 convert_layout, and 0 spills; continuing S2 free optimization",
+      "measurement_ids": [
+        "candidate-506c47"
+      ],
+      "point_id": "g004",
+      "value": 258.0675785838204
+    },
+    {
+      "main_improvement": "g005 integrated Tier L1; prompt 128 median 292.0578 tokens/s (+13.171% vs g004 258.0676 tokens/s, 170.68% of SOTA 171.1141 tokens/s); prompt medians 32/128/1024/2048 = 291.138/292.058/291.199/270.093 tokens/s; pure GPU device time 3.0988 ms/step across 864 launches; PPL agg -0.0537% (32: +1.9000%, 128: -0.5443%, 1024: -0.0513%, 2048: -0.0384%)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "point_id": "g005",
+      "value": 292.0578402843779
+    },
+    {
+      "main_improvement": "User requested pausing optimization after g005 (292.0578 tokens/s, 170.68% of SOTA) to publish artifacts, figures, and report for commit",
+      "model_status": "g006 closed as finished without a verified candidate",
+      "point_id": "g006",
+      "value": null
+    }
+  ],
+  "rows": [
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          125.20219417460318,
+          123.90003144444445
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 8.029051721347596,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "prompt 128; runs 125.202 and 123.900 ms/token. Numerics under the acceptance amended by the user on 2026-12-07 (strict llama.cpp first-token parity dropped because the reference is chunking-dependent): 32/128/1024 first ids 198/271/271 match the default reference; 2048 returns 271 vs the default 1049 while the same reference returns 561 with -ub 2048, so 2048 is not a failure under the amendment. Every checked logits tensor was finite at all four lengths (95/191/1087/2111 tensors, max |logit| 26.96/34.29/36.10/32.40)",
+      "measurement_ids": [
+        "baseline-5aed6b"
+      ],
+      "point_id": "baseline",
+      "status": "measured",
+      "value": 8.029051721347596,
+      "x": 0
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          63.06149849206349,
+          100.27989734920634,
+          62.91840061904762
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 15.85753627668479,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "prompt 128, batch 1, greedy, 64 output tokens = 63 decode intervals; runs 63.0615, 100.2799, 62.9184 ms/token (median 63.0615 ms = 15.8575 tokens/s, 1.975x baseline 8.0291 tokens/s); teacher-forced PPL 1.460481 vs baseline 1.466366 (-0.401%); 0/50 TTGIR convert_layout ops and 0 artifact findings | kernels: attention-output-projection-row-tasks (Mask 0111 (36/40 launches INT8 DP4A tir.gated_block_fp8.iq4_xs_int8_dp4a_t16w16_rni.maxnreg-48, 0 spills, 0 PTX/SASS CALLs; 4/40 early launches exact-FP32 SIMT v5); 40-layer rotated cold-HBM3 median 0.004799 ms <= 0.004910 ms; check-decode PASS); attention-qkv-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-qsa-qkv-dp4a-v4 (pipelined_cs, tile=32, warps=16, maxnreg=64, 0 kernel/slice): 0.005375 ms <= 0.00679 ms SOTA (126.3% of SOTA; 10-layer cold-HBM3 rotated banks 0.005498 ms)); gdn-in-projection-row-tasks (Matched test-backend-ops perf boundary on verified iq4-decode-gdn-q5k-dp4a-v4 (q5_k_dp4a_v4_t32w16, max_abs_dlogits=1.907e-6): 0.008952 ms <= 0.01217 ms SOTA (135.9% of SOTA; 30-layer cold-HBM3 rotated banks 0.009743 ms)); gdn-recurrent-whole-head (Matched test-backend-ops perf boundary (1 prep + 8097 recurrent_0) on verified iq4-decode-gdn-recurrent-sm90-v5 (whole_head_sm90_phased_v5, 256 CTAs x 4 warps, maxnreg=64, 0 scalar b32 loads, 0 grid.sync): 0.002282 ms <= 0.00231 ms SOTA (101.2% of SOTA)); routed-expert-down-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-down-v4 (tile=16, warps=32, pre_load=True, .cs): 0.005487 ms <= 0.00976 ms SOTA (177.9% of SOTA; 35-layer cold-HBM3 rotated banks 0.006608 ms; Q5_K 0.004582 ms <= 0.00842 ms SOTA; bit-exact 0.0 SIMT parity)); routed-expert-gate-up-direct (Matched test-backend-ops perf boundary on verified iq4-decode-moe-gate-up-v4 (simt_iq4_xs_v4_t16w16, maxnreg=64, 640 gathers eliminated, bit-exact 0.0 SIMT parity): 0.004160 ms/op <= 0.00552 ms SOTA (132.7% of SOTA; 40-layer cold-HBM3 rotated banks 0.004347 ms/op))",
+      "measurement_ids": [
+        "candidate-f7d65e"
+      ],
+      "point_id": "g001",
+      "status": "achieved",
+      "value": 15.85753627668479,
+      "x": 1
+    },
+    {
+      "label": "best verified",
+      "main_improvement": "g002 integrated: 24.792395 tokens/s (+56.35% vs g001 15.857536, 3.09x vs baseline 8.02905); pure GPU device time 4.9086 ms/step (203.7 tok/s GPU rate, 12.63x faster than g001 62.004 ms/step); 0 grid barriers, 0 convert_layout, 0 spills, PPL -0.1118% | kernels: dsa-paged-attention-decode (gqa_split_kv median 0.007916 ms (7.92 us) vs llama.cpp FLASH_ATTN_EXT SOTA 0.02763 ms (3.49x faster than SOTA), max_abs_diff 9.69e-8, 0 spills, 0 convert_layout); hyper-connection-pre-mix (decode_linear_gguf_5 attn_hc: 0.567771 ms/step median vs 3.749782 ms/step baseline (6.60x); all 81 HC blocks: 1.848314 ms/step; Prompt-32 PPL -3.3285%, Aggregate PPL -0.1794%); moe-router-and-topk (Router-only 40 layers: 0.296030 ms/step median [0.296030, 0.296141, 0.295715] vs ~28.20 ms/step baseline (95.3x speedup); covered boundary 6.153718 ms/step vs 33.052 ms/step baseline); qsa-indexer-and-kv-proj (10 QSA layers indexer+KV: 0.265178 ms/step median vs ~15.17 ms/step baseline (57.2x speedup); including attn_hc prologues: 1.696850 ms/step vs 16.613975 ms/step baseline); shared-expert-and-gate (26 linear_5 layers: 0.238619 ms/step median [0.238619, 0.238322, 0.238643] vs 1.941138 ms/step baseline (8.13x); all 40 layers: 0.359231 ms/step vs 3.017803 ms/step baseline (8.40x); PPL delta -0.4798%)",
+      "point_id": "g002",
+      "reason": "the measurement recorded no per-run times; re-verify it from a timing job",
+      "value": null,
+      "x": 2
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          4.306864285714285,
+          4.237873492063492,
+          4.234783825396826
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 235.96740248918644,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "g003 integrated: 235.967402 tokens/s (137.90% of llama.cpp SOTA 171.114050 tokens/s, 9.52x g002 24.792395 tokens/s, 29.39x baseline 8.029052 tokens/s); prompt medians 32/128/1024/2048 = 236.079/235.967/235.507/221.080 tokens/s; pure GPU device time 3.8302 ms/step; PPL -0.2573% aggregate (32/128/1024/2048 = -1.9334%/-1.5209%/-0.0480%/-0.0837%); 0 static and 0 TTGIR findings across 252 dumps, 0 spills, 0 grid barriers | kernels: hc-pre-stream-parallel (4 covered hc_pre_norm programs: 0.145721 ms/step vs 0.721454 ms/step g002 baseline (4.95x); all 18 hc_pre_norm+collapse: 0.282023 ms/step vs 1.006456 ms/step; full-model GPU device time dropped to 4.172 ms/step); ple-parallel-and-cudagraph-runtime (3 parallel PLE programs (program_24, program_26, program_27 with fused double-residual add epilogue): median 0.008436 ms/step vs 0.216876 ms/step baseline (25.71x speedup); whole-step CUDAGraph + mmap/pinned host staging cut host overhead to 0.1387 ms/step (199.733 tokens/s E2E preview); 0 static and 0 TTGIR analyzer findings, 0 spills, PPL +0.0208%); vocab-argmax-parallel (Two-phase barrier-free 122-CTA + 1-warp argmax: 0.004660 ms/step (4.66 us; 3.77 us in CUDAGraph) vs 0.175742 ms/step matched baseline (37.71x speedup), 0 spills, 0 convert_layout, PPL -0.1118%)",
+      "measurement_ids": [
+        "candidate-3530f0"
+      ],
+      "point_id": "g003",
+      "status": "achieved",
+      "value": 235.96740248918644,
+      "x": 3
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          3.972604968253968,
+          3.8742603174603176,
+          3.874954015873016
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 258.0675785838204,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "g004 integrated artifact iq4-decode-g004-integrated reached 258.0676 tokens/s (+9.37% over g003 235.9674 tokens/s, 150.82% of llama.cpp SOTA 171.1141 tokens/s) with -0.2642% aggregate PPL, 0 analyzer/TTGIR findings, 0 convert_layout, and 0 spills; continuing S2 free optimization",
+      "measurement_ids": [
+        "candidate-506c47"
+      ],
+      "point_id": "g004",
+      "status": "achieved",
+      "value": 258.0675785838204,
+      "x": 4
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          3.455291206349206,
+          3.423979301587302,
+          3.4171721904761903
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 292.0578402843779,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "best verified",
+      "main_improvement": "g005 integrated Tier L1; prompt 128 median 292.0578 tokens/s (+13.171% vs g004 258.0676 tokens/s, 170.68% of SOTA 171.1141 tokens/s); prompt medians 32/128/1024/2048 = 291.138/292.058/291.199/270.093 tokens/s; pure GPU device time 3.0988 ms/step across 864 launches; PPL agg -0.0537% (32: +1.9000%, 128: -0.5443%, 1024: -0.0513%, 2048: -0.0384%)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "point_id": "g005",
+      "status": "achieved",
+      "value": 292.0578402843779,
+      "x": 5
+    },
+    {
+      "label": "best verified",
+      "main_improvement": "User requested pausing optimization after g005 (292.0578 tokens/s, 170.68% of SOTA) to publish artifacts, figures, and report for commit",
+      "point_id": "g006",
+      "reason": "g006 closed as finished without a verified candidate",
+      "value": null,
+      "x": 6
+    }
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "25acfad4c83730cf28ee078cb25ae376cb7c85554c1b13f265c751552d86ce9f",
+    "source": "package",
+    "template_id": "history"
+  },
+  "title": "End-to-end result per big loop",
+  "uncertainty_method": "Each point is its measurement's statistic of tokens per step over the recorded times; a gain within 2% of the task metric is no-gain",
+  "unit": "tokens/s",
+  "x_axis": "milestone",
+  "x_labels": {
+    "0": "baseline",
+    "1": "g001",
+    "2": "g002",
+    "3": "g003",
+    "4": "g004",
+    "5": "g005",
+    "6": "g006"
+  }
+}

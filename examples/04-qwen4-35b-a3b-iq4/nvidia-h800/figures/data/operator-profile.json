@@ -1,0 +1,1923 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/artifacts/iq4-decode-g005-integrated",
+    "sha256": "26aa8ea8dc4b9911446c8b91f78adc42b1062a1f736efe39b492411a7ea78869"
+  },
+  "command": [
+    "/root/repos/FlagMega/src/flagmega/__main__.py",
+    "opt",
+    "profile",
+    "capture",
+    "--work-dir",
+    "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800",
+    "--artifact",
+    "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/artifacts/iq4-decode-g005-integrated",
+    "--input",
+    "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796680770-c624/input760.pt",
+    "--device",
+    "cuda:0",
+    "--steps",
+    "16",
+    "--warmup",
+    "4",
+    "--trace",
+    "--output",
+    "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796910923-bcde/profile",
+    "--json"
+  ],
+  "control": {
+    "overhead_pct": 30.643065820547967,
+    "profiled": {
+      "median_ms": 4.5150420046411455,
+      "runs": [
+        55.350159003864974,
+        49.672997993184254,
+        4.630164010450244,
+        4.55603000591509,
+        4.493367014219984,
+        4.508165002334863,
+        4.332309996243566,
+        4.514250991633162,
+        4.511317994911224,
+        4.512102983426303,
+        4.5184030022937804,
+        4.491564002819359,
+        4.534686013357714,
+        4.507095000008121,
+        4.515833017649129,
+        4.516521992627531
+      ],
+      "steps": 16
+    },
+    "unprofiled": {
+      "median_ms": 3.456013510003686,
+      "runs": [
+        36.67425498133525,
+        34.840426000300795,
+        3.5645159950945526,
+        3.49020300200209,
+        3.4806480107363313,
+        3.451369993854314,
+        3.457226004684344,
+        3.457440994679928,
+        3.4596259938552976,
+        3.4474450221750885,
+        3.448058996582404,
+        3.4459810121916234,
+        3.4487709926906973,
+        3.454801015323028,
+        3.4460909955669194,
+        3.451361000770703
+      ],
+      "steps": 16
+    }
+  },
+  "created_at": "2026-12-10T13:56:47.326296Z",
+  "device": {
+    "capability": "9.0",
+    "cuda": "12.8",
+    "model": "NVIDIA H800",
+    "torch": "2.10.0+cu128",
+    "triton": "3.6.0",
+    "uuid": "73c1a37e-d3c0-dc24-b81d-6a5563ebe677"
+  },
+  "graph": {
+    "clock": {
+      "resolution_ns": 500,
+      "source": "CUDA events on NVIDIA H800"
+    },
+    "launches": 864,
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796910923-bcde/profile/graph-trace.json",
+    "sha256": "6c19bfba3fff90b4a1f7ca306be2d6752e005258bdf9e5608caaca3f747e45f0",
+    "step": 1,
+    "steps": 1,
+    "window_ns": [
+      0,
+      63474688
+    ]
+  },
+  "hotspots": [
+    "flagmega_main_program_56_gemv_0",
+    "flagmega_main_program_69",
+    "flagmega_main_program_101_gemv_0",
+    "flagmega_main_program_59_gemv_0",
+    "flagmega_main_program_70",
+    "flagmega_main_program_52_gemv_0",
+    "flagmega_main_program_61_gemv_0",
+    "flagmega_main_program_63_gemv_0",
+    "flagmega_main_program_54_gemv_0",
+    "flagmega_main_program_65",
+    "flagmega_main_program_81_gqa_split_kv_1_partial",
+    "flagmega_main_program_67",
+    "flagmega_main_program_68",
+    "flagmega_main_program_58_recurrent_0",
+    "flagmega_main_program_93",
+    "flagmega_main_program_58_recurrent_0_prep",
+    "flagmega_main_program_92",
+    "flagmega_main_program_66_gemv_0",
+    "flagmega_main_program_51",
+    "flagmega_main_program_60"
+  ],
+  "inputs": [
+    "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796680770-c624/input760.pt"
+  ],
+  "job": {
+    "dir": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796910923-bcde",
+    "id": "j1796910923-bcde"
+  },
+  "operators": [
+    {
+      "calls": 416,
+      "device_ms": 4.051508000000038,
+      "name": "flagmega_main_program_56_gemv_0",
+      "percent": 8.186917
+    },
+    {
+      "calls": 416,
+      "device_ms": 2.542153000000253,
+      "name": "flagmega_main_program_69",
+      "percent": 5.13695
+    },
+    {
+      "calls": 16,
+      "device_ms": 2.373805000000037,
+      "name": "flagmega_main_program_101_gemv_0",
+      "percent": 4.796768
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.7317339999998367,
+      "name": "flagmega_main_program_59_gemv_0",
+      "percent": 3.49933
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.6659030000003403,
+      "name": "flagmega_main_program_70",
+      "percent": 3.366304
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.5717019999999466,
+      "name": "flagmega_main_program_52_gemv_0",
+      "percent": 3.175952
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.5713119999998744,
+      "name": "flagmega_main_program_61_gemv_0",
+      "percent": 3.175163
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.5567170000001933,
+      "name": "flagmega_main_program_63_gemv_0",
+      "percent": 3.145671
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.5274359999998124,
+      "name": "flagmega_main_program_54_gemv_0",
+      "percent": 3.086503
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.4704520000001795,
+      "name": "flagmega_main_program_65",
+      "percent": 2.971355
+    },
+    {
+      "calls": 144,
+      "device_ms": 1.2790990000001548,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "percent": 2.584686
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.1368629999999975,
+      "name": "flagmega_main_program_67",
+      "percent": 2.297269
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.1063179999996937,
+      "name": "flagmega_main_program_68",
+      "percent": 2.235546
+    },
+    {
+      "calls": 416,
+      "device_ms": 1.1062960000000022,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "percent": 2.235502
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.9721539999998495,
+      "name": "flagmega_main_program_93",
+      "percent": 1.96444
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.9321869999997507,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "percent": 1.883678
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.9031910000000862,
+      "name": "flagmega_main_program_92",
+      "percent": 1.825086
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.8594179999998305,
+      "name": "flagmega_main_program_66_gemv_0",
+      "percent": 1.736633
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.8513539999997302,
+      "name": "flagmega_main_program_51",
+      "percent": 1.720338
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.8471280000000843,
+      "name": "flagmega_main_program_60",
+      "percent": 1.711799
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.8338279999999649,
+      "name": "flagmega_main_program_71_inject_0",
+      "percent": 1.684923
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.8129560000001147,
+      "name": "flagmega_main_program_80_gemv_0",
+      "percent": 1.642747
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.7744900000004782,
+      "name": "flagmega_main_program_57",
+      "percent": 1.565018
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.6313550000000542,
+      "name": "flagmega_main_program_6_gemv_0",
+      "percent": 1.275784
+    },
+    {
+      "calls": 416,
+      "device_ms": 0.6050849999999991,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "percent": 1.2227
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.561182000000008,
+      "name": "flagmega_main_program_82_gemv_0",
+      "percent": 1.133985
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.541565000000126,
+      "name": "flagmega_main_program_73_gemv_0",
+      "percent": 1.094345
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.5384869999998991,
+      "name": "flagmega_main_program_84_gemv_0",
+      "percent": 1.088125
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.5251480000001684,
+      "name": "flagmega_main_program_86_gemv_0",
+      "percent": 1.061171
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.5188410000001168,
+      "name": "flagmega_main_program_77",
+      "percent": 1.048426
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.5164110000000219,
+      "name": "flagmega_main_program_79_part_1",
+      "percent": 1.043516
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.5140050000002157,
+      "name": "flagmega_main_program_75_gemv_0",
+      "percent": 1.038654
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.49451799999998913,
+      "name": "flagmega_main_program_88",
+      "percent": 0.999277
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.4008600000000079,
+      "name": "flagmega_main_program_79_gemv_0",
+      "percent": 0.810021
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.3953540000001667,
+      "name": "flagmega_main_program_90",
+      "percent": 0.798895
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.3936270000001168,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "percent": 0.795405
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.3858240000000151,
+      "name": "flagmega_main_program_19",
+      "percent": 0.779638
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.38406000000000495,
+      "name": "flagmega_main_program_79_gemv_6",
+      "percent": 0.776073
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.38303900000001884,
+      "name": "flagmega_main_program_91",
+      "percent": 0.77401
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.37257199999997104,
+      "name": "flagmega_main_program_0",
+      "percent": 0.752859
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.3675060000001176,
+      "name": "flagmega_main_program_77_gemv_3",
+      "percent": 0.742622
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.3368609999999608,
+      "name": "flagmega_main_program_79",
+      "percent": 0.680698
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.3284770000000208,
+      "name": "flagmega_main_program_20",
+      "percent": 0.663756
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.3152939999999944,
+      "name": "flagmega_main_program_77_part_1",
+      "percent": 0.637117
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.30712599999984375,
+      "name": "flagmega_main_program_89_gemv_0",
+      "percent": 0.620612
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.30329799999990065,
+      "name": "flagmega_main_program_72",
+      "percent": 0.612877
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.3014390000000276,
+      "name": "flagmega_main_program_22",
+      "percent": 0.60912
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.29253699999993116,
+      "name": "flagmega_main_program_83",
+      "percent": 0.591132
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.2804430000000066,
+      "name": "flagmega_main_program_94_inject_0",
+      "percent": 0.566694
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.2785319999999556,
+      "name": "flagmega_main_program_77_gemv_0",
+      "percent": 0.562832
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.27007599999992815,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "percent": 0.545745
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.26658800000010524,
+      "name": "flagmega_main_program_9_gemv_0",
+      "percent": 0.538697
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.24821600000021135,
+      "name": "flagmega_main_program_78_qsa_0",
+      "percent": 0.501572
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.24336100000000443,
+      "name": "flagmega_main_program_2_gemv_0",
+      "percent": 0.491762
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.23801300000000628,
+      "name": "flagmega_main_program_13_gemv_0",
+      "percent": 0.480955
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.23781799999994838,
+      "name": "flagmega_main_program_4_gemv_0",
+      "percent": 0.480561
+    },
+    {
+      "calls": 144,
+      "device_ms": 0.23158899999988353,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "percent": 0.467974
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.22905200000001788,
+      "name": "flagmega_main_program_11_gemv_0",
+      "percent": 0.462847
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.22466499999994266,
+      "name": "flagmega_main_program_15",
+      "percent": 0.453982
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.17558499999991908,
+      "name": "flagmega_main_program_8_recurrent_0",
+      "percent": 0.354806
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.1718370000001014,
+      "name": "flagmega_main_program_17",
+      "percent": 0.347232
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.17116599999991014,
+      "name": "flagmega_main_program_18",
+      "percent": 0.345877
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.15801399999988644,
+      "name": "flagmega_main_program_16_gemv_0",
+      "percent": 0.3193
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.14562700000005863,
+      "name": "flagmega_main_program_8_recurrent_0_prep",
+      "percent": 0.29427
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.14051100000000588,
+      "name": "flagmega_main_program_37_gqa_split_kv_1_partial",
+      "percent": 0.283932
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.13279599999995845,
+      "name": "flagmega_main_program_10",
+      "percent": 0.268342
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.13119700000000012,
+      "name": "flagmega_main_program_1",
+      "percent": 0.265111
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.12947300000000542,
+      "name": "flagmega_main_program_21_inject_0",
+      "percent": 0.261627
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.12131199999993987,
+      "name": "flagmega_main_program_7",
+      "percent": 0.245136
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.09766300000006595,
+      "name": "flagmega_main_program_48",
+      "percent": 0.197348
+    },
+    {
+      "calls": 64,
+      "device_ms": 0.09554600000000937,
+      "name": "flagmega_main_program_8_recurrent_0_norm",
+      "percent": 0.193071
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.09500799999993614,
+      "name": "flagmega_main_program_36_gemv_0",
+      "percent": 0.191983
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.09248000000002503,
+      "name": "flagmega_main_program_23_gemv_0",
+      "percent": 0.186875
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.08022299999999086,
+      "name": "flagmega_main_program_49",
+      "percent": 0.162107
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.06697599999999511,
+      "name": "flagmega_main_program_27",
+      "percent": 0.135339
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.06556999999996332,
+      "name": "flagmega_main_program_38_gemv_0",
+      "percent": 0.132498
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05929500000000553,
+      "name": "flagmega_main_program_29_gemv_0",
+      "percent": 0.119818
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.058687000000041734,
+      "name": "flagmega_main_program_96_gemv_0",
+      "percent": 0.118589
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05551800000003277,
+      "name": "flagmega_main_program_44",
+      "percent": 0.112186
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05503699999996752,
+      "name": "flagmega_main_program_40_gemv_0",
+      "percent": 0.111214
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05500799999995797,
+      "name": "flagmega_main_program_98_gemv_0",
+      "percent": 0.111155
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05334199999997509,
+      "name": "flagmega_main_program_35_part_1",
+      "percent": 0.107789
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.0528629999999539,
+      "name": "flagmega_main_program_42_gemv_0",
+      "percent": 0.106821
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.05283299999999872,
+      "name": "flagmega_main_program_31_gemv_0",
+      "percent": 0.10676
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.052478000000068276,
+      "name": "flagmega_main_program_25_gemv_0",
+      "percent": 0.106043
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.051871999999952095,
+      "name": "flagmega_main_program_33",
+      "percent": 0.104818
+    },
+    {
+      "calls": 48,
+      "device_ms": 0.04963100000006466,
+      "name": "aten::copy_",
+      "percent": 0.10029
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.045632000000005064,
+      "name": "flagmega_main_program_102_partials",
+      "percent": 0.092209
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.04192000000003463,
+      "name": "flagmega_main_program_46",
+      "percent": 0.084708
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.041502000000007686,
+      "name": "flagmega_main_program_35_gemv_0",
+      "percent": 0.083863
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.04147200000003795,
+      "name": "flagmega_main_program_35_gemv_6",
+      "percent": 0.083803
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.04137300000000028,
+      "name": "Memcpy DtoH (Device -> Pinned)",
+      "percent": 0.083603
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.04137300000000028,
+      "name": "aten::_local_scalar_dense",
+      "percent": 0.083603
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.04083099999999831,
+      "name": "flagmega_main_program_37_gqa_split_kv_1",
+      "percent": 0.082508
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.0397440000000206,
+      "name": "flagmega_main_program_47",
+      "percent": 0.080311
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.039424000000042723,
+      "name": "flagmega_main_program_33_gemv_3",
+      "percent": 0.079664
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.037503999999978985,
+      "name": "flagmega_main_program_45_gemv_0",
+      "percent": 0.075785
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.036573000000025786,
+      "name": "flagmega_main_program_24",
+      "percent": 0.073903
+    },
+    {
+      "calls": 32,
+      "device_ms": 0.0363180000000591,
+      "name": "Memcpy DtoD (Device -> Device)",
+      "percent": 0.073388
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.03411400000005233,
+      "name": "flagmega_main_program_35",
+      "percent": 0.068934
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.032319000000017695,
+      "name": "flagmega_main_program_33_part_1",
+      "percent": 0.065307
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.031134999999936554,
+      "name": "flagmega_main_program_33_gemv_0",
+      "percent": 0.062915
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.03107300000004034,
+      "name": "flagmega_main_program_26",
+      "percent": 0.062789
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.030398999999997612,
+      "name": "flagmega_main_program_95",
+      "percent": 0.061428
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.03039899999998306,
+      "name": "flagmega_main_program_50_inject_0",
+      "percent": 0.061428
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.030238999999965016,
+      "name": "flagmega_main_program_39",
+      "percent": 0.061104
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.029700000000004365,
+      "name": "flagmega_main_program_28",
+      "percent": 0.060015
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.027585000000006403,
+      "name": "flagmega_main_program_37_rms_norm_rope_0",
+      "percent": 0.055741
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.027328999999983353,
+      "name": "flagmega_main_program_102",
+      "percent": 0.055224
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.02303899999996793,
+      "name": "flagmega_main_program_34_qsa_0",
+      "percent": 0.046555
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.022782000000013795,
+      "name": "flagmega_main_program_34_qsa_0_score",
+      "percent": 0.046036
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.020735000000029685,
+      "name": "flagmega_main_program_100_q8_prepare_0",
+      "percent": 0.041899
+    },
+    {
+      "calls": 16,
+      "device_ms": 0.013313000000005558,
+      "name": "Memcpy HtoD (Pinned -> Device)",
+      "percent": 0.026902
+    },
+    {
+      "calls": 4,
+      "device_ms": 0.004224000000001524,
+      "name": "aten::fill_",
+      "percent": 0.008535
+    },
+    {
+      "calls": 4,
+      "device_ms": 0.004224000000001524,
+      "name": "void at::native::vectorized_elementwise_kernel<2, at::native::FillFunctor<long>, std::array<char*, 1ul> >(int, at::native::FillFunctor<long>, std::array<char*, 1ul>)",
+      "percent": 0.008535
+    },
+    {
+      "calls": 35,
+      "device_ms": 0.002942999999999984,
+      "name": "cudaDeviceSynchronize",
+      "percent": 0.005947
+    }
+  ],
+  "schema": "flagmega.profile/v1",
+  "steps": 16,
+  "summary": "49.488 ms of device time across 116 operator(s); 20 hotspot(s) cover 60.7%; top: flagmega_main_program_56_gemv_0 (8.2%)",
+  "threshold": 90.0,
+  "top": 20,
+  "total_device_ms": 49.48759400000095,
+  "trace": "trace.json",
+  "ttgir": {
+    "artifact": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/artifacts/iq4-decode-g005-integrated",
+    "entries": [
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_0.ttgir",
+        "primary": true,
+        "sha256": "8082a46f32d30226016f31d8182d03ae066dbf78bf4ddfe748a08ebafef7d782",
+        "source": "prepared/flagmega_main_program_0.ttgir",
+        "symbol": "flagmega_main_program_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_1.ttgir",
+        "primary": true,
+        "sha256": "f4e1da2b98dd0f85def0666e5d0684f581180d0ffed4d78e0a5de9c60a655dee",
+        "source": "prepared/flagmega_main_program_1.ttgir",
+        "symbol": "flagmega_main_program_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_10.ttgir",
+        "primary": true,
+        "sha256": "2434d75f5b6b1a0b051f0d468f177d3c0f4a4a6cf0773e2ebbeb7731623d9830",
+        "source": "prepared/flagmega_main_program_10.ttgir",
+        "symbol": "flagmega_main_program_10",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_100_q8_prepare_0.ttgir",
+        "primary": true,
+        "sha256": "86576a20cdea5bd6fb797e0569b46512ea6d56b63f7ed69728c0cf92e1d36577",
+        "source": "prepared/flagmega_main_program_100_q8_prepare_0.ttgir",
+        "symbol": "flagmega_main_program_100_q8_prepare_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 2,
+        "path": "flagmega_main_program_101_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "268d6516eee54b4cb92a0c1955feed92d7b31203afe78da1d928a600d020b6e3",
+        "source": "prepared/flagmega_main_program_101_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_101_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_102.ttgir",
+        "primary": true,
+        "sha256": "87e02f2220ad912084ec18ea7c64c1898fa79162be3881a02ad0c1e9c7af5ca0",
+        "source": "prepared/flagmega_main_program_102.ttgir",
+        "symbol": "flagmega_main_program_102",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_102_partials.ttgir",
+        "primary": true,
+        "sha256": "648b69a6b3ecae6972f79132cd863f47a13cecd375268753debf93868c68fd96",
+        "source": "prepared/flagmega_main_program_102_partials.ttgir",
+        "symbol": "flagmega_main_program_102_partials",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_11_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "48d2e997998e5db4780d9cdfa7ddda231a9316a6aed246cddaf3d93bbb3141b7",
+        "source": "prepared/flagmega_main_program_11_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_11_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_13_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "fae16698e689e7f87487c2c66d5d45cdb36aa3e1030410a29507eb55ae897ad2",
+        "source": "prepared/flagmega_main_program_13_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_13_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_15.ttgir",
+        "primary": true,
+        "sha256": "eff64bbef39d59d08d88fa7f3907d54679b04e9ce020844a14749c9cfc2bb4e1",
+        "source": "prepared/flagmega_main_program_15.ttgir",
+        "symbol": "flagmega_main_program_15",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_16_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "3724373269979f1f105983e9c53622da126066cd6f4aab067b2b84f6af09f124",
+        "source": "prepared/flagmega_main_program_16_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_16_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_17.ttgir",
+        "primary": true,
+        "sha256": "56b3538688e4c67fe7b94aa51bb01dd12f80d75fb53a33dfc09aa32d400838c2",
+        "source": "prepared/flagmega_main_program_17.ttgir",
+        "symbol": "flagmega_main_program_17",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_18.ttgir",
+        "primary": true,
+        "sha256": "e057f271721529efcd24abf41fadf6aeaebb5330297ed23642b84f4236a90602",
+        "source": "prepared/flagmega_main_program_18.ttgir",
+        "symbol": "flagmega_main_program_18",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_19.ttgir",
+        "primary": true,
+        "sha256": "ce37ad220f59129121bf658516e4c9c3209d349c929fa11f262efd8e8218e818",
+        "source": "prepared/flagmega_main_program_19.ttgir",
+        "symbol": "flagmega_main_program_19",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_20.ttgir",
+        "primary": true,
+        "sha256": "337dd9622c1aea01357be93af70446d14ac60498f4fdb0de838165724c37d101",
+        "source": "prepared/flagmega_main_program_20.ttgir",
+        "symbol": "flagmega_main_program_20",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_21_inject_0.ttgir",
+        "primary": true,
+        "sha256": "a7f60a053c997449e59eb43f90b7f5091468499fe6f9fa67fdd0e83f759a3541",
+        "source": "prepared/flagmega_main_program_21_inject_0.ttgir",
+        "symbol": "flagmega_main_program_21_inject_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_22.ttgir",
+        "primary": true,
+        "sha256": "a9e4ff64f59c86a22ed4b315d3c04414f9aa70775bd3d0ffa16abf33e38e0b11",
+        "source": "prepared/flagmega_main_program_22.ttgir",
+        "symbol": "flagmega_main_program_22",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_23_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "bfeff14eb067ff5070e70ced50ec6c413efbae015adf677330acd46a6eeae48e",
+        "source": "prepared/flagmega_main_program_23_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_23_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_24.ttgir",
+        "primary": true,
+        "sha256": "56b17bff7b677da78145be9dd29f659695f864b4d0bef94c19757df5232858a5",
+        "source": "prepared/flagmega_main_program_24.ttgir",
+        "symbol": "flagmega_main_program_24",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_25_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "9bb4a818ae06a0eb582f9f0781f348fdff62871400d6ffc3cf64619e32219d63",
+        "source": "prepared/flagmega_main_program_25_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_25_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_26.ttgir",
+        "primary": true,
+        "sha256": "faeccd551eff9acf4f4f82167cfe26234adca34ec254e417c9c03621972ac687",
+        "source": "prepared/flagmega_main_program_26.ttgir",
+        "symbol": "flagmega_main_program_26",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_27.ttgir",
+        "primary": true,
+        "sha256": "710853c9ae5e544abb8270894953794d5376ba3b5cd8613d1decf2080311de9a",
+        "source": "prepared/flagmega_main_program_27.ttgir",
+        "symbol": "flagmega_main_program_27",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_28.ttgir",
+        "primary": true,
+        "sha256": "36af536cbc2e2d34e813a243a33171ce630f75f82001993405d0c470941911e3",
+        "source": "prepared/flagmega_main_program_28.ttgir",
+        "symbol": "flagmega_main_program_28",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_29_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "5fb8a1fc11b1103ae4a7a95861347b8b30435f310edfcda621ca4668b5bb94f3",
+        "source": "prepared/flagmega_main_program_29_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_29_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_2_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "9399337e9e70062c07f977adb4cf6d0f9d4d55e4e99526b67d2abc19d1b89d43",
+        "source": "prepared/flagmega_main_program_2_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_2_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_31_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "860d8eec8feeeb5fa1b3620570d57ae6bbfbfd323e3612a7218c9743803a14bf",
+        "source": "prepared/flagmega_main_program_31_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_31_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_33.ttgir",
+        "primary": true,
+        "sha256": "960a46e90d0e519c4648f600ce80146181d04001e88a9daae65ebb83bb695e09",
+        "source": "prepared/flagmega_main_program_33.ttgir",
+        "symbol": "flagmega_main_program_33",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_33_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "e6bc443a84ce73666fac0fe9ab84f9ed08b1ab352473894e5176bb657bf23c34",
+        "source": "prepared/flagmega_main_program_33_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_33_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_33_gemv_3.ttgir",
+        "primary": true,
+        "sha256": "9d4832f6a33d92706ff6ece8bce6b727e683719344c2dc1c58fcb6f84f8f47d4",
+        "source": "prepared/flagmega_main_program_33_gemv_3.ttgir",
+        "symbol": "flagmega_main_program_33_gemv_3",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_33_part_1.ttgir",
+        "primary": true,
+        "sha256": "38a0e4cd307b1680e396a294b0d34d9e897f9f0de9af63a51ca58267445d1262",
+        "source": "prepared/flagmega_main_program_33_part_1.ttgir",
+        "symbol": "flagmega_main_program_33_part_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_34_qsa_0.ttgir",
+        "primary": true,
+        "sha256": "e21a2fac1d868c420ce382f6c1149cbe554e2bdf906f96b4de6cc901d15c7803",
+        "source": "prepared/flagmega_main_program_34_qsa_0.ttgir",
+        "symbol": "flagmega_main_program_34_qsa_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_34_qsa_0_score.ttgir",
+        "primary": true,
+        "sha256": "ddfd667067184c8ef96bb97c6c25cbdb0f89dcfddd8d9d194bf03ab3e93b425e",
+        "source": "prepared/flagmega_main_program_34_qsa_0_score.ttgir",
+        "symbol": "flagmega_main_program_34_qsa_0_score",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_35.ttgir",
+        "primary": true,
+        "sha256": "f7c452c16c15e954483542f0ec45c08bc6c101613ece4c7aa7400b83baf12ed9",
+        "source": "prepared/flagmega_main_program_35.ttgir",
+        "symbol": "flagmega_main_program_35",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_35_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "8ac01e44f9b2140390835ba3ee2ab75c24bafbcd17e83db4207bc346e921a152",
+        "source": "prepared/flagmega_main_program_35_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_35_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_35_gemv_6.ttgir",
+        "primary": true,
+        "sha256": "3a6ff1eee5ad334911b00d0bcd2b795d1dbda9561fc12591ccbfe419e3720bbb",
+        "source": "prepared/flagmega_main_program_35_gemv_6.ttgir",
+        "symbol": "flagmega_main_program_35_gemv_6",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_35_part_1.ttgir",
+        "primary": true,
+        "sha256": "a6dac442b03f14efaaa2c01eeb96ded4d7086a072cecf8b7b03e9e41ef45a207",
+        "source": "prepared/flagmega_main_program_35_part_1.ttgir",
+        "symbol": "flagmega_main_program_35_part_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_36_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "dcc3d341da43116e32467aa53566864284982e4ee16f145ff61fb062ff0af14d",
+        "source": "prepared/flagmega_main_program_36_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_36_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_37_gqa_split_kv_1.ttgir",
+        "primary": true,
+        "sha256": "9d1f647cd4d9a6fe867dd517cb3c0b3336ee3b16ba23994d5aa5dae17e3f168a",
+        "source": "prepared/flagmega_main_program_37_gqa_split_kv_1.ttgir",
+        "symbol": "flagmega_main_program_37_gqa_split_kv_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_37_gqa_split_kv_1_partial.ttgir",
+        "primary": true,
+        "sha256": "2161fe3a0b82c06631e8d5005872c1e24e9f509f2ac788d4ae4bea505c22bcb2",
+        "source": "prepared/flagmega_main_program_37_gqa_split_kv_1_partial.ttgir",
+        "symbol": "flagmega_main_program_37_gqa_split_kv_1_partial",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_37_rms_norm_rope_0.ttgir",
+        "primary": true,
+        "sha256": "2a9d3af28b7e17a519fd54341d33950cee7f3711c173d4ff5055c282b8bbca54",
+        "source": "prepared/flagmega_main_program_37_rms_norm_rope_0.ttgir",
+        "symbol": "flagmega_main_program_37_rms_norm_rope_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_38_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "49fd341635827ec701cbbc56e04b125099a96438834c97cd76063a1db6952bc5",
+        "source": "prepared/flagmega_main_program_38_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_38_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_39.ttgir",
+        "primary": true,
+        "sha256": "d1586fb00f75d3988b0a77861eff7c6f208cd3ba09810a7298d4e40bde3f008f",
+        "source": "prepared/flagmega_main_program_39.ttgir",
+        "symbol": "flagmega_main_program_39",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_40_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "7da6f06d05d32001ab1ac7eb44c31022638cc41202e730607af83a25b8bc3ea3",
+        "source": "prepared/flagmega_main_program_40_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_40_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_42_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "3f32f7829f961c569ff6ce9727a9ca0eec3440f5d2725bf8457315ba99e4d0f0",
+        "source": "prepared/flagmega_main_program_42_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_42_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_44.ttgir",
+        "primary": true,
+        "sha256": "d010fe30ba0a28f17be67167d1b3f6ff661bd9961e1506096ccab4482d7239b9",
+        "source": "prepared/flagmega_main_program_44.ttgir",
+        "symbol": "flagmega_main_program_44",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_45_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "d31b45c2d508d8f6647ab21f9aa10492f2ed8fb2ef50c1a88e284db4b2263325",
+        "source": "prepared/flagmega_main_program_45_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_45_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_46.ttgir",
+        "primary": true,
+        "sha256": "ffd9a9c877d2b7f9b04302287611abeedc2a0c80e3e3d5c918ccdf8607005dee",
+        "source": "prepared/flagmega_main_program_46.ttgir",
+        "symbol": "flagmega_main_program_46",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_47.ttgir",
+        "primary": true,
+        "sha256": "bcbfda0c5f95be768ab21608a2a399b8d0e426aa2c407f5ccc15a84728120475",
+        "source": "prepared/flagmega_main_program_47.ttgir",
+        "symbol": "flagmega_main_program_47",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_48.ttgir",
+        "primary": true,
+        "sha256": "c18bfe3a437af57228000ce672707da6a2e7c79d70f2d21573a47fdba1c87e1a",
+        "source": "prepared/flagmega_main_program_48.ttgir",
+        "symbol": "flagmega_main_program_48",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_49.ttgir",
+        "primary": true,
+        "sha256": "5de7d3c65876d570f399bb309286a2b81ac27f47ba0c9d51a7fa8c08d40242aa",
+        "source": "prepared/flagmega_main_program_49.ttgir",
+        "symbol": "flagmega_main_program_49",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_4_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "08f2bd7aea3d1deb7755331ed2b30b6f12b33e6c3e2300f3020fe83d695fd294",
+        "source": "prepared/flagmega_main_program_4_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_4_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_50_inject_0.ttgir",
+        "primary": true,
+        "sha256": "4097e269b8aa3f72856e7e231c1c5484f4cd542e77f6756e9ea88501a06b1f69",
+        "source": "prepared/flagmega_main_program_50_inject_0.ttgir",
+        "symbol": "flagmega_main_program_50_inject_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_51.ttgir",
+        "primary": true,
+        "sha256": "28d72daded3d2c68d3938848be346573f29a3c08e9f37bd1273d6db9d57ae6cd",
+        "source": "prepared/flagmega_main_program_51.ttgir",
+        "symbol": "flagmega_main_program_51",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_52_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "43879c04f3ed8acc192e30ec31b2d6246b0745694098275c2f694e6e1e1cbfea",
+        "source": "prepared/flagmega_main_program_52_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_52_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_54_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "77327eae0b848eb31cff3eec3c396cb4e47524cfb6c1d37ddeafac6ac333250e",
+        "source": "prepared/flagmega_main_program_54_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_54_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_56_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "dd199e3cd5e090ecc87936c146fbd0764196a210fe34cc3ee076ccf9cd2e3c0a",
+        "source": "prepared/flagmega_main_program_56_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_56_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_57.ttgir",
+        "primary": true,
+        "sha256": "d585e4ced3f8a63da94fa25d08bc851ea5d63739df1cbaf26b711c1006dc0640",
+        "source": "prepared/flagmega_main_program_57.ttgir",
+        "symbol": "flagmega_main_program_57",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_58_recurrent_0.ttgir",
+        "primary": true,
+        "sha256": "f39542cbe00f318a29aedb5d8e4b80f404ba00ab48b0451e7d39d83ee33d217c",
+        "source": "prepared/flagmega_main_program_58_recurrent_0.ttgir",
+        "symbol": "flagmega_main_program_58_recurrent_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_58_recurrent_0_norm.ttgir",
+        "primary": true,
+        "sha256": "5e07fdb48f02f699bb47b77310e31016e94534db90844d7da2a627118d2c0123",
+        "source": "prepared/flagmega_main_program_58_recurrent_0_norm.ttgir",
+        "symbol": "flagmega_main_program_58_recurrent_0_norm",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_58_recurrent_0_prep.ttgir",
+        "primary": true,
+        "sha256": "691a8ba2fff290dc9bc67009dd5ad910997ad9063c3fcc7315a015ddbb278d84",
+        "source": "prepared/flagmega_main_program_58_recurrent_0_prep.ttgir",
+        "symbol": "flagmega_main_program_58_recurrent_0_prep",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_59_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "1dfa299e0384c1a35e7b78020acc81d1e8d8fdd14c734693c6e51277b4dae404",
+        "source": "prepared/flagmega_main_program_59_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_59_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_60.ttgir",
+        "primary": true,
+        "sha256": "039a74cafd74413576ae361331bb0f8e975406e4867fc86a3dc84877b38b09a0",
+        "source": "prepared/flagmega_main_program_60.ttgir",
+        "symbol": "flagmega_main_program_60",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_61_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "71ef8468b08d2f61387723fd737c9c94f26750e62144586e34a7effca2393e52",
+        "source": "prepared/flagmega_main_program_61_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_61_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_63_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "daf696161e54a8988b413be9aee9fc54278920819682f940ea3019aee9b44174",
+        "source": "prepared/flagmega_main_program_63_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_63_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_65.ttgir",
+        "primary": true,
+        "sha256": "03d4b9574d0a3107e0cdcfaf43c14a46e7e26acd7734949c76cbe873fcbc4f36",
+        "source": "prepared/flagmega_main_program_65.ttgir",
+        "symbol": "flagmega_main_program_65",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_66_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "1c94362c286ecd0f6bf29eca85c1289b750a054675bb953b349bf6917fa49219",
+        "source": "prepared/flagmega_main_program_66_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_66_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_67.ttgir",
+        "primary": true,
+        "sha256": "da18233df61caefdd0a2063d7f3f1a67985195ac3550b5753794affc4a44496e",
+        "source": "prepared/flagmega_main_program_67.ttgir",
+        "symbol": "flagmega_main_program_67",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_68.ttgir",
+        "primary": true,
+        "sha256": "fb8db40cb7b1e9d195c67f0f493eea32d43602a67f3b8da37a405432e7b98609",
+        "source": "prepared/flagmega_main_program_68.ttgir",
+        "symbol": "flagmega_main_program_68",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_69.ttgir",
+        "primary": true,
+        "sha256": "fa293aa404431609aef5e670c8642a20f7e67d7a9574b000a3243591023a23d5",
+        "source": "prepared/flagmega_main_program_69.ttgir",
+        "symbol": "flagmega_main_program_69",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_6_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "4d0a528f2aa1eac66871c1345056252ef3f70686ea95750f167e878f87669dcc",
+        "source": "prepared/flagmega_main_program_6_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_6_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_7.ttgir",
+        "primary": true,
+        "sha256": "ae2573188337e066f89fef6de6caae12c58c3190bae17dd65dab6823c0a2a8d4",
+        "source": "prepared/flagmega_main_program_7.ttgir",
+        "symbol": "flagmega_main_program_7",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_70.ttgir",
+        "primary": true,
+        "sha256": "45061cb44f3b4e1832c68bae17a88b8fb9016d121402cf1eb3885071e9338cdd",
+        "source": "prepared/flagmega_main_program_70.ttgir",
+        "symbol": "flagmega_main_program_70",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_71_inject_0.ttgir",
+        "primary": true,
+        "sha256": "abdb0d251cc792c62a0118ec8de568ce7c3e47823a5024a5fc55641047cf7f06",
+        "source": "prepared/flagmega_main_program_71_inject_0.ttgir",
+        "symbol": "flagmega_main_program_71_inject_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_72.ttgir",
+        "primary": true,
+        "sha256": "54dc28bebf871cbadb8bfc166740e9b918a65053e892905fb8d3f1f567991d96",
+        "source": "prepared/flagmega_main_program_72.ttgir",
+        "symbol": "flagmega_main_program_72",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_73_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "2f65f79e7e9b18e9a4771cfcc09a1e17c1a87f48d44778a3b657fd58ccdcee2e",
+        "source": "prepared/flagmega_main_program_73_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_73_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_75_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "fc403e8dcbe5f746bb947c5b903f4c5a93ab4accd64f1d58db2d423adf0045ed",
+        "source": "prepared/flagmega_main_program_75_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_75_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_77.ttgir",
+        "primary": true,
+        "sha256": "9d378e29df0a5de2a16dfaead7a824d684bb5adabfcadfd27bb70c55a30fca57",
+        "source": "prepared/flagmega_main_program_77.ttgir",
+        "symbol": "flagmega_main_program_77",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_77_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "f53cb38c0a7acbc9e0f939899f5d6dc828642bbf053b90598ce5178e7561a721",
+        "source": "prepared/flagmega_main_program_77_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_77_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_77_gemv_3.ttgir",
+        "primary": true,
+        "sha256": "1ad147d8e2c868b50aedd340317372e3a492bf5fa1a5dfabfd209f279f9963f9",
+        "source": "prepared/flagmega_main_program_77_gemv_3.ttgir",
+        "symbol": "flagmega_main_program_77_gemv_3",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_77_part_1.ttgir",
+        "primary": true,
+        "sha256": "1ab46f4db9779d089fde5958f7682c6d80157f7086b516ed0a9a8b8d38bab954",
+        "source": "prepared/flagmega_main_program_77_part_1.ttgir",
+        "symbol": "flagmega_main_program_77_part_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_78_qsa_0.ttgir",
+        "primary": true,
+        "sha256": "debcb338dee7e35bd415f4f7420917193768de9c3ae6c524be9bcc36d83314a1",
+        "source": "prepared/flagmega_main_program_78_qsa_0.ttgir",
+        "symbol": "flagmega_main_program_78_qsa_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_78_qsa_0_score.ttgir",
+        "primary": true,
+        "sha256": "3c49f83e811c810f3ac9b41d8b1ebc2b86088aeb119d22b0c87143bf3a718c31",
+        "source": "prepared/flagmega_main_program_78_qsa_0_score.ttgir",
+        "symbol": "flagmega_main_program_78_qsa_0_score",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_79.ttgir",
+        "primary": true,
+        "sha256": "97b5a047f3e667fb58cc354509d4e6f24a81a6c32929985ceab05150873a7e2c",
+        "source": "prepared/flagmega_main_program_79.ttgir",
+        "symbol": "flagmega_main_program_79",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_79_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "e8587cf9b6e109e5596e626eca5e1e35c2c73bfd7535069aa49a1bbc290ddc7c",
+        "source": "prepared/flagmega_main_program_79_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_79_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_79_gemv_6.ttgir",
+        "primary": true,
+        "sha256": "3b5cec6ac72e0ae883bc465c4726081e7c518d4d5b467162a19f49c4d8e6e89d",
+        "source": "prepared/flagmega_main_program_79_gemv_6.ttgir",
+        "symbol": "flagmega_main_program_79_gemv_6",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_79_part_1.ttgir",
+        "primary": true,
+        "sha256": "709dfeee98f59b110233fb03ad4791c025a6d63f80662fabd8bc8ad3e97357a9",
+        "source": "prepared/flagmega_main_program_79_part_1.ttgir",
+        "symbol": "flagmega_main_program_79_part_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_80_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "71aba7cabf0989430916296ca7aad043446fcb11a3920bdf2b09c573adab26a6",
+        "source": "prepared/flagmega_main_program_80_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_80_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_81_gqa_split_kv_1.ttgir",
+        "primary": true,
+        "sha256": "1c973cc431b6798ab8c623bb666b675e4c9eb1fc236926b80ade3595865fc185",
+        "source": "prepared/flagmega_main_program_81_gqa_split_kv_1.ttgir",
+        "symbol": "flagmega_main_program_81_gqa_split_kv_1",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_81_gqa_split_kv_1_partial.ttgir",
+        "primary": true,
+        "sha256": "4a80b6ea3c82ca7963ff9b955133407b7e6f026fff13d7a1c49d0b4d27ae1087",
+        "source": "prepared/flagmega_main_program_81_gqa_split_kv_1_partial.ttgir",
+        "symbol": "flagmega_main_program_81_gqa_split_kv_1_partial",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_81_rms_norm_rope_0.ttgir",
+        "primary": true,
+        "sha256": "8d807e30cb31ea2061afbfe9f5d133dbfc6472099b0dc16b3c40737059fb3bdb",
+        "source": "prepared/flagmega_main_program_81_rms_norm_rope_0.ttgir",
+        "symbol": "flagmega_main_program_81_rms_norm_rope_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_82_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "d680059f2c16ac047b425ead88f40b8d9ea9d125884c09a76022cd0981270cef",
+        "source": "prepared/flagmega_main_program_82_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_82_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_83.ttgir",
+        "primary": true,
+        "sha256": "5165b1d7be34ded469249a1d65adbeb047b62f544c58e6f6a37b43074b6e563a",
+        "source": "prepared/flagmega_main_program_83.ttgir",
+        "symbol": "flagmega_main_program_83",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_84_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "5fe85a53d16cc3b4a9ef1158ce787084111f2049a41574d46e4777165e94e5cd",
+        "source": "prepared/flagmega_main_program_84_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_84_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_86_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "178712155a82eb8b623d1d840b55df6ca589402491cba2d9c9bf1a9760a2a219",
+        "source": "prepared/flagmega_main_program_86_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_86_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_88.ttgir",
+        "primary": true,
+        "sha256": "09549e4a2c5947b14ededd0327cbb36e66a5debf11e6d1be4980a17d8bff9198",
+        "source": "prepared/flagmega_main_program_88.ttgir",
+        "symbol": "flagmega_main_program_88",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_89_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "81db4fd31b90e05f66eb4f24b7c8c92d94215197d93e841925b3209c6a3c0fc2",
+        "source": "prepared/flagmega_main_program_89_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_89_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_8_recurrent_0.ttgir",
+        "primary": true,
+        "sha256": "581d0eb8bb76a7c0a9b3e6805c1c1e716cbc49295db250654ff76cb5c3d6019f",
+        "source": "prepared/flagmega_main_program_8_recurrent_0.ttgir",
+        "symbol": "flagmega_main_program_8_recurrent_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_8_recurrent_0_norm.ttgir",
+        "primary": true,
+        "sha256": "33bd43a4f587746521b5191db53a7ef553e8de8ae1c0739716be96b4b4243fcf",
+        "source": "prepared/flagmega_main_program_8_recurrent_0_norm.ttgir",
+        "symbol": "flagmega_main_program_8_recurrent_0_norm",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_8_recurrent_0_prep.ttgir",
+        "primary": true,
+        "sha256": "1127599e5e919305814864c143be0ccc57f4f845be8a1c85f33d0a44d67f372f",
+        "source": "prepared/flagmega_main_program_8_recurrent_0_prep.ttgir",
+        "symbol": "flagmega_main_program_8_recurrent_0_prep",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_90.ttgir",
+        "primary": true,
+        "sha256": "ec0907d12300fd990f081d090ecfd58f2d479bf3d62bfe6e7700669e30a6b75c",
+        "source": "prepared/flagmega_main_program_90.ttgir",
+        "symbol": "flagmega_main_program_90",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 1,
+        "path": "flagmega_main_program_91.ttgir",
+        "primary": true,
+        "sha256": "729dace8d9c774899cf80f94e73e4535ff9190c40fefb910280593d6f7afe905",
+        "source": "prepared/flagmega_main_program_91.ttgir",
+        "symbol": "flagmega_main_program_91",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_92.ttgir",
+        "primary": true,
+        "sha256": "1dc2941cc52fac2be01ee5bc82ff150bf22d736f85a695a9782fa1d66525edd4",
+        "source": "prepared/flagmega_main_program_92.ttgir",
+        "symbol": "flagmega_main_program_92",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_93.ttgir",
+        "primary": true,
+        "sha256": "4c9cccd4d83babdc062d226ab75f069df1e36360f903261cd0bc444494eefd05",
+        "source": "prepared/flagmega_main_program_93.ttgir",
+        "symbol": "flagmega_main_program_93",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_94_inject_0.ttgir",
+        "primary": true,
+        "sha256": "dddec27d9cd3e2ebcf94346f9bf32166e1d2334f65c414e948f91cf5e1a93561",
+        "source": "prepared/flagmega_main_program_94_inject_0.ttgir",
+        "symbol": "flagmega_main_program_94_inject_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 8,
+        "path": "flagmega_main_program_95.ttgir",
+        "primary": true,
+        "sha256": "8a17443fd2632c086b4e74d13eb2fd31d2acc2ddf4510fe69562f8f345e32d4c",
+        "source": "prepared/flagmega_main_program_95.ttgir",
+        "symbol": "flagmega_main_program_95",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_96_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "d9dc391b7eb87b835fb16dbadafcb3292a71bcdbf1954509831250dc9d1f5f95",
+        "source": "prepared/flagmega_main_program_96_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_96_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 4,
+        "path": "flagmega_main_program_98_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "2cd3725e4eace94a2f90a643bf557659d4f65934ad9da1d0a950866fb8e1c1b6",
+        "source": "prepared/flagmega_main_program_98_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_98_gemv_0",
+        "target": "cuda:90"
+      },
+      {
+        "kind": "ttgir",
+        "num_warps": 16,
+        "path": "flagmega_main_program_9_gemv_0.ttgir",
+        "primary": true,
+        "sha256": "06fb0ce85c2bd953863a545856227ac3ddde87f8e7e12b63ece69b3e7276821d",
+        "source": "prepared/flagmega_main_program_9_gemv_0.ttgir",
+        "symbol": "flagmega_main_program_9_gemv_0",
+        "target": "cuda:90"
+      }
+    ],
+    "manifest_sha256": "26aa8ea8dc4b9911446c8b91f78adc42b1062a1f736efe39b492411a7ea78869",
+    "schema": "flagmega.ttgir-evidence/v1",
+    "target": "nvidia-sm90",
+    "triton_target": "cuda:90"
+  },
+  "warmup": 4
+}

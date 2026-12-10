@@ -1,13 +1,5 @@
-__pycache__/
-**/__pycache__/
 /.local
-
-# Legacy run directories kept intact while active jobs hold paths in run.json;
-# all new caches and trial artifacts live under /.local/, and only curated
-# example scripts, published figures/, and curated reviewable artifacts are tracked.
-/optimize/
-/briefs/
-/plans/
-/artifacts/.flagmega-rdata-cache/
-/artifacts/iq4-decode-*/
-/artifacts/**/assets/*.bin
+**/assets/*.bin
+.flagmega-rdata-cache/
+__pycache__/
+*.pyc

@@ -1,0 +1,4348 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/artifacts/iq4-decode-g005-integrated",
+    "sha256": "26aa8ea8dc4b9911446c8b91f78adc42b1062a1f736efe39b492411a7ea78869"
+  },
+  "clock": {
+    "resolution_ns": 500,
+    "source": "CUDA events on NVIDIA H800"
+  },
+  "created_at": "2026-12-10T13:56:47.326296Z",
+  "device": {
+    "capability": "9.0",
+    "cuda": "12.8",
+    "model": "NVIDIA H800",
+    "torch": "2.10.0+cu128",
+    "triton": "3.6.0",
+    "uuid": "73c1a37e-d3c0-dc24-b81d-6a5563ebe677"
+  },
+  "launches": [
+    {
+      "end_ns": 131456,
+      "name": "flagmega_main_program_0",
+      "start_ns": 0
+    },
+    {
+      "end_ns": 241376,
+      "name": "flagmega_main_program_1",
+      "start_ns": 189440
+    },
+    {
+      "end_ns": 316608,
+      "name": "flagmega_main_program_2_gemv_0",
+      "start_ns": 276480
+    },
+    {
+      "end_ns": 388032,
+      "name": "flagmega_main_program_4_gemv_0",
+      "start_ns": 349888
+    },
+    {
+      "end_ns": 455136,
+      "name": "flagmega_main_program_6_gemv_0",
+      "start_ns": 419680
+    },
+    {
+      "end_ns": 524448,
+      "name": "flagmega_main_program_7",
+      "start_ns": 486272
+    },
+    {
+      "end_ns": 591104,
+      "name": "flagmega_main_program_8_recurrent_0_prep",
+      "start_ns": 554816
+    },
+    {
+      "end_ns": 656288,
+      "name": "flagmega_main_program_8_recurrent_0",
+      "start_ns": 621600
+    },
+    {
+      "end_ns": 722944,
+      "name": "flagmega_main_program_8_recurrent_0_norm",
+      "start_ns": 686720
+    },
+    {
+      "end_ns": 790080,
+      "name": "flagmega_main_program_9_gemv_0",
+      "start_ns": 753120
+    },
+    {
+      "end_ns": 855744,
+      "name": "flagmega_main_program_10",
+      "start_ns": 820032
+    },
+    {
+      "end_ns": 921568,
+      "name": "flagmega_main_program_11_gemv_0",
+      "start_ns": 886880
+    },
+    {
+      "end_ns": 986848,
+      "name": "flagmega_main_program_13_gemv_0",
+      "start_ns": 951744
+    },
+    {
+      "end_ns": 1052288,
+      "name": "flagmega_main_program_15",
+      "start_ns": 1017024
+    },
+    {
+      "end_ns": 1116800,
+      "name": "flagmega_main_program_16_gemv_0",
+      "start_ns": 1081408
+    },
+    {
+      "end_ns": 1182560,
+      "name": "flagmega_main_program_17",
+      "start_ns": 1146752
+    },
+    {
+      "end_ns": 1246752,
+      "name": "flagmega_main_program_18",
+      "start_ns": 1212096
+    },
+    {
+      "end_ns": 1312064,
+      "name": "flagmega_main_program_19",
+      "start_ns": 1276864
+    },
+    {
+      "end_ns": 1375584,
+      "name": "flagmega_main_program_20",
+      "start_ns": 1341792
+    },
+    {
+      "end_ns": 1439520,
+      "name": "flagmega_main_program_21_inject_0",
+      "start_ns": 1404736
+    },
+    {
+      "end_ns": 1514048,
+      "name": "flagmega_main_program_22",
+      "start_ns": 1459104
+    },
+    {
+      "end_ns": 1571200,
+      "name": "flagmega_main_program_23_gemv_0",
+      "start_ns": 1526944
+    },
+    {
+      "end_ns": 1631008,
+      "name": "flagmega_main_program_24",
+      "start_ns": 1588864
+    },
+    {
+      "end_ns": 1691008,
+      "name": "flagmega_main_program_25_gemv_0",
+      "start_ns": 1648864
+    },
+    {
+      "end_ns": 1752096,
+      "name": "flagmega_main_program_26",
+      "start_ns": 1708032
+    },
+    {
+      "end_ns": 1817376,
+      "name": "flagmega_main_program_27",
+      "start_ns": 1771040
+    },
+    {
+      "end_ns": 1884128,
+      "name": "flagmega_main_program_1",
+      "start_ns": 1850496
+    },
+    {
+      "end_ns": 1949120,
+      "name": "flagmega_main_program_2_gemv_0",
+      "start_ns": 1915520
+    },
+    {
+      "end_ns": 2012672,
+      "name": "flagmega_main_program_4_gemv_0",
+      "start_ns": 1979904
+    },
+    {
+      "end_ns": 2074880,
+      "name": "flagmega_main_program_6_gemv_0",
+      "start_ns": 2043072
+    },
+    {
+      "end_ns": 2137024,
+      "name": "flagmega_main_program_7",
+      "start_ns": 2104192
+    },
+    {
+      "end_ns": 2198016,
+      "name": "flagmega_main_program_8_recurrent_0_prep",
+      "start_ns": 2165664
+    },
+    {
+      "end_ns": 2276192,
+      "name": "flagmega_main_program_8_recurrent_0",
+      "start_ns": 2228320
+    },
+    {
+      "end_ns": 2340000,
+      "name": "flagmega_main_program_8_recurrent_0_norm",
+      "start_ns": 2306816
+    },
+    {
+      "end_ns": 2401888,
+      "name": "flagmega_main_program_9_gemv_0",
+      "start_ns": 2370304
+    },
+    {
+      "end_ns": 2463904,
+      "name": "flagmega_main_program_10",
+      "start_ns": 2432256
+    },
+    {
+      "end_ns": 2525696,
+      "name": "flagmega_main_program_11_gemv_0",
+      "start_ns": 2494240
+    },
+    {
+      "end_ns": 2585856,
+      "name": "flagmega_main_program_13_gemv_0",
+      "start_ns": 2556032
+    },
+    {
+      "end_ns": 2646784,
+      "name": "flagmega_main_program_15",
+      "start_ns": 2616576
+    },
+    {
+      "end_ns": 2707456,
+      "name": "flagmega_main_program_16_gemv_0",
+      "start_ns": 2676448
+    },
+    {
+      "end_ns": 2768224,
+      "name": "flagmega_main_program_17",
+      "start_ns": 2737152
+    },
+    {
+      "end_ns": 2830208,
+      "name": "flagmega_main_program_18",
+      "start_ns": 2798368
+    },
+    {
+      "end_ns": 2891616,
+      "name": "flagmega_main_program_19",
+      "start_ns": 2859328
+    },
+    {
+      "end_ns": 2953024,
+      "name": "flagmega_main_program_20",
+      "start_ns": 2921792
+    },
+    {
+      "end_ns": 3012448,
+      "name": "flagmega_main_program_21_inject_0",
+      "start_ns": 2982144
+    },
+    {
+      "end_ns": 3072736,
+      "name": "flagmega_main_program_1",
+      "start_ns": 3041568
+    },
+    {
+      "end_ns": 3132416,
+      "name": "flagmega_main_program_2_gemv_0",
+      "start_ns": 3102432
+    },
+    {
+      "end_ns": 3194368,
+      "name": "flagmega_main_program_4_gemv_0",
+      "start_ns": 3162144
+    },
+    {
+      "end_ns": 3254624,
+      "name": "flagmega_main_program_6_gemv_0",
+      "start_ns": 3223904
+    },
+    {
+      "end_ns": 3322400,
+      "name": "flagmega_main_program_7",
+      "start_ns": 3291072
+    },
+    {
+      "end_ns": 3384928,
+      "name": "flagmega_main_program_8_recurrent_0_prep",
+      "start_ns": 3353120
+    },
+    {
+      "end_ns": 3448448,
+      "name": "flagmega_main_program_8_recurrent_0",
+      "start_ns": 3415488
+    },
+    {
+      "end_ns": 3509952,
+      "name": "flagmega_main_program_8_recurrent_0_norm",
+      "start_ns": 3478112
+    },
+    {
+      "end_ns": 3571488,
+      "name": "flagmega_main_program_9_gemv_0",
+      "start_ns": 3540704
+    },
+    {
+      "end_ns": 3631008,
+      "name": "flagmega_main_program_10",
+      "start_ns": 3600768
+    },
+    {
+      "end_ns": 3691424,
+      "name": "flagmega_main_program_11_gemv_0",
+      "start_ns": 3660896
+    },
+    {
+      "end_ns": 3752384,
+      "name": "flagmega_main_program_13_gemv_0",
+      "start_ns": 3722208
+    },
+    {
+      "end_ns": 3813088,
+      "name": "flagmega_main_program_15",
+      "start_ns": 3782112
+    },
+    {
+      "end_ns": 3872448,
+      "name": "flagmega_main_program_16_gemv_0",
+      "start_ns": 3842400
+    },
+    {
+      "end_ns": 3935360,
+      "name": "flagmega_main_program_17",
+      "start_ns": 3903168
+    },
+    {
+      "end_ns": 3996832,
+      "name": "flagmega_main_program_18",
+      "start_ns": 3965696
+    },
+    {
+      "end_ns": 4062816,
+      "name": "flagmega_main_program_19",
+      "start_ns": 4028128
+    },
+    {
+      "end_ns": 4123360,
+      "name": "flagmega_main_program_20",
+      "start_ns": 4092064
+    },
+    {
+      "end_ns": 4186336,
+      "name": "flagmega_main_program_21_inject_0",
+      "start_ns": 4154912
+    },
+    {
+      "end_ns": 4307360,
+      "name": "flagmega_main_program_28",
+      "start_ns": 4259360
+    },
+    {
+      "end_ns": 4423136,
+      "name": "flagmega_main_program_29_gemv_0",
+      "start_ns": 4381568
+    },
+    {
+      "end_ns": 4536736,
+      "name": "flagmega_main_program_31_gemv_0",
+      "start_ns": 4494496
+    },
+    {
+      "end_ns": 4649152,
+      "name": "flagmega_main_program_33_gemv_0",
+      "start_ns": 4606880
+    },
+    {
+      "end_ns": 4758688,
+      "name": "flagmega_main_program_33_part_1",
+      "start_ns": 4718272
+    },
+    {
+      "end_ns": 4869024,
+      "name": "flagmega_main_program_33_gemv_3",
+      "start_ns": 4828832
+    },
+    {
+      "end_ns": 4978592,
+      "name": "flagmega_main_program_33",
+      "start_ns": 4938656
+    },
+    {
+      "end_ns": 5092480,
+      "name": "flagmega_main_program_34_qsa_0_score",
+      "start_ns": 5049664
+    },
+    {
+      "end_ns": 5201728,
+      "name": "flagmega_main_program_34_qsa_0",
+      "start_ns": 5161664
+    },
+    {
+      "end_ns": 5312512,
+      "name": "flagmega_main_program_35_gemv_0",
+      "start_ns": 5272384
+    },
+    {
+      "end_ns": 5419488,
+      "name": "flagmega_main_program_35_part_1",
+      "start_ns": 5380800
+    },
+    {
+      "end_ns": 5528288,
+      "name": "flagmega_main_program_35_gemv_6",
+      "start_ns": 5488288
+    },
+    {
+      "end_ns": 5635040,
+      "name": "flagmega_main_program_35",
+      "start_ns": 5594592
+    },
+    {
+      "end_ns": 5743264,
+      "name": "flagmega_main_program_36_gemv_0",
+      "start_ns": 5703616
+    },
+    {
+      "end_ns": 5850112,
+      "name": "flagmega_main_program_37_rms_norm_rope_0",
+      "start_ns": 5809984
+    },
+    {
+      "end_ns": 5959296,
+      "name": "flagmega_main_program_37_gqa_split_kv_1_partial",
+      "start_ns": 5918112
+    },
+    {
+      "end_ns": 6067584,
+      "name": "flagmega_main_program_37_gqa_split_kv_1",
+      "start_ns": 6027072
+    },
+    {
+      "end_ns": 6174880,
+      "name": "flagmega_main_program_38_gemv_0",
+      "start_ns": 6135104
+    },
+    {
+      "end_ns": 6284064,
+      "name": "flagmega_main_program_39",
+      "start_ns": 6243584
+    },
+    {
+      "end_ns": 6391136,
+      "name": "flagmega_main_program_40_gemv_0",
+      "start_ns": 6351648
+    },
+    {
+      "end_ns": 6495424,
+      "name": "flagmega_main_program_42_gemv_0",
+      "start_ns": 6456480
+    },
+    {
+      "end_ns": 6601472,
+      "name": "flagmega_main_program_44",
+      "start_ns": 6562624
+    },
+    {
+      "end_ns": 6707904,
+      "name": "flagmega_main_program_45_gemv_0",
+      "start_ns": 6668448
+    },
+    {
+      "end_ns": 6816320,
+      "name": "flagmega_main_program_46",
+      "start_ns": 6775520
+    },
+    {
+      "end_ns": 6922496,
+      "name": "flagmega_main_program_47",
+      "start_ns": 6882464
+    },
+    {
+      "end_ns": 7028000,
+      "name": "flagmega_main_program_48",
+      "start_ns": 6988640
+    },
+    {
+      "end_ns": 7136000,
+      "name": "flagmega_main_program_49",
+      "start_ns": 7094848
+    },
+    {
+      "end_ns": 7241120,
+      "name": "flagmega_main_program_50_inject_0",
+      "start_ns": 7201888
+    },
+    {
+      "end_ns": 7311456,
+      "name": "flagmega_main_program_1",
+      "start_ns": 7272320
+    },
+    {
+      "end_ns": 7376064,
+      "name": "flagmega_main_program_2_gemv_0",
+      "start_ns": 7343296
+    },
+    {
+      "end_ns": 7438176,
+      "name": "flagmega_main_program_4_gemv_0",
+      "start_ns": 7405440
+    },
+    {
+      "end_ns": 7500960,
+      "name": "flagmega_main_program_6_gemv_0",
+      "start_ns": 7467744
+    },
+    {
+      "end_ns": 7562336,
+      "name": "flagmega_main_program_7",
+      "start_ns": 7530848
+    },
+    {
+      "end_ns": 7624960,
+      "name": "flagmega_main_program_8_recurrent_0_prep",
+      "start_ns": 7592288
+    },
+    {
+      "end_ns": 7685440,
+      "name": "flagmega_main_program_8_recurrent_0",
+      "start_ns": 7654464
+    },
+    {
+      "end_ns": 7746976,
+      "name": "flagmega_main_program_8_recurrent_0_norm",
+      "start_ns": 7715136
+    },
+    {
+      "end_ns": 7806336,
+      "name": "flagmega_main_program_9_gemv_0",
+      "start_ns": 7774976
+    },
+    {
+      "end_ns": 7866528,
+      "name": "flagmega_main_program_10",
+      "start_ns": 7835552
+    },
+    {
+      "end_ns": 7927040,
+      "name": "flagmega_main_program_11_gemv_0",
+      "start_ns": 7895648
+    },
+    {
+      "end_ns": 7987424,
+      "name": "flagmega_main_program_13_gemv_0",
+      "start_ns": 7955744
+    },
+    {
+      "end_ns": 8046688,
+      "name": "flagmega_main_program_15",
+      "start_ns": 8016384
+    },
+    {
+      "end_ns": 8105984,
+      "name": "flagmega_main_program_16_gemv_0",
+      "start_ns": 8076352
+    },
+    {
+      "end_ns": 8165728,
+      "name": "flagmega_main_program_17",
+      "start_ns": 8135040
+    },
+    {
+      "end_ns": 8224224,
+      "name": "flagmega_main_program_18",
+      "start_ns": 8194784
+    },
+    {
+      "end_ns": 8283264,
+      "name": "flagmega_main_program_19",
+      "start_ns": 8253280
+    },
+    {
+      "end_ns": 8344320,
+      "name": "flagmega_main_program_20",
+      "start_ns": 8313664
+    },
+    {
+      "end_ns": 8405088,
+      "name": "flagmega_main_program_21_inject_0",
+      "start_ns": 8373696
+    },
+    {
+      "end_ns": 8467328,
+      "name": "flagmega_main_program_51",
+      "start_ns": 8433696
+    },
+    {
+      "end_ns": 8528768,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 8496608
+    },
+    {
+      "end_ns": 8588704,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 8557408
+    },
+    {
+      "end_ns": 8650048,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 8617152
+    },
+    {
+      "end_ns": 8713248,
+      "name": "flagmega_main_program_57",
+      "start_ns": 8678944
+    },
+    {
+      "end_ns": 8776192,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 8741888
+    },
+    {
+      "end_ns": 8837952,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 8805440
+    },
+    {
+      "end_ns": 8898496,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 8866560
+    },
+    {
+      "end_ns": 8961312,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 8928288
+    },
+    {
+      "end_ns": 9021376,
+      "name": "flagmega_main_program_60",
+      "start_ns": 8989536
+    },
+    {
+      "end_ns": 9083872,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 9050560
+    },
+    {
+      "end_ns": 9145920,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 9113376
+    },
+    {
+      "end_ns": 9208256,
+      "name": "flagmega_main_program_65",
+      "start_ns": 9174976
+    },
+    {
+      "end_ns": 9269472,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 9236960
+    },
+    {
+      "end_ns": 9329536,
+      "name": "flagmega_main_program_67",
+      "start_ns": 9297472
+    },
+    {
+      "end_ns": 9391680,
+      "name": "flagmega_main_program_68",
+      "start_ns": 9358880
+    },
+    {
+      "end_ns": 9454464,
+      "name": "flagmega_main_program_69",
+      "start_ns": 9422080
+    },
+    {
+      "end_ns": 9516384,
+      "name": "flagmega_main_program_70",
+      "start_ns": 9483424
+    },
+    {
+      "end_ns": 9578560,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 9546752
+    },
+    {
+      "end_ns": 9638528,
+      "name": "flagmega_main_program_51",
+      "start_ns": 9607584
+    },
+    {
+      "end_ns": 9698144,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 9667104
+    },
+    {
+      "end_ns": 9758752,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 9727776
+    },
+    {
+      "end_ns": 9819872,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 9788416
+    },
+    {
+      "end_ns": 9879520,
+      "name": "flagmega_main_program_57",
+      "start_ns": 9848800
+    },
+    {
+      "end_ns": 9939008,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 9908192
+    },
+    {
+      "end_ns": 9998336,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 9968160
+    },
+    {
+      "end_ns": 10057408,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 10027328
+    },
+    {
+      "end_ns": 10116320,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 10086144
+    },
+    {
+      "end_ns": 10174272,
+      "name": "flagmega_main_program_60",
+      "start_ns": 10144384
+    },
+    {
+      "end_ns": 10231968,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 10202688
+    },
+    {
+      "end_ns": 10290688,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 10260736
+    },
+    {
+      "end_ns": 10348928,
+      "name": "flagmega_main_program_65",
+      "start_ns": 10319552
+    },
+    {
+      "end_ns": 10409504,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 10378528
+    },
+    {
+      "end_ns": 10467232,
+      "name": "flagmega_main_program_67",
+      "start_ns": 10437408
+    },
+    {
+      "end_ns": 10524480,
+      "name": "flagmega_main_program_68",
+      "start_ns": 10495488
+    },
+    {
+      "end_ns": 10581888,
+      "name": "flagmega_main_program_69",
+      "start_ns": 10552480
+    },
+    {
+      "end_ns": 10641632,
+      "name": "flagmega_main_program_70",
+      "start_ns": 10610240
+    },
+    {
+      "end_ns": 10700736,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 10670560
+    },
+    {
+      "end_ns": 10815520,
+      "name": "flagmega_main_program_72",
+      "start_ns": 10769856
+    },
+    {
+      "end_ns": 10923648,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 10882592
+    },
+    {
+      "end_ns": 11031264,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 10990080
+    },
+    {
+      "end_ns": 11140000,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 11098880
+    },
+    {
+      "end_ns": 11247840,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 11207392
+    },
+    {
+      "end_ns": 11378176,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 11337888
+    },
+    {
+      "end_ns": 11486944,
+      "name": "flagmega_main_program_77",
+      "start_ns": 11445760
+    },
+    {
+      "end_ns": 11592928,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 11553984
+    },
+    {
+      "end_ns": 11699232,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 11659968
+    },
+    {
+      "end_ns": 11804288,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 11765728
+    },
+    {
+      "end_ns": 11907840,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 11869728
+    },
+    {
+      "end_ns": 12013824,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 11973440
+    },
+    {
+      "end_ns": 12119520,
+      "name": "flagmega_main_program_79",
+      "start_ns": 12080352
+    },
+    {
+      "end_ns": 12223424,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 12185152
+    },
+    {
+      "end_ns": 12328032,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 12289568
+    },
+    {
+      "end_ns": 12432448,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 12393344
+    },
+    {
+      "end_ns": 12536320,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 12497920
+    },
+    {
+      "end_ns": 12643104,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 12603520
+    },
+    {
+      "end_ns": 12750176,
+      "name": "flagmega_main_program_83",
+      "start_ns": 12709952
+    },
+    {
+      "end_ns": 12855168,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 12816800
+    },
+    {
+      "end_ns": 12960192,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 12920704
+    },
+    {
+      "end_ns": 13063968,
+      "name": "flagmega_main_program_88",
+      "start_ns": 13025696
+    },
+    {
+      "end_ns": 13170464,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 13131264
+    },
+    {
+      "end_ns": 13277120,
+      "name": "flagmega_main_program_90",
+      "start_ns": 13237568
+    },
+    {
+      "end_ns": 13384288,
+      "name": "flagmega_main_program_91",
+      "start_ns": 13344704
+    },
+    {
+      "end_ns": 13490496,
+      "name": "flagmega_main_program_92",
+      "start_ns": 13450240
+    },
+    {
+      "end_ns": 13603072,
+      "name": "flagmega_main_program_93",
+      "start_ns": 13559296
+    },
+    {
+      "end_ns": 13713056,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 13671744
+    },
+    {
+      "end_ns": 13781536,
+      "name": "flagmega_main_program_51",
+      "start_ns": 13746112
+    },
+    {
+      "end_ns": 13846144,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 13812288
+    },
+    {
+      "end_ns": 13910368,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 13877792
+    },
+    {
+      "end_ns": 13973344,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 13940672
+    },
+    {
+      "end_ns": 14034656,
+      "name": "flagmega_main_program_57",
+      "start_ns": 14004032
+    },
+    {
+      "end_ns": 14096320,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 14065056
+    },
+    {
+      "end_ns": 14158080,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 14125824
+    },
+    {
+      "end_ns": 14220416,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 14188384
+    },
+    {
+      "end_ns": 14282400,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 14250080
+    },
+    {
+      "end_ns": 14344160,
+      "name": "flagmega_main_program_60",
+      "start_ns": 14311904
+    },
+    {
+      "end_ns": 14405920,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 14374048
+    },
+    {
+      "end_ns": 14467136,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 14436256
+    },
+    {
+      "end_ns": 14529184,
+      "name": "flagmega_main_program_65",
+      "start_ns": 14496928
+    },
+    {
+      "end_ns": 14591328,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 14560352
+    },
+    {
+      "end_ns": 14650496,
+      "name": "flagmega_main_program_67",
+      "start_ns": 14620768
+    },
+    {
+      "end_ns": 14707904,
+      "name": "flagmega_main_program_68",
+      "start_ns": 14677952
+    },
+    {
+      "end_ns": 14764160,
+      "name": "flagmega_main_program_69",
+      "start_ns": 14735264
+    },
+    {
+      "end_ns": 14820544,
+      "name": "flagmega_main_program_70",
+      "start_ns": 14790912
+    },
+    {
+      "end_ns": 14881184,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 14849312
+    },
+    {
+      "end_ns": 14941152,
+      "name": "flagmega_main_program_51",
+      "start_ns": 14909280
+    },
+    {
+      "end_ns": 15001440,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 14971456
+    },
+    {
+      "end_ns": 15061504,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 15030560
+    },
+    {
+      "end_ns": 15122944,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 15091296
+    },
+    {
+      "end_ns": 15183200,
+      "name": "flagmega_main_program_57",
+      "start_ns": 15152544
+    },
+    {
+      "end_ns": 15244672,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 15214304
+    },
+    {
+      "end_ns": 15318176,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 15274560
+    },
+    {
+      "end_ns": 15379040,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 15347520
+    },
+    {
+      "end_ns": 15437920,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 15407840
+    },
+    {
+      "end_ns": 15498400,
+      "name": "flagmega_main_program_60",
+      "start_ns": 15467584
+    },
+    {
+      "end_ns": 15558240,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 15526624
+    },
+    {
+      "end_ns": 15617504,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 15587104
+    },
+    {
+      "end_ns": 15677504,
+      "name": "flagmega_main_program_65",
+      "start_ns": 15646688
+    },
+    {
+      "end_ns": 15735840,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 15705759
+    },
+    {
+      "end_ns": 15795489,
+      "name": "flagmega_main_program_67",
+      "start_ns": 15764321
+    },
+    {
+      "end_ns": 15855520,
+      "name": "flagmega_main_program_68",
+      "start_ns": 15824385
+    },
+    {
+      "end_ns": 15915039,
+      "name": "flagmega_main_program_69",
+      "start_ns": 15884607
+    },
+    {
+      "end_ns": 15973951,
+      "name": "flagmega_main_program_70",
+      "start_ns": 15942751
+    },
+    {
+      "end_ns": 16033568,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 16003073
+    },
+    {
+      "end_ns": 16092224,
+      "name": "flagmega_main_program_51",
+      "start_ns": 16062559
+    },
+    {
+      "end_ns": 16153441,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 16121920
+    },
+    {
+      "end_ns": 16212128,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 16181984
+    },
+    {
+      "end_ns": 16272415,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 16240769
+    },
+    {
+      "end_ns": 16330816,
+      "name": "flagmega_main_program_57",
+      "start_ns": 16301056
+    },
+    {
+      "end_ns": 16390560,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 16359680
+    },
+    {
+      "end_ns": 16450527,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 16419968
+    },
+    {
+      "end_ns": 16509216,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 16479136
+    },
+    {
+      "end_ns": 16570784,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 16538529
+    },
+    {
+      "end_ns": 16630207,
+      "name": "flagmega_main_program_60",
+      "start_ns": 16599936
+    },
+    {
+      "end_ns": 16689247,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 16658400
+    },
+    {
+      "end_ns": 16747233,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 16717152
+    },
+    {
+      "end_ns": 16806591,
+      "name": "flagmega_main_program_65",
+      "start_ns": 16775744
+    },
+    {
+      "end_ns": 16865952,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 16835615
+    },
+    {
+      "end_ns": 16926815,
+      "name": "flagmega_main_program_67",
+      "start_ns": 16895872
+    },
+    {
+      "end_ns": 16986143,
+      "name": "flagmega_main_program_68",
+      "start_ns": 16955712
+    },
+    {
+      "end_ns": 17044319,
+      "name": "flagmega_main_program_69",
+      "start_ns": 17014561
+    },
+    {
+      "end_ns": 17102080,
+      "name": "flagmega_main_program_70",
+      "start_ns": 17072479
+    },
+    {
+      "end_ns": 17162432,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 17131680
+    },
+    {
+      "end_ns": 17269632,
+      "name": "flagmega_main_program_72",
+      "start_ns": 17229408
+    },
+    {
+      "end_ns": 17376160,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 17337441
+    },
+    {
+      "end_ns": 17481056,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 17443615
+    },
+    {
+      "end_ns": 17586369,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 17548384
+    },
+    {
+      "end_ns": 17691424,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 17653153
+    },
+    {
+      "end_ns": 17795937,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 17757408
+    },
+    {
+      "end_ns": 17899391,
+      "name": "flagmega_main_program_77",
+      "start_ns": 17862528
+    },
+    {
+      "end_ns": 18004992,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 17967392
+    },
+    {
+      "end_ns": 18108832,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 18070528
+    },
+    {
+      "end_ns": 18213984,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 18175841
+    },
+    {
+      "end_ns": 18317568,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 18280001
+    },
+    {
+      "end_ns": 18421728,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 18383648
+    },
+    {
+      "end_ns": 18526304,
+      "name": "flagmega_main_program_79",
+      "start_ns": 18487808
+    },
+    {
+      "end_ns": 18630367,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 18592833
+    },
+    {
+      "end_ns": 18734305,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 18696833
+    },
+    {
+      "end_ns": 18838848,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 18800896
+    },
+    {
+      "end_ns": 18942688,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 18905216
+    },
+    {
+      "end_ns": 19050207,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 19010657
+    },
+    {
+      "end_ns": 19153088,
+      "name": "flagmega_main_program_83",
+      "start_ns": 19116064
+    },
+    {
+      "end_ns": 19256512,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 19219551
+    },
+    {
+      "end_ns": 19365185,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 19327616
+    },
+    {
+      "end_ns": 19468928,
+      "name": "flagmega_main_program_88",
+      "start_ns": 19431904
+    },
+    {
+      "end_ns": 19574017,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 19535551
+    },
+    {
+      "end_ns": 19679552,
+      "name": "flagmega_main_program_90",
+      "start_ns": 19641184
+    },
+    {
+      "end_ns": 19784479,
+      "name": "flagmega_main_program_91",
+      "start_ns": 19745823
+    },
+    {
+      "end_ns": 19889792,
+      "name": "flagmega_main_program_92",
+      "start_ns": 19851168
+    },
+    {
+      "end_ns": 19994881,
+      "name": "flagmega_main_program_93",
+      "start_ns": 19955073
+    },
+    {
+      "end_ns": 20098528,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 20061279
+    },
+    {
+      "end_ns": 20163904,
+      "name": "flagmega_main_program_51",
+      "start_ns": 20131041
+    },
+    {
+      "end_ns": 20227265,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 20194880
+    },
+    {
+      "end_ns": 20287745,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 20256672
+    },
+    {
+      "end_ns": 20348000,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 20316736
+    },
+    {
+      "end_ns": 20408833,
+      "name": "flagmega_main_program_57",
+      "start_ns": 20377855
+    },
+    {
+      "end_ns": 20469696,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 20438528
+    },
+    {
+      "end_ns": 20529345,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 20498305
+    },
+    {
+      "end_ns": 20590048,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 20559073
+    },
+    {
+      "end_ns": 20651137,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 20618912
+    },
+    {
+      "end_ns": 20710432,
+      "name": "flagmega_main_program_60",
+      "start_ns": 20680256
+    },
+    {
+      "end_ns": 20770144,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 20739489
+    },
+    {
+      "end_ns": 20829727,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 20798720
+    },
+    {
+      "end_ns": 20889280,
+      "name": "flagmega_main_program_65",
+      "start_ns": 20859039
+    },
+    {
+      "end_ns": 20950367,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 20918881
+    },
+    {
+      "end_ns": 21009983,
+      "name": "flagmega_main_program_67",
+      "start_ns": 20979168
+    },
+    {
+      "end_ns": 21068768,
+      "name": "flagmega_main_program_68",
+      "start_ns": 21039360
+    },
+    {
+      "end_ns": 21130432,
+      "name": "flagmega_main_program_69",
+      "start_ns": 21098528
+    },
+    {
+      "end_ns": 21190111,
+      "name": "flagmega_main_program_70",
+      "start_ns": 21159296
+    },
+    {
+      "end_ns": 21249792,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 21218975
+    },
+    {
+      "end_ns": 21309311,
+      "name": "flagmega_main_program_51",
+      "start_ns": 21278303
+    },
+    {
+      "end_ns": 21370625,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 21339329
+    },
+    {
+      "end_ns": 21430784,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 21399967
+    },
+    {
+      "end_ns": 21490433,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 21459776
+    },
+    {
+      "end_ns": 21551520,
+      "name": "flagmega_main_program_57",
+      "start_ns": 21519808
+    },
+    {
+      "end_ns": 21610272,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 21579231
+    },
+    {
+      "end_ns": 21667969,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 21639103
+    },
+    {
+      "end_ns": 21723135,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 21694529
+    },
+    {
+      "end_ns": 21776896,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 21749439
+    },
+    {
+      "end_ns": 21830048,
+      "name": "flagmega_main_program_60",
+      "start_ns": 21802879
+    },
+    {
+      "end_ns": 21883808,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 21856384
+    },
+    {
+      "end_ns": 21938976,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 21910368
+    },
+    {
+      "end_ns": 21996351,
+      "name": "flagmega_main_program_65",
+      "start_ns": 21966335
+    },
+    {
+      "end_ns": 22054176,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 22024479
+    },
+    {
+      "end_ns": 22111456,
+      "name": "flagmega_main_program_67",
+      "start_ns": 22082112
+    },
+    {
+      "end_ns": 22169344,
+      "name": "flagmega_main_program_68",
+      "start_ns": 22139263
+    },
+    {
+      "end_ns": 22226879,
+      "name": "flagmega_main_program_69",
+      "start_ns": 22198176
+    },
+    {
+      "end_ns": 22285792,
+      "name": "flagmega_main_program_70",
+      "start_ns": 22254784
+    },
+    {
+      "end_ns": 22345217,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 22314688
+    },
+    {
+      "end_ns": 22403679,
+      "name": "flagmega_main_program_51",
+      "start_ns": 22373696
+    },
+    {
+      "end_ns": 22463072,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 22432448
+    },
+    {
+      "end_ns": 22521088,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 22491776
+    },
+    {
+      "end_ns": 22580864,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 22549248
+    },
+    {
+      "end_ns": 22638048,
+      "name": "flagmega_main_program_57",
+      "start_ns": 22609120
+    },
+    {
+      "end_ns": 22697279,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 22667456
+    },
+    {
+      "end_ns": 22756449,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 22725857
+    },
+    {
+      "end_ns": 22815104,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 22785088
+    },
+    {
+      "end_ns": 22873312,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 22844032
+    },
+    {
+      "end_ns": 22933760,
+      "name": "flagmega_main_program_60",
+      "start_ns": 22902529
+    },
+    {
+      "end_ns": 22993376,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 22963104
+    },
+    {
+      "end_ns": 23051392,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 23021504
+    },
+    {
+      "end_ns": 23113152,
+      "name": "flagmega_main_program_65",
+      "start_ns": 23080641
+    },
+    {
+      "end_ns": 23173599,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 23142977
+    },
+    {
+      "end_ns": 23232992,
+      "name": "flagmega_main_program_67",
+      "start_ns": 23201857
+    },
+    {
+      "end_ns": 23296671,
+      "name": "flagmega_main_program_68",
+      "start_ns": 23261055
+    },
+    {
+      "end_ns": 23355648,
+      "name": "flagmega_main_program_69",
+      "start_ns": 23325665
+    },
+    {
+      "end_ns": 23415199,
+      "name": "flagmega_main_program_70",
+      "start_ns": 23384960
+    },
+    {
+      "end_ns": 23474144,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 23444033
+    },
+    {
+      "end_ns": 23582304,
+      "name": "flagmega_main_program_72",
+      "start_ns": 23542113
+    },
+    {
+      "end_ns": 23688929,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 23651199
+    },
+    {
+      "end_ns": 23792929,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 23755776
+    },
+    {
+      "end_ns": 23895905,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 23858400
+    },
+    {
+      "end_ns": 23999905,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 23962656
+    },
+    {
+      "end_ns": 24103552,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 24066624
+    },
+    {
+      "end_ns": 24207680,
+      "name": "flagmega_main_program_77",
+      "start_ns": 24170689
+    },
+    {
+      "end_ns": 24311873,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 24273600
+    },
+    {
+      "end_ns": 24417536,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 24379648
+    },
+    {
+      "end_ns": 24523136,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 24485825
+    },
+    {
+      "end_ns": 24628351,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 24590784
+    },
+    {
+      "end_ns": 24731680,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 24695072
+    },
+    {
+      "end_ns": 24914368,
+      "name": "flagmega_main_program_79",
+      "start_ns": 24798559
+    },
+    {
+      "end_ns": 25021471,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 24983456
+    },
+    {
+      "end_ns": 25123840,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 25087584
+    },
+    {
+      "end_ns": 25229759,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 25190912
+    },
+    {
+      "end_ns": 25332512,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 25295040
+    },
+    {
+      "end_ns": 25434464,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 25398400
+    },
+    {
+      "end_ns": 25537888,
+      "name": "flagmega_main_program_83",
+      "start_ns": 25501185
+    },
+    {
+      "end_ns": 25641312,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 25604193
+    },
+    {
+      "end_ns": 25744032,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 25706528
+    },
+    {
+      "end_ns": 25848480,
+      "name": "flagmega_main_program_88",
+      "start_ns": 25810593
+    },
+    {
+      "end_ns": 25950848,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 25914335
+    },
+    {
+      "end_ns": 26055456,
+      "name": "flagmega_main_program_90",
+      "start_ns": 26017344
+    },
+    {
+      "end_ns": 26157952,
+      "name": "flagmega_main_program_91",
+      "start_ns": 26120608
+    },
+    {
+      "end_ns": 26261313,
+      "name": "flagmega_main_program_92",
+      "start_ns": 26223520
+    },
+    {
+      "end_ns": 26362496,
+      "name": "flagmega_main_program_93",
+      "start_ns": 26326496
+    },
+    {
+      "end_ns": 26464607,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 26428032
+    },
+    {
+      "end_ns": 26530337,
+      "name": "flagmega_main_program_51",
+      "start_ns": 26496384
+    },
+    {
+      "end_ns": 26591616,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 26559744
+    },
+    {
+      "end_ns": 26653120,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 26620705
+    },
+    {
+      "end_ns": 26712223,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 26681568
+    },
+    {
+      "end_ns": 26771103,
+      "name": "flagmega_main_program_57",
+      "start_ns": 26740576
+    },
+    {
+      "end_ns": 26830752,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 26798817
+    },
+    {
+      "end_ns": 26892351,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 26861216
+    },
+    {
+      "end_ns": 26952448,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 26921057
+    },
+    {
+      "end_ns": 27012480,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 26981217
+    },
+    {
+      "end_ns": 27071039,
+      "name": "flagmega_main_program_60",
+      "start_ns": 27040960
+    },
+    {
+      "end_ns": 27131552,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 27101025
+    },
+    {
+      "end_ns": 27191967,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 27160383
+    },
+    {
+      "end_ns": 27252800,
+      "name": "flagmega_main_program_65",
+      "start_ns": 27220385
+    },
+    {
+      "end_ns": 27318625,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 27287775
+    },
+    {
+      "end_ns": 27378945,
+      "name": "flagmega_main_program_67",
+      "start_ns": 27348128
+    },
+    {
+      "end_ns": 27437952,
+      "name": "flagmega_main_program_68",
+      "start_ns": 27407969
+    },
+    {
+      "end_ns": 27498943,
+      "name": "flagmega_main_program_69",
+      "start_ns": 27467072
+    },
+    {
+      "end_ns": 27558527,
+      "name": "flagmega_main_program_70",
+      "start_ns": 27527424
+    },
+    {
+      "end_ns": 27617184,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 27586975
+    },
+    {
+      "end_ns": 27676352,
+      "name": "flagmega_main_program_51",
+      "start_ns": 27645664
+    },
+    {
+      "end_ns": 27735457,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 27705376
+    },
+    {
+      "end_ns": 27795584,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 27765057
+    },
+    {
+      "end_ns": 27853632,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 27823872
+    },
+    {
+      "end_ns": 27912577,
+      "name": "flagmega_main_program_57",
+      "start_ns": 27881249
+    },
+    {
+      "end_ns": 27970240,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 27940577
+    },
+    {
+      "end_ns": 28029600,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 27997919
+    },
+    {
+      "end_ns": 28089377,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 28058432
+    },
+    {
+      "end_ns": 28148832,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 28118561
+    },
+    {
+      "end_ns": 28208897,
+      "name": "flagmega_main_program_60",
+      "start_ns": 28178017
+    },
+    {
+      "end_ns": 28267231,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 28237215
+    },
+    {
+      "end_ns": 28325632,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 28296192
+    },
+    {
+      "end_ns": 28383904,
+      "name": "flagmega_main_program_65",
+      "start_ns": 28353472
+    },
+    {
+      "end_ns": 28443775,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 28412417
+    },
+    {
+      "end_ns": 28505472,
+      "name": "flagmega_main_program_67",
+      "start_ns": 28473601
+    },
+    {
+      "end_ns": 28564833,
+      "name": "flagmega_main_program_68",
+      "start_ns": 28534144
+    },
+    {
+      "end_ns": 28624417,
+      "name": "flagmega_main_program_69",
+      "start_ns": 28594368
+    },
+    {
+      "end_ns": 28684639,
+      "name": "flagmega_main_program_70",
+      "start_ns": 28653471
+    },
+    {
+      "end_ns": 28744160,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 28713921
+    },
+    {
+      "end_ns": 28803871,
+      "name": "flagmega_main_program_51",
+      "start_ns": 28773056
+    },
+    {
+      "end_ns": 28862272,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 28832417
+    },
+    {
+      "end_ns": 28920256,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 28890465
+    },
+    {
+      "end_ns": 28979103,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 28948832
+    },
+    {
+      "end_ns": 29038016,
+      "name": "flagmega_main_program_57",
+      "start_ns": 29006785
+    },
+    {
+      "end_ns": 29096544,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 29066113
+    },
+    {
+      "end_ns": 29156321,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 29125599
+    },
+    {
+      "end_ns": 29214943,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 29184799
+    },
+    {
+      "end_ns": 29274080,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 29244288
+    },
+    {
+      "end_ns": 29332512,
+      "name": "flagmega_main_program_60",
+      "start_ns": 29302784
+    },
+    {
+      "end_ns": 29390944,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 29361504
+    },
+    {
+      "end_ns": 29449185,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 29419329
+    },
+    {
+      "end_ns": 29507744,
+      "name": "flagmega_main_program_65",
+      "start_ns": 29477696
+    },
+    {
+      "end_ns": 29565632,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 29537407
+    },
+    {
+      "end_ns": 29620447,
+      "name": "flagmega_main_program_67",
+      "start_ns": 29592192
+    },
+    {
+      "end_ns": 29674751,
+      "name": "flagmega_main_program_68",
+      "start_ns": 29646977
+    },
+    {
+      "end_ns": 29729504,
+      "name": "flagmega_main_program_69",
+      "start_ns": 29701664
+    },
+    {
+      "end_ns": 29785441,
+      "name": "flagmega_main_program_70",
+      "start_ns": 29756767
+    },
+    {
+      "end_ns": 29840704,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 29812512
+    },
+    {
+      "end_ns": 29940544,
+      "name": "flagmega_main_program_72",
+      "start_ns": 29903073
+    },
+    {
+      "end_ns": 30041056,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 30004032
+    },
+    {
+      "end_ns": 30140255,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 30104223
+    },
+    {
+      "end_ns": 30238400,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 30202721
+    },
+    {
+      "end_ns": 30336577,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 30300863
+    },
+    {
+      "end_ns": 30432575,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 30398239
+    },
+    {
+      "end_ns": 30528832,
+      "name": "flagmega_main_program_77",
+      "start_ns": 30493792
+    },
+    {
+      "end_ns": 30628033,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 30592257
+    },
+    {
+      "end_ns": 30724800,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 30690048
+    },
+    {
+      "end_ns": 30820448,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 30786432
+    },
+    {
+      "end_ns": 30915487,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 30881472
+    },
+    {
+      "end_ns": 31017088,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 30977312
+    },
+    {
+      "end_ns": 31114559,
+      "name": "flagmega_main_program_79",
+      "start_ns": 31079329
+    },
+    {
+      "end_ns": 31210976,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 31176705
+    },
+    {
+      "end_ns": 31311873,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 31271135
+    },
+    {
+      "end_ns": 31408928,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 31373951
+    },
+    {
+      "end_ns": 31506720,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 31471647
+    },
+    {
+      "end_ns": 31601856,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 31568384
+    },
+    {
+      "end_ns": 31696833,
+      "name": "flagmega_main_program_83",
+      "start_ns": 31662815
+    },
+    {
+      "end_ns": 31792479,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 31757792
+    },
+    {
+      "end_ns": 31886751,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 31852190
+    },
+    {
+      "end_ns": 31981730,
+      "name": "flagmega_main_program_88",
+      "start_ns": 31948191
+    },
+    {
+      "end_ns": 32076319,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 32041632
+    },
+    {
+      "end_ns": 32171618,
+      "name": "flagmega_main_program_90",
+      "start_ns": 32136992
+    },
+    {
+      "end_ns": 32267714,
+      "name": "flagmega_main_program_91",
+      "start_ns": 32232447
+    },
+    {
+      "end_ns": 32364386,
+      "name": "flagmega_main_program_92",
+      "start_ns": 32330015
+    },
+    {
+      "end_ns": 32459231,
+      "name": "flagmega_main_program_93",
+      "start_ns": 32425089
+    },
+    {
+      "end_ns": 32556193,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 32521151
+    },
+    {
+      "end_ns": 32615809,
+      "name": "flagmega_main_program_51",
+      "start_ns": 32584734
+    },
+    {
+      "end_ns": 32671839,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 32642847
+    },
+    {
+      "end_ns": 32729471,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 32699839
+    },
+    {
+      "end_ns": 32787970,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 32757441
+    },
+    {
+      "end_ns": 32844641,
+      "name": "flagmega_main_program_57",
+      "start_ns": 32814272
+    },
+    {
+      "end_ns": 32901537,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 32871489
+    },
+    {
+      "end_ns": 32956255,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 32927935
+    },
+    {
+      "end_ns": 33010657,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 32982847
+    },
+    {
+      "end_ns": 33066561,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 33038271
+    },
+    {
+      "end_ns": 33119646,
+      "name": "flagmega_main_program_60",
+      "start_ns": 33092383
+    },
+    {
+      "end_ns": 33173407,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 33145346
+    },
+    {
+      "end_ns": 33228705,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 33200705
+    },
+    {
+      "end_ns": 33282496,
+      "name": "flagmega_main_program_65",
+      "start_ns": 33254465
+    },
+    {
+      "end_ns": 33337889,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 33309153
+    },
+    {
+      "end_ns": 33392832,
+      "name": "flagmega_main_program_67",
+      "start_ns": 33364321
+    },
+    {
+      "end_ns": 33448641,
+      "name": "flagmega_main_program_68",
+      "start_ns": 33419264
+    },
+    {
+      "end_ns": 33502978,
+      "name": "flagmega_main_program_69",
+      "start_ns": 33474562
+    },
+    {
+      "end_ns": 33557951,
+      "name": "flagmega_main_program_70",
+      "start_ns": 33529440
+    },
+    {
+      "end_ns": 33613440,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 33585055
+    },
+    {
+      "end_ns": 33668162,
+      "name": "flagmega_main_program_51",
+      "start_ns": 33639681
+    },
+    {
+      "end_ns": 33721953,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 33694624
+    },
+    {
+      "end_ns": 33776064,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 33749025
+    },
+    {
+      "end_ns": 33830111,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 33801951
+    },
+    {
+      "end_ns": 33886370,
+      "name": "flagmega_main_program_57",
+      "start_ns": 33857058
+    },
+    {
+      "end_ns": 33938849,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 33912031
+    },
+    {
+      "end_ns": 33993857,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 33966398
+    },
+    {
+      "end_ns": 34046911,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 34020224
+    },
+    {
+      "end_ns": 34102240,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 34074049
+    },
+    {
+      "end_ns": 34155550,
+      "name": "flagmega_main_program_60",
+      "start_ns": 34128225
+    },
+    {
+      "end_ns": 34208735,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 34181856
+    },
+    {
+      "end_ns": 34263071,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 34235106
+    },
+    {
+      "end_ns": 34316607,
+      "name": "flagmega_main_program_65",
+      "start_ns": 34288992
+    },
+    {
+      "end_ns": 34369887,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 34342753
+    },
+    {
+      "end_ns": 34423006,
+      "name": "flagmega_main_program_67",
+      "start_ns": 34395998
+    },
+    {
+      "end_ns": 34476225,
+      "name": "flagmega_main_program_68",
+      "start_ns": 34448961
+    },
+    {
+      "end_ns": 34528959,
+      "name": "flagmega_main_program_69",
+      "start_ns": 34501951
+    },
+    {
+      "end_ns": 34579775,
+      "name": "flagmega_main_program_70",
+      "start_ns": 34554014
+    },
+    {
+      "end_ns": 34633375,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 34606081
+    },
+    {
+      "end_ns": 34685217,
+      "name": "flagmega_main_program_51",
+      "start_ns": 34658785
+    },
+    {
+      "end_ns": 34737921,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 34710432
+    },
+    {
+      "end_ns": 34789793,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 34763006
+    },
+    {
+      "end_ns": 34845152,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 34815489
+    },
+    {
+      "end_ns": 34898943,
+      "name": "flagmega_main_program_57",
+      "start_ns": 34869440
+    },
+    {
+      "end_ns": 34952768,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 34925310
+    },
+    {
+      "end_ns": 35006849,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 34979296
+    },
+    {
+      "end_ns": 35060576,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 35032671
+    },
+    {
+      "end_ns": 35114782,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 35087168
+    },
+    {
+      "end_ns": 35168577,
+      "name": "flagmega_main_program_60",
+      "start_ns": 35140959
+    },
+    {
+      "end_ns": 35223169,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 35194594
+    },
+    {
+      "end_ns": 35280161,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 35249247
+    },
+    {
+      "end_ns": 35335455,
+      "name": "flagmega_main_program_65",
+      "start_ns": 35306208
+    },
+    {
+      "end_ns": 35389887,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 35361471
+    },
+    {
+      "end_ns": 35443937,
+      "name": "flagmega_main_program_67",
+      "start_ns": 35416639
+    },
+    {
+      "end_ns": 35497599,
+      "name": "flagmega_main_program_68",
+      "start_ns": 35470431
+    },
+    {
+      "end_ns": 35550978,
+      "name": "flagmega_main_program_69",
+      "start_ns": 35523169
+    },
+    {
+      "end_ns": 35603392,
+      "name": "flagmega_main_program_70",
+      "start_ns": 35576735
+    },
+    {
+      "end_ns": 35657854,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 35630175
+    },
+    {
+      "end_ns": 35754816,
+      "name": "flagmega_main_program_72",
+      "start_ns": 35718882
+    },
+    {
+      "end_ns": 35851519,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 35816286
+    },
+    {
+      "end_ns": 35947424,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 35912256
+    },
+    {
+      "end_ns": 36043074,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 36008738
+    },
+    {
+      "end_ns": 36138529,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 36103968
+    },
+    {
+      "end_ns": 36233439,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 36200033
+    },
+    {
+      "end_ns": 36327105,
+      "name": "flagmega_main_program_77",
+      "start_ns": 36293760
+    },
+    {
+      "end_ns": 36422049,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 36388193
+    },
+    {
+      "end_ns": 36517088,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 36482943
+    },
+    {
+      "end_ns": 36611071,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 36578272
+    },
+    {
+      "end_ns": 36705889,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 36672094
+    },
+    {
+      "end_ns": 36802050,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 36768095
+    },
+    {
+      "end_ns": 36898527,
+      "name": "flagmega_main_program_79",
+      "start_ns": 36863295
+    },
+    {
+      "end_ns": 36995390,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 36960833
+    },
+    {
+      "end_ns": 37091170,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 37056608
+    },
+    {
+      "end_ns": 37187807,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 37152449
+    },
+    {
+      "end_ns": 37283297,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 37249472
+    },
+    {
+      "end_ns": 37379103,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 37344767
+    },
+    {
+      "end_ns": 37474783,
+      "name": "flagmega_main_program_83",
+      "start_ns": 37440352
+    },
+    {
+      "end_ns": 37568705,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 37534750
+    },
+    {
+      "end_ns": 37662687,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 37629023
+    },
+    {
+      "end_ns": 37758112,
+      "name": "flagmega_main_program_88",
+      "start_ns": 37725153
+    },
+    {
+      "end_ns": 37854719,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 37819872
+    },
+    {
+      "end_ns": 37949377,
+      "name": "flagmega_main_program_90",
+      "start_ns": 37915487
+    },
+    {
+      "end_ns": 38044096,
+      "name": "flagmega_main_program_91",
+      "start_ns": 38009630
+    },
+    {
+      "end_ns": 38138434,
+      "name": "flagmega_main_program_92",
+      "start_ns": 38104960
+    },
+    {
+      "end_ns": 38232607,
+      "name": "flagmega_main_program_93",
+      "start_ns": 38198721
+    },
+    {
+      "end_ns": 38329664,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 38293505
+    },
+    {
+      "end_ns": 38391936,
+      "name": "flagmega_main_program_51",
+      "start_ns": 38360514
+    },
+    {
+      "end_ns": 38452994,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 38421854
+    },
+    {
+      "end_ns": 38511713,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 38481154
+    },
+    {
+      "end_ns": 38569822,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 38539808
+    },
+    {
+      "end_ns": 38628481,
+      "name": "flagmega_main_program_57",
+      "start_ns": 38598017
+    },
+    {
+      "end_ns": 38686274,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 38656672
+    },
+    {
+      "end_ns": 38743487,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 38714144
+    },
+    {
+      "end_ns": 38802561,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 38771841
+    },
+    {
+      "end_ns": 38859392,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 38830465
+    },
+    {
+      "end_ns": 38917345,
+      "name": "flagmega_main_program_60",
+      "start_ns": 38886912
+    },
+    {
+      "end_ns": 38974272,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 38945215
+    },
+    {
+      "end_ns": 39032511,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 39002527
+    },
+    {
+      "end_ns": 39090944,
+      "name": "flagmega_main_program_65",
+      "start_ns": 39061121
+    },
+    {
+      "end_ns": 39151137,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 39119585
+    },
+    {
+      "end_ns": 39211294,
+      "name": "flagmega_main_program_67",
+      "start_ns": 39180414
+    },
+    {
+      "end_ns": 39271967,
+      "name": "flagmega_main_program_68",
+      "start_ns": 39239969
+    },
+    {
+      "end_ns": 39338625,
+      "name": "flagmega_main_program_69",
+      "start_ns": 39308127
+    },
+    {
+      "end_ns": 39398401,
+      "name": "flagmega_main_program_70",
+      "start_ns": 39368193
+    },
+    {
+      "end_ns": 39456896,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 39427488
+    },
+    {
+      "end_ns": 39517759,
+      "name": "flagmega_main_program_51",
+      "start_ns": 39486048
+    },
+    {
+      "end_ns": 39577982,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 39547423
+    },
+    {
+      "end_ns": 39638594,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 39606623
+    },
+    {
+      "end_ns": 39699553,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 39668001
+    },
+    {
+      "end_ns": 39759039,
+      "name": "flagmega_main_program_57",
+      "start_ns": 39728800
+    },
+    {
+      "end_ns": 39820864,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 39789217
+    },
+    {
+      "end_ns": 39882239,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 39851137
+    },
+    {
+      "end_ns": 39941794,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 39910338
+    },
+    {
+      "end_ns": 40001215,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 39970335
+    },
+    {
+      "end_ns": 40060736,
+      "name": "flagmega_main_program_60",
+      "start_ns": 40030272
+    },
+    {
+      "end_ns": 40120737,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 40090017
+    },
+    {
+      "end_ns": 40180514,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 40149153
+    },
+    {
+      "end_ns": 40239168,
+      "name": "flagmega_main_program_65",
+      "start_ns": 40209410
+    },
+    {
+      "end_ns": 40300223,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 40268927
+    },
+    {
+      "end_ns": 40361090,
+      "name": "flagmega_main_program_67",
+      "start_ns": 40330240
+    },
+    {
+      "end_ns": 40421312,
+      "name": "flagmega_main_program_68",
+      "start_ns": 40390783
+    },
+    {
+      "end_ns": 40480288,
+      "name": "flagmega_main_program_69",
+      "start_ns": 40450209
+    },
+    {
+      "end_ns": 40539202,
+      "name": "flagmega_main_program_70",
+      "start_ns": 40508959
+    },
+    {
+      "end_ns": 40599234,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 40567358
+    },
+    {
+      "end_ns": 40659392,
+      "name": "flagmega_main_program_51",
+      "start_ns": 40628161
+    },
+    {
+      "end_ns": 40718943,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 40688257
+    },
+    {
+      "end_ns": 40779169,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 40749216
+    },
+    {
+      "end_ns": 40839007,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 40807200
+    },
+    {
+      "end_ns": 40898722,
+      "name": "flagmega_main_program_57",
+      "start_ns": 40867552
+    },
+    {
+      "end_ns": 40957663,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 40927008
+    },
+    {
+      "end_ns": 41017664,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 40987200
+    },
+    {
+      "end_ns": 41078081,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 41047041
+    },
+    {
+      "end_ns": 41137217,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 41107138
+    },
+    {
+      "end_ns": 41196737,
+      "name": "flagmega_main_program_60",
+      "start_ns": 41165697
+    },
+    {
+      "end_ns": 41256319,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 41226786
+    },
+    {
+      "end_ns": 41315554,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 41285505
+    },
+    {
+      "end_ns": 41372767,
+      "name": "flagmega_main_program_65",
+      "start_ns": 41343424
+    },
+    {
+      "end_ns": 41432352,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 41401537
+    },
+    {
+      "end_ns": 41491457,
+      "name": "flagmega_main_program_67",
+      "start_ns": 41461535
+    },
+    {
+      "end_ns": 41552546,
+      "name": "flagmega_main_program_68",
+      "start_ns": 41521280
+    },
+    {
+      "end_ns": 41612097,
+      "name": "flagmega_main_program_69",
+      "start_ns": 41581408
+    },
+    {
+      "end_ns": 41673407,
+      "name": "flagmega_main_program_70",
+      "start_ns": 41641791
+    },
+    {
+      "end_ns": 41733057,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 41702048
+    },
+    {
+      "end_ns": 41841185,
+      "name": "flagmega_main_program_72",
+      "start_ns": 41801314
+    },
+    {
+      "end_ns": 41949598,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 41910238
+    },
+    {
+      "end_ns": 42056002,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 42017824
+    },
+    {
+      "end_ns": 42162401,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 42125025
+    },
+    {
+      "end_ns": 42268511,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 42230559
+    },
+    {
+      "end_ns": 42376738,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 42337729
+    },
+    {
+      "end_ns": 42482241,
+      "name": "flagmega_main_program_77",
+      "start_ns": 42444639
+    },
+    {
+      "end_ns": 42588320,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 42550497
+    },
+    {
+      "end_ns": 42694018,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 42655680
+    },
+    {
+      "end_ns": 42800673,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 42762430
+    },
+    {
+      "end_ns": 42907648,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 42868319
+    },
+    {
+      "end_ns": 43013086,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 42976031
+    },
+    {
+      "end_ns": 43117151,
+      "name": "flagmega_main_program_79",
+      "start_ns": 43079775
+    },
+    {
+      "end_ns": 43223936,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 43185408
+    },
+    {
+      "end_ns": 43335295,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 43297247
+    },
+    {
+      "end_ns": 43440993,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 43403711
+    },
+    {
+      "end_ns": 43546911,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 43509024
+    },
+    {
+      "end_ns": 43652960,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 43615042
+    },
+    {
+      "end_ns": 43759489,
+      "name": "flagmega_main_program_83",
+      "start_ns": 43721762
+    },
+    {
+      "end_ns": 43866785,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 43828863
+    },
+    {
+      "end_ns": 43973665,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 43935263
+    },
+    {
+      "end_ns": 44078367,
+      "name": "flagmega_main_program_88",
+      "start_ns": 44040610
+    },
+    {
+      "end_ns": 44182142,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 44145567
+    },
+    {
+      "end_ns": 44285727,
+      "name": "flagmega_main_program_90",
+      "start_ns": 44248224
+    },
+    {
+      "end_ns": 44387201,
+      "name": "flagmega_main_program_91",
+      "start_ns": 44350241
+    },
+    {
+      "end_ns": 44488959,
+      "name": "flagmega_main_program_92",
+      "start_ns": 44452032
+    },
+    {
+      "end_ns": 44591776,
+      "name": "flagmega_main_program_93",
+      "start_ns": 44554369
+    },
+    {
+      "end_ns": 44693888,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 44657698
+    },
+    {
+      "end_ns": 44755808,
+      "name": "flagmega_main_program_51",
+      "start_ns": 44724482
+    },
+    {
+      "end_ns": 44814753,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 44784128
+    },
+    {
+      "end_ns": 44871809,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 44842528
+    },
+    {
+      "end_ns": 44931296,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 44900129
+    },
+    {
+      "end_ns": 44989184,
+      "name": "flagmega_main_program_57",
+      "start_ns": 44958273
+    },
+    {
+      "end_ns": 45046656,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 45016928
+    },
+    {
+      "end_ns": 45104574,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 45074080
+    },
+    {
+      "end_ns": 45162432,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 45132734
+    },
+    {
+      "end_ns": 45223040,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 45191935
+    },
+    {
+      "end_ns": 45282271,
+      "name": "flagmega_main_program_60",
+      "start_ns": 45251551
+    },
+    {
+      "end_ns": 45339327,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 45309824
+    },
+    {
+      "end_ns": 45396734,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 45367006
+    },
+    {
+      "end_ns": 45454882,
+      "name": "flagmega_main_program_65",
+      "start_ns": 45425280
+    },
+    {
+      "end_ns": 45512705,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 45482306
+    },
+    {
+      "end_ns": 45571009,
+      "name": "flagmega_main_program_67",
+      "start_ns": 45541216
+    },
+    {
+      "end_ns": 45629313,
+      "name": "flagmega_main_program_68",
+      "start_ns": 45599615
+    },
+    {
+      "end_ns": 45687040,
+      "name": "flagmega_main_program_69",
+      "start_ns": 45657343
+    },
+    {
+      "end_ns": 45744478,
+      "name": "flagmega_main_program_70",
+      "start_ns": 45715616
+    },
+    {
+      "end_ns": 45802591,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 45772062
+    },
+    {
+      "end_ns": 45861025,
+      "name": "flagmega_main_program_51",
+      "start_ns": 45831202
+    },
+    {
+      "end_ns": 45918081,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 45888930
+    },
+    {
+      "end_ns": 45976641,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 45945982
+    },
+    {
+      "end_ns": 46033823,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 46003714
+    },
+    {
+      "end_ns": 46091520,
+      "name": "flagmega_main_program_57",
+      "start_ns": 46062689
+    },
+    {
+      "end_ns": 46149218,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 46119169
+    },
+    {
+      "end_ns": 46205694,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 46176352
+    },
+    {
+      "end_ns": 46263712,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 46233538
+    },
+    {
+      "end_ns": 46321440,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 46292063
+    },
+    {
+      "end_ns": 46378912,
+      "name": "flagmega_main_program_60",
+      "start_ns": 46349154
+    },
+    {
+      "end_ns": 46435969,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 46406305
+    },
+    {
+      "end_ns": 46492514,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 46463328
+    },
+    {
+      "end_ns": 46549505,
+      "name": "flagmega_main_program_65",
+      "start_ns": 46520353
+    },
+    {
+      "end_ns": 46607454,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 46577826
+    },
+    {
+      "end_ns": 46665537,
+      "name": "flagmega_main_program_67",
+      "start_ns": 46636160
+    },
+    {
+      "end_ns": 46724703,
+      "name": "flagmega_main_program_68",
+      "start_ns": 46694529
+    },
+    {
+      "end_ns": 46781153,
+      "name": "flagmega_main_program_69",
+      "start_ns": 46752863
+    },
+    {
+      "end_ns": 46840063,
+      "name": "flagmega_main_program_70",
+      "start_ns": 46810080
+    },
+    {
+      "end_ns": 46897024,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 46867457
+    },
+    {
+      "end_ns": 46955809,
+      "name": "flagmega_main_program_51",
+      "start_ns": 46925570
+    },
+    {
+      "end_ns": 47014273,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 46984896
+    },
+    {
+      "end_ns": 47072447,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 47042654
+    },
+    {
+      "end_ns": 47131552,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 47100577
+    },
+    {
+      "end_ns": 47189310,
+      "name": "flagmega_main_program_57",
+      "start_ns": 47159647
+    },
+    {
+      "end_ns": 47247458,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 47217055
+    },
+    {
+      "end_ns": 47309984,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 47280512
+    },
+    {
+      "end_ns": 47368864,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 47338431
+    },
+    {
+      "end_ns": 47425730,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 47397120
+    },
+    {
+      "end_ns": 47483999,
+      "name": "flagmega_main_program_60",
+      "start_ns": 47454176
+    },
+    {
+      "end_ns": 47543104,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 47512480
+    },
+    {
+      "end_ns": 47601217,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 47571390
+    },
+    {
+      "end_ns": 47658976,
+      "name": "flagmega_main_program_65",
+      "start_ns": 47629152
+    },
+    {
+      "end_ns": 47716448,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 47687105
+    },
+    {
+      "end_ns": 47774176,
+      "name": "flagmega_main_program_67",
+      "start_ns": 47744578
+    },
+    {
+      "end_ns": 47831873,
+      "name": "flagmega_main_program_68",
+      "start_ns": 47802241
+    },
+    {
+      "end_ns": 47888415,
+      "name": "flagmega_main_program_69",
+      "start_ns": 47859553
+    },
+    {
+      "end_ns": 47944479,
+      "name": "flagmega_main_program_70",
+      "start_ns": 47915903
+    },
+    {
+      "end_ns": 48001921,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 47971968
+    },
+    {
+      "end_ns": 48108256,
+      "name": "flagmega_main_program_72",
+      "start_ns": 48068575
+    },
+    {
+      "end_ns": 48214689,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 48176127
+    },
+    {
+      "end_ns": 48318529,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 48281794
+    },
+    {
+      "end_ns": 48421152,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 48385058
+    },
+    {
+      "end_ns": 48524225,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 48486849
+    },
+    {
+      "end_ns": 48628225,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 48590689
+    },
+    {
+      "end_ns": 48732542,
+      "name": "flagmega_main_program_77",
+      "start_ns": 48695170
+    },
+    {
+      "end_ns": 48834974,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 48799200
+    },
+    {
+      "end_ns": 48981119,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 48901407
+    },
+    {
+      "end_ns": 49085886,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 49048449
+    },
+    {
+      "end_ns": 49184256,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 49148161
+    },
+    {
+      "end_ns": 49280031,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 49246622
+    },
+    {
+      "end_ns": 49375807,
+      "name": "flagmega_main_program_79",
+      "start_ns": 49341505
+    },
+    {
+      "end_ns": 49473185,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 49438433
+    },
+    {
+      "end_ns": 49570463,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 49536417
+    },
+    {
+      "end_ns": 49666784,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 49632258
+    },
+    {
+      "end_ns": 49760962,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 49727328
+    },
+    {
+      "end_ns": 49857058,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 49822912
+    },
+    {
+      "end_ns": 49953985,
+      "name": "flagmega_main_program_83",
+      "start_ns": 49918688
+    },
+    {
+      "end_ns": 50050177,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 50015680
+    },
+    {
+      "end_ns": 50146177,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 50110689
+    },
+    {
+      "end_ns": 50241793,
+      "name": "flagmega_main_program_88",
+      "start_ns": 50207167
+    },
+    {
+      "end_ns": 50337439,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 50302401
+    },
+    {
+      "end_ns": 50432062,
+      "name": "flagmega_main_program_90",
+      "start_ns": 50398623
+    },
+    {
+      "end_ns": 50531553,
+      "name": "flagmega_main_program_91",
+      "start_ns": 50496512
+    },
+    {
+      "end_ns": 50625857,
+      "name": "flagmega_main_program_92",
+      "start_ns": 50592383
+    },
+    {
+      "end_ns": 50720991,
+      "name": "flagmega_main_program_93",
+      "start_ns": 50686976
+    },
+    {
+      "end_ns": 50816897,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 50782145
+    },
+    {
+      "end_ns": 50876127,
+      "name": "flagmega_main_program_51",
+      "start_ns": 50845343
+    },
+    {
+      "end_ns": 50931776,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 50902880
+    },
+    {
+      "end_ns": 50985918,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 50958079
+    },
+    {
+      "end_ns": 51042048,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 51012064
+    },
+    {
+      "end_ns": 51094942,
+      "name": "flagmega_main_program_57",
+      "start_ns": 51066912
+    },
+    {
+      "end_ns": 51150465,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 51121248
+    },
+    {
+      "end_ns": 51203810,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 51177023
+    },
+    {
+      "end_ns": 51257921,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 51230208
+    },
+    {
+      "end_ns": 51317022,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 51288096
+    },
+    {
+      "end_ns": 51372446,
+      "name": "flagmega_main_program_60",
+      "start_ns": 51343680
+    },
+    {
+      "end_ns": 51424959,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 51398176
+    },
+    {
+      "end_ns": 51478911,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 51450751
+    },
+    {
+      "end_ns": 51534113,
+      "name": "flagmega_main_program_65",
+      "start_ns": 51505247
+    },
+    {
+      "end_ns": 51587423,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 51559614
+    },
+    {
+      "end_ns": 51642431,
+      "name": "flagmega_main_program_67",
+      "start_ns": 51614527
+    },
+    {
+      "end_ns": 51696959,
+      "name": "flagmega_main_program_68",
+      "start_ns": 51668738
+    },
+    {
+      "end_ns": 51749888,
+      "name": "flagmega_main_program_69",
+      "start_ns": 51722624
+    },
+    {
+      "end_ns": 51802561,
+      "name": "flagmega_main_program_70",
+      "start_ns": 51774782
+    },
+    {
+      "end_ns": 51855425,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 51828257
+    },
+    {
+      "end_ns": 51908640,
+      "name": "flagmega_main_program_51",
+      "start_ns": 51880865
+    },
+    {
+      "end_ns": 51961729,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 51934591
+    },
+    {
+      "end_ns": 52015169,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 51987806
+    },
+    {
+      "end_ns": 52069887,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 52041857
+    },
+    {
+      "end_ns": 52122336,
+      "name": "flagmega_main_program_57",
+      "start_ns": 52094401
+    },
+    {
+      "end_ns": 52174143,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 52147585
+    },
+    {
+      "end_ns": 52226847,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 52199297
+    },
+    {
+      "end_ns": 52281664,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 52254210
+    },
+    {
+      "end_ns": 52335074,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 52306784
+    },
+    {
+      "end_ns": 52388289,
+      "name": "flagmega_main_program_60",
+      "start_ns": 52361151
+    },
+    {
+      "end_ns": 52440416,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 52413473
+    },
+    {
+      "end_ns": 52494753,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 52466784
+    },
+    {
+      "end_ns": 52547522,
+      "name": "flagmega_main_program_65",
+      "start_ns": 52520254
+    },
+    {
+      "end_ns": 52601889,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 52573664
+    },
+    {
+      "end_ns": 52655073,
+      "name": "flagmega_main_program_67",
+      "start_ns": 52627840
+    },
+    {
+      "end_ns": 52708639,
+      "name": "flagmega_main_program_68",
+      "start_ns": 52680769
+    },
+    {
+      "end_ns": 52762430,
+      "name": "flagmega_main_program_69",
+      "start_ns": 52734430
+    },
+    {
+      "end_ns": 52816191,
+      "name": "flagmega_main_program_70",
+      "start_ns": 52787329
+    },
+    {
+      "end_ns": 52869665,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 52842272
+    },
+    {
+      "end_ns": 52923166,
+      "name": "flagmega_main_program_51",
+      "start_ns": 52895231
+    },
+    {
+      "end_ns": 52977087,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 52949217
+    },
+    {
+      "end_ns": 53031393,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 53003264
+    },
+    {
+      "end_ns": 53084734,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 53056318
+    },
+    {
+      "end_ns": 53137343,
+      "name": "flagmega_main_program_57",
+      "start_ns": 53110304
+    },
+    {
+      "end_ns": 53191298,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 53163714
+    },
+    {
+      "end_ns": 53244993,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 53218081
+    },
+    {
+      "end_ns": 53298624,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 53270689
+    },
+    {
+      "end_ns": 53352926,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 53325377
+    },
+    {
+      "end_ns": 53406145,
+      "name": "flagmega_main_program_60",
+      "start_ns": 53378687
+    },
+    {
+      "end_ns": 53460352,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 53431616
+    },
+    {
+      "end_ns": 53514078,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 53486654
+    },
+    {
+      "end_ns": 53567167,
+      "name": "flagmega_main_program_65",
+      "start_ns": 53539744
+    },
+    {
+      "end_ns": 53620928,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 53592928
+    },
+    {
+      "end_ns": 53674177,
+      "name": "flagmega_main_program_67",
+      "start_ns": 53646143
+    },
+    {
+      "end_ns": 53726751,
+      "name": "flagmega_main_program_68",
+      "start_ns": 53699297
+    },
+    {
+      "end_ns": 53779616,
+      "name": "flagmega_main_program_69",
+      "start_ns": 53752482
+    },
+    {
+      "end_ns": 53833697,
+      "name": "flagmega_main_program_70",
+      "start_ns": 53804960
+    },
+    {
+      "end_ns": 53887137,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 53858881
+    },
+    {
+      "end_ns": 53983614,
+      "name": "flagmega_main_program_72",
+      "start_ns": 53947329
+    },
+    {
+      "end_ns": 54079615,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 54045088
+    },
+    {
+      "end_ns": 54174944,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 54141409
+    },
+    {
+      "end_ns": 54268801,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 54235552
+    },
+    {
+      "end_ns": 54363329,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 54330145
+    },
+    {
+      "end_ns": 54457728,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 54424544
+    },
+    {
+      "end_ns": 54550593,
+      "name": "flagmega_main_program_77",
+      "start_ns": 54517634
+    },
+    {
+      "end_ns": 54645632,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 54611521
+    },
+    {
+      "end_ns": 54739870,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 54706015
+    },
+    {
+      "end_ns": 54833536,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 54800383
+    },
+    {
+      "end_ns": 54927488,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 54893343
+    },
+    {
+      "end_ns": 55022303,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 54988863
+    },
+    {
+      "end_ns": 55121344,
+      "name": "flagmega_main_program_79",
+      "start_ns": 55084768
+    },
+    {
+      "end_ns": 55221762,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 55186815
+    },
+    {
+      "end_ns": 55329634,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 55292639
+    },
+    {
+      "end_ns": 55433855,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 55396448
+    },
+    {
+      "end_ns": 55536673,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 55499266
+    },
+    {
+      "end_ns": 55639296,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 55602720
+    },
+    {
+      "end_ns": 55742464,
+      "name": "flagmega_main_program_83",
+      "start_ns": 55705343
+    },
+    {
+      "end_ns": 55846014,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 55809118
+    },
+    {
+      "end_ns": 55948641,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 55912192
+    },
+    {
+      "end_ns": 56050402,
+      "name": "flagmega_main_program_88",
+      "start_ns": 56014464
+    },
+    {
+      "end_ns": 56153311,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 56116480
+    },
+    {
+      "end_ns": 56256704,
+      "name": "flagmega_main_program_90",
+      "start_ns": 56219488
+    },
+    {
+      "end_ns": 56360640,
+      "name": "flagmega_main_program_91",
+      "start_ns": 56322462
+    },
+    {
+      "end_ns": 56466047,
+      "name": "flagmega_main_program_92",
+      "start_ns": 56427649
+    },
+    {
+      "end_ns": 56567583,
+      "name": "flagmega_main_program_93",
+      "start_ns": 56530878
+    },
+    {
+      "end_ns": 56668032,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 56631937
+    },
+    {
+      "end_ns": 56731135,
+      "name": "flagmega_main_program_51",
+      "start_ns": 56698591
+    },
+    {
+      "end_ns": 56790239,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 56759810
+    },
+    {
+      "end_ns": 56848639,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 56818690
+    },
+    {
+      "end_ns": 56906336,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 56875776
+    },
+    {
+      "end_ns": 56964930,
+      "name": "flagmega_main_program_57",
+      "start_ns": 56933630
+    },
+    {
+      "end_ns": 57022398,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 56992735
+    },
+    {
+      "end_ns": 57082113,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 57050913
+    },
+    {
+      "end_ns": 57139872,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 57109953
+    },
+    {
+      "end_ns": 57199518,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 57168928
+    },
+    {
+      "end_ns": 57257246,
+      "name": "flagmega_main_program_60",
+      "start_ns": 57227583
+    },
+    {
+      "end_ns": 57315970,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 57286081
+    },
+    {
+      "end_ns": 57374911,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 57344320
+    },
+    {
+      "end_ns": 57434401,
+      "name": "flagmega_main_program_65",
+      "start_ns": 57403456
+    },
+    {
+      "end_ns": 57494242,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 57463873
+    },
+    {
+      "end_ns": 57552862,
+      "name": "flagmega_main_program_67",
+      "start_ns": 57522913
+    },
+    {
+      "end_ns": 57611841,
+      "name": "flagmega_main_program_68",
+      "start_ns": 57581057
+    },
+    {
+      "end_ns": 57670336,
+      "name": "flagmega_main_program_69",
+      "start_ns": 57639776
+    },
+    {
+      "end_ns": 57730593,
+      "name": "flagmega_main_program_70",
+      "start_ns": 57700159
+    },
+    {
+      "end_ns": 57790400,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 57759615
+    },
+    {
+      "end_ns": 57851744,
+      "name": "flagmega_main_program_51",
+      "start_ns": 57820223
+    },
+    {
+      "end_ns": 57910849,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 57880736
+    },
+    {
+      "end_ns": 57976446,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 57945696
+    },
+    {
+      "end_ns": 58036673,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 58005758
+    },
+    {
+      "end_ns": 58096064,
+      "name": "flagmega_main_program_57",
+      "start_ns": 58065344
+    },
+    {
+      "end_ns": 58157023,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 58126047
+    },
+    {
+      "end_ns": 58215937,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 58185793
+    },
+    {
+      "end_ns": 58276926,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 58245409
+    },
+    {
+      "end_ns": 58335264,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 58304575
+    },
+    {
+      "end_ns": 58395842,
+      "name": "flagmega_main_program_60",
+      "start_ns": 58364672
+    },
+    {
+      "end_ns": 58454752,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 58424578
+    },
+    {
+      "end_ns": 58513025,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 58483488
+    },
+    {
+      "end_ns": 58571711,
+      "name": "flagmega_main_program_65",
+      "start_ns": 58541151
+    },
+    {
+      "end_ns": 58631487,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 58600802
+    },
+    {
+      "end_ns": 58690817,
+      "name": "flagmega_main_program_67",
+      "start_ns": 58660319
+    },
+    {
+      "end_ns": 58749537,
+      "name": "flagmega_main_program_68",
+      "start_ns": 58719713
+    },
+    {
+      "end_ns": 58810881,
+      "name": "flagmega_main_program_69",
+      "start_ns": 58779135
+    },
+    {
+      "end_ns": 58871008,
+      "name": "flagmega_main_program_70",
+      "start_ns": 58839838
+    },
+    {
+      "end_ns": 58930689,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 58900225
+    },
+    {
+      "end_ns": 58991457,
+      "name": "flagmega_main_program_51",
+      "start_ns": 58960638
+    },
+    {
+      "end_ns": 59051359,
+      "name": "flagmega_main_program_52_gemv_0",
+      "start_ns": 59019838
+    },
+    {
+      "end_ns": 59110720,
+      "name": "flagmega_main_program_54_gemv_0",
+      "start_ns": 59081152
+    },
+    {
+      "end_ns": 59170496,
+      "name": "flagmega_main_program_56_gemv_0",
+      "start_ns": 59139391
+    },
+    {
+      "end_ns": 59229632,
+      "name": "flagmega_main_program_57",
+      "start_ns": 59199583
+    },
+    {
+      "end_ns": 59295393,
+      "name": "flagmega_main_program_58_recurrent_0_prep",
+      "start_ns": 59258207
+    },
+    {
+      "end_ns": 59355551,
+      "name": "flagmega_main_program_58_recurrent_0",
+      "start_ns": 59324705
+    },
+    {
+      "end_ns": 59415457,
+      "name": "flagmega_main_program_58_recurrent_0_norm",
+      "start_ns": 59384928
+    },
+    {
+      "end_ns": 59474528,
+      "name": "flagmega_main_program_59_gemv_0",
+      "start_ns": 59444384
+    },
+    {
+      "end_ns": 59533728,
+      "name": "flagmega_main_program_60",
+      "start_ns": 59503489
+    },
+    {
+      "end_ns": 59594050,
+      "name": "flagmega_main_program_61_gemv_0",
+      "start_ns": 59563105
+    },
+    {
+      "end_ns": 59654944,
+      "name": "flagmega_main_program_63_gemv_0",
+      "start_ns": 59623362
+    },
+    {
+      "end_ns": 59713057,
+      "name": "flagmega_main_program_65",
+      "start_ns": 59683809
+    },
+    {
+      "end_ns": 59774431,
+      "name": "flagmega_main_program_66_gemv_0",
+      "start_ns": 59742720
+    },
+    {
+      "end_ns": 59834974,
+      "name": "flagmega_main_program_67",
+      "start_ns": 59803137
+    },
+    {
+      "end_ns": 59894560,
+      "name": "flagmega_main_program_68",
+      "start_ns": 59863424
+    },
+    {
+      "end_ns": 59955263,
+      "name": "flagmega_main_program_69",
+      "start_ns": 59923742
+    },
+    {
+      "end_ns": 60015104,
+      "name": "flagmega_main_program_70",
+      "start_ns": 59983999
+    },
+    {
+      "end_ns": 60072928,
+      "name": "flagmega_main_program_71_inject_0",
+      "start_ns": 60042975
+    },
+    {
+      "end_ns": 60177889,
+      "name": "flagmega_main_program_72",
+      "start_ns": 60139841
+    },
+    {
+      "end_ns": 60282721,
+      "name": "flagmega_main_program_73_gemv_0",
+      "start_ns": 60245119
+    },
+    {
+      "end_ns": 60384928,
+      "name": "flagmega_main_program_75_gemv_0",
+      "start_ns": 60348032
+    },
+    {
+      "end_ns": 60489344,
+      "name": "flagmega_main_program_77_gemv_0",
+      "start_ns": 60451777
+    },
+    {
+      "end_ns": 60593088,
+      "name": "flagmega_main_program_77_part_1",
+      "start_ns": 60556288
+    },
+    {
+      "end_ns": 60696383,
+      "name": "flagmega_main_program_77_gemv_3",
+      "start_ns": 60658816
+    },
+    {
+      "end_ns": 60801249,
+      "name": "flagmega_main_program_77",
+      "start_ns": 60763201
+    },
+    {
+      "end_ns": 60906016,
+      "name": "flagmega_main_program_78_qsa_0_score",
+      "start_ns": 60868193
+    },
+    {
+      "end_ns": 61008894,
+      "name": "flagmega_main_program_78_qsa_0",
+      "start_ns": 60972353
+    },
+    {
+      "end_ns": 61111521,
+      "name": "flagmega_main_program_79_gemv_0",
+      "start_ns": 61074946
+    },
+    {
+      "end_ns": 61215265,
+      "name": "flagmega_main_program_79_part_1",
+      "start_ns": 61177855
+    },
+    {
+      "end_ns": 61318495,
+      "name": "flagmega_main_program_79_gemv_6",
+      "start_ns": 61281119
+    },
+    {
+      "end_ns": 61423071,
+      "name": "flagmega_main_program_79",
+      "start_ns": 61385409
+    },
+    {
+      "end_ns": 61525503,
+      "name": "flagmega_main_program_80_gemv_0",
+      "start_ns": 61489248
+    },
+    {
+      "end_ns": 61629183,
+      "name": "flagmega_main_program_81_rms_norm_rope_0",
+      "start_ns": 61591265
+    },
+    {
+      "end_ns": 61734656,
+      "name": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "start_ns": 61697504
+    },
+    {
+      "end_ns": 61839552,
+      "name": "flagmega_main_program_81_gqa_split_kv_1",
+      "start_ns": 61802366
+    },
+    {
+      "end_ns": 61947008,
+      "name": "flagmega_main_program_82_gemv_0",
+      "start_ns": 61907873
+    },
+    {
+      "end_ns": 62052672,
+      "name": "flagmega_main_program_83",
+      "start_ns": 62014849
+    },
+    {
+      "end_ns": 62158976,
+      "name": "flagmega_main_program_84_gemv_0",
+      "start_ns": 62120768
+    },
+    {
+      "end_ns": 62265120,
+      "name": "flagmega_main_program_86_gemv_0",
+      "start_ns": 62227072
+    },
+    {
+      "end_ns": 62372160,
+      "name": "flagmega_main_program_88",
+      "start_ns": 62333952
+    },
+    {
+      "end_ns": 62477022,
+      "name": "flagmega_main_program_89_gemv_0",
+      "start_ns": 62439905
+    },
+    {
+      "end_ns": 62581312,
+      "name": "flagmega_main_program_90",
+      "start_ns": 62544512
+    },
+    {
+      "end_ns": 62687426,
+      "name": "flagmega_main_program_91",
+      "start_ns": 62649634
+    },
+    {
+      "end_ns": 62792608,
+      "name": "flagmega_main_program_92",
+      "start_ns": 62755778
+    },
+    {
+      "end_ns": 62897089,
+      "name": "flagmega_main_program_93",
+      "start_ns": 62860159
+    },
+    {
+      "end_ns": 63000288,
+      "name": "flagmega_main_program_94_inject_0",
+      "start_ns": 62963232
+    },
+    {
+      "end_ns": 63069887,
+      "name": "flagmega_main_program_95",
+      "start_ns": 63020640
+    },
+    {
+      "end_ns": 63132258,
+      "name": "flagmega_main_program_96_gemv_0",
+      "start_ns": 63088576
+    },
+    {
+      "end_ns": 63193472,
+      "name": "flagmega_main_program_98_gemv_0",
+      "start_ns": 63151007
+    },
+    {
+      "end_ns": 63250914,
+      "name": "flagmega_main_program_100_q8_prepare_0",
+      "start_ns": 63210177
+    },
+    {
+      "end_ns": 63454687,
+      "name": "flagmega_main_program_101_gemv_0",
+      "start_ns": 63268801
+    },
+    {
+      "end_ns": 63465441,
+      "name": "flagmega_main_program_102_partials",
+      "start_ns": 63458018
+    },
+    {
+      "end_ns": 63474688,
+      "name": "flagmega_main_program_102",
+      "start_ns": 63468737
+    }
+  ],
+  "schema": "flagmega.graph-trace/v1",
+  "step": 1,
+  "steps": 1,
+  "window_ns": [
+    0,
+    63474688
+  ]
+}

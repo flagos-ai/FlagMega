@@ -1,0 +1,82 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796872623-0628/trial-artifact",
+    "sha256": "661e16d8c1cf57669a288c9e79f7bf056e1100948e6c6ab421d0f9496cc06e68"
+  },
+  "clock": {
+    "resolution_ns": 500,
+    "source": "CUDA events on NVIDIA H800"
+  },
+  "created_at": "2026-12-10T03:40:55.791227Z",
+  "device": {
+    "model": "NVIDIA H800"
+  },
+  "invocation": "loop-g003-step-1",
+  "kernel": "vocab-argmax-parallel",
+  "panels": [
+    {
+      "invocation": "loop-g003-step-1",
+      "label": "vocab-argmax-parallel",
+      "lanes": [
+        {
+          "id": "flagmega_main_program_99_partials",
+          "intervals": [
+            {
+              "end_ns": 7294,
+              "evidence": "inflight_envelope",
+              "id": "i0001",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 0
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_99_partials",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_99",
+          "intervals": [
+            {
+              "end_ns": 15709,
+              "evidence": "inflight_envelope",
+              "id": "i0002",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 10399
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_99",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        }
+      ],
+      "scope": "one decode step, device timeline",
+      "timebase": {
+        "alignment": "validated_common",
+        "resolution_ns": 500,
+        "source": "CUDA events on NVIDIA H800"
+      }
+    }
+  ],
+  "programs": [
+    "flagmega_main_program_99_partials",
+    "flagmega_main_program_99"
+  ],
+  "provenance": [
+    {
+      "path": "../data/kernel-trace-vocab-argmax-parallel.json",
+      "sha256": "aabcc2ecbde9bfc7dac1a20e0bbd9f99bc68e3ece21141279b52b3c301dce09f"
+    }
+  ],
+  "schema": "flagmega.kernel-trace/v1",
+  "schema_version": 1,
+  "synthetic": false,
+  "title": "Kernel vocab-argmax-parallel: program lifetimes over one decode step",
+  "window_ns": [
+    0,
+    15709
+  ]
+}

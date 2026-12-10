@@ -1,0 +1,1146 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796849589-e152/trial-artifact",
+    "sha256": "d71ed7e69de6541527cfeccfeefac2619ee4c8d84a761a0a0e382b2c8aae525c"
+  },
+  "clock": {
+    "resolution_ns": 500,
+    "source": "CUDA events on NVIDIA H800"
+  },
+  "created_at": "2026-12-09T22:03:18.595667Z",
+  "device": {
+    "model": "NVIDIA H800"
+  },
+  "invocation": "loop-g002-step-1",
+  "kernel": "qsa-indexer-and-kv-proj",
+  "panels": [
+    {
+      "invocation": "loop-g002-step-1",
+      "label": "qsa-indexer-and-kv-proj",
+      "lanes": [
+        {
+          "id": "flagmega_main_program_14",
+          "intervals": [
+            {
+              "end_ns": 150240,
+              "evidence": "inflight_envelope",
+              "id": "i0001",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 0
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_1",
+          "intervals": [
+            {
+              "end_ns": 159776,
+              "evidence": "inflight_envelope",
+              "id": "i0002",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 153536
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_1",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_2",
+          "intervals": [
+            {
+              "end_ns": 169440,
+              "evidence": "inflight_envelope",
+              "id": "i0003",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 163040
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_2",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_3",
+          "intervals": [
+            {
+              "end_ns": 179488,
+              "evidence": "inflight_envelope",
+              "id": "i0004",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 172704
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_3",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_4",
+          "intervals": [
+            {
+              "end_ns": 190528,
+              "evidence": "inflight_envelope",
+              "id": "i0005",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 182912
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_4",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_5",
+          "intervals": [
+            {
+              "end_ns": 208544,
+              "evidence": "inflight_envelope",
+              "id": "i0006",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 202752
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_5",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_5_score",
+          "intervals": [
+            {
+              "end_ns": 199488,
+              "evidence": "inflight_envelope",
+              "id": "i0007",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 193792
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_5_score",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_6",
+          "intervals": [
+            {
+              "end_ns": 218656,
+              "evidence": "inflight_envelope",
+              "id": "i0008",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 211840
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_6",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_7",
+          "intervals": [
+            {
+              "end_ns": 231424,
+              "evidence": "inflight_envelope",
+              "id": "i0009",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 221984
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_7",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_8",
+          "intervals": [
+            {
+              "end_ns": 241856,
+              "evidence": "inflight_envelope",
+              "id": "i0010",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 234688
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_8",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_qsa_9",
+          "intervals": [
+            {
+              "end_ns": 251872,
+              "evidence": "inflight_envelope",
+              "id": "i0011",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 245120
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_qsa_9",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33",
+          "intervals": [
+            {
+              "end_ns": 5153056,
+              "evidence": "inflight_envelope",
+              "id": "i0012",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5006496
+            },
+            {
+              "end_ns": 10212768,
+              "evidence": "inflight_envelope",
+              "id": "i0013",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10065216
+            },
+            {
+              "end_ns": 15277600,
+              "evidence": "inflight_envelope",
+              "id": "i0014",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15129729
+            },
+            {
+              "end_ns": 20339232,
+              "evidence": "inflight_envelope",
+              "id": "i0015",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20193440
+            },
+            {
+              "end_ns": 25399264,
+              "evidence": "inflight_envelope",
+              "id": "i0016",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25252287
+            },
+            {
+              "end_ns": 30460799,
+              "evidence": "inflight_envelope",
+              "id": "i0017",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30314559
+            },
+            {
+              "end_ns": 35523551,
+              "evidence": "inflight_envelope",
+              "id": "i0018",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35376578
+            },
+            {
+              "end_ns": 40585600,
+              "evidence": "inflight_envelope",
+              "id": "i0019",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40438273
+            },
+            {
+              "end_ns": 45645918,
+              "evidence": "inflight_envelope",
+              "id": "i0020",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45498015
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_1",
+          "intervals": [
+            {
+              "end_ns": 5162656,
+              "evidence": "inflight_envelope",
+              "id": "i0021",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5156320
+            },
+            {
+              "end_ns": 10222496,
+              "evidence": "inflight_envelope",
+              "id": "i0022",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10216064
+            },
+            {
+              "end_ns": 15287137,
+              "evidence": "inflight_envelope",
+              "id": "i0023",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15280896
+            },
+            {
+              "end_ns": 20348864,
+              "evidence": "inflight_envelope",
+              "id": "i0024",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20342528
+            },
+            {
+              "end_ns": 25408801,
+              "evidence": "inflight_envelope",
+              "id": "i0025",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25402560
+            },
+            {
+              "end_ns": 30470335,
+              "evidence": "inflight_envelope",
+              "id": "i0026",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30464064
+            },
+            {
+              "end_ns": 35533087,
+              "evidence": "inflight_envelope",
+              "id": "i0027",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35526816
+            },
+            {
+              "end_ns": 40595198,
+              "evidence": "inflight_envelope",
+              "id": "i0028",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40588896
+            },
+            {
+              "end_ns": 45655550,
+              "evidence": "inflight_envelope",
+              "id": "i0029",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45649184
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_1",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_2",
+          "intervals": [
+            {
+              "end_ns": 5172416,
+              "evidence": "inflight_envelope",
+              "id": "i0030",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5165952
+            },
+            {
+              "end_ns": 10232320,
+              "evidence": "inflight_envelope",
+              "id": "i0031",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10225792
+            },
+            {
+              "end_ns": 15296353,
+              "evidence": "inflight_envelope",
+              "id": "i0032",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15290400
+            },
+            {
+              "end_ns": 20358559,
+              "evidence": "inflight_envelope",
+              "id": "i0033",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20352128
+            },
+            {
+              "end_ns": 25418528,
+              "evidence": "inflight_envelope",
+              "id": "i0034",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25412097
+            },
+            {
+              "end_ns": 30479968,
+              "evidence": "inflight_envelope",
+              "id": "i0035",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30473601
+            },
+            {
+              "end_ns": 35542849,
+              "evidence": "inflight_envelope",
+              "id": "i0036",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35536383
+            },
+            {
+              "end_ns": 40604735,
+              "evidence": "inflight_envelope",
+              "id": "i0037",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40598464
+            },
+            {
+              "end_ns": 45665312,
+              "evidence": "inflight_envelope",
+              "id": "i0038",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45658816
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_2",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_3",
+          "intervals": [
+            {
+              "end_ns": 5182752,
+              "evidence": "inflight_envelope",
+              "id": "i0039",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5175680
+            },
+            {
+              "end_ns": 10242496,
+              "evidence": "inflight_envelope",
+              "id": "i0040",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10235552
+            },
+            {
+              "end_ns": 15306719,
+              "evidence": "inflight_envelope",
+              "id": "i0041",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15299456
+            },
+            {
+              "end_ns": 20368737,
+              "evidence": "inflight_envelope",
+              "id": "i0042",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20361857
+            },
+            {
+              "end_ns": 25428511,
+              "evidence": "inflight_envelope",
+              "id": "i0043",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25421792
+            },
+            {
+              "end_ns": 30490176,
+              "evidence": "inflight_envelope",
+              "id": "i0044",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30483298
+            },
+            {
+              "end_ns": 35553057,
+              "evidence": "inflight_envelope",
+              "id": "i0045",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35546111
+            },
+            {
+              "end_ns": 40614943,
+              "evidence": "inflight_envelope",
+              "id": "i0046",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40607935
+            },
+            {
+              "end_ns": 45675551,
+              "evidence": "inflight_envelope",
+              "id": "i0047",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45668608
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_3",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_4",
+          "intervals": [
+            {
+              "end_ns": 5194080,
+              "evidence": "inflight_envelope",
+              "id": "i0048",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5186048
+            },
+            {
+              "end_ns": 10253952,
+              "evidence": "inflight_envelope",
+              "id": "i0049",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10245792
+            },
+            {
+              "end_ns": 15318335,
+              "evidence": "inflight_envelope",
+              "id": "i0050",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15309985
+            },
+            {
+              "end_ns": 20380385,
+              "evidence": "inflight_envelope",
+              "id": "i0051",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20372033
+            },
+            {
+              "end_ns": 25440320,
+              "evidence": "inflight_envelope",
+              "id": "i0052",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25431807
+            },
+            {
+              "end_ns": 30501761,
+              "evidence": "inflight_envelope",
+              "id": "i0053",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30493472
+            },
+            {
+              "end_ns": 35564578,
+              "evidence": "inflight_envelope",
+              "id": "i0054",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35556319
+            },
+            {
+              "end_ns": 40626849,
+              "evidence": "inflight_envelope",
+              "id": "i0055",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40618239
+            },
+            {
+              "end_ns": 45687361,
+              "evidence": "inflight_envelope",
+              "id": "i0056",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45678977
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_4",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_5",
+          "intervals": [
+            {
+              "end_ns": 5212896,
+              "evidence": "inflight_envelope",
+              "id": "i0057",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5206752
+            },
+            {
+              "end_ns": 10272128,
+              "evidence": "inflight_envelope",
+              "id": "i0058",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10265856
+            },
+            {
+              "end_ns": 15336352,
+              "evidence": "inflight_envelope",
+              "id": "i0059",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15330752
+            },
+            {
+              "end_ns": 20398753,
+              "evidence": "inflight_envelope",
+              "id": "i0060",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20392737
+            },
+            {
+              "end_ns": 25459040,
+              "evidence": "inflight_envelope",
+              "id": "i0061",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25452832
+            },
+            {
+              "end_ns": 30520480,
+              "evidence": "inflight_envelope",
+              "id": "i0062",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30514369
+            },
+            {
+              "end_ns": 35582945,
+              "evidence": "inflight_envelope",
+              "id": "i0063",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35576930
+            },
+            {
+              "end_ns": 40645442,
+              "evidence": "inflight_envelope",
+              "id": "i0064",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40639456
+            },
+            {
+              "end_ns": 45705950,
+              "evidence": "inflight_envelope",
+              "id": "i0065",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45699839
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_5",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_5_score",
+          "intervals": [
+            {
+              "end_ns": 5203456,
+              "evidence": "inflight_envelope",
+              "id": "i0066",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5197504
+            },
+            {
+              "end_ns": 10262624,
+              "evidence": "inflight_envelope",
+              "id": "i0067",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10257216
+            },
+            {
+              "end_ns": 15327456,
+              "evidence": "inflight_envelope",
+              "id": "i0068",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15321600
+            },
+            {
+              "end_ns": 20389472,
+              "evidence": "inflight_envelope",
+              "id": "i0069",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20383648
+            },
+            {
+              "end_ns": 25449568,
+              "evidence": "inflight_envelope",
+              "id": "i0070",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25443585
+            },
+            {
+              "end_ns": 30511103,
+              "evidence": "inflight_envelope",
+              "id": "i0071",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30504992
+            },
+            {
+              "end_ns": 35573695,
+              "evidence": "inflight_envelope",
+              "id": "i0072",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35567839
+            },
+            {
+              "end_ns": 40636191,
+              "evidence": "inflight_envelope",
+              "id": "i0073",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40630110
+            },
+            {
+              "end_ns": 45696543,
+              "evidence": "inflight_envelope",
+              "id": "i0074",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45690718
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_5_score",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_6",
+          "intervals": [
+            {
+              "end_ns": 5223520,
+              "evidence": "inflight_envelope",
+              "id": "i0075",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5216128
+            },
+            {
+              "end_ns": 10282976,
+              "evidence": "inflight_envelope",
+              "id": "i0076",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10275424
+            },
+            {
+              "end_ns": 15347071,
+              "evidence": "inflight_envelope",
+              "id": "i0077",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15339743
+            },
+            {
+              "end_ns": 20409377,
+              "evidence": "inflight_envelope",
+              "id": "i0078",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20401984
+            },
+            {
+              "end_ns": 25469504,
+              "evidence": "inflight_envelope",
+              "id": "i0079",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25462304
+            },
+            {
+              "end_ns": 30530913,
+              "evidence": "inflight_envelope",
+              "id": "i0080",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30523745
+            },
+            {
+              "end_ns": 35593665,
+              "evidence": "inflight_envelope",
+              "id": "i0081",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35586207
+            },
+            {
+              "end_ns": 40655936,
+              "evidence": "inflight_envelope",
+              "id": "i0082",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40648737
+            },
+            {
+              "end_ns": 45716418,
+              "evidence": "inflight_envelope",
+              "id": "i0083",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45709216
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_6",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_7",
+          "intervals": [
+            {
+              "end_ns": 5234336,
+              "evidence": "inflight_envelope",
+              "id": "i0084",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5226784
+            },
+            {
+              "end_ns": 10294720,
+              "evidence": "inflight_envelope",
+              "id": "i0085",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10286240
+            },
+            {
+              "end_ns": 15358719,
+              "evidence": "inflight_envelope",
+              "id": "i0086",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15350400
+            },
+            {
+              "end_ns": 20420737,
+              "evidence": "inflight_envelope",
+              "id": "i0087",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20412640
+            },
+            {
+              "end_ns": 25480896,
+              "evidence": "inflight_envelope",
+              "id": "i0088",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25472767
+            },
+            {
+              "end_ns": 30542113,
+              "evidence": "inflight_envelope",
+              "id": "i0089",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30534209
+            },
+            {
+              "end_ns": 35605055,
+              "evidence": "inflight_envelope",
+              "id": "i0090",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35596926
+            },
+            {
+              "end_ns": 40667647,
+              "evidence": "inflight_envelope",
+              "id": "i0091",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40659167
+            },
+            {
+              "end_ns": 45727934,
+              "evidence": "inflight_envelope",
+              "id": "i0092",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45719714
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_7",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_8",
+          "intervals": [
+            {
+              "end_ns": 5244544,
+              "evidence": "inflight_envelope",
+              "id": "i0093",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5237504
+            },
+            {
+              "end_ns": 10305152,
+              "evidence": "inflight_envelope",
+              "id": "i0094",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10297984
+            },
+            {
+              "end_ns": 15368960,
+              "evidence": "inflight_envelope",
+              "id": "i0095",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15362015
+            },
+            {
+              "end_ns": 20431136,
+              "evidence": "inflight_envelope",
+              "id": "i0096",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20424000
+            },
+            {
+              "end_ns": 25491423,
+              "evidence": "inflight_envelope",
+              "id": "i0097",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25484160
+            },
+            {
+              "end_ns": 30552702,
+              "evidence": "inflight_envelope",
+              "id": "i0098",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30545664
+            },
+            {
+              "end_ns": 35615489,
+              "evidence": "inflight_envelope",
+              "id": "i0099",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35608286
+            },
+            {
+              "end_ns": 40678111,
+              "evidence": "inflight_envelope",
+              "id": "i0100",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40670912
+            },
+            {
+              "end_ns": 45738688,
+              "evidence": "inflight_envelope",
+              "id": "i0101",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45731230
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_8",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_33_qsa_9",
+          "intervals": [
+            {
+              "end_ns": 5254464,
+              "evidence": "inflight_envelope",
+              "id": "i0102",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 5247840
+            },
+            {
+              "end_ns": 10315296,
+              "evidence": "inflight_envelope",
+              "id": "i0103",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 10308416
+            },
+            {
+              "end_ns": 15378848,
+              "evidence": "inflight_envelope",
+              "id": "i0104",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 15372256
+            },
+            {
+              "end_ns": 20441121,
+              "evidence": "inflight_envelope",
+              "id": "i0105",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 20434432
+            },
+            {
+              "end_ns": 25501568,
+              "evidence": "inflight_envelope",
+              "id": "i0106",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 25494721
+            },
+            {
+              "end_ns": 30562529,
+              "evidence": "inflight_envelope",
+              "id": "i0107",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 30555872
+            },
+            {
+              "end_ns": 35625697,
+              "evidence": "inflight_envelope",
+              "id": "i0108",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 35618849
+            },
+            {
+              "end_ns": 40687968,
+              "evidence": "inflight_envelope",
+              "id": "i0109",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 40681376
+            },
+            {
+              "end_ns": 45748671,
+              "evidence": "inflight_envelope",
+              "id": "i0110",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 45742014
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_33_qsa_9",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        }
+      ],
+      "scope": "one decode step, device timeline",
+      "timebase": {
+        "alignment": "validated_common",
+        "resolution_ns": 500,
+        "source": "CUDA events on NVIDIA H800"
+      }
+    }
+  ],
+  "programs": [
+    "flagmega_main_program_14",
+    "flagmega_main_program_14_qsa_1",
+    "flagmega_main_program_14_qsa_2",
+    "flagmega_main_program_14_qsa_3",
+    "flagmega_main_program_14_qsa_4",
+    "flagmega_main_program_14_qsa_5",
+    "flagmega_main_program_14_qsa_5_score",
+    "flagmega_main_program_14_qsa_6",
+    "flagmega_main_program_14_qsa_7",
+    "flagmega_main_program_14_qsa_8",
+    "flagmega_main_program_14_qsa_9",
+    "flagmega_main_program_33",
+    "flagmega_main_program_33_qsa_1",
+    "flagmega_main_program_33_qsa_2",
+    "flagmega_main_program_33_qsa_3",
+    "flagmega_main_program_33_qsa_4",
+    "flagmega_main_program_33_qsa_5",
+    "flagmega_main_program_33_qsa_5_score",
+    "flagmega_main_program_33_qsa_6",
+    "flagmega_main_program_33_qsa_7",
+    "flagmega_main_program_33_qsa_8",
+    "flagmega_main_program_33_qsa_9"
+  ],
+  "provenance": [
+    {
+      "path": "../data/kernel-trace-qsa-indexer-and-kv-proj.json",
+      "sha256": "a11268b05aaf20cf8e24ecf1171346ccefde24aebf05e1f3f692d1a4daffffcf"
+    }
+  ],
+  "schema": "flagmega.kernel-trace/v1",
+  "schema_version": 1,
+  "synthetic": false,
+  "title": "Kernel qsa-indexer-and-kv-proj: program lifetimes over one decode step",
+  "window_ns": [
+    0,
+    45748671
+  ]
+}
