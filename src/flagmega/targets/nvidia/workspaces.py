@@ -120,7 +120,19 @@ def _requirements(node, candidate, module, mesh_hierarchy):
         workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
         workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
 
+    if family == "gdn_fused_q8":
+        from flagmega.codegen.triton.gdn_fused_q8_metadata import workspaces_for
+
+        rows = tensor_of(node.type.fields[0]).shape[0].fixed_value
+        for name, (dtype, shape) in workspaces_for(rows).items():
+            workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
+
     if family == "gdn_recurrent":
+        from flagmega.codegen.triton.candidates.gdn_sm120 import RECURRENT
+        if variant == RECURRENT:
+            workspace("normalized_qkv", DType.FLOAT32, (10240,))
+            workspace("beta", DType.FLOAT32, (48,))
+            workspace("gate", DType.FLOAT32, (48,))
         # Each owner computes its dense local value slice, while RMS
         # normalization is over a complete value head. nncase materializes
         # this as the recurrent core scratch buffer; making it a caller-owned
@@ -135,11 +147,15 @@ def _requirements(node, candidate, module, mesh_hierarchy):
             128,
         )
 
-    if family == "greedy_sample" and variant == "distributed_argmax":
+    if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type
         local = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits
-        workspace("partial_max", DType.FLOAT32, (local.shape[0], mesh_size), 128)
-        workspace("partial_index", DType.INT32, (local.shape[0], mesh_size), 128)
+        owners = mesh_size
+        if variant == "sm120_two_pass":
+            tile = candidate.parameters["vocab_tile"]
+            owners = (local.shape[1].fixed_value + tile - 1) // tile
+        workspace("partial_max", DType.FLOAT32, (local.shape[0], owners), 128)
+        workspace("partial_index", DType.INT32, (local.shape[0], owners), 128)
 
     if family == "gather_reduce_add_norm_stats":
         if not isinstance(node.type, TupleType) or len(node.type.fields) != 2:

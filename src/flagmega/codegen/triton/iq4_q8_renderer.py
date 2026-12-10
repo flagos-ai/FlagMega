@@ -247,8 +247,8 @@ def validate_raw(raw):
         _abi(x, dtype=a["source_dtype"], shape=(rows, k))
         _disjoint((x, qb))
         return
-    _require(k in {5120, 6144, 17408} and kp == k and k % 256 == 0,
-             "consumer requires model full K256 (5120/6144/17408)")
+    _require(k in {5120, 6144, 10240, 17408} and kp == k and k % 256 == 0,
+             "consumer requires model full K256 (5120/6144/10240/17408)")
     n = _integer(a.get("logical_n"), "logical_n", minimum=1)
     _require(p.get("row_origin", 0) == 0 and p.get("active_rows", n) == n
              and p.get("local_n_capacity", n) == n, "incomplete row origin/active owner")
@@ -385,6 +385,18 @@ def register():
 
 # Transport version dispatch is local to the isolated r006 experiment.
 def _dispatch_validate(raw):
+    if raw.get('variant') in ('iq4_q8_glu_wpr_v1', 'iq4_q8_glu_wpr_m_v1', 'q8_prepare_w8_v1'):
+        from .iq4_q8_glu_wpr_renderer import validate_raw as check
+        return check(raw)
+    from . import iq4_q8_mlp_down_renderer as down
+    if raw.get("variant") in down.ALL_VARIANTS:
+        return down.validate_raw(raw)
+    if raw.get('variant') in ('warp_row_v1', 'warp_row_m_v1'):
+        from .iq4_q8_warp_row_renderer import validate_raw as check
+        return check(raw)
+    if raw.get("variant") in ("lm_head_warp_row_v1", "lm_head_warp_row_m_v1"):
+        from .iq4_q8_lm_head_renderer import validate_raw as check
+        return check(raw)
     if raw.get('variant') in ('four_rows_native_v1', 'four_rows_native_v2'):
         from .iq4_q8_four_rows_renderer import validate_raw as check
         return check(raw)
@@ -434,6 +446,18 @@ def _dispatch_validate(raw):
 
 
 def _dispatch(raw):
+    if raw.get('variant') in ('iq4_q8_glu_wpr_v1', 'iq4_q8_glu_wpr_m_v1', 'q8_prepare_w8_v1'):
+        from .iq4_q8_glu_wpr_renderer import materialize as encode
+        return encode(raw)
+    from . import iq4_q8_mlp_down_renderer as down
+    if raw.get("variant") in down.ALL_VARIANTS:
+        return down.materialize(raw)
+    if raw.get('variant') in ('warp_row_v1', 'warp_row_m_v1'):
+        from .iq4_q8_warp_row_renderer import materialize as encode
+        return encode(raw)
+    if raw.get("variant") in ("lm_head_warp_row_v1", "lm_head_warp_row_m_v1"):
+        from .iq4_q8_lm_head_renderer import materialize as encode
+        return encode(raw)
     if raw.get('variant') in ('four_rows_native_v1', 'four_rows_native_v2'):
         from .iq4_q8_four_rows_renderer import materialize as encode
         return {**encode(raw), 'schema': SCHEMA}

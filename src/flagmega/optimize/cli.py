@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from flagmega.optimize import artifacts as artifacts_mod
 from flagmega.optimize import brief as brief_mod
 from flagmega.optimize import clock, evidence as evidence_mod, figures as figures_mod, gates, hook, jobs, resources
 from flagmega.optimize import kernel_trace as kernel_trace_mod
@@ -36,6 +37,7 @@ from flagmega.optimize import task as task_mod
 from flagmega.optimize.errors import (
     ArtifactCheckError,
     EvidenceMissing,
+    FigureError,
     JobError,
     OptimizeError,
     StateError,
@@ -133,6 +135,8 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     brief = subparsers.add_parser("brief", help="Print the short workflow brief")
     brief.add_argument("--work-dir")
     brief.add_argument("--hook", action="store_true", help="Print nothing when no task is active")
+    brief.add_argument("--takeover", action="store_true",
+                       help="Claim the orchestrator leader lease from another live session")
     _json_option(brief)
 
     status = subparsers.add_parser("status", help="Print the run state summary")
@@ -173,6 +177,10 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     wait.add_argument("--job", dest="jobs", action="append")
     wait.add_argument("--any", action="store_true", help="Return when the first job finishes")
     wait.add_argument("--timeout", type=float)
+    wait.add_argument("--follow-state", action="store_true", help="Wait through gaps between background jobs")
+    wait.add_argument("--since-revision", type=int, help="Observe a state revision after this one")
+    wait.add_argument("--takeover", action="store_true",
+                      help="Claim the orchestrator leader lease from another live session")
     _json_option(wait)
 
     devices = subparsers.add_parser("devices", help="List GPUs and their leases")
@@ -439,6 +447,15 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     job_finish.add_argument("--result", default="")
     _json_option(job_finish)
 
+    job_cancel = job_subparsers.add_parser(
+        "cancel", help="Terminate a running job, release its GPU leases, and mark it cancelled"
+    )
+    job_cancel.add_argument("--work-dir")
+    job_cancel.add_argument("--job-id")
+    job_cancel.add_argument("job_id_pos", nargs="?")
+    job_cancel.add_argument("--reason", default="cancelled by orchestrator")
+    _json_option(job_cancel)
+
     finish = subparsers.add_parser("finish", help="Stop the run at the user's request")
     finish.add_argument("--work-dir")
     finish.add_argument("--reason", required=True, help="Why the user stopped the run")
@@ -457,7 +474,7 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     collect.add_argument("--work-dir")
     _json_option(collect)
     render = figures_subparsers.add_parser("render", help="Validate one figure source and draw its SVG")
-    render.add_argument("--work-dir", help="The work directory (default: the nearest one above the cwd)")
+    render.add_argument("--work-dir", help="The work directory (default: the nearest run containing the source)")
     render.add_argument("--source", required=True, help="A figure source JSON")
     render.add_argument("--output", help="The SVG to write (default: <source name>.svg beside sources/)")
     _json_option(render)
@@ -468,7 +485,54 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
     publish.add_argument(
         "--output", help="Bundle directory (defaults to figures/ in the work directory, or optimize/figures/ for legacy runs)"
     )
+    publish.add_argument(
+        "--clean", dest="clean", action="store_true", default=True,
+        help="Remove stale snapshots, sources, data, and SVGs from earlier runs in the output bundle (default)",
+    )
+    publish.add_argument(
+        "--no-clean", dest="clean", action="store_false",
+        help="Keep pre-existing files in the output bundle directory",
+    )
     _json_option(publish)
+
+    artifact = subparsers.add_parser(
+        "artifact", help="Export lightweight reviewable compiler checkpoints without binary weights"
+    )
+    artifact_subparsers = artifact.add_subparsers(dest="artifact_command", required=True)
+    artifact_publish = artifact_subparsers.add_parser(
+        "publish",
+        help="Publish reviewable IR/TIR checkpoints and generated_kernels.py into artifacts/",
+    )
+    artifact_publish.add_argument("--work-dir")
+    artifact_publish.add_argument(
+        "--artifact",
+        help="Executable artifact directory (defaults to the run's verified best artifact)",
+    )
+    artifact_publish.add_argument(
+        "--output",
+        help="Target directory (defaults to <work-dir>/artifacts)",
+    )
+    artifact_publish.add_argument(
+        "--subdir",
+        help="Optional subdirectory inside --output (for multi-artifact suites such as mtp/verify_t6)",
+    )
+    artifact_publish.add_argument(
+        "--stage-checkpoint",
+        dest="stage_checkpoints",
+        action="append",
+        default=[],
+        metavar="STAGE=PATH",
+        help="Explicit Python IR checkpoint to verify and publish under ir/<stage>/final.py; repeatable",
+    )
+    artifact_publish.add_argument(
+        "--clean", dest="clean", action="store_true", default=True,
+        help="Remove stale files, .gitkeep, and __pycache__ in the published scope (default)",
+    )
+    artifact_publish.add_argument(
+        "--no-clean", dest="clean", action="store_false",
+        help="Keep pre-existing files in the published scope",
+    )
+    _json_option(artifact_publish)
 
     check = subparsers.add_parser("check", help="Dry-run an action without recording it")
     check.add_argument("--work-dir")
@@ -651,8 +715,12 @@ def _emit(args: argparse.Namespace, data: dict[str, Any], lines: list[str]) -> N
 # commands
 
 
+def _init_root(args: argparse.Namespace) -> Path:
+    return Path(args.work_dir or os.environ.get(hook.WORK_ENV, "").strip() or ".")
+
+
 def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
-    root = Path(args.work_dir or os.environ.get(hook.WORK_ENV, "").strip() or ".")
+    root = _init_root(args)
     answers = _json_arg(args.answers, "--answers")
     run = task_mod.optimize_dir(root)
     legacy = run == root / hook.WORK_DIR_NAME
@@ -739,6 +807,10 @@ def _cmd_brief(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     report = brief_mod.build(root)
     if args.hook and not report.get("active"):
         return {}, []
+    if report.get("active") and hook.is_active(root, state_mod.load_state(root)):
+        leader = jobs.claim_leader(root, force=args.takeover)
+        if leader["live"] and not leader["self"]:
+            report["leader"] = leader
     return report, brief_mod.render(report).splitlines()
 
 
@@ -774,7 +846,8 @@ def _cmd_status(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     if state is None:
         task = task_mod.load_frozen(root)
         return (
-            {"active": False, "task": task.get("task")},
+            {"active": False, "task": task.get("task"),
+             **({"leader": jobs.leader_info(root)} if args.json_output else {})},
             ["no run state yet; next: dispatch the baseline benchmark, then "
              "`flagmega opt measure --kind baseline --run <v> --run <v> "
              "--artifact-sha256 <sha256 of artifact.json> --job <job id>`"],
@@ -822,6 +895,8 @@ def _cmd_status(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         "verdict": gates.verdict(state),
         "report": state.get("report"),
     }
+    if args.json_output:
+        data["leader"] = jobs.leader_info(root)
     lines = [f"task {state.get('task')} revision {state.get('revision')}"]
     where = str(state.get("phase"))
     if state.get("stage"):
@@ -886,6 +961,8 @@ def _cmd_dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     else:
         spec["argv"] = list(args.argv or [])
 
+    if hook.is_active(root, state_mod.load_state(root)):
+        jobs.claim_leader(root, force=getattr(args, "takeover", False))
     record = jobs.dispatch(root, spec)
     return (
         {"job": record["id"], "pid": record["pid"], "log": record["log"]},
@@ -898,8 +975,15 @@ def _cmd_dispatch(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
 
 def _cmd_wait(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     root = _root(args)
-    report = jobs.wait(root, ids=args.jobs, any_=args.any, timeout=args.timeout)
+    if args.takeover and hook.is_active(root, state_mod.load_state(root)):
+        jobs.claim_leader(root, force=True)
+    report = jobs.wait(
+        root, ids=args.jobs, any_=args.any, timeout=args.timeout,
+        follow_state=args.follow_state, since_revision=args.since_revision,
+    )
     if report["timed_out"]:
+        if "revision" in report and not report["running"]:
+            raise JobError(f"timed out waiting for state after revision {report['revision']}")
         raise JobError("timed out; still running: " + ", ".join(report["running"]))
 
     lines = []
@@ -912,6 +996,11 @@ def _cmd_wait(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         lines.append(line)
         if job.get("result"):
             lines.append(f"  result: {job['result']}")
+    if not lines and report.get("state_changed"):
+        where = str(report.get("phase"))
+        if report.get("stage"):
+            where += f" / {report['stage']}"
+        lines.append(f"state advanced to revision {report['revision']} ({where})")
     return report, lines or ["no running job to wait for"]
 
 
@@ -1626,6 +1715,18 @@ def _cmd_job(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         state_mod.apply_event(root, event)
         return {"job": args.job_id, "status": args.status}, [f"job {args.job_id}: {args.status}"]
 
+    if args.job_command == "cancel":
+        target_id = args.job_id or args.job_id_pos
+        if not target_id:
+            raise TaskError("pass the job id (`flagmega opt job cancel <job-id>` or `--job-id <job-id>`)")
+        if args.job_id and args.job_id_pos and args.job_id != args.job_id_pos:
+            raise TaskError("the positional job id and --job-id disagree")
+        report = jobs.cancel(root, target_id, reason=args.reason)
+        return (
+            {"job": target_id, "status": report["status"], "error": report["error"]},
+            [f"job {target_id}: cancelled — {report['error']}"],
+        )
+
     raise TaskError(f"unknown job command {args.job_command!r}")
 
 
@@ -1643,30 +1744,55 @@ def _cmd_report(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     path = Path(args.file)
     if not path.is_file():
         raise TaskError(f"report {path} does not exist")
-    resolved = str(path.expanduser().resolve())
-    digest = _sha256_file(path)
+    resolved_path = path.expanduser().resolve()
+    resolved = str(resolved_path)
+    text = resolved_path.read_text(encoding="utf-8")
+    referenced = sorted(set(figures_mod._REPORT_FIGURE_LINK.findall(text)))
+    if referenced:
+        preview = figures_mod.collect(root)
+        available = {item["name"] for item in preview["figures"]}
+        missing_refs = [name for name in referenced if name not in available]
+        if missing_refs:
+            raise FigureError(
+                f"report embeds figures/{', figures/'.join(missing_refs)}.svg, "
+                f"which the current run state does not derive (available: {', '.join(sorted(available)) or 'none'})"
+            )
+    digest = _sha256_file(resolved_path)
     state = state_mod.apply_event(
         root,
         {"type": "record_report", "path": resolved, "sha256": digest},
     )
     figures = figures_mod.collect(root)
+    bundle_dir = resolved_path.parent / figures_mod.FIGURES_DIR
+    published: dict[str, Any] | None = None
+    if (bundle_dir.is_dir() or referenced) and bundle_dir.resolve() != figures_mod.figures_dir(root).resolve():
+        published = figures_mod.publish(root, bundle_dir, clean=True)
+    problems = figures_mod.verify_report_figures(resolved_path)
+    if problems:
+        raise FigureError("; ".join(problems))
     verdict = state["report"]["verdict"]
+    lines = [
+        f"report {resolved}",
+        f"sha256: {digest}",
+        f"verdict: {verdict}",
+        f"figures: {figures['dashboard']} (state revision {figures['revision']})",
+    ]
+    figures_payload: dict[str, Any] = {
+        "dashboard": figures["dashboard"],
+        "revision": figures["revision"],
+    }
+    if published is not None:
+        figures_payload["published"] = published["output"]
+        figures_payload["snapshot"] = published["snapshot"]
+        lines.append(f"published figures: {published['output']} (pinned {Path(published['snapshot']).name})")
     return (
         {
             "path": resolved,
             "sha256": digest,
             "verdict": verdict,
-            "figures": {
-                "dashboard": figures["dashboard"],
-                "revision": figures["revision"],
-            },
+            "figures": figures_payload,
         },
-        [
-            f"report {resolved}",
-            f"sha256: {digest}",
-            f"verdict: {verdict}",
-            f"figures: {figures['dashboard']} (state revision {figures['revision']})",
-        ],
+        lines,
     )
 
 
@@ -1687,12 +1813,34 @@ def _cmd_figures(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
         return {"source": args.source, "svg": str(target)}, [f"rendered {target}"]
     if args.figures_command == "publish":
         root = _root(args)
-        report = figures_mod.publish(root, args.output)
+        report = figures_mod.publish(root, args.output, clean=args.clean)
         lines = [f"published {len(report['figures'])} figure(s) to {report['output']}"]
         lines += [f"  {name}" for name in report["figures"]]
         lines.append(f"pinned state: {report['snapshot']}")
+        if report.get("removed"):
+            lines.append(f"removed {len(report['removed'])} stale file(s)")
         return report, lines
     raise TaskError(f"unknown figures command {args.figures_command!r}")
+
+
+def _cmd_artifact(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
+    if args.artifact_command == "publish":
+        root = _root(args)
+        report = artifacts_mod.publish(
+            root,
+            artifact=args.artifact,
+            output=args.output,
+            subdir=args.subdir,
+            stage_checkpoints=args.stage_checkpoints,
+            clean=args.clean,
+        )
+        lines = [
+            f"published {len(report['files'])} reviewable file(s) to {report['output']} "
+            f"(entry {report['entry']}, artifact {report['artifact_sha256'][:12]})"
+        ]
+        lines += [f"  {rel}" for rel in report["files"]]
+        return report, lines
+    raise TaskError(f"unknown artifact command {args.artifact_command!r}")
 
 
 def _evidence_refusal(action: str, error: EvidenceMissing) -> tuple[dict[str, Any], list[str]]:
@@ -1789,12 +1937,12 @@ _HANDLERS: dict[str, Callable[[argparse.Namespace], tuple[dict[str, Any], list[s
     "report": _cmd_report,
     "check": _cmd_check,
     "figures": _cmd_figures,
+    "artifact": _cmd_artifact,
 }
-
 
 #: Commands that change the run and so end with the brief's next action,
 #: unless they already print a command-specific one.
-_NEXT_AFTER = frozenset({"measure", "profile", "kernel", "analyze", "plan", "loop", "waive", "verify-measurement", "job", "wait"})
+_NEXT_AFTER = frozenset({"measure", "profile", "kernel", "analyze", "plan", "loop", "waive", "verify-measurement", "job", "wait", "artifact"})
 
 
 def _has_next(lines: list[str]) -> bool:
@@ -1805,6 +1953,25 @@ def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     handler = _HANDLERS.get(args.opt_command)
     if handler is None:
         raise TaskError(f"unknown command {args.opt_command!r}")
+    subcommand = getattr(args, f"{args.opt_command}_command", None)
+    if os.environ.get("FLAGMEGA_JOB_ID", "").strip() and not hook.worker_command_allowed(
+        args.opt_command, subcommand
+    ):
+        if args.opt_command == "init":
+            work = _init_root(args)
+        elif (args.opt_command, subcommand) == ("figures", "render") and not args.work_dir:
+            # A standalone bundle has no work directory. Ignore the shell's run and project pointer.
+            source = Path(args.source).expanduser().resolve()
+            work = next((parent for parent in source.parents if hook._has_task(parent)), None)
+        else:
+            try:
+                work = _root(args)
+            except TaskError:
+                work = Path.cwd() if args.opt_command == "brief" else None
+        if work is not None:
+            worker_job = hook.active_worker_job(work) or hook.active_worker_job(work, state_mod.load_state(work))
+            if worker_job:
+                raise JobError(hook.worker_command_error(args.opt_command, worker_job))
     data, lines = handler(args)
     if args.opt_command in _NEXT_AFTER and not _has_next(lines):
         state = state_mod.load_state(_root(args))

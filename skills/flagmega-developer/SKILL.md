@@ -45,6 +45,13 @@ task device produces numbers, and only `flagmega opt measure` records them.
    invent an answer to a gate you cannot pass.
 5. Quote numbers only as `flagmega opt status` or `gate` prints them.
 
+Dispatch deterministic runs of existing commands with `flagmega opt dispatch
+--kind command`, including measurements, `opt profile capture`, and `opt kernel
+trace`. Run targeted tests during kernel iteration. Run the full non-GPU CPU
+`pytest` suite once on the final `INTEGRATE` diff, and only when it changes
+`src/flagmega/`. Jobs limited to `examples/` and intermediate kernel attempts
+use targeted tests.
+
 ## Before the first number
 
 Fill the task contract. `flagmega opt init` writes a draft with `ASK` where the
@@ -52,16 +59,17 @@ user must decide (checkpoint, device, metric boundary, target); ask for those,
 then `flagmega opt init --answers '<json>' --apply`. The frozen contract is
 what every gate reads. You cannot re-freeze a run that has started.
 
-`flagmega opt init --work-dir DIR` keeps the live task, state, jobs, loop plans,
-executor briefs, shared caches (`rdata`, `triton-seed`, `integrity`),
-intermediate per-kernel trial artifacts, and generated figures under
-`DIR/.local/` (`DIR/.local/optimize/...`), with `/.local` and packed binary
-assets (`**/assets/*.bin`, `.flagmega-rdata-cache/`) in `DIR/.gitignore`. Never
-place scratch `plans/`, `briefs/`, `.cache/`, or uncurated multi-gigabyte trial
-artifacts directly at the top level of `DIR/`. Commit only curated reviewable
-outputs from `DIR/artifacts/`, benchmark/numerics scripts, and published figure
-bundles from `DIR/figures/`. Legacy runs that still have `DIR/optimize/` should
-be migrated to `DIR/.local/optimize/` when no jobs are running.
+`flagmega opt init --work-dir DIR` puts the live task, state, jobs, loop plans,
+executor briefs, shared caches (`rdata`, `triton-seed`, `integrity`), trial
+artifacts, and draft figures under `DIR/.local/` (`/.local` in `.gitignore`),
+and creates `DIR/artifacts/`, `DIR/benchmark/kernels/`, and `DIR/figures/`. Keep
+`DIR/` root clean (`README.md`, optional `compile.py`, and subdirectories only):
+put E2E/SOTA/numerics harnesses and `prompts.json` / `reference_tokens.json` in
+`DIR/benchmark/`, per-operator microbenchmarks (`bench_*.py`) in
+`DIR/benchmark/kernels/`, and mode-specific suites (e.g. MTP) in `DIR/<mode>/`
+(never dump `bench_*.py`, `benchmark*.py`, or `numerics*.py` flat in `DIR/`).
+Commit only curated `DIR/artifacts/`, `DIR/benchmark/`, mode subdirs, and
+`DIR/figures/`; migrate legacy `DIR/optimize/` runs when idle.
 
 `examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/` is a full worked run on one
 RTX 5060 Ti. Start your work dir from it when the task is similar.
@@ -104,23 +112,22 @@ ones state a direction. Candidates and kernel results state `--numerics pass`
 or `fail`. A number measured elsewhere is a different result, not a
 comparison. See [`references/measurement.md`](references/measurement.md).
 
-## Figures and the dashboard
+## Figures, artifacts, and final closure
 
-Never draw a figure by hand. Derive them from the recorded state:
+Never draw a figure by hand. Derive figures and export lightweight reviewable
+checkpoints from the recorded state:
 
 ```sh
 flagmega opt figures collect     # sources, SVGs, and dashboard.md in the run directory's figures/ folder
-flagmega opt figures publish     # a bundle in the work directory's figures/ folder for new runs
+flagmega opt figures publish     # clean self-contained bundle in DIR/figures/ (prunes stale snapshots/SVGs)
+flagmega opt artifact publish    # lightweight IR/TIR + generated_kernels.py in DIR/artifacts/ (no .bin weights)
 ```
 
-The history and comparison charts always plot decode throughput in tokens/s,
-even when the task is scored on another metric; a kernel chart keeps its own
-metric. Every plotted value is recomputed at render time from the job's raw
-per-run times (`runs_ms`) and pins a snapshot of the state, so no number can be
-typed in; a measurement without raw times is drawn as a reason. Run this after every
-loop close to keep the dashboard current; `opt report` refreshes the figures
-again, so no recorded report can lack them. The collector role, when used, only
-summarizes the result.
+Rate charts plot decode throughput in tokens/s from raw `runs_ms`; kernel charts
+keep their own metric. In `DONE`, profile the final best artifact if the closing
+loop changed it, run `flagmega opt artifact publish`, then `flagmega opt report
+--file README.md` (which refreshes and cleans `DIR/figures/` and verifies every
+embedded `figures/*.svg` link) and `flagmega opt gate --stage done`.
 
 ## When something is wrong
 

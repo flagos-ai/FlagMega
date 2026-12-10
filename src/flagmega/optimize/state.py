@@ -98,7 +98,15 @@ _BLOCKED_EVENTS = {
     "verify_measurement",
     "record_gate",
 }
-_DONE_EVENTS = {"record_report", "job_launched", "job_finished", "record_gate"}
+_DONE_EVENTS = {
+    "record_report",
+    "record_profile",
+    "record_job",
+    "job_launched",
+    "job_finished",
+    "record_gate",
+    "publish_artifact",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +596,14 @@ def normalize_measurement(
         loop_id = None
         if kind in ("candidate", "kernel_result", "sota_per_op"):
             loop_id = str((state.get("loop") or {}).get("id") or "")
+        if kind == "sota_per_op" and state.get("phase") == "S2":
+            job = (state.get("jobs") or {}).get(measurement.get("job")) or {}
+            job_loop = job.get("loop")
+            if job_loop and job_loop != loop_id and any(
+                entry.get("loop") == job_loop for entry in state.get("history") or []
+            ):
+                loop_id = job_loop
+                measurement["loop"] = job_loop
         timings = _job_evidence(state, measurement, loop_id)
         if timings is not None:
             measurement["runs_ms"] = timings
@@ -1150,8 +1166,19 @@ def _record_profile(state: dict[str, Any], event: Mapping[str, Any], now: str) -
     currently believes is best, and measured against an unprofiled control.
     """
 
-    _require(state.get("stage") == "PROFILE", "profile results are recorded at the PROFILE stage")
-    loop = _require_loop(state)
+    in_done = state.get("phase") == "DONE"
+    _require(
+        state.get("stage") == "PROFILE" or in_done,
+        "profile results are recorded at the PROFILE stage (or in DONE for the final best artifact)",
+    )
+    if in_done:
+        receipt_loop: str | None = None
+        best = (state.get("measurements") or {}).get("best")
+        loop_id = str((best or {}).get("loop") or "final") if isinstance(best, Mapping) else "final"
+    else:
+        loop = _require_loop(state)
+        loop_id = str(loop["id"])
+        receipt_loop = loop_id
     document = profile_mod.normalize_profile(event.get("profile"))
 
     job_id = _identifier(event.get("job") or document["job"]["id"], "job")
@@ -1159,7 +1186,7 @@ def _record_profile(state: dict[str, Any], event: Mapping[str, Any], now: str) -
         document["job"]["id"] == job_id,
         f"the profile names job {document['job']['id']!r}, not {job_id!r}",
     )
-    job_directory = _job_receipt(state, job_id, loop_id=str(loop["id"]))
+    job_directory = _job_receipt(state, job_id, loop_id=receipt_loop)
 
     path_text = _nonempty(event.get("path"), "path")
     path = Path(path_text)
@@ -1225,7 +1252,7 @@ def _record_profile(state: dict[str, Any], event: Mapping[str, Any], now: str) -
         "artifact_path": artifact["path"],
         "device": document["device"]["model"],
         "job": job_id,
-        "loop": str(loop["id"]),
+        "loop": loop_id,
         "steps": document["steps"],
         "warmup": document["warmup"],
         "top": document["top"],
@@ -1376,7 +1403,27 @@ def _plan_sota(
             f"kernel {kernel_id!r}: pin a SOTA measurement or set no_sota with a reason",
         )
     sota: Mapping[str, Any] | None = None
-    if raw_sota is not None:
+    if isinstance(raw_sota, str):
+        measurement_id = raw_sota.strip()
+        existing = next((
+            measurement for measurement in _measurement_records(state)
+            if measurement.get("id") == measurement_id
+        ), None)
+        _require(existing is not None, f"SOTA measurement {measurement_id!r} is not recorded")
+        assert existing is not None
+        _require(existing.get("kind") == "sota_per_op", f"measurement {measurement_id!r} must be sota_per_op")
+        _require(existing.get("kernel") == kernel_id, f"kernel {kernel_id!r}: sota names {existing.get('kernel')!r}")
+        _require(existing.get("status") == "verified", f"kernel {kernel_id!r}: SOTA must be verified or no_sota")
+        sota = copy.deepcopy(dict(existing))
+        if sota.get("job"):
+            job = (state.get("jobs") or {}).get(sota["job"]) or {}
+            loop_id = sota.get("loop") or job.get("loop")
+            if phase == "S1":
+                loop_id = _require_loop(state)["id"]
+            _job_evidence(state, sota, loop_id)
+            if loop_id:
+                sota["loop"] = loop_id
+    elif raw_sota is not None:
         document = _mapping(raw_sota, f"plan.kernels[{index}].sota")
         _require(
             document.get("kind") == "sota_per_op",
@@ -1477,7 +1524,7 @@ def _record_plan(state: dict[str, Any], event: Mapping[str, Any], now: str) -> N
         covered.update([kernel_id, *covers])
 
         sota, no_sota, reason = _plan_sota(state, kernel_id, item, index, now)
-        if sota is not None:
+        if sota is not None and not sota.get("loop"):
             sota = {**sota, "loop": loop["id"]}
         spec = item.get("spec")
         spec_sha = json.dumps(spec, sort_keys=True, separators=(",", ":")) if spec is not None else None
@@ -1992,6 +2039,25 @@ def _record_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) 
     }
 
 
+def _publish_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:
+    entry = _nonempty(event.get("entry"), "entry")
+    output = _nonempty(event.get("output"), "output")
+    artifact_path = _nonempty(event.get("artifact_path"), "artifact_path")
+    digest = _nonempty(event.get("artifact_sha256"), "artifact_sha256")
+    _require(bool(_SHA256.match(digest)), "artifact_sha256 must be the sha256 of artifact.json")
+    files = event.get("files")
+    _require(isinstance(files, Mapping) and bool(files), "published artifact entry must list at least one file")
+    published = state.setdefault("artifacts", {}).setdefault("published", {})
+    published[entry] = {
+        "entry": entry,
+        "output": output,
+        "artifact_path": artifact_path,
+        "artifact_sha256": digest,
+        "files": {str(k): str(v) for k, v in sorted(files.items())},
+        "at": now,
+    }
+
+
 def _record_gate(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:
     """Store a diagnostic evaluation; transition receipts live in ``gates``."""
 
@@ -2164,6 +2230,7 @@ _HANDLERS = {
     "record_report": _record_report,
     "record_kernel_trace": _record_kernel_trace,
     "record_artifact": _record_artifact,
+    "publish_artifact": _publish_artifact,
     "record_gate": _record_gate,
     "set_parallel_jobs": _set_parallel_jobs,
     "record_job": _record_job,

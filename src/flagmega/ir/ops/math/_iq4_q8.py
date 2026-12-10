@@ -59,7 +59,7 @@ class Q8Consumer(Q8Contract):
     @classmethod
     def normalize_attrs(cls, attributes):
         a = super().normalize_attrs(attributes)
-        if a['weight_encoding'] != 'IQ4_XS' or a['logical_k'] not in (5120,6144,17408) or a['padded_k'] != a['logical_k']:
+        if a['weight_encoding'] != 'IQ4_XS' or a['logical_k'] not in (5120,6144,10240,17408) or a['padded_k'] != a['logical_k']:
             raise IRSchemaError('Q8 consumer requires frozen IQ4_XS full K.')
         for k in ('logical_n','weight_block_n','weight_block_k'):
             if type(a[k]) is not int or a[k] <= 0: raise IRSchemaError(f'Invalid Q8 {k}.')

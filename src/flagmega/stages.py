@@ -9,11 +9,12 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 from flagmega.errors import StageError
-from flagmega.ir import IRModule, ProvenanceRecord, logical_type, verify_module
+from flagmega.ir import IRModule, Placement, ProvenanceRecord, logical_type, verify_module
 from flagmega.passes.shape_bucket import bind_shape_buckets
 from flagmega.passes.target_independent import decompose_complex_ops
 from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
+from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
 from flagmega.passes.g3_adapter_inventory import check_g3_adapters
 from flagmega.passes.norm_stats import (
     finalize_norm_stats_bindings,
@@ -158,6 +159,7 @@ _STAGE_ALIASES = {
     "form-qkv-rope-with-cache": "decompose-gdn",
     "fuse-gather-reduce-add-norm-apply": "fuse-distributed-ops",
     "fuse-gather-reduce-norm-apply": "fuse-distributed-ops",
+    "select-tir-variants": "propose-tir",
 }
 
 
@@ -264,10 +266,16 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # A PyNTT target may choose the split axis itself (e.g. RDNA keeps decode
     # attention heads shardable); it falls back to the workload plan.
     target_plan = getattr(target, "paged_attention_split_plan", None) if ntt else None
+    placements = target.distributed_placements(module)
     if target_plan is not None:
         split_axis, split_count = target_plan(module, work)
+    elif (getattr(target, "ordinary_decode", False)
+            and placements == (Placement((1,), "x", "b"),)):
+        # Multi-token verification still uses the unfused attention path.
+        # Its sole physical owner computes the full causal prefix.
+        split_axis, split_count = 0, 1
     else:
-        split_axis, split_count = paged_attention_split_plan(target.distributed_placements(module), work)
+        split_axis, split_count = paged_attention_split_plan(placements, work)
     return DataflowRewriter((decompose_paged_attention_rule(split_axis, split_count), )).rewrite(module)
 
 
@@ -628,12 +636,19 @@ register_stage(
 register_stage(
     Stage("freeze-constants", "constant_parameters_lifted", "frozen_constants", _freeze_constants,
           compatible_input_stages=frozenset({"canonical_constants"})))
+def _fuse_distributed_ops(module, target):
+    module = fuse_distributed_ops(module, fusion_rules=target.pre_post_ops_rules())
+    if getattr(target, "ordinary_decode", False):
+        module = fuse_sm120_norm_q8(module)
+    return module
+
+
 register_stage(
     Stage(
         "fuse-distributed-ops",
         "frozen_constants",
         "distributed_ops_fused",
-        lambda module, target: fuse_distributed_ops(module, fusion_rules=target.pre_post_ops_rules()),
+        _fuse_distributed_ops,
         compatible_input_stages=frozenset({"gather_reduce_add_norm_apply_fused", "gather_reduce_norm_apply_fused"}),
     ))
 register_stage(Stage("lower-tir", "selected_tir_variants", "selected_tir", _lower_to_tir,
@@ -735,6 +750,6 @@ register_stage(
 
 register_stage(Stage(
     "insert-iq4-q8-preparation", "decomposed", "iq4_q8_prepared",
-    lambda module, _target: __import__("flagmega.passes.insert_iq4_q8_preparation", fromlist=["insert_iq4_q8_preparation"]).insert_iq4_q8_preparation(module),
+    lambda module, target: __import__("flagmega.passes.insert_iq4_q8_preparation", fromlist=["insert_iq4_q8_preparation"]).insert_iq4_q8_preparation(module, target),
     target_extension=True,
 ))

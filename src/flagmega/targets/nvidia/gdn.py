@@ -149,6 +149,24 @@ def gdn_scalar_head_gate_implementations():
     )
 
 
+def gdn_sm120_implementations():
+    facts = {
+        "required_codegen_backend": "triton",
+        "internal_grid_barriers": 0,
+        "launch_geometry": {"num_warps": (2, 4, 8), "maxnreg": (48, 64, 80)},
+    }
+    yield TritonImplementation(
+        "tir.gdn_convolution.sm120_conv_l2", "gdn_convolution", "sm120_conv_l2",
+        {"tile_channels": 128, "num_warps": 4, "maxnreg": 64}, facts=facts,
+    )
+    for rows in (16, 8):
+        yield TritonImplementation(
+            f"tir.gdn_recurrent.sm120_v4_split_v{rows}", "gdn_recurrent", "sm120_v4_split",
+            {"tile_state": (128, rows), "projection_tile": 128, "num_warps": 2, "maxnreg": 80},
+            facts=facts,
+        )
+
+
 __all__ = ["gdn_state_pipeline_implementations", "gdn_large_key_implementations",
-           "gdn_scalar_head_gate_implementations", "r004_reference_implementations",
-           "r004_reference_applicable", "R004_REFERENCE_ID"]
+           "gdn_scalar_head_gate_implementations", "gdn_sm120_implementations",
+           "r004_reference_implementations", "r004_reference_applicable", "R004_REFERENCE_ID"]

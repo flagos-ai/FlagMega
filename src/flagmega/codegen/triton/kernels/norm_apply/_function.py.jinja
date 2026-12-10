@@ -56,7 +56,11 @@ def {{ call.symbol }}({{ call.signature }}):
             other=0.0,
         ).to(tl.float32)
         norm_apply_bias = tl.load(
+{% if call.bias_broadcast_scalar %}
+            tl.broadcast_to({{ call.bias }} + ({{ call.bias_offset }}), ({{ call.tile }},)),
+{% else %}
             {{ call.bias }} + ({{ call.bias_offset }}),
+{% endif %}
             mask=norm_apply_mask,
             other=0.0,
         ).to(tl.float32)

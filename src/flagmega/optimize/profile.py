@@ -14,6 +14,7 @@ CUDA, and ``flagmega opt profile capture`` supplies the torch backend.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
@@ -23,6 +24,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from shutil import rmtree
 from statistics import median
 from types import SimpleNamespace
 from typing import Any, Mapping, Sequence
@@ -425,6 +427,72 @@ def _runs(value: Any, name: str, steps: int) -> dict[str, Any]:
 # capture
 
 
+def _step_with_compiled_kernels(runner: Any) -> dict[str, Any]:
+    """Observe prepared specializations during one untimed step."""
+
+    from flagmega.runtime.prepared import PreparedKernel
+
+    kernels: dict[str, Any] = {}
+    original = PreparedKernel.launch
+
+    def launch(kernel: Any, *arguments: Any, stream: Any = None) -> None:
+        original(kernel, *arguments, stream=stream)
+        compiled = kernel.compiled_kernel
+        kernels.setdefault(compiled.name, compiled)
+
+    PreparedKernel.launch = launch
+    try:
+        runner.step()
+    finally:
+        PreparedKernel.launch = original
+    return kernels
+
+
+def _cached_ttgir(compiled: Any, cache_dir: str | None) -> bytes | None:
+    ttgir = getattr(compiled, "asm", {}).get("ttgir")
+    if isinstance(ttgir, str) and ttgir:
+        return ttgir.encode("utf-8")
+    key = getattr(compiled, "hash", "")
+    if not cache_dir or not isinstance(key, str) or not _SHA256.fullmatch(key):
+        return None
+    # Triton's file cache encodes the full specialization hash in base32.
+    # A symbol alone can also name a stale or differently tuned kernel.
+    directory = base64.b32encode(bytes.fromhex(key)).decode("ascii").rstrip("=")
+    path = Path(cache_dir) / directory / f"{compiled.name[:150]}.ttgir"
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _reuse_ttgir(manifest: Path, dump_dir: Path, kernels: Mapping[str, Any]) -> set[str]:
+    """Fill gaps left by cache hits and return the symbols still missing."""
+
+    from flagmega.analyze.ttgir import _TARGET_RE, _program_symbols, triton_target
+
+    document = json.loads(manifest.read_bytes())
+    dumped = {path.stem for path in dump_dir.rglob("*.ttgir")}
+    missing = set(_program_symbols(document)) - dumped
+    target = triton_target(str(document.get("target", "")))
+    cache_dir = os.environ.get("TRITON_CACHE_DIR")
+    recovered = set()
+    for symbol in sorted(missing.intersection(kernels)):
+        data = _cached_ttgir(kernels[symbol], cache_dir)
+        if data is None:
+            continue
+        try:
+            match = _TARGET_RE.search(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+        if match is None or (target is not None and match.group(1) != target):
+            continue
+        path = dump_dir / "prepared" / f"{symbol}.ttgir"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        recovered.add(symbol)
+    return missing - recovered
+
+
 def capture(
     *,
     artifact: str | Path,
@@ -499,31 +567,30 @@ def capture(
     dump_directory: Path | None = None
     previous_env: dict[str, str | None] = {}
     if dump_ttgir:
-        # Kernel optimization reasons about ttg.convert_layout from the
-        # compiler's own IR, so every profile window records TTGIR for every
-        # program it compiles.  A warm Triton cache would return before the
-        # dump hook, hence the forced recompilation.
-        import shutil
-
         dump_directory = output_directory / "ttgir" / "raw"
-        shutil.rmtree(dump_directory, ignore_errors=True)
+        rmtree(dump_directory, ignore_errors=True)
         dump_directory.mkdir(parents=True, exist_ok=True)
         for key, value in {
             "TRITON_KERNEL_DUMP": "1",
             "TRITON_DUMP_DIR": str(dump_directory),
-            "TRITON_ALWAYS_COMPILE": "1",
         }.items():
             previous_env[key] = os.environ.get(key)
             os.environ[key] = value
-    runner = backend.runner(artifact_directory, tuple(str(path) for path in input_paths), device)
+    runner_args = (artifact_directory, tuple(str(path) for path in input_paths), device)
+    runner: Any = None
+    compiled_kernels: dict[str, Any] = {}
     control_runs: list[float] = []
     profiled_runs: list[float] = []
     profiler: Any = None
     recorder: Any = None
     graph_trace: Any = None
     try:
+        runner = backend.runner(*runner_args)
         runner.reset()
-        for _ in range(warmup):
+        for index in range(warmup):
+            if index == 0 and dump_directory is not None:
+                compiled_kernels = _step_with_compiled_kernels(runner)
+                continue
             runner.step()
         backend.synchronize()
 
@@ -562,13 +629,35 @@ def capture(
                 recorder.begin_step()
                 runner.step()
                 recorder.end_step()
+        if dump_directory is not None:
+            if warmup == 0:
+                runner.reset()
+                compiled_kernels = _step_with_compiled_kernels(runner)
+                backend.synchronize()
+            missing = _reuse_ttgir(manifest, dump_directory, compiled_kernels)
+            compiled_kernels.clear()
+            if missing:
+                # A fresh runner rebuilds the JIT functions. Resetting the
+                # existing runner can still hit Triton's in-process cache.
+                backend.synchronize()
+                runner.close()
+                runner = None
+                previous_env["TRITON_ALWAYS_COMPILE"] = os.environ.get("TRITON_ALWAYS_COMPILE")
+                os.environ["TRITON_ALWAYS_COMPILE"] = "1"
+                runner = backend.runner(*runner_args)
+                runner.reset()
+                runner.step()
+                backend.synchronize()
     finally:
-        runner.close()
-        for key, value in previous_env.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        try:
+            if runner is not None:
+                runner.close()
+        finally:
+            for key, value in previous_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
     _require(
         bool(rows),

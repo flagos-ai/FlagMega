@@ -178,6 +178,7 @@ def test_qwen4_packed_experts_reach_verified_artifact(split_checkpoint, tmp_path
             if node.op == "math.block_scaled_matmul"} >= {"IQ4_XS", "Q5_K", "Q6_K"}
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("FLAGMEGA_JOB_DIR", raising=False)
     artifact = tmp_path / "artifact"
     code = cli.main(["compile", "--model", str(shards[0]), "--full-model", "--target", "nvidia-sm90",
                      "--emit-executable", "--no-rdata-cache", "--output", str(artifact), "--json"])

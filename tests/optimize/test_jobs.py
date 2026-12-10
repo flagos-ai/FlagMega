@@ -8,12 +8,15 @@ import errno
 import json
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from flagmega.optimize import jobs
 from flagmega.optimize import resources
 from flagmega.optimize import state as state_mod
+from flagmega.optimize.errors import StateError
 
 GPU0 = {"index": 0, "name": "NVIDIA GeForce RTX 5090"}
 
@@ -106,6 +109,55 @@ def test_worker_seeds_and_harvests_triton_files(
         assert (job_cache / "new.cubin").samefile(harvested) is not cross_device
     else:
         assert not harvested.exists()
+
+
+@pytest.mark.parametrize("exit_code", [3, None], ids=["failure", "timeout"])
+def test_worker_harvests_only_completed_groups_after_an_unsuccessful_run(
+    harness, monkeypatch, exit_code,
+) -> None:
+    h = harness()
+    seed = h.work / "seed"
+    monkeypatch.setenv("FLAGMEGA_OPT_TRITON_SEED_DIR", str(seed))
+    monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
+    script = """
+import os
+import sys
+import time
+from pathlib import Path
+
+cache = Path(os.environ['TRITON_CACHE_DIR'])
+for filename in (
+    'compiled/kernel.cubin', 'compiled/kernel.ttgir', 'compiled/__grp__kernel.json',
+    'launcher/launcher.so', 'partial/kernel.cubin',
+    'compiled/tmp.pid_42/kernel.cubin', 'compiled/.lock',
+    'tmp.pid_42/__grp__kernel.json', '.staging/launcher.so',
+):
+    entry = cache / filename
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_text(filename)
+if sys.argv[1] == 'None':
+    time.sleep(30)
+else:
+    sys.exit(int(sys.argv[1]))
+"""
+    job_id = jobs.prepare(
+        h.work, action="command", argv=[sys.executable, "-c", script, str(exit_code)],
+        timeout=2,
+    )
+
+    done = jobs.exec_job(h.work, job_id)
+
+    assert done["status"] == "failed", done
+    assert done["exit_code"] == exit_code, done
+    assert (seed / "compiled" / "kernel.ttgir").read_text() == "compiled/kernel.ttgir"
+    assert (seed / "compiled" / "kernel.cubin").is_file()
+    assert (seed / "compiled" / "__grp__kernel.json").is_file()
+    assert (seed / "launcher" / "launcher.so").is_file()
+    assert not (seed / "partial").exists()
+    assert not (seed / "compiled" / "tmp.pid_42").exists()
+    assert not (seed / "compiled" / ".lock").exists()
+    assert not (seed / "tmp.pid_42").exists()
+    assert not (seed / ".staging").exists()
 
 
 @pytest.mark.parametrize("sandbox", [None, "", "read-only"])
@@ -496,3 +548,79 @@ def test_job_ids_are_validated_before_anything_is_written(harness) -> None:
     with pytest.raises(Exception, match="must match"):
         jobs.prepare(h.work, action="command", argv=["true"], job_id="../escape")
     assert state_mod.load_state(h.work)["jobs"] == {}
+
+
+def test_cancel_checks_worker_identity_and_retains_its_receipt(harness, monkeypatch) -> None:
+    h = harness()
+    job_id = jobs.prepare(h.work, action="command", argv=[sys.executable, "-c", "raise AssertionError"])
+    h.apply({"type": "job_launched", "job_id": job_id, "pid": 32, "start_ticks": 123})
+    jobs.child_pid_path(h.work, job_id).write_text("33\n")
+    checked = []
+    monkeypatch.setattr(jobs, "alive", lambda pid, ticks=None: checked.append((pid, ticks)) or False)
+    monkeypatch.setattr(jobs, "_kill_group", lambda *args, **kwargs: pytest.fail("signalled a stale PID"))
+    assert jobs.cancel(h.work, job_id, reason="stop")["status"] == "cancelled"
+    assert checked == [(32, 123)]
+    assert jobs.exec_job(h.work, job_id)["error"] == "stop"
+    assert jobs.read_done(h.work, job_id)["status"] == "cancelled"
+    with pytest.raises(StateError, match="already ended as cancelled"):
+        jobs.cancel(h.work, job_id)
+
+
+@pytest.mark.parametrize("change", ["start-job", "finish-job", "finish-run", "revision"])
+def test_wait_follows_state_across_the_gap_between_jobs(harness, monkeypatch, change) -> None:
+    h = harness()
+    h.apply({"type": "record_job", "job_id": "previous", "action": "command"})
+    h.apply({"type": "job_finished", "job_id": "previous", "status": "succeeded"})
+    base = h.state["revision"]
+    observing = threading.Event()
+    changed = threading.Event()
+    real_reconcile = jobs.reconcile
+
+    def reconcile(work, ids=None):
+        assert not observing.is_set() or changed.is_set()
+        observing.set()
+        assert changed.wait(5)
+        ended = real_reconcile(work, ids)
+        if ids == ["new"] and change == "start-job":
+            state_mod.apply_event(work, {"type": "job_finished", "job_id": "new", "status": "succeeded"})
+        return ended
+
+    monkeypatch.setattr(jobs, "reconcile", reconcile)
+    with ThreadPoolExecutor() as executor:
+        options = {"since_revision": base} if change == "revision" else {"follow_state": True}
+        future = executor.submit(jobs.wait, h.work, any_=True, timeout=5, interval=0.01, **options)
+        try:
+            assert observing.wait(5)
+            assert not future.done()
+            if change == "finish-run":
+                h.finish("stopped")
+            else:
+                state_mod.apply_event(h.work, {"type": "record_job", "job_id": "new", "action": "command"})
+                if change == "finish-job":
+                    h.apply({"type": "job_finished", "job_id": "new", "status": "failed", "error": "test"})
+        finally:
+            changed.set()
+        report = future.result(timeout=5)
+
+    state = state_mod.load_state(h.work)
+    assert report["revision"] == state["revision"]
+    assert report["phase"] == state["phase"]
+    assert report["state_changed"] is True
+    assert report["timed_out"] is False
+    assert report["running"] == (["new"] if change == "revision" else [])
+    assert [job["id"] for job in report["jobs"]] == (["new"] if change.endswith("job") else [])
+    assert not list(jobs.waiters_dir(h.work).glob("*.json"))
+
+
+def test_follow_state_timeout_and_terminal_phase(harness) -> None:
+    h = harness()
+    report = jobs.wait(h.work, any_=True, follow_state=True, timeout=0.01)
+    assert report == {
+        "timed_out": True, "running": [], "jobs": [], "revision": h.state["revision"],
+        "phase": "BASELINE", "stage": None, "state_changed": False,
+    }
+    h.finish("stopped")
+    report = jobs.wait(h.work, follow_state=True, timeout=0)
+    assert report["phase"] == "DONE"
+    assert report["state_changed"] is False
+    assert report["timed_out"] is False

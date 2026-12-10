@@ -15,6 +15,7 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     input_parameter,
     op_definition,
+    variadic_input_parameter,
 )
 from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetState
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
@@ -35,6 +36,8 @@ class GatedDeltaNetConvolution(OpDefinition):
     # Keep the operand tensor-generic here because packing may move channel or
     # kernel factors into VectorType lanes without changing the operation.
     conv_weight = input_parameter(is_tensor())
+    state_out = variadic_input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(
+        convolution=MemoryEffect.WRITE))
     conv_kernel_size = attribute_parameter()
     # A materialized low-precision product and a materialized convolution
     # result introduce independent rounding boundaries around the FP32 sum.
@@ -59,6 +62,9 @@ class GatedDeltaNetConvolution(OpDefinition):
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
         qkv_type = cls.qkv.type_of(inputs)
         state_type = cls.state.type_of(inputs)
+        output_types = cls.state_out.type_of(inputs)
+        if output_types not in ((), (state_type,)):
+            raise IRSchemaError("GDN accepts at most one state_out with the same type as state.")
         conv_weight_type = cls.conv_weight.type_of(inputs)
         qkv = tensor_of(qkv_type)
         conv_weight = tensor_of(conv_weight_type)
@@ -93,6 +99,7 @@ class GatedDeltaNetConvolution(OpDefinition):
 
     @classmethod
     def evaluate(cls, node, arguments, context):
+        outputs = cls.state_out.read(arguments)
         return gated_delta_net_convolution(
             qkv=cls.qkv.read(arguments),
             state=cls.state.read(arguments),
@@ -102,6 +109,7 @@ class GatedDeltaNetConvolution(OpDefinition):
             round_before_activation=bool(node.attrs.get("round_before_activation", True)),
             accumulation_order=str(node.attrs.get("accumulation_order", "current_first")),
             torch=context.torch,
+            state_out=outputs[0] if outputs else None,
         )
 
     @classmethod
@@ -125,6 +133,7 @@ def gated_delta_net_convolution(
     round_before_activation: bool = True,
     accumulation_order: str = "current_first",
     torch=None,
+    state_out=None,
 ):
     torch = torch or _torch()
     if not isinstance(state, GatedDeltaNetState):
@@ -160,8 +169,9 @@ def gated_delta_net_convolution(
         else:
             activated = torch.nn.functional.silu(value)
         outputs.append(activated.to(dtype=qkv.dtype))
-    state.update_convolution_layer(conv_state, 0)
-    return torch.stack(outputs), state
+    state_out = state if state_out is None else state_out
+    state_out.update_convolution_layer(conv_state, 0)
+    return torch.stack(outputs), state_out
 
 
 def _torch():

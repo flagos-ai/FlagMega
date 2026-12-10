@@ -242,6 +242,12 @@ class TritonTirLoweringPolicy:
                 }
             launch_metadata: dict[str, object] = {}
             launch_point_id = f"launch.{node.id}"
+            from .iq4_q8_lm_head_renderer import VARIANTS as LM_HEAD_VARIANTS
+            warp_row_lm_head = parameters.get("variant") in LM_HEAD_VARIANTS
+            if warp_row_lm_head:
+                # The Q8 graph records the baseline's launch before TIR selection.
+                node = replace(node, metadata={key: value for key, value in node.metadata.items()
+                                               if key not in {"kernel_num_warps", "kernel_maxnreg"}})
             if launch_point_id in selection_points:
                 launch_metadata = _apply_launch_geometry(
                     module,
@@ -250,6 +256,17 @@ class TritonTirLoweringPolicy:
                     selections,
                     candidate_id,
                     parameters,
+                )
+            if warp_row_lm_head:
+                from .iq4_q8_lm_head_renderer import apply_launch
+                apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
+            from .iq4_q8_sm120 import ORDINARY_VARIANTS
+            if parameters.get("variant") in ORDINARY_VARIANTS:
+                from flagmega.ir.execution_mesh import ExecutionMesh
+                launch_metadata.update(
+                    execution_mesh=ExecutionMesh.dynamic().to_data(),
+                    kernel_program_kind="ordinary",
+                    kernel_enable_static_shared=bool(parameters.get("enable_static_shared", False)),
                 )
             dispatch_attrs = {
                 "semantic_op": semantic_op,
@@ -559,6 +576,15 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
         updates["kernel_num_warps"] = geometry.num_warps
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
+    if parameters.get("variant") in ("warp_row_v1", "warp_row_m_v1"):
+        from .iq4_q8_warp_row_renderer import parameters as warp_row_parameters
+
+        parameters.update(warp_row_parameters(
+            parameters["family"], node.attrs, rows=parameters.get("token_rows", 1),
+            variant=parameters["variant"],
+            num_warps=geometry.num_warps or parameters["num_warps"],
+            maxnreg=geometry.maxnreg or parameters["maxnreg"],
+        ))
     for key, value in updates.items():
         if key in node.metadata and node.metadata[key] != value:
             raise IRVerificationError(

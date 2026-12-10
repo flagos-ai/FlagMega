@@ -4,7 +4,14 @@
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
+from flagmega import cli
 from flagmega.optimize import brief as brief_mod
+from flagmega.optimize import jobs
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
 
@@ -214,3 +221,40 @@ def test_brief_does_not_mutate_state(harness) -> None:
     state = state_mod.load_state(h.work)
     assert state["revision"] == len(state_mod.read_events(h.work)) - 1
     assert state_mod.events_path(h.work).read_text(encoding="utf-8") == events_before
+
+
+def test_brief_shows_the_other_leader_until_takeover_or_exit(harness, capsys, monkeypatch) -> None:
+    h = harness()
+    before = state_mod.read_events(h.work)
+
+    def opt(command, *argv):
+        assert cli.main(["opt", command, "--work-dir", str(h.work), *argv]) == 0
+        return capsys.readouterr().out
+
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as other:
+        try:
+            monkeypatch.setenv("FLAGMEGA_ORCHESTRATOR_PID", str(os.getpid()))
+            assert "leader:" not in opt("brief")
+            assert jobs.leader_info(h.work)["self"]
+            assert json.loads(opt("status", "--json"))["leader"]["pid"] == os.getpid()
+
+            monkeypatch.setenv("FLAGMEGA_ORCHESTRATOR_PID", str(other.pid))
+            line = f"leader: session pid {os.getpid()}"
+            output = opt("brief")
+            assert output.index(line) < output.index("next:")
+            assert jobs.claim_leader(h.work)["claimed"] is False
+            assert "leader:" not in opt("brief", "--takeover")
+            assert jobs.leader_info(h.work)["self"]
+
+            monkeypatch.setenv("FLAGMEGA_ORCHESTRATOR_PID", str(os.getpid()))
+            opt("wait", "--takeover")
+            assert jobs.leader_info(h.work)["pid"] == os.getpid()
+            monkeypatch.setenv("FLAGMEGA_ORCHESTRATOR_PID", str(other.pid))
+            opt("brief", "--takeover")
+        finally:
+            other.terminate()
+            other.wait(timeout=5)
+    monkeypatch.setenv("FLAGMEGA_ORCHESTRATOR_PID", str(os.getpid()))
+    assert "leader:" not in opt("brief")
+    assert jobs.leader_info(h.work)["self"]
+    assert state_mod.read_events(h.work) == before

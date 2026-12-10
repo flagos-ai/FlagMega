@@ -58,7 +58,11 @@ from .sparse_experts import SparseExpertsCandidateProvider
 from .tensor_transform import TensorTransformCandidateProvider
 
 
-def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
+def default_triton_candidate_registry(
+    *, add_norm_stats_provider: TritonCandidateProvider | None = None,
+    norm_stats_provider: TritonCandidateProvider | None = None,
+    norm_apply_provider: TritonCandidateProvider | None = None,
+) -> TritonCandidateProviderRegistry:
     registry = TritonCandidateProviderRegistry()
     for provider in (
             ElementwiseCandidateProvider(),
@@ -83,8 +87,8 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
             RmsNormCandidateProvider(),
-            NormStatsCandidateProvider(),
-            NormApplyCandidateProvider(),
+            norm_stats_provider or NormStatsCandidateProvider(),
+            norm_apply_provider or NormApplyCandidateProvider(),
             GatedNormApplyCandidateProvider(),
             PackedQKVSemanticTIRCandidateProvider(),
             PagedAttentionSplitSemanticTIRCandidateProvider(),
@@ -95,7 +99,7 @@ def default_triton_candidate_registry() -> TritonCandidateProviderRegistry:
             GatherReduceAddNormApplyCandidateProvider(),
             DenseMatmulCandidateProvider(),
             MatMulNormStatsCandidateProvider(),
-            AddNormStatsCandidateProvider(),
+            add_norm_stats_provider or AddNormStatsCandidateProvider(),
             VectorizedAddNormStatsCandidateProvider(),
             GdnCandidateProvider(),
             DistributedBoxingCandidateProvider(),

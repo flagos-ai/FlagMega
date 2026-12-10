@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.optimize.render import workspace as renderer
+from flagmega.optimize.errors import FigureError
+from flagmega.optimize.figures import render_source
 
 FIGURES = (
     Path(__file__).resolve().parents[2]
@@ -24,16 +25,29 @@ FIGURES = (
     / "nvidia-rtx5060ti"
     / "figures"
 )
-# The three capture figures come from the example's own capture data; the two
-# run figures are the optimization run's record, published by
-# `flagmega opt figures publish` in tokens/s.
 NAMES = (
     "graph-trace",
     "operator-latency",
-    "backend-comparison",
     "history",
     "comparison",
 )
+
+
+def test_only_one_end_to_end_comparison_figure_is_published() -> None:
+    assert not (FIGURES / "backend-comparison.svg").exists()
+    assert not (FIGURES / "sources" / "backend-comparison.json").exists()
+    assert (FIGURES / "data" / "comparison-scenarios.json").is_file()
+    data = json.loads((FIGURES / "sources" / "comparison.json").read_text(encoding="utf-8"))
+    assert data["scenarios"] == ["mtp=1", "mtp=2", "mtp=3", "mtp=4", "mtp=5"]
+    assert data["frameworks"] == ["FlagMega", "llama.cpp@aa631e0", "strata@379f0950"]
+    labels = [row["label"] for row in data["rows"]]
+    assert all("baseline" not in label.lower() and "g00" not in label.lower() for label in labels)
+    by_cell = {(row["scenario"], row["label"]): row for row in data["rows"]}
+    for scenario in data["scenarios"]:
+        fm_val = by_cell[(scenario, "FlagMega")]["value"]
+        llama_val = by_cell[(scenario, "llama.cpp@aa631e0")]["value"]
+        assert fm_val > llama_val > 0
+        assert by_cell[(scenario, "strata@379f0950")]["value"] is None
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -43,5 +57,17 @@ def test_each_figure_rerenders_byte_for_byte(name, tmp_path, monkeypatch) -> Non
     data = json.loads(source.read_text(encoding="utf-8"))
     assert data["synthetic"] is False
     assert data["template_binding"]["source"] == "package"
-    renderer.validate(data, source)
-    assert renderer.render(data) == (FIGURES / f"{name}.svg").read_text(encoding="utf-8")
+    rendered = render_source(source, tmp_path / f"{name}.svg")
+    assert rendered.read_bytes() == (FIGURES / f"{name}.svg").read_bytes()
+
+
+def test_operator_latency_rejects_values_that_disagree_with_the_profile(tmp_path) -> None:
+    source = FIGURES / "sources" / "operator-latency.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    for pin in data["provenance"]:
+        pin["path"] = str((source.parent / pin["path"]).resolve())
+    data["rows"][0]["value"] += 1
+    changed = tmp_path / source.name
+    changed.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(FigureError, match="differs from the pinned operator profile"):
+        render_source(changed)

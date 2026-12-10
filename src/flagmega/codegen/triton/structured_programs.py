@@ -7,6 +7,7 @@ IR rewrite. Address recipes come from the verified physical function ABI; source
 expressions are used only by ordinary device codegen, never parsed by runtime.
 """
 import json
+import re
 from itertools import takewhile
 from math import prod
 
@@ -14,6 +15,7 @@ from flagmega.codegen.triton.function_pool_abi import CALL_RECORD, OFFSET_TABLE,
 from flagmega.codegen.triton.function_programs import _constant
 from flagmega.codegen.triton.kernel_programs import _describe_program_partition, _entry_item_id
 from flagmega.codegen.triton.loop_carry import loop_copy
+from flagmega.codegen.triton.norm_q8_sm120_metadata import native_norm_entry
 from flagmega.codegen.triton.package_plan import plain_package_value
 from flagmega.codegen.triton.physical_access import emit_triton_scalar_type
 from flagmega.codegen.triton.runtime_binding import (
@@ -69,6 +71,8 @@ class _StructuredPrograms:
         self.definitions = {d['function']: d for d in descriptor['device_functions']}
         self.programs, self.launches = [], []
         self.templates, self.variants, self.utilities = {}, {}, {}
+        self.norm_entries = {}
+        self.gdn_entries = {}
         self.symbols = {p['symbol'] for p in module.metadata['kernel_program_partition']}
         self.controls, self.program_controls, self.trailing_controls = {}, {}, {}
         self.loops = {name: {v.call_id: v for v in _walk(module.execution_function_map[name].body)
@@ -109,9 +113,15 @@ class _StructuredPrograms:
             local = [plain_package_value(p) for p in requests if p['function'] == name]
             descriptor = self.function_descriptor(name)
             owned = {value for p in local for value in p['calls']}
+            from .candidates.gdn_sm120 import VARIANTS
+            split_calls = {call["call"] for call in descriptor["render_calls"]
+                           if call["variant"] in (*VARIANTS, "sm120_two_pass")
+                           or call["family"] in {"gqa_decode_attn", "gdn_fused_q8"}
+                           or native_norm_entry(call)}
             independent_entries = {
                 p['calls'][0]: p['symbol'] for p in local
                 if p.get('execution_mesh', {}).get('kind') == 'dynamic'
+                or (len(p['calls']) == 1 and p['calls'][0] in split_calls)
                 or (len(p['calls']) == 1 and p.get('tasks_per_owner', 1) > 1 and p['program_kind'] == 'ordinary')
             }
             projected_events, pending = [], []
@@ -243,7 +253,9 @@ class _StructuredPrograms:
                 'scoped_entry_arguments': [dict(name=v, stride=s, dtype=emit_triton_scalar_type(d), scalar_dtype=d) for v, s, d in scoped]})
         dynamic = [i for i, binding in enumerate(bindings)
                    if binding['kind'] != 'immediate' and binding['source'] in self.dynamic]
-        self.launches.append({**launch, 'symbol': self.fresh_symbol('flagmega_invocation_'),
+        prefix = (f"flagmega_{self.module.entry}_invocation_" if self.module.metadata.get("sm120_ordinary_decode")
+                  else "flagmega_invocation_")
+        self.launches.append({**launch, 'symbol': self.fresh_symbol(prefix),
             'entry_symbol': symbol, 'argument_bindings': bindings, 'dynamic_argument_indices': dynamic,
             'invocation_kind': kind, 'call_path': list(path),
             **({'transfer': list(transfer)} if transfer else {})})
@@ -331,13 +343,125 @@ class _StructuredPrograms:
             # Every preceding launch completes on the same caller stream.
             # This orders chip/global writes without an in-kernel grid wait.
 
+    def invoke_program(self, name, program, launch, environment, path):
+        from .candidates.gdn_sm120 import CONVOLUTION, RECURRENT, VARIANTS
+        calls = [call for call in program["render_calls"] if call["variant"] in (*VARIANTS, "sm120_two_pass")
+                 or call["family"] in {"gqa_decode_attn", "gdn_fused_q8"}
+                 or native_norm_entry(call)]
+        if not calls:
+            self.invoke(name, program, launch, environment, path=path)
+            return
+
+        # The coarse call retains its physical buffers and invocation lifetime.
+        # Its phase entries run serially on the same stream.
+        from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+        if (len(calls) != 1 or len(program["render_calls"]) != 1 or program["pipeline_schedule"] is not None
+                or len(program["entry_events"]) != 1 or program["device_functions"]
+                or launch["requires_grid_wide_sync"] or launch["grid"] != [1, 1, 1]
+                or self.descriptor["target_architecture"] != "sm120"):
+            raise CodegenError("SM120 native phases require one isolated, complete data owner.")
+        call, = calls
+        norm_entry = native_norm_entry(call)
+        if norm_entry:
+            if program["symbol"] not in self.norm_entries:
+                # The representative linear layer owns the canonical S2 trace entry.
+                canonical_linear_rms = name == "decode_linear_0" and call["family"] == "add_rms_norm_q8"
+                if name != self.module.entry and not canonical_linear_rms:
+                    norm_entry += "_" + re.sub(r"\W", "_", name)
+                # Multiple same-family calls in one function each own an ABI.
+                if norm_entry in self.symbols:
+                    norm_entry = self.fresh_symbol(norm_entry + "_")
+                else:
+                    self.symbols.add(norm_entry)
+                self.norm_entries[program["symbol"]] = norm_entry
+            norm_entry = self.norm_entries[program["symbol"]]
+            params = call["parameters"]
+            warps, width, rows = params["num_warps"], params["hidden_size"], call["rows"]
+            if call["family"] == "norm_apply_q8":
+                grid = (width // (warps * 32 * call["groups_per_warp"]), 1 if call["col_share"] else rows, 1)
+            elif call["family"] == "dual_rms_norm_q8":
+                grid = (rows, 2, 1)
+            elif call["family"] == "norm_apply":
+                tile = params["tile"]
+                grid = ((width + tile - 1) // tile, rows, 1)
+            else:
+                grid = (rows, 1, 1)
+            compile_options = dict(num_warps=warps, num_ctas=1, num_stages=call["num_stages"],
+                                   maxnreg=None, enable_fp_fusion=False, enable_static_shared=False,
+                                   ptx_options="--minnctapersm=1")
+            self.invoke(name, {**program, "symbol": norm_entry},
+                        {**launch, "grid": list(grid), "compile_options": compile_options}, environment, path=path)
+            return
+        tile = call.get("value_tile")
+        warps = launch["num_warps"]
+        default_cap = (
+            None if call["family"] == "gqa_decode_attn" or call["variant"] == "sm120_two_pass"
+            else 80 if call["variant"] == RECURRENT and (tile, warps) == (16, 2)
+            else call["parameters"]["maxnreg"]
+        )
+        maxnreg = launch.get("maxnreg", default_cap)
+        if call["family"] == "gqa_decode_attn":
+            rows = call.get("rows", 1)
+            if rows == 1:
+                phases = [("gqa_decode_attn_fused", (24, 1, 1), warps, None)]
+            else:
+                parameters = call["parameters"]
+                heads, row_tile = parameters["heads_per_cta"], parameters["rows_per_cta"]
+                grid = (24 // heads, (rows + row_tile - 1) // row_tile, 1)
+                cap = launch.get("maxnreg", parameters["maxnreg"])
+                phases = [("gqa_decode_attn_fused_m", grid, parameters["num_warps"], cap)]
+            advance = environment.get(call["advance"])
+            if not (advance and advance["kind"] == "immediate" and not advance["value"]):
+                phases.append(("gqa_advance_seq", (1, 1, 1), 1, None))
+        elif call["family"] == "gdn_fused_q8":
+            parameters = call["parameters"]
+            prep_grid = parameters.get("prep_grid", 128)
+            prep_warps = parameters.get("prep_num_warps", 4)
+            prep_cap = parameters.get("prep_maxnreg", 64)
+            phases = (("program_6_prep_fused", (prep_grid, 1, 1), prep_warps, prep_cap),
+                      ("program_6_core_fused", (48, 128 // tile, 1), warps, maxnreg))
+        elif call["variant"] == "sm120_two_pass":
+            phases = (("partials", (call["partials"], call["batch"], 1), warps, None),
+                      ("finalize", (call["batch"], 1, 1), 4, None))
+        elif call["variant"] == CONVOLUTION:
+            phases = (("conv", (80, 1, 1), warps, maxnreg),)
+        else:
+            phases = (("prep", (128, 1, 1), 4, 64),
+                      ("core", (48, 128 // tile, 1), warps, maxnreg),
+                      ("rms", (48, 1, 1), 1, 64))
+        template = TritonTemplateRegistry().resolve(
+            KernelTemplateSpec(call["family"], call["variant"], "nvidia", "sm120"))
+        for phase, grid, num_warps, cap in phases:
+            if call["family"] == "gdn_fused_q8":
+                key = (program["symbol"], phase)
+                if key not in self.gdn_entries:
+                    canonical = f"flagmega_{self.module.entry}_{phase}"
+                    if canonical in self.symbols:
+                        canonical = self.fresh_symbol(canonical + "_")
+                    else:
+                        self.symbols.add(canonical)
+                    self.gdn_entries[key] = canonical
+                symbol = self.gdn_entries[key]
+            elif call["family"] == "gqa_decode_attn":
+                symbol = f"flagmega_{self.module.entry}_{phase}"
+            else:
+                symbol = f"{program['symbol']}_{phase}"
+            phase_program = {**program, "symbol": symbol, "num_warps": num_warps,
+                             "render_calls": [{**call, "native_phase": phase}],
+                             "kernel_templates": (template,)}
+            phase_launch = {**launch, "grid": list(grid), "num_warps": num_warps,
+                            **({"maxnreg": cap} if cap is not None else {}), "program_kind": "ordinary"}
+            if call["family"] == "gdn_fused_q8" and cap is None:
+                phase_launch.pop("maxnreg", None)
+            self.invoke(name, phase_program, phase_launch, environment, path=path)
+
     def execute(self, name, environment, path=()):
         for step in self.functions[name].steps:
             if isinstance(step, ProgramInvocation):
                 _, program, launch = self.templates[step.symbol]
                 self.control(self.program_controls.get((name, step.symbol), ()), environment,
                              (*path, step.symbol, 'incoming'))
-                self.invoke(name, program, launch, environment, path=path)
+                self.invoke_program(name, program, launch, environment, path)
             elif isinstance(step, CallInvocation):
                 self.control(self.controls.get((name, step.call), ()), environment, path)
                 self.execute(step.callee, self.call_environment(name, step, environment, {}), (*path, step.call))

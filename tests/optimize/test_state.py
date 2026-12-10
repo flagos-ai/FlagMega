@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -1403,3 +1404,57 @@ def test_a_runs_document_may_not_escape_its_job(harness) -> None:
 
     with pytest.raises(StateError, match="inside the cited job"):
         h.apply({"type": "record_measurement", "measurement": measurement})
+
+
+def test_s2_sota_reference_requires_a_verified_record_for_the_same_kernel(harness) -> None:
+    h = to_graph_plan(harness)
+    h.plan([h.plan_kernel("k")])
+    old = h.state["kernels"]["k"]["sota"]
+    state = copy.deepcopy(h.state)
+    state["phase"] = "S2"
+    state["loop"] = {"id": "g002"}
+    state["history"] = [{"loop": "g001"}]
+    state["kernel_archive"] = state["kernels"]
+    state["kernels"] = {}
+    entry = {"sota": f" {old['id']} "}
+    assert state_mod._plan_sota(state, "k", entry, 0, h.at(0))[0] == old
+
+    with pytest.raises(StateError, match="not recorded"):
+        state_mod._plan_sota(state, "k", {"sota": "missing"}, 0, h.at(0))
+    with pytest.raises(StateError, match="names 'k'"):
+        state_mod._plan_sota(state, "other-kernel", entry, 0, h.at(0))
+    state["kernel_archive"]["k"]["sota"]["status"] = "disputed"
+    with pytest.raises(StateError, match="must be verified"):
+        state_mod._plan_sota(state, "k", entry, 0, h.at(0))
+    state["kernel_archive"]["k"]["sota"]["status"] = "verified"
+    job_path = state["jobs"][old["job"]]["job_file"]
+    (Path(job_path) / "done.json").unlink()
+    with pytest.raises(StateError, match="worker receipt is missing"):
+        state_mod._plan_sota(state, "k", entry, 0, h.at(0))
+
+
+@pytest.mark.parametrize("phase,kind", [
+    ("S1", "sota_per_op"), ("S2", "candidate"), ("S2", "kernel_result"),
+])
+def test_jobs_from_an_earlier_loop_still_require_same_loop_for_other_measurements(harness, phase, kind) -> None:
+    h = to_graph_plan(harness)
+    old = h.plan_kernel("k")["sota"]
+    old["job"] = h.job(old["runs"])
+    state = state_mod.load_state(h.work)
+    state.update(phase=phase, loop={"id": "g002"}, history=[{"loop": "g001"}])
+    if kind == "candidate":
+        measurement = h._e2e(kind, {"id": "new-candidate", "value": 39.0, "numerics": "pass", "job": old["job"]})
+    else:
+        measurement = {**old, "kind": kind, "numerics": "pass"}
+    with pytest.raises(StateError, match="dispatched in loop 'g001', not in loop 'g002'"):
+        state_mod.normalize_measurement(state, measurement)
+
+
+def test_s2_sota_must_cite_a_job_from_a_known_loop(harness) -> None:
+    h = to_graph_plan(harness)
+    sota = h.plan_kernel("k")["sota"]
+    sota["job"] = h.job(sota["runs"])
+    state = state_mod.load_state(h.work)
+    state.update(phase="S2", loop={"id": "g002"})
+    with pytest.raises(StateError, match="dispatched in loop 'g001', not in loop 'g002'"):
+        state_mod.normalize_measurement(state, sota)

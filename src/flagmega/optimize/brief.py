@@ -119,7 +119,49 @@ def _advance_action(state: Mapping[str, Any], target: str) -> str:
     return f"{first.detail}{gap}; {first.remedy}"
 
 
-def next_action(state: Mapping[str, Any]) -> str:
+def _done_action(state: Mapping[str, Any], work_dir: Path | None = None) -> str:
+    from flagmega.optimize import artifacts as artifacts_mod
+    from flagmega.optimize import figures as figures_mod
+
+    running = _running_jobs(state)
+    if running:
+        return "wait for the running job to end: `flagmega opt wait --any`"
+
+    kind = state.get("stop_kind")
+    best = (state.get("measurements") or {}).get("best")
+    best_digest = best.get("artifact_sha256") if isinstance(best, Mapping) and gates.promotable(best) else None
+    profile = state.get("profile")
+    if kind != "manual" and isinstance(best_digest, str) and best_digest and isinstance(profile, Mapping):
+        if str(profile.get("artifact_sha256") or "") != best_digest:
+            return (
+                "profile the final best artifact before reporting: "
+                "`flagmega opt profile capture --artifact <best artifact> --input <input.pt>`, then "
+                "`flagmega opt profile --file <profile.json> --job <job>`"
+            )
+
+    if kind != "manual" and isinstance(best_digest, str) and best_digest:
+        root = work_dir
+        report_rec = state.get("report")
+        if root is None and isinstance(report_rec, Mapping) and report_rec.get("sha256") and report_rec.get("path"):
+            root = Path(str(report_rec["path"])).parent
+        if root is not None and ((root / "artifacts").is_dir() or (state.get("artifacts") or {}).get("published")):
+            if artifacts_mod.verify_published(root / "artifacts", expected_best_sha256=best_digest):
+                return "publish lightweight reviewable artifacts for the best build: `flagmega opt artifact publish`"
+
+    report = state.get("report")
+    if not isinstance(report, Mapping) or not report.get("path"):
+        return "write the report, then: `flagmega opt report --file report.md`"
+    recorded_sha = str(report.get("sha256") or "")
+    if recorded_sha:
+        report_path = Path(str(report["path"]))
+        if not report_path.is_file() or gates._file_sha256(report_path) != recorded_sha:
+            return f"report changed on disk; re-record it: `flagmega opt report --file {report_path}`"
+        if figures_mod.verify_report_figures(report_path):
+            return f"refresh published figures and report pins: `flagmega opt report --file {report_path}`"
+    return "done; no further action"
+
+
+def next_action(state: Mapping[str, Any], work_dir: Path | None = None) -> str:
     """The one command the orchestrator should run next."""
 
     phase = str(state.get("phase") or "")
@@ -128,9 +170,7 @@ def next_action(state: Mapping[str, Any]) -> str:
         text = question["text"] if question else "the open question"
         return f"ask the user: {text} — then `flagmega opt unblock --answer \"...\"`"
     if phase == "DONE":
-        if not state.get("report"):
-            return "write the report, then: `flagmega opt report --file report.md`"
-        return "done; no further action"
+        return _done_action(state, work_dir=work_dir)
 
     running = _running_jobs(state)
     if running and len(running) >= int(gates.policy_of(state)["max_parallel_jobs"]):
@@ -270,7 +310,7 @@ def build(work_dir: str | Path, now: str | None = None) -> dict[str, Any]:
         "question": _question(state),
         "stop_reason": state.get("stop_reason"),
         "verdict": gates.verdict(state),
-        "next": next_action(state),
+        "next": next_action(state, work_dir=root),
     }
 
 
@@ -326,5 +366,11 @@ def render(report: Mapping[str, Any]) -> str:
         lines.append(f"question {report['question']['id']}: {report['question']['text']}")
     if report.get("stop_reason"):
         lines.append(f"stopped: {report['stop_reason']} (verdict {report.get('verdict')})")
-    lines.append(f"next: {report.get('next')}")
-    return "\n".join(lines[: MAX_LINES - 1] + lines[-1:] if len(lines) > MAX_LINES else lines)
+    tail = [f"next: {report.get('next')}"]
+    leader = report.get("leader") or {}
+    if leader.get("live") and not leader.get("self"):
+        tail.insert(0, (
+            f"leader: session pid {leader['pid']} holds the orchestrator lease "
+            "(`--takeover` to claim, or `flagmega opt wait --any --follow-state` to observe)"
+        ))
+    return "\n".join(lines[: MAX_LINES - len(tail)] + tail)

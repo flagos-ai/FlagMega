@@ -1,0 +1,49 @@
+{
+  "entries": {
+    ".": {
+      "artifact_path": "/mnt/home-nas/work/repo/FlagMega/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/.local/cache/decode1-g003",
+      "artifact_sha256": "d7252bd4b9da816b1dc43873876389a1f218453f2ec37fd807e2c7716d620882",
+      "files": {
+        "generated/generated_kernels.py": "ebea8b87bd05a37aa3189fdc1de77525f4f4d0fcd54a4a0bd38bbdc0931278cc",
+        "ir/bufferized_tir/final.script": "f4290385a924789909e81e477b61385f2c8de7b80156e468441d088d683dde1a",
+        "ir/unused_functions_removed/final.il": "7a336b67f2f057e97d9b534e91d2b95c413a835a4871d4968a11f5e2f9d9158a",
+        "ir/unused_functions_removed/final.py": "462ee6db606dc44d91b4e69971b378cce1385f08884748983a2f21ac082cc25b"
+      },
+      "target": "nvidia-sm120"
+    },
+    "mtp/draft_kv_t6": {
+      "artifact_path": "/mnt/home-nas/work/repo/FlagMega/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/.local/optimize/artifacts/g003_mtp_suite/draft_kv_t6",
+      "artifact_sha256": "7992f53da54a1d1ac7b5964fcefe99ac4d51545de4e0b52202a2519b13e19106",
+      "files": {
+        "mtp/draft_kv_t6/generated/generated_kernels.py": "0a0cc678ec6ce8b1f72e64ba6d054a300379945da95dc86259c690265fa24743",
+        "mtp/draft_kv_t6/ir/bufferized_tir/final.script": "3c225c088d0d2c6ff0299d138ff03f5cf9a360dccd2604a2f6cc0f3c0b6d43db",
+        "mtp/draft_kv_t6/ir/unused_functions_removed/final.il": "960f123d52776e50301c236ede4b9dcaea604bfb8b0aa5f8cf86242c09ba26eb",
+        "mtp/draft_kv_t6/ir/unused_functions_removed/final.py": "b05bafd54e30c614e0554a0d2419c0ec43fb053d6a8e055baeafb868d1d4932f"
+      },
+      "target": "nvidia-sm120"
+    },
+    "mtp/draft_mtp1": {
+      "artifact_path": "/mnt/home-nas/work/repo/FlagMega/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/.local/optimize/jobs/j1796829964-cf86/candidate-suite/draft_mtp1",
+      "artifact_sha256": "2f65a83601354f02adcb6c7765d0f0153334bf8c8f058be2049353568874137a",
+      "files": {
+        "mtp/draft_mtp1/generated/generated_kernels.py": "c111cfd3ec35aaaeed61b254409a8cff193e3e1f834f3441d8e4877d990b42a8",
+        "mtp/draft_mtp1/ir/bufferized_tir/final.script": "b3ef6d8e3d9204b2e6a407bd2b7b11e1f1915ea366971fa36d8aa75f36762b06",
+        "mtp/draft_mtp1/ir/unused_functions_removed/final.il": "da2fe20eb58df66ea48b80faabeb0604b8f7aba925655da598e12a093efb2778",
+        "mtp/draft_mtp1/ir/unused_functions_removed/final.py": "88f02758f7f477b3394777eafd49dc69023833adac61f03d9ee0233d77767377"
+      },
+      "target": "nvidia-sm120"
+    },
+    "mtp/verify_t6": {
+      "artifact_path": "/mnt/home-nas/work/repo/FlagMega/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/.local/optimize/jobs/j1796829964-cf86/candidate-suite/verify_t6",
+      "artifact_sha256": "3f45bc30fc7134e0159ad4657df908fda0b66652359c6f904eebda052a951bc9",
+      "files": {
+        "mtp/verify_t6/generated/generated_kernels.py": "79dee9ca78dce9cea460be40b9bf6353892009d21b0eb3d3e98cb690b1e58473",
+        "mtp/verify_t6/ir/bufferized_tir/final.script": "987c4d5442e5aaf5529d70e1d8c84d934e33537e26fefe59c7c949ea9e81b07e",
+        "mtp/verify_t6/ir/unused_functions_removed/final.il": "316e7856b509173ae6af0901b64f5fa02854d563efdcd56733fbbb21d9f96e40",
+        "mtp/verify_t6/ir/unused_functions_removed/final.py": "beafb00f8551d45aa054342c61bc1d0a1a2c2388823bd1052baa9f83105ad11a"
+      },
+      "target": "nvidia-sm120"
+    }
+  },
+  "schema": "flagmega.optimize.published-artifacts/v1"
+}

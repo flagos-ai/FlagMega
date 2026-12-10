@@ -272,10 +272,14 @@ def paged_attention_scalar_value(
         scores = context.torch.einsum(
             "hd,hsd->hs", query.float(), expanded_key[:, :length].float()
         ) * scale
-        probabilities = context.torch.softmax(
-            scores, dim=-1, dtype=context.torch.float32
-        ).to(dtype=query.dtype)
-        results.append(context.torch.einsum("hs,hsd->hd", probabilities, expanded_value[:, :length]))
+        probabilities = context.torch.softmax(scores, dim=-1, dtype=context.torch.float32)
+        values = expanded_value[:, :length]
+        if probability_rounding == "none":
+            # Fused online GQA keeps probabilities and the PV accumulator in FP32.
+            attended = context.torch.einsum("hs,hsd->hd", probabilities, values.float()).to(query.dtype)
+        else:
+            attended = context.torch.einsum("hs,hsd->hd", probabilities.to(query.dtype), values)
+        results.append(attended)
     result = context.torch.stack(results)
     return from_seq_head_dim(result, layout).contiguous()
 

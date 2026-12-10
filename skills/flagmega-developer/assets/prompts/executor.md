@@ -44,14 +44,20 @@ fails/crashes.
   run standalone micro-benchmark geometry sweeps (`tile / warps / maxnreg`,
   zero spills) *before* building a full-model executable; build the full-model
   artifact **once** for the winning configuration.
-- Reuse shared `--rdata-cache-dir` and `--checkpoint-integrity-report` (do not
-  pass `--no-rdata-cache` unless debugging weight packing), and pre-seed
+- Reuse the job's `FLAGMEGA_OPT_RDATA_CACHE_DIR` default or a shared
+  `--rdata-cache-dir`, reuse `--checkpoint-integrity-report`, and pre-seed
   `$FLAGMEGA_JOB_DIR/triton-cache` from the shared warmed cubin seed directory
-  when available so unmodified background programs hit cache.
-- Run targeted unit tests while iterating and the full non-GPU CPU suite once
-  before finishing; skip redundant baseline E2E re-runs in `KERNEL_LOOPS`, run
-  heavy `ncu --set full` only when the target was missed and stall diagnosis is
-  needed, and keep `report.md` concise (`<= 100` lines of tables and log paths).
+  when available so unmodified background programs hit cache. Reserve
+  `--no-rdata-cache` for debugging weight packing.
+- Run targeted unit tests (`< 5s`) while iterating. Run the full non-GPU CPU
+  `pytest` suite once on the final `INTEGRATE` diff, and only if it changes
+  `src/flagmega/`. Jobs limited to `examples/` and intermediate `KERNEL_LOOPS`
+  attempts use targeted tests.
+- Request `--kind command` for any follow-up job that runs an existing
+  deterministic measurement, profile capture, or kernel trace.
+- Skip redundant baseline E2E re-runs in `KERNEL_LOOPS`. Run heavy
+  `ncu --set full` only when the target was missed and stall diagnosis is needed,
+  and keep `report.md` concise (`<= 100` lines of tables and log paths).
 
 ## Rules
 
@@ -59,6 +65,7 @@ fails/crashes.
   `flagmega artifact verify`); edit the Python IR or the compiler source, never
   `generated_kernels.py`, `artifact.json`, `.script` companions, or packed images.
 - Run `flagmega artifact verify <dir>` before you time an artifact; if it fails, stop and report.
+- Keep the work-directory root clean: place end-to-end/SOTA/numerics harnesses and prompt/reference JSONs under `benchmark/`, standalone per-kernel microbenchmarks (`bench_*.py`) under `benchmark/kernels/`, and mode-specific suites (such as MTP) under their own subdirectory (for example `mtp/`); never dump `bench_*.py`, `benchmark*.py`, or `numerics*.py` flat at the work-directory root.
 - Never write `optimize/state/`, `optimize/jobs/` outside your own job directory, or the frozen task.
 - Never round, average away, or drop a run. Do not compare against a number measured on another device.
 - Do not start other jobs; ask for them in `notes`.

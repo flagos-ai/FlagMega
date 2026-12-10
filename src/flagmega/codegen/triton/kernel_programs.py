@@ -447,6 +447,86 @@ def _q8_program_options(selected, launch):
             raise CodegenError("Consumer barrier ABI mismatch.")
     if not isinstance(options,Mapping) or set(options)!=expected_keys:
         raise CodegenError("Q8 checked compile options missing from native call.")
+    call = calls[0]
+    if call.get("variant") in ("iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1", "q8_prepare_w8_v1"):
+        from . import iq4_q8_glu_wpr_renderer as wpr
+
+        expected = wpr.materialize(call)
+        mapping = wpr.recipe(call["family"], call["semantic_attrs"], rows=wpr.token_rows(call)).to_data()
+        if (any(call.get(key) != expected[key] for key in (
+                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
+                or options != expected["compile_options"]
+                or tuple(launch.get("grid", ())) != tuple(expected["grid"])
+                or launch.get("launch_recipe") != mapping
+                or launch.get("num_warps") != options["num_warps"]
+                or launch.get("maxnreg") != options["maxnreg"]
+                or launch.get("enable_static_shared") is not False):
+            raise CodegenError("Warp-per-row Q8 launch recipe differs from the qualified schedule.")
+        launch["compile_options"] = dict(options)
+        return
+    if call.get("variant") == "warp_row_m_v1":
+        from . import iq4_q8_warp_row_renderer as warp_row
+
+        expected = warp_row.materialize(call)
+        if (any(call.get(key) != expected[key] for key in (
+                "grid", "jit_entry", "jit_module", "constexprs", "logical_static_shared_bytes"))
+                or options != expected["compile_options"]
+                or launch.get("grid") != expected["grid"]
+                or launch.get("launch_recipe") != call["parameters"]["task_mapping"]
+                or call.get("dynamic_shared_bytes") != 0):
+            raise CodegenError("warp_row_m_v1 ordinary launch recipe mismatch.")
+    if calls[0].get("variant") == "warp_row_v1":
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from .iq4_q8_warp_row_renderer import JIT_MODULE, PTX_OPTIONS
+
+        call = calls[0]
+        c = call["constexprs"]
+        prepare = call["family"] == "q8_1_prepare"
+        work, tile = (c.get("ROWS", 1) * (c["K"] // 32), c["NUM_WARPS"]) if prepare else (
+            c["N"], c["ROWS_PER_WARP"] * c["NUM_WARPS"])
+        recipe = TaskLaunchRecipe(work, tile, "ordinary")
+        grid = list(recipe.grid_upper_bound)
+        if (call["jit_module"] != JIT_MODULE
+                or call["jit_entry"] != ("q8_prepare_warp_row" if prepare else "iq4_q8_gemv_warp_row")
+                or call["grid"] != grid or launch.get("grid") != grid
+                or launch.get("launch_recipe") != recipe.to_data()
+                or options["num_warps"] != c["NUM_WARPS"]
+                or options["num_ctas"] != 1 or options["num_stages"] != 1
+                or options["enable_fp_fusion"] or options["enable_static_shared"]
+                or options["ptx_options"] != PTX_OPTIONS
+                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0):
+            raise CodegenError("warp_row_v1 ordinary launch recipe mismatch.")
+    if calls[0].get("variant") == "lm_head_warp_row_v1":
+        call = calls[0]
+        from .iq4_q8_lm_head_renderer import compile_options, JIT_ENTRY, JIT_MODULE
+
+        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != JIT_ENTRY
+                or call["grid"] != launch.get("grid")
+                or call["logical_static_shared_bytes"] != 0 or call["dynamic_shared_bytes"] != 0
+                or options != compile_options(call["constexprs"]["NUM_WARPS"], options["maxnreg"])):
+            raise CodegenError("Warp-row LM-head launch/compile recipe mismatch.")
+    if calls[0].get("variant") == "lm_head_warp_row_m_v1":
+        from dataclasses import replace
+        from .iq4_q8_lm_head_renderer import JIT_MODULE, MULTIROW_CONFIG, task_mapping
+        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+        call = calls[0]
+        c = call["constexprs"]
+        config = replace(MULTIROW_CONFIG, warps=options["num_warps"], registers=options["maxnreg"])
+        recipe = task_mapping(c["N"], config.warps, variant=call["variant"])
+        grid = list(TaskLaunchRecipe.from_data(recipe).grid_upper_bound)
+        if (call["jit_module"] != JIT_MODULE or call["jit_entry"] != config.jit_entry
+                or not 2 <= c["ROWS"] <= 6 or c["MODE"] != 0
+                or c != {"N": c["N"], "K": c["K"], "ROWS": c["ROWS"], "MODE": 0,
+                         **config.constexprs()}
+                or call["grid"] != grid or launch.get("grid") != grid
+                or launch.get("launch_recipe") != recipe
+                or launch.get("num_warps") != config.warps
+                or launch.get("maxnreg") != config.registers
+                or launch.get("enable_static_shared") is not bool(config.shared_bytes)
+                or call["logical_static_shared_bytes"] != config.shared_bytes
+                or call["dynamic_shared_bytes"] != 0 or options != config.options()):
+            raise CodegenError("Multi-row LM-head launch/compile recipe mismatch.")
     # A transport lowering may tighten the accepted per-node register upper
     # bound. Keep the selected native call and generated program in agreement.
     if calls[0].get('variant') in ('r050_projection_consumer_prefetch_v1','r049_glu_consumer_prefetch_v1','r048_glu_larger_tiles_v1','r047_glu_occupancy_v1', 'r046_glu_staging_v1'):
@@ -528,6 +608,25 @@ def _q8_program_options(selected, launch):
                 or type(launch.get('maxnreg')) is not int or launch['maxnreg'] < params['maxnreg']):
             raise CodegenError('Four-row v2 consumer launch recipe mismatch.')
         launch['maxnreg'] = params['maxnreg']
+    from . import iq4_q8_mlp_down_renderer as down
+    if call.get("variant") in down.ALL_VARIANTS:
+        family = call["family"]
+        rows = call.get("constexprs", {}).get("ROWS", 1)
+        params = down.parameters(family, rows)
+        mapping = down.recipe(family, rows)
+        entry, constants = down.kernel_entry(family, rows)
+        if (call["variant"] != down.variant_for(family, rows)
+                or call.get("jit_entry") != entry
+                or call.get("constexprs") != constants
+                or call.get("grid") != list(mapping.grid_upper_bound)
+                or launch.get("grid") != list(mapping.grid_upper_bound)
+                or launch.get("launch_recipe") != mapping.to_data()
+                or call.get("logical_static_shared_bytes") != down.static_shared_bytes(family, rows)
+                or any(options[key] != params[key] for key in expected_keys)):
+            raise CodegenError("SM120 MLP down launch/compile recipe mismatch.")
+        budgets = down.DOWN_BUDGETS if rows == 1 else down.DOWN_MULTIROW_BUDGETS
+        if family == "iq4_q8_projection" and launch.get("maxnreg") in budgets:
+            options = {**options, "maxnreg": launch["maxnreg"]}
     for key in ("num_warps","maxnreg","enable_static_shared"):
         if key not in launch or type(launch[key]) is not type(options[key]) or launch[key]!=options[key]:
             raise CodegenError(f"Q8 program option differs from selected call: {key}.")
@@ -712,6 +811,12 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             segment, completion_elisions = elide_completed_device_barriers(
                 segment, symbol, raw, accesses, device_completion)
             segment = _incoming_completion(segment)
+        if grid == [1, 1, 1] and request.get('program_kind') == 'ordinary' and len(request['calls']) > 1:
+            # A chip-scoped hazard within a single-CTA launch only needs a
+            # CTA rendezvous. Device-scoped barriers still order peer access.
+            for event in segment:
+                if event['kind'] == 'barrier' and event['scope'] == 'grid':
+                    event['scope'] = 'block'
         selected = {}
         used_functions = {}
         visited_events = []

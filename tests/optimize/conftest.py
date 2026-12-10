@@ -734,6 +734,7 @@ class Harness:
         no_sota: bool = False,
         status: str = "verified",
         hours: float = 0.0,
+        **candidate_values: Any,
     ) -> dict[str, Any]:
         """Drive one committed loop from PROFILE to DECIDE."""
 
@@ -745,7 +746,7 @@ class Harness:
         self.integrate(hours)
         self.artifact(hours=hours)
         self.advance("VERIFY_MEASURE", hours)
-        self.candidate(value, hours, status=status)
+        self.candidate(value, hours, status=status, **candidate_values)
         self.advance("DECIDE", hours)
         return self.state
 

@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
 from flagmega.ir.ops.nn.bind_norm_stats import BindNormStats
 from flagmega.ir.ops.nn.delta_rule_block_update import DeltaRuleBlockUpdate
 from flagmega.ir.ops.nn.delta_rule_chunk_transfer import DeltaRuleChunkTransfer, DeltaRuleChunkFixup, DeltaRuleChunkedBlockUpdate
@@ -19,6 +20,7 @@ from flagmega.ir.ops.nn.interleaved_projection import InterleavedProjection
 from flagmega.ir.ops.nn.gated_delta_net import GatedDeltaNet
 from flagmega.ir.ops.nn.gated_norm_apply import GatedNormApply
 from flagmega.ir.ops.nn.gdn_convolution import GatedDeltaNetConvolution
+from flagmega.ir.ops.nn.gdn_fused_q8 import GdnFusedQ8
 from flagmega.ir.ops.nn.gdn_recurrent_core import GatedDeltaNetRecurrentCore
 from flagmega.ir.ops.nn.gdn_state_slice import GatedDeltaNetStateSlice
 from flagmega.ir.ops.nn.greedy_sample import GreedySample
@@ -35,10 +37,13 @@ from flagmega.ir.ops.nn.mhc_post import MhcPost
 from flagmega.ir.ops.nn.mhc_pre import MhcPre
 from flagmega.ir.ops.nn.mla_projection import MlaProjection
 from flagmega.ir.ops.nn.norm_apply import NormApply
+from flagmega.ir.ops.nn.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.ir.ops.nn.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.ir.ops.nn.norm_stats import NormStats
 from flagmega.ir.ops.nn.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.ops.nn.packed_matmul_glu import PackedMatMulGlu
 from flagmega.ir.ops.nn.packed_qwen3_paged_attention import PackedQwen3PagedAttention
+from flagmega.ir.ops.nn.gqa_decode_attn import GqaDecodeAttention
 from flagmega.ir.ops.nn.paged_attention import PagedAttention
 from flagmega.ir.ops.nn.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.qkv_parallel_linear import QKVParallelLinear
@@ -83,6 +88,7 @@ __all__ = [
     "GatedDeltaNet",
     "GatedDeltaNetConvolution",
     "GatedDeltaNetRecurrentCore",
+    "GdnFusedQ8",
     "GatedDeltaNetStateSlice",
     "GreedySample",
     "SparseExperts",
@@ -105,6 +111,9 @@ __all__ = [
     "LayerNorm",
     "GatedNormApply",
     "NormApply",
+    "AddRMSNormQ8Prepare",
+    "DualRMSNormQ8Prepare",
+    "NormApplyQ8Prepare",
     "NormStats",
     "QKVParallelLinear",
     "QKVRoPEWithCache",

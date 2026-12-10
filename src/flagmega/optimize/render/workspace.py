@@ -464,7 +464,8 @@ def render(data):
         values = [row['value'] for row in rows if row.get('value') is not None]
         require(values, 'grouped bars need at least one measured value')
         maximum = max(row.get('high', row['value']) for row in rows if row.get('value') is not None) or 1
-        height, bottom, top = 470, 360, 140
+        has_unavailable = any(row.get('value') is None for row in rows)
+        height, bottom, top = (490 if has_unavailable else 470), 360, 140
         y = lambda value: bottom - value / maximum * (bottom - top)
         text(LEFT, 108, f"{data['metric']} ({data['unit']})")
         for tick in range(5):
@@ -500,8 +501,8 @@ def render(data):
                     line(bx, y(row['low']), bx + bar_width * .8, y(row['low']), '#0f172a', 2)
                     line(bx, y(row['high']), bx + bar_width * .8, y(row['high']), '#0f172a', 2)
                 text(bx + bar_width * .4, y(row['value']) - 6, f'{row["value"]:.4g}', 11, anchor='middle')
-        text((LEFT + WIDTH - RIGHT) / 2, bottom + 48, data['x_axis'], anchor='middle')
-        text(24, height - 28, 'Filled bars are measured values; dashed placeholders are unavailable and carry their reason in the tooltip.', 12)
+        text((LEFT + WIDTH - RIGHT) / 2, bottom + (64 if has_unavailable else 48), data['x_axis'], anchor='middle')
+        text(24, height - 24, 'Filled bars are measured values; dashed placeholders are unavailable and carry their reason in the tooltip.', 12)
     elif data['kind'] == 'bar':
         sort = data.get('sort_by', 'input')
         if sort != 'input':
