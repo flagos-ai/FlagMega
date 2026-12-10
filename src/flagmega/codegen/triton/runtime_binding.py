@@ -62,6 +62,11 @@ def describe_function_runtime_binding(
     arguments: list[dict[str, object]] = []
     value_bindings: list[dict[str, object]] = []
     used_names: set[str] = {"device_dptr", *DEVICE_CONTEXT_ARGUMENTS}
+    # Spellings other functions of the package use for their own arguments. A
+    # renamed reserved name must not land on one: the C++ backend keys argument
+    # types by name across the package, so `tl` -> `argument_tl` here would
+    # merge with another function's real `argument_tl` parameter.
+    foreign_names = _foreign_argument_stems(plan, name)
 
     def add_external(
         value: str,
@@ -94,6 +99,7 @@ def describe_function_runtime_binding(
             argument = _unique_argument_name(
                 "_".join(part for part in (value, suffix) if part),
                 used_names,
+                foreign_names,
             )
             argument_by_physical[buffer.physical_id] = argument
             arguments.append({
@@ -439,15 +445,33 @@ def _reserved_argument_name(value: str) -> bool:
     return value in _RESERVED_ARGUMENT_NAMES or _RESERVED_ARGUMENT_PATTERN.fullmatch(value) is not None
 
 
-def _unique_argument_name(value: str, used: set[str]) -> str:
+def _argument_stem(value: str) -> str:
     stem = re.sub(r"[^a-zA-Z0-9_]+", "_", value).strip("_").lower()
-    if not stem:
-        stem = "argument"
+    return stem or "argument"
+
+
+def _foreign_argument_stems(plan, function_name: str) -> set[str]:
+    stems: set[str] = set()
+    for name, function_plan in plan.function_map.items():
+        if name == function_name:
+            continue
+        for value, buffer_ids in (*function_plan.parameters, *function_plan.outputs):
+            for index, buffer_id in enumerate(buffer_ids):
+                field = plan.buffer_map[buffer_id].field
+                suffix = field or (str(index) if len(buffer_ids) > 1 else "")
+                stems.add(_argument_stem("_".join(part for part in (value, suffix) if part)))
+    return stems
+
+
+def _unique_argument_name(value: str, used: set[str], avoid: frozenset[str] | set[str] = frozenset()) -> str:
+    stem = _argument_stem(value)
+    renamed = False
     if stem[0].isdigit() or keyword.iskeyword(stem) or _reserved_argument_name(stem):
         stem = f"argument_{stem}"
+        renamed = True
     result = stem
     ordinal = 1
-    while result in used:
+    while result in used or (renamed and result in avoid):
         result = f"{stem}_{ordinal}"
         ordinal += 1
     used.add(result)

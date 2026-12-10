@@ -224,3 +224,32 @@ def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
     GeneratedTirCallGraphModule.run_into(runtime, *arguments)
     torch.cuda.synchronize()
     torch.testing.assert_close(output.cpu(), expected)
+
+
+def _two_functions_with_colliding_renames():
+    """`tl` renames to `argument_tl`, which another function already spells that way, at another dtype."""
+
+    class Graph(fm.Module):
+
+        def forward(self):
+            counts = fm.tensor_type("int32", (K, ))
+            worker_in = self.input("argument_tl", counts, id="argument_tl")
+            doubled = fm.F.math.add(worker_in, worker_in, name="doubled")
+            self.function("worker", (worker_in, ), (doubled, ), attrs={"reusable": True, "noinline": True})
+            value = self.input("tl", fm.tensor_type("float32", (K, )), id="tl")
+            index = self.input("index", counts, id="index")
+            called = fm.F.builtin.call(index, result_type=counts, callee="worker", name="called")
+            self.function("main", (value, index), (fm.F.math.add(value, value), called))
+
+    return Graph(dialect="high_level", stage="imported", entry="main").build()
+
+
+def test_cpp_argument_types_are_not_shared_by_a_renamed_and_a_real_name(tmp_path):
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+
+    lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
+        _two_functions_with_colliding_renames()).module
+    render_cpp_source_package(lowered, tmp_path)
+    source = (tmp_path / "generated_kernels.cpp").read_text()
+    pairs = {(name, kind) for kind, name in re.findall(r"\b(float|int|int32_t)\s*\*\s*(argument_tl\w*)\s*[,)]", source)}
+    assert len({name for name, _ in pairs}) == 2, pairs
