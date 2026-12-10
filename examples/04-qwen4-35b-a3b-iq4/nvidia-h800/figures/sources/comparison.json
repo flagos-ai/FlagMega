@@ -1,0 +1,76 @@
+{
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "frameworks": [
+    "FlagMega",
+    "llama.cpp 1.1.1-dev build 13059 commit dd3417bdc5072487e8d3b2e2e631de29eefd3c23, CUDA, -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=90, Release/Ninja"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "Decode throughput",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "rows": [
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          3.455291206349206,
+          3.423979301587302,
+          3.4171721904761903
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 292.0578402843779,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "FlagMega",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "scenario": "nvidia-h800",
+      "status": "measured",
+      "value": 292.0578402843779
+    },
+    {
+      "derivation": {
+        "kind": "throughput",
+        "runs_ms": [
+          5.879666666666667,
+          5.808873015873016
+        ],
+        "source_metric": "tokens_per_s",
+        "source_unit": "tokens/s",
+        "source_value": 171.11405047716096,
+        "statistic": "median",
+        "tokens_per_step": 1.0
+      },
+      "label": "llama.cpp 1.1.1-dev build 13059 commit dd3417bdc5072487e8d3b2e2e631de29eefd3c23, CUDA, -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=90, Release/Ninja",
+      "measurement_ids": [
+        "sota_e2e-aaaea3"
+      ],
+      "scenario": "nvidia-h800",
+      "status": "measured",
+      "value": 171.11405047716096
+    }
+  ],
+  "scenarios": [
+    "nvidia-h800"
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "Backend comparison",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement converted to tokens/s; no interval is drawn",
+  "unit": "tokens/s",
+  "x_axis": "scenario"
+}

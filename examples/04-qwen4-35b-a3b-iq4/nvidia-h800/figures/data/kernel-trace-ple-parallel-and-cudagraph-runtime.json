@@ -1,0 +1,94 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/.local/optimize/jobs/j1796876447-2023/trial-artifact",
+    "sha256": "7a75f1ffa307ff2569e5910f9ba2d2436c317dfafbf40ffae24485d033f7ff11"
+  },
+  "clock": {
+    "resolution_ns": 500,
+    "source": "CUDA events on NVIDIA H800"
+  },
+  "created_at": "2026-12-10T04:45:46.248256Z",
+  "device": {
+    "model": "NVIDIA H800"
+  },
+  "invocation": "loop-g003-step-1",
+  "kernel": "ple-parallel-and-cudagraph-runtime",
+  "panels": [
+    {
+      "invocation": "loop-g003-step-1",
+      "label": "ple-parallel-and-cudagraph-runtime",
+      "lanes": [
+        {
+          "id": "flagmega_main_program_24",
+          "intervals": [
+            {
+              "end_ns": 38752,
+              "evidence": "inflight_envelope",
+              "id": "i0001",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 0
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_24",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_26",
+          "intervals": [
+            {
+              "end_ns": 151936,
+              "evidence": "inflight_envelope",
+              "id": "i0002",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 114336
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_26",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_27",
+          "intervals": [
+            {
+              "end_ns": 206208,
+              "evidence": "inflight_envelope",
+              "id": "i0003",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 168736
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_27",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        }
+      ],
+      "scope": "one decode step, device timeline",
+      "timebase": {
+        "alignment": "validated_common",
+        "resolution_ns": 500,
+        "source": "CUDA events on NVIDIA H800"
+      }
+    }
+  ],
+  "programs": [
+    "flagmega_main_program_24",
+    "flagmega_main_program_26",
+    "flagmega_main_program_27"
+  ],
+  "schema": "flagmega.kernel-trace/v1",
+  "schema_version": 1,
+  "synthetic": false,
+  "title": "Kernel ple-parallel-and-cudagraph-runtime: program lifetimes over one decode step",
+  "window_ns": [
+    0,
+    206208
+  ]
+}

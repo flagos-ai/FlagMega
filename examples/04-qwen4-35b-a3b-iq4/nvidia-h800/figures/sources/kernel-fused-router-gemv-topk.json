@@ -1,0 +1,48 @@
+{
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "frameworks": [
+    "SOTA",
+    "FlagMega best"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "latency_ms",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "rows": [
+    {
+      "label": "SOTA",
+      "reason": "no SOTA: FlagMega Phase-S2 router-projection + warp top-k optimization/fusion (FP32 [256, 2048] split_n_gemv feeding 256-expert top-8 softmax nn.staged_routing). Checked llama.cpp (tests/test-backend-ops.cpp::make_test_cases_perf excludes F32 [256,2048] MUL_MAT and excludes topk_moe fusion), vLLM, SGLang, and TensorRT-LLM (each exposes custom MoE routing without an independent cross-stack FP32 [256,2048] + staged_routing microbenchmark).",
+      "scenario": "Sum of GPU device durations across covered MoE router + top-k programs (flagmega_main_program_67 and flagmega_main_program_68) per decode step",
+      "value": null
+    },
+    {
+      "label": "FlagMega best",
+      "measurement_ids": [
+        "kernel_result-fb5030"
+      ],
+      "scenario": "Sum of GPU device durations across covered MoE router + top-k programs (flagmega_main_program_67 and flagmega_main_program_68) per decode step",
+      "status": "measured",
+      "value": 0.14045837499998926
+    }
+  ],
+  "scenarios": [
+    "Sum of GPU device durations across covered MoE router + top-k programs (flagmega_main_program_67 and flagmega_main_program_68) per decode step"
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "Kernel fused-router-gemv-topk: SOTA and best",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement; no interval is drawn",
+  "unit": "ms",
+  "x_axis": "scenario"
+}

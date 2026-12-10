@@ -1,0 +1,48 @@
+{
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "frameworks": [
+    "SOTA",
+    "FlagMega best"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "latency_ms",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "rows": [
+    {
+      "label": "SOTA",
+      "reason": "no SOTA: FlagMega Phase-S2 SM90 microkernel optimization for 8-expert routed_bank_down (already exceeding llama.cpp MUL_MAT_ID down 9.76 us/call in g001) paired with gated_residual_inject acceleration/fusion. Checked llama.cpp, vLLM, SGLang, and TensorRT-LLM; no standalone kernel combines multi-stream gated residual injection.",
+      "scenario": "Sum of GPU device durations across covered MoE routed down programs (flagmega_main_program_70 and flagmega_main_program_93) per decode step",
+      "value": null
+    },
+    {
+      "label": "FlagMega best",
+      "measurement_ids": [
+        "kernel_result-5006d4"
+      ],
+      "scenario": "Sum of GPU device durations across covered MoE routed down programs (flagmega_main_program_70 and flagmega_main_program_93) per decode step",
+      "status": "measured",
+      "value": 0.13977931249999437
+    }
+  ],
+  "scenarios": [
+    "Sum of GPU device durations across covered MoE routed down programs (flagmega_main_program_70 and flagmega_main_program_93) per decode step"
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "Kernel routed-down-dp4a-and-inject: SOTA and best",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement; no interval is drawn",
+  "unit": "ms",
+  "x_axis": "scenario"
+}

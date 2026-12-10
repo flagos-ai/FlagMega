@@ -1,0 +1,1077 @@
+{
+  "aggregation": "Summed device time per operator across 16 profiled step(s), divided by the number of steps.",
+  "chart_role": "graph_operator_latency",
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "kind": "bar",
+  "measurement_ids": [
+    "candidate-38ec3b"
+  ],
+  "metric": "Mean device time per decode step",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    },
+    {
+      "path": "../data/operator-profile.json",
+      "sha256": "879dc0bb558b53163ae27f495c838e52ce3f32824f147408972fec551b305c88"
+    }
+  ],
+  "rows": [
+    {
+      "label": "flagmega_main_program_56_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_56_gemv_0",
+      "status": "measured",
+      "value": 0.2532192500000024
+    },
+    {
+      "label": "flagmega_main_program_69",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_69",
+      "status": "measured",
+      "value": 0.1588845625000158
+    },
+    {
+      "label": "flagmega_main_program_101_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_101_gemv_0",
+      "status": "measured",
+      "value": 0.1483628125000023
+    },
+    {
+      "label": "flagmega_main_program_59_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_59_gemv_0",
+      "status": "measured",
+      "value": 0.10823337499998979
+    },
+    {
+      "label": "flagmega_main_program_70",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_70",
+      "status": "measured",
+      "value": 0.10411893750002127
+    },
+    {
+      "label": "flagmega_main_program_52_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_52_gemv_0",
+      "status": "measured",
+      "value": 0.09823137499999667
+    },
+    {
+      "label": "flagmega_main_program_61_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_61_gemv_0",
+      "status": "measured",
+      "value": 0.09820699999999215
+    },
+    {
+      "label": "flagmega_main_program_63_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_63_gemv_0",
+      "status": "measured",
+      "value": 0.09729481250001208
+    },
+    {
+      "label": "flagmega_main_program_54_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_54_gemv_0",
+      "status": "measured",
+      "value": 0.09546474999998827
+    },
+    {
+      "label": "flagmega_main_program_65",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_65",
+      "status": "measured",
+      "value": 0.09190325000001122
+    },
+    {
+      "label": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_81_gqa_split_kv_1_partial",
+      "status": "measured",
+      "value": 0.07994368750000967
+    },
+    {
+      "label": "flagmega_main_program_67",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_67",
+      "status": "measured",
+      "value": 0.07105393749999984
+    },
+    {
+      "label": "flagmega_main_program_68",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_68",
+      "status": "measured",
+      "value": 0.06914487499998086
+    },
+    {
+      "label": "flagmega_main_program_58_recurrent_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_58_recurrent_0",
+      "status": "measured",
+      "value": 0.06914350000000014
+    },
+    {
+      "label": "flagmega_main_program_93",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_93",
+      "status": "measured",
+      "value": 0.060759624999990595
+    },
+    {
+      "label": "flagmega_main_program_58_recurrent_0_prep",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_58_recurrent_0_prep",
+      "status": "measured",
+      "value": 0.05826168749998442
+    },
+    {
+      "label": "flagmega_main_program_92",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_92",
+      "status": "measured",
+      "value": 0.05644943750000539
+    },
+    {
+      "label": "flagmega_main_program_66_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_66_gemv_0",
+      "status": "measured",
+      "value": 0.053713624999989405
+    },
+    {
+      "label": "flagmega_main_program_51",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_51",
+      "status": "measured",
+      "value": 0.053209624999983135
+    },
+    {
+      "label": "flagmega_main_program_60",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_60",
+      "status": "measured",
+      "value": 0.052945500000005266
+    },
+    {
+      "label": "flagmega_main_program_71_inject_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_71_inject_0",
+      "status": "measured",
+      "value": 0.05211424999999781
+    },
+    {
+      "label": "flagmega_main_program_80_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_80_gemv_0",
+      "status": "measured",
+      "value": 0.05080975000000717
+    },
+    {
+      "label": "flagmega_main_program_57",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_57",
+      "status": "measured",
+      "value": 0.04840562500002989
+    },
+    {
+      "label": "flagmega_main_program_6_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_6_gemv_0",
+      "status": "measured",
+      "value": 0.039459687500003386
+    },
+    {
+      "label": "flagmega_main_program_58_recurrent_0_norm",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_58_recurrent_0_norm",
+      "status": "measured",
+      "value": 0.037817812499999943
+    },
+    {
+      "label": "flagmega_main_program_82_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_82_gemv_0",
+      "status": "measured",
+      "value": 0.0350738750000005
+    },
+    {
+      "label": "flagmega_main_program_73_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_73_gemv_0",
+      "status": "measured",
+      "value": 0.03384781250000787
+    },
+    {
+      "label": "flagmega_main_program_84_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_84_gemv_0",
+      "status": "measured",
+      "value": 0.033655437499993696
+    },
+    {
+      "label": "flagmega_main_program_86_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_86_gemv_0",
+      "status": "measured",
+      "value": 0.03282175000001052
+    },
+    {
+      "label": "flagmega_main_program_77",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_77",
+      "status": "measured",
+      "value": 0.0324275625000073
+    },
+    {
+      "label": "flagmega_main_program_79_part_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_79_part_1",
+      "status": "measured",
+      "value": 0.03227568750000137
+    },
+    {
+      "label": "flagmega_main_program_75_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_75_gemv_0",
+      "status": "measured",
+      "value": 0.03212531250001348
+    },
+    {
+      "label": "flagmega_main_program_88",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_88",
+      "status": "measured",
+      "value": 0.03090737499999932
+    },
+    {
+      "label": "flagmega_main_program_79_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_79_gemv_0",
+      "status": "measured",
+      "value": 0.025053750000000492
+    },
+    {
+      "label": "flagmega_main_program_90",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_90",
+      "status": "measured",
+      "value": 0.024709625000010418
+    },
+    {
+      "label": "flagmega_main_program_81_gqa_split_kv_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_81_gqa_split_kv_1",
+      "status": "measured",
+      "value": 0.0246016875000073
+    },
+    {
+      "label": "flagmega_main_program_19",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_19",
+      "status": "measured",
+      "value": 0.024114000000000944
+    },
+    {
+      "label": "flagmega_main_program_79_gemv_6",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_79_gemv_6",
+      "status": "measured",
+      "value": 0.02400375000000031
+    },
+    {
+      "label": "flagmega_main_program_91",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_91",
+      "status": "measured",
+      "value": 0.023939937500001177
+    },
+    {
+      "label": "flagmega_main_program_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_0",
+      "status": "measured",
+      "value": 0.02328574999999819
+    },
+    {
+      "label": "flagmega_main_program_77_gemv_3",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_77_gemv_3",
+      "status": "measured",
+      "value": 0.02296912500000735
+    },
+    {
+      "label": "flagmega_main_program_79",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_79",
+      "status": "measured",
+      "value": 0.02105381249999755
+    },
+    {
+      "label": "flagmega_main_program_20",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_20",
+      "status": "measured",
+      "value": 0.0205298125000013
+    },
+    {
+      "label": "flagmega_main_program_77_part_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_77_part_1",
+      "status": "measured",
+      "value": 0.01970587499999965
+    },
+    {
+      "label": "flagmega_main_program_89_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_89_gemv_0",
+      "status": "measured",
+      "value": 0.019195374999990234
+    },
+    {
+      "label": "flagmega_main_program_72",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_72",
+      "status": "measured",
+      "value": 0.01895612499999379
+    },
+    {
+      "label": "flagmega_main_program_22",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_22",
+      "status": "measured",
+      "value": 0.018839937500001725
+    },
+    {
+      "label": "flagmega_main_program_83",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_83",
+      "status": "measured",
+      "value": 0.018283562499995697
+    },
+    {
+      "label": "flagmega_main_program_94_inject_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_94_inject_0",
+      "status": "measured",
+      "value": 0.017527687500000413
+    },
+    {
+      "label": "flagmega_main_program_77_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_77_gemv_0",
+      "status": "measured",
+      "value": 0.017408249999997225
+    },
+    {
+      "label": "flagmega_main_program_81_rms_norm_rope_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_81_rms_norm_rope_0",
+      "status": "measured",
+      "value": 0.01687974999999551
+    },
+    {
+      "label": "flagmega_main_program_9_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_9_gemv_0",
+      "status": "measured",
+      "value": 0.016661750000006578
+    },
+    {
+      "label": "flagmega_main_program_78_qsa_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_78_qsa_0",
+      "status": "measured",
+      "value": 0.01551350000001321
+    },
+    {
+      "label": "flagmega_main_program_2_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_2_gemv_0",
+      "status": "measured",
+      "value": 0.015210062500000277
+    },
+    {
+      "label": "flagmega_main_program_13_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_13_gemv_0",
+      "status": "measured",
+      "value": 0.014875812500000392
+    },
+    {
+      "label": "flagmega_main_program_4_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_4_gemv_0",
+      "status": "measured",
+      "value": 0.014863624999996774
+    },
+    {
+      "label": "flagmega_main_program_78_qsa_0_score",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_78_qsa_0_score",
+      "status": "measured",
+      "value": 0.01447431249999272
+    },
+    {
+      "label": "flagmega_main_program_11_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_11_gemv_0",
+      "status": "measured",
+      "value": 0.014315750000001118
+    },
+    {
+      "label": "flagmega_main_program_15",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_15",
+      "status": "measured",
+      "value": 0.014041562499996416
+    },
+    {
+      "label": "flagmega_main_program_8_recurrent_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_8_recurrent_0",
+      "status": "measured",
+      "value": 0.010974062499994943
+    },
+    {
+      "label": "flagmega_main_program_17",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_17",
+      "status": "measured",
+      "value": 0.010739812500006338
+    },
+    {
+      "label": "flagmega_main_program_18",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_18",
+      "status": "measured",
+      "value": 0.010697874999994384
+    },
+    {
+      "label": "flagmega_main_program_16_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_16_gemv_0",
+      "status": "measured",
+      "value": 0.009875874999992902
+    },
+    {
+      "label": "flagmega_main_program_8_recurrent_0_prep",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_8_recurrent_0_prep",
+      "status": "measured",
+      "value": 0.009101687500003664
+    },
+    {
+      "label": "flagmega_main_program_37_gqa_split_kv_1_partial",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_37_gqa_split_kv_1_partial",
+      "status": "measured",
+      "value": 0.008781937500000368
+    },
+    {
+      "label": "flagmega_main_program_10",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_10",
+      "status": "measured",
+      "value": 0.008299749999997403
+    },
+    {
+      "label": "flagmega_main_program_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_1",
+      "status": "measured",
+      "value": 0.008199812500000007
+    },
+    {
+      "label": "flagmega_main_program_21_inject_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_21_inject_0",
+      "status": "measured",
+      "value": 0.008092062500000339
+    },
+    {
+      "label": "flagmega_main_program_7",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_7",
+      "status": "measured",
+      "value": 0.007581999999996242
+    },
+    {
+      "label": "flagmega_main_program_48",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_48",
+      "status": "measured",
+      "value": 0.006103937500004122
+    },
+    {
+      "label": "flagmega_main_program_8_recurrent_0_norm",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_8_recurrent_0_norm",
+      "status": "measured",
+      "value": 0.005971625000000586
+    },
+    {
+      "label": "flagmega_main_program_36_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_36_gemv_0",
+      "status": "measured",
+      "value": 0.005937999999996009
+    },
+    {
+      "label": "flagmega_main_program_23_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_23_gemv_0",
+      "status": "measured",
+      "value": 0.005780000000001564
+    },
+    {
+      "label": "flagmega_main_program_49",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_49",
+      "status": "measured",
+      "value": 0.005013937499999429
+    },
+    {
+      "label": "flagmega_main_program_27",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_27",
+      "status": "measured",
+      "value": 0.004185999999999694
+    },
+    {
+      "label": "flagmega_main_program_38_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_38_gemv_0",
+      "status": "measured",
+      "value": 0.004098124999997708
+    },
+    {
+      "label": "flagmega_main_program_29_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_29_gemv_0",
+      "status": "measured",
+      "value": 0.0037059375000003457
+    },
+    {
+      "label": "flagmega_main_program_96_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_96_gemv_0",
+      "status": "measured",
+      "value": 0.0036679375000026083
+    },
+    {
+      "label": "flagmega_main_program_44",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_44",
+      "status": "measured",
+      "value": 0.003469875000002048
+    },
+    {
+      "label": "flagmega_main_program_40_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_40_gemv_0",
+      "status": "measured",
+      "value": 0.00343981249999797
+    },
+    {
+      "label": "flagmega_main_program_98_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_98_gemv_0",
+      "status": "measured",
+      "value": 0.0034379999999973733
+    },
+    {
+      "label": "flagmega_main_program_35_part_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_35_part_1",
+      "status": "measured",
+      "value": 0.003333874999998443
+    },
+    {
+      "label": "flagmega_main_program_42_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_42_gemv_0",
+      "status": "measured",
+      "value": 0.0033039374999971186
+    },
+    {
+      "label": "flagmega_main_program_31_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_31_gemv_0",
+      "status": "measured",
+      "value": 0.00330206249999992
+    },
+    {
+      "label": "flagmega_main_program_25_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_25_gemv_0",
+      "status": "measured",
+      "value": 0.0032798750000042672
+    },
+    {
+      "label": "flagmega_main_program_33",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_33",
+      "status": "measured",
+      "value": 0.003241999999997006
+    },
+    {
+      "label": "aten::copy_",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "aten::copy_",
+      "status": "measured",
+      "value": 0.003101937500004041
+    },
+    {
+      "label": "flagmega_main_program_102_partials",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_102_partials",
+      "status": "measured",
+      "value": 0.0028520000000003165
+    },
+    {
+      "label": "flagmega_main_program_46",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_46",
+      "status": "measured",
+      "value": 0.0026200000000021644
+    },
+    {
+      "label": "flagmega_main_program_35_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_35_gemv_0",
+      "status": "measured",
+      "value": 0.0025938750000004803
+    },
+    {
+      "label": "flagmega_main_program_35_gemv_6",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_35_gemv_6",
+      "status": "measured",
+      "value": 0.002592000000002372
+    },
+    {
+      "label": "Memcpy DtoH (Device -> Pinned)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "Memcpy DtoH (Device -> Pinned)",
+      "status": "measured",
+      "value": 0.0025858125000000174
+    },
+    {
+      "label": "aten::_local_scalar_dense",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "aten::_local_scalar_dense",
+      "status": "measured",
+      "value": 0.0025858125000000174
+    },
+    {
+      "label": "flagmega_main_program_37_gqa_split_kv_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_37_gqa_split_kv_1",
+      "status": "measured",
+      "value": 0.0025519374999998946
+    },
+    {
+      "label": "flagmega_main_program_47",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_47",
+      "status": "measured",
+      "value": 0.0024840000000012877
+    },
+    {
+      "label": "flagmega_main_program_33_gemv_3",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_33_gemv_3",
+      "status": "measured",
+      "value": 0.0024640000000026702
+    },
+    {
+      "label": "flagmega_main_program_45_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_45_gemv_0",
+      "status": "measured",
+      "value": 0.0023439999999986865
+    },
+    {
+      "label": "flagmega_main_program_24",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_24",
+      "status": "measured",
+      "value": 0.0022858125000016116
+    },
+    {
+      "label": "Memcpy DtoD (Device -> Device)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "Memcpy DtoD (Device -> Device)",
+      "status": "measured",
+      "value": 0.002269875000003694
+    },
+    {
+      "label": "flagmega_main_program_35",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_35",
+      "status": "measured",
+      "value": 0.0021321250000032707
+    },
+    {
+      "label": "flagmega_main_program_33_part_1",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_33_part_1",
+      "status": "measured",
+      "value": 0.002019937500001106
+    },
+    {
+      "label": "flagmega_main_program_33_gemv_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_33_gemv_0",
+      "status": "measured",
+      "value": 0.0019459374999960346
+    },
+    {
+      "label": "flagmega_main_program_26",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_26",
+      "status": "measured",
+      "value": 0.0019420625000025212
+    },
+    {
+      "label": "flagmega_main_program_95",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_95",
+      "status": "measured",
+      "value": 0.0018999374999998507
+    },
+    {
+      "label": "flagmega_main_program_50_inject_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_50_inject_0",
+      "status": "measured",
+      "value": 0.0018999374999989413
+    },
+    {
+      "label": "flagmega_main_program_39",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_39",
+      "status": "measured",
+      "value": 0.0018899374999978135
+    },
+    {
+      "label": "flagmega_main_program_28",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_28",
+      "status": "measured",
+      "value": 0.0018562500000002728
+    },
+    {
+      "label": "flagmega_main_program_37_rms_norm_rope_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_37_rms_norm_rope_0",
+      "status": "measured",
+      "value": 0.0017240625000004002
+    },
+    {
+      "label": "flagmega_main_program_102",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_102",
+      "status": "measured",
+      "value": 0.0017080624999989595
+    },
+    {
+      "label": "flagmega_main_program_34_qsa_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_34_qsa_0",
+      "status": "measured",
+      "value": 0.0014399374999979956
+    },
+    {
+      "label": "flagmega_main_program_34_qsa_0_score",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_34_qsa_0_score",
+      "status": "measured",
+      "value": 0.0014238750000008622
+    },
+    {
+      "label": "flagmega_main_program_100_q8_prepare_0",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "flagmega_main_program_100_q8_prepare_0",
+      "status": "measured",
+      "value": 0.0012959375000018553
+    },
+    {
+      "label": "Memcpy HtoD (Pinned -> Device)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "Memcpy HtoD (Pinned -> Device)",
+      "status": "measured",
+      "value": 0.0008320625000003474
+    },
+    {
+      "label": "aten::fill_",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "aten::fill_",
+      "status": "measured",
+      "value": 0.00026400000000009527
+    },
+    {
+      "label": "void at::native::vectorized_elementwise_kernel<2, at::native::FillFunctor<long>, std::array<char*, 1ul> >(int, at::native::FillFunctor<long>, std::array<char*, 1ul>)",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "void at::native::vectorized_elementwise_kernel<2, at::native::FillFunctor<long>, std::array<char*, 1ul> >(int, at::native::FillFunctor<long>, std::array<char*, 1ul>)",
+      "status": "measured",
+      "value": 0.00026400000000009527
+    },
+    {
+      "label": "cudaDeviceSynchronize",
+      "measurement_ids": [
+        "candidate-38ec3b"
+      ],
+      "operator": "cudaDeviceSynchronize",
+      "status": "measured",
+      "value": 0.000183937499999999
+    }
+  ],
+  "schema_version": 1,
+  "sort_by": "value_desc",
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "8be233df2fc0ef5fb7a805fbdbc2a340d36a3496fbe1f6ee06357f66a3b6bf4f",
+    "source": "package",
+    "template_id": "operators"
+  },
+  "title": "Per-operator device time",
+  "unit": "ms"
+}

@@ -1,0 +1,146 @@
+{
+  "artifact": {
+    "path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800/artifacts/iq4-decode-qsa-qkv-dp4a-v4",
+    "sha256": "1acb626e846b5b1fe751e697b2f133514e5a65e11dec7dff64a16fb91ccbf2f7"
+  },
+  "clock": {
+    "resolution_ns": 500,
+    "source": "CUDA events on NVIDIA H800"
+  },
+  "created_at": "2026-12-08T15:24:11.934622Z",
+  "device": {
+    "model": "NVIDIA H800"
+  },
+  "invocation": "loop-g001-step-1",
+  "kernel": "attention-qkv-projection-row-tasks",
+  "panels": [
+    {
+      "invocation": "loop-g001-step-1",
+      "label": "attention-qkv-projection-row-tasks",
+      "lanes": [
+        {
+          "id": "flagmega_main_program_8_gemv_0",
+          "intervals": [
+            {
+              "end_ns": 9664,
+              "evidence": "inflight_envelope",
+              "id": "i0001",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 0
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_8_gemv_0",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        },
+        {
+          "id": "flagmega_main_program_14_gemv_0",
+          "intervals": [
+            {
+              "end_ns": 11760864,
+              "evidence": "inflight_envelope",
+              "id": "i0002",
+              "kind": "unknown",
+              "label": "launch 1",
+              "start_ns": 11750944
+            },
+            {
+              "end_ns": 23245758,
+              "evidence": "inflight_envelope",
+              "id": "i0003",
+              "kind": "unknown",
+              "label": "launch 2",
+              "start_ns": 23235394
+            },
+            {
+              "end_ns": 34696159,
+              "evidence": "inflight_envelope",
+              "id": "i0004",
+              "kind": "unknown",
+              "label": "launch 3",
+              "start_ns": 34686047
+            },
+            {
+              "end_ns": 46132927,
+              "evidence": "inflight_envelope",
+              "id": "i0005",
+              "kind": "unknown",
+              "label": "launch 4",
+              "start_ns": 46122849
+            },
+            {
+              "end_ns": 57586403,
+              "evidence": "inflight_envelope",
+              "id": "i0006",
+              "kind": "unknown",
+              "label": "launch 5",
+              "start_ns": 57575745
+            },
+            {
+              "end_ns": 69050179,
+              "evidence": "inflight_envelope",
+              "id": "i0007",
+              "kind": "unknown",
+              "label": "launch 6",
+              "start_ns": 69039742
+            },
+            {
+              "end_ns": 80520546,
+              "evidence": "inflight_envelope",
+              "id": "i0008",
+              "kind": "unknown",
+              "label": "launch 7",
+              "start_ns": 80510079
+            },
+            {
+              "end_ns": 91967934,
+              "evidence": "inflight_envelope",
+              "id": "i0009",
+              "kind": "unknown",
+              "label": "launch 8",
+              "start_ns": 91957794
+            },
+            {
+              "end_ns": 103444931,
+              "evidence": "inflight_envelope",
+              "id": "i0010",
+              "kind": "unknown",
+              "label": "launch 9",
+              "start_ns": 103434784
+            }
+          ],
+          "kind": "hardware",
+          "label": "flagmega_main_program_14_gemv_0",
+          "scope": "launch to completion on the device timeline",
+          "status": "captured"
+        }
+      ],
+      "scope": "one decode step, device timeline",
+      "timebase": {
+        "alignment": "validated_common",
+        "resolution_ns": 500,
+        "source": "CUDA events on NVIDIA H800"
+      }
+    }
+  ],
+  "programs": [
+    "flagmega_main_program_8_gemv_0",
+    "flagmega_main_program_14_gemv_0"
+  ],
+  "provenance": [
+    {
+      "path": "../data/kernel-trace-attention-qkv-projection-row-tasks.json",
+      "sha256": "42644136855d42ec6ad0551653cacd91d081177310ce4526b1438a19a364ddde"
+    }
+  ],
+  "schema": "flagmega.kernel-trace/v1",
+  "schema_version": 1,
+  "synthetic": false,
+  "title": "Kernel attention-qkv-projection-row-tasks: program lifetimes over one decode step",
+  "window_ns": [
+    0,
+    103444931
+  ]
+}

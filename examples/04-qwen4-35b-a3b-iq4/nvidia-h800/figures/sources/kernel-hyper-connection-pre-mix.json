@@ -1,0 +1,48 @@
+{
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "frameworks": [
+    "SOTA",
+    "FlagMega best"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "latency_ms",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "rows": [
+    {
+      "label": "SOTA",
+      "reason": "no SOTA: Composite Qwen4/DSV4-style grouped hyper-connection pre-mix block chaining grouped RMSNorm, quantized low-rank down projection [260,8192] (IQ4_XS in 75 instances / Q5_K in 5 mlp_hc_down instances in decode_linear_gguf_0 and decode_qsa_gguf_3), scaled SiLU, quantized up projection [8192,256] (IQ4_XS), sigmoid, 4-stream weighted sum collapse, and injection-gate scaling. Checked llama.cpp (ggml-cuda/dsv4-hc.cu::ggml_cuda_op_dsv4_hc_pre consumes precomputed FP32 mixes and is absent from make_test_cases_perf), vLLM, SGLang, and TensorRT-LLM; no standalone op covers both quantized projections and collapse together.",
+      "scenario": "Sum of device durations for all attn_hc normalization, down projection, down gate, up projection and collapse programs in decode_linear_gguf_5 before qkvz, divided by 16 measured decode steps.",
+      "value": null
+    },
+    {
+      "label": "FlagMega best",
+      "measurement_ids": [
+        "kernel_result-836bc5"
+      ],
+      "scenario": "Sum of device durations for all attn_hc normalization, down projection, down gate, up projection and collapse programs in decode_linear_gguf_5 before qkvz, divided by 16 measured decode steps.",
+      "status": "measured",
+      "value": 0.56777112499999
+    }
+  ],
+  "scenarios": [
+    "Sum of device durations for all attn_hc normalization, down projection, down gate, up projection and collapse programs in decode_linear_gguf_5 before qkvz, divided by 16 measured decode steps."
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "Kernel hyper-connection-pre-mix: SOTA and best",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement; no interval is drawn",
+  "unit": "ms",
+  "x_axis": "scenario"
+}

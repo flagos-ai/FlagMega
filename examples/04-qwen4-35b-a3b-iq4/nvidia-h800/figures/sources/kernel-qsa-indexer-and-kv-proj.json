@@ -1,0 +1,48 @@
+{
+  "cohort": "nvidia-h800: H800, decode batch 1; host-visible batch-1 greedy decode, 64 output tokens = 63 decode intervals, median of (last_token_ts - first_token_ts)/63; prompts 32/128/1024/2048 reported separately",
+  "frameworks": [
+    "SOTA",
+    "FlagMega best"
+  ],
+  "group_by": "scenario",
+  "kind": "bar",
+  "metric": "latency_ms",
+  "provenance": [
+    {
+      "path": "../snapshots/state-b288772f2e60.json",
+      "sha256": "b288772f2e60d916edbd88f60ab44bbbe68d3f81b8bff52fe6f8a54602d4110c"
+    }
+  ],
+  "rows": [
+    {
+      "label": "SOTA",
+      "reason": "no SOTA: Composite persistent attention-prologue block combining attn_hc (shared pattern with hyper-connection-pre-mix), two BF16/FP32 indexer projections decomposed via broadcast_to+mul+reduce_sum (512x2048 q_proj and 128x2048 k_proj), index_q_norm+rope+cache write, nn.qsa_indexer (score+sort+emit), IQ4_XS self_attn.k_proj (512x2048) + norm/rope/cache, and Q5_K self_attn.v_proj (512x2048) + cache write across 11 global grid barriers. Checked llama.cpp (lightning_indexer.cu only scores cached K without q/k projections or attention k/v_proj), vLLM, SGLang, and TensorRT-LLM; no standalone op covers this multi-projection plus indexer/KV-cache sequence.",
+      "scenario": "Sum of GPU device time for the QSA indexer, KV projections, cache writes and epilogues across 10 layers per batch-one decode step, excluding the attn_hc prologues.",
+      "value": null
+    },
+    {
+      "label": "FlagMega best",
+      "measurement_ids": [
+        "kernel_result-10b40d"
+      ],
+      "scenario": "Sum of GPU device time for the QSA indexer, KV projections, cache writes and epilogues across 10 layers per batch-one decode step, excluding the attn_hc prologues.",
+      "status": "measured",
+      "value": 0.26517812499983223
+    }
+  ],
+  "scenarios": [
+    "Sum of GPU device time for the QSA indexer, KV projections, cache writes and epilogues across 10 layers per batch-one decode step, excluding the attn_hc prologues."
+  ],
+  "schema_version": 1,
+  "synthetic": false,
+  "template_binding": {
+    "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b",
+    "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
+    "source": "package",
+    "template_id": "backends"
+  },
+  "title": "Kernel qsa-indexer-and-kv-proj: SOTA and best",
+  "uncertainty_method": "Each bar is the recorded statistic of one verified measurement; no interval is drawn",
+  "unit": "ms",
+  "x_axis": "scenario"
+}
