@@ -118,28 +118,32 @@ A chart without provenance is decoration. A chart with provenance is evidence.
 - [ ] Warmup discarded; at least two measured runs.
 - [ ] All runs reported; ties and regressions included.
 - [ ] Speculative results carry acceptance rate and tokens/step.
+- [ ] Figures have pinned sources.
+- [ ] The artifact was verified before timing.
 
 ## Qwen3-1.7B example performance gate
 
-FlagTree's `FlagMega-Test` runs the Qwen3-1.7B BF16 example gate on NVIDIA SM90
-and AMD RDNA. The script lives in the FlagMega checkout at
-`examples/02-qwen3-1.7b-bf16/performance_gate.py`. Run it with the candidate
-environment's Python and point `--baseline-python` to a separate environment
-with the baseline FlagTree and FlagMega installed.
+FlagTree's `FlagMega-Test` reuses the current job's installed FlagTree and
+FlagMega. The gate builds one temporary Qwen3-1.7B BF16 artifact with locally
+generated random weights (seed 2026), verifies it, and checks that logits are
+finite and greedy tokens match the logits before timing.
 
-The script compiles and verifies an artifact in each environment. Both must
-produce finite logits and matching greedy tokens before timing. It takes two
-samples per revision on one GPU in baseline, candidate, candidate, baseline
-order, with five samples per revision. Each sample measures synchronized host
-time per token for 100 decode steps after 128 warmup tokens. GPU token selection
-and feedback are included. The gate reports all ten samples and fails if median
-candidate latency is more than 10% above baseline.
+`performance_baseline.json` records five measured latencies, hardware, and
+provenance per target and GPU.
+The gate measures five samples with the current build and fails if their median
+is more than 10% above the recorded median. Each sample measures synchronized
+host time per token for 100 decode steps after 128 warmup tokens, including GPU
+token selection and feedback. The recorded CI baselines cover the H100 and the
+AMD gfx1100 runner. A new runner needs a measured baseline for its hardware
+before it can run the gate.
 
-The script generates one checkpoint locally with the full Qwen3-1.7B tensor
-shapes and seeded random BF16 weights. The baseline and candidate share that
-checkpoint. Generation and artifact compilation run before timing.
-- [ ] Figures have pinned sources.
-- [ ] The artifact was verified before timing.
+To build the artifact independently in an existing FlagMega environment, run
+
+```sh
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/02-qwen3-1.7b-bf16/build_performance_artifact.py \
+    --target nvidia-sm90 --output /tmp/qwen3-1.7b-artifact
+```
 
 ## Next
 
