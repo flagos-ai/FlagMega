@@ -11,11 +11,11 @@ import pytest
 
 from .helpers import config, tensor_specs
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "examples/02-qwen3-1.7b-bf16"
+BENCHMARK = Path(__file__).resolve().parents[2] / "examples/02-qwen3-1.7b-bf16/benchmark"
 with pytest.MonkeyPatch.context() as imports:
-    imports.syspath_prepend(str(EXAMPLE))
-    gate = runpy.run_path(str(EXAMPLE / "performance_gate.py"))
-producer = runpy.run_path(str(EXAMPLE / "build_performance_artifact.py"))
+    imports.syspath_prepend(str(BENCHMARK))
+    gate = runpy.run_path(str(BENCHMARK / "performance_gate.py"))
+producer = runpy.run_path(str(BENCHMARK / "build_performance_artifact.py"))
 compare_latency = gate["compare_latency"]
 
 
@@ -69,7 +69,7 @@ def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setitem(namespace, "build_artifact", build_artifact)
     monkeypatch.setitem(namespace, "run_sample", run_sample)
-    args = SimpleNamespace(baseline=EXAMPLE / "performance_baseline.json", candidate_revision="tree-head",
+    args = SimpleNamespace(baseline=BENCHMARK / "performance_baseline.json", candidate_revision="tree-head",
                            candidate_flagmega="mega-head")
     run_gate(args, tmp_path)
     assert calls == ["build and verify", "check", *(["measure"] * 5)]
@@ -77,7 +77,7 @@ def test_gate_measures_only_the_candidate(tmp_path, monkeypatch, capsys):
 
 
 def test_rejects_unmeasured_hardware():
-    path = EXAMPLE / "performance_baseline.json"
+    path = BENCHMARK / "performance_baseline.json"
     with pytest.raises(ValueError, match="No performance baseline"):
         gate["load_baseline"](path, "amd-gfx1201", "")
     with pytest.raises(ValueError, match="No performance baseline"):

@@ -128,8 +128,8 @@ FlagMega. The gate builds one temporary Qwen3-1.7B BF16 artifact with locally
 generated random weights (seed 2026), verifies it, and checks that logits are
 finite and greedy tokens match the logits before timing.
 
-`performance_baseline.json` records five measured latencies, hardware, and
-provenance per target and GPU.
+The example's `benchmark/performance_baseline.json` records five measured
+latencies, hardware, and provenance per target and GPU.
 The gate measures five samples with the current build and fails if their median
 is more than 10% above the recorded median. Each sample measures synchronized
 host time per token for 100 decode steps after 128 warmup tokens, including GPU
@@ -141,7 +141,7 @@ To build the artifact independently in an existing FlagMega environment, run
 
 ```sh
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/02-qwen3-1.7b-bf16/build_performance_artifact.py \
+  python examples/02-qwen3-1.7b-bf16/benchmark/build_performance_artifact.py \
     --target nvidia-sm90 --output /tmp/qwen3-1.7b-artifact
 ```
 
