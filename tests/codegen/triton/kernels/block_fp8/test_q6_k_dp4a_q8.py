@@ -36,7 +36,8 @@ def test_prepared_q6_k_geometry(tmp_path, warps, cap):
     compiler = Compiler()
     proposed = compiler.compile(projection(), stop_after="propose-tir").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
-    assert point.default_candidate == "tir.block_fp8.simt"
+    assert point.default_candidate == "tir.block_fp8.q6_k_dp4a_q8"
+    assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}
     assert CANDIDATE in {candidate.id for candidate in point.candidates}
     geometry = f"{CANDIDATE}.warps-{warps}-maxnreg-{cap}"
     selected = apply_plan(proposed, override_plan(proposed, (

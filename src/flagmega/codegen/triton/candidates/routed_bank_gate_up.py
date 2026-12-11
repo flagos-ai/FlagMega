@@ -111,4 +111,7 @@ class RoutedBankGateUpCandidateProvider:
             for implementation in context.implementations(FAMILY, architecture="sm90")
             if rows % implementation.parameters["tile_n"] == 0
         )
-        return TritonCandidateProposal(candidates, candidates[0].id) if candidates else None
+        if not candidates:
+            return None
+        default = context.choose_default(FAMILY, candidates, node=node, portable_fallback=candidates[0].id)
+        return TritonCandidateProposal(candidates, default)

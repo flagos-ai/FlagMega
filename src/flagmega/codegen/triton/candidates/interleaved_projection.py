@@ -18,4 +18,4 @@ class InterleavedProjectionCandidateProvider:
         )
         if not candidates:
             return None
-        return TritonCandidateProposal(candidates, context.choose_default("interleaved_projection", candidates))
+        return TritonCandidateProposal(candidates, context.choose_default("interleaved_projection", candidates, node=node))

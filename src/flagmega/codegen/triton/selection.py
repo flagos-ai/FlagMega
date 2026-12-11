@@ -12,6 +12,7 @@ from flagmega.codegen.triton.candidates import (
     TritonCandidateProviderRegistry,
     default_triton_candidate_registry,
 )
+from flagmega.codegen.triton.cost_model import choose_best_launch_geometry, shared_memory_legal_candidates
 from flagmega.codegen.triton.distribution import requires_distributed_grid
 from flagmega.ir import Candidate, IRModule, LaunchGeometry, SelectionPoint
 from flagmega.errors import CodegenError
@@ -112,11 +113,17 @@ class TritonTirSelectionPolicy:
                 module,
                 mesh_hierarchy=mesh_hierarchy,
             )
+            candidates = shared_memory_legal_candidates(target, candidates)
+            default = proposal.default_candidate
+            if default not in {candidate.id for candidate in candidates}:
+                implementation = context.implementation_model.implementation(default)
+                default = context.choose_default(implementation.family, candidates, node=node,
+                                                 portable_fallback=candidates[0].id)
             # Validate callbacks at the policy boundary. A target may annotate
             # facts, but may not silently remove the provider's default.
             proposal = TritonCandidateProposal(
                 candidates,
-                proposal.default_candidate,
+                default,
                 proposal.selection_kind,
             )
             points.append(SelectionPoint(
@@ -172,11 +179,15 @@ class TritonTirSelectionPolicy:
                     {"geometry": geometry.to_data()},
                     {"owner": "launch-geometry"},
                 ))
+        base = next(candidate for candidate in candidates if candidate.id == default_candidate)
+        default_launch = "default"
+        if getattr(target.triton_implementation_model, "use_cost_model", False) and base.facts.get("launch_geometry"):
+            default_launch = choose_best_launch_geometry(module, node, target, base, values)
         return SelectionPoint(
             f"launch.{node.id}",
             "launch",
             tuple(values),
-            "default",
+            default_launch,
             owner=node.id,
         )
 

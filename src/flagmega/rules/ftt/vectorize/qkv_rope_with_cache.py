@@ -104,7 +104,7 @@ def _try_plan(node: Node, module: IRModule) -> _PackingPlan | None:
     if qkv.op != "builtin.tuple" or len(qkv.inputs) != 3:
         return None
     fields = tuple(module.node_map[value].type for value in qkv.inputs)
-    if any(not isinstance(value, TensorType) or isinstance(value.dtype, VectorType) or value.dtype != DType.BFLOAT16
+    if any(not isinstance(value, TensorType) or isinstance(value.dtype, VectorType) or value.dtype not in {DType.BFLOAT16, DType.FLOAT16}
            for value in fields):
         return None
     try:

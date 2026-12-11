@@ -318,6 +318,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
         "math.packed_block_scaled_matmul",
         "math.packed_dense_matmul",
         "math.matmul",
+        "math.vectorized_matmul",
     })
     allows_partial_inputs = True
     is_exhaustive = True
@@ -332,8 +333,9 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
         placement = context.placement
         original_inputs = tuple(module.node_map[value_id].type for value_id in node.inputs)
 
-        transpose_a = bool(node.attrs.get("transpose_a", False)) if node.op == "math.matmul" else False
-        transpose_b = bool(node.attrs.get("transpose_b", True)) if node.op == "math.matmul" else True
+        logical = node.op in ("math.matmul", "math.vectorized_matmul")
+        transpose_a = bool(node.attrs.get("transpose_a", False)) if logical else False
+        transpose_b = bool(node.attrs.get("transpose_b", False)) if logical else True
         value_k_axis = 0 if transpose_a else 1
         scalar_packed = node.op == "math.packed_dense_matmul"
         packed_layout = (
@@ -363,6 +365,15 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
             weight_n_axis = 0 if transpose_b else 1
             weight_k_axis = 1 if transpose_b else 0
         values = [_replicated(context, work)]
+
+        if node.op == "math.vectorized_matmul":
+            m = value.shape[1 if transpose_a else 0]
+            if (not m.is_fixed or m.fixed_value <= 1
+                    or tuple(node.attrs["rhs_axes"]) not in ((), (weight_n_axis,))
+                    or tuple(node.attrs["output_axes"]) not in ((), (1,))
+                    or getattr(weight.dtype, "lane_count", 1) != getattr(output.dtype, "lane_count", 1)
+                    or weight.shape[weight_n_axis] != output.shape[-1]):
+                return tuple(values)
 
         output_splits: list[tuple[tuple[int, ...], SBPSplit, SBPSplit]] = []
         if not mesh_interleaved:
@@ -426,6 +437,11 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     max(work // _shard_count(placement, hierarchy_axes), 1),
                     "matmul-output-sbp",
                 ))
+
+        if node.op == "math.vectorized_matmul":
+            # Logical vectorized GEMM only exposes materialized output-N
+            # splits. Its operands keep the complete reduction axis.
+            return tuple(values)
 
         if mesh_interleaved:
             for hierarchy_axes in _mesh_axis_combinations(placement):

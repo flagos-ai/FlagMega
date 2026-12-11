@@ -94,7 +94,7 @@ class AttentionPrimitiveMicroKernelProvider:
         candidates = tuple(context.candidate(value) for value in implementations)
         return TIRMicroKernelProposal(
             candidates,
-            candidates[0].id if len(candidates) == 1 else context.choose_default(family, candidates),
+            context.choose_default(family, candidates, function=context.function),
         )
 
 

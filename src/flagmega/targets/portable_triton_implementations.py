@@ -615,16 +615,6 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
                 "portable_triton": True,
             },
         ),
-        # Prefill (M>1) bf16 WMMA GEMM via tl.dot. Catalog + renderer
-        # (_dense_matmul_mma_call) + template (mma.py.jinja) + provider gate
-        # (supports_local_row_tile) are wired. It stays dormant until a
-        # logical+canonical matmul DISTRIBUTION candidate is offered: the default
-        # matmul distribution is split-K (output_reduction_split, packed), which
-        # is incompatible with this candidate's logical/canonical contract, so
-        # propose-tir never offers it today. Wiring that GEMM-shaped distribution
-        # path (plus an M>1 cost-model preference) completes automatic selection;
-        # until then the standalone amd-rdna tutorial kernel (prefill_wmma.py)
-        # is the proven ~10-30x microkernel.
         _implementation(
             "tir.dense_matmul.mma",
             "dense_matmul",
@@ -636,6 +626,22 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
                 "input_kind": "logical",
                 "epilogue": "none",
                 "vectorization_kind": "output_axis",
+                "distribution_kind": "canonical",
+            },
+            requires=("wmma", ),
+            facts={"portable_triton": True},
+        ),
+        _implementation(
+            "tir.dense_matmul.mma_scalar",
+            "dense_matmul",
+            "mma",
+            {"block_k": 32, "tile_n": 128},
+            contract={
+                "supports_local_row_loop": False,
+                "supports_local_row_tile": True,
+                "input_kind": "logical",
+                "epilogue": "none",
+                "vectorization_kind": "scalar",
                 "distribution_kind": "canonical",
             },
             requires=("wmma", ),
@@ -839,6 +845,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
                 "packed_layout": "k_major_n8_k16",
                 "required_input_dtype": "bfloat16",
                 "required_output_dtype": "bfloat16",
+                "required_weight_dtype": "bfloat16",
                 "requires_unpartitioned_reduction": True,
                 "supports_masked_tiles": True,
             },
@@ -2029,12 +2036,14 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
                         source_argument_indices=(1, ),
                         shared_workspace_indices=(0, ),
                         source_alignment_bytes=16,
+                        source_field_path=("kv_caches",),
                     ),
                     TIRTransferPipelineChannel(
                         "value",
                         source_argument_indices=(1, ),
                         shared_workspace_indices=(1, ),
                         source_alignment_bytes=16,
+                        source_field_path=("kv_caches",),
                     ),
                 ),
                 capacity=2,
@@ -2120,6 +2129,35 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         requires=(*staged.requires, "async_copy"),
     ),)
     attention_preferences = portable_attention_preferences()
+    implementations = (*implementations, *(
+        _implementation(
+            f"tir.dense_matmul_glu.split_n_gemv_tn{tile}_bk{block}_w{warps}",
+            "dense_matmul_glu", "split_n_gemv",
+            {"tile_n": tile, "block_k": block, "compute_num_warps": warps, "exact_num_warps": warps},
+            contract={"input_kind": "logical", "fusion": "none", "supports_task_launch_recipe": True,
+                      "requires_dynamic_mesh": True},
+            facts={"portable_triton": True, "internal_grid_barriers": 0},
+        )
+        for tile in (4, 8) for block in (256, 512) for warps in (4, 8)
+    ), _implementation(
+        "tir.paged_attention_split.ordinary_split_kv", "paged_attention_split", "ordinary_split_kv",
+        {"num_warps": 4, "token_tile": 16, "d_chunk": 64},
+        contract={"mode": "decode", "single_owner_ordinary": True},
+        facts={"portable_triton": True, "internal_grid_barriers": 0, "phased_whole_head": True},
+    ))
+    explicit_variants = {
+        "tir.dense_matmul.tensor_descriptor_gemv",
+        "tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv",
+        "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv",
+        "tir.dense_matmul.split_k_n_packed_tensor_descriptor_table_smem_pipeline_gemv",
+    }
+    implementations = tuple(
+        replace(impl, facts={**impl.facts, "explicit_only": True})
+        if (impl.id in explicit_variants or "lhs8192" in impl.id
+            or (impl.family == "qkv_parallel_linear" and ("_n_tiled" in impl.id or "_direct_" in impl.id))
+            or impl.id.startswith("tir.gdn_recurrent.state_smem_pipeline"))
+        else impl for impl in implementations
+    )
     preferences = {
         "mla_projection": ("tir.mla_projection.mma",),
         "delta_rule_gates": ("tir.delta_rule_gates.local",),
@@ -2194,6 +2232,8 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
             "tir.dense_matmul.tensor_descriptor_smem_pipeline_gemv",
             "tir.dense_matmul.tensor_descriptor_smem_pipeline_aux_gemv",
             "tir.dense_matmul.scalar_gemv",
+            "tir.dense_matmul.mma",
+            "tir.dense_matmul.mma_scalar",
         ),
         "dense_matmul_glu": (
             "tir.dense_matmul_glu."

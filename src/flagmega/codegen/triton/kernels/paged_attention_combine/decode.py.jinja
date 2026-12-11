@@ -29,7 +29,7 @@ def _flagmega_paged_attention_combine(
             merged_accumulator += partial * factor
         tl.store(
             destination + head * head_dim + dimension,
-            (merged_accumulator / merged_sum).to(tl.bfloat16),
+            (merged_accumulator / merged_sum).to(destination.dtype.element_ty),
         )
 
 {% if render_calls is defined %}

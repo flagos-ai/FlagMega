@@ -33,6 +33,7 @@ from flagmega.passes.norm_stats import fold_widening_norm_stats_casts
 from flagmega.passes.auto_distributed.realization import (
     SameChipParameterViewReshardRealizationPolicy,
 )
+from flagmega.targets.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
 from flagmega.passes.auto_distributed.operation_cost import (
     DistributedOperationCostModel,
 )
@@ -76,6 +77,14 @@ class _AmdRdnaMachine:
         if implementation_model is not None:
             verify_shared_workspaces(implementation_model)
         self._implementation_model = implementation_model
+
+    @property
+    def roofline_topology(self):
+        # RDNA workgroups use the existing 128-owner cooperative profile.
+        # The device-specific DRAM model uses reference board rates.
+        if self.codegen_architecture == "gfx1100":
+            return DeviceTopologyProfile("amd-rdna3-reference", 48, 96 << 20, 960, 2500)
+        return DeviceTopologyProfile("amd-rdna4-reference", 32, 64 << 20, 640, 2970)
 
     def default_ftt_options(self) -> FttTargetOptions:
         # The placement is the on-chip physical block hierarchy ("bb") that tiles
@@ -172,10 +181,11 @@ class _AmdRdnaMachine:
         return replace(
             model,
             implementations=tuple(
-                _cap_cooperative_warps(_rdna_parameters(impl))
+                _cap_cooperative_warps(bound_transfer_pipeline_to_shared_memory(_rdna_parameters(impl), self.capability))
                 for impl in model.implementations
                 if impl.variant != "packed_k_major_threaded_fma"
             ),
+            use_cost_model=model.use_cost_model or (supplied is None and self._implementation_model is None),
         )
 
     def bufferization_options(self):

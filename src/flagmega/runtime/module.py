@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 import os
@@ -13,7 +14,7 @@ from pathlib import Path
 from dataclasses import dataclass, replace
 from math import prod
 from threading import RLock
-from typing import Any
+from typing import Any, NamedTuple
 
 from flagmega.artifacts import read_rdata_index, verify_rdata
 from flagmega.codegen.triton.runtime_binding import (
@@ -53,7 +54,7 @@ from flagmega.ir.ops.nn._paged_attention_state import (
 )
 from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
 from flagmega.runtime import _legacy_residency as legacy_residency
-from flagmega.runtime.prepared import ResourceContract, prepare_jit_kernel
+from flagmega.runtime.prepared import PreparedKernel, ResourceContract, _BASE_PREPARED_LAUNCH, prepare_jit_kernel
 from flagmega.runtime.nvidia_launch import compilation_knobs, compilation_options
 from flagmega.runtime.kernel_programs import verified_kernel_programs
 from flagmega.runtime.lifecycle import RuntimeModule, RuntimeState
@@ -330,6 +331,12 @@ class CompositeModelState:
         }
 
 
+class _CapturedCallGraph(NamedTuple):
+    graph: object
+    bindings: tuple[object, ...]
+    stream: object
+
+
 class GeneratedTirCallGraphModule(RuntimeModule):
     """Model-neutral runtime for the flattened bufferized-TIR entry ABI."""
 
@@ -401,6 +408,12 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         # prepared-state check exactly as it was for the single-kernel case.
         self._prepared: tuple | None = None
         self._program_dag = None
+        self._step_graphs = OrderedDict()
+        self._seen_step_graph_keys = OrderedDict()
+        self._step_graph_stream = None
+        self._step_graph_last_stream = None
+        self._step_graph_lock = RLock()
+        self._step_graph_compatible = False
         self._pool_values: dict[str, object] = {}
         self._device_window = None
         self._device_dptr = None
@@ -750,6 +763,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             self._external_values(values_by_buffer), stream=stream
         )
 
+    def _launch_bound_eager(self, values_by_buffer: Mapping[str, object], *, stream=None) -> None:
+        self._launch_external_eager(self._external_values(values_by_buffer), stream=stream)
+
     def _external_values(
         self, values_by_buffer: Mapping[str, object]
     ) -> tuple[object, ...]:
@@ -849,6 +865,8 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             self._bank_stream = stream
 
     def _prepare_arguments(self, external_arguments: tuple[object, ...]) -> None:
+        self._clear_step_graphs()
+        self._step_graph_compatible = False
         context = getattr(self, "_diagnostic_resources", None)
         if context is not None:
             context.verify_artifact(self.artifact, self.manifest, self.codegen)
@@ -1091,13 +1109,32 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     specs, tuple(prepared), device=self._device, target=self.manifest.get("target")
                 )
             self._prepared = tuple(prepared)
+            self._step_graph_compatible = (
+                str(target).startswith("nvidia-") and str(self._device).startswith("cuda")
+                and self._program_dag is None and not self._needs_device_dptr and len(prepared) > 1
+                and getattr(self, "_expert_bank", None) is None
+                and all(not kernel.contract.requires_grid_wide_sync
+                        and not getattr(kernel.compiled_kernel.metadata, "launch_cooperative_grid", False)
+                        and kernel._global_scratch is None for kernel in prepared)
+            )
+
         self.prepare_count += 1
         self._mark_prepared()
 
+    def _launch_external_eager(self, external_arguments: tuple[object, ...], *, stream=None) -> None:
+        # C++ and custom adapters can override the launch hook with the older signature.
+        launch = self._launch_external
+        if getattr(launch, "__func__", None) is GeneratedTirCallGraphModule._launch_external:
+            launch(external_arguments, stream=stream, capture_graph=False)
+        else:
+            super()._launch_external_eager(external_arguments, stream=stream)
+
     def _launch_external(
-        self, external_arguments: tuple[object, ...], *, stream=None
+        self, external_arguments: tuple[object, ...], *, stream=None, capture_graph=True
     ) -> None:
         if getattr(self, "_expert_bank", None) is None:
+            if capture_graph and self._step_graph_compatible and self._replay_step_graph(external_arguments, stream):
+                return
             self._enqueue_external(external_arguments, stream=stream)
             return
         with self._bank_lock:
@@ -1111,27 +1148,94 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                         value.record_stream(self._bank_stream)
                 self._enqueue_external(external_arguments, stream=self._bank_stream.cuda_stream)
 
+    def _clear_step_graphs(self):
+        if not hasattr(self, "_step_graph_lock"):
+            return
+        with self._step_graph_lock:
+            if self._step_graphs:
+                _torch().cuda.synchronize(self._device)
+                self._step_graphs.clear()
+            self._seen_step_graph_keys.clear()
+            self._step_graph_last_stream = None
+
+    def _replay_step_graph(self, arguments, stream) -> bool:
+        if os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") == "1" or PreparedKernel.launch is not _BASE_PREPARED_LAUNCH:
+            return False
+        torch = _torch()
+        with torch.cuda.device(self._device):
+            caller = torch.cuda.current_stream(self._device) if stream is None else stream
+            if not isinstance(caller, torch.cuda.Stream):
+                caller = torch.cuda.ExternalStream(caller, device=self._device)
+            with torch.cuda.stream(caller):
+                if torch.cuda.is_current_stream_capturing():
+                    return False
+            self._require_prepared()
+            self._validate_external_arguments(arguments)
+            key = (caller.cuda_stream, tuple(
+                (value.data_ptr(), value.dtype, tuple(value.shape), tuple(value.stride()))
+                if isinstance(value, torch.Tensor) else (type(value), repr(value))
+                for value in arguments
+            ))
+            with self._step_graph_lock:
+                previous = self._step_graph_last_stream
+                if previous is not None and caller.cuda_stream != previous.cuda_stream:
+                    # Both graphs can reuse this instance's mutable lifetime
+                    # pools. Order replay across streams before rebinding.
+                    caller.wait_stream(previous)
+                cached = self._step_graphs.get(key)
+                if cached is None:
+                    if key not in self._seen_step_graph_keys:
+                        self._enqueue_external(arguments, stream=caller.cuda_stream)
+                        self._step_graph_last_stream = caller
+                        self._seen_step_graph_keys[key] = None
+                        if len(self._seen_step_graph_keys) > 8:
+                            self._seen_step_graph_keys.popitem(last=False)
+                        return True
+                    if self._step_graph_stream is None:
+                        self._step_graph_stream = torch.cuda.Stream(device=self._device)
+                    capture = self._step_graph_stream
+                    with torch.cuda.stream(caller):
+                        descriptors = self._materialize_dynamic_tensor_descriptors(arguments)
+                    capture.wait_stream(caller)
+                    graph = torch.cuda.CUDAGraph()
+                    with torch.cuda.graph(graph, stream=capture):
+                        self._enqueue_external(arguments, stream=capture.cuda_stream, dynamic_descriptors=descriptors)
+                    # Each graph owns its descriptor addresses even when another
+                    # binding replaces the corresponding descriptor cache entries.
+                    self._step_graphs[key] = _CapturedCallGraph(graph, (*arguments, *descriptors), caller)
+                    del self._seen_step_graph_keys[key]
+                else:
+                    graph = cached.graph
+                self._step_graphs.move_to_end(key)
+                if len(self._step_graphs) > 8:
+                    # Cached addresses must stay alive until their final replay completes.
+                    next(iter(self._step_graphs.values())).stream.synchronize()
+                    self._step_graphs.popitem(last=False)
+                with torch.cuda.stream(caller):
+                    graph.replay()
+                self._step_graph_last_stream = caller
+            return True
+
     def _enqueue_external(
-        self, external_arguments: tuple[object, ...], *, stream=None
+        self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=None
     ) -> None:
         self._require_prepared()
         if self._prepared is None:
             raise RuntimeContractError("Artifact must be prepared before launch.")
         if getattr(self, "_expert_bank", None) is None:
             self._validate_external_arguments(external_arguments)
-        # Pool-backed descriptors are static arguments captured by prepare.
-        # Rebinding all of them here repeats validation and tensor-view work
-        # even though launch only consumes the external-backed descriptors.
-        dynamic_descriptors = (
-            self._materialize_tensor_descriptors(
-                external_arguments,
-                descriptor_specs=tuple(
-                    self._descriptor_specs[index]
-                    for index in self._dynamic_descriptor_indices
-                ),
-            )
-            if self._dynamic_descriptor_indices else ()
-        )
+        if dynamic_descriptors is None:
+            dynamic_descriptors = self._materialize_dynamic_tensor_descriptors(external_arguments)
+            if dynamic_descriptors:
+                torch = _torch()
+                for descriptor in dynamic_descriptors:
+                    if isinstance(descriptor, torch.Tensor):
+                        # The cache can evict this device table before an eager
+                        # launch on a different stream has finished using it.
+                        caller = torch.cuda.current_stream(self._device) if stream is None else stream
+                        if not isinstance(caller, torch.cuda.Stream):
+                            caller = torch.cuda.ExternalStream(caller, device=self._device)
+                        descriptor.record_stream(caller)
         # Launched in order on the caller's stream (or the current stream,
         # when `stream` is None -- see PreparedKernel.launch). CUDA/CoreX
         # serializes kernel launches on one stream by construction: by the
@@ -1199,6 +1303,13 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         with self._bank_lock:
             # Mapped reads and captured pointers always retire before release.
             return super().close(synchronize=False)
+
+    def _materialize_dynamic_tensor_descriptors(self, external_arguments):
+        if not self._dynamic_descriptor_indices:
+            return ()
+        # Pool-backed descriptors stay bound to the prepared kernels.
+        specs = tuple(self._descriptor_specs[index] for index in self._dynamic_descriptor_indices)
+        return self._materialize_tensor_descriptors(external_arguments, descriptor_specs=specs)
 
     def _materialize_tensor_descriptors(
         self, external_arguments: tuple[object, ...], *,
@@ -1309,6 +1420,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         return _triton_readonly_device_pool(pool, self.codegen, self.ir_module)
 
     def _release_resources(self) -> None:
+        self._clear_step_graphs()
+        self._step_graph_compatible = False
+        self._step_graph_stream = None
         if getattr(self, "_expert_bank", None) is not None:
             if self._device is not None:
                 _torch().cuda.synchronize(self._device)
@@ -1483,15 +1597,17 @@ class GeneratedTirSingleTensorModule(GeneratedTirCallGraphModule):
         return self
 
     def run_into(self, output, *inputs, stream=None) -> None:
+        self._run_into(output, inputs, stream=stream, capture_graph=True)
+
+    def _run_into(self, output, inputs, *, stream, capture_graph):
         self._validate_inputs(inputs)
         _validate_ir_tensor("output", output, self._output_type, self._device)
-        self._launch_bound(
-            self._entry_buffer_values(inputs, output), stream=stream
-        )
+        launch = self._launch_bound if capture_graph else self._launch_bound_eager
+        launch(self._entry_buffer_values(inputs, output), stream=stream)
 
     def run(self, *inputs, stream=None):
         output = self.create_outputs()
-        self.run_into(output, *inputs, stream=stream)
+        self._run_into(output, inputs, stream=stream, capture_graph=False)
         return output
 
     def _validate_inputs(self, inputs) -> None:
@@ -1588,10 +1704,14 @@ class GeneratedTirGatedDeltaNetModule(GeneratedTirCallGraphModule):
         return self
 
     def run_into(self, output, input_ids, state: GatedDeltaNetState, *, stream=None):
+        self._run_into(output, input_ids, state, stream=stream, capture_graph=True)
+
+    def _run_into(self, output, input_ids, state, *, stream, capture_graph):
         self._validate_state(input_ids, state)
         _, output_type = _single_tensor_output(self.ir_module)
         _validate_ir_tensor("output", output, output_type, self._device)
-        self._launch_bound(
+        launch = self._launch_bound if capture_graph else self._launch_bound_eager
+        launch(
             self._entry_buffer_values(input_ids, state, output=output),
             stream=stream,
         )
@@ -1600,7 +1720,7 @@ class GeneratedTirGatedDeltaNetModule(GeneratedTirCallGraphModule):
         torch = _torch()
         _, output_type = _single_tensor_output(self.ir_module)
         output = _allocate_tensor(torch, output_type, self._device)
-        self.run_into(output, input_ids, state, stream=stream)
+        self._run_into(output, input_ids, state, stream=stream, capture_graph=False)
         return output, state
 
     def _entry_buffer_values(self, input_ids, state, *, output):
@@ -1790,6 +1910,9 @@ class GeneratedTirPagedAttentionLayerModule(_GeneratedTirPagedAttentionBase):
         return self
 
     def run_into(self, output, input_ids, state: PagedAttentionState, *, stream=None):
+        self._run_into(output, input_ids, state, stream=stream, capture_graph=True)
+
+    def _run_into(self, output, input_ids, state, *, stream, capture_graph):
         # prepare() proves content-dependent invariants such as cache capacity
         # and the physical page table.  A prepared launch may update cache
         # contents but not its structural ABI; re-running CUDA reductions to
@@ -1798,7 +1921,8 @@ class GeneratedTirPagedAttentionLayerModule(_GeneratedTirPagedAttentionBase):
         self._validate_inputs(input_ids, state, dynamic_values=False)
         output_name, output_type = _single_tensor_output(self.ir_module)
         _validate_ir_tensor("output", output, output_type, self._device)
-        self._launch_bound(
+        launch = self._launch_bound if capture_graph else self._launch_bound_eager
+        launch(
             self._entry_buffer_values(input_ids, state, {output_name: output}),
             stream=stream,
         )
@@ -1807,7 +1931,7 @@ class GeneratedTirPagedAttentionLayerModule(_GeneratedTirPagedAttentionBase):
         torch = _torch()
         output_name, output_type = _single_tensor_output(self.ir_module)
         output = _allocate_tensor(torch, output_type, self._device)
-        self.run_into(output, input_ids, state, stream=stream)
+        self._run_into(output, input_ids, state, stream=stream, capture_graph=False)
         return output, state
 
 
@@ -1900,6 +2024,9 @@ class GeneratedTirPagedAttentionModelModule(_GeneratedTirPagedAttentionBase):
         hidden=None,
         stream=None,
     ) -> None:
+        self._run_into(logits, next_token, input_ids, state, hidden=hidden, stream=stream, capture_graph=True)
+
+    def _run_into(self, logits, next_token, input_ids, state, *, hidden, stream, capture_graph):
         self._validate_inputs(input_ids, state, dynamic_values=False)
         outputs = _named_tensor_outputs(self.ir_module)
         logits_name, logits_type = _output_by_dtype(outputs, DType.FLOAT32)
@@ -1911,8 +2038,10 @@ class GeneratedTirPagedAttentionModelModule(_GeneratedTirPagedAttentionBase):
         if h is not None:
             if hidden is None:
                 hidden = _allocate_tensor(_torch(), h[1], self._device)
+                capture_graph = False
             output_bindings[h[0]] = hidden
-        self._launch_bound(
+        launch = self._launch_bound if capture_graph else self._launch_bound_eager
+        launch(
             self._entry_buffer_values(
                 input_ids,
                 state,
@@ -1928,7 +2057,7 @@ class GeneratedTirPagedAttentionModelModule(_GeneratedTirPagedAttentionBase):
         _, token_type = _output_by_dtype(outputs, DType.INT32)
         logits = _allocate_tensor(torch, logits_type, self._device)
         next_token = _allocate_tensor(torch, token_type, self._device)
-        self.run_into(logits, next_token, input_ids, state, hidden=hidden, stream=stream)
+        self._run_into(logits, next_token, input_ids, state, hidden=hidden, stream=stream, capture_graph=False)
         return (logits, next_token, hidden, state) if hidden is not None else (logits, next_token, state)
 
 
@@ -2127,6 +2256,9 @@ class GeneratedTirCompositeModelModule(GeneratedTirCallGraphModule):
         return self
 
     def run_into(self, logits, next_token, input_ids, state: CompositeModelState, *, stream=None, prefill=False):
+        self._run_into(logits, next_token, input_ids, state, stream=stream, prefill=prefill, capture_graph=True)
+
+    def _run_into(self, logits, next_token, input_ids, state, *, stream, prefill, capture_graph):
         # As with the paged-only adapters, prepare validates cache contents;
         # launches retain the structural ABI checks while device kernels own
         # state updates. Re-reading device scalars here synchronizes every
@@ -2136,8 +2268,10 @@ class GeneratedTirCompositeModelModule(GeneratedTirCallGraphModule):
         token_type = logical_type(self.ir_module.node_map[self._token_id].type)
         _validate_ir_tensor("logits", logits, logits_type, self._device)
         _validate_ir_tensor("next_token", next_token, token_type, self._device)
-        self._launch_bound(
-            self._entry_buffer_values(input_ids, state, logits, next_token, prefill=prefill), stream=stream
+        launch = self._launch_bound if capture_graph else self._launch_bound_eager
+        launch(
+            self._entry_buffer_values(input_ids, state, logits, next_token, prefill=prefill),
+            stream=stream,
         )
         # The generated KDA outputs are separate buffers. Carry the complete
         # state object after the launch, just like the GDN state adapter does.
@@ -2146,7 +2280,7 @@ class GeneratedTirCompositeModelModule(GeneratedTirCallGraphModule):
 
     def run(self, input_ids, state: CompositeModelState, *, stream=None, prefill=False):
         logits, next_token = self.create_outputs()
-        self.run_into(logits, next_token, input_ids, state, stream=stream, prefill=prefill)
+        self._run_into(logits, next_token, input_ids, state, stream=stream, prefill=prefill, capture_graph=False)
         return logits, next_token, state
 
     def _entry_buffer_values(self, input_ids, state, logits, next_token, *, prefill=False):

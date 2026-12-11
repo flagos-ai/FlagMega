@@ -90,13 +90,21 @@ def test_routed_gate_up_and_logits_keep_independent_launches(tmp_path):
     module = compiler.compile(selected).module
     plan = module.metadata["kernel_program_partition"]
     direct, = (p for p in plan if any(call.endswith(".routed_bank_gate_up") for call in p["calls"]))
+    direct_call, = direct["calls"]
+    variant = "tir.routed_bank_gate_up.dp4a_iq4_xs_v4_t4w4"
+    assert module.selection_map[f"tir.{direct_call}"].candidate_id == variant
+    assert module.selection_map[f"launch.{direct_call}"].candidate_id == f"{variant}.maxnreg-40"
     logits, = (p for p in plan if p["calls"] == ("logits",))
-    assert tuple(direct["grid"]) == (8, 1, 1)
-    assert direct["num_warps"] == 8 and direct["maxnreg"] == 64
+    assert tuple(direct["grid"]) == (16, 1, 1)
+    assert direct["num_warps"] == 4 and direct["maxnreg"] == 40
     assert tuple(logits["grid"]) == (4, 1, 1)
     assert logits["num_warps"] == 2 and logits["maxnreg"] == 64
     packaged = render_triton_package(module, tmp_path)
     assert packaged["kernel_program_schema"] == "flagmega.kernel-programs/v6-structured"
+    for name in (direct_call, "logits"):
+        launch, = (kernel for kernel in packaged["kernels"] if name in kernel["calls"])
+        assert launch["program_kind"] == "ordinary"
+        assert not launch["requires_grid_wide_sync"]
     ir.emit_module(module, tmp_path / "scoped.py")
     text = (tmp_path / "scoped.script").read_text()
     assert "T.Transfer(" not in text

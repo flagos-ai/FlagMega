@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.model import PURE, DType, Effect, IRType, Node
 from flagmega.ir.ops.builtin.call import Call as BuiltinCall
 from flagmega.ir.ops.builtin.const_asset import ConstAsset
@@ -2039,7 +2040,7 @@ class _tensors:
 
     @staticmethod
     @_op_function(BroadcastTo)
-    def broadcast_to(value: Node, *, shape: tuple[int, ...], output_lanes: tuple[int, ...] | None = None, name: str | None = None,
+    def broadcast_to(value: Node, *, shape: tuple[int | Dimension, ...], output_lanes: tuple[int, ...] | None = None, name: str | None = None,
                      metadata: Metadata = None) -> Node:
         """Broadcast logical axes and, optionally, vector element lanes independently."""
         return BroadcastTo.construct(value, shape=shape, output_lanes=output_lanes, name=name, metadata=metadata)
@@ -2601,6 +2602,7 @@ from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import PackedQKVPara
 from flagmega.ir.ops.ftt.paged_attention_combine import PagedAttentionCombine as _FTTPagedAttentionCombine
 from flagmega.ir.ops.ftt.paged_attention_gated_combine import PagedAttentionGatedCombine as _FTTPagedAttentionGatedCombine
 from flagmega.ir.ops.ftt.paged_attention_partial import PagedAttentionPartial as _FTTPagedAttentionPartial
+from flagmega.ir.ops.ftt.paged_attention_split import PagedAttentionSplit as _FTTPagedAttentionSplit
 from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp as _FTTDispatchedExpertsGateUp, SparseExpertsDownCombine as _FTTSparseExpertsDownCombine
 
 class _ftt:
@@ -2887,6 +2889,26 @@ class _ftt:
             rhs_layout=rhs_layout,
             name=name,
             metadata=metadata,
+        )
+
+    @staticmethod
+    @_op_function(_FTTPagedAttentionSplit)
+    def paged_attention_split(
+        q: Node,
+        state: Node,
+        layer_id: Node,
+        *,
+        scale: float,
+        layout: tuple[str, str, str],
+        hidden_size: int,
+        probability_rounding: str = "none",
+        name: str | None = None,
+        metadata: Metadata = None,
+    ) -> Node:
+        """Build single-owner split-KV attention with FP32 probabilities."""
+        return _FTTPagedAttentionSplit.construct(
+            q, state, layer_id, scale=scale, layout=layout, hidden_size=hidden_size,
+            probability_rounding=probability_rounding, name=name, metadata=metadata,
         )
 
     @staticmethod

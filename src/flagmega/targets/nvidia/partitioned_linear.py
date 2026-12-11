@@ -55,7 +55,7 @@ class PartitionedLinearCandidateProvider:
                            and (value.variant != 'wgmma_local' or span % 512 == 0))
         if not candidates:
             return None
-        preferred = next((value.id for value in candidates if value.id.endswith('.wgmma_local')), candidates[0].id)
+        preferred = context.choose_default("partitioned_linear", candidates, node=node, portable_fallback=candidates[0].id)
         return TritonCandidateProposal(candidates, preferred)
 
 

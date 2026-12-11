@@ -475,6 +475,7 @@ def _transfer_pipeline_abi(dispatch, shared_buffers) -> dict[str, object]:
                         channel.shared_workspace_indices
                     ),
                     "source_alignment_bytes": channel.source_alignment_bytes,
+                    **({"source_field_path": channel.source_field_path} if channel.source_field_path else {}),
                     **({"inplace_partition": channel.inplace_partition.to_data()}
                        if channel.inplace_partition is not None else {}),
                 }

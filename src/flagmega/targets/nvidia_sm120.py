@@ -81,7 +81,7 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         )
         gdn = tuple(gdn_sm120_implementations())
         return replace(
-            base, name="nvidia-sm120",
+            base, name="nvidia-sm120", _cost_model_preferences=None,
             preferences={
                 **base.preferences,
                 "gdn_convolution": (gdn[0].id, *base.preferences["gdn_convolution"]),

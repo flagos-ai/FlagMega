@@ -10,6 +10,7 @@ from typing import Protocol
 
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, IRModule, Node
+from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
@@ -66,9 +67,15 @@ class TritonCandidateContext:
     def implementations(
         self,
         family: str,
+        *,
+        node: Node | None = None,
         **contract: object,
     ) -> tuple[TritonImplementation, ...]:
-        return self.implementation_model.find(family, **contract)
+        implementations = self.implementation_model.find(family, **contract)
+        if node is None:
+            return implementations
+        argument_types = tuple(self.module.node_map[value].type for value in node.inputs)
+        return tuple(impl for impl in implementations if transfer_dtype_mismatch(impl, argument_types) is None)
 
     def configure_implementation(
         self,
@@ -124,12 +131,17 @@ class TritonCandidateContext:
         family: str,
         candidates: tuple[Candidate, ...],
         *,
+        node: Node | None = None,
         portable_fallback: str | None = None,
     ) -> str:
+        from flagmega.codegen.triton.cost_model import CostContext
+
+        cost_context = CostContext(self.module, self.target, node, candidates) if node is not None and self.target is not None else None
         return self.implementation_model.choose_default(
             family,
             tuple(candidate.id for candidate in candidates),
             portable_fallback=portable_fallback,
+            cost_context=cost_context,
         )
 
 

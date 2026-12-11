@@ -61,9 +61,9 @@ class KdaInputProjectionCandidateProvider:
         value = tensor_of(context.module.node_map[node.inputs[0]].type)
         reduction = value.shape[-1].fixed_value * getattr(value.dtype, "lane_count", 1)
         candidates = tuple(context.configure_implementation(implementation)
-                           for implementation in context.implementations("kda_input_projection")
+                           for implementation in context.implementations("kda_input_projection", node=node)
                            if implementation.variant not in {"wgmma", "wgmma_local"} or reduction % 512 == 0)
         if not candidates:
             return None
-        preferred = next((value.id for value in candidates if value.id.endswith(".wgmma_local")), candidates[0].id)
+        preferred = context.choose_default("kda_input_projection", candidates, node=node, portable_fallback=candidates[0].id)
         return TritonCandidateProposal(candidates, preferred)

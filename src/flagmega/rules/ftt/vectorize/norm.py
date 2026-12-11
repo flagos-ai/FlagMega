@@ -28,7 +28,7 @@ class VectorizeRMSNorm:
         if (not isinstance(value, TensorType) or not isinstance(weight, TensorType) or value.rank < 1
                 or weight.rank != 1 or isinstance(value.dtype, VectorType) or not isinstance(value.dtype, DType)
                 or value.dtype != weight.dtype or not value.shape[-1].is_fixed
-                or value.dtype not in {DType.BFLOAT16, DType.FLOAT32}):
+                or value.dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}):
             return ()
         lane = self.lane_bytes // value.dtype.itemsize
         if lane <= 1:

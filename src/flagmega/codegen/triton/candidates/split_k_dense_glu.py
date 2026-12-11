@@ -14,11 +14,13 @@ class SplitKDenseGluCandidateProvider:
             return None
         family = 'split_k_dense_glu'
         variant = 'projection' if node.op == SplitKDenseGluProjection.op_name else 'epilogue'
+        source, *weights = (context.module.node_map[name].type for name in node.inputs)
         variants = tuple(context.configure_implementation(value)
-                         for value in context.implementations(family) if value.variant == variant)
+                         for value in context.implementations(family)
+                         if value.variant == variant and value.supports_projection_dtypes(source, weights, (node.type,)))
         if not variants:
             return None
-        return TritonCandidateProposal(variants, context.choose_default(family, variants))
+        return TritonCandidateProposal(variants, context.choose_default(family, variants, node=node))
 
 
 __all__ = ['SplitKDenseGluCandidateProvider']

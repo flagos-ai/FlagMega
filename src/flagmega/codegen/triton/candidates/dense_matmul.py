@@ -61,13 +61,16 @@ class DenseMatmulCandidateProvider:
             options = tuple(_configure_dense_implementation(
                                 context, implementation, vectorization_contract(node),
                                 dense_matmul_distribution_contract(node, context.module))
-                            for implementation in context.implementations("dense_matmul")
+                            for implementation in context.implementations("dense_matmul", node=node)
                             if implementation.variant == "warp_gemv")
-            return TritonCandidateProposal(options, options[0].id) if options else None
+            if not options:
+                return None
+            default = context.choose_default("dense_matmul", options, node=node, portable_fallback=options[0].id)
+            return TritonCandidateProposal(options, default)
         output_type = logical_type(node.type)
         if (
             not isinstance(output_type, TensorType)
-            or _scalar_dtype(output_type) not in {DType.BFLOAT16, DType.FLOAT32}
+            or _scalar_dtype(output_type) not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
         ):
             return None
         vector_contract = vectorization_contract(node)
@@ -109,8 +112,8 @@ class DenseMatmulCandidateProvider:
         reduction_extent = (
             reduction_dimension.fixed_value if reduction_dimension.is_fixed else None
         )
+        weight_type = logical_type(context.module.node_map[node.inputs[1]].type)
         if node.op == 'ftt.packed_matmul':
-            weight_type = logical_type(context.module.node_map[node.inputs[1]].type)
             if (
                 not isinstance(weight_type, TensorType)
                 or not isinstance(weight_type.dtype, VectorType)
@@ -129,6 +132,7 @@ class DenseMatmulCandidateProvider:
                 implementation
                 for implementation in context.implementations(
                     "dense_matmul",
+                    node=node,
                     input_kind="packed",
                     epilogue=epilogue,
                     packed_layout=packed_layout,
@@ -140,10 +144,7 @@ class DenseMatmulCandidateProvider:
                 and _supports_reduction_order(implementation, node.attrs)
                 and (not (node.attrs.get("post_ops") and node.attrs.get("output_data_type") == "bfloat16")
                      or implementation.contract.get("supports_projection_widening_post_ops", False))
-                and (implementation.contract.get("required_input_dtype", _scalar_dtype(input_type).value)
-                     == _scalar_dtype(input_type).value)
-                and (implementation.contract.get("required_output_dtype", _scalar_dtype(output_type).value)
-                     == _scalar_dtype(output_type).value)
+                and implementation.supports_projection_dtypes(input_type, (weight_type,), (output_type,))
                 and (not implementation.contract.get("requires_unpartitioned_reduction", False)
                      or not isinstance(context.module.node_map[node.inputs[0]].type, DistributedType)
                      or isinstance(context.module.node_map[node.inputs[0]].type.axis_policies[-1], SBPBroadCast))
@@ -266,7 +267,7 @@ class DenseMatmulCandidateProvider:
         if not variants:
             return None
         return TritonCandidateProposal(
-            variants, context.choose_default("dense_matmul", variants)
+            variants, context.choose_default("dense_matmul", variants, node=node)
         )
 
     def _propose_logical(
@@ -295,13 +296,24 @@ class DenseMatmulCandidateProvider:
                 return False
             if task_launch and (
                 node.op != "math.matmul" or node.attrs.get("transpose_a", False)
-                or any(not isinstance(value, TensorType) or value.rank != 2 or value.dtype != DType.FLOAT32
+                or any(not isinstance(value, TensorType) or value.rank != 2
+                       or value.dtype not in (DType.FLOAT32, DType.BFLOAT16, DType.FLOAT16)
                        or not all(dim.is_fixed for dim in value.shape)
                        for value in (input_type, rhs_type, output_type))
-                or input_type.shape[0].fixed_value != 1 or reduction_extent < 256
-                or local_output_extent is None or local_output_extent < 16
+                or input_type.dtype != rhs_type.dtype
+                or output_type.dtype not in (input_type.dtype, DType.FLOAT32)
+                or implementation.contract.get("required_input_dtype", input_type.dtype.value) != input_type.dtype.value
+                or implementation.contract.get("required_output_dtype", output_type.dtype.value) != output_type.dtype.value
+                or input_type.shape[0].fixed_value != 1 or reduction_extent < 64
+                or local_output_extent is None or local_output_extent < implementation.parameters["tile_n"]
                 or node.metadata.get("kernel_program_kind", "ordinary") != "ordinary"
             ):
+                return False
+            if implementation.variant == "mma" and (
+                    node.attrs.get("transpose_a")
+                    or (_local_leading_rows(context.module.node_map[node.inputs[0]].type) or 1) <= 1
+                    or _scalar_dtype(input_type) not in (DType.BFLOAT16, DType.FLOAT16)
+                    or _scalar_dtype(input_type) != _scalar_dtype(rhs_type)):
                 return False
             if not _supports_reduction_order(implementation, node.attrs):
                 return False
@@ -356,6 +368,7 @@ class DenseMatmulCandidateProvider:
             )
             for implementation in context.implementations(
                 "dense_matmul",
+                node=node,
                 input_kind="logical",
                 epilogue="none",
                 vectorization_kind=vector_contract["kind"],
@@ -402,6 +415,7 @@ class DenseMatmulCandidateProvider:
                 )
                 for implementation in context.implementations(
                     "dense_matmul",
+                    node=node,
                     input_kind="logical",
                     epilogue="residual_norm_stats",
                     vectorization_kind=vector_contract["kind"],
@@ -448,6 +462,7 @@ class DenseMatmulCandidateProvider:
                 )
                 for implementation in context.implementations(
                     "dense_matmul",
+                    node=node,
                     input_kind="logical",
                     epilogue="cast_logits_argmax",
                     vectorization_kind=vector_contract["kind"],
@@ -458,20 +473,7 @@ class DenseMatmulCandidateProvider:
             )
         if not variants:
             return None
-        default = context.choose_default("dense_matmul", variants)
-        leading_rows = _local_leading_rows(
-            context.module.node_map[node.inputs[0]].type
-        )
-        if leading_rows is not None and leading_rows > 1:
-            tensor_core = next(
-                (
-                    candidate for candidate in variants
-                    if candidate.parameters.get("variant") == "mma"
-                ),
-                None,
-            )
-            if tensor_core is not None:
-                default = tensor_core.id
+        default = context.choose_default("dense_matmul", variants, node=node)
         return TritonCandidateProposal(variants, default)
 
 
@@ -912,6 +914,7 @@ class MatMulNormStatsCandidateProvider:
             )
             for implementation in context.implementations(
                 "dense_matmul",
+                node=node,
                 input_kind=input_kind,
                 epilogue="residual_norm_stats",
                 vectorization_kind=vector_contract["kind"],
@@ -923,7 +926,7 @@ class MatMulNormStatsCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("dense_matmul", candidates),
+            context.choose_default("dense_matmul", candidates, node=node),
         )
 
 
@@ -951,6 +954,11 @@ def _supports_lhs_staging(implementation, value_type) -> bool:
     capacity = implementation.parameters.get("lhs_stage_extent")
     if capacity is None:
         return True
+    pipeline = implementation.transfer_pipeline
+    if pipeline is not None and pipeline.consumer_shared_workspace_indices:
+        lhs_workspace = implementation.shared_workspaces[pipeline.consumer_shared_workspace_indices[0]]
+        if _scalar_dtype(logical_type(value_type)) != lhs_workspace.type.dtype:
+            return False
     extent = _local_scalar_last_axis_extent(value_type)
     if implementation.parameters.get("lhs_copy_kind", "sync") == "async":
         from flagmega.codegen.triton.row_transfer import has_full_static_rows

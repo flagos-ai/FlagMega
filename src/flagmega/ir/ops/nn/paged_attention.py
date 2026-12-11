@@ -109,6 +109,13 @@ class PagedAttention(OpDefinition):
 
     @classmethod
     def evaluate(cls, node, arguments, context):
+        return cls._evaluate(
+            node, arguments, context,
+            probability_rounding=node.attrs.get("probability_rounding", "normalized"),
+        )
+
+    @classmethod
+    def _evaluate(cls, node, arguments, context, *, probability_rounding):
         require_host_reference(node)
         query_type = tensor_of(context.types[cls.q.read(node.inputs)])
         result = paged_attention_scalar_value(
@@ -119,7 +126,7 @@ class PagedAttention(OpDefinition):
             scale=float(node.attrs["scale"]),
             layout=tuple(node.attrs["layout"]),
             context=context,
-            probability_rounding=node.attrs.get("probability_rounding", "normalized"),
+            probability_rounding=probability_rounding,
             softmax_block_size=node.attrs.get("softmax_block_size", 64),
             softmax_traversal=node.attrs.get("softmax_traversal", "forward"),
         )

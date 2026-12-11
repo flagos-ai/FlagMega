@@ -140,6 +140,7 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
         super().__init__(artifact, manifest, ir_module, kernel)
         self._tables = ()
         self._cuda_graphs = OrderedDict()
+        self._seen_cuda_graph_keys = OrderedDict()
         self._graph_stream = None
         self._graph_compatible = False
         self._io_guard = None
@@ -348,15 +349,10 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
         if self._cuda_graphs:
             self._graph_stream.synchronize()
             self._cuda_graphs.clear()
+        self._seen_cuda_graph_keys.clear()
 
-    def _replay_step(self, input_ids, state, logits, next_token):
-        torch = _torch()
-        if self._graph_stream is None:
-            self._graph_stream = torch.cuda.Stream(device=self._device)
-        stream = self._graph_stream
-        caller = torch.cuda.current_stream(device=self._device)
-        stream.wait_stream(caller)
-        key = (stream.cuda_stream, logits.data_ptr(), tuple(history.data_ptr() for history in state.history))
+    def _replay_step(self, input_ids, state, logits, next_token) -> bool:
+        key = (logits.data_ptr(), tuple(history.data_ptr() for history in state.history))
         cached = self._cuda_graphs.get(key)
         owners = (*self._reference_tensors(state), *state.next_history,
                   state.graph_input_ids, state.graph_next_token)
@@ -364,8 +360,21 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
         if cached is not None:
             _, _, previous_state, previous_pointers = cached
             if previous_state is not state or previous_pointers != pointers:
-                stream.synchronize()
+                self._graph_stream.synchronize()
+                del self._cuda_graphs[key]
                 cached = None
+        seen_key = (key, pointers)
+        if cached is None and seen_key not in self._seen_cuda_graph_keys:
+            self._seen_cuda_graph_keys[seen_key] = None
+            if len(self._seen_cuda_graph_keys) > 8:
+                self._seen_cuda_graph_keys.popitem(last=False)
+            return False
+        torch = _torch()
+        if self._graph_stream is None:
+            self._graph_stream = torch.cuda.Stream(device=self._device)
+        stream = self._graph_stream
+        caller = torch.cuda.current_stream(device=self._device)
+        stream.wait_stream(caller)
         with torch.cuda.stream(stream):
             self._copy_rows(state)
             state.graph_input_ids.copy_(input_ids, non_blocking=True)
@@ -373,8 +382,9 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
             values = self._binding_values(state.graph_input_ids, state, logits, state.graph_next_token)
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=stream):
-                self._launch_bound(values, stream=stream.cuda_stream)
+                self._launch_bound_eager(values, stream=stream.cuda_stream)
             self._cuda_graphs[key] = (graph, values, state, pointers)
+            del self._seen_cuda_graph_keys[seen_key]
         else:
             graph = cached[0]
         self._cuda_graphs.move_to_end(key)
@@ -386,25 +396,27 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
             if next_token.data_ptr() != state.graph_next_token.data_ptr():
                 next_token.copy_(state.graph_next_token, non_blocking=True)
         caller.wait_stream(stream)
+        return True
 
     def run_into(self, logits, next_token, input_ids, state, *, stream=None):
+        self._run_into(logits, next_token, input_ids, state, stream=stream, capture_graph=True)
+
+    def _run_into(self, logits, next_token, input_ids, state, *, stream, capture_graph):
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch CUDA stream.")
         self._require_prepared()
         token = self._validate_step(input_ids, state, logits, next_token)
         self._stage_rows(token, state)
-        if self._can_use_cuda_graph():
-            self._replay_step(input_ids, state, logits, next_token)
-        else:
+        if not (capture_graph and self._can_use_cuda_graph() and self._replay_step(input_ids, state, logits, next_token)):
             self._copy_rows(state)
-            self._launch_bound(self._binding_values(input_ids, state, logits, next_token))
+            self._launch_bound_eager(self._binding_values(input_ids, state, logits, next_token))
         state.history, state.next_history = state.next_history, state.history
         state.context[:] = (*state.context[1:], token)
         state.length += 1
 
     def run(self, input_ids, state):
         logits, token = self.create_outputs()
-        self.run_into(logits, token, input_ids, state)
+        self._run_into(logits, token, input_ids, state, stream=None, capture_graph=False)
         return logits, token, state
 
     def _release_resources(self):

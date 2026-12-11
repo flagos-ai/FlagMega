@@ -16,4 +16,4 @@ class ReductionCandidateProvider:
         if not candidates:
             return None
         return TritonCandidateProposal(
-            candidates, context.choose_default(family, candidates, portable_fallback=f"tir.{family}.local"))
+            candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.local"))

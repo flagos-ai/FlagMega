@@ -158,7 +158,7 @@ class AddNormStatsCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default(family, candidates),
+            context.choose_default(family, candidates, node=node),
         )
 
 

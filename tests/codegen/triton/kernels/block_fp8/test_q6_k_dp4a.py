@@ -35,7 +35,8 @@ def test_explicit_q6_k_dp4a_keeps_native_task_geometry(tmp_path):
     compiler = Compiler()
     proposed = compiler.compile(_projection(), stop_after="propose-tir").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
-    assert point.default_candidate == "tir.block_fp8.simt"
+    assert point.default_candidate == "tir.block_fp8.q6_k_dp4a_q8"
+    assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}
     assert CANDIDATE in {candidate.id for candidate in point.candidates}
     selected = apply_plan(proposed, override_plan(proposed, ((point.id, CANDIDATE),)))
     packaged = render_triton_package(compiler.compile(selected).module, tmp_path)

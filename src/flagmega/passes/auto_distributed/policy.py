@@ -178,6 +178,7 @@ class FttDistributionPolicy:
                     "nn.l2_normalization",
                     "nn.gdn_state_slice",
                     "nn.rms_norm",
+                    "ftt.paged_attention_split",
                     "nn.update_paged_attention_kv_cache",
                     "nn.update_paged_attention_kv_cache_pair",
                     "ftt.vectorized_cast",
@@ -193,7 +194,6 @@ class FttDistributionPolicy:
         from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({
-            "math.vectorized_matmul",
             "nn.fp32_router_logits",
             "nn.routed_bank_gate_up",
             "nn.routed_bank_down",

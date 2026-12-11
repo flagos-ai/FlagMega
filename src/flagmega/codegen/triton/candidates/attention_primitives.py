@@ -58,7 +58,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                     if impl.facts.get("independent_ple_tasks")
                 )
                 if candidates:
-                    return TritonCandidateProposal(candidates, context.choose_default(family, candidates))
+                    return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
         whole_head = node_execution_mesh(node) == ExecutionMesh.fixed((1,), axes=("b",))
         if whole_head and node.op in {"nn.dsa_paged_attention", "nn.dsa_paged_attention_gated", "nn.rms_norm_rope"}:
             family = "rms_norm_rope" if node.op == "nn.rms_norm_rope" else "dsa_paged_attention"
@@ -69,7 +69,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 if node.op == "nn.dsa_paged_attention":
                     allowed += tuple(impl for impl in implementations if not impl.facts.get("whole_head_cta"))
                 candidates = tuple(context.configure_implementation(impl) for impl in allowed)
-                return TritonCandidateProposal(candidates, context.choose_default(family, candidates))
+                return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
         candidate = Candidate(f"semantic.{node.op}", {}, {})
         return TritonCandidateProposal(
             (candidate,), candidate.id, selection_kind="semantic_tir"

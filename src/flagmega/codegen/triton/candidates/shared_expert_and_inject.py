@@ -24,7 +24,10 @@ class SwigluBlockScaledMatMulCandidateProvider:
             for impl in context.implementations(family)
             if n % impl.parameters["tile_n"] == 0
         )
-        return TritonCandidateProposal(candidates, candidates[0].id) if candidates else None
+        if not candidates:
+            return None
+        default = context.choose_default(family, candidates, node=node, portable_fallback=candidates[0].id)
+        return TritonCandidateProposal(candidates, default)
 
 
 class GatedResidualInjectCandidateProvider:
@@ -36,4 +39,7 @@ class GatedResidualInjectCandidateProvider:
             return None
         candidates = tuple(context.configure_implementation(impl)
                            for impl in context.implementations("gated_residual_inject"))
-        return TritonCandidateProposal(candidates, candidates[0].id) if candidates else None
+        if not candidates:
+            return None
+        default = context.choose_default("gated_residual_inject", candidates, node=node, portable_fallback=candidates[0].id)
+        return TritonCandidateProposal(candidates, default)

@@ -463,6 +463,7 @@ def _materialize_direct_implementation_resources(module: IRModule, target) -> IR
                     "differ from the active implementation catalog.",
                     stage=module.stage,
                 )
+            validate_transfer_pipeline(function, dispatch, selection, stage=module.stage)
             functions.append(function)
             continue
         materialized = TIRMicroKernelSelection(
@@ -573,7 +574,7 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
             stage=module.stage,
             node_id=node.id,
         ) from error
-    if record.candidate_id == point.default_candidate:
+    if record.candidate_id == "default":
         return {}
     candidate = next((value for value in point.candidates if value.id == record.candidate_id), None)
     if candidate is None:
@@ -591,6 +592,11 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
             node_id=node.id,
         ) from error
     if geometry.base_candidate is not None and geometry.base_candidate != candidate_id:
+        base_selection = selections.get(f"tir.{node.id}")
+        if (record.origin == "default-policy" and base_selection is not None
+                and base_selection.origin != "default-policy"):
+            # The base override takes precedence over an automatic geometry.
+            return {}
         raise IRVerificationError(
             f"Launch geometry {record.candidate_id!r} was proposed for candidate "
             f"{geometry.base_candidate!r}, but {point.id!r} resolves to {candidate_id!r}.",

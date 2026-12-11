@@ -40,10 +40,15 @@ class QKVRoPEWithCacheMicroKernelProvider:
                 f"Implementation model {context.implementation_model.name!r} has "
                 "no decode implementation for QKVRoPEWithCache."
             )
+        ordinary = context.module.metadata.get("single_gpu_ordinary_decode") is True
+        implementations = tuple(
+            impl for impl in implementations
+            if bool(impl.contract.get("single_owner_ordinary")) == ordinary
+        )
         candidates = tuple(context.candidate(value) for value in implementations)
         return TIRMicroKernelProposal(
             candidates,
-            context.choose_default(family, candidates),
+            context.choose_default(family, candidates, function=context.function),
         )
 
 

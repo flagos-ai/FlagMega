@@ -25,7 +25,7 @@ class SparseExpertsCandidateProvider:
         if node.op in ROUTED_STAGES:
             family = node.op.removeprefix("nn.")
             encoding = encoding_for(family, node.attrs)
-            matches = context.implementations(family, encoding=encoding)
+            matches = context.implementations(family, node=node, encoding=encoding)
             if len(matches) != 1:
                 raise CodegenError(f"{node.op} requires one SM120 native implementation for {encoding!r}.")
             candidate = context.configure_implementation(matches[0])
@@ -33,7 +33,7 @@ class SparseExpertsCandidateProvider:
         family = {'ftt.dispatched_experts_gate_up': "sparse_experts_gate_up", 'ftt.sparse_experts_down_combine': "sparse_experts_down"}.get(node.op, node.op.removeprefix("nn."))
         candidates = tuple(
             context.configure_implementation(implementation)
-            for implementation in context.implementations(family, indexing="local", rounding="explicit")
+            for implementation in context.implementations(family, node=node, indexing="local", rounding="explicit")
             if _supports_local_n(implementation, node.type)
             and _supports_reduction_order(implementation, node.attrs)
             and _supports_bf16(implementation, node, context)
@@ -51,7 +51,7 @@ class SparseExpertsCandidateProvider:
         if not candidates:
             return None
         return TritonCandidateProposal(
-            candidates, context.choose_default(family, candidates, portable_fallback=f"tir.{family}.simt"))
+            candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.simt"))
 
 
 def _supports_bf16(implementation, node, context):

@@ -28,6 +28,7 @@ def _implementation(variant, encoding, tile, *, exact_div, cache=0):
         },
         {"weight_encoding": encoding, "route_count": 8, "k_alignment": 512},
         facts={
+            **({"activation_requantization": "lossy_q8_1"} if variant.startswith("dp4a_iq4_xs") else {}),
             "required_codegen_backend": "triton",
             "portable_triton": False,
             "source_memory_scope": "chip",
@@ -61,6 +62,7 @@ def _implementation_v4(variant, encoding, tile, warps, *, pre_load, exact_div, c
         },
         {"weight_encoding": encoding, "route_count": 8, "k_alignment": 512},
         facts={
+            **({"activation_requantization": "lossy_q8_1"} if variant.startswith("dp4a_iq4_xs") else {}),
             "required_codegen_backend": "triton",
             "portable_triton": False,
             "source_memory_scope": "chip",

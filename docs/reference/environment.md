@@ -35,6 +35,17 @@ FLAGTREE_BACKEND=amd FLAGTREE_TLE=1 python -m pip install ./FlagTree
 Set these explicitly in scripts. A test or benchmark that runs on "whatever GPU is free" is
 not reproducible.
 
+## CUDA Graph replay
+
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `FLAGMEGA_DISABLE_CUDA_GRAPH` | `1` | Uses direct kernel submission for eligible NVIDIA Triton decode artifacts. |
+
+Otherwise the runtime can capture a whole decode step when the prepared launches use
+ordinary single-device execution and eligible scratch storage. The first `run_into()`
+with a buffer binding submits kernels directly. Reusing that binding allows CUDA Graph
+capture and replay. `run()` submits kernels directly with freshly allocated outputs.
+
 ## CPU test reproducibility
 
 The CPU suite is run with GPUs hidden and single-threaded math libraries:

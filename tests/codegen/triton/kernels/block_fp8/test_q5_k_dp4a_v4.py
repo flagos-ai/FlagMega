@@ -42,7 +42,8 @@ def test_q5_k_dp4a_v4_selection_and_lowering(tmp_path, k, suffix, tile, warps):
     compiler = Compiler()
     proposed = compiler.compile(_projection(k), stop_after="propose-tir").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
-    assert point.default_candidate == "tir.block_fp8.simt"
+    assert point.default_candidate.startswith("tir.block_fp8.q5_k_dp4a_v4")
+    assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}
     assert candidate in {choice.id for choice in point.candidates}
     if suffix == "_t32w16":
         parameters = next(choice.parameters for choice in point.candidates if choice.id == candidate)

@@ -16,4 +16,4 @@ class DeltaRuleCandidateProvider:
             for implementation in context.implementations(family, indexing="local"))
         if not candidates:
             return None
-        return TritonCandidateProposal(candidates, context.choose_default(family, candidates))
+        return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))

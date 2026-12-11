@@ -13,7 +13,7 @@ from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.types import DType, DataType, VectorType
 
 
-_FLOAT_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT32, DType.FLOAT8_E4M3FN})
+_FLOAT_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32, DType.FLOAT8_E4M3FN})
 
 
 def normalize_axis(axis: int, rank: int) -> int:

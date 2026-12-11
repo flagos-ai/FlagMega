@@ -12,6 +12,7 @@ from math import prod
 from types import MappingProxyType
 
 from flagmega.errors import CodegenError
+from flagmega.ir import VectorType, logical_type
 from flagmega.ir.tir.microkernel_selection import TIRMicroKernelSelection
 from flagmega.ir.tir.shared_workspace_descriptor import (
     TIRSharedWorkspaceDescriptor,
@@ -52,6 +53,19 @@ class TritonImplementation:
         default_factory=tuple
     )
     transfer_pipeline: TIRTransferPipelineContract | None = None
+
+    def supports_projection_dtypes(self, source, weights, outputs) -> bool:
+        def element_dtype(value):
+            dtype = logical_type(value).dtype
+            return (dtype.elem_type if isinstance(dtype, VectorType) else dtype).value
+
+        for role, types in (("input", (source,)), ("weight", weights), ("output", outputs)):
+            required = self.contract.get(f"required_{role}_dtype")
+            supported = self.contract.get(f"supported_{role}_dtypes")
+            for dtype in map(element_dtype, types):
+                if (required is not None and dtype != required) or (supported is not None and dtype not in supported):
+                    return False
+        return True
 
     def __post_init__(self) -> None:
         if not self.id or not self.family or not self.variant:
@@ -273,6 +287,8 @@ class TritonImplementationModel:
     implementations: Sequence[TritonImplementation] = field(default_factory=tuple)
     preferences: Mapping[str, Sequence[str]] = field(default_factory=dict)
     name: str = "unspecified"
+    use_cost_model: bool = False
+    _cost_model_preferences: Mapping[str, Sequence[str]] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -313,6 +329,12 @@ class TritonImplementationModel:
                     f"Triton implementation preference {family!r} contains entries from "
                     f"another family: {wrong_family}."
                 )
+        if self.use_cost_model:
+            if self._cost_model_preferences is None:
+                object.__setattr__(self, "_cost_model_preferences", MappingProxyType(preferences))
+            elif self._cost_model_preferences != preferences:
+                # A caller who edits the catalog preferences owns selection.
+                object.__setattr__(self, "use_cost_model", False)
         object.__setattr__(self, "implementations", implementations)
         object.__setattr__(self, "preferences", MappingProxyType(preferences))
         object.__setattr__(self, "_by_id", MappingProxyType(by_id))
@@ -394,10 +416,19 @@ class TritonImplementationModel:
         candidate_ids: Sequence[str],
         *,
         portable_fallback: str | None = None,
+        cost_context=None,
     ) -> str:
         available = tuple(candidate_ids)
         if not available:
             raise CodegenError(f"Triton family {family!r} has no applicable candidate.")
+        if self.use_cost_model and cost_context is not None:
+            from flagmega.codegen.triton.cost_model import choose_best_implementation
+
+            best = choose_best_implementation(self, family, available, cost_context)
+            if best is not None:
+                return best
+        if len(available) == 1 and self.use_cost_model:
+            return available[0]
         for candidate_id in self.preferences.get(family, ()):
             if candidate_id in available:
                 return candidate_id

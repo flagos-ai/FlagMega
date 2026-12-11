@@ -53,6 +53,7 @@ def packed_mma_prefetch_implementations():
                 "packed_layout": "k_major_n8_k16",
                 "required_input_dtype": "bfloat16",
                 "required_output_dtype": "bfloat16",
+                "required_weight_dtype": "bfloat16",
                 "requires_unpartitioned_reduction": True,
                 "supports_masked_tiles": True,
             },

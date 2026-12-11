@@ -31,7 +31,7 @@ class _NamedFamilyCandidateProvider:
         if not candidates:
             return None
         return TritonCandidateProposal(
-            candidates, context.choose_default(family, candidates, portable_fallback=f"tir.{family}.local"))
+            candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.local"))
 
 
 class KdaCandidateProvider(_NamedFamilyCandidateProvider):
@@ -73,7 +73,7 @@ class MhcCandidateProvider(_NamedFamilyCandidateProvider):
             return None
         variant = {"parallel": "local", "stream_fma_128": "stream_fma", "contiguous_tf32": "contiguous_tf32"}[reduction]
         fallback = f"tir.{family}.{variant}"
-        return TritonCandidateProposal(candidates, context.choose_default(family, candidates, portable_fallback=fallback))
+        return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node, portable_fallback=fallback))
 
 
 class StagedRoutingCandidateProvider:
@@ -108,5 +108,5 @@ class StagedRoutingCandidateProvider:
             )
         candidates.sort(key=lambda candidate: int(candidate.parameters["elements_per_program"]))
         return TritonCandidateProposal(
-            candidates, context.choose_default("staged_routing", candidates,
+            candidates, context.choose_default("staged_routing", candidates, node=node,
                                                portable_fallback=candidates[0].id))

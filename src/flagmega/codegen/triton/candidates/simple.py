@@ -28,6 +28,13 @@ def _proposal(
     return TritonCandidateProposal(candidates, default or candidates[0].id)
 
 
+def _default_proposal(context, node, family, candidates):
+    if not candidates:
+        return None
+    default = context.choose_default(family, candidates, node=node, portable_fallback=candidates[0].id)
+    return TritonCandidateProposal(candidates, default)
+
+
 class ElementwiseCandidateProvider:
     op_names = ELEMENTWISE_OP_NAMES
 
@@ -58,7 +65,7 @@ class ElementwiseCandidateProvider:
                 vectorization_kind=contract["kind"],
             )
         )
-        return None if not candidates else _proposal(candidates)
+        return _default_proposal(context, node, "elementwise", candidates)
 
 
 def _elementwise_semantic_op(node: Node) -> str:
@@ -116,14 +123,7 @@ class BlockFp8CandidateProvider:
                  or _supports_chip_projection_blocks(node, context)))
         if not candidates:
             return None
-        from flagmega.ir.execution_mesh import effective_execution_mesh
-
-        mesh = effective_execution_mesh(context.module, node)
-        if mesh is not None and mesh.fixed_size == 1 and node.metadata.get("kernel_program_kind") == "ordinary":
-            for candidate in candidates:
-                if candidate.id in ("tir.block_fp8.iq4_xs_dp4a_pipelined_cs_t4w4", "tir.block_fp8.q5_k_dp4a_v4_t4w4"):
-                    return _proposal(candidates, candidate.id)
-        return _proposal(candidates, context.choose_default("block_fp8", candidates))
+        return _proposal(candidates, context.choose_default("block_fp8", candidates, node=node))
 
 
 class GatedBlockFp8CandidateProvider:
@@ -134,7 +134,7 @@ class GatedBlockFp8CandidateProvider:
                            for implementation in context.implementations("gated_block_fp8")
                            if not implementation.parameters.get("iq4_xs_dp4a")
                            or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
-        return _proposal(candidates) if candidates else None
+        return _default_proposal(context, node, "gated_block_fp8", candidates)
 
 
 class HcPreCandidateProvider:
@@ -162,7 +162,7 @@ class HcPreCandidateProvider:
                 recipe = TaskLaunchRecipe(tokens * tasks_per_token, 1, "ordinary")
                 semantic["task_mapping"] = recipe.to_data()
             candidates.append(context.configure_implementation(impl, semantic_parameters=semantic))
-        return _proposal(tuple(candidates)) if candidates else None
+        return _default_proposal(context, node, node.op.removeprefix("nn."), tuple(candidates))
 
 
 class HyperInjectCandidateProvider:
@@ -170,7 +170,7 @@ class HyperInjectCandidateProvider:
 
     def propose(self, node, context):
         candidates = tuple(context.configure_implementation(impl) for impl in context.implementations("hyper_inject"))
-        return _proposal(candidates) if candidates else None
+        return _default_proposal(context, node, "hyper_inject", candidates)
 
 
 def _supports_iq4_xs_dp4a(node, context, parameters):
@@ -312,7 +312,7 @@ class MatmulGluCandidateProvider:
                  or _supports_chip_glu_blocks(node, context)))
         if not candidates:
             return None
-        return _proposal(candidates, context.choose_default("matmul_glu", candidates))
+        return _proposal(candidates, context.choose_default("matmul_glu", candidates, node=node))
 
 
 def _supports_chip_glu_blocks(node, context):
@@ -329,12 +329,11 @@ class EmbeddingCandidateProvider:
     op_names = frozenset({"nn.embedding"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        del node
         candidates = tuple(
             context.configure_implementation(implementation)
             for implementation in context.implementations("embedding", mode="decode")
         )
-        return None if not candidates else _proposal(candidates)
+        return _default_proposal(context, node, "embedding", candidates)
 
 
 class GreedySampleCandidateProvider:
@@ -362,7 +361,7 @@ class GreedySampleCandidateProvider:
         if not candidates:
             return None
         return _proposal(
-            candidates, context.choose_default("greedy_sample", candidates)
+            candidates, context.choose_default("greedy_sample", candidates, node=node)
         )
 
 
@@ -387,7 +386,7 @@ class RmsNormCandidateProvider:
                 fuse_consumer=False,
             )
         )
-        return None if not candidates else _proposal(candidates)
+        return _default_proposal(context, node, "rms_norm", candidates)
 
 
 def _elementwise_vector_schedule(contract, parameters):
@@ -434,13 +433,13 @@ class GdnCandidateProvider:
             return _proposal((context.configure_implementation(implementation),))
         candidates = tuple(
             context.configure_implementation(implementation)
-            for implementation in context.implementations(family)
+            for implementation in context.implementations(family, node=node)
             if implementation.id != gdn_head_cta.SM120_IMPLEMENTATION.id
             and _gdn_applicable(node, context, implementation)
         )
         if not candidates:
             return None
-        return _proposal(candidates, context.choose_default(family, candidates))
+        return _proposal(candidates, context.choose_default(family, candidates, node=node))
 
 
 def _gdn_applicable(node, context, implementation):

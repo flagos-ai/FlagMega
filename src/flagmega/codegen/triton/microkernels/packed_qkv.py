@@ -79,7 +79,7 @@ class PackedQKVMicroKernelProvider:
         candidates = tuple(context.candidate(value) for value in implementations)
         return TIRMicroKernelProposal(
             candidates,
-            context.choose_default(self.family, candidates),
+            context.choose_default(self.family, candidates, function=context.function),
         )
 
 

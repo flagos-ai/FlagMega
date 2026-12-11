@@ -92,7 +92,7 @@ class GatherReduceAddNormApplyCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("gather_reduce_add_norm_apply", candidates),
+            context.choose_default("gather_reduce_add_norm_apply", candidates, node=node),
         )
 
 

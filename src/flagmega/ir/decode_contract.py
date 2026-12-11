@@ -6,18 +6,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.model_metadata import DENSE_GDN_MODEL_TYPE
-
-
 def supports_sm120_ordinary_decode(metadata: Mapping[str, object]) -> bool:
-    """Identify the imported decode geometry qualified for SM120 ordinary programs."""
-    if metadata.get("model_type") != DENSE_GDN_MODEL_TYPE or metadata.get("hidden_size") != 5120:
-        return False
-    if metadata.get("tokens_per_call") not in range(1, 7):
+    """Identify imported decode geometries eligible for SM120 ordinary programs."""
+    tokens = metadata.get("tokens_per_call")
+    if type(tokens) is not int or tokens not in range(1, 7):
         return False
     scope, mode = metadata.get("scope"), metadata.get("mode")
-    return ((scope, mode) == ("text-decoder", "decode-1")
-            or scope == "mtp-draft" and mode in ("mtp-1", "mtp-kv-sync"))
+    if not ((scope, mode) == ("text-decoder", "decode-1")
+            or (scope == "mtp-draft" and mode in ("mtp-1", "mtp-kv-sync"))):
+        return False
+    hidden = metadata.get("hidden_size")
+    return type(hidden) is int and hidden > 0 and hidden % 256 == 0
 
 
 __all__ = ["supports_sm120_ordinary_decode"]

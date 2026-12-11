@@ -80,7 +80,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.family == "paged_attention_gated_combine" %}
             attention_merged,
 {% else %}
-            attention_merged.to(tl.bfloat16),
+            attention_merged.to({{ call.output_dtype | default(call.result ~ ".dtype.element_ty") }}),
 {% endif %}
             mask=attention_output_mask,
         )

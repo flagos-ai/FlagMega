@@ -62,8 +62,11 @@ def tir_to_data(node: TIRNode) -> dict[str, object]:
         result.pop("owner_stride_bytes", None)
     if node.kind == "prim_parameter" and getattr(node, "alignment_bytes", None) is None:
         result.pop("alignment_bytes", None)
-    if node.kind == "transfer_pipeline_channel" and getattr(node, "inplace_partition", None) is None:
-        result.pop("inplace_partition", None)
+    if node.kind == "transfer_pipeline_channel":
+        if node.inplace_partition is None:
+            result.pop("inplace_partition", None)
+        if not node.source_field_path:
+            result.pop("source_field_path", None)
     if node.kind == "for_loop" and not getattr(node, "carry_bindings", ()):
         result.pop("carry_bindings", None)
         result.pop("carry_scope", None)

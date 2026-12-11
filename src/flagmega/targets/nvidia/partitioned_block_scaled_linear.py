@@ -47,7 +47,10 @@ class PartitionedBlockScaledLinearCandidateProvider:
         choices = tuple(context.configure_implementation(value,
                         semantic_parameters=mapping(value) if dynamic else {})
                         for value in context.implementations("partitioned_block_scaled_linear"))
-        return TritonCandidateProposal(choices, choices[0].id) if choices else None
+        if not choices:
+            return None
+        default = context.choose_default("partitioned_block_scaled_linear", choices, node=node, portable_fallback=choices[0].id)
+        return TritonCandidateProposal(choices, default)
 
 
 __all__ = ["PartitionedBlockScaledLinearCandidateProvider", "partitioned_block_scaled_linear_implementations"]

@@ -36,7 +36,7 @@ class PartialRmsPackedDenseMatmulGluCandidateProvider:
         zero = bias_value == 0.0 and copysign(1.0, bias_value) == 1.0
         variants = []
         for implementation in context.implementations(
-                'dense_matmul_glu', input_kind='packed', fusion='explicit_partial_rms',
+                'dense_matmul_glu', node=node, input_kind='packed', fusion='explicit_partial_rms',
                 packed_layout=node.attrs['packed_layout']):
             pipeline = implementation.transfer_pipeline
             if (pipeline is None or len(pipeline.channels) != 1
@@ -56,7 +56,7 @@ class PartialRmsPackedDenseMatmulGluCandidateProvider:
         if not variants:
             return None
         variants = tuple(variants)
-        return TritonCandidateProposal(variants, context.choose_default('dense_matmul_glu', variants))
+        return TritonCandidateProposal(variants, context.choose_default('dense_matmul_glu', variants, node=node))
 
 
 __all__ = ['PartialRmsPackedDenseMatmulGluCandidateProvider']

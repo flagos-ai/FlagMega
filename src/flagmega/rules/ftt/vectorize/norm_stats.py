@@ -32,7 +32,7 @@ class VectorizeNormStats:
             return ()
         value = module.node_map[node.inputs[0]].type
         if (not isinstance(value, TensorType) or value.rank == 0 or isinstance(value.dtype, VectorType)
-                or not isinstance(value.dtype, DType) or value.dtype not in {DType.BFLOAT16, DType.FLOAT32}):
+                or not isinstance(value.dtype, DType) or value.dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}):
             return ()
         axis = normalize_axis(int(node.attrs["axis"]), value.rank)
         vector_axis = value.rank - 1

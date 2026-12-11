@@ -83,6 +83,7 @@ def corex_triton_implementation_model(*, config: IluvatarTargetConfig | None = N
         # renderer ABI handle the rest.
         {"input_kind": "fused_rhs", "rhs_layout": "k_major",
          "required_input_dtype": "bfloat16", "required_weight_dtype": "bfloat16",
+         "supported_output_dtypes": ("bfloat16", "float32"),
          "required_input_lanes": (),
          "required_weight_rank": 3,
          "required_local_rows": 1,

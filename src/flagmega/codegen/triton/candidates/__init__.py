@@ -38,7 +38,7 @@ from .normalization import (
     NormStatsCandidateProvider,
 )
 from .packed_qkv import PackedQKVSemanticTIRCandidateProvider
-from .paged_attention_split import PagedAttentionSplitSemanticTIRCandidateProvider
+from .paged_attention_split import OrdinaryPagedAttentionCandidateProvider, PagedAttentionSplitSemanticTIRCandidateProvider
 from .qkv_rope_with_cache import QKVRoPEWithCacheSemanticTIRCandidateProvider
 from .reduction import ReductionCandidateProvider
 from .routed_bank_gate_up import RoutedBankGateUpCandidateProvider
@@ -105,6 +105,7 @@ def default_triton_candidate_registry(
             GatedNormApplyCandidateProvider(),
             PackedQKVSemanticTIRCandidateProvider(),
             PagedAttentionSplitSemanticTIRCandidateProvider(),
+            OrdinaryPagedAttentionCandidateProvider(),
             AttentionPrimitiveSemanticTIRCandidateProvider(),
             NvidiaMlaProjectionSemanticTIRCandidateProvider(),
             QKVRoPEWithCacheSemanticTIRCandidateProvider(),

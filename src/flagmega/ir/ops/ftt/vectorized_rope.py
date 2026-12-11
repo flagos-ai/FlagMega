@@ -68,9 +68,9 @@ class VectorizedRoPE(OpDefinition):
                 or cos_type.dtype.lanes != expected_table_lanes or sin_type.dtype.lanes != expected_table_lanes):
             raise IRSchemaError("VectorizedRoPE cos and sin require rotary pair and lane groups "
                                 f"{expected_table_lanes}.")
-        if any(dtype not in {DType.BFLOAT16, DType.FLOAT32}
+        if any(dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
                for dtype in (cos_type.dtype.elem_type, sin_type.dtype.elem_type)):
-            raise IRSchemaError("VectorizedRoPE cos and sin require BF16/FP32 elements; computation uses FP32.")
+            raise IRSchemaError("VectorizedRoPE cos and sin require BF16, FP16, or FP32 elements; computation uses FP32.")
         if cos_type.shape != sin_type.shape:
             raise IRSchemaError("VectorizedRoPE cos and sin must have identical shapes.")
         logical_input_extent = input_type.shape[-1] * input_vector.lanes[0]

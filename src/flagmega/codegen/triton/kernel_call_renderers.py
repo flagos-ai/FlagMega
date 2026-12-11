@@ -5058,14 +5058,22 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
     source_shape = _static_shape(source_abi, "local_capacity_shape")
     result_shape = _static_shape(result_abi, "local_capacity_shape")
     local_m = prod(source_shape[:-1], start=1)
-    local_k = source_shape[-1] * int(source_abi.get("scalar_lane_count", 1))
-    local_n = result_shape[-1] * int(result_abi.get("scalar_lane_count", 1))
+    k_lanes = int(source_abi.get("scalar_lane_count", 1))
+    n_lanes = int(result_abi.get("scalar_lane_count", 1))
+    local_k = source_shape[-1] * k_lanes
+    local_n = result_shape[-1] * n_lanes
     global_k = _scalar_logical_axis_extent(source_abi, -1)
     global_n = _scalar_logical_axis_extent(result_abi, -1)
     weight_shape = _static_shape(weight_abi, "logical_shape")
     transpose_b = bool(raw.get("semantic_attrs", {}).get("transpose_b", False))
-    expected = (global_n, global_k) if transpose_b else (global_k, global_n)
-    if len(weight_shape) != 2 or weight_shape != expected:
+    weight_lanes = int(weight_abi.get("scalar_lane_count", 1))
+    n_axis = 0 if transpose_b else 1
+    if weight_lanes != 1 and (raw.get("semantic_op") != "math.vectorized_matmul"
+                              or tuple(raw["semantic_attrs"].get("rhs_axes", ())) != (n_axis,)
+                              or len(weight_abi.get("scalar_lane_shape", ())) != 1):
+        raise CodegenError("TIR DenseMatMul mma can only consume a vector RHS packed along N.")
+    expected = (global_n // weight_lanes, global_k) if transpose_b else (global_k, global_n // weight_lanes)
+    if len(weight_shape) != 2 or weight_shape != expected or global_n % weight_lanes:
         raise CodegenError("TIR DenseMatMul mma RHS shape disagrees with MxK@KxN contract.")
     # 2D owner-local tile offsets: M as arange rows (dense_m_offsets[:, None]),
     # the contracted/output axis as the last axis (dense_*_offsets[None, :]).
@@ -5087,8 +5095,8 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
         global_n="dense_global_n[:, None]",
         global_k="dense_global_k[None, :]",
     )
-    block_k = _bounded_vector_tile(raw["parameters"]["block_k"], local_k, name="mma K tile")
-    tile_n = _bounded_vector_tile(raw["parameters"]["tile_n"], local_n, name="mma N tile")
+    block_k = max(16, _bounded_vector_tile(raw["parameters"]["block_k"], local_k, name="mma K tile"))
+    tile_n = max(16, _bounded_vector_tile(raw["parameters"]["tile_n"], local_n, name="mma N tile"))
     return {
         "source": _pointer(source),
         "weight": weight_pointer,
@@ -5099,6 +5107,7 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
         # tile up to the next power of two; m_mask (< m_active_extent) drops the
         # padding rows on load and store, so results are unaffected.
         "local_m_padded": 1 << (local_m - 1).bit_length(),
+        "block_m": min(64, max(16, 1 << (local_m - 1).bit_length())),
         "local_k_capacity": local_k,
         "local_n_capacity": local_n,
         "tile_n": tile_n,
@@ -5109,8 +5118,9 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
         "global_n": global_n_axis["global_scalar"],
         "global_k": global_k_axis["global_scalar"],
         "m_active_extent": emit_active_extent(source_abi, 0),
-        "k_active_extent": emit_active_extent(source_abi, len(source_shape) - 1),
-        "n_active_extent": emit_active_extent(result_abi, len(result_shape) - 1),
+        "k_active_extent": f"({emit_active_extent(source_abi, len(source_shape) - 1)}) * {k_lanes}",
+        "n_active_extent": f"({emit_active_extent(result_abi, len(result_shape) - 1)}) * {n_lanes}",
+        "writer_active": _canonical_writer_active(result_abi),
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
     }
 
@@ -5118,8 +5128,10 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
 def _split_n_gemv_call(raw):
     from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
-    lhs, rhs, result = (_buffer(raw, section, name) for section, name in
-                        (("inputs", "lhs"), ("inputs", "rhs"), ("outputs", "result")))
+    glu = raw["family"] == "dense_matmul_glu"
+    lhs = _buffer(raw, "inputs", "value" if glu else "lhs")
+    rhs = _buffer(raw, "inputs", "gate_weight" if glu else "rhs")
+    result = _buffer(raw, "outputs", "result")
     lhs_abi, rhs_abi, result_abi = (value["abi"] for value in (lhs, rhs, result))
     source = _scalar_last_axis_domain(lhs_abi, "_fm_k", owner="Split-N GEMV lhs")
     output = _scalar_last_axis_domain(result_abi, "_fm_n", owner="Split-N GEMV result")
@@ -5128,25 +5140,47 @@ def _split_n_gemv_call(raw):
     tile_n, block_k = params["tile_n"], params["block_k"]
     recipe = TaskLaunchRecipe.from_data(params.get("task_mapping"))
     attrs = raw["semantic_attrs"]
-    if (attrs.get("transpose_a") or not attrs.get("transpose_b")
-            or any(abi["scalar_dtype"] != "float32" or abi.get("scalar_lane_count", 1) != 1
-                   for abi in (lhs_abi, rhs_abi, result_abi))
+    transpose_b = glu or attrs.get("transpose_b", False)
+    if (attrs.get("transpose_a") or not transpose_b and lhs_abi["scalar_dtype"] == "float32"
+            or lhs_abi["scalar_dtype"] not in ("float32", "bfloat16", "float16")
+            or lhs_abi["scalar_dtype"] != rhs_abi["scalar_dtype"]
+            or result_abi["scalar_dtype"] not in (lhs_abi["scalar_dtype"], "float32")
+            or any(abi.get("scalar_lane_count", 1) != 1 for abi in (lhs_abi, rhs_abi, result_abi))
             or _static_shape(lhs_abi, "logical_shape") != (1, k)
             or _static_shape(result_abi, "logical_shape") != (1, n)
-            or _static_shape(rhs_abi, "logical_shape") != (n, k)
+            or _static_shape(rhs_abi, "logical_shape") != ((n, k) if transpose_b else (k, n))
             or recipe != TaskLaunchRecipe(n, tile_n, "ordinary")):
-        raise CodegenError("Split-N GEMV requires complete FP32 rows, a transposed RHS and one CTA per N tile.")
+        raise CodegenError("Split-N GEMV requires complete scalar rows and one CTA per N tile.")
     weight, weight_offset = _dense_weight_access(
-        rhs, packed_layout=None, transpose_b=True, local_n="_fm_n", local_k="_fm_k",
+        rhs, packed_layout=None, transpose_b=transpose_b, local_n="_fm_n", local_k="_fm_k",
         global_n=output["global_scalar"], global_k=source["global_scalar"],
     )
+    epilogue = {}
+    if glu:
+        up = _buffer(raw, "inputs", "up_weight")
+        if (_static_shape(up["abi"], "logical_shape") != (n, k)
+                or up["abi"]["scalar_dtype"] != rhs_abi["scalar_dtype"]):
+            raise CodegenError("Split-N GLU requires matching gate and up weights.")
+        up_pointer, up_offset = _dense_weight_access(
+            up, packed_layout=None, transpose_b=True, local_n="_fm_n", local_k="_fm_k",
+            global_n=output["global_scalar"], global_k=source["global_scalar"],
+        )
+        epilogue = {
+            "up_weight": up_pointer, "up_offset": up_offset,
+            "round_activation": attrs.get("round_activation", True),
+            "gate_clamp_max": attrs.get("gate_clamp_max"),
+            "up_clamp": attrs.get("up_clamp"),
+        }
     return {
+        **epilogue,
         "source": _pointer(lhs), "weight": weight, "result": _pointer(result),
         "source_offset": source["offset"], "weight_offset": weight_offset, "result_offset": output["offset"],
         "source_active": source["active"], "result_active": output["active"],
+        "low_precision": lhs_abi["scalar_dtype"] != "float32",
         "writer_active": _canonical_writer_active(result_abi),
         "n": n, "k": k, "tile_n": tile_n, "block_k": block_k,
         "eviction_policy": params.get("eviction_policy"),
+        "output_type": _triton_dtype(result_abi["scalar_dtype"]),
     }
 
 
@@ -5958,6 +5992,8 @@ def _dense_matmul_norm_stats_call(raw) -> dict[str, object]:
 
 def _dense_matmul_glu_call(raw) -> dict[str, object]:
     variant = str(raw["variant"])
+    if variant == "split_n_gemv":
+        return _split_n_gemv_call(raw)
     explicit_rms = raw.get("semantic_op") in {'ftt.partial_rms_packed_dense_matmul_glu', 'ftt.rms_packed_dense_matmul_glu'}
     source = _buffer(raw, "inputs", "raw" if explicit_rms else "value")
     gate_weight = _buffer(raw, "inputs", "gate_weight")
@@ -6648,6 +6684,9 @@ def _qkv_parallel_linear_call(raw) -> dict[str, object]:
             "tiles (or declared direct LHS tails), and a consumer partition that divides its payload."
         )
     if variant == "packed_pointer_smem_pipeline":
+        if weight_abi["scalar_dtype"] != "bfloat16" or any(
+                output["abi"]["scalar_dtype"] not in {"bfloat16", "float32"} for output in outputs):
+            raise CodegenError("PackedQKV pointer staging requires BF16 weights and BF16 or FP32 outputs.")
         # Everything below describes the MMA operand path: an (8,2,8) lane
         # shape, an owner-major [owner,K/16,N/8] backing, and a host tensor
         # map whose Shared box reshapes to an MMA [N,K] operand. This variant
@@ -6854,6 +6893,10 @@ def _encode_qkv_rope_with_cache(
     advance = _buffer(raw, "inputs", "advance_sequence")
     q_result = _buffer(raw, "outputs", "result_0")
 
+    if raw["variant"] == "decode_local" and any(
+            _static_shape(value["abi"], "logical_shape") != _static_shape(value["abi"], "local_capacity_shape")
+            or int(value["abi"].get("owner_count", 1)) != 1 for value in (q, k, v, q_result)):
+        raise CodegenError("Local QKV RoPE requires complete projections owned by one CTA.")
     attrs = raw.get("semantic_attrs", {})
     qkv_layout = _attention_layout(attrs, "qkv_layout")
     output_layout = _attention_layout(attrs, "attention_layout")
@@ -7923,6 +7966,62 @@ def _gqa_decode_attn_call(raw):
             "advance": _scalar_expression(_buffer(raw, "inputs", "advance_sequence"))}
 
 
+def _ordinary_paged_attention_call(raw) -> dict[str, object]:
+    query = _buffer(raw, "inputs", "q")
+    state = tuple(_buffer(raw, "inputs", "state", index) for index in range(5))
+    result = _buffer(raw, "outputs", "result")
+    layout = raw["semantic_attrs"]["layout"]
+    q_abi, result_abi, cache_abi = query["abi"], result["abi"], state[0]["abi"]
+    q_shape = _static_shape(q_abi, "logical_shape")
+    cache_shape = _static_shape(cache_abi, "logical_shape")
+    head_axis, dim_axis = layout.index("head"), layout.index("dim")
+    heads = q_shape[head_axis]
+    lanes = q_abi.get("scalar_lane_count", 1)
+    dim = q_shape[dim_axis] * lanes
+    kv_heads = cache_shape[-2]
+    if (q_shape[layout.index("seq")] != 1 or heads % kv_heads or dim != cache_shape[-1] * cache_abi.get("scalar_lane_count", 1)
+            or q_abi["scalar_dtype"] not in ("float16", "bfloat16")
+            or result_abi["scalar_dtype"] != q_abi["scalar_dtype"]
+            or _static_shape(result_abi, "logical_shape") != q_shape
+            or any(_static_shape(abi, "local_capacity_shape") != q_shape for abi in (q_abi, result_abi))
+            or raw["semantic_attrs"].get("probability_rounding") != "none"):
+        raise CodegenError("Ordinary split-KV requires complete single-token low-precision heads and FP32 probabilities.")
+
+    def offset(abi):
+        lanes = abi.get("scalar_lane_count", 1)
+        coords = {"seq": "0", "head": "_fm_head", "dim": f"(_fm_d // {lanes})"}
+        return emit_local_scalar_offset(
+            abi, tuple(coords[axis] for axis in layout), lane_coordinate=f"(_fm_d % {lanes})" if lanes != 1 else None,
+        )
+
+    scratch = {name: _buffer(raw, "workspaces", name) for name in ("partial_max", "partial_sum", "partial_acc")}
+    splits = _static_shape(scratch["partial_max"]["abi"], "logical_shape")[1]
+    for name, binding in scratch.items():
+        expected = (heads, splits, dim) if name == "partial_acc" else (heads, splits)
+        if (_static_shape(binding["abi"], "logical_shape") != expected or binding["abi"]["scalar_dtype"] != "float32"
+                or binding["abi"]["memory_sharing_scope"] != "chip"):
+            raise CodegenError("Ordinary split-KV requires matching CHIP FP32 partial workspaces.")
+    params = raw["parameters"]
+    chunks = (dim + params["d_chunk"] - 1) // params["d_chunk"]
+    warps = params["num_warps"]
+    return {
+        "query": _pointer(query), "result": _pointer(result),
+        "query_offset": offset(q_abi), "result_offset": offset(result_abi),
+        "output_type": _triton_dtype(q_abi["scalar_dtype"]),
+        "kv_cache": _pointer(state[0]), "slot_mapping": _pointer(state[3]), "block_table": _pointer(state[4]),
+        "layer_id": _scalar_expression(_buffer(raw, "inputs", "layer_id")),
+        "num_blocks": cache_shape[0], "num_layers": cache_shape[1], "block_size": cache_shape[3],
+        "kv_heads": kv_heads, "heads_per_kv": heads // kv_heads,
+        "head_dim": dim, "padded_dim": 1 << (dim - 1).bit_length(),
+        "splits": splits, "padded_splits": 1 << (splits - 1).bit_length(),
+        "d_chunk": params["d_chunk"], "d_chunks": chunks, "token_tile": params["token_tile"],
+        "scale": repr(float(raw["semantic_attrs"]["scale"])),
+        **{name: _pointer(binding) for name, binding in scratch.items()},
+        "phased_whole_head": True,
+        "phase_launches": (("partials", heads * splits, warps), ("core", heads * chunks, warps)),
+    }
+
+
 def _paged_attention_partial_call(raw) -> dict[str, object]:
     query = _buffer(raw, "inputs", "q")
     state = tuple(
@@ -8309,6 +8408,7 @@ def _paged_attention_combine_call(raw) -> dict[str, object]:
             partial_accumulator["abi"], accumulator_coordinates
         ),
         "result": _pointer(result),
+        "output_dtype": _triton_dtype(str(result_abi["scalar_dtype"])),
         "num_query_heads": shape[head_axis],
         "head_dim": shape[dim_axis] * lane_count,
         "context_shards": int(attrs["split_count"]),
@@ -10078,6 +10178,7 @@ _FAMILY_ENCODERS = {
     "update_paged_attention_kv_cache_pair": _cache_update_call,
     "gdn_fused_q8": _gdn_fused_q8_call,
     "gqa_decode_attn": _gqa_decode_attn_call,
+    "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
     "paged_attention_gated_combine": _paged_attention_gated_combine_call,

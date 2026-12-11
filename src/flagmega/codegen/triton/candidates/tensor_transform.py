@@ -38,6 +38,6 @@ class TensorTransformCandidateProvider:
             return None
         candidates = tuple(sorted(candidates, key=lambda candidate: int(candidate.parameters["elements_per_program"])))
         return TritonCandidateProposal(
-            candidates, context.choose_default(family, candidates,
+            candidates, context.choose_default(family, candidates, node=node,
                                                  portable_fallback=candidates[0].id
                                                  if family == "concat" else f"tir.{family}.local"))

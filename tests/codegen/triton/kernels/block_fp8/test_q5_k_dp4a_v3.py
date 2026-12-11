@@ -21,7 +21,8 @@ def test_q5_k_dp4a_v3_selection_and_lowering(tmp_path, k):
     compiler = Compiler()
     proposed = compiler.compile(_projection(k), stop_after="propose-tir").module
     point = next(point for point in proposed.selection_points if point.id == "tir.projection")
-    assert point.default_candidate == "tir.block_fp8.simt"
+    assert point.default_candidate.startswith("tir.block_fp8.q5_k_dp4a_v4")
+    assert "tir.block_fp8.simt" in {candidate.id for candidate in point.candidates}
     assert CANDIDATE in {choice.id for choice in point.candidates}
     selected = apply_plan(proposed, override_plan(proposed, (
         (point.id, CANDIDATE), ("launch.projection", f"{CANDIDATE}.maxnreg-64"),

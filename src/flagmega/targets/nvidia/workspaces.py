@@ -59,6 +59,22 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             "lifetime": lifetime,
         })
 
+    if family == "paged_attention_split" and variant == "ordinary_split_kv":
+        from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
+
+        query = tensor_of(module.node_map[node.inputs[0]].type)
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+        layout = node.attrs["layout"]
+        heads = query.shape[layout.index("head")].fixed_value
+        # Keep CTA coverage near one chip wave and bound empty short-context
+        # shards. The split points themselves use the actual context length.
+        slots = max(1, min(8, (topology.sm_count + heads - 1) // heads,
+                           config.max_sequence_length // candidate.parameters["token_tile"]))
+        stats = (heads, slots)
+        workspace("partial_max", DType.FLOAT32, stats)
+        workspace("partial_sum", DType.FLOAT32, stats)
+        workspace("partial_acc", DType.FLOAT32, (*stats, config.head_dim))
+
     if family == "dsa_paged_attention" and variant == "gqa_split_kv":
         from flagmega.targets.nvidia.dsa_paged_attention import dsa_decode_extents, dsa_decode_geometry
 

@@ -250,7 +250,7 @@ def _isolated_native(node):
 
     parameters = node.attrs.get("parameters", {})
     return (parameters.get("variant") in (*VARIANTS, "sm120_two_pass")
-            or parameters.get("family") in {"gqa_decode_attn", "gdn_fused_q8"}
+            or parameters.get("family") in {"gqa_decode_attn", "gdn_fused_q8", "paged_attention_split"}
             or native_norm_entry(parameters) is not None)
 
 

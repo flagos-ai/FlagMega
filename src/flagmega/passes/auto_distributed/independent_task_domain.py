@@ -4,16 +4,22 @@
 
 from collections import defaultdict
 from dataclasses import replace
+from functools import cache
 from math import prod
 
+from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
 from flagmega.ir.block_formats import (
     get_block_format_trait,
     iq4_schedule_supports_k,
     q5_v4_geometry_supports_k,
 )
-from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh, with_execution_mesh
+from flagmega.ir.execution_mesh import (
+    ExecutionMesh, effective_execution_mesh, node_execution_mesh, with_execution_mesh,
+)
 from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
+from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
+from flagmega.passes.functions.graph import function_nodes
 
 
 _STANDALONE_MESHES = {
@@ -49,8 +55,9 @@ _DYNAMIC = ExecutionMesh.dynamic()
 _HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse"})
 
 
-def _ordinary(node, *, dynamic: bool = False):
-    node = with_execution_mesh(node, _DYNAMIC if dynamic else _ONE_OWNER)
+def _ordinary(node, *, dynamic: bool = False, axes=None):
+    mesh = _DYNAMIC if dynamic else ExecutionMesh.fixed((1,), axes=axes) if axes else _ONE_OWNER
+    node = with_execution_mesh(node, mesh)
     return replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"})
 
 
@@ -133,8 +140,6 @@ def _select_row_tasks(node, module, implementations, topology, cost_model, sm_wa
         return False
     tokens, k = activation_shape
     rows, row_bytes = weight_shape
-    if node.op == "math.block_scaled_matmul" and k < 2048 and not connected and not (isolated and k >= 512):
-        return False
     if tokens != 1 or k < 256 or k % 256 or not trait.supports_shape(rows, k) or row_bytes != trait.row_bytes(k):
         return False
     tiles = (tile for impl in implementations if (tile := _row_task_tile(impl, node, rows, k)) is not None)
@@ -218,7 +223,360 @@ def _qsa_domains(module, row_impls, catalog):
     return ordinary
 
 
+
+_ORDINARY_DECODE_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16})
+_DENSE_TASK_FAMILIES = {"math.matmul": "dense_matmul", "nn.dense_matmul_glu": "dense_matmul_glu"}
+_LOCAL_FAMILIES = {
+    "nn.paged_attention": "paged_attention_split",
+    "nn.greedy_sample": "greedy_sample",
+    "nn.rms_norm": "rms_norm",
+    "nn.update_paged_attention_kv_cache": "update_paged_attention_kv_cache",
+    "nn.update_paged_attention_kv_cache_pair": "update_paged_attention_kv_cache_pair",
+}
+
+
+def _zero_barrier(impl):
+    return not impl.facts.get("internal_grid_barriers") and not {"grid_sync", "cooperative_grid"}.intersection(impl.requires)
+
+
+def _dense_task_legal(node, module, implementations):
+    if node.op not in _DENSE_TASK_FAMILIES or node.attrs.get("transpose_a") or node.attrs.get("round_product"):
+        return False
+    if node.attrs.get("reduction_order", "relaxed") != "relaxed":
+        return False
+    lhs, rhs, result = (logical_type(value) for value in (
+        *(module.node_map[operand].type for operand in node.inputs[:2]), node.type))
+    transpose_b = node.op != "math.matmul" or node.attrs.get("transpose_b", False)
+    return _dense_task_geometry_legal(lhs, rhs, result, transpose_b, module.metadata.get("tokens_per_call"),
+                                      implementations)
+
+
+def _dense_task_geometry_legal(lhs, rhs, result, transpose_b, tokens, implementations, *, logical_kn=False):
+    dtypes = _ORDINARY_DECODE_DTYPES | {DType.FLOAT32}
+    if (not all(isinstance(value, TensorType) and value.dtype in dtypes for value in (lhs, rhs, result))
+            or lhs.dtype != rhs.dtype or result.dtype not in (lhs.dtype, DType.FLOAT32)):
+        return False
+    source = _matrix_extents(lhs, known_rows=tokens)
+    weight = _matrix_extents(rhs)
+    output = _matrix_extents(result, known_rows=tokens)
+    if weight is None:
+        return False
+    n, k = weight if transpose_b and not logical_kn else weight[::-1]
+    if source != (1, k) or output != (1, n):
+        return False
+    if lhs.dtype == DType.FLOAT32 and (n < 16 or k < 256):
+        return False
+    return k >= 64 and any(
+        _zero_barrier(impl)
+        and impl.contract.get("transpose_b", transpose_b) == transpose_b
+        and impl.contract.get("required_input_dtype", lhs.dtype.value) == lhs.dtype.value
+        and impl.contract.get("required_output_dtype", result.dtype.value) == result.dtype.value
+        and (not impl.contract.get("requires_full_reduction_tiles") or k % impl.parameters["block_k"] == 0)
+        and n >= impl.parameters["tile_n"]
+        for impl in implementations
+    )
+
+
+def _is_transposed_qkv_weight(weight):
+    return weight.op == "tensors.permute" and tuple(weight.attrs["axes"]) == (1, 0)
+
+
+def _qkv_tasks_legal(node, module, implementations):
+    lhs, *weights = (module.node_map[value] for value in node.inputs[:4])
+    lhs_type = logical_type(lhs.type)
+    if (lhs_type.dtype not in _ORDINARY_DECODE_DTYPES
+            or node.attrs.get("reduction_order", "relaxed") != "relaxed"
+            or node.attrs.get("native_compute_profile", "f32") != "f32"
+            or any(module.node_map[value].op != "builtin.none" for value in node.inputs[4:])):
+        return False
+    return all(
+        _dense_task_geometry_legal(
+            lhs_type, logical_type(weight.type), logical_type(result),
+            weight.op == "builtin.weight" or _is_transposed_qkv_weight(weight),
+            module.metadata.get("tokens_per_call"), implementations, logical_kn=True,
+        )
+        for weight, result in zip(weights, logical_type(node.type).fields, strict=True)
+    )
+
+
+def ordinary_paged_attention_supported(node, module):
+    """Whether the source attention can lower to ordinary split-KV."""
+    if not ordinary_paged_attention_domain(node, module):
+        return False
+    query, state = (logical_type(module.node_map[value].type) for value in node.inputs[:2])
+    result = logical_type(node.type)
+    if (node.attrs.get("probability_rounding", "normalized") != "normalized"
+            or node.attrs.get("compute_profile", "default") != "default"
+            or not isinstance(query, TensorType) or not isinstance(result, TensorType)
+            or query.shape != result.shape or query.dtype != result.dtype):
+        return False
+    dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
+    if dtype not in _ORDINARY_DECODE_DTYPES:
+        return False
+    seq_axis, head_axis, dim_axis = (node.attrs["layout"].index(axis) for axis in ("seq", "head", "dim"))
+    seq, heads, dim = (query.shape[axis] for axis in (seq_axis, head_axis, dim_axis))
+    if (not seq.is_fixed or seq.fixed_value != 1 or not heads.is_fixed or heads.fixed_value < 1
+            or not dim.is_fixed):
+        return False
+    try:
+        cache = paged_attention_state_config_from_type(state)
+    except IRSchemaError:
+        return False
+    lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
+    return heads.fixed_value % cache.num_kv_heads == 0 and dim.fixed_value * lanes == cache.head_dim
+
+
+def ordinary_paged_attention_domain(node, module):
+    """Whether the node can run split-KV as an ordinary one-owner program."""
+    return (effective_execution_mesh(module, node) in (None, _ONE_OWNER)
+            and node.metadata.get("kernel_program_kind", module.metadata.get("kernel_program_kind"))
+            in (None, "ordinary"))
+
+
+def _module_supports_ordinary_dense_decode(module, target):
+    """Require a legal zero-barrier implementation across the decode graph."""
+    placements = getattr(getattr(target, "options", None), "placements", ())
+    if (not placements or any(placement.physical_level_size("c") * placement.physical_level_size("d") != 1
+                              for placement in placements)
+            or module.metadata.get("mode") != "decode-1" or module.metadata.get("tokens_per_call") != 1
+            or module.metadata.get("kernel_program_kind") not in (None, "ordinary")
+            or getattr(target, "codegen_backend", None) not in (None, "triton")):
+        return False
+    catalog = getattr(target, "triton_implementation_model", None)
+    if catalog is None:
+        return False
+    catalog = catalog() if callable(catalog) else catalog
+    capability = target.capability
+    blocked_ops = {"math.block_scaled_matmul", "nn.gdn_recurrent_core", "nn.kda_recurrent_core",
+                   "nn.gated_delta_state_step", "nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"}
+    local = {
+        op: tuple(impl for impl in catalog.find(family)
+                  if _zero_barrier(impl) and capability.supports(impl.requires))
+        for op, family in _LOCAL_FAMILIES.items()
+    }
+    dense = {
+        op: tuple(impl for impl in catalog.find(family, input_kind="logical", supports_task_launch_recipe=True)
+                  if capability.supports(impl.requires))
+        for op, family in _DENSE_TASK_FAMILIES.items()
+    }
+    if not any(node.op == "nn.greedy_sample" or node.op == "nn.embedding" for node in module.nodes):
+        # A single layer embedded in somebody else's decode entry does not
+        # own the step-level graph or the final synchronization boundary.
+        if module.metadata.get("scope") != "text-decoder":
+            return False
+    if module.metadata.get("layer") is not None:
+        return False
+    low_precision = False
+    for node in module.nodes:
+        if node.op in blocked_ops:
+            return False
+        if (node.op.startswith(("math.", "nn.", "ftt.", "tensors."))
+                and node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
+            return False
+        if node.op in dense:
+            if effective_execution_mesh(module, node) is not None or not _dense_task_legal(node, module, dense[node.op]):
+                return False
+            low_precision |= logical_type(module.node_map[node.inputs[0]].type).dtype in _ORDINARY_DECODE_DTYPES
+        elif node.op in local:
+            if not local[node.op] or (node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)):
+                return False
+        elif node.op == "nn.qkv_parallel_linear":
+            if effective_execution_mesh(module, node) is not None or not _qkv_tasks_legal(node, module, dense["math.matmul"]):
+                return False
+            low_precision = True
+    return low_precision
+
+
+def _decode_launch_count(compute):
+    return sum(3 if node.op == "nn.qkv_parallel_linear" else
+               2 if node.op in ("nn.paged_attention", "nn.greedy_sample") else 1 for node in compute)
+
+
+def _packable_bf16_weights(node, module, n_lane, k_lane):
+    if node.op == "nn.qkv_parallel_linear":
+        weights, transpose_b = node.inputs[1:4], False
+    elif node.op == "nn.dense_matmul_glu":
+        weights, transpose_b = node.inputs[1:3], True
+    elif node.op == "math.matmul":
+        weights, transpose_b = node.inputs[1:2], node.attrs.get("transpose_b", False)
+    else:
+        return
+    for value in weights:
+        tensor = logical_type(module.node_map[value].type)
+        shape = _matrix_extents(tensor)
+        if shape is None or tensor.dtype != DType.BFLOAT16:
+            continue
+        n, k = shape if transpose_b else shape[::-1]
+        if n % n_lane == 0 and k % k_lane == 0:
+            yield value, n * k * DType.BFLOAT16.itemsize
+
+
+def _decode_step_work(module, sm_count, *, tma_packing):
+    """Account for each reachable function body at its actual call sites."""
+    functions = module.function_map
+    bodies = {name: function_nodes(module, function) for name, function in functions.items()}
+
+    def constant_backed(value, bindings):
+        node = module.node_map[value]
+        while node.op in ("tensors.permute", "tensors.reshape"):
+            node = module.node_map[node.inputs[0]]
+        return node.id in bindings or node.op in {"builtin.weight", "builtin.const_asset"}
+
+    @cache
+    def invocation(name, bindings):
+        barriers, launches, tail_bytes, weights = local_work[name]
+        packed_bytes = sum(size for value, size in weights if constant_backed(value, bindings))
+        for call in calls[name]:
+            callee = functions[call.attrs["callee"]]
+            callee_bindings = frozenset(
+                parameter for parameter, argument in zip(callee.parameters, call.inputs, strict=True)
+                if tma_packing and constant_backed(argument, bindings)
+            )
+            child_barriers, child_launches, child_tail, child_packed = invocation(callee.name, callee_bindings)
+            barriers += child_barriers
+            launches += child_launches
+            tail_bytes += child_tail
+            packed_bytes += child_packed
+        return barriers, launches, tail_bytes, packed_bytes
+
+    calls = {name: tuple(node for node in body if node.op == "builtin.call") for name, body in bodies.items()}
+    local_work = {
+        name: _decode_function_work(module, body, sm_count, tma_packing)
+        for name, body in bodies.items()
+    }
+    return invocation(module.entry, frozenset())
+
+
+def _decode_function_work(module, body, sm_count, tma_packing):
+    compute = tuple(node for node in body if node.op.startswith(("math.", "nn.", "ftt.")))
+    work = {node.id for node in compute}
+    barriers = sum(any(operand in work for operand in node.inputs) for node in compute)
+    # Count fused operators once. Only split the ordinary launch estimate
+    # for operators that expand into separate tasks or phases.
+    tail_bytes = sum(
+        (-shape[0] % sm_count)
+        * shape[1] * logical_type(module.node_map[node.inputs[1]].type).dtype.itemsize
+        for node in compute if node.op in _DENSE_TASK_FAMILIES
+        and (shape := _matrix_extents(module.node_map[node.inputs[1]].type)) is not None
+    )
+    weights = ()
+    if tma_packing:
+        weights = tuple(weight for node in compute for weight in _packable_bf16_weights(node, module, *tma_packing))
+    return barriers, _decode_launch_count(compute), tail_bytes, weights
+
+
+def _should_use_single_gpu_ordinary_decode(module, target):
+    if not _module_supports_ordinary_dense_decode(module, target):
+        return False
+    topology = getattr(target.machine, "topology", None)
+    costs = target.distributed_operation_cost_model()
+    if topology is None or costs is None or costs.grid_synchronization_cycles <= 0:
+        return False
+    if target.options.placements[0].physical_level_size("b") == 1:
+        return True
+    tma_packing = None
+    vector_bytes = target.options.packing_vector_bytes
+    if (target.capability.supports_tma and target.capability.supports_mma_v3
+            and vector_bytes % DType.BFLOAT16.itemsize == 0):
+        n_lane = vector_bytes // DType.BFLOAT16.itemsize
+        tma_packing = (n_lane, n_lane * target.options.packing_k_pack)
+    barriers, launches, tail_bytes, packable_bf16_weight_bytes = _decode_step_work(
+        module, topology.sm_count, tma_packing=tma_packing,
+    )
+    cooperative = barriers * costs.grid_synchronization_cycles
+    ordinary = (launches * 0.15 * topology.ordinary_launch_cycles
+                + tail_bytes / costs.chip_global_read_bytes_per_cycle)
+    if any(function.attrs.get("reusable") is True for function in module.functions):
+        compute = (node for node in module.nodes if node.op.startswith(("math.", "nn.", "ftt.")))
+        ordinary += _decode_launch_count(compute) * topology.ordinary_launch_cycles
+    if packable_bf16_weight_bytes:
+        # A graph amortizes host submission. Each ordinary GPU launch still
+        # drains its waves, and it streams weights without Hopper's packed
+        # descriptor pipeline.
+        ordinary += (
+            0.22 * packable_bf16_weight_bytes / costs.chip_global_read_bytes_per_cycle
+            + launches * 0.8 * topology.ordinary_launch_cycles
+        )
+    return ordinary < cooperative
+
+
+def prepare_ordinary_decode(module, target):
+    """Freeze the decode domain before vectorization, packing and attention decomposition."""
+    if (module.metadata.get("single_gpu_ordinary_decode")
+            and (module.metadata.get("kernel_program_kind") not in (None, "ordinary")
+                 or any(node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)
+                        for node in module.nodes))):
+        metadata = dict(module.metadata)
+        metadata.pop("single_gpu_ordinary_decode")
+        return replace(module, metadata=metadata)
+    if module.metadata.get("single_gpu_ordinary_decode") or not _should_use_single_gpu_ordinary_decode(module, target):
+        return module
+
+    from flagmega.rules import DataflowRewriter, RewriteResult, RewriteRule
+    from flagmega.rules.neutral._utility import make_node
+
+    def split_qkv(source, current):
+        lhs, *weights = (current.node_map[value] for value in source.inputs[:4])
+        lhs_dtype = logical_type(lhs.type).dtype
+        output_dtype = DType(source.attrs["output_data_type"])
+        nodes, outputs = [], []
+        for role, weight in zip(("q", "k", "v"), weights, strict=True):
+            prefix = f"{source.id}.{role}"
+            transpose_b = _is_transposed_qkv_weight(weight)
+            if transpose_b:
+                weight = current.node_map[weight.inputs[0]]
+            elif weight.op == "builtin.weight":
+                weight = make_node("tensors.permute", f"{prefix}.weight", (weight,), {"axes": (1, 0)}, {})
+                nodes.append(weight)
+                transpose_b = True
+            result = make_node("math.matmul", prefix, (lhs, weight), {
+                "transpose_b": transpose_b, "output_data_type": lhs_dtype,
+            }, {})
+            result = _ordinary(result, dynamic=True)
+            nodes.append(result)
+            if output_dtype != lhs_dtype:
+                result = make_node(
+                    "tensors.cast", f"{prefix}.cast", (result,), {"dtype": output_dtype}, result.metadata,
+                )
+                nodes.append(result)
+            outputs.append(result)
+        return RewriteResult(make_node("builtin.tuple", source.id, outputs, {}, source.metadata), tuple(nodes))
+
+    rule = RewriteRule("SplitOrdinaryQKV", lambda node, _module: node.op == "nn.qkv_parallel_linear",
+                       split_qkv, root_ops=("nn.qkv_parallel_linear",))
+    module = DataflowRewriter((rule,)).rewrite(module)
+    nodes = tuple(
+        _ordinary(node, dynamic=True) if node.op in _DENSE_TASK_FAMILIES and node_execution_mesh(node) is None else node
+        for node in module.nodes
+    )
+    return replace(module, nodes=nodes, metadata={**module.metadata, "single_gpu_ordinary_decode": True})
+
+
+def _ple_domains(module):
+    """Follow the small PLE branches without crossing into the model backbone."""
+    seeds = {"nn.ple_grouped_gate", "nn.ple_gated_norm", "nn.ple_short_conv"}
+    preludes = _QSA_EPILOGUES | {"nn.rms_norm", "tensors.slice"}
+    by_id = module.node_map
+    found = set()
+
+    def visit(node):
+        if node.id in found:
+            return
+        if node.op not in seeds and (node.op not in preludes or not node.effect.is_pure
+                                    or _scalar_elements(node.type) > 16384):
+            return
+        found.add(node.id)
+        for value in node.inputs:
+            visit(by_id[value])
+
+    for node in module.nodes:
+        if node.op in seeds:
+            visit(node)
+    return found
+
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
+    if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
+        return module
     topology = getattr(getattr(target, "machine", None), "topology", None)
     cost = getattr(target, "distributed_operation_cost_model", None)
     catalog = getattr(target, "triton_implementation_model", None)
@@ -229,8 +587,11 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         return module
     catalog = catalog() if callable(catalog) else catalog
     row_impls = {op: catalog.find(family) for op, family in _ROW_TASK_FAMILIES.items()}
-    fp32_gemv = catalog.find("dense_matmul", input_kind="logical", required_input_dtype="float32",
-                             supports_task_launch_recipe=True)
+    task_gemv_impls = catalog.find("dense_matmul", input_kind="logical", supports_task_launch_recipe=True)
+    single_owner_argmax = any(impl.contract.get("single_owner") is True and _zero_barrier(impl)
+                              for impl in catalog.find("greedy_sample", tie_break="lowest_index"))
+    dense_decode = module.metadata.get("single_gpu_ordinary_decode") is True
+    ple_ordinary = _ple_domains(module)
     routing_tiles = tuple(impl.parameters["elements_per_program"]
                           for impl in catalog.find("staged_routing", indexing="local"))
     qsa_ordinary = _qsa_domains(module, row_impls, catalog)
@@ -290,18 +651,11 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         return is_ordinary_hc(source) or any(map(is_ordinary_hc, consumers[node.id]))
 
     def dense_gemv(node):
-        if (node.op != "math.matmul" or not fp32_gemv or bool(node.attrs.get("transpose_a", False))
-                or not bool(node.attrs.get("transpose_b", False))):
+        if node.op != "math.matmul" or not _dense_task_legal(node, module, task_gemv_impls):
             return False
-        lhs, rhs, result = (logical_type(value) for value in (
-            *(module.node_map[operand].type for operand in node.inputs[:2]), node.type))
-        if any(not isinstance(value, TensorType) or value.dtype != DType.FLOAT32 for value in (lhs, rhs, result)):
-            return False
-        source, weight, output = map(_matrix_extents, (lhs, rhs, result))
-        if source is None or weight is None or output is None:
-            return False
-        n, k = weight
-        return source == (1, k) and output == (1, n) and n >= 16 and k >= 256
+        lhs = logical_type(module.node_map[node.inputs[0]].type)
+        return (lhs.dtype == DType.FLOAT32 or dense_decode
+                or _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed))
 
     def single_row_routing(node):
         if node.op != "nn.staged_routing":
@@ -311,13 +665,17 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                 or any(not dim.is_fixed for dim in logits.shape)):
             return False
         *rows, extent = (dim.fixed_value for dim in logits.shape)
-        return prod(rows) == 1 and extent <= 1024 and any(tile >= extent for tile in routing_tiles)
+        return prod(rows) == 1 and any(tile >= extent for tile in routing_tiles)
 
     def assign(node):
         if node.id in ordinary:
             return ordinary[node.id]
-        if node.metadata.get("execution_mesh") is not None:
+        if node.metadata.get("execution_mesh") is not None or node.metadata.get("kernel_program_kind") not in (None, "ordinary"):
             return node
+        if dense_decode and node.op.startswith(("math.", "nn.", "ftt.", "tensors.")):
+            return _ordinary(node)
+        if node.id in ple_ordinary:
+            return _ordinary(node)
         if (node.metadata.get("kernel_program_kind") in (None, "ordinary")
                 and (node.id in qsa_ordinary
                      or (warp_gemv and node.op == "math.matmul" and node.attrs.get("round_product")))):
@@ -325,8 +683,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         if (cost_model.grid_synchronization_cycles > 0
                 and node.metadata.get("kernel_program_kind") in (None, "ordinary")
                 and (dense_gemv(node) or single_row_routing(node))):
-            dynamic = with_execution_mesh(node, ExecutionMesh.dynamic())
-            return replace(dynamic, metadata={**dynamic.metadata, "kernel_program_kind": "ordinary"})
+            return _ordinary(node, dynamic=True)
         if node.op == "nn.gdn_recurrent_core":
             # The whole-head call already exposes independent work on its
             # state. A one-owner launch keeps the same tensor views and does
@@ -335,9 +692,9 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                     impl.facts.get("internal_grid_barriers") == 0
                     and impl.facts.get("tasks_per_owner", node.attrs["num_value_heads"]) > 0
                     and impl.matches_whole_head_domain(node, module) for impl in whole_heads):
-                return with_execution_mesh(node, ExecutionMesh.fixed((1,), axes=("b",)))
+                return _ordinary(node, axes=("b",))
         elif any(impl.matches_whole_head_domain(node, module) for impl in attention_impls.get(node.op, ())):
-            return with_execution_mesh(node, ExecutionMesh.fixed((1,), axes=("b",)))
+            return _ordinary(node, axes=("b",))
         elif node.op in row_impls:
             connected = node.op == "math.block_scaled_matmul" and adjacent_ordinary(node)
             isolated = _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed)
@@ -346,10 +703,17 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                 weight = logical_type(module.node_map[node.inputs[1]].type)
                 if node.attrs["weight_encoding"] == "Q6_K" or weight.shape[0].fixed_value >= 32768:
                     node = replace(node, metadata={**node.metadata, "record_distribution_selection": True})
-                if connected or (isolated and node.op == "math.block_scaled_matmul"):
-                    return _ordinary(node)
-                return with_execution_mesh(node, _ONE_OWNER)
+                return _ordinary(node)
         return node
 
     nodes = tuple(map(assign, module.nodes))
+    if (single_owner_argmax and cost_model.grid_synchronization_cycles > 0
+            and (ordinary or fixed_non_persistent_ids or qsa_ordinary
+                 or any(node.metadata.get("kernel_program_kind") == "ordinary" for node in nodes))):
+        nodes = tuple(
+            _ordinary(node) if node.op == "nn.greedy_sample" and node_execution_mesh(node) is None
+            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+            and (_matrix_extents(module.node_map[node.inputs[0]].type) or (None,))[0] == 1
+            else node for node in nodes
+        )
     return replace(module, nodes=nodes) if nodes != module.nodes else module

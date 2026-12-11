@@ -57,6 +57,14 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
             runtime.run_into(logits, token, ids, state)
             expected.append(snapshot(state, logits, token))
         monkeypatch.delenv("FLAGMEGA_DISABLE_CUDA_GRAPH")
+        state = runtime.create_state()
+        runtime.prepare(inputs[0], state)
+        fresh_outputs = [runtime.run(ids, state)[:2] for ids in inputs]
+        assert not runtime._cuda_graphs
+        for (logits, token), (expected_logits, expected_token, *_) in zip(fresh_outputs, expected, strict=True):
+            assert torch.equal(logits.cpu(), expected_logits)
+            assert torch.equal(token.cpu(), expected_token)
+
         for _ in range(2):
             state = runtime.create_state()
             outputs = [runtime.create_outputs() for _ in range(2)]
@@ -68,6 +76,8 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
                 assert state.length == step + 1
                 for actual, ref in zip(snapshot(state, logits, token), expected[step], strict=True):
                     assert torch.equal(actual, ref)
+                if step < 2:
+                    assert not runtime._cuda_graphs
             assert len(runtime._cuda_graphs) == 2
 
         state = runtime.create_state()

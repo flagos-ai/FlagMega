@@ -70,7 +70,7 @@ Accepted by `stage`, `compile`, `resume`, and `replay`:
 | `--dump-flags FLAGS` | Comma-separated `pass-ir,compile,rewrite,egraph-cost,evaluator,schedule,codegen,all`. |
 | `--emit-every-stage` | Compatibility alias that adds the compile dump flag. |
 | `--require-review` | Stop at a selection point with exit 30. |
-| `--shape-bucket-segment N` | Specialize a declared shape bucket at segment N. |
+| `--shape-bucket-segment N` | Specialize a declared shape bucket at segment N. Also accepts a symbolic `packed` checkpoint on resume. |
 | `--require-adapter-free` | Require zero runtime representation adapters after packing/distribution. |
 | `--json` | Single-line JSON output. |
 

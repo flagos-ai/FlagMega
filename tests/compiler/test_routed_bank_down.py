@@ -233,7 +233,11 @@ def test_routed_bank_down_structured_program(encoding, variant, tile, cap, cache
         choices = (("tir.acc7", candidate), ("launch.acc7", f"{candidate}.maxnreg-{cap}"))
         proposed = apply_plan(proposed, override_plan(proposed, choices))
     else:
-        assert proposed.selection_map["tir.acc7"].candidate_id == f"tir.routed_bank_down.{variant}"
+        selected = proposed.selection_map["tir.acc7"].candidate_id
+        expected = "simt_iq4_xs_v4" if encoding == "IQ4_XS" else "dp4a_q5_k_v4"
+        assert selected.startswith(f"tir.routed_bank_down.{expected}.")
+        candidate = f"tir.routed_bank_down.{variant}"
+        proposed = apply_plan(proposed, override_plan(proposed, (("tir.acc7", candidate),)))
     module = compiler.compile(proposed).module
     program, = (p for p in module.metadata["kernel_program_partition"] if "acc7" in p["calls"])
     assert tuple(program["grid"]) == (32 // tile, 1, 1)

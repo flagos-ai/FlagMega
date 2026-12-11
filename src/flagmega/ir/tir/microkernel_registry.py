@@ -10,6 +10,9 @@ from typing import Protocol
 
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, IRModule, KernelDispatch, PrimFunction
+from flagmega.ir.tir.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
+from flagmega.ir.tir.transfer_pipeline_contract import TIRTransferPipelineContract
+from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 
 
 class ImplementationLike(Protocol):
@@ -28,6 +31,12 @@ class ImplementationLike(Protocol):
     @property
     def facts(self) -> Mapping[str, object]: ...
 
+    @property
+    def shared_workspaces(self) -> Sequence[TIRSharedWorkspaceDescriptor]: ...
+
+    @property
+    def transfer_pipeline(self) -> TIRTransferPipelineContract | None: ...
+
 
 class ImplementationModelLike(Protocol):
     @property
@@ -35,7 +44,7 @@ class ImplementationModelLike(Protocol):
 
     def find(self, family: str, **contract: object) -> tuple[ImplementationLike, ...]: ...
 
-    def choose_default(self, family: str, candidate_ids: Sequence[str]) -> str: ...
+    def choose_default(self, family: str, candidate_ids: Sequence[str], **options) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,14 @@ class TIRMicroKernelProposal:
 
 
 @dataclass(frozen=True)
+class MicroKernelCostContext:
+    module: IRModule
+    target: object
+    function: PrimFunction
+    candidates: tuple[Candidate, ...]
+
+
+@dataclass(frozen=True)
 class TIRMicroKernelContext:
     """Semantic TIR and target catalog visible to a portable provider."""
 
@@ -66,11 +83,18 @@ class TIRMicroKernelContext:
     function: PrimFunction
     dispatch: KernelDispatch
     implementation_model: ImplementationModelLike
+    target: object | None = None
 
     def implementations(
         self, family: str, **contract: object
     ) -> tuple[ImplementationLike, ...]:
-        return self.implementation_model.find(family, **contract)
+        implementations = self.implementation_model.find(family, **contract)
+        if not any(implementation.transfer_pipeline for implementation in implementations):
+            return implementations
+        parameter_map = self.function.parameter_map
+        argument_types = tuple(parameter_map[name].type for name in self.dispatch.arguments)
+        return tuple(implementation for implementation in implementations
+                     if transfer_dtype_mismatch(implementation, argument_types) is None)
 
     def candidate(self, implementation: ImplementationLike) -> Candidate:
         facts = dict(implementation.facts)
@@ -83,8 +107,15 @@ class TIRMicroKernelContext:
         )
 
     def choose_default(
-        self, family: str, candidates: tuple[Candidate, ...]
+        self, family: str, candidates: tuple[Candidate, ...], *, function: PrimFunction | None = None
     ) -> str:
+        if function is not None and self.target is not None and getattr(self.implementation_model, "use_cost_model", False):
+            return self.implementation_model.choose_default(
+                family, tuple(candidate.id for candidate in candidates),
+                cost_context=MicroKernelCostContext(self.module, self.target, function, candidates),
+            )
+        if len(candidates) == 1:
+            return candidates[0].id
         return self.implementation_model.choose_default(
             family, tuple(candidate.id for candidate in candidates)
         )

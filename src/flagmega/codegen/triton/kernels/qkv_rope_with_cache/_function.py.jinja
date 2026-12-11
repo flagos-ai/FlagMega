@@ -3,7 +3,7 @@
 {% import "kernels/gather_reduce_qkv_rope_with_cache/_headwise_partial.py.jinja" as headwise with context %}
 {% set qkv_rope_family = qkv_rope_family | default("qkv_rope_with_cache") %}
 {% for call in render_calls %}
-{% if call.family == qkv_rope_family and call.variant == "decode" %}
+{% if call.family == qkv_rope_family and call.variant in ("decode", "decode_local") %}
 @triton.jit(noinline=True)
 def {{ call.symbol }}__write({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
@@ -214,10 +214,14 @@ def {{ call.symbol }}__advance({{ call.signature }}):
 def {{ call.symbol }}({{ call.signature }}):
     {{ call.symbol }}__write({{ call.signature }})
     if {{ call.advance_sequence }}:
+{% if call.variant == "decode" %}
         # Keep the old cache-position epoch alive until every owner has read it.
         # The arithmetic stays in a reusable device function; no values cross
         # this entry-relative grid barrier in registers.
 {{ entry.stage_barrier() | indent(4, true) }}
+{% else %}
+        tl.debug_barrier()
+{% endif %}
         {{ call.symbol }}__advance({{ call.signature }})
 
 

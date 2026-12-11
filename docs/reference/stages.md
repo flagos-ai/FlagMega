@@ -40,6 +40,11 @@ extension can insert a stage on a branch (marked **ext**).
 | `propagate-function-boundary-layouts` | `packed → boundary_layout_propagated` | Propagate layouts across function boundaries. |
 | `post-function-boundary-pack-propagation` | `boundary_layout_propagated → boundary_layout_cleaned` | Clean up boundaries after packing. |
 
+FP16 dense projections use K-major packing when the target has a compatible
+implementation for the execution domain and the weights can be packed offline.
+TIR verification requires matching element dtypes for every transfer source and
+its shared workspace.
+
 ### Norm statistics and attention decomposition
 
 | Stage | States | Purpose |
@@ -47,6 +52,12 @@ extension can insert a stage on a branch (marked **ext**).
 | `thread-norm-stats` | `boundary_layout_cleaned → stats_threaded` | Thread norm statistics through functions. |
 | `decompose-paged-attention` | `stats_threaded → attention_decomposed` | Decompose paged attention. |
 | `form-add-norm-stats` | `attention_decomposed → stats_combined` | Combine add + norm statistics. |
+
+Ordinary split-KV decode uses a fixed one-owner mesh and keeps softmax
+probabilities and value accumulation in FP32. Attention with an explicit
+multi-owner mesh, a persistent program kind, or an online BF16 probability
+profile uses the standard partial/combine decomposition. The stage checks these
+requirements again when resuming an edited checkpoint.
 
 ### Distribution
 

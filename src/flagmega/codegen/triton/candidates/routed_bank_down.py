@@ -35,4 +35,7 @@ class RoutedBankDownCandidateProvider:
             for implementation in context.implementations("routed_bank_down", weight_encoding=node.attrs["weight_encoding"])
             if supports_routed_bank_down(implementation, node.attrs["weight_encoding"], routes, width, rows)
         )
-        return TritonCandidateProposal(candidates, candidates[0].id) if candidates else None
+        if not candidates:
+            return None
+        default = context.choose_default("routed_bank_down", candidates, node=node, portable_fallback=candidates[0].id)
+        return TritonCandidateProposal(candidates, default)

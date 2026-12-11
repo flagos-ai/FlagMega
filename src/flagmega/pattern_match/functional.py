@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
+from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.model import DType, Effect, IRType, Node
 from flagmega.ir.ops.builtin.call import Call as BuiltinCall
 from flagmega.ir.ops.builtin.get_item import GetItem
@@ -1662,7 +1663,7 @@ class _tensors:
 
     @staticmethod
     @_op_pattern_function(BroadcastTo)
-    def is_broadcast_to(value: PatternInput = None, *, shape: tuple[int, ...] | None = None,
+    def is_broadcast_to(value: PatternInput = None, *, shape: tuple[int | Dimension, ...] | None = None,
                         target_name: str | None = None, call_name: str | None = None,
                         condition: Condition = None) -> CallPattern:
         return _call_pattern(BroadcastTo, (value, ), attributes={"shape": shape}, target_name=target_name,
@@ -2081,6 +2082,7 @@ from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import PackedQKVPara
 from flagmega.ir.ops.ftt.paged_attention_combine import PagedAttentionCombine as _FTTPagedAttentionCombine
 from flagmega.ir.ops.ftt.paged_attention_gated_combine import PagedAttentionGatedCombine as _FTTPagedAttentionGatedCombine
 from flagmega.ir.ops.ftt.paged_attention_partial import PagedAttentionPartial as _FTTPagedAttentionPartial
+from flagmega.ir.ops.ftt.paged_attention_split import PagedAttentionSplit as _FTTPagedAttentionSplit
 
 class _ftt:
 
@@ -2232,6 +2234,31 @@ class _ftt:
             target_name=target_name,
             call_name=call_name,
             condition=condition,
+        )
+
+    @staticmethod
+    @_op_pattern_function(_FTTPagedAttentionSplit)
+    def is_paged_attention_split(
+        q: PatternInput = None,
+        state: PatternInput = None,
+        layer_id: PatternInput = None,
+        *,
+        scale: float | None = None,
+        layout: tuple[str, str, str] | None = None,
+        hidden_size: int | None = None,
+        probability_rounding: str | None = None,
+        target_name: str | None = None,
+        call_name: str | None = None,
+        condition: Condition = None,
+    ) -> CallPattern:
+        return _call_pattern(
+            _FTTPagedAttentionSplit,
+            (q, state, layer_id),
+            attributes={
+                "scale": scale, "layout": layout, "hidden_size": hidden_size,
+                "probability_rounding": probability_rounding,
+            },
+            target_name=target_name, call_name=call_name, condition=condition,
         )
 
     @staticmethod

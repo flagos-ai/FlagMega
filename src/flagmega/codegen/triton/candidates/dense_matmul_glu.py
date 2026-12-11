@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
+from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir import (
     DistributedType,
     Node,
@@ -17,7 +19,7 @@ from flagmega.ir.ops.tensors._k_major import parse_k_major_layout
 from flagmega.codegen.triton.vectorization import consumed_vector_contracts
 
 from .core import TritonCandidateContext, TritonCandidateProposal
-from .dense_matmul import supports_descriptor_weight_storage, _supports_reduction_order
+from .dense_matmul import supports_descriptor_weight_storage, _supports_local_rows, _supports_reduction_order
 
 
 class DenseMatmulGluCandidateProvider:
@@ -36,24 +38,25 @@ class DenseMatmulGluCandidateProvider:
         }
         if packed:
             contract["packed_layout"] = packed_layout
-        source_type = context.module.node_map[node.inputs[0]].type
-        reduction_extent = _local_scalar_last_axis_extent(source_type)
+        dynamic = effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
+        variants = []
+        for impl in context.implementations("dense_matmul_glu", node=node, **contract):
+            task_launch = impl.contract.get("supports_task_launch_recipe", False)
+            if task_launch != dynamic or not dense_glu_implementation_applicable(node, context.module, impl):
+                continue
+            semantic = {"packed_layout": packed_layout} if packed else {}
+            if task_launch:
+                value = logical_type(context.module.node_map[node.inputs[0]].type)
+                if not value.shape[0].is_fixed or value.shape[0].fixed_value != 1:
+                    continue
+                width = _local_scalar_last_axis_extent(node.type)
+                semantic["task_mapping"] = TaskLaunchRecipe(width, impl.parameters["tile_n"], "ordinary").to_data()
+            variants.append(context.configure_implementation(impl, semantic_parameters=semantic))
+        variants = tuple(variants)
 
         def applicable(implementation) -> bool:
             return dense_glu_implementation_applicable(node, context.module, implementation)
 
-        variants = tuple(
-            context.configure_implementation(
-                implementation,
-                semantic_parameters=(
-                    {"packed_layout": packed_layout} if packed else None
-                ),
-            )
-            for implementation in context.implementations(
-                "dense_matmul_glu", **contract
-            )
-            if applicable(implementation)
-        )
         norm_match = context.norm_consumer_matches.get(node.id)
         norm_vectors = (
             None
@@ -93,6 +96,7 @@ class DenseMatmulGluCandidateProvider:
                 )
                 for implementation in context.implementations(
                     "dense_matmul_glu",
+                    node=node,
                     input_kind="packed",
                     fusion="input_norm",
                     packed_layout=packed_layout,
@@ -103,7 +107,7 @@ class DenseMatmulGluCandidateProvider:
             return None
         return TritonCandidateProposal(
             variants,
-            context.choose_default("dense_matmul_glu", variants),
+            context.choose_default("dense_matmul_glu", variants, node=node),
         )
 
 
@@ -224,6 +228,11 @@ def dense_glu_implementation_applicable(node, module, implementation):
     """Shared physical tile proof; callers provide the declared GLU input type."""
     source_type = module.node_map[node.inputs[0]].type
     reduction_extent = _local_scalar_last_axis_extent(source_type)
+    weights = tuple(module.node_map[value].type for value in node.inputs[1:3])
+    if not implementation.supports_projection_dtypes(source_type, weights, (node.type,)):
+        return False
+    if implementation.transfer_pipeline and not _supports_local_rows(implementation, source_type):
+        return False
     if not _supports_reduction_order(implementation, node.attrs):
         return False
     if implementation.parameters.get("descriptor_kind") == "table" and any(
@@ -252,6 +261,11 @@ def dense_glu_implementation_applicable(node, module, implementation):
     ):
         return False
     lhs_stage_extent = implementation.parameters.get("lhs_stage_extent")
+    pipeline = implementation.transfer_pipeline
+    if lhs_stage_extent is not None and pipeline is not None and pipeline.consumer_shared_workspace_indices:
+        lhs_workspace = implementation.shared_workspaces[pipeline.consumer_shared_workspace_indices[0]]
+        if logical_type(source_type).dtype != lhs_workspace.type.dtype:
+            return False
     if lhs_stage_extent is not None and (
         reduction_extent is None
         or not isinstance(lhs_stage_extent, int)

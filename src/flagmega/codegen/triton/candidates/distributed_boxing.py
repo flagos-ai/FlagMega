@@ -96,7 +96,7 @@ class DistributedBoxingCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("distributed_boxing", candidates),
+            context.choose_default("distributed_boxing", candidates, node=node),
         )
 
 

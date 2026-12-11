@@ -42,6 +42,22 @@ Because the target owns these, two targets can produce genuinely different artif
 the same imported IR. That is expected; a cross-target numerical comparison must use the
 same numerical profile and compare within each target's own contract.
 
+## Ordinary decode and roofline selection
+
+Eligible single-chip BF16 and FP16 decode graphs use independent CTA tasks for projections,
+ordinary split-KV attention launches, and a local greedy sampler. The compiler compares the
+estimated cost of cooperative barriers with the estimated ordinary launch and traffic costs
+before choosing the execution domain. On Hopper, offline-packable BF16 projections can
+favor cooperative execution because its TMA pipelines stream weights more efficiently and
+its fused kernel avoids draining GPU waves between launches. BF16 and FP16 can use
+Tensor Core GEMM for multi-row logical projections where the target supports it.
+
+Built-in NVIDIA and RDNA implementation models use topology, tile geometry, cache residency,
+registers, and shared memory to rank legal TIR candidates. Explicitly reviewed cooperative
+defaults retain their preference order. Lossy activation requantization remains available
+through explicit selection. The roofline scores guide selection and are estimates. Measure
+the selected artifact on the target device before reporting performance.
+
 ## Placement
 
 A target that supports explicit placement can be configured with `--placement`:
@@ -88,8 +104,9 @@ menu: an implementation or an agent may also author a candidate at the `selected
 checkpoint — a `Candidate` whose `parameters["geometry"]` is `LaunchGeometry(...).to_data()`,
 bound to the selected `tir.<node>` candidate. An offered candidate is target-proven; an
 authored one is a hypothesis that the numerical gate and `artifact verify` must settle. The
-default is always the implementation's own geometry; every alternative changes launch knobs
-only:
+built-in roofline policy keeps the implementation's geometry unless a target-declared
+alternative improves its estimated cycles by at least 2%. An explicit geometry changes only
+the following launch knobs.
 
 - `num_warps`: a power of two in `[1, 32]`, never below the warps the candidate requires.
 - `maxnreg`: a multiple of 8 in `[8, 256]`.

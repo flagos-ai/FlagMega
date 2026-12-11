@@ -25,6 +25,7 @@ from flagmega.stages import get_stage, stage_names
 from flagmega.targets import get_target
 from flagmega.passes.auto_distributed.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.passes.shape_bucket import (
+    bind_shape_buckets,
     module_dimension_symbols,
     shape_bucket_declaration,
     shape_bucket_segments,
@@ -178,6 +179,10 @@ class Compiler:
         self._verify_bufferize_level(module)
         target = self._target_for_module(module)
         module = self._select_shape_bucket_segment(module)
+        if module.stage == "packed" and self.options.shape_bucket_segment is not None:
+            # This entry point has already passed the early specialization
+            # stage. Bind the requested bucket before using the packed types.
+            module = verify_module(bind_shape_buckets(module))
         if stop_after is not None:
             # An agent's misspelled boundary must not run the remaining
             # pipeline and freeze decisions it intended to edit.

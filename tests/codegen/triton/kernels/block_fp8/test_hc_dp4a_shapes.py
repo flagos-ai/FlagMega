@@ -238,11 +238,16 @@ def _semantic_case(kind, extra, count=4, width=2048, *, dynamic=False, output_dt
 
 def _semantic_package(path, kind, extra, *, dynamic=False, width=2048, output_dtype="float32", tokens=1):
     graph = _semantic_case(kind, extra, width=width, dynamic=dynamic, output_dtype=output_dtype, tokens=tokens)
-    package = render_triton_package(Compiler().compile(graph).module, path)
+    compiled = Compiler().compile(graph).module
+    package = render_triton_package(compiled, path)
     kernel, = package["kernels"]
     tasks = 1
     if dynamic:
-        tasks = tokens * (4 if kind == "norm" else (width + 511) // 512)
+        family = f"hc_pre_{kind}"
+        selected, = (f.dispatch.microkernel for f in compiled.kernel_definitions
+                     if f.dispatch.microkernel.family == family)
+        tile = selected.parameters["elements_per_program"]
+        tasks = tokens * (4 if kind == "norm" else (width + tile - 1) // tile)
     assert kernel["grid"] == [tasks, 1, 1]
     assert kernel["program_kind"] == "ordinary"
     assert kernel["requires_grid_wide_sync"] is False

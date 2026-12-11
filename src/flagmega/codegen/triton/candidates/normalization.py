@@ -44,7 +44,7 @@ class NormStatsCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("norm_stats", candidates),
+            context.choose_default("norm_stats", candidates, node=node),
         )
 
 
@@ -82,7 +82,7 @@ class NormApplyCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("norm_apply", candidates),
+            context.choose_default("norm_apply", candidates, node=node),
         )
 
 
@@ -125,7 +125,7 @@ class GatedNormApplyCandidateProvider:
             return None
         return TritonCandidateProposal(
             candidates,
-            context.choose_default("gated_norm_apply", candidates),
+            context.choose_default("gated_norm_apply", candidates, node=node),
         )
 
 

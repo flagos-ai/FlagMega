@@ -234,8 +234,10 @@ def head_divisible_paged_attention_split_plan(placements, query_heads):
 
 
 def decompose_paged_attention_rule(
-    split_hierarchy_axis: int,
-    split_count: int,
+    split_hierarchy_axis: int = 0,
+    split_count: int = 1,
+    *,
+    plan_for_node=None,
 ) -> RewriteRule:
     """Use the reference split-state decomposition for causal query chunks.
 
@@ -268,6 +270,8 @@ def decompose_paged_attention_rule(
         shape = tensor_of(source.type).shape
         if shape[seq_axis].is_fixed and shape[seq_axis].fixed_value == 0:
             return source
+        axis, count = ((split_hierarchy_axis, split_count) if plan_for_node is None
+                       else plan_for_node(source))
         metadata = decomposition_metadata(source, "DecomposePagedAttention")
         partial = make_node(
             PagedAttentionPartial.op_name,
@@ -281,9 +285,9 @@ def decompose_paged_attention_rule(
                 "hidden_size":
                 source.attrs["hidden_size"],
                 "split_hierarchy_axis":
-                split_hierarchy_axis,
+                axis,
                 "split_count":
-                split_count,
+                count,
                 **({
                     "probability_rounding": source.attrs["probability_rounding"],
                     "softmax_block_size": source.attrs["softmax_block_size"], "softmax_traversal": source.attrs.get(
@@ -312,8 +316,8 @@ def decompose_paged_attention_rule(
                 "hidden_size": source.attrs["hidden_size"],
                 "output_data_type": tensor_of(source.type).dtype,
                 "output_type": source.type,
-                "split_hierarchy_axis": split_hierarchy_axis,
-                "split_count": split_count,
+                "split_hierarchy_axis": axis,
+                "split_count": count,
             },
             metadata,
         )

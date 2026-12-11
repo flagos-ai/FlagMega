@@ -32,6 +32,8 @@ class VectorizeMatMul:
             return ()
         lhs = module.node_map[node.inputs[0]].type
         rhs = module.node_map[node.inputs[1]].type
+        if module.metadata.get("single_gpu_ordinary_decode") and node.metadata.get("kernel_program_kind") == "ordinary":
+            return ()
         if (not isinstance(lhs, TensorType) or not isinstance(rhs, TensorType) or lhs.rank != 2 or rhs.rank != 2
                 or node.type.rank != 2 or isinstance(lhs.dtype, VectorType) or lhs.dtype != rhs.dtype
                 or not isinstance(lhs.dtype, DType) or lhs.dtype not in {DType.FLOAT16, DType.BFLOAT16}):
