@@ -514,3 +514,30 @@ def test_pool_names_equal_storage_names_for_adversarial_names(seed):
     lowered = Compiler(CompileOptions(target="nvidia-sm90")).compile(_random_names_graph(seed)).module
     for function, pools in _pool_names_by_function(lowered).items():
         assert all(name == storage for name, storage in pools), (function, pools)
+
+
+@pytest.mark.gpu
+def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path):
+    torch = pytest.importorskip("torch")
+    from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+    from flagmega.runtime import load
+    from flagmega.runtime.module import GeneratedTirCallGraphModule
+
+    target = _executable_target(torch)
+    if target is None:
+        pytest.skip("requires an NVIDIA SM90/SM120 or AMD gfx1201/gfx1100 GPU")
+    module = _pool_name_meets_an_external_name()
+    generator = torch.Generator().manual_seed(11)
+    values = {"workspace": torch.randn(K, generator=generator), "Workspace": torch.randn(K, generator=generator)}
+    expected = TorchEvaluator(DictWeightResolver({})).run(module, values)[0]
+    torch.testing.assert_close(expected, 4 * (values["workspace"] + values["Workspace"]))
+    _, path = _artifact(tmp_path, module, target)
+    runtime = load(path, device="cuda:0")
+    output = torch.full((K, ), float("nan"), device="cuda")
+    device_values = {key: value.cuda() for key, value in values.items()}
+    arguments = tuple(output if spec["role"] == "result" else device_values[spec["value"]]
+                      for spec in runtime.external_arguments)
+    GeneratedTirCallGraphModule.prepare(runtime, *arguments)
+    GeneratedTirCallGraphModule.run_into(runtime, *arguments)
+    torch.cuda.synchronize()
+    torch.testing.assert_close(output.cpu(), expected)
