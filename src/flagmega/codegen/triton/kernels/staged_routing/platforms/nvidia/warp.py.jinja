@@ -1,4 +1,4 @@
-# flagmega-kernel: staged_routing/warp platform=generic
+# flagmega-kernel: staged_routing/warp platform=nvidia
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% macro combine_groups(groups, prefix, result, operation) %}
 {% set tree = namespace(level=[]) %}
@@ -52,7 +52,7 @@ def _flagmega_routing_warp_pair(a, ai, av, b, bi, bv):
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     _fm_row = 0
-{% if call.k <= 32 %}
+{% if call.k <= 32 and platform | default("") == "nvidia" %}
 {% set groups = [call.tile // 32, 1] | max %}
     # Each group holds one expert per warp lane; only the group winners cross lanes.
     _fm_lane = tl.arange(0, 32)

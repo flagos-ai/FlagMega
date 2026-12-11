@@ -1114,7 +1114,8 @@ def _expand_whole_head_phases(program, launch):
         if phase == "core" and "whole_head_core_operands" in call:
             event, = program["entry_events"]
             core = {**event["whole_head_core_operands"], "grid": tasks, "warps": warps,
-                    "load_modifier": call["state_load_modifier"], "store_modifier": call["state_store_modifier"]}
+                    "load_modifier": call["state_load_modifier"], "store_modifier": call["state_store_modifier"],
+                    **{key: call[key] for key in ("key_heads", "value_heads", "key_dim", "value_dim")}}
             phase_program["entry_events"] = [{**event, "whole_head_core": core}]
         phase_launch = {**launch, **geometry}
         if phase != "core":

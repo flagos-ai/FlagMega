@@ -13,6 +13,3 @@ class IQ4XSQ8_1InterleavedProjection(Q8Consumer):
     feature_shape=attribute_parameter(default=(24,256))
     field_count=attribute_parameter(default=2)
     result_memory_effects=(MemoryEffect.CHIP_WRITE,MemoryEffect.CHIP_WRITE)
-    @classmethod
-    def normalize_attrs(cls,attributes):
-        a=super().normalize_attrs(attributes); a['feature_shape']=tuple(a['feature_shape']); return a

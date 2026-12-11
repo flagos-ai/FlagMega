@@ -35,7 +35,7 @@ def fusion_rules():
 
 
 def triton_type(value_type):
-    from flagmega.codegen.triton.kernel_call_renderers import _triton_dtype
+    from flagmega.codegen.triton.renderers.common import _triton_dtype
     return _triton_dtype(scalar_type(value_type).value)
 
 
@@ -80,7 +80,7 @@ def emit_body(body, source, prefix):
 
 def raw_semantics(raw):
     from flagmega.codegen.triton.tensor_transform_renderers import _tensor_type
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _parameter
+    from flagmega.codegen.triton.renderers.common import _buffer, _parameter
     attrs = decode_fusion_attrs(raw["semantic_attrs"])
     definition = get_definition(raw["semantic_op"])
     inputs = []

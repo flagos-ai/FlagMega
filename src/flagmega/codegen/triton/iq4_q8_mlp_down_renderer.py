@@ -70,15 +70,27 @@ def _geometry(family, rows):
     return warps, warps * rows_per_warp or 1, budget
 
 
-def recipe(family, rows=1):
-    variant_for(family, rows)
+def supports_shape(family, rows=1, *, k=K, n=N):
+    if family not in VARIANTS or type(rows) is not int or not 1 <= rows <= 6 or type(k) is not int or k <= 0:
+        return False
+    if family == "q8_1_prepare":
+        return k % 32 == 0
     _, tile, _ = _geometry(family, rows)
-    work = rows * (K // 32) if family == "q8_1_prepare" else N
+    kind, *geometry, _ = projection_geometry(rows)
+    alignment = 256 * geometry[0] if kind == "mma" else 1024
+    return k % 1024 == 0 and k % alignment == 0 and type(n) is int and n > 0 and n % tile == 0
+
+
+def recipe(family, rows=1, *, k=K, n=N):
+    variant_for(family, rows)
+    accepted._require(supports_shape(family, rows, k=k, n=n), "unsupported SM120 MLP down K/N alignment")
+    _, tile, _ = _geometry(family, rows)
+    work = rows * (k // 32) if family == "q8_1_prepare" else n
     return TaskLaunchRecipe(work, tile, "ordinary")
 
 
-def parameters(family, rows=1):
-    mapping = recipe(family, rows)
+def parameters(family, rows=1, *, k=K, n=N):
+    mapping = recipe(family, rows, k=k, n=n)
     warps, _, maxnreg = _geometry(family, rows)
     params = accepted.implementation_parameters(family)
     min_ctas = 0
@@ -126,7 +138,7 @@ def implementations():
                 contract["logical_n"] = N
                 facts["launch_geometry"] = {"maxnreg": DOWN_BUDGETS if rows == 1 else DOWN_MULTIROW_BUDGETS}
             result.append(TritonImplementation(
-                f"tir.{family}.{variant}", family, variant, params, contract=contract, facts=facts))
+                f"tir.{family}.{variant}", family, variant, params, contract=contract, requires=("ptx",), facts=facts))
     return tuple(result)
 
 
@@ -147,31 +159,32 @@ def validate_raw(raw):
     rows = token_rows(raw)
     accepted._require(raw.get("variant") == variant_for(family, rows),
                       "wrong SM120 MLP down variant for token rows")
-    for key, value in parameters(family, rows).items():
+    attrs = raw["semantic_attrs"]
+    k, n = attrs["logical_k"], attrs.get("logical_n", N)
+    for key, value in parameters(family, rows, k=k, n=n).items():
         actual = raw["parameters"].get(key)
         accepted._require(accepted._canonical(value) == accepted._canonical(actual)
                           and type(actual) is type(value),
                           "SM120 MLP down parameter mismatch: " + key)
     accepted.validate_raw(_old_view(raw))
-    attrs = raw["semantic_attrs"]
-    accepted._require(attrs["logical_k"] == K, "SM120 MLP down requires K17408")
     if family == "iq4_q8_projection":
-        accepted._require(attrs["logical_n"] == N and not attrs["output_lanes"],
-                          "SM120 MLP down requires scalar N5120 output")
+        accepted._require(not attrs["output_lanes"],
+                          "SM120 MLP down requires scalar output")
         weight = accepted._bindings(raw, "inputs", "weight")[0]
-        accepted._abi(weight, dtype="uint8", shape=(N, K // 256 * 136), alignment=8)
+        accepted._abi(weight, dtype="uint8", shape=(n, k // 256 * 136), alignment=8)
 
 
-def kernel_entry(family, rows):
+def kernel_entry(family, rows, *, k=K, n=N):
+    recipe(family, rows, k=k, n=n)
     if family == "q8_1_prepare":
         warps, groups, *tuning = prepare_geometry(rows)
-        constants = dict(K=K, WARPS_PER_CTA=warps, GROUPS_PER_WARP=groups)
+        constants = dict(K=k, WARPS_PER_CTA=warps, GROUPS_PER_WARP=groups)
         if rows > 1:
             constants.update(ROWS=rows, PACKED_STORE=tuning[0])
         return "q8_prepare_mlp_down", constants
 
     kind, *geometry, _ = projection_geometry(rows)
-    constants = dict(N=N, K=K, HAS_RESIDUAL=False)
+    constants = dict(N=n, K=k, HAS_RESIDUAL=False)
     if kind == "m1":
         warps, rpw, unroll, ptx = geometry
         entry = "iq4_xs_q8_mlp_down" if rpw else "iq4_xs_q8_mlp_down_4w"
@@ -198,8 +211,10 @@ def materialize(raw):
     family = raw["family"]
     rows = token_rows(raw)
     old = accepted.materialize(_old_view(raw))
-    params = parameters(family, rows)
-    entry, constants = kernel_entry(family, rows)
+    attrs = raw["semantic_attrs"]
+    dimensions = {"k": attrs["logical_k"], "n": attrs.get("logical_n", N)}
+    params = parameters(family, rows, **dimensions)
+    entry, constants = kernel_entry(family, rows, **dimensions)
     if family == "q8_1_prepare":
         pointers = old["pointers"]
     else:
@@ -210,6 +225,6 @@ def materialize(raw):
     source = Path(__file__).with_name("iq4_q8_mlp_down_kernels.py")
     return {**old, "jit_module": "flagmega.codegen.triton.iq4_q8_mlp_down_kernels",
             "jit_entry": entry, "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
-            "pointers": pointers, "constexprs": constants, "grid": list(recipe(family, rows).grid_upper_bound),
+            "pointers": pointers, "constexprs": constants, "grid": list(recipe(family, rows, **dimensions).grid_upper_bound),
             "compile_options": {key: params[key] for key in old["compile_options"]},
             "logical_static_shared_bytes": static_shared_bytes(family, rows)}

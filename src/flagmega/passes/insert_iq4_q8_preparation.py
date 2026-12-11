@@ -21,6 +21,7 @@ class InsertIQ4Q8Preparation:
         if any(n.op == 'math.q8_1_prepare' for n in module.nodes):
             raise IRVerificationError('Q8 insertion requires fresh pre-insertion IR.')
         original=module.node_map; result=[]; origins=[]
+        tokens = module.metadata.get("tokens_per_call", 1)
         scopes = defaultdict(list)
         prepares = {}
         if self.share_same_source:
@@ -38,9 +39,23 @@ class InsertIQ4Q8Preparation:
             k=t.shape[1].fixed_value if t.rank == 2 else None
             n=tensor_of(weight.type).shape[0].fixed_value
             inter=node.op=='nn.interleaved_projection'
-            if self.projection_shapes is not None and (glu or (n, k, 2 if inter else 0) not in self.projection_shapes):
+            if inter and any(isinstance(dtype, VectorType) and dtype.lanes != (8,)
+                             for dtype in (tensor_of(field).dtype for field in node.type.fields)):
                 result.append(node)
                 continue
+            rows = t.shape[0].value if t.rank == 2 else None
+            if ((self.projection_shapes is not None or self.qualified_only)
+                    and (rows is None or not 1 <= rows <= 6 or rows != tokens or isinstance(t.dtype, VectorType))):
+                result.append(node)
+                continue
+            if self.projection_shapes is not None:
+                output = tensor_of(node.type.fields[0] if inter else node.type)
+                dtype = output.dtype.elem_type if isinstance(output.dtype, VectorType) else output.dtype
+                if (glu or dtype.value != "bfloat16" or not inter and n is not None and n >= 65536
+                        or not self.projection_shapes(n, k, 2 if inter else 0, rows=rows,
+                                                      head_dim=node.attrs.get("feature_shape", (0, 256))[1])):
+                    result.append(node)
+                    continue
             if self.qualified_only:
                 from flagmega.codegen.triton.iq4_q8_sm120 import variant
 
@@ -48,8 +63,8 @@ class InsertIQ4Q8Preparation:
                 output = node.type.fields[0] if inter else node.type
                 dtype = tensor_of(output).dtype
                 dtype = dtype.elem_type if isinstance(dtype, VectorType) else dtype
-                rows = t.shape[0].fixed_value if t.rank == 2 else None
-                if (variant(family, k, n, dtype.value, rows=rows) is None
+                if (variant(family, k, n, dtype.value, rows=rows,
+                            head_dim=node.attrs.get("feature_shape", (0, 256))[1]) is None
                         or (glu and node.attrs.get("up_weight_encoding") != "IQ4_XS")):
                     result.append(node)
                     continue
@@ -61,8 +76,7 @@ class InsertIQ4Q8Preparation:
                 raise IRVerificationError('Q8 GLU requires frozen IQ4 gate/up order and no clamp.',node_id=node.id)
             # The static token bucket may widen the activation rows; the feature
             # axis, the weight operands and every rounding contract stay frozen.
-            tokens=module.metadata.get('tokens_per_call',1)
-            if t.rank!=2 or t.shape[0].fixed_value!=tokens or isinstance(t.dtype,VectorType):
+            if rows is None or rows != tokens or isinstance(t.dtype, VectorType):
                 raise IRVerificationError('Pre-vectorization Q8 source must be original ready scalar.',node_id=node.id)
             scope = tuple(scopes[node.id])
             share_key = (scope, source.id) if self.share_same_source and scope else ((), node.id)
@@ -87,6 +101,8 @@ class InsertIQ4Q8Preparation:
                 lanes=out.dtype.lanes if isinstance(out.dtype,VectorType) else ()
             attrs={**common,'weight_encoding':'IQ4_XS','weight_block_n':node.attrs['weight_block_n'],
                    'weight_block_k':node.attrs['weight_block_k'],'output_data_type':dtype,'output_lanes':lanes,'logical_n':n}
+            if inter:
+                attrs["feature_shape"] = node.attrs["feature_shape"]
             inputs=(prep,*(original[i] for i in (node.inputs[1],node.inputs[3],node.inputs[2],node.inputs[4]))) if glu else (prep,*(original[i] for i in node.inputs[1:]))
             op='nn.iq4_xs_q8_1_glu' if glu else 'nn.iq4_xs_q8_1_interleaved_projection' if inter else 'math.iq4_xs_q8_1_matmul'
             new=make_node(op,node.id+'.q8' if inter else node.id,inputs,attrs,md)
@@ -119,6 +135,6 @@ def insert_iq4_q8_preparation(module, target=None):
         prepared = InsertIQ4Q8Preparation(share_same_source=True, qualified_only=True)(fuse_sm120_gqa_decode(module))
         return fuse_sm120_gdn_q8(prepared)
     if module.metadata.get('iq4_q8_share_same_source') is True:
-        from flagmega.codegen.triton.iq4_q8_warp_row_renderer import PROJECTION_CONFIGS
-        return InsertIQ4Q8Preparation(share_same_source=True, projection_shapes=PROJECTION_CONFIGS)(module)
+        from flagmega.codegen.triton.iq4_q8_warp_row_renderer import supports_projection_shape
+        return InsertIQ4Q8Preparation(share_same_source=True, projection_shapes=supports_projection_shape)(module)
     return InsertIQ4Q8Preparation()(module)

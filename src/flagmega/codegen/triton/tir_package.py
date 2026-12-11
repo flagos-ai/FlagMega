@@ -339,6 +339,18 @@ def describe_tir_package(
         amd_prefetch = add_split_k_weight_tile_prefetch(
             wrappers, mesh, platform=platform, architecture=architecture,
         ) or amd_prefetch
+    if platform != "nvidia":
+        for calls in encoded_calls.values():
+            for call in calls:
+                if call.get("arithmetic") == "chunk_bf16" or call.get("request_prefill") is not None:
+                    raise CodegenError("KDA chunk_bf16 requires NVIDIA PTX fast math.")
+                if call.get("family") == "rotary_embedding" and call.get("parameters", {}).get("bounded_accurate_trig"):
+                    raise CodegenError("Bounded accurate rotary trigonometry requires NVIDIA PTX.")
+                if any(call.get(key) for key in (
+                    "iq4_xs_dp4a", "iq4_schedule", "q6_k_dp4a", "q6_k_dp4a_prequantized",
+                    "q5_k_dp4a", "q5_k_dp4a_v2", "q5_k_dp4a_v3", "q5_k_dp4a_v4",
+                )):
+                    raise CodegenError("The selected quantized kernel requires NVIDIA PTX.")
     if (platform != "nvidia" or architecture != "sm90") and any(
         call.get("decode_schedule") == "bf16_mma" for calls in encoded_calls.values() for call in calls
     ):

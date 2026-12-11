@@ -26,7 +26,8 @@ def q8_prepare_mlp_down(X, Q, K: tl.constexpr, WARPS_PER_CTA: tl.constexpr,
     w, l = _lanes(WARPS_PER_CTA, E)
     for i in tl.static_range(GROUPS_PER_WARP):
         group = tl.program_id(0) * WARPS_PER_CTA * GROUPS_PER_WARP + w + i * WARPS_PER_CTA
-        x = tl.load(X + group * 32 + l).to(tl.float32)
+        active = group < ROWS * (K // 32)
+        x = tl.load(X + group * 32 + l, active, 0).to(tl.float32)
         a = tl.abs(x)
         if ROWS > 1:
             a = tl.inline_asm_elementwise("""{
@@ -117,8 +118,8 @@ def q8_prepare_mlp_down(X, Q, K: tl.constexpr, WARPS_PER_CTA: tl.constexpr,
                                            [d * total.to(tl.float32), d], tl.uint32, True, 1)
         if ROWS > 1 and not PACKED_STORE:
             qp = Q.to(tl.pointer_type(tl.uint32)) + 9 * group
-            tl.store(qp, header, l == 0)
-            tl.store(Q + group * 36 + 4 + l, q.to(tl.uint8))
+            tl.store(qp, header, active & (l == 0))
+            tl.store(Q + group * 36 + 4 + l, q.to(tl.uint8), active)
         else:
             packet = tl.inline_asm_elementwise("""{
             .reg .b32 b,c,e;
@@ -128,8 +129,8 @@ def q8_prepare_mlp_down(X, Q, K: tl.constexpr, WARPS_PER_CTA: tl.constexpr,
             prmt.b32 $0,c,e,0x5410;
         }""", "=r,r", [q], tl.uint32, False, 1)
             qp = Q.to(tl.pointer_type(tl.uint32)) + 9 * group
-            tl.store(qp, header, l == 0)
-            tl.store(qp + 1 + l // 4, packet, l % 4 == 0)
+            tl.store(qp, header, active & (l == 0))
+            tl.store(qp + 1 + l // 4, packet, active & (l % 4 == 0))
 
 
 @triton.jit
@@ -194,7 +195,7 @@ def _group(W, Q, row, blk, g, acc, active, K: tl.constexpr,
             q1 += (tl.load(qptr+5+j, eviction_policy="evict_last"),)
     result = ()
     for r in tl.static_range(ROWS):
-        wp = W.to(tl.pointer_type(tl.uint64)) + (row + r) * (K//256)*17 + blk*17
+        wp = W.to(tl.pointer_type(tl.uint64)) + (row.to(tl.int64) + r) * (K // 256 * 17) + blk * 17
         h, s = _load_pair(wp, active, PTX, MASK)
         a, b = _load_pair(wp+1+2*g, active, PTX, MASK)
         c, d = _load_pair(wp+2+2*g, active, PTX, MASK)
@@ -414,7 +415,7 @@ def iq4_xs_q8_mlp_down_mma(Q, W, R, Y, N: tl.constexpr, K: tl.constexpr,
                            UNROLL: tl.constexpr, SUBBLOCK_UNROLL: tl.constexpr = 0):
     WARPS: tl.constexpr = K_SPLIT * N_TILES_PER_CTA
     E: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [WARPS, 1], [1, 0])
-    tl.static_assert(K == 17408 and N % (16 * N_TILES_PER_CTA) == 0)
+    tl.static_assert(K % (256 * K_SPLIT) == 0 and N % (16 * N_TILES_PER_CTA) == 0)
     tl.static_assert((K // 256) % K_SPLIT == 0 and ROWS >= 1 and ROWS <= 6)
     w, lane = _lanes(WARPS, E)
     tile, kw = w // K_SPLIT, w % K_SPLIT
@@ -428,7 +429,7 @@ def iq4_xs_q8_mlp_down_mma(Q, W, R, Y, N: tl.constexpr, K: tl.constexpr,
     acc0, acc1, acc2, acc3 = zero, zero, zero, zero
     for i in tl.range(0, ITERS, loop_unroll_factor=UNROLL):
         blk = kw + K_SPLIT * i if K_ORDER == 0 else kw * ITERS + i
-        wp0 = W + row * STRIDE + blk * 17
+        wp0 = W + row.to(tl.int64) * STRIDE + blk * 17
         wp1 = wp0 + 8 * STRIDE
         h0, s0 = _load_pair(wp0, True, True, False)
         h1, s1 = _load_pair(wp1, True, True, False)
@@ -518,7 +519,7 @@ def iq4_xs_q8_mlp_down_dp4a_smem(Q, W, R, Y, N: tl.constexpr, K: tl.constexpr,
         blk, group = i * 4 + lane // 8, lane % 8
         next_acc = ()
         for r in tl.static_range(ROWS_PER_WARP):
-            wp = W + (row + r) * (K // 256 * 17) + blk * 17
+            wp = W + (row.to(tl.int64) + r) * (K // 256 * 17) + blk * 17
             h, scales = _load_pair(wp, True, True, False)
             a, b = _load_pair(wp + 1 + 2 * group, True, True, False)
             c, d = _load_pair(wp + 2 + 2 * group, True, True, False)
@@ -660,7 +661,7 @@ def iq4_xs_q8_mlp_down_wpr_dp4a(Q, W, R, Y, N: tl.constexpr, K: tl.constexpr,
     w, lane = _lanes(NUM_WARPS, E)
     block, group = lane >> 3, lane & 7
     row = (tl.program_id(0) * NUM_WARPS + w) * ROWS_PER_WARP
-    base = row * STRIDE + block * 17
+    base = row.to(tl.int64) * STRIDE + block * 17
     W = W.to(tl.pointer_type(tl.uint64))
     Q = Q.to(tl.pointer_type(tl.uint32))
     zero = gpu.set_layout(tl.full((NUM_WARPS, 32), 0., tl.float32), E)

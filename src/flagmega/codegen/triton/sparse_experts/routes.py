@@ -13,7 +13,8 @@ from flagmega.ir.types import data_type, VectorType
 
 
 def sparse_experts_routes_call(raw):
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _pointer, _parameter, _scalar_local_domain, _canonical_writer_active
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _parameter, _scalar_local_domain
+    from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
 
     definition = get_definition(raw["semantic_op"])
     operands = {p.name: _buffer(raw, "inputs", p.name) for p in definition.input_parameters if p.memory_effect != MemoryEffect.NONE}

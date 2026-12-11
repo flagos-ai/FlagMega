@@ -54,7 +54,7 @@ def _tile_one_owner_programs(module, target, kernels):
             capability=capability, topology=topology, requested_warps=node.metadata.get('kernel_num_warps'),
             q8_vectorized=q8_vectorized, workspaces=dispatch.workspaces,
         )
-        if cut is not None and (cut.symbol_kind in ('recurrent', 'q8_prepare')
+        if cut is not None and (cut.symbol_kind in ('recurrent', 'q8_prepare', 'router_logits')
                                 or node.metadata.get('kernel_program_kind') in (None, 'ordinary')):
             tasks[node.id] = cut
             phased |= (implementation.facts.get('phased_whole_head') is True

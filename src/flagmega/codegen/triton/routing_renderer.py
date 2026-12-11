@@ -11,12 +11,8 @@ from flagmega.ir.ops.nn.staged_routing import StagedRouting
 
 
 def routing_call(raw):
-    from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer,
-        _canonical_writer_active,
-        _parameter,
-        _pointer,
-    )
+    from flagmega.codegen.triton.renderers.common import _buffer, _parameter, _pointer
+    from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     bias = _buffer(raw, "inputs", "bias") if _parameter(raw, "inputs", "bias").get("buffers") else None

@@ -49,7 +49,9 @@ class PartitionedSparseExpertsDown(OpDefinition):
 
     The partition is an ordinary tensor axis, never an implicit Partial sum.
     Consumers can round route weighting and the local sum before reducing P.
-    Scalar FP8 weights stay [E,P,H,K]; output_lanes packs only final H.
+    Scalar BF16, FP16, or FP8 weights stay [E,P,H,K]; output_lanes packs only final H.
+    Dynamic FP8 activation rounding applies independently of weight precision.
+    The "none" mode is available with BF16 and FP16 weights.
     """
 
     supports_broadcast_lifting = False
@@ -57,7 +59,8 @@ class PartitionedSparseExpertsDown(OpDefinition):
     router_expert_ids = input_parameter(ROUTER_IDS)
     down_input_scale = input_parameter(EXPERT_SCALE)
     down_weight = input_parameter(is_tensor() & has_rank(4) & TypePattern(
-        lambda value: tensor_of(value).dtype == DType.FLOAT8_E4M3FN, "scalar FP8 partitioned expert weights"))
+        lambda value: tensor_of(value).dtype in (DType.BFLOAT16, DType.FLOAT16, DType.FLOAT8_E4M3FN),
+        "scalar BF16, FP16, or FP8 partitioned expert weights"))
     down_proj_scale = input_parameter(is_tensor() & has_rank(4) & TypePattern(
         lambda value: tensor_of(value).dtype == DType.FLOAT32, "F32 partitioned block scales"))
     weight_block_n = attribute_parameter(default=128)
@@ -68,7 +71,7 @@ class PartitionedSparseExpertsDown(OpDefinition):
 
     @classmethod
     def normalize_attrs(cls, attributes):
-        attrs = normalize_sparse_quantization(super().normalize_attrs(attributes))
+        attrs = normalize_sparse_quantization(super().normalize_attrs(attributes), allow_unquantized=True)
         if type(attrs["round_projection"]) is not bool:
             raise IRSchemaError("PartitionedSparseExpertsDown round_projection must be boolean.")
         attrs["output_lanes"] = normalize_output_lanes(attrs["output_lanes"], "PartitionedSparseExpertsDown")
@@ -88,8 +91,13 @@ class PartitionedSparseExpertsDown(OpDefinition):
             raise IRSchemaError("PartitionedSparseExpertsDown requires fixed positive P/H/K extents.")
         if activation.shape[2] != partitions or activation.shape[3] * lanes(activation.dtype) != reduction:
             raise IRSchemaError("PartitionedSparseExpertsDown activation P/K extents must match the weight.")
-        if attrs.get("activation_quantization") == "dynamic_fp8_ue8m0" and element_type(activation.dtype) != DType.BFLOAT16:
-            raise IRSchemaError("PartitionedSparseExpertsDown UE8M0 requires BF16 activations.")
+        mode = attrs.get("activation_quantization", "dynamic_fp8")
+        if mode == "none" and weight.dtype == DType.FLOAT8_E4M3FN:
+            raise IRSchemaError("PartitionedSparseExpertsDown FP8 weights require FP8 activation quantization.")
+        if mode == "dynamic_fp8_ue8m0" and (
+                element_type(activation.dtype) != DType.BFLOAT16 or weight.dtype != DType.FLOAT8_E4M3FN
+        ):
+            raise IRSchemaError("PartitionedSparseExpertsDown UE8M0 requires BF16 activations and FP8 weights.")
         check_routes(tensors["router_expert_ids"], activation.shape[0], experts)
         require_shape(tensors["router_expert_ids"], activation.shape[:2], "router_expert_ids")
         require_shape(tensors["down_input_scale"], (experts, 1), "down_input_scale")

@@ -139,6 +139,14 @@ from flagmega.ir.ops.shapes.dim_as_tensor import DimAsTensor
 from flagmega.ir.ops.tir.parameter_bank import BankGet, ParameterBank
 from flagmega.ir.ops.tir.ref_slice import RefSlice
 from flagmega.ir.ops.tir.scalar_const import ScalarConst
+from flagmega.ir.ops.math.q8_1_prepare import Q8_1Prepare
+from flagmega.ir.ops.math.iq4_xs_q8_1_matmul import IQ4XSQ8_1MatMul
+from flagmega.ir.ops.nn.iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
+from flagmega.ir.ops.nn.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
+from flagmega.ir.ops.builtin.parameter_bank import ParameterBank as BuiltinParameterBank
+from flagmega.ir.ops.builtin.parameter_bank import BankGet as BuiltinBankGet
+from flagmega.ir.ops.control.for_loop import ForLoop
+from flagmega.ir.ops.math.q6_k_q8_1_prepare import Q6KQ8_1Prepare
 from flagmega.ir.types import DataType
 
 Metadata = Mapping[str, Any] | None
@@ -156,13 +164,18 @@ def _op_function(definition):
 
 class _math:
     @staticmethod
+    @_op_function(Q6KQ8_1Prepare)
+    def q6_k_q8_1_prepare(value, *, k, name=None, metadata=None):
+        return Q6KQ8_1Prepare.construct(value, k=k, name=name, metadata=metadata)
+
+    @staticmethod
+    @_op_function(Q8_1Prepare)
     def q8_1_prepare(value, **kwargs):
-        from flagmega.ir.ops.math.q8_1_prepare import Q8_1Prepare
         return Q8_1Prepare.construct(value, **kwargs)
 
     @staticmethod
+    @_op_function(IQ4XSQ8_1MatMul)
     def iq4_xs_q8_1_matmul(q8, weight, weight_scale, **kwargs):
-        from flagmega.ir.ops.math.iq4_xs_q8_1_matmul import IQ4XSQ8_1MatMul
         return IQ4XSQ8_1MatMul.construct(q8, weight, weight_scale, **kwargs)
 
 
@@ -454,13 +467,13 @@ class _nn:
         return HyperInject.construct(streams, value, injection, **kwargs)
 
     @staticmethod
+    @_op_function(IQ4XSQ8_1Glu)
     def iq4_xs_q8_1_glu(q8, gate_weight, gate_weight_scale, up_weight, up_weight_scale, **kwargs):
-        from flagmega.ir.ops.nn.iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
         return IQ4XSQ8_1Glu.construct(q8, gate_weight, gate_weight_scale, up_weight, up_weight_scale, **kwargs)
 
     @staticmethod
+    @_op_function(IQ4XSQ8_1InterleavedProjection)
     def iq4_xs_q8_1_interleaved_projection(q8, weight, weight_scale, **kwargs):
-        from flagmega.ir.ops.nn.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
         return IQ4XSQ8_1InterleavedProjection.construct(q8, weight, weight_scale, **kwargs)
 
     @staticmethod
@@ -476,10 +489,10 @@ class _nn:
     def gqa_decode_attn(query: Node, gate: Node, key: Node, value: Node,
                         query_weight: Node, key_weight: Node, cosine: Node, sine: Node,
                         state: Node, layer_id: Node, advance_sequence: Node,
-                        *, name: str | None = None, metadata: Metadata = None) -> Node:
+                        *, epsilon: float = 1e-6, scale: float | None = None, name: str | None = None, metadata: Metadata = None) -> Node:
         return GqaDecodeAttention.construct(
             query, gate, key, value, query_weight, key_weight, cosine, sine,
-            state, layer_id, advance_sequence, name=name, metadata=metadata,
+            state, layer_id, advance_sequence, epsilon=epsilon, scale=scale, name=name, metadata=metadata,
         )
 
 
@@ -2217,7 +2230,6 @@ class _tensors:
 
 class _tir:
     @staticmethod
-    @staticmethod
     @_op_function(ParameterBank)
     def parameter_bank(*, schema, source, rows, result_type=None, name=None, metadata=None):
         """Preserve a readonly parameter bank through the TIR boundary.
@@ -2381,6 +2393,7 @@ class _tir:
 
 class _builtin:
     @staticmethod
+    @_op_function(BuiltinParameterBank)
     def parameter_bank(result_type=None, *, schema, source, rows, name=None, metadata=None):
         """Declare a checkpoint-backed parameter bank.
 
@@ -2390,8 +2403,7 @@ class _builtin:
         read-back.
         """
 
-        from flagmega.ir.ops.builtin.parameter_bank import ParameterBank
-        return ParameterBank.construct(result_type, schema=schema, source=source, rows=rows,
+        return BuiltinParameterBank.construct(result_type, schema=schema, source=source, rows=rows,
                                        name=name, metadata=metadata)
     @staticmethod
     @_op_function(NoneValue)
@@ -2564,14 +2576,14 @@ class _shapes:
 
 class _control:
     @staticmethod
+    @_op_function(BuiltinBankGet)
     def bank_get(bank, index, *, name=None, metadata=None):
-        from flagmega.ir.ops.builtin.parameter_bank import BankGet
-        return BankGet.construct(bank, index, name=name, metadata=metadata)
+        return BuiltinBankGet.construct(bank, index, name=name, metadata=metadata)
     @staticmethod
+    @_op_function(ForLoop)
     def for_loop(lower, upper, step, *init_args, body, captures=(),
                  effect_kind=None, effect_resource=None, name=None, metadata=None):
         """Construct a structured loop without tracing or unrolling its iterations."""
-        from flagmega.ir.ops.control.for_loop import ForLoop
         from flagmega.ir.region import Region
         if isinstance(body, Region):
             if effect_kind is None:

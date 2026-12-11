@@ -16,7 +16,8 @@ from flagmega.errors import CodegenError
 
 
 def complete_k_gate_up_context(raw, context, operands, result):
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _exclusive_participation_active, _pointer
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
+    from flagmega.codegen.triton.renderers.distributed import _exclusive_participation_active
 
     geometry = cooperative_gate_geometry(
         {name: _tensor_type(binding["abi"]) for name, binding in operands.items()}, _tensor_type(result["abi"]))

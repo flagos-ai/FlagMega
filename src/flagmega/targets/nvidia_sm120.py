@@ -62,9 +62,7 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         from flagmega.codegen.triton.candidates.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
 
         from flagmega.codegen.triton.iq4_q8_sm120 import implementations as iq4_q8
-        from flagmega.codegen.triton.gdn_fused_q8_metadata import (
-            SM120_GDN_FUSED_Q8_IMPLEMENTATION, SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION,
-        )
+        from flagmega.codegen.triton.gdn_fused_q8_metadata import IMPLEMENTATIONS as GDN_FUSED_Q8
         from flagmega.codegen.triton.gqa_decode_attn_metadata import (
             SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
         )
@@ -86,14 +84,12 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
                 **base.preferences,
                 "gdn_convolution": (gdn[0].id, *base.preferences["gdn_convolution"]),
                 "gdn_recurrent": (*(impl.id for impl in gdn[1:]), *base.preferences["gdn_recurrent"]),
-                "gdn_fused_q8": (SM120_GDN_FUSED_Q8_IMPLEMENTATION.id,
-                                 SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION.id),
+                "gdn_fused_q8": tuple(impl.id for impl in GDN_FUSED_Q8),
                 "greedy_sample": (GREEDY_SAMPLE.id, *base.preferences["greedy_sample"]),
             },
             implementations=(*bounded,
                              *iq4_q8(), *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
-                             SM120_GDN_FUSED_Q8_IMPLEMENTATION,
-                             SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION,
+                             *GDN_FUSED_Q8,
                              GREEDY_SAMPLE, *NORM_Q8),
         )
 
@@ -124,7 +120,7 @@ class NvidiaSm120Target(PyFttTarget):
         from flagmega.codegen.triton.gqa_decode_attn_metadata import GqaDecodeCandidateProvider
         from flagmega.codegen.triton.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
         from flagmega.codegen.triton.norm_q8_sm120_metadata import (
-            Sm120NormApplyCandidateProvider,
+            FUSED_OPS, Sm120NormApplyCandidateProvider,
             Sm120NormQ8CandidateProvider,
             Sm120NormStatsCandidateProvider,
         )
@@ -132,28 +128,30 @@ class NvidiaSm120Target(PyFttTarget):
         from flagmega.ir.decode_contract import supports_sm120_ordinary_decode
 
         metadata = module.metadata
-        shared_projection = (metadata.get("iq4_q8_share_same_source") is True
-                             or metadata.get("iq4_q8_insertion", {}).get("sharing") == "same-source")
+        share_preparation = metadata.get("iq4_q8_share_same_source") is True
+        shared_insertion = metadata.get("iq4_q8_insertion", {}).get("sharing") == "same-source"
         ordinary = (not metadata.get("kernel_program_partition")
                     and supports_sm120_ordinary_decode(metadata))
         has_gdn_fused = any(node.op == "nn.gdn_fused_q8" for node in module.nodes)
+        has_gqa = any(node.op == "nn.gqa_decode_attn" for node in module.nodes)
+        has_fused_norm = any(node.op in FUSED_OPS for node in module.nodes)
+        has_q8_prepare = any(node.op == "math.q8_1_prepare" for node in module.nodes)
+        has_explicit_native = has_gdn_fused or has_gqa or has_fused_norm or (has_q8_prepare and not shared_insertion)
         if (getattr(self, "codegen_backend", None) not in (None, "triton")
                 or self.options.placements != (Placement((1,), "x", "b"),)
-                or not (ordinary or has_gdn_fused or shared_projection or any(
-                    node.op == "math.q8_1_prepare" for node in module.nodes))):
+                or not (ordinary or has_explicit_native or share_preparation)):
             return self
         target = copy(self)
         target.ordinary_decode = ordinary
-        target.enable_iq4_q8_preparation = not any(
-            node.op in {"math.q8_1_prepare", "nn.gdn_fused_q8"} for node in module.nodes)
-        if ordinary or has_gdn_fused or not shared_projection:
+        target.enable_iq4_q8_preparation = (ordinary or share_preparation) and not (has_q8_prepare or has_gdn_fused)
+        if ordinary or has_explicit_native:
             registry = default_triton_candidate_registry(
-                add_norm_stats_provider=Sm120NormQ8CandidateProvider() if ordinary else None,
+                add_norm_stats_provider=Sm120NormQ8CandidateProvider() if ordinary or has_fused_norm else None,
                 norm_stats_provider=Sm120NormStatsCandidateProvider() if ordinary else None,
                 norm_apply_provider=Sm120NormApplyCandidateProvider() if ordinary else None,
             )
             registry.add(Sm120Iq4Q8CandidateProvider())
-            if ordinary:
+            if ordinary or has_gqa:
                 registry.add(GqaDecodeCandidateProvider())
             if ordinary or has_gdn_fused:
                 registry.add(GdnFusedQ8CandidateProvider())
@@ -176,13 +174,17 @@ class NvidiaSm120Target(PyFttTarget):
         if self.ordinary_decode or self.tir_selection_policy.registry.provider_for("nn.gdn_fused_q8") is not None:
             from flagmega.codegen.triton.gdn_fused_q8_metadata import distributed_provider
             registry.add(distributed_provider())
-        if self.ordinary_decode or any(self.tir_selection_policy.registry.provider_for(op) is not None for op in OPS):
-            if self.ordinary_decode:
-                from flagmega.codegen.triton.gqa_decode_attn_metadata import distributed_provider
-                from flagmega.codegen.triton.norm_q8_sm120_metadata import FUSED_OPS
+        if self.tir_selection_policy.registry.provider_for("nn.gqa_decode_attn") is not None:
+            from flagmega.codegen.triton.gqa_decode_attn_metadata import distributed_provider
 
-                registry.add(distributed_provider())
-                registry.add(BroadcastCandidateProvider(frozenset(FUSED_OPS)))
+            registry.add(distributed_provider())
+        from flagmega.codegen.triton.norm_q8_sm120_metadata import FUSED_OPS
+
+        fused_norms = frozenset(op for op in FUSED_OPS
+                                if self.tir_selection_policy.registry.provider_for(op) is not None)
+        if fused_norms:
+            registry.add(BroadcastCandidateProvider(fused_norms))
+        if self.ordinary_decode or any(self.tir_selection_policy.registry.provider_for(op) is not None for op in OPS):
             unregistered = frozenset(op for op in OPS if registry.try_get(op) is None)
             if unregistered:
                 registry.add(BroadcastCandidateProvider(unregistered))

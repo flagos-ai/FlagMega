@@ -1,11 +1,13 @@
 # flagmega-kernel: gated_block_fp8/simt platform=generic
 {% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if platform | default("") == "nvidia" %}
 {% set iq4_calls = render_calls | selectattr("family", "equalto", "gated_block_fp8") | selectattr("iq4_xs_dp4a", "defined") | list %}
 {% if iq4_calls | rejectattr("iq4_xs_dp4a_v2", "defined") | list %}
 {% include "kernels/block_fp8/_iq4_xs_dp4a.py.jinja" %}
 {% endif %}
 {% if iq4_calls | selectattr("iq4_xs_dp4a_v2", "defined") | list %}
 {% include "kernels/block_fp8/_iq4_xs_dp4a_v2.py.jinja" %}
+{% endif %}
 {% endif %}
 {% set gated_iq4 = true %}
 {% set tn = 16 %}

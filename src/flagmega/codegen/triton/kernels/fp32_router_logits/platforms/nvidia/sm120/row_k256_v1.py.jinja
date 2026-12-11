@@ -5,5 +5,5 @@ from flagmega.codegen.triton.fp32_router_logits_renderer import router_row_k256
 {% for call in render_calls if call.family == "fp32_router_logits" and call.variant == "row_k256_v1" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
-    router_row_k256({{ call.pointers | join(", ") }}, {{ call.hidden_size }}, {{ call.tile_k }})
+    router_row_k256({{ call.pointers | join(", ") }}, {{ call.hidden_size }}, {{ call.tile_k }}{% if call.masked_k %}, MASKED_K=True{% endif %})
 {% endfor %}

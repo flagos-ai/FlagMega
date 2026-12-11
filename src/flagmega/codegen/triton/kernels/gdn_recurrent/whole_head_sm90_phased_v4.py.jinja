@@ -14,17 +14,23 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.qkv }}, {{ call.projection_input }}, {{ call.b_weight }}, {{ call.a_weight }},
         {{ call.a_log }}, {{ call.dt_bias }}, {{ call.qk_norm_scratch }}, {{ call.gate_scratch }},
         _flagmega_task_index, {{ call.qk_norm_epsilon }}, {{ tasks_per_owner }}, {{ num_warps }},
+        KEY_HEADS={{ call.key_heads }}, VALUE_HEADS={{ call.value_heads }},
+        KEY_DIM={{ call.key_dim }}, VALUE_DIM={{ call.value_dim }}, PROJ_K={{ call.projection_k }},
     )
 {% elif call.whole_head_phase == "core" %}
     whole_head_sm90_core_v4(
         {{ call.qkv }}, {{ call.qk_norm_scratch }}, {{ call.gate_scratch }}, {{ call.recurrent }},
         {{ call.core_scratch }}, _flagmega_task_index, {{ tasks_per_owner }}, {{ num_warps }},
         {{ call.state_eviction_policy }},
+        KEY_HEADS={{ call.key_heads }}, VALUE_HEADS={{ call.value_heads }},
+        KEY_DIM={{ call.key_dim }}, VALUE_DIM={{ call.value_dim }}, PROJ_K={{ call.projection_k }},
     )
 {% elif call.whole_head_phase == "norm" %}
     whole_head_sm90_norm_v4(
         {{ call.core_scratch }}, {{ call.z }}, {{ call.norm_weight }}, {{ call.result }},
         _flagmega_task_index, {{ call.epsilon }}, {{ tasks_per_owner }}, {{ num_warps }},
+        KEY_HEADS={{ call.key_heads }}, VALUE_HEADS={{ call.value_heads }},
+        KEY_DIM={{ call.key_dim }}, VALUE_DIM={{ call.value_dim }}, PROJ_K={{ call.projection_k }},
     )
 {% endif %}
 {% endif %}

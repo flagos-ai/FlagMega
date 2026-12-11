@@ -131,7 +131,7 @@ def _launch(family, attrs, inputs, output):
 
 
 def _encode(raw):
-    from flagmega.codegen.triton.kernel_call_renderers import _pointer
+    from flagmega.codegen.triton.renderers.common import _pointer
 
     family = raw["family"]
     _, entry = PROGRAMS[family]

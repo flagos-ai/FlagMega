@@ -14,7 +14,7 @@ def {{ call.symbol }}({{ call.signature }}):
                 gate = tl.load({{ call.injection }} + token * {{ call.gates }} + global_lane // {{ call.width }},
                                active, 0.0)
                 stream = tl.load({{ call.streams }} + ({{ call.stream_offset }}), active, 0.0)
-{% if platform == "nvidia" %}
+{% if platform | default("") == "nvidia" %}
                 product = tl.inline_asm_elementwise(
                     "mul.rn.f32 $0, $1, $2;", "=f,f,f",
                     [value, gate], dtype=tl.float32, is_pure=True, pack=1,

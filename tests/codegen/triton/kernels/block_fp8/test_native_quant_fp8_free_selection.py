@@ -76,7 +76,7 @@ def _selected(module, target, family):
 @pytest.mark.parametrize("encoding", ("IQ4_XS", "Q4_K"))
 @pytest.mark.parametrize("build,family", ((_native_projection, "block_fp8"), (_native_glu, "matmul_glu")))
 def test_native_gguf_gemv_selects_the_fp8_free_simt_without_fp8(build, family, encoding):
-    assert _selected(build(encoding), "amd-gfx1100", family) == {f"tir.{family}.native_simt"}
+    assert _selected(build(encoding), "amd-gfx1100", family) == {f"tir.{family}.gguf_simt"}
 
 
 @pytest.mark.parametrize("target", ("amd-gfx1201", "nvidia-sm120", "nvidia-sm90"))

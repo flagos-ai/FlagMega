@@ -195,6 +195,14 @@ def _disjoint(bindings):
 
 
 def validate_raw(raw):
+    _validate_abi(raw)
+    if raw["family"] == FAMILIES[3]:
+        # The legacy direct and transport kernels select output fields in 256-wide chunks.
+        _require(raw["semantic_attrs"]["feature_shape"][1] == 256,
+                 "legacy interleaved kernels require head_dim == 256")
+
+
+def _validate_abi(raw):
     """Reject missing semantic/physical/compile metadata before encoding."""
     _require(isinstance(raw, Mapping), "raw must be a mapping")
     family = raw.get("family")
@@ -239,8 +247,7 @@ def validate_raw(raw):
         _abi(x, dtype=a["source_dtype"], shape=(rows, k))
         _disjoint((x, qb))
         return
-    _require(k in {5120, 6144, 10240, 17408} and kp == k and k % 256 == 0,
-             "consumer requires model full K256 (5120/6144/10240/17408)")
+    _require(kp == k and k % 256 == 0, "consumer requires complete K256 blocks")
     n = _integer(a.get("logical_n"), "logical_n", minimum=1)
     _require(p.get("row_origin", 0) == 0 and p.get("active_rows", n) == n
              and p.get("local_n_capacity", n) == n, "incomplete row origin/active owner")
@@ -257,11 +264,14 @@ def validate_raw(raw):
     dtype = a.get("output_data_type")
     lanes = a.get("output_lanes")
     if family == FAMILIES[3]:
-        _require(dtype == "bfloat16" and n == 12288 and tuple(a.get("feature_shape", ())) == (24, 256)
-                 and a.get("field_count") == 2 and lanes in (((8,), (8,)), [[8], [8]]),
+        heads, head_dim = a["feature_shape"]
+        _require(dtype == "bfloat16" and heads > 0 and head_dim > 0 and head_dim % 8 == 0
+                 and n == 2 * heads * head_dim and a.get("field_count") == 2
+                 and lanes in (((8,), (8,)), [[8], [8]]),
                  "wrong interleaved fields/lanes/whole-head shape")
         for b in results:
-            _abi(b, dtype="bfloat16", shape=(rows, 24, 32), lanes=(8,), strides=(6144, 256, 8))
+            _abi(b, dtype="bfloat16", shape=(rows, heads, head_dim // 8), lanes=(8,),
+                 strides=(heads * head_dim, head_dim, 8))
     else:
         _require(isinstance(lanes, (list, tuple)) and all(type(v) is int and v > 0 for v in lanes),
                  "missing output lanes")
@@ -294,6 +304,10 @@ def _pointer(binding):
 def materialize(raw):
     """Graph-facing, JSON-safe native lowering description of a checked call."""
     validate_raw(raw)
+    return _materialize(raw)
+
+
+def _materialize(raw):
     f, a = raw["family"], raw["semantic_attrs"]
     results = _results(raw)
     k = a["logical_k"]

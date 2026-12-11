@@ -8,7 +8,7 @@ from flagmega.errors import CodegenError
 
 
 def routed_bank_down_call(raw):
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _pointer, _static_shape
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _static_shape
 
     names = ("value", "router_expert_ids", "down_weight", "router_expert_weights", "result")
     buffers = tuple(_buffer(raw, "outputs" if name == "result" else "inputs", name) for name in names)

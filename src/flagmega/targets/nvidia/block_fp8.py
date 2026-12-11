@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Optional SM90 ordered FP8 scale-block cooperation."""
 
+from dataclasses import replace
+
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.formats import get_block_format_trait
 from flagmega.codegen.triton.families.block_quant_matmul import block_quant_matmul_family
@@ -12,6 +14,7 @@ def _block_implementation(*args, **kwargs):
     trait = get_block_format_trait(implementation.contract.get("weight_encoding"))
     if trait is None:
         return implementation
+    implementation = replace(implementation, requires=(*implementation.requires, "ptx"))
     params = implementation.parameters
     family = implementation.family
     epilogue = "quadrant_gate" if family == "gated_block_fp8" else "identity"

@@ -165,7 +165,10 @@ def _grid(context, impl, params, work, topology, geometry):
             shape = _shape(value)
             if len(shape) >= 2:
                 return shape[-2]
-        return int(attrs.get("num_value_heads", attrs.get("num_heads", 1)))
+        heads = int(attrs.get("num_value_heads", attrs.get("num_heads", 1)))
+        if impl.facts.get("packed_head_projection"):
+            return heads * (attrs["value_head_dim"] // params["tile_state"][1])
+        return heads
     if params.get("inject_ctas"):
         return params["inject_ctas"]
     if impl.family == "greedy_sample" and params.get("single_owner"):

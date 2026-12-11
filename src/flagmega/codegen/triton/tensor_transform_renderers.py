@@ -10,6 +10,7 @@ movement is represented by an explicit Boxing in the input graph.
 from math import prod
 
 from flagmega.codegen.triton.physical_access import emit_local_scalar_offset
+from flagmega.codegen.triton.renderers.common import _tensor_type as _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import SBP, DistributedType, Node, get_definition, tensor_type, type_from_data, vector_type
 from flagmega.ir.axis import normalize_axis
@@ -21,7 +22,7 @@ from flagmega.ir.ops.tensors.slice import Slice
 def tensor_transform_call(raw):
     # The shared call-binding/domain helpers do not depend on an op's indexing
     # semantics. Import lazily because the family registry owns this encoder.
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
 
     source = _buffer(raw, "inputs", "value")
     result = _buffer(raw, "outputs", "result")
@@ -77,16 +78,6 @@ def tensor_transform_call(raw):
     }
 
 
-def _tensor_type(abi):
-    distributed = abi.get("distributed_type")
-    if distributed is not None:
-        return type_from_data(distributed)
-    dtype = abi["scalar_dtype"]
-    if abi["scalar_lane_shape"]:
-        dtype = vector_type(dtype, abi["scalar_lane_shape"])
-    return tensor_type(dtype, abi["logical_shape"])
-
-
 def _transform_fill(abi, value):
     # Triton has no integer-to-FP8 cast for a masked load's fill. Floating
     # literals take its supported FP32-to-FP8 conversion; integer buffers keep
@@ -101,7 +92,7 @@ def vector_relayout_call(raw):
     Repeated axes and existing vector lanes follow Pack/Unpack's type contract,
     including scaled split units; the kernel needs no particular mesh shape.
     """
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
 
     source, result = _buffer(raw, "inputs", "value"), _buffer(raw, "outputs", "result")
     input_abi, output_abi = source["abi"], result["abi"]
@@ -165,12 +156,8 @@ def gather_call(raw):
     value at the indexed source coordinate; both operands must be broadcast
     across owners (Gather's type contract), so all addresses are local.
     """
-    from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer,
-        _canonical_writer_active,
-        _pointer,
-        _scalar_local_domain,
-    )
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _scalar_local_domain
+    from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
 
     source = _buffer(raw, "inputs", "value")
     index_buffer = _buffer(raw, "inputs", "indices")

@@ -3,7 +3,7 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "kda_gated_recurrent_core" %}
-{% if call.kda_reduction_layout == "warp_k" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" %}
 import triton.experimental.tle.language as tle
 {{ call.symbol }}__warp_k = tl.constexpr(tle.gpu.BlockEncoding([4, 1], [32, 1], [1, {{ num_warps }}], [0, 1]))
 {{ call.symbol }}__k_vector = tl.constexpr(tle.gpu.SlicedEncoding(1, {{ call.symbol }}__warp_k))
@@ -48,7 +48,7 @@ def {{ symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     for _fm_head in tl.range(0, {{ call.heads }}):
         _fm_offsets_k = tl.arange(0, {{ call.key_dim }})
-{% if call.kda_reduction_layout == "warp_k" and arithmetic == "recurrent" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" and arithmetic == "recurrent" %}
         _fm_offsets_k = tle.gpu.set_layout(_fm_offsets_k, {{ call.symbol }}__k_vector)
 {% endif %}
         _fm_q = tl.load({{ call.query }} + ({{ call.query_head_offset }}) + _fm_offsets_k).to(tl.float32)
@@ -66,12 +66,20 @@ def {{ symbol }}({{ call.signature }}):
 {% endif %}
 {% if arithmetic == "chunk_bf16" %}
         _fm_gate_arg = _fm_decay_rate * (_fm_gate + _fm_gate_bias)
+{% if platform | default("") == "nvidia" %}
         _fm_gate_tanh = tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", constraints="=f,f",
                                                  args=[_fm_gate_arg * 0.5], dtype=tl.float32, is_pure=True, pack=1)
+{% else %}
+        _fm_gate_tanh = 2.0 * tl.sigmoid(_fm_gate_arg) - 1.0
+{% endif %}
         _fm_decay_log2 = {{ call.gate_scale_log2 }} * tl.fma(_fm_gate_tanh, 0.5, 0.5)
         _fm_beta_arg = tl.load({{ call.beta_logits }} + ({{ call.beta_logits_head_offset }})).to(tl.float32)
+{% if platform | default("") == "nvidia" %}
         _fm_beta_tanh = tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", constraints="=f,f",
                                                  args=[_fm_beta_arg * 0.5], dtype=tl.float32, is_pure=True, pack=1)
+{% else %}
+        _fm_beta_tanh = 2.0 * tl.sigmoid(_fm_beta_arg) - 1.0
+{% endif %}
         _fm_beta = tl.fma(_fm_beta_tanh, 0.5, 0.5).to(tl.bfloat16).to(tl.float32)
 {% if call.l2norm_in_kernel %}
         _fm_q = _fm_q * tl.rsqrt(tl.sum(_fm_q * _fm_q) + {{ call.epsilon }})
@@ -103,14 +111,22 @@ def {{ symbol }}({{ call.signature }}):
             # Keep the score product's BF16 store before the BF16 add. A
             # contractable multiply becomes fma.rn.bf16 after narrowing and
             # erases this boundary even with explicit BF16/F32 casts.
+{% if platform | default("") == "nvidia" %}
             _fm_correction = libdevice.mul_rn(_fm_score, _fm_delta).to(tl.bfloat16).to(tl.float32)
+{% else %}
+            _fm_correction = (_fm_score * _fm_delta).to(tl.bfloat16).to(tl.float32)
+{% endif %}
             _fm_o = (_fm_previous + _fm_correction).to(tl.bfloat16)
             _fm_outer = _fm_kr[:, None] * _fm_delta[None, :]
             # The CUDA chunk state FMA uses fast math (FTZ), independently of
             # BF16 readout arithmetic, which can retain subnormal BF16 values.
+{% if platform | default("") == "nvidia" %}
             _fm_h = tl.inline_asm_elementwise("fma.rn.ftz.f32 $0, $1, $2, $3;", constraints="=f,f,f,f",
                                              args=[_fm_h, _fm_decay_total[:, None], _fm_outer],
                                              dtype=tl.float32, is_pure=True, pack=1).to(tl.bfloat16).to(tl.float32)
+{% else %}
+            _fm_h = tl.fma(_fm_h, _fm_decay_total[:, None], _fm_outer).to(tl.bfloat16).to(tl.float32)
+{% endif %}
             tl.store({{ call.out }} + ({{ call.out_head_offset }}) + _fm_offsets_v, _fm_o,
                      mask=_fm_v_active & ({{ call.out_writer_active }}))
             tl.store({{ call.new_state }} + ({{ call.new_state_head_offset }}) + _fm_offsets_k[:, None] * {{ call.value_dim }} + _fm_offsets_v[None, :], _fm_h,
@@ -119,7 +135,7 @@ def {{ symbol }}({{ call.signature }}):
         _fm_decay = {{ call.lower_bound }} * tl.sigmoid(_fm_decay_rate * (_fm_gate + _fm_gate_bias))
         _fm_beta = tl.sigmoid(tl.load({{ call.beta_logits }} + ({{ call.beta_logits_head_offset }})).to(tl.float32))
 {% if call.l2norm_in_kernel %}
-{% if call.kda_reduction_layout == "warp_k" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" %}
         # A matrix reduction keeps each thread's original contiguous K4
         # grouping without an expensive one-dimensional slice reshape.
         _fm_q_square = tle.gpu.set_layout((_fm_q * _fm_q)[:, None], {{ call.symbol }}__warp_k)
@@ -137,7 +153,7 @@ def {{ symbol }}({{ call.signature }}):
         _fm_decay_exp = tl.exp(_fm_decay)[:, None]
         for _fm_v_chunk in tl.range(0, {{ call.value_chunks }}):
             _fm_offsets_v = _fm_v_chunk * 32 + tl.arange(0, 32)
-{% if call.kda_reduction_layout == "warp_k" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" %}
             _fm_offsets_v = tle.gpu.set_layout(_fm_offsets_v, {{ call.symbol }}__v_vector)
 {% endif %}
             _fm_v_active = _fm_offsets_v < {{ call.value_dim }}
@@ -146,7 +162,7 @@ def {{ symbol }}({{ call.signature }}):
             _fm_h = tl.load({{ call.state }} + ({{ call.state_head_offset }}) + _fm_offsets_k[:, None] * {{ call.value_dim }} + _fm_offsets_v[None, :],
                             mask=_fm_v_active[None, :], other=0.0).to(tl.float32)
             _fm_h = _fm_h * _fm_decay_exp
-{% if call.kda_reduction_layout == "warp_k" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" %}
             _fm_correction = {{ call.symbol }}__warp_dot(_fm_h, _fm_k[:, None])
 {% else %}
             _fm_correction = tl.sum(_fm_h * _fm_k[:, None], 0)
@@ -154,7 +170,7 @@ def {{ symbol }}({{ call.signature }}):
             _fm_v = (_fm_v - _fm_correction) * _fm_beta
             # The native recurrent state update has a single rounding.
             _fm_h = tl.fma(_fm_k[:, None], _fm_v[None, :], _fm_h)
-{% if call.kda_reduction_layout == "warp_k" %}
+{% if platform | default("") == "nvidia" and call.kda_reduction_layout == "warp_k" %}
             _fm_o = {{ call.symbol }}__warp_dot(_fm_h, _fm_q[:, None])
 {% else %}
             _fm_o = tl.sum(_fm_h * _fm_q[:, None], 0)

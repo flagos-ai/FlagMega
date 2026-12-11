@@ -23,6 +23,7 @@ class SwigluBlockScaledMatMulCandidateProvider:
             })
             for impl in context.implementations(family)
             if n % impl.parameters["tile_n"] == 0
+            and set(impl.requires) <= context.target.capability.features
         )
         if not candidates:
             return None

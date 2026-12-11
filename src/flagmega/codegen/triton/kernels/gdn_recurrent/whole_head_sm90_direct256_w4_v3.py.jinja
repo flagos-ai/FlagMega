@@ -12,6 +12,8 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.a_log }}, {{ call.dt_bias }}, {{ call.norm_weight }}, {{ call.recurrent }}, {{ call.result }},
         {{ call.core_scratch }}, {{ call.partial_ss }}, {{ call.head_arrival_counter }},
         _flagmega_task_index, {{ call.qk_norm_epsilon }}, {{ call.epsilon }}, {{ call.direct_grid }}, {{ call.direct_warps }},
+        KEY_HEADS={{ call.key_heads }}, VALUE_HEADS={{ call.value_heads }},
+        KEY_DIM={{ call.key_dim }}, VALUE_DIM={{ call.value_dim }}, PROJ_K={{ call.projection_k }},
     )
 {% endif %}
 {% endfor %}

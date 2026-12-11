@@ -3,9 +3,11 @@
 """Batch-one packed GDN state update with a Q8_1 output."""
 
 import math
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.block_formats import require_block_format_trait
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, TupleType, effect, tensor_type
@@ -25,21 +27,104 @@ CONV_WEIGHT_SHAPES = ((10240, 4), (10240, 1, 4))
 GDN_ROWS = range(1, 7)
 
 
+@dataclass(frozen=True)
+class GdnGeometry:
+    rows: int
+    conv_channels: int
+    conv_kernel_size: int
+    num_key_heads: int
+    num_value_heads: int
+    key_dim: int
+    value_dim: int
+    hidden_k: int
+    conv_lanes: int = 8
+    state_lanes: int = 4
+    value_major_state: bool = True
+
+    @property
+    def value_width(self):
+        return self.num_value_heads * self.value_dim
+
+    @property
+    def state_views(self):
+        state_shape = ((self.value_dim, self.key_dim // self.state_lanes) if self.value_major_state
+                       else (self.key_dim, self.value_dim // self.state_lanes))
+        return {
+            "convolution": (VectorType(DType.BFLOAT16, (self.conv_lanes,)),
+                            (1, self.conv_channels // self.conv_lanes, self.conv_kernel_size - 1)),
+            "recurrent": (VectorType(DType.FLOAT32, (self.state_lanes,)), (1, self.num_value_heads, *state_shape)),
+        }
+
+    @property
+    def tensor_views(self):
+        heads = self.num_value_heads
+        row_bytes = require_block_format_trait("IQ4_XS").row_bytes(self.hidden_k)
+        return {
+            "qkv": (DType.BFLOAT16, (self.rows, self.conv_channels)),
+            "z": (DType.BFLOAT16, (self.rows, self.value_width)),
+            "projection_input": (DType.BFLOAT16, (self.rows, self.hidden_k)),
+            "b_weight": (DType.UINT8, (heads, row_bytes)),
+            "a_weight": (DType.UINT8, (heads, row_bytes)),
+            "a_log": (BF16_F32, (heads,)),
+            "dt_bias": (BF16_F32, (heads,)),
+            "norm_weight": (BF16_F32, (self.value_dim,)),
+        }
+
+    @property
+    def conv_weight_shapes(self):
+        return ((self.conv_channels, self.conv_kernel_size), (self.conv_channels, 1, self.conv_kernel_size))
+
+    @property
+    def q8_view(self):
+        return DType.UINT8, (self.rows, self.value_width // 32, 36)
+
+
+def geometry_from_shapes(qkv, z, projection, conv_state, rec_state, conv_lanes, state_lanes):
+    if (len(qkv) != 2 or len(z) != 2 or len(projection) != 2 or len(conv_state) != 3 or len(rec_state) != 4
+            or any(type(dim) is not int or dim < 1 for shape in (qkv, z, projection, conv_state, rec_state)
+                   for dim in shape)):
+        raise IRSchemaError("Fused GDN requires positive static operand and state dimensions.")
+    rows, channels = qkv
+    heads = rec_state[1]
+    value_dim, remainder = divmod(z[1], heads)
+    value_major = rec_state[2] == value_dim
+    key_dim = rec_state[3] * state_lanes if value_major else rec_state[2]
+    if (not value_major and rec_state[3] * state_lanes != value_dim) or remainder:
+        raise IRSchemaError("Fused GDN value geometry does not match recurrent state.")
+    qk_width = channels - z[1]
+    keys, remainder = divmod(qk_width, 2 * key_dim)
+    hidden_k = projection[1]
+    if (z[0] != rows or projection[0] != rows or conv_state[0] != 1 or rec_state[0] != 1
+            or channels != conv_state[1] * conv_lanes or remainder or keys < 1 or heads % keys
+            or key_dim < 32 or key_dim & (key_dim - 1) or value_dim < 32 or value_dim & (value_dim - 1)
+            or hidden_k % 256):
+        raise IRSchemaError("Invalid fused GDN head ratio, state geometry or K256 projection alignment.")
+    return GdnGeometry(rows, channels, conv_state[2] + 1, keys, heads, key_dim, value_dim,
+                       hidden_k, conv_lanes, state_lanes, value_major)
+
+
+def geometry_from_types(state, qkv, z, projection):
+    if tuple(name for name, _ in state.fields) != ("convolution", "recurrent"):
+        raise IRSchemaError("Fused GDN requires convolution and recurrent state fields.")
+    convolution, recurrent = (tensor_of(value) for _, value in state.fields)
+    for value, dtype in zip((convolution, recurrent), (DType.BFLOAT16, DType.FLOAT32), strict=True):
+        if not isinstance(value.dtype, VectorType) or value.dtype.elem_type != dtype or len(value.dtype.lanes) != 1:
+            raise IRSchemaError("Fused GDN requires vectorized BF16 history and FP32 recurrent state.")
+    shapes = [tuple(dim.fixed_value if dim.is_fixed else None for dim in tensor_of(value).shape)
+              for value in (qkv, z, projection, convolution, recurrent)]
+    geometry = geometry_from_shapes(*shapes, convolution.dtype.lane_count, recurrent.dtype.lane_count)
+    if any(value != tensor_type(*spec) for value, spec in zip(
+            (convolution, recurrent), geometry.state_views.values(), strict=True)):
+        raise IRSchemaError("Fused GDN state fields must use contiguous storage.")
+    return geometry
+
+
 def tensor_views_for(rows):
-    return {
-        "qkv": (DType.BFLOAT16, (rows, 10240)),
-        "z": (DType.BFLOAT16, (rows, 6144)),
-        "projection_input": (DType.BFLOAT16, (rows, 5120)),
-        "b_weight": (DType.UINT8, (48, 2720)),
-        "a_weight": (DType.UINT8, (48, 2720)),
-        "a_log": (BF16_F32, (48,)),
-        "dt_bias": (BF16_F32, (48,)),
-        "norm_weight": (BF16_F32, (128,)),
-    }
+    return GdnGeometry(rows, 10240, 4, 16, 48, 128, 128, 5120).tensor_views
 
 
 def q8_view_for(rows):
-    return DType.UINT8, (rows, 192, 36)
+    return GdnGeometry(rows, 10240, 4, 16, 48, 128, 128, 5120).q8_view
 
 
 TENSOR_VIEWS = tensor_views_for(1)
@@ -103,26 +188,19 @@ class GdnFusedQ8(OpDefinition):
         output_types = cls.state_out.type_of(inputs)
         if output_types not in ((), (state_type,)):
             raise IRSchemaError("GDN accepts at most one state_out with the same type as state.")
-        expected_fields = tuple((name, tensor_type(*spec)) for name, spec in STATE_VIEWS.items())
-        if state_type.fields != expected_fields:
-            raise IRSchemaError("Fused GDN requires one layer of BF16 vec8 history and FP32 vec4 state.")
-
         types = {formal.name: formal.type_of(inputs) for formal in cls.input_parameters[1:-1]}
         placement = placement_of(*types.values())
-        if placement is not None and (placement.hierarchy != (1,) or not all(map(all_broadcast, types.values()))):
+        if placement is not None and (placement.size != 1 or not all(map(all_broadcast, types.values()))):
             raise IRSchemaError("Fused GDN requires broadcast tensor operands on one chip.")
-        qkv = tensor_of(types["qkv"])
-        rows = qkv.shape[0].fixed_value if qkv.rank == 2 else None
-        if rows not in GDN_ROWS:
-            raise IRSchemaError("Fused GDN requires 1 to 6 static token rows.")
-        for name, (dtype, shape) in tensor_views_for(rows).items():
+        geometry = geometry_from_types(state_type, types["qkv"], types["z"], types["projection_input"])
+        for name, (dtype, shape) in geometry.tensor_views.items():
             dtypes = dtype if isinstance(dtype, tuple) else (dtype,)
             if all(tensor_of(types[name]) != tensor_type(dt, shape) for dt in dtypes):
                 raise IRSchemaError(f"Invalid fused GDN tensor {name}.")
         if all(tensor_of(types["conv_weight"]) != tensor_type(dtype, shape)
-               for dtype in BF16_F32 for shape in CONV_WEIGHT_SHAPES):
-            raise IRSchemaError("Fused GDN requires four convolution weights per channel.")
-        result = tensor_type(*q8_view_for(rows))
+               for dtype in BF16_F32 for shape in geometry.conv_weight_shapes):
+            raise IRSchemaError("Fused GDN convolution weights must match the history taps and channels.")
+        result = tensor_type(*geometry.q8_view)
         return TupleType((broadcast_type(result, placement) if placement else result, state_type))
 
     @classmethod
@@ -136,17 +214,22 @@ class GdnFusedQ8(OpDefinition):
 
         state, qkv, weight, z, x, wb, wa, a_log, dt, gamma, *outputs = arguments
         state_out = outputs[0] if outputs else None
+        value_heads = a_log.numel()
+        value_dim = gamma.numel()
+        key_dim = state.config.key_head_dim
+        value_width = value_heads * value_dim
+        key_heads = (qkv.shape[-1] - value_width) // (2 * key_dim)
         qkv, _ = gated_delta_net_convolution(
-            qkv=qkv, state=state, conv_weight=weight, conv_kernel_size=4, torch=context.torch, state_out=state_out,
+            qkv=qkv, state=state, conv_weight=weight, conv_kernel_size=weight.shape[-1], torch=context.torch, state_out=state_out,
             **{name: node.attrs[name] for name in CONV_ATTRS},
         )
         attrs = {name: node.attrs[name] for name in RECURRENT_ATTRS}
-        attrs.update(num_key_heads=16, num_value_heads=48, key_head_dim=128, value_head_dim=128,
+        attrs.update(num_key_heads=key_heads, num_value_heads=value_heads, key_head_dim=key_dim, value_head_dim=value_dim,
                      a_weight_encoding="IQ4_XS", b_weight_encoding="IQ4_XS")
         output, state = gated_delta_net_recurrent_core(
             state=state, qkv=qkv, z=z, projection_input=x, b_weight=wb, a_weight=wa,
             a_log=a_log, dt_bias=dt, norm_weight=gamma, attrs=attrs, torch=context.torch, state_out=state_out,
         )
-        q8 = SimpleNamespace(attrs={"logical_k": 6144, "padded_k": 6144, "group_count": 192,
+        q8 = SimpleNamespace(attrs={"logical_k": value_width, "padded_k": value_width, "group_count": value_width // 32,
                                     "numerical_profile": Q8Contract.numerical_profile.default})
         return evaluate_prepare(q8, output, context), state

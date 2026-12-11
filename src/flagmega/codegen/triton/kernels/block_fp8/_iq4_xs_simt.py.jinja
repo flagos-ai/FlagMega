@@ -69,7 +69,7 @@ def _flagmega_iq4_xs_{% if gated_iq4 | default(false) %}gated_{% endif %}linear_
 {% if gated_iq4 | default(false) %}
     for quadrant in tl.static_range(4):
         coefficient = tl.load(gate + quadrant)
-{% if platform == "nvidia" %}
+{% if platform | default("") == "nvidia" %}
         gated = tl.inline_asm_elementwise(
             "mul.rn.f32 $0, $1, $2;", "=f,f,f",
             [accumulator, coefficient], dtype=tl.float32, is_pure=True, pack=1,

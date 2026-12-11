@@ -94,6 +94,7 @@ def implementation(base, variant=VARIANT):
         raise CodegenError("Warp-row LM head requires the accepted Q8 projection")
     return replace(
         base, id=f"tir.{FAMILY}.{variant}", variant=variant, parameters=_parameters(variant),
+        requires=(*base.requires, "ptx"),
         facts={**base.facts, "internal_grid_barriers": 0, "required_codegen_backend": "triton",
                "launch_geometry": _launch_geometry(variant)},
         contract={**base.contract, "mapping_identity": variant},

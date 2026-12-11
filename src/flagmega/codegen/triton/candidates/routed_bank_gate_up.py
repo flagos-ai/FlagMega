@@ -29,6 +29,7 @@ def _implementation(tile, warps, pair_unroll, prefetch):
         {"tile_n": tile, "compute_num_warps": warps, "pair_unroll": pair_unroll,
          "prefetch": prefetch},
         {"architecture": "sm90"},
+        requires=("ptx",),
         facts={"required_codegen_backend": "triton", "portable_triton": False,
                "source_memory_scope": "chip", "result_memory_scope": "chip",
                "default_maxnreg": 64, "launch_geometry": {"maxnreg": (40, 48, 56, 64)}},
@@ -43,6 +44,7 @@ def _v3_implementation(tile, warps):
         {"tile_n": tile, "compute_num_warps": warps, "v3": True,
          "cache": ".cs", "pre_load": True, "pipeline": True},
         {"architecture": "sm90"},
+        requires=("ptx",),
         facts={"required_codegen_backend": "triton", "portable_triton": False,
                "source_memory_scope": "chip", "result_memory_scope": "chip",
                "default_maxnreg": 64, "launch_geometry": {"maxnreg": (40, 48, 56, 64)}},
@@ -63,6 +65,7 @@ def _v4_implementation(tile, warps, fp32_simt, cache=".cs", no_smem=False):
         {"tile_n": tile, "compute_num_warps": warps, "v4": True, "fp32_simt": fp32_simt,
          "cache": cache, "pre_load": not no_smem, "pipeline": not fp32_simt},
         {"architecture": "sm90"},
+        requires=("ptx",),
         facts={"required_codegen_backend": "triton", "portable_triton": False,
                "source_memory_scope": "chip", "result_memory_scope": "chip",
                "default_maxnreg": 64, "launch_geometry": {"maxnreg": (40, 48, 56, 64)}},
@@ -100,7 +103,7 @@ class RoutedBankGateUpCandidateProvider:
         mesh = effective_execution_mesh(context.module, node)
         if mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC:
             return None
-        if context.target.codegen_architecture != "sm90":
+        if context.target.codegen_architecture != "sm90" or "ptx" not in context.target.capability.features:
             return None
         routes, rows = (dim.fixed_value for dim in tensor_of(node.type).shape)
         candidates = tuple(

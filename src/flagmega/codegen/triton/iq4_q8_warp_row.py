@@ -165,9 +165,9 @@ def _accumulate(acc, weights, dq, qlo, qhi, group, t0, t1, t2, t3):
 def iq4_q8_gemv_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
                         MODE: tl.constexpr, OUT_FP32: tl.constexpr,
                         NUM_WARPS: tl.constexpr, ROWS_PER_WARP: tl.constexpr,
-                        CACHE_MODE: tl.constexpr, PIPELINED: tl.constexpr):
+                        CACHE_MODE: tl.constexpr, PIPELINED: tl.constexpr, HEAD_DIM: tl.constexpr = 256):
     tl.static_assert(K % 1024 == 0 and N > 0)
-    tl.static_assert(MODE == 0 or (MODE == 2 and N == 12288 and not OUT_FP32))
+    tl.static_assert(MODE == 0 or (MODE == 2 and N % (2 * HEAD_DIM) == 0 and not OUT_FP32))
     tl.static_assert(ROWS_PER_WARP == 1 or (ROWS_PER_WARP == 2 and N % 2 == 0))
     STRIDE: tl.constexpr = K // 256 * 17
     thread = _threads(NUM_WARPS)
@@ -178,7 +178,7 @@ def iq4_q8_gemv_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
     weight_mask = None if CACHE_MODE == 4 and N % (NUM_WARPS * ROWS_PER_WARP) == 0 else active
     w = W.to(tl.pointer_type(tl.uint64))
     q = Q.to(tl.pointer_type(tl.uint32))
-    base = row * STRIDE + lane // 8 * 17
+    base = row.to(tl.int64) * STRIDE + lane // 8 * 17
     qb = lane * 9
     t0, t1, t2, t3 = 0xbfad9881, 0xf6eaddcf, 0x26190d01, 0x71594535
     acc0 = tl.full(row.shape, 0., tl.float32)
@@ -204,8 +204,8 @@ def iq4_q8_gemv_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
     if ROWS_PER_WARP == 2:
         acc1 = _warp_sum(acc1, False)
     if MODE == 2:
-        dest = tl.where(row % 512 < 256, Y, Z)
-        index = row // 512 * 256 + row % 256
+        dest = tl.where(row % (2 * HEAD_DIM) < HEAD_DIM, Y, Z)
+        index = row // (2 * HEAD_DIM) * HEAD_DIM + row % HEAD_DIM
     else:
         dest, index = Y, row
     store = active & (lane == 0)
@@ -298,9 +298,9 @@ def _load_q8_row(q, EVICTION: tl.constexpr):
 
 
 @triton.jit
-def _projection_destination(Y, Z, row, N: tl.constexpr, MODE: tl.constexpr):
+def _projection_destination(Y, Z, row, N: tl.constexpr, MODE: tl.constexpr, HEAD_DIM: tl.constexpr):
     if MODE == 2:
-        return tl.where(row % 512 < 256, Y, Z), row // 512 * 256 + row % 256, N // 2
+        return tl.where(row % (2 * HEAD_DIM) < HEAD_DIM, Y, Z), row // (2 * HEAD_DIM) * HEAD_DIM + row % HEAD_DIM, N // 2
     else:
         return Y, row, N
 
@@ -361,9 +361,9 @@ def iq4_q8_gemm_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
                         NUM_WARPS: tl.constexpr, ROWS_PER_WARP: tl.constexpr,
                         CACHE_MODE: tl.constexpr, PIPELINED: tl.constexpr,
                         Q_EVICT_LAST: tl.constexpr, UNROLL: tl.constexpr = 0,
-                        STREAM_STORE: tl.constexpr = False):
+                        STREAM_STORE: tl.constexpr = False, HEAD_DIM: tl.constexpr = 256):
     tl.static_assert(K % 1024 == 0 and ROWS >= 1 and ROWS <= 6)
-    tl.static_assert(MODE == 0 or (MODE == 2 and N == 12288 and not OUT_FP32))
+    tl.static_assert(MODE == 0 or (MODE == 2 and N % (2 * HEAD_DIM) == 0 and not OUT_FP32))
     tl.static_assert(ROWS_PER_WARP == 1 or ROWS_PER_WARP == 2 or ROWS_PER_WARP == 4)
     tl.static_assert(N % ROWS_PER_WARP == 0)
     tl.static_assert(UNROLL == 0 or UNROLL == 1)
@@ -378,7 +378,7 @@ def iq4_q8_gemm_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
     active = None if N % TILE == 0 else row < N
     block, group = lane >> 3, lane & 7
     w, q = W.to(tl.pointer_type(tl.uint64)), Q.to(tl.pointer_type(tl.uint32))
-    base = row * STRIDE + block * 17
+    base = row.to(tl.int64) * STRIDE + block * 17
     zero = gpu.set_layout(tl.full((NUM_WARPS, 32), 0., tl.float32), E)
     sums = (zero,) * (ROWS * ROWS_PER_WARP)
 
@@ -401,7 +401,7 @@ def iq4_q8_gemm_warp_row(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
                 w, q, base, group, lane, active, STEPS - 1, sums, loaded, K, ROWS, STRIDE,
                 ROWS_PER_WARP, EFFECTIVE_CACHE, EVICTION, True, False)
 
-    dest, index, stride = _projection_destination(Y, Z, row, N, MODE)
+    dest, index, stride = _projection_destination(Y, Z, row, N, MODE, HEAD_DIM)
     valid = lane >= 0 if active is None else active
     for m in tl.static_range(ROWS):
         offset = m * stride + index
@@ -477,10 +477,11 @@ def _reduce_mma_splits(acc, tile, split, lane, E: tl.constexpr,
 def iq4_q8_gemm_mma(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
                    ROWS: tl.constexpr, MODE: tl.constexpr, OUT_FP32: tl.constexpr,
                    NUM_WARPS: tl.constexpr, K_SPLIT: tl.constexpr, LOAD_MODE: tl.constexpr,
-                   CACHE_MODE: tl.constexpr, K_ORDER: tl.constexpr = 0):
+                   CACHE_MODE: tl.constexpr, K_ORDER: tl.constexpr = 0,
+                   HEAD_DIM: tl.constexpr = 256):
     tl.static_assert(K % (256 * K_SPLIT) == 0 and ROWS >= 1 and ROWS <= 6)
     tl.static_assert(NUM_WARPS % K_SPLIT == 0 and N % (16 * (NUM_WARPS // K_SPLIT)) == 0)
-    tl.static_assert(MODE == 0 or (MODE == 2 and N == 12288 and not OUT_FP32))
+    tl.static_assert(MODE == 0 or (MODE == 2 and N % (2 * HEAD_DIM) == 0 and not OUT_FP32))
     E: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [NUM_WARPS, 1], [1, 0])
     N_WARPS: tl.constexpr = NUM_WARPS // K_SPLIT
     STEPS: tl.constexpr = K // (256 * K_SPLIT)
@@ -494,7 +495,7 @@ def iq4_q8_gemm_mma(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
     acc0, acc1, acc2, acc3 = zero, zero, zero, zero
     for step in tl.range(STEPS, loop_unroll_factor=1):
         block = split + step * K_SPLIT if K_ORDER == 0 else split * STEPS + step
-        w0 = w + (row0 + g) * STRIDE + block * 17
+        w0 = w + (row0.to(tl.int64) + g) * STRIDE + block * 17
         w1 = w0 + 8 * STRIDE
         h0, s0 = _load_weight64(w0, None, CACHE_MODE)
         h1, s1 = _load_weight64(w1, None, CACHE_MODE)
@@ -524,7 +525,7 @@ def iq4_q8_gemm_mma(Q, W, Y, Z, N: tl.constexpr, K: tl.constexpr,
     if K_SPLIT > 1:
         acc0, acc1, acc2, acc3 = _reduce_mma_splits(
             (acc0, acc1, acc2, acc3), tile, split, lane, E, NUM_WARPS, K_SPLIT)
-    dest, index, stride = _projection_destination(Y, Z, row0, N, MODE)
+    dest, index, stride = _projection_destination(Y, Z, row0, N, MODE, HEAD_DIM)
     index += g + 2 * t * stride
     even = (split == 0) & (2 * t < ROWS)
     odd = (split == 0) & (2 * t + 1 < ROWS)

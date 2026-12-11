@@ -58,6 +58,17 @@ defaults retain their preference order. Lossy activation requantization remains 
 through explicit selection. The roofline scores guide selection and are estimates. Measure
 the selected artifact on the target device before reporting performance.
 
+## Quantized weight capabilities
+
+Triton can lower GGUF block-scaled projections and GLU through software-dequantized SIMT
+on `amd-gfx1100`. Native FP8 projection storage still requires the target's FP8 capability.
+Partitioned sparse-expert down projections also require that capability when they use
+dynamic FP8 activation quantization. BF16 and FP16 weights can use
+`activation_quantization="none"` to run on targets such as `amd-gfx1100`.
+The SM90 routed-bank gate/up and down kernels and the shared-expert SwiGLU kernel require
+NVIDIA PTX. Their candidates are available on targets that register those kernels and
+advertise the required capability.
+
 ## Placement
 
 A target that supports explicit placement can be configured with `--placement`:

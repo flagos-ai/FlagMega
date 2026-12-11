@@ -8,24 +8,31 @@ from triton.language.extra.cuda import num_warps
 
 from flagmega.codegen.triton.physical_access import emit_buffer_pointer
 from flagmega.errors import CodegenError
-from flagmega.ir.ops.nn.fp32_router_logits import EXPERTS, HIDDEN_SIZE, INPUT_ALIGNMENT, Fp32RouterLogits
+from flagmega.ir.ops.nn.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
 
 
 _INPUT_ALIGNMENT = tl.constexpr(INPUT_ALIGNMENT)
 
 
 @triton.jit
-def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.constexpr):
+def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.constexpr,
+                    MASKED_K: tl.constexpr = False):
     tl.static_assert(num_warps() == 4, "FP32 router logits require a four-warp reduction")
     expert = tl.program_id(0)
     activation = tl.multiple_of(activation, _INPUT_ALIGNMENT)
-    weights = tl.multiple_of(weights, _INPUT_ALIGNMENT)
-    weights_row = weights + expert * K
+    if K % _INPUT_ALIGNMENT == 0:
+        weights = tl.multiple_of(weights, _INPUT_ALIGNMENT)
+    weights_row = weights + expert.to(tl.int64) * K
     lane_k = tl.arange(0, BLOCK_K)
     accumulator = tl.full((), 0.0, tl.float32)
     for start in tl.range(0, K, BLOCK_K):
-        x = tl.load(activation + start + lane_k)
-        w = tl.load(weights_row + start + lane_k)
+        if MASKED_K:
+            mask = (start + lane_k) < K
+            x = tl.load(activation + start + lane_k, mask, other=0.0)
+            w = tl.load(weights_row + start + lane_k, mask, other=0.0)
+        else:
+            x = tl.load(activation + start + lane_k)
+            w = tl.load(weights_row + start + lane_k)
         # An explicit non-FTZ, non-contractible round-to-nearest multiply
         # preserves the old store/reload boundary, including subnormals.
         products = tl.inline_asm_elementwise(
@@ -72,11 +79,22 @@ def fp32_router_logits_call(raw):
             or facts.get("internal_grid_barriers", 0) or "grid_sync" in facts.get("requires", ())
             or raw.get("workspaces") or raw.get("shared_workspaces")):
         raise CodegenError("FP32 router logits require the ordered SM120 row candidate.")
+    try:
+        activation, weights = (argument["buffers"][0]["abi"]["logical_shape"] for argument in raw["inputs"])
+        rows, hidden = activation
+        experts, weight_hidden = weights
+        tile_k = parameters["tile_k"]
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        raise CodegenError("FP32 router logits require static activation and weight dimensions.") from error
+    if (rows != 1 or type(hidden) is not int or type(experts) is not int
+            or hidden < 2 or hidden % 2 or experts < 1 or weight_hidden != hidden or type(tile_k) is not int
+            or tile_k < 32 or tile_k & (tile_k - 1)):
+        raise CodegenError("Invalid FP32 router projection or K tile geometry.")
     inputs = tuple(_bind_group(raw["inputs"], (
-        ("activation", (1, HIDDEN_SIZE), INPUT_ALIGNMENT),
-        ("weights", (EXPERTS, HIDDEN_SIZE), INPUT_ALIGNMENT),
+        ("activation", (1, hidden), INPUT_ALIGNMENT),
+        ("weights", (experts, hidden), INPUT_ALIGNMENT),
     )))
-    (result, start, end), = _bind_group(raw["outputs"], (("result", (1, EXPERTS), 4),))
+    (result, start, end), = _bind_group(raw["outputs"], (("result", (1, experts), 4),))
     if result["abi"]["storage"] != "workspace":
         raise CodegenError("FP32 router logits require a CHIP workspace result.")
     for binding, read_start, read_end in inputs:
@@ -89,11 +107,12 @@ def fp32_router_logits_call(raw):
     return {
         "schema": "flagmega.fp32-router-logits/v1",
         "pointers": pointers,
-        "hidden_size": HIDDEN_SIZE,
-        "tile_k": parameters["tile_k"],
+        "hidden_size": hidden,
+        "tile_k": tile_k,
+        "masked_k": hidden % tile_k != 0 or hidden % INPUT_ALIGNMENT != 0,
         "task_partition": {
-            "tasks_per_owner": EXPERTS,
-            "owner_extent": EXPERTS,
+            "tasks_per_owner": experts,
+            "owner_extent": experts,
             "task_extent": parameters["tile_n"],
             "disjoint_writes": True,
         },

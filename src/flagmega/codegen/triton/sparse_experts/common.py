@@ -30,7 +30,8 @@ def _axis_capacity_is_active(value_type, axis, capacity):
 
 
 def stage_context(raw, definition, weight_parameter, *, partitioned=False):
-    from flagmega.codegen.triton.kernel_call_renderers import _buffer, _canonical_writer_active, _pointer
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
+    from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
 
     operands = {parameter.name: _buffer(raw, "inputs", parameter.name) for parameter in definition.input_parameters}
     inputs = tuple(

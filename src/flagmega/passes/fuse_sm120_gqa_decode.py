@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
 from flagmega.rules.neutral._utility import make_node
 
@@ -26,9 +27,10 @@ def fuse_sm120_gqa_decode(module):
         if (unpack.op, sigmoid.op) != ("tensors.unpack", "math.sigmoid"):
             continue
         attn = nodes[unpack.inputs[0]]
-        if (attn.op != "nn.paged_attention" or attn.attrs["layout"] != _LAYOUT
-                or attn.attrs["scale"] != 0.0625 or attn.attrs["hidden_size"] != 6144
-                or attn.attrs.get("probability_rounding", "normalized") != "normalized"):
+        if attn.op != "nn.paged_attention" or attn.attrs["layout"] != _LAYOUT:
+            continue
+        rounding = attn.attrs.get("probability_rounding", "normalized")
+        if rounding not in {"normalized", "none"}:
             continue
         q_pack, v_update, layer = (nodes[x] for x in attn.inputs)
         if not _cache_update(v_update, "value", layer):
@@ -58,12 +60,31 @@ def fuse_sm120_gqa_decode(module):
         if any(users[node.id] != 1 for node in dead):
             continue
         config = paged_attention_state_config_from_type(state.type)
-        if config.block_size != 256:
+        shape = tensor_of(query.type).shape
+        if len(shape) != 3 or not all(dim.is_fixed for dim in shape):
+            continue
+        _, query_heads, head_dim = (dim.fixed_value for dim in shape)
+        rotary_shape = tensor_of(cosine.type).shape
+        if len(rotary_shape) != 3 or not rotary_shape[-1].is_fixed:
+            continue
+        rotary_dim = rotary_shape[-1].fixed_value
+        # The fused kernels accumulate with FP32 probabilities. Preserve the
+        # BF16 rounding contract outside the legacy opted-in geometry.
+        geometry = (query_heads, config.num_kv_heads, head_dim, rotary_dim, config.block_size)
+        if rounding != "none" and geometry != (24, 4, 256, 64, 256):
+            continue
+        default_scale = head_dim ** -0.5 if head_dim else 0.0
+        if (config.lanes != 8 or config.block_size % 16
+                or q_rope.attrs["rotary_dim"] != k_rope.attrs["rotary_dim"]
+                or q_rope.attrs["rotary_dim"] != rotary_dim
+                or abs(attn.attrs["scale"] - default_scale) >= 1e-6
+                or attn.attrs["hidden_size"] != query_heads * head_dim):
             continue
         try:
             fused = make_node("nn.gqa_decode_attn", gated.id + ".gqa",
                               (query, gate, key, value, q_weight, k_weight, cosine, sine, state, layer, advance),
-                              {}, gated.metadata)
+                              {"scale": None if attn.attrs["scale"] == default_scale else attn.attrs["scale"]},
+                              gated.metadata)
         except IRSchemaError:
             continue
         if fused.type.fields[0] != gated.type:
@@ -92,7 +113,7 @@ def _cache_update(node, kind, layer):
 
 
 def _rms_rope_inputs(node, nodes):
-    if node.op != "nn.rope" or node.attrs.get("rotary_dim") != 64:
+    if node.op != "nn.rope" or not isinstance(node.attrs.get("rotary_dim"), int):
         return None
     norm = nodes[node.inputs[0]]
     if norm.op != "nn.norm_apply" or norm.attrs != {

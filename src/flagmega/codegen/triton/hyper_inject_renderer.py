@@ -6,7 +6,7 @@ from flagmega.errors import CodegenError
 
 
 def dense_row_abi(abi, dtype):
-    from flagmega.codegen.triton.kernel_call_renderers import _static_shape
+    from flagmega.codegen.triton.renderers.common import _static_shape
 
     shape = _static_shape(abi, "logical_shape")
     if (len(shape) != 2 or _static_shape(abi, "local_capacity_shape") != shape
@@ -17,9 +17,14 @@ def dense_row_abi(abi, dtype):
 
 
 def hyper_inject_call(raw):
-    from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer, _canonical_writer_active, _next_power_of_two, _pointer, _scalar_last_axis_domain, _static_shape,
+    from flagmega.codegen.triton.renderers.common import (
+        _buffer,
+        _next_power_of_two,
+        _pointer,
+        _scalar_last_axis_domain,
+        _static_shape,
     )
+    from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
 
     streams, value, injection = (_buffer(raw, "inputs", name) for name in ("streams", "value", "injection"))
     result = _buffer(raw, "outputs", "result")

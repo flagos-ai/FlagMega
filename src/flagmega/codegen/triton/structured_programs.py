@@ -72,7 +72,7 @@ class _StructuredPrograms:
         self.programs, self.launches = [], []
         self.templates, self.variants, self.utilities = {}, {}, {}
         self.norm_entries = {}
-        self.gdn_entries = {}
+        self.native_entries = {}
         self.symbols = {p['symbol'] for p in module.metadata['kernel_program_partition']}
         self.controls, self.program_controls, self.trailing_controls = {}, {}, {}
         self.loops = {name: {v.call_id: v for v in _walk(module.execution_function_map[name].body)
@@ -408,11 +408,11 @@ class _StructuredPrograms:
         if call["family"] == "gqa_decode_attn":
             rows = call.get("rows", 1)
             if rows == 1:
-                phases = [("gqa_decode_attn_fused", (24, 1, 1), warps, None)]
+                phases = [("gqa_decode_attn_fused", (call["num_q_heads"], 1, 1), warps, None)]
             else:
                 parameters = call["parameters"]
                 heads, row_tile = parameters["heads_per_cta"], parameters["rows_per_cta"]
-                grid = (24 // heads, (rows + row_tile - 1) // row_tile, 1)
+                grid = (call["num_q_heads"] // heads, (rows + row_tile - 1) // row_tile, 1)
                 cap = launch.get("maxnreg", parameters["maxnreg"])
                 phases = [("gqa_decode_attn_fused_m", grid, parameters["num_warps"], cap)]
             advance = environment.get(call["advance"])
@@ -420,11 +420,11 @@ class _StructuredPrograms:
                 phases.append(("gqa_advance_seq", (1, 1, 1), 1, None))
         elif call["family"] == "gdn_fused_q8":
             parameters = call["parameters"]
-            prep_grid = parameters.get("prep_grid", 128)
+            prep_grid = call["prep_grid"]
             prep_warps = parameters.get("prep_num_warps", 4)
             prep_cap = parameters.get("prep_maxnreg", 64)
             phases = (("program_6_prep_fused", (prep_grid, 1, 1), prep_warps, prep_cap),
-                      ("program_6_core_fused", (48, 128 // tile, 1), warps, maxnreg))
+                      ("program_6_core_fused", (call["num_value_heads"], call["value_dim"] // tile, 1), warps, maxnreg))
         elif call["variant"] == "sm120_two_pass":
             phases = (("partials", (call["partials"], call["batch"], 1), warps, None),
                       ("finalize", (call["batch"], 1, 1), 4, None))
@@ -437,18 +437,16 @@ class _StructuredPrograms:
         template = TritonTemplateRegistry().resolve(
             KernelTemplateSpec(call["family"], call["variant"], "nvidia", "sm120"))
         for phase, grid, num_warps, cap in phases:
-            if call["family"] == "gdn_fused_q8":
+            if call["family"] in {"gdn_fused_q8", "gqa_decode_attn"}:
                 key = (program["symbol"], phase)
-                if key not in self.gdn_entries:
+                if key not in self.native_entries:
                     canonical = f"flagmega_{self.module.entry}_{phase}"
                     if canonical in self.symbols:
                         canonical = self.fresh_symbol(canonical + "_")
                     else:
                         self.symbols.add(canonical)
-                    self.gdn_entries[key] = canonical
-                symbol = self.gdn_entries[key]
-            elif call["family"] == "gqa_decode_attn":
-                symbol = f"flagmega_{self.module.entry}_{phase}"
+                    self.native_entries[key] = canonical
+                symbol = self.native_entries[key]
             else:
                 symbol = f"{program['symbol']}_{phase}"
             phase_program = {**program, "symbol": symbol, "num_warps": num_warps,

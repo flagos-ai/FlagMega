@@ -23,11 +23,10 @@ from flagmega.errors import CodegenError
 
 def cooperative_block_context(raw, context, operands, result, *, partial_name="projection_partials",
                               owner="Cooperative FP8 projections"):
-    from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer,
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
+    from flagmega.codegen.triton.renderers.distributed import (
         _canonical_writer_active,
         _exclusive_participation_active,
-        _pointer,
     )
 
     geometry = cooperative_block_geometry(

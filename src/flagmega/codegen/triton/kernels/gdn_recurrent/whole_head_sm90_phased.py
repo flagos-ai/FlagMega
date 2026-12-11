@@ -19,11 +19,12 @@ from .whole_head_sm90_direct import _normalize_qk_exact
 
 
 @triton.jit
-def _projection_partials(weight, head, chunks, lanes, activation):
-    row = weight.to(tl.pointer_type(tl.uint32)) + head * 272
+def _projection_partials(weight, head, chunks, lanes, activation, PROJ_K: tl.constexpr):
+    row = weight.to(tl.pointer_type(tl.uint32)) + head * (PROJ_K // 256 * 34)
+    active = chunks < (PROJ_K // 128)
     block = row + chunks // 2 * 34
-    header = tl.load(block)
-    scales = tl.load(block + 1)
+    header = tl.load(block, active, 0)
+    scales = tl.load(block + 1, active, 0)
     d = header.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
     group = (chunks % 2 * 4)[:, None] + lanes[None, :] // 32
     multiplier = (((scales[:, None] >> (group * 4)) & 15)
@@ -33,7 +34,7 @@ def _projection_partials(weight, head, chunks, lanes, activation):
     # chunk. A shuffle distributes those words to the original FP32 lanes.
     lane = lanes % 32
     packed = tl.load(block[:, None] + (2 + chunks % 2 * 16)[:, None] + lane[None, :],
-                     lane[None, :] < 16, other=0)
+                     (lane[None, :] < 16) & active[:, None], other=0)
     source = lanes[None, :] // 32 * 4 + lane[None, :] % 16 // 4
     shift = (lane[None, :] % 4) * 8 + lane[None, :] // 16 * 4
     code_value = tl.inline_asm_elementwise(
@@ -60,97 +61,108 @@ def _projection_partials(weight, head, chunks, lanes, activation):
 
 
 @triton.jit
-def _ordered_sum(partials, chunks, WARPS: tl.constexpr):
+def _ordered_sum(partials, chunks, WARPS: tl.constexpr, CHUNKS: tl.constexpr):
     if WARPS == 1:
         total = 0.0
-        for i in tl.static_range(16):
+        for i in tl.static_range(CHUNKS):
             total += tl.sum(tl.where(chunks == i, partials, 0.0), 0)
     else:
-        shared = tle.gpu.alloc((16,), tl.float32)
+        shared = tle.gpu.alloc((triton.next_power_of_2(CHUNKS),), tl.float32)
         tl.store(tle.gpu.local_ptr(shared, (chunks,)), partials)
         tl.debug_barrier()
         total = 0.0
-        for i in tl.static_range(16):
+        for i in tl.static_range(CHUNKS):
             total += tl.load(tle.gpu.local_ptr(shared, (i,)))
     return total
 
 
 @triton.jit
 def _prepare_gates(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                   head, WARPS: tl.constexpr, BETA: tl.constexpr, DECAY: tl.constexpr):
+                   head, WARPS: tl.constexpr, BETA: tl.constexpr, DECAY: tl.constexpr,
+                   PROJ_K: tl.constexpr, VALUE_HEADS: tl.constexpr):
+    CHUNKS: tl.constexpr = PROJ_K // 128
+    CHUNK_TILE: tl.constexpr = triton.next_power_of_2(CHUNKS)
     layout: tl.constexpr = tle.gpu.BlockEncoding([1, 1], [1, 32], [WARPS, 1], [1, 0])
-    chunks = tle.gpu.set_layout(tl.arange(0, 16), tle.gpu.SlicedEncoding(1, layout))
+    chunks = tle.gpu.set_layout(tl.arange(0, CHUNK_TILE), tle.gpu.SlicedEncoding(1, layout))
     lanes = tle.gpu.set_layout(tl.arange(0, 128), tle.gpu.SlicedEncoding(0, layout))
-    values = tl.load(projection_input + chunks[:, None] * 128 + lanes[None, :]).reshape(16, 4, 32)
+    active = chunks[:, None] < CHUNKS
+    values = tl.load(projection_input + chunks[:, None] * 128 + lanes[None, :], active, 0).reshape(CHUNK_TILE, 4, 32)
+
     scale = tl.max(tl.abs(values), 2) * (1.0 / 127.0)
     inverse = tl.where(scale > 0.0, tl.div_rn(1.0, scale), 0.0)
     quantized = libdevice.round(values * inverse[:, :, None])
-    activation = (quantized * scale.to(tl.float16).to(tl.float32)[:, :, None]).reshape(16, 128)
+    activation = (quantized * scale.to(tl.float16).to(tl.float32)[:, :, None]).reshape(CHUNK_TILE, 128)
     activation = tle.gpu.set_layout(activation, layout)
     if BETA:
-        beta = _ordered_sum(_projection_partials(b_weight, head, chunks, lanes, activation), chunks, WARPS)
+        beta = _ordered_sum(_projection_partials(b_weight, head, chunks, lanes, activation, PROJ_K), chunks, WARPS, CHUNKS)
         tl.store(gate_scratch + head, tl.sigmoid(beta))
     if DECAY:
-        a = _ordered_sum(_projection_partials(a_weight, head, chunks, lanes, activation), chunks, WARPS)
+        a = _ordered_sum(_projection_partials(a_weight, head, chunks, lanes, activation, PROJ_K), chunks, WARPS, CHUNKS)
         exponent = a + tl.load(dt_bias + head)
         softplus = tl.where(exponent > 20.0, exponent, libdevice.log1p(libdevice.exp(exponent)))
         decay = libdevice.exp(-libdevice.exp(tl.load(a_log + head)) * softplus)
-        tl.store(gate_scratch + 32 + head, decay)
+        tl.store(gate_scratch + VALUE_HEADS + head, decay)
 
 
 @triton.jit
-def _prepare_qk(qkv, qk_norm_scratch, head, EPS: tl.constexpr, WARPS: tl.constexpr):
+def _prepare_qk(qkv, qk_norm_scratch, head, EPS: tl.constexpr, WARPS: tl.constexpr, KEY_HEADS: tl.constexpr, KEY_DIM: tl.constexpr):
     lane_layout: tl.constexpr = tle.gpu.SlicedEncoding(0, tle.gpu.BlockEncoding(
         [1, 1], [1, 32], [WARPS, 1], [1, 0]))
-    lanes = tle.gpu.set_layout(tl.arange(0, 128), lane_layout)
-    idx = head * 128 + lanes
+    lanes = tle.gpu.set_layout(tl.arange(0, KEY_DIM), lane_layout)
+    idx = head * KEY_DIM + lanes
     values = _normalize_qk_exact(tl.load(qkv + idx), EPS)
-    values *= tl.where(head < 16, 128.0 ** -0.5, 1.0)
+    values *= tl.where(head < KEY_HEADS, KEY_DIM ** -0.5, 1.0)
     tl.store(qk_norm_scratch + idx, values)
 
 
 @triton.jit
 def whole_head_sm90_prep_v4(qkv, projection_input, b_weight, a_weight, a_log, dt_bias,
                            qk_norm_scratch, gate_scratch, task, QK_EPS: tl.constexpr,
-                           GRID: tl.constexpr, WARPS: tl.constexpr):
-    if GRID == 32:
-        _prepare_qk(qkv, qk_norm_scratch, task, QK_EPS, WARPS)
+                           GRID: tl.constexpr, WARPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    if GRID == VALUE_HEADS and 2 * KEY_HEADS == VALUE_HEADS:
+        _prepare_qk(qkv, qk_norm_scratch, task, QK_EPS, WARPS, KEY_HEADS, KEY_DIM)
         _prepare_gates(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                       task, WARPS, True, True)
-    elif GRID == 64:
-        if task < 32:
+                       task, WARPS, True, True, PROJ_K, VALUE_HEADS)
+    elif GRID == VALUE_HEADS + 2 * KEY_HEADS:
+        if task < VALUE_HEADS:
             _prepare_gates(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                           task, WARPS, True, True)
+                           task, WARPS, True, True, PROJ_K, VALUE_HEADS)
         else:
-            _prepare_qk(qkv, qk_norm_scratch, task - 32, QK_EPS, WARPS)
+            _prepare_qk(qkv, qk_norm_scratch, task - VALUE_HEADS, QK_EPS, WARPS, KEY_HEADS, KEY_DIM)
     else:
-        tl.static_assert(GRID == 96)
-        if task < 32:
+        tl.static_assert(GRID == 2 * VALUE_HEADS + 2 * KEY_HEADS)
+        if task < VALUE_HEADS:
             _prepare_gates(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                           task, WARPS, True, False)
-        elif task < 64:
+                           task, WARPS, True, False, PROJ_K, VALUE_HEADS)
+        elif task < 2 * VALUE_HEADS:
             _prepare_gates(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                           task - 32, WARPS, False, True)
+                           task - VALUE_HEADS, WARPS, False, True, PROJ_K, VALUE_HEADS)
         else:
-            _prepare_qk(qkv, qk_norm_scratch, task - 64, QK_EPS, WARPS)
+            _prepare_qk(qkv, qk_norm_scratch, task - 2 * VALUE_HEADS, QK_EPS, WARPS, KEY_HEADS, KEY_DIM)
 
 
 @triton.jit
 def whole_head_sm90_core_v4(qkv, qk_norm_scratch, gate_scratch, state, core_scratch, task,
-                           GRID: tl.constexpr, WARPS: tl.constexpr, EVICTION: tl.constexpr = ""):
-    ROWS: tl.constexpr = 4096 // GRID
+                           GRID: tl.constexpr, WARPS: tl.constexpr, EVICTION: tl.constexpr = "",
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    ROWS: tl.constexpr = (VALUE_HEADS * VALUE_DIM) // GRID
     state_layout: tl.constexpr = tle.gpu.BlockEncoding([ROWS // WARPS, 4], [1, 32], [WARPS, 1], [1, 0])
     rows = task * ROWS + tle.gpu.set_layout(tl.arange(0, ROWS), tle.gpu.SlicedEncoding(1, state_layout))
-    keys = tle.gpu.set_layout(tl.arange(0, 128), tle.gpu.SlicedEncoding(0, state_layout))
-    head = task // (GRID // 32)
-    state_ptr = state + rows[:, None] * 128 + keys[None, :]
+    keys = tle.gpu.set_layout(tl.arange(0, KEY_DIM), tle.gpu.SlicedEncoding(0, state_layout))
+    head = task // (GRID // VALUE_HEADS)
+    state_ptr = state + rows[:, None] * KEY_DIM + keys[None, :]
     previous = tl.load(state_ptr, eviction_policy=EVICTION)
-    query_ptr = qk_norm_scratch + (head % 16) * 128 + keys
+    query_ptr = qk_norm_scratch + (head % KEY_HEADS) * KEY_DIM + keys
     query = tl.load(query_ptr)
-    key = tl.load(query_ptr + 2048)
+    key = tl.load(query_ptr + KEY_HEADS * KEY_DIM)
     beta = tl.load(gate_scratch + head)
-    decay = tl.load(gate_scratch + 32 + head)
-    value = tl.load(qkv + 4096 + rows)
+    decay = tl.load(gate_scratch + VALUE_HEADS + head)
+    value = tl.load(qkv + 2 * KEY_HEADS * KEY_DIM + rows)
 
     decayed = previous * decay
     delta = (value - tl.sum(decayed * key[None, :], 1)) * beta
@@ -161,13 +173,16 @@ def whole_head_sm90_core_v4(qkv, qk_norm_scratch, gate_scratch, state, core_scra
 
 @triton.jit
 def whole_head_sm90_norm_v4(core_scratch, z, norm_weight, result, task, EPS: tl.constexpr,
-                           GRID: tl.constexpr, WARPS: tl.constexpr):
-    tl.static_assert(GRID == 32 and WARPS == 1)
+                           GRID: tl.constexpr, WARPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    tl.static_assert(GRID == VALUE_HEADS and WARPS == 1)
     layout: tl.constexpr = tle.gpu.BlockEncoding([4], [32], [1], [0])
-    lane = tle.gpu.set_layout(tl.arange(0, 128), layout)
-    idx = task * 128 + lane
+    lane = tle.gpu.set_layout(tl.arange(0, VALUE_DIM), layout)
+    idx = task * VALUE_DIM + lane
     core = tl.load(core_scratch + idx)
-    rms = tl.rsqrt(tl.sum(core * core, 0) * (1.0 / 128.0) + EPS)
+    rms = tl.rsqrt(tl.sum(core * core, 0) * (1.0 / VALUE_DIM) + EPS)
     weight = tl.load(norm_weight + lane)
     gate = tl.sigmoid(tl.load(z + idx))
     tl.store(result + idx, core * rms * weight * gate)
@@ -458,23 +473,31 @@ def _prepare_gates_v5(projection, b_weight, a_weight, a_log, dt_bias, gate_scrat
 @triton.jit
 def whole_head_sm90_prep_v5(qkv, projection_input, b_weight, a_weight, a_log, dt_bias,
                            qk_norm_scratch, gate_scratch, task, QK_EPS: tl.constexpr,
-                           GRID: tl.constexpr, WARPS: tl.constexpr):
-    tl.static_assert(GRID == 32 or GRID == 64 or GRID == 96)
-    tl.static_assert(WARPS == 4 or (WARPS == 2 and GRID != 96) or (WARPS == 8 and GRID == 64))
-    if GRID == 32:
-        _prepare_qk_v5(qkv, qk_norm_scratch, task, QK_EPS, WARPS)
-        _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch, task, 0, WARPS, 2)
-    elif GRID == 64:
-        if task < 32:
-            _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch, task, 0, WARPS, 2)
-        else:
-            _prepare_qk_v5(qkv, qk_norm_scratch, task - 32, QK_EPS, WARPS)
+                           GRID: tl.constexpr, WARPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    if KEY_HEADS != 16 or VALUE_HEADS != 32 or KEY_DIM != 128 or PROJ_K != 2048:
+        whole_head_sm90_prep_v4(qkv, projection_input, b_weight, a_weight, a_log, dt_bias,
+                               qk_norm_scratch, gate_scratch, task, QK_EPS, GRID, WARPS,
+                               KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
     else:
-        if task < 64:
-            _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
-                              task % 32, task // 32, WARPS, 1)
+        tl.static_assert(GRID == 32 or GRID == 64 or GRID == 96)
+        tl.static_assert(WARPS == 4 or (WARPS == 2 and GRID != 96) or (WARPS == 8 and GRID == 64))
+        if GRID == 32:
+            _prepare_qk_v5(qkv, qk_norm_scratch, task, QK_EPS, WARPS)
+            _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch, task, 0, WARPS, 2)
+        elif GRID == 64:
+            if task < 32:
+                _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch, task, 0, WARPS, 2)
+            else:
+                _prepare_qk_v5(qkv, qk_norm_scratch, task - 32, QK_EPS, WARPS)
         else:
-            _prepare_qk_v5(qkv, qk_norm_scratch, task - 64, QK_EPS, WARPS)
+            if task < 64:
+                _prepare_gates_v5(projection_input, b_weight, a_weight, a_log, dt_bias, gate_scratch,
+                                  task % 32, task // 32, WARPS, 1)
+            else:
+                _prepare_qk_v5(qkv, qk_norm_scratch, task - 64, QK_EPS, WARPS)
 
 
 @triton.jit
@@ -485,8 +508,8 @@ def prep_v5(qkv, projection_input, b_weight, a_weight, a_log, dt_bias, qk_norm_s
 
 
 @triton.jit
-def _sm90_row_layout(task, GRID: tl.constexpr, WARPS: tl.constexpr):
-    ROWS: tl.constexpr = 4096 // GRID
+def _sm90_row_layout(task, GRID: tl.constexpr, WARPS: tl.constexpr, VALUE_HEADS: tl.constexpr, VALUE_DIM: tl.constexpr):
+    ROWS: tl.constexpr = (VALUE_HEADS * VALUE_DIM) // GRID
     ROWS_PER_WARP: tl.constexpr = ROWS // WARPS
     tl.static_assert(ROWS % WARPS == 0)
     tl.static_assert(ROWS_PER_WARP == 1 or ROWS_PER_WARP == 2 or ROWS_PER_WARP == 4)
@@ -499,8 +522,12 @@ def _sm90_row_layout(task, GRID: tl.constexpr, WARPS: tl.constexpr):
 
 @triton.jit
 def whole_head_sm90_state_load_v5(state, task, GRID: tl.constexpr, WARPS: tl.constexpr,
-                                 LOAD_MODIFIER: tl.constexpr):
-    rows, lane = _sm90_row_layout(task, GRID, WARPS)
+                                 LOAD_MODIFIER: tl.constexpr, KEY_DIM: tl.constexpr = 128,
+                                 VALUE_HEADS: tl.constexpr = 32, VALUE_DIM: tl.constexpr = 128):
+    if KEY_DIM != 128:
+        return state, ()
+
+    rows, lane = _sm90_row_layout(task, GRID, WARPS, VALUE_HEADS, VALUE_DIM)
     # The ABI validates full-state slabs and the lane owns four contiguous keys.
     state_ptr = state + rows[:, None] * 128 + lane[None, :] * 4
     return state_ptr, _sm90_load4(state_ptr, LOAD_MODIFIER)
@@ -509,30 +536,38 @@ def whole_head_sm90_state_load_v5(state, task, GRID: tl.constexpr, WARPS: tl.con
 @triton.jit
 def whole_head_sm90_core_v5(qkv, qk_norm_scratch, gate_scratch, core_scratch, state_ptr,
                            previous, task, GRID: tl.constexpr, WARPS: tl.constexpr,
-                           STORE_MODIFIER: tl.constexpr):
-    rows, lane = _sm90_row_layout(task, GRID, WARPS)
-    head = task.to(tl.int32) // (GRID // 32)
-    query_ptr = qk_norm_scratch + head % 16 * 128 + lane * 4
-    q0, q1, q2, q3 = _sm90_load4(query_ptr, ".nc")
-    k0, k1, k2, k3 = _sm90_load4(query_ptr + 2048, ".nc")
-    beta = _sm90_load_nc(gate_scratch + head)
-    decay = _sm90_load_nc(gate_scratch + 32 + head)
-    value = _sm90_load_nc(qkv + 4096 + rows)
-    p0, p1, p2, p3 = previous
-    s0, s1, s2, s3 = p0 * decay, p1 * decay, p2 * decay, p3 * decay
-    k0, k1, k2, k3 = k0[None, :], k1[None, :], k2[None, :], k3[None, :]
-    # Preserve v4's left-to-right register sum before the warp reduction.
-    prediction = tl.sum(((s0 * k0 + s1 * k1) + s2 * k2) + s3 * k3, 1)
-    delta = ((value - prediction) * beta)[:, None]
-    u0, u1, u2, u3 = s0 + delta * k0, s1 + delta * k1, s2 + delta * k2, s3 + delta * k3
-    tl.inline_asm_elementwise(
-        "st.global" + STORE_MODIFIER + ".v4.f32 [$1], {$2, $3, $4, $5};",
-        constraints="=r,l,f,f,f,f", args=[state_ptr.to(tl.uint64), u0, u1, u2, u3],
-        dtype=tl.int32, is_pure=False, pack=1,
-    )
-    output = tl.sum(((u0 * q0[None, :] + u1 * q1[None, :]) + u2 * q2[None, :])
-                    + u3 * q3[None, :], 1)
-    tl.store(core_scratch + rows, output)
+                           STORE_MODIFIER: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    if KEY_DIM != 128:
+        whole_head_sm90_core_v4(qkv, qk_norm_scratch, gate_scratch, state_ptr,
+                                core_scratch, task, GRID, WARPS, "",
+                                KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
+    else:
+        rows, lane = _sm90_row_layout(task, GRID, WARPS, VALUE_HEADS, VALUE_DIM)
+        head = task.to(tl.int32) // (GRID // VALUE_HEADS)
+        query_ptr = qk_norm_scratch + head % KEY_HEADS * KEY_DIM + lane * 4
+        q0, q1, q2, q3 = _sm90_load4(query_ptr, ".nc")
+        k0, k1, k2, k3 = _sm90_load4(query_ptr + KEY_HEADS * KEY_DIM, ".nc")
+        beta = _sm90_load_nc(gate_scratch + head)
+        decay = _sm90_load_nc(gate_scratch + VALUE_HEADS + head)
+        value = _sm90_load_nc(qkv + 2 * KEY_HEADS * KEY_DIM + rows)
+        p0, p1, p2, p3 = previous
+        s0, s1, s2, s3 = p0 * decay, p1 * decay, p2 * decay, p3 * decay
+        k0, k1, k2, k3 = k0[None, :], k1[None, :], k2[None, :], k3[None, :]
+        # Preserve v4's left-to-right register sum before the warp reduction.
+        prediction = tl.sum(((s0 * k0 + s1 * k1) + s2 * k2) + s3 * k3, 1)
+        delta = ((value - prediction) * beta)[:, None]
+        u0, u1, u2, u3 = s0 + delta * k0, s1 + delta * k1, s2 + delta * k2, s3 + delta * k3
+        tl.inline_asm_elementwise(
+            "st.global" + STORE_MODIFIER + ".v4.f32 [$1], {$2, $3, $4, $5};",
+            constraints="=r,l,f,f,f,f", args=[state_ptr.to(tl.uint64), u0, u1, u2, u3],
+            dtype=tl.int32, is_pure=False, pack=1,
+        )
+        output = tl.sum(((u0 * q0[None, :] + u1 * q1[None, :]) + u2 * q2[None, :])
+                        + u3 * q3[None, :], 1)
+        tl.store(core_scratch + rows, output)
 
 
 @triton.jit(do_not_specialize=["layer", "record"])
@@ -567,24 +602,31 @@ def _sm90_sigmoid_v5(value):
 @triton.jit
 def whole_head_sm90_norm_v5(core_scratch, z, norm_weight, result, task, EPS: tl.constexpr,
                            GRID: tl.constexpr, WARPS: tl.constexpr,
-                           CORE_MODIFIER: tl.constexpr = "", Z_MODIFIER: tl.constexpr = ""):
-    tl.static_assert(GRID == 32 and WARPS == 1)
-    layout: tl.constexpr = tle.gpu.BlockEncoding([1], [32], [1], [0])
-    lane = tle.gpu.set_layout(tl.arange(0, 32), layout) * 4
-    idx = task * 128 + lane
-    c0, c1, c2, c3 = _sm90_load4(core_scratch + idx, CORE_MODIFIER)
-    w0, w1, w2, w3 = _sm90_load4(norm_weight + lane, ".nc")
-    z0, z1, z2, z3 = _sm90_load4(z + idx, Z_MODIFIER)
-    rms = tl.rsqrt(tl.sum(((c0 * c0 + c1 * c1) + c2 * c2) + c3 * c3, 0) * (1.0 / 128.0) + EPS)
-    r0 = c0 * rms * w0 * _sm90_sigmoid_v5(z0)
-    r1 = c1 * rms * w1 * _sm90_sigmoid_v5(z1)
-    r2 = c2 * rms * w2 * _sm90_sigmoid_v5(z2)
-    r3 = c3 * rms * w3 * _sm90_sigmoid_v5(z3)
-    tl.inline_asm_elementwise(
-        "st.global.v4.f32 [$1], {$2, $3, $4, $5}; mov.u32 $0, 0;",
-        "=r,l,f,f,f,f", [(result + idx).to(tl.uint64), r0, r1, r2, r3],
-        dtype=tl.int32, is_pure=False, pack=1,
-    )
+                           CORE_MODIFIER: tl.constexpr = "", Z_MODIFIER: tl.constexpr = "",
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    if VALUE_DIM != 128:
+        whole_head_sm90_norm_v4(core_scratch, z, norm_weight, result, task, EPS, GRID, WARPS,
+                                KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
+    else:
+        tl.static_assert(GRID == VALUE_HEADS and WARPS == 1)
+        layout: tl.constexpr = tle.gpu.BlockEncoding([1], [32], [1], [0])
+        lane = tle.gpu.set_layout(tl.arange(0, 32), layout) * 4
+        idx = task * 128 + lane
+        c0, c1, c2, c3 = _sm90_load4(core_scratch + idx, CORE_MODIFIER)
+        w0, w1, w2, w3 = _sm90_load4(norm_weight + lane, ".nc")
+        z0, z1, z2, z3 = _sm90_load4(z + idx, Z_MODIFIER)
+        rms = tl.rsqrt(tl.sum(((c0 * c0 + c1 * c1) + c2 * c2) + c3 * c3, 0) * (1.0 / 128.0) + EPS)
+        r0 = c0 * rms * w0 * _sm90_sigmoid_v5(z0)
+        r1 = c1 * rms * w1 * _sm90_sigmoid_v5(z1)
+        r2 = c2 * rms * w2 * _sm90_sigmoid_v5(z2)
+        r3 = c3 * rms * w3 * _sm90_sigmoid_v5(z3)
+        tl.inline_asm_elementwise(
+            "st.global.v4.f32 [$1], {$2, $3, $4, $5}; mov.u32 $0, 0;",
+            "=r,l,f,f,f,f", [(result + idx).to(tl.uint64), r0, r1, r2, r3],
+            dtype=tl.int32, is_pure=False, pack=1,
+        )
 
 
 @triton.jit

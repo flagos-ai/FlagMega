@@ -146,9 +146,9 @@ class TritonImplementation:
         if node.op != "nn.gdn_recurrent_core":
             return False
         if self.facts.get("packed_head_projection") is True:
-            from flagmega.targets.nvidia.gdn import matches_sm90_direct
+            from flagmega.targets.nvidia.gdn import matches_sm90_direct_kernel
 
-            return matches_sm90_direct(node, module)
+            return matches_sm90_direct_kernel(node, module, self)
         from flagmega.codegen.triton.candidates.gdn_head_cta import matches_task_domain
 
         return matches_task_domain(node, module)
@@ -168,6 +168,8 @@ class TritonImplementation:
             return None
         if self.family == "gdn_recurrent" and self.facts.get("whole_head_cta") is True:
             tasks = self.facts.get("tasks_per_owner", semantic_attrs.get("num_value_heads"))
+            if self.facts.get("packed_head_projection"):
+                tasks *= semantic_attrs["value_head_dim"] // params["tile_state"][1]
             if not tasks:
                 return None
             geometry = tasks, params["num_warps"]
@@ -217,6 +219,12 @@ class TritonImplementation:
             if split is None:
                 return None
             geometry, kind = (split.combine_grid, params["num_warps"]), "gqa_split_kv"
+        elif self.family == "fp32_router_logits":
+            result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+            if not isinstance(result, TensorType) or result.rank != 2 or not result.shape[1].is_fixed:
+                return None
+            geometry = result.shape[1].fixed_value, params["num_warps"]
+            kind = "router_logits"
         elif self.family == "q6_k_q8_1_prepare":
             geometry = semantic_attrs["k"] // 128, params["num_warps"]
             kind = "q8_prepare"

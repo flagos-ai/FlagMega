@@ -22,6 +22,7 @@ from math import prod
 
 import numpy as np
 
+from flagmega.codegen.safe_expr import parse_arithmetic_expr
 from flagmega.codegen.triton.function_pool_abi import (
     CALL_RECORD,
     OFFSET_TABLE,
@@ -165,17 +166,12 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
     if not hierarchy or len(levels) != len(hierarchy):
         return None
     extents = tuple(extent if level == "b" else 1 for extent, level in zip(hierarchy, levels))
-    weight_offset = str(call["weight_offset"])
-    for array, scalar in (("dense_global_k[None, :]", "__k"), ("dense_global_n[:, None]", "__n")):
-        weight_offset = weight_offset.replace(array, scalar)
-    if "[" in weight_offset:
-        return None
-    k_code = compile(str(call["global_k"]), "<split-K global K>", "eval")
-    n_code = compile(str(call["global_n"]), "<split-K global N>", "eval")
-    w_code = compile(weight_offset, "<split-K weight offset>", "eval")
+    k_expr = parse_arithmetic_expr(str(call["global_k"]), allow_broadcast_subscript=True)
+    n_expr = parse_arithmetic_expr(str(call["global_n"]), allow_broadcast_subscript=True)
+    weight_expr = parse_arithmetic_expr(str(call["weight_offset"]), allow_broadcast_subscript=True)
 
     def shard_names(owner):
-        names = {"__builtins__": {}}
+        names = {}
         linear = 0
         for axis, value in enumerate(owner):
             names[f"shard_coord{axis}"] = value
@@ -185,19 +181,19 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
         names["shard_index"] = linear
         return names
 
-    def mapping(code, owner, local_name, capacity):
-        value = eval(code, shard_names(owner), {local_name: np.arange(capacity, dtype=np.int64)})
+    def mapping(expression, owner, local_name, capacity):
+        value = expression.evaluate({**shard_names(owner), local_name: np.arange(capacity, dtype=np.int64)})
         return np.broadcast_to(np.asarray(value, dtype=np.int64), (capacity,))
 
     def weight_offsets(k, n):
-        return np.asarray(eval(w_code, {"__builtins__": {}}, {"__k": k, "__n": n}), dtype=np.int64)
+        return np.asarray(weight_expr.evaluate({"dense_global_k": k, "dense_global_n": n}), dtype=np.int64)
 
     def with_axis(owner, axis, value):
         return owner[:axis] + (value,) + owner[axis + 1:]
 
     owners = list(itertools.product(*(range(extent) for extent in extents)))
-    k_of = {owner: mapping(k_code, owner, "dense_local_k_offsets", k_capacity) for owner in owners}
-    n_of = {owner: mapping(n_code, owner, "dense_local_n_offsets", n_capacity) for owner in owners}
+    k_of = {owner: mapping(k_expr, owner, "dense_local_k_offsets", k_capacity) for owner in owners}
+    n_of = {owner: mapping(n_expr, owner, "dense_local_n_offsets", n_capacity) for owner in owners}
 
     # Owners reading the same K slice share every weight tile: they form a row,
     # indexed by the row axes; the remaining (rank) axes order its members.

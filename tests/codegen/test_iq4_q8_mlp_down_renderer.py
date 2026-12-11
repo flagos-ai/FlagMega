@@ -29,10 +29,9 @@ def binding(name, dtype, shape, storage="workspace"):
     return dict(formal=name,buffers=[dict(abi=abi,actual=name,runtime_argument=name)])
 
 
-def raw_call(family, dtype="bfloat16", rows=1):
+def raw_call(family, dtype="bfloat16", rows=1, *, k=down.K, n=down.N):
     variants = down.VARIANTS if rows == 1 else down.MULTIROW_VARIANTS
     impl = next(i for i in down.implementations() if i.variant == variants[family])
-    k,n = down.K,down.N
     attrs = dict(graph_schema=accepted.GRAPH_SCHEMA,plan_hash=accepted.PLAN_SHA256,
                  numerical_profile="H003-N-v2",numerical_profile_hash=accepted.NUMERICAL_SUBJECT_SHA256,
                  native_interface=accepted.NATIVE_INTERFACE,q8_abi=accepted.Q8_ABI,
@@ -51,7 +50,30 @@ def raw_call(family, dtype="bfloat16", rows=1):
         outputs = [binding("result",dtype,(rows,n))]
     return dict(family=family,variant=impl.variant,semantic_attrs=attrs,inputs=inputs,
                 outputs=outputs,execution_kind="local_shard",facts=dict(impl.facts),
-                parameters=down.parameters(family, rows=rows))
+                parameters=down.parameters(family, rows=rows, k=k, n=n))
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_large_mlp_down_weight_offsets(rows):
+    from flagmega.codegen.triton import iq4_q8_mlp_down_kernels as kernels
+
+    k, n = 1 << 20, 1 << 15
+    assert (n - 1) * (k // 256 * 17) > (1 << 31) - 1
+    raw = raw_call("iq4_q8_projection", rows=rows, k=k, n=n)
+    call = down.materialize(raw)
+    context = dict(call, family=raw["family"], variant=raw["variant"], symbol="kernel",
+                   signature="q8, weight, result")
+    source = TritonTemplateRegistry().render_kernel(
+        KernelTemplateSpec(raw["family"], raw["variant"], "nvidia", "sm120"), {"render_calls": [context]},
+    ).source
+    assert f"N={n}, K={k}" in source
+    assert call["jit_entry"] in source
+    kernel = getattr(kernels, call["jit_entry"])
+    if rows == 1:
+        assert "_group(W,Q,row," in kernel.src
+        assert "row.to(tl.int64)" in kernels._group.src
+    else:
+        assert "row.to(tl.int64) * STRIDE" in kernel.src
 
 
 @pytest.mark.parametrize("family", down.VARIANTS)

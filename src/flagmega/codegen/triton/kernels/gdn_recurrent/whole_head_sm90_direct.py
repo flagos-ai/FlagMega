@@ -110,8 +110,8 @@ def _gates(projection, b, a, a_log, bias, head, WARPS: tl.constexpr):
 
 
 @triton.jit
-def _decode_projection_chunk(weight, head, k):
-    base = head * 1088 + k // 256 * 136
+def _decode_projection_chunk(weight, head, k, PROJ_K: tl.constexpr):
+    base = head * (PROJ_K // 256 * 136) + k // 256 * 136
     inside = k % 256
     group = inside // 32
     lane = inside % 32
@@ -141,7 +141,7 @@ def _decode_projection_chunk(weight, head, k):
 
 
 @triton.jit
-def _gates_ordered(projection, b, a, a_log, bias, head, WARPS: tl.constexpr):
+def _gates_ordered(projection, b, a, a_log, bias, head, WARPS: tl.constexpr, PROJ_K: tl.constexpr = 2048):
     # The FP32 reference accumulates sequential 128-element chunk sums.
     # Replicate this reduction per warp to preserve the chunk boundaries
     # without sharing intermediate gate values across warps.
@@ -150,7 +150,7 @@ def _gates_ordered(projection, b, a, a_log, bias, head, WARPS: tl.constexpr):
     lanes = tle.gpu.set_layout(tl.arange(0, 128), lane_layout)
     beta_input = 0.0
     decay_input = 0.0
-    for start in range(0, 2048, 128):
+    for start in range(0, PROJ_K, 128):
         k = start + lanes
         values = tl.load(projection + k).reshape(4, 32)
         scale = tl.max(tl.abs(values), 1) * (1.0 / 127.0)
@@ -158,8 +158,8 @@ def _gates_ordered(projection, b, a, a_log, bias, head, WARPS: tl.constexpr):
         rounded = libdevice.round(values * inv_divisor[:, None])
         dequant = (rounded * scale.to(tl.float16).to(tl.float32)[:, None]).reshape(128)
         dequant = tle.gpu.set_layout(dequant, lane_layout)
-        beta_input += tl.sum(_decode_projection_chunk(b, head, k) * dequant, 0)
-        decay_input += tl.sum(_decode_projection_chunk(a, head, k) * dequant, 0)
+        beta_input += tl.sum(_decode_projection_chunk(b, head, k, PROJ_K) * dequant, 0)
+        decay_input += tl.sum(_decode_projection_chunk(a, head, k, PROJ_K) * dequant, 0)
     exponent = decay_input + tl.load(bias + head)
     softplus = tl.where(exponent > 20.0, exponent, libdevice.log1p(libdevice.exp(exponent)))
     return tl.sigmoid(beta_input), libdevice.exp(-libdevice.exp(tl.load(a_log + head)) * softplus)
@@ -208,25 +208,28 @@ def _normalize_qk_exact(values, EPS: tl.constexpr):
 
 @triton.jit
 def _recur(qkv, projection, b, a, a_log, bias, state, head, first,
-           ROWS: tl.constexpr, WARPS: tl.constexpr, QK_EPS: tl.constexpr, V3: tl.constexpr = False):
+           ROWS: tl.constexpr, WARPS: tl.constexpr, QK_EPS: tl.constexpr, V3: tl.constexpr = False,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
     state_layout: tl.constexpr = tle.gpu.BlockEncoding([ROWS // WARPS, 4], [1, 32], [WARPS, 1], [1, 0])
     rows = tle.gpu.set_layout(tl.arange(0, ROWS), tle.gpu.SlicedEncoding(1, state_layout))
-    keys = tle.gpu.set_layout(tl.arange(0, 128), tle.gpu.SlicedEncoding(0, state_layout))
-    state_ptr = state + (first + rows[:, None]) * 128 + keys[None, :]
+    keys = tle.gpu.set_layout(tl.arange(0, KEY_DIM), tle.gpu.SlicedEncoding(0, state_layout))
+    state_ptr = state + (first + rows[:, None]) * KEY_DIM + keys[None, :]
     if V3:
         old_state = tl.load(state_ptr)
-    query_ptr = qkv + head % 16 * 128 + keys
+    query_ptr = qkv + head % KEY_HEADS * KEY_DIM + keys
     query = tl.load(query_ptr)
-    key = tl.load(query_ptr + 2048)
-    value = tl.load(qkv + 4096 + first + rows)
-    if V3:
-        query = _normalize_qk_exact(query, QK_EPS) * (128.0 ** -0.5)
+    key = tl.load(query_ptr + KEY_HEADS * KEY_DIM)
+    value = tl.load(qkv + 2 * KEY_HEADS * KEY_DIM + first + rows)
+    if V3 or KEY_DIM != 128:
+        query = _normalize_qk_exact(query, QK_EPS) * (KEY_DIM ** -0.5)
         key = _normalize_qk_exact(key, QK_EPS)
     else:
-        query = _normalize_qk(query, QK_EPS) * (128.0 ** -0.5)
+        query = _normalize_qk(query, QK_EPS) * (KEY_DIM ** -0.5)
         key = _normalize_qk(key, QK_EPS)
-    if V3:
-        beta, decay = _gates_ordered(projection, b, a, a_log, bias, head, WARPS)
+    if V3 or PROJ_K != 2048:
+        beta, decay = _gates_ordered(projection, b, a, a_log, bias, head, WARPS, PROJ_K)
     else:
         beta, decay = _gates(projection, b, a, a_log, bias, head, WARPS)
     if not V3:
@@ -240,20 +243,27 @@ def _recur(qkv, projection, b, a, a_log, bias, state, head, first,
 
 @triton.jit
 def whole_head_sm90_direct32(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-                             head, QK_EPS: tl.constexpr, EPS: tl.constexpr):
-    first = head * 128
-    rows, values = _recur(qkv, projection, b, a, a_log, bias, state, head, first, 128, 8, QK_EPS)
-    inv_rms = tl.rsqrt(tl.sum(values * values, 0) / 128.0 + EPS)
+                             head, QK_EPS: tl.constexpr, EPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    first = head * VALUE_DIM
+    rows, values = _recur(qkv, projection, b, a, a_log, bias, state, head, first, VALUE_DIM, 8, QK_EPS, False, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
+    inv_rms = tl.rsqrt(tl.sum(values * values, 0) / VALUE_DIM + EPS)
     offsets = first + rows
     tl.store(result + offsets, values * inv_rms * tl.load(norm + rows) * tl.sigmoid(tl.load(z + offsets)))
 
 
 @triton.jit
 def whole_head_sm90_direct128(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-                              core, partial_ss, arrival, task, QK_EPS: tl.constexpr, EPS: tl.constexpr):
-    head = task // 4
+                              core, partial_ss, arrival, task, QK_EPS: tl.constexpr, EPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    SLICES: tl.constexpr = VALUE_DIM // 32
+    head = task // SLICES
     first = task * 32
-    rows, values = _recur(qkv, projection, b, a, a_log, bias, state, head, first, 32, 4, QK_EPS)
+    rows, values = _recur(qkv, projection, b, a, a_log, bias, state, head, first, 32, 4, QK_EPS, False, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
     tl.store(core + first + rows, values)
     ss = tl.sum(values * values, 0)
     tl.store(partial_ss + task, ss)
@@ -262,29 +272,35 @@ def whole_head_sm90_direct128(qkv, z, projection, b, a, a_log, bias, norm, state
     # protects the reset from the following invocation.
     tl.debug_barrier()
     old = tl.atomic_add(arrival + head, 1, sem="acq_rel", scope="gpu")
-    if old == 3:
+    if old == SLICES - 1:
         tl.store(arrival + head, 0)
-        slices = tl.arange(0, 4)
-        ss = tl.sum(tl.load(partial_ss + head * 4 + slices, cache_modifier=".cg"), 0)
-        inv_rms = tl.rsqrt(ss / 128.0 + EPS)
-        columns = tl.arange(0, 128)
-        offsets = head * 128 + columns
+        slices = tl.arange(0, SLICES)
+        ss = tl.sum(tl.load(partial_ss + head * SLICES + slices, cache_modifier=".cg"), 0)
+        inv_rms = tl.rsqrt(ss / VALUE_DIM + EPS)
+        columns = tl.arange(0, VALUE_DIM)
+        offsets = head * VALUE_DIM + columns
         full_values = tl.load(core + offsets, cache_modifier=".cg")
         tl.store(result + offsets, full_values * inv_rms * tl.load(norm + columns) * tl.sigmoid(tl.load(z + offsets)))
 
 
 @triton.jit
 def direct32(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-             QK_EPS: tl.constexpr, EPS: tl.constexpr):
+             QK_EPS: tl.constexpr, EPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
     whole_head_sm90_direct32(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-                             tl.program_id(0), QK_EPS, EPS)
+                             tl.program_id(0), QK_EPS, EPS, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
 
 
 @triton.jit
 def direct128(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-              core, partial_ss, arrival, QK_EPS: tl.constexpr, EPS: tl.constexpr):
+              core, partial_ss, arrival, QK_EPS: tl.constexpr, EPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
     whole_head_sm90_direct128(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-                              core, partial_ss, arrival, tl.program_id(0), QK_EPS, EPS)
+                              core, partial_ss, arrival, tl.program_id(0), QK_EPS, EPS, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
 
 
 @triton.jit
@@ -380,15 +396,35 @@ _EPILOGUE_PTX = tl.constexpr("""
 
 
 @triton.jit
+def _finish_head_generic(core, partial_ss, arrival, norm, z, result, head,
+                         SLICES: tl.constexpr, WARPS: tl.constexpr, EPS: tl.constexpr,
+                         VALUE_DIM: tl.constexpr):
+    tl.debug_barrier()
+    old = tl.atomic_add(arrival + head, 1, sem="acq_rel", scope="gpu")
+    if old == SLICES - 1:
+        parts = tl.arange(0, SLICES * WARPS)
+        ss = tl.sum(tl.load(partial_ss + head * (SLICES * WARPS) + parts, cache_modifier=".cg"), 0)
+        inv_rms = tl.rsqrt(ss / VALUE_DIM + EPS)
+        columns = tl.arange(0, VALUE_DIM)
+        offsets = head * VALUE_DIM + columns
+        values = tl.load(core + offsets, cache_modifier=".cg")
+        tl.store(result + offsets, values * inv_rms * tl.load(norm + columns) * tl.sigmoid(tl.load(z + offsets)))
+        tl.store(arrival + head, 0)
+
+
+@triton.jit
 def whole_head_sm90_direct_v3(qkv, z, projection, b, a, a_log, bias, norm, state, result,
                               core, partial_ss, arrival, task, QK_EPS: tl.constexpr, EPS: tl.constexpr,
-                              GRID: tl.constexpr, WARPS: tl.constexpr):
-    ROWS: tl.constexpr = 4096 // GRID
-    SLICES: tl.constexpr = GRID // 32
+                              GRID: tl.constexpr, WARPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
+    ROWS: tl.constexpr = (VALUE_HEADS * VALUE_DIM) // GRID
+    SLICES: tl.constexpr = GRID // VALUE_HEADS
     head = task // SLICES
     first = task * ROWS
     rows, values = _recur(qkv, projection, b, a, a_log, bias, state, head, first,
-                           ROWS, WARPS, QK_EPS, True)
+                           ROWS, WARPS, QK_EPS, True, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
     tl.store(core + first + rows, values)
 
     if WARPS == 1:
@@ -400,12 +436,18 @@ def whole_head_sm90_direct_v3(qkv, z, projection, b, a, a_log, bias, norm, state
         warp_ss = tl.sum(squared, 1)
         warp = tle.gpu.set_layout(tl.arange(0, WARPS), tle.gpu.SlicedEncoding(1, partial_layout))
         tl.store(partial_ss + task * WARPS + warp, warp_ss)
-    _finish_head(core, partial_ss, arrival, norm, z, result, head, SLICES, WARPS, EPS)
+    if VALUE_DIM == 128:
+        _finish_head(core, partial_ss, arrival, norm, z, result, head, SLICES, WARPS, EPS)
+    else:
+        _finish_head_generic(core, partial_ss, arrival, norm, z, result, head, SLICES, WARPS, EPS, VALUE_DIM)
 
 
 @triton.jit
 def direct_v3(qkv, z, projection, b, a, a_log, bias, norm, state, result,
               core, partial_ss, arrival, QK_EPS: tl.constexpr, EPS: tl.constexpr,
-              GRID: tl.constexpr, WARPS: tl.constexpr):
+              GRID: tl.constexpr, WARPS: tl.constexpr,
+                              KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
+                              KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
+                              PROJ_K: tl.constexpr = 2048):
     whole_head_sm90_direct_v3(qkv, z, projection, b, a, a_log, bias, norm, state, result,
-                              core, partial_ss, arrival, tl.program_id(0), QK_EPS, EPS, GRID, WARPS)
+                              core, partial_ss, arrival, tl.program_id(0), QK_EPS, EPS, GRID, WARPS, KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)

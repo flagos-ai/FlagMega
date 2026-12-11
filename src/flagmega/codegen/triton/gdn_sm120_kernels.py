@@ -248,7 +248,10 @@ def _gate_values(a, b, dt, factor, DTYPE: tl.constexpr, A_IS_LOG: tl.constexpr,
 
 @triton.jit
 def _ab_exchange(a_sums, b_sums, warp, lane, ROWS: tl.constexpr, LAYOUT: tl.constexpr):
-    shared = gpu.alloc((ROWS * 8,), tl.float32, layout=None, nv_mma_shared_layout=False, alignment_bytes=16)
+    # The exchange addresses only live rows. The shared layout requires a
+    # power-of-two allocation even for non-power-of-two decode chunks.
+    shared = gpu.alloc((triton.next_power_of_2(ROWS * 8),), tl.float32,
+                       layout=None, nv_mma_shared_layout=False, alignment_bytes=16)
     # Interleave logical warps 0, 2, 1, 3 to match the original XOR-2 then XOR-1 tree.
     slot = ((warp & 1) * 2 + warp // 2) * 2
     for m in tl.static_range(ROWS):
@@ -291,9 +294,10 @@ def _read_ab_exchange(shared, lane, ROWS: tl.constexpr, NW: tl.constexpr):
 def _ab_gates(x, wa, wb, dt, decay, beta, gate, head, USE_Q8_1: tl.constexpr,
               A_IS_LOG: tl.constexpr, ROUND_PROJECTIONS: tl.constexpr,
               ROUND_BETA: tl.constexpr, ROWS: tl.constexpr = 1,
-              NW: tl.constexpr = 4, OPTIMIZED: tl.constexpr = False):
+              NW: tl.constexpr = 4, OPTIMIZED: tl.constexpr = False,
+              HIDDEN_K: tl.constexpr = 5120, NUM_VALUE_HEADS: tl.constexpr = 48):
     layout: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [NW, 1], [1, 0])
-    vector: tl.constexpr = OPTIMIZED and not USE_Q8_1
+    vector: tl.constexpr = OPTIMIZED and not USE_Q8_1 and ROWS <= 32
     warp, lane = _warp_lanes(4, layout)
     zero = gpu.set_layout(tl.full((4, 32), 0., tl.float32), layout)
     a_sums = ()
@@ -301,17 +305,20 @@ def _ab_gates(x, wa, wb, dt, decay, beta, gate, head, USE_Q8_1: tl.constexpr,
     for _ in tl.static_range(ROWS):
         a_sums += (zero,)
         b_sums += (zero,)
-    for batch in range(5):
+    BLOCKS: tl.constexpr = HIDDEN_K // 256
+    for batch in range((BLOCKS + 3) // 4):
         block = 4 * batch + warp
+        if BLOCKS % 4:
+            block = tl.minimum(block, BLOCKS - 1)
         i = block * 256 + (lane // 4) * 32 + (lane % 4) * 4
-        offset = (head * 20 + block) * 34
+        offset = (head * BLOCKS + block) * 34
         a0, a1, da = _iq4_packet(wa, offset, lane, vector)
         b0, b1, db = _iq4_packet(wb, offset, lane, vector)
         if not USE_Q8_1:
             fa0, fa1 = _unpack_bytes(a0), _unpack_bytes(a1)
             fb0, fb1 = _unpack_bytes(b0), _unpack_bytes(b1)
         for m in tl.static_range(ROWS):
-            x_m = x + m * 5120
+            x_m = x + m * HIDDEN_K
             x_low = _load_gate_input(x_m, i, vector)
             x_high = _load_gate_input(x_m, i + 16, vector)
             if USE_Q8_1:
@@ -334,6 +341,10 @@ def _ab_gates(x, wa, wb, dt, decay, beta, gate, head, USE_Q8_1: tl.constexpr,
             else:
                 a_dot = _batched_byte_dot(fa0, x_low) + _batched_byte_dot(fa1, x_high)
                 b_dot = _batched_byte_dot(fb0, x_low) + _batched_byte_dot(fb1, x_high)
+            if BLOCKS % 4:
+                valid = 4 * batch + warp < BLOCKS
+                a_dot = tl.where(valid, a_dot, 0.0)
+                b_dot = tl.where(valid, b_dot, 0.0)
             a_sums = a_sums[:m] + (tl.fma(a_dot, da, a_sums[m]),) + a_sums[m + 1:]
             b_sums = b_sums[:m] + (tl.fma(b_dot, db, b_sums[m]),) + b_sums[m + 1:]
     if vector:
@@ -351,8 +362,8 @@ def _ab_gates(x, wa, wb, dt, decay, beta, gate, head, USE_Q8_1: tl.constexpr,
                 factor = -libdevice.exp(factor)
             rate, gate_value = _gate_values(a, b, dt_h, factor, x.dtype.element_ty, A_IS_LOG,
                                             ROUND_PROJECTIONS, ROUND_BETA)
-            tl.store(beta + row * 48 + head, rate, active, eviction_policy="evict_last")
-            tl.store(gate + row * 48 + head, gate_value, active, eviction_policy="evict_last")
+            tl.store(beta + row * NUM_VALUE_HEADS + head, rate, active, eviction_policy="evict_last")
+            tl.store(gate + row * NUM_VALUE_HEADS + head, gate_value, active, eviction_policy="evict_last")
     else:
         dt_h = tl.load(dt + head).to(tl.float32)
         factor = tl.load(decay + head).to(tl.float32)
@@ -363,8 +374,8 @@ def _ab_gates(x, wa, wb, dt, decay, beta, gate, head, USE_Q8_1: tl.constexpr,
             b = tl.sum(tl.sum(b_sums[m], 1), 0)
             rate, gate_value = _gate_values(a, b, dt_h, factor, x.dtype.element_ty, A_IS_LOG,
                                             ROUND_PROJECTIONS, ROUND_BETA)
-            tl.store(beta + m * 48 + head, rate, eviction_policy="evict_last")
-            tl.store(gate + m * 48 + head, gate_value, eviction_policy="evict_last")
+            tl.store(beta + m * NUM_VALUE_HEADS + head, rate, eviction_policy="evict_last")
+            tl.store(gate + m * NUM_VALUE_HEADS + head, gate_value, eviction_policy="evict_last")
 
 
 @triton.jit
@@ -443,23 +454,25 @@ def _recurrent_delta_step(old, key, value, gate, beta):
 
 @triton.jit
 def _state_update(conv, beta, gate, state, head, TILE_V: tl.constexpr,
-                  NUM_WARPS: tl.constexpr, PRESCALE_Q: tl.constexpr, TILED_HEADS: tl.constexpr, state_out=None):
+                  NUM_WARPS: tl.constexpr, PRESCALE_Q: tl.constexpr, TILED_HEADS: tl.constexpr, state_out=None,
+                  NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48,
+                       KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128):
     start = tl.program_id(1) * TILE_V
-    q_head = head % 16 if TILED_HEADS else head // 3
+    q_head = head % NUM_KEY_HEADS if TILED_HEADS else head // (NUM_VALUE_HEADS // NUM_KEY_HEADS)
     layout: tl.constexpr = gpu.BlockEncoding([1, 4], [1, 32], [NUM_WARPS, 1], [1, 0])
-    k = gpu.set_layout(tl.arange(0, 128), gpu.SlicedEncoding(0, layout))
+    k = gpu.set_layout(tl.arange(0, KEY_DIM), gpu.SlicedEncoding(0, layout))
     row = gpu.set_layout(start + tl.arange(0, TILE_V), gpu.SlicedEncoding(1, layout))
-    qv = tl.load(conv + q_head * 128 + k, eviction_policy="evict_last").to(tl.float32)
-    kv = tl.load(conv + (q_head + 16) * 128 + k, eviction_policy="evict_last").to(tl.float32)
+    qv = tl.load(conv + q_head * KEY_DIM + k, eviction_policy="evict_last").to(tl.float32)
+    kv = tl.load(conv + (q_head + NUM_KEY_HEADS) * KEY_DIM + k, eviction_policy="evict_last").to(tl.float32)
     if not PRESCALE_Q:
-        qv *= 0.08838834764831845
+        qv *= (KEY_DIM ** -0.5)
     g = tl.load(gate + head)
     b = tl.load(beta + head)
-    offset = (head * 128 + row[:, None]) * 128 + k[None, :]
+    offset = (head * VALUE_DIM + row[:, None]) * KEY_DIM + k[None, :]
     old = tl.load(state + offset, eviction_policy="evict_first")
     # The reduction axis belongs to one warp. Triton lowers both sums to
     # lane-local adds and warp shuffles under this layout.
-    value = tl.load(conv + (32 + head) * 128 + row).to(tl.float32)
+    value = tl.load(conv + 2 * NUM_KEY_HEADS * KEY_DIM + head * VALUE_DIM + row).to(tl.float32)
     new = _recurrent_delta_step(old, kv, value, g, b)
     state_out = state if state_out is None else state_out
     tl.store(state_out + offset, new, eviction_policy="evict_first")
@@ -468,35 +481,40 @@ def _state_update(conv, beta, gate, state, head, TILE_V: tl.constexpr,
 
 
 @triton.jit
-def _state_head_tile(TILE_V: tl.constexpr, HEAD_CONTIGUOUS: tl.constexpr):
+def _state_head_tile(TILE_V: tl.constexpr, HEAD_CONTIGUOUS: tl.constexpr,
+                     NUM_VALUE_HEADS: tl.constexpr = 48, VALUE_DIM: tl.constexpr = 128):
     if HEAD_CONTIGUOUS:
-        tiles: tl.constexpr = 128 // TILE_V
-        linear = tl.program_id(1) * 48 + tl.program_id(0)
+        tiles: tl.constexpr = VALUE_DIM // TILE_V
+        linear = tl.program_id(1) * NUM_VALUE_HEADS + tl.program_id(0)
         return linear // tiles, linear % tiles
     return tl.program_id(0), tl.program_id(1)
 
 
 @triton.jit
-def _state_prefix_step(conv, beta, gate, s, head, q_head, k, row, m):
-    conv_m = conv + m * 10240
-    kv = tl.load(conv_m + (q_head + 16) * 128 + k, eviction_policy="evict_last").to(tl.float32)
-    g = tl.load(gate + m * 48 + head)
-    b = tl.load(beta + m * 48 + head)
-    value = tl.load(conv_m + (32 + head) * 128 + row).to(tl.float32)
+def _state_prefix_step(conv, beta, gate, s, head, q_head, k, row, m,
+                       NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48,
+                       KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128, CONV_CHANNELS: tl.constexpr = 10240):
+    conv_m = conv + m * CONV_CHANNELS
+    kv = tl.load(conv_m + (q_head + NUM_KEY_HEADS) * KEY_DIM + k, eviction_policy="evict_last").to(tl.float32)
+    g = tl.load(gate + m * NUM_VALUE_HEADS + head)
+    b = tl.load(beta + m * NUM_VALUE_HEADS + head)
+    value = tl.load(conv_m + 2 * NUM_KEY_HEADS * KEY_DIM + head * VALUE_DIM + row).to(tl.float32)
     return _recurrent_delta_step(s, kv, value, g, b)
 
 
 @triton.jit
 def _state_step(conv, beta, gate, scratch, s, head, q_head, k, row, m,
-                dtype: tl.constexpr, PRESCALE_Q: tl.constexpr, ROUND_CORE: tl.constexpr):
-    qv = tl.load(conv + m * 10240 + q_head * 128 + k, eviction_policy="evict_last").to(tl.float32)
+                dtype: tl.constexpr, PRESCALE_Q: tl.constexpr, ROUND_CORE: tl.constexpr,
+                NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48,
+                       KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128, CONV_CHANNELS: tl.constexpr = 10240):
+    qv = tl.load(conv + m * CONV_CHANNELS + q_head * KEY_DIM + k, eviction_policy="evict_last").to(tl.float32)
     if not PRESCALE_Q:
-        qv *= 0.08838834764831845
-    s = _state_prefix_step(conv, beta, gate, s, head, q_head, k, row, m)
+        qv *= (KEY_DIM ** -0.5)
+    s = _state_prefix_step(conv, beta, gate, s, head, q_head, k, row, m, NUM_KEY_HEADS, NUM_VALUE_HEADS, KEY_DIM, VALUE_DIM, CONV_CHANNELS)
     core = tl.sum(s * qv[None, :], 1)
     if ROUND_CORE:
         core = core.to(dtype).to(tl.float32)
-    tl.store(scratch + (m * 48 + head) * 128 + row, core, cache_modifier=".cg")
+    tl.store(scratch + (m * NUM_VALUE_HEADS + head) * VALUE_DIM + row, core, cache_modifier=".cg")
     return s
 
 
@@ -504,21 +522,23 @@ def _state_step(conv, beta, gate, scratch, s, head, q_head, k, row, m,
 def _state_update_rows(conv, beta, gate, state, scratch, head, v_tile, dtype: tl.constexpr,
                        TILE_V: tl.constexpr, NUM_WARPS: tl.constexpr, PRESCALE_Q: tl.constexpr,
                        TILED_HEADS: tl.constexpr, ROUND_CORE: tl.constexpr, ROWS: tl.constexpr,
-                       UNROLL_M: tl.constexpr, state_out=None):
-    q_head = head % 16 if TILED_HEADS else head // 3
+                       UNROLL_M: tl.constexpr, state_out=None,
+                       NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48,
+                       KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128, CONV_CHANNELS: tl.constexpr = 10240):
+    q_head = head % NUM_KEY_HEADS if TILED_HEADS else head // (NUM_VALUE_HEADS // NUM_KEY_HEADS)
     layout: tl.constexpr = gpu.BlockEncoding([1, 4], [1, 32], [NUM_WARPS, 1], [1, 0])
-    k = gpu.set_layout(tl.arange(0, 128), gpu.SlicedEncoding(0, layout))
+    k = gpu.set_layout(tl.arange(0, KEY_DIM), gpu.SlicedEncoding(0, layout))
     row = gpu.set_layout(v_tile * TILE_V + tl.arange(0, TILE_V), gpu.SlicedEncoding(1, layout))
-    offset = (head * 128 + row[:, None]) * 128 + k[None, :]
+    offset = (head * VALUE_DIM + row[:, None]) * KEY_DIM + k[None, :]
     s = tl.load(state + offset, eviction_policy="evict_first")
     if UNROLL_M:
         for m in tl.static_range(ROWS):
             s = _state_step(conv, beta, gate, scratch, s, head, q_head, k, row, m,
-                            dtype, PRESCALE_Q, ROUND_CORE)
+                            dtype, PRESCALE_Q, ROUND_CORE, NUM_KEY_HEADS, NUM_VALUE_HEADS, KEY_DIM, VALUE_DIM, CONV_CHANNELS)
     else:
         for m in tl.range(ROWS, loop_unroll_factor=1):
             s = _state_step(conv, beta, gate, scratch, s, head, q_head, k, row, m,
-                            dtype, PRESCALE_Q, ROUND_CORE)
+                            dtype, PRESCALE_Q, ROUND_CORE, NUM_KEY_HEADS, NUM_VALUE_HEADS, KEY_DIM, VALUE_DIM, CONV_CHANNELS)
     state_out = state if state_out is None else state_out
     tl.store(state_out + offset, s, eviction_policy="evict_first")
 
@@ -649,6 +669,52 @@ def _gdn_rms_silu_out_kernel(scratch, z, gamma, out, EPS: tl.constexpr,
 
 
 @triton.jit
+def _conv_general(history, current, weight, out, head, history_out,
+                  CONV_CHANNELS: tl.constexpr, KEY_DIM: tl.constexpr, NUM_KEY_HEADS: tl.constexpr,
+                  TAPS: tl.constexpr, ROWS: tl.constexpr, ROUND_PRODUCTS: tl.constexpr,
+                  ROUND_BEFORE_ACTIVATION: tl.constexpr, CURRENT_FIRST: tl.constexpr,
+                  QK_NORM_ADD: tl.constexpr, QK_NORM_EPS: tl.constexpr, PRESCALE_Q: tl.constexpr):
+    channel = head * KEY_DIM + tl.arange(0, KEY_DIM)
+    active = channel < CONV_CHANNELS
+    dtype: tl.constexpr = current.dtype.element_ty
+    hist = channel // 8 * (TAPS * 8) + channel % 8
+    samples = ()
+    weights = ()
+    for tap in tl.static_range(TAPS):
+        samples += (tl.load(history + hist + tap * 8, active, 0).to(tl.float32),)
+    for tap in tl.static_range(TAPS + 1):
+        weights += (tl.load(weight + channel * (TAPS + 1) + tap, active, 0).to(dtype).to(tl.float32),)
+    first: tl.constexpr = TAPS if CURRENT_FIRST else 0
+    for m in tl.static_range(ROWS):
+        x = tl.load(current + m * CONV_CHANNELS + channel, active, 0).to(tl.float32)
+        window = samples + (x,)
+        value = window[first] * weights[first]
+        if ROUND_PRODUCTS:
+            value = value.to(dtype).to(tl.float32)
+        for i in tl.static_range(TAPS):
+            if CURRENT_FIRST:
+                sample, factor = window[i], weights[i]
+            else:
+                sample, factor = window[i + 1], weights[i + 1]
+            if ROUND_PRODUCTS:
+                value += (sample * factor).to(dtype).to(tl.float32)
+            else:
+                value = tl.fma(sample, factor, value)
+        if ROUND_BEFORE_ACTIVATION:
+            value = value.to(dtype).to(tl.float32)
+        value = (value * tl.sigmoid(value)).to(dtype).to(tl.float32)
+        if head < 2 * NUM_KEY_HEADS:
+            value = _unit_l2(value, QK_NORM_ADD, QK_NORM_EPS)
+            if PRESCALE_Q:
+                value = tl.where(head < NUM_KEY_HEADS, value * KEY_DIM ** -0.5, value)
+        tl.store(out + m * CONV_CHANNELS + channel, value, active, eviction_policy="evict_last")
+        samples = window[1:]
+    history_out = history if history_out is None else history_out
+    for tap in tl.static_range(TAPS):
+        tl.store(history_out + hist + tap * 8, samples[tap], active)
+
+
+@triton.jit
 def _gdn_prep_fused_q8_kernel(
     history, current, weight, out, x, wa, wb, dt, decay, beta, gate, done,
     HIST_LAYOUT: tl.constexpr, ROUND_PRODUCTS: tl.constexpr,
@@ -657,20 +723,28 @@ def _gdn_prep_fused_q8_kernel(
     USE_Q8_1: tl.constexpr, A_IS_LOG: tl.constexpr, ROUND_PROJECTIONS: tl.constexpr,
     ROUND_BETA: tl.constexpr, ROWS: tl.constexpr = 1, history_out=None,
     PREP_NUM_WARPS: tl.constexpr = 4, CONV_HEADS_PER_CTA: tl.constexpr = 1,
+    CONV_CHANNELS: tl.constexpr = 10240, HIDDEN_K: tl.constexpr = 5120,
+    NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48, KEY_DIM: tl.constexpr = 128,
+    CONV_KERNEL_SIZE: tl.constexpr = 4,
 ):
     pid = tl.program_id(0)
-    if pid < 48:
+    if pid < NUM_VALUE_HEADS:
         tl.store(done + pid, 0)
         _ab_gates(x, wa, wb, dt, decay, beta, gate, pid, USE_Q8_1,
-                  A_IS_LOG, ROUND_PROJECTIONS, ROUND_BETA, ROWS, PREP_NUM_WARPS, True)
+                  A_IS_LOG, ROUND_PROJECTIONS, ROUND_BETA, ROWS, PREP_NUM_WARPS, True, HIDDEN_K, NUM_VALUE_HEADS)
     else:
-        if CONV_HEADS_PER_CTA == 4:
+        if CONV_CHANNELS != 10240 or KEY_DIM != 128 or NUM_KEY_HEADS != 16 or CONV_KERNEL_SIZE != 4:
+            _conv_general(history, current, weight, out, pid - NUM_VALUE_HEADS, history_out,
+                          CONV_CHANNELS, KEY_DIM, NUM_KEY_HEADS, CONV_KERNEL_SIZE - 1, ROWS,
+                          ROUND_PRODUCTS, ROUND_BEFORE_ACTIVATION, CURRENT_FIRST,
+                          QK_NORM_ADD, QK_NORM_EPS, PRESCALE_Q)
+        elif CONV_HEADS_PER_CTA == 4:
             tl.static_assert(PREP_NUM_WARPS == 4)
-            _conv_four_heads(history, current, weight, out, (pid - 48) * 4, HIST_LAYOUT, ROUND_PRODUCTS,
+            _conv_four_heads(history, current, weight, out, (pid - NUM_VALUE_HEADS) * 4, HIST_LAYOUT, ROUND_PRODUCTS,
                              ROUND_BEFORE_ACTIVATION, CURRENT_FIRST, QK_NORM_ADD, QK_NORM_EPS,
                              PRESCALE_Q, ROWS, history_out)
         else:
-            _conv(history, current, weight, out, pid - 48, PREP_NUM_WARPS, HIST_LAYOUT, ROUND_PRODUCTS,
+            _conv(history, current, weight, out, pid - NUM_VALUE_HEADS, PREP_NUM_WARPS, HIST_LAYOUT, ROUND_PRODUCTS,
                   ROUND_BEFORE_ACTIVATION, CURRENT_FIRST, True, QK_NORM_ADD, QK_NORM_EPS, PRESCALE_Q,
                   ROWS, history_out=history_out, VECTOR_WEIGHTS=True)
 
@@ -678,40 +752,41 @@ def _gdn_prep_fused_q8_kernel(
 @triton.jit
 def _rms_silu_rows(scratch, z, gamma, out, head, EPS: tl.constexpr,
                    NW: tl.constexpr, SIGMOID_ONLY: tl.constexpr, ROWS: tl.constexpr,
-                   Q8: tl.constexpr):
-    tl.static_assert(4 % NW == 0)
+                   Q8: tl.constexpr, NUM_VALUE_HEADS: tl.constexpr = 48, VALUE_DIM: tl.constexpr = 128):
+    GROUPS: tl.constexpr = VALUE_DIM // 32
+    ITERATIONS: tl.constexpr = (GROUPS + NW - 1) // NW
     layout: tl.constexpr = gpu.BlockEncoding([1, 1], [1, 32], [NW, 1], [1, 0])
     warp, lane = _warp_lanes(NW, layout)
     scales = ()
-    for i in tl.static_range(4 // NW):
+    for i in tl.static_range(ITERATIONS):
         col = (i * NW + warp) * 32 + lane
-        scales += (tl.load(gamma + col).to(tl.float32),)
+        scales += (tl.load(gamma + col, col < VALUE_DIM, 0).to(tl.float32),)
     for m in tl.static_range(ROWS):
-        row = m * 48 + head
+        row = m * NUM_VALUE_HEADS + head
         cores = ()
         squares = gpu.set_layout(tl.full((NW, 32), 0., tl.float32), layout)
-        for i in tl.static_range(4 // NW):
+        for i in tl.static_range(ITERATIONS):
             col = (i * NW + warp) * 32 + lane
-            core = tl.load(scratch + row * 128 + col, cache_modifier=".cg")
+            core = tl.load(scratch + row * VALUE_DIM + col, col < VALUE_DIM, 0, cache_modifier=".cg")
             cores += (core,)
             squares = tl.fma(core, core, squares)
-        inv = tl.rsqrt(tl.sum(tl.sum(squares, 1), 0) * (1. / 128.) + EPS)
-        for i in tl.static_range(4 // NW):
+        inv = tl.rsqrt(tl.sum(tl.sum(squares, 1), 0) * (1. / VALUE_DIM) + EPS)
+        for i in tl.static_range(ITERATIONS):
             group = i * NW + warp
             col = group * 32 + lane
-            value = tl.load(z + row * 128 + col).to(tl.float32)
+            value = tl.load(z + row * VALUE_DIM + col, col < VALUE_DIM, 0).to(tl.float32)
             gate = tl.sigmoid(value)
             if not SIGMOID_ONLY:
                 gate *= value
             y = cores[i] * inv * scales[i] * gate
             if Q8:
                 q, header = _q8_lanes(y.to(z.dtype.element_ty).to(tl.float32))
-                record = row * 4 + group
+                record = row * GROUPS + group
                 q8_u32 = out.to(tl.pointer_type(tl.uint32))
-                tl.store(out + record * 36 + 4 + lane, q.to(tl.uint8), eviction_policy="evict_last")
-                tl.store(q8_u32 + record * 9, header, lane == 0, eviction_policy="evict_last")
+                tl.store(out + record * 36 + 4 + lane, q.to(tl.uint8), col < VALUE_DIM, eviction_policy="evict_last")
+                tl.store(q8_u32 + record * 9, header, (lane == 0) & (group < GROUPS), eviction_policy="evict_last")
             else:
-                tl.store(out + row * 128 + col, y)
+                tl.store(out + row * VALUE_DIM + col, y, col < VALUE_DIM)
 
 
 @triton.jit
@@ -721,21 +796,23 @@ def _gdn_state_core_q8_kernel(
     TILED_HEADS: tl.constexpr = True, ROUND_CORE: tl.constexpr = False, SIGMOID_ONLY: tl.constexpr = False,
     ROWS: tl.constexpr = 1, UNROLL_M: tl.constexpr = False, HEAD_CONTIGUOUS: tl.constexpr = False,
     state_out=None,
+    NUM_KEY_HEADS: tl.constexpr = 16, NUM_VALUE_HEADS: tl.constexpr = 48,
+    KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128, CONV_CHANNELS: tl.constexpr = 10240,
 ):
-    head, v_tile = _state_head_tile(TILE_V, HEAD_CONTIGUOUS)
+    head, v_tile = _state_head_tile(TILE_V, HEAD_CONTIGUOUS, NUM_VALUE_HEADS, VALUE_DIM)
     if ROWS == 1 and not HEAD_CONTIGUOUS:
         row, core = _state_update(conv, beta, gate, state, head, TILE_V, NUM_WARPS, PRESCALE_Q, TILED_HEADS,
-                                  state_out=state_out)
+                                  state_out, NUM_KEY_HEADS, NUM_VALUE_HEADS, KEY_DIM, VALUE_DIM)
         if ROUND_CORE:
             core = core.to(z.dtype.element_ty).to(tl.float32)
-        tl.store(scratch + head * 128 + row, core, cache_modifier=".cg")
+        tl.store(scratch + head * VALUE_DIM + row, core, cache_modifier=".cg")
     else:
         _state_update_rows(conv, beta, gate, state, scratch, head, v_tile, z.dtype.element_ty,
                            TILE_V, NUM_WARPS, PRESCALE_Q, TILED_HEADS, ROUND_CORE, ROWS, UNROLL_M,
-                           state_out=state_out)
+                           state_out, NUM_KEY_HEADS, NUM_VALUE_HEADS, KEY_DIM, VALUE_DIM, CONV_CHANNELS)
     # Publish all rows before the last CTA acquires the release sequence.
     tl.debug_barrier()
     old_count = tl.atomic_add(done + head, 1, sem="acq_rel", scope="gpu")
-    if old_count == 128 // TILE_V - 1:
+    if old_count == VALUE_DIM // TILE_V - 1:
         tl.store(done + head, 0)
-        _rms_silu_rows(scratch, z, gamma, q8_out, head, EPS, NUM_WARPS, SIGMOID_ONLY, ROWS, True)
+        _rms_silu_rows(scratch, z, gamma, q8_out, head, EPS, NUM_WARPS, SIGMOID_ONLY, ROWS, True, NUM_VALUE_HEADS, VALUE_DIM)

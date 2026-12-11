@@ -104,7 +104,7 @@ def {{ call.symbol }}__score(query_ptr, cache, table, layer, norm, rank_keys, n_
         key_start = (start + key_groups * block_count) * {{ call.ratio }}
         angle = key_start[:, None].to(tl.float32) * inv_freq[None, :]
         signed_pair = tl.where(d[None, :] < {{ call.rotary_half }}, -paired, paired)
-{% if call.variant == "decode_phased" %}
+{% if call.variant == "decode_phased" and platform | default("") == "nvidia" %}
         rotated = tl.inline_asm_elementwise(
             "{ .reg .f32 c, s; mul.rn.f32 c, $1, $2; mul.rn.f32 s, $3, $4; add.rn.f32 $0, c, s; }",
             constraints="=f,f,f,f,f", args=[key, libdevice.cos(angle), signed_pair, libdevice.sin(angle)],

@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+from inspect import Parameter, Signature
 from typing import Any, Callable, Mapping
 
 from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.model import DType, Effect, IRType, Node
+from flagmega.ir.ops.core import definitions
 from flagmega.ir.ops.builtin.call import Call as BuiltinCall
 from flagmega.ir.ops.builtin.get_item import GetItem
 from flagmega.ir.ops.builtin.none import NoneValue
@@ -134,7 +136,7 @@ def _call_pattern(
     call_name: str | None = None,
     condition: Condition = None,
 ) -> CallPattern:
-    """Shared mechanics; public pattern signatures remain handwritten."""
+    """Bind operand patterns and attribute constraints to an operation."""
 
     parameters = definition.input_parameters
     variadic = parameters[-1] if parameters and parameters[-1].variadic else None
@@ -2511,16 +2513,77 @@ class _ftt:
             condition=condition,
         )
 
+class _control:
+    pass
+
+
+class _shapes:
+    pass
+
+
+def _make_op_pattern(definition, name):
+    inputs = definition.input_parameters
+    attributes = definition.attribute_parameters
+    options = ("target_name", "call_name", "condition")
+    parameters = [
+        Parameter(parameter.name, Parameter.VAR_POSITIONAL, annotation=PatternInput)
+        if parameter.variadic else Parameter(
+            parameter.name, Parameter.POSITIONAL_OR_KEYWORD, default=None, annotation=PatternInput
+        )
+        for parameter in inputs
+    ]
+    parameters.extend(
+        Parameter(name, Parameter.KEYWORD_ONLY, default=None)
+        for name in (*[parameter.name for parameter in attributes], *options)
+    )
+    signature = Signature(parameters, return_annotation=CallPattern)
+
+    @_op_pattern_function(definition)
+    def pattern(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        values = bound.arguments
+        operands = tuple(
+            operand for parameter in inputs
+            for operand in (values[parameter.name] if parameter.variadic else (values[parameter.name],))
+        )
+        return _call_pattern(
+            definition, operands,
+            attributes={parameter.name: values[parameter.name] for parameter in attributes},
+            **{name: values[name] for name in options},
+        )
+
+    pattern.__name__ = name
+    pattern.__qualname__ = f"_{definition.namespace}.{name}"
+    pattern.__signature__ = signature
+    return staticmethod(pattern)
+
+
+def _bind_missing_op_patterns(functional):
+    for definition in sorted(definitions(), key=lambda item: item.op_name):
+        if definition.namespace is None or definition.functional_name is None:
+            continue
+        namespace = getattr(functional, definition.namespace)
+        name = f"is_{definition.functional_name}"
+        if name not in vars(namespace):
+            setattr(namespace, name, _make_op_pattern(definition, name))
+
+
 class F:
     """Static PatternMatch namespaces with op and convenience patterns."""
 
     builtin = _builtin
+    control = _control
     distributed = _distributed
     math = _math
     nn = _nn
     ftt = _ftt
+    shapes = _shapes
     tensors = _tensors
     tir = _tir
+
+
+_bind_missing_op_patterns(F)
 
 
 __all__ = ["F"]

@@ -113,7 +113,27 @@ def token_rows(raw):
     return accepted._shape(q["abi"], "logical_shape")[0]
 
 
-def _config(family, shape, variant):
+def supports_projection_shape(n, k, mode, *, rows=1, head_dim=256):
+    return (
+        type(rows) is int and 1 <= rows <= 6
+        and type(n) is int and n > 0 and type(k) is int and k > 0 and k % 1024 == 0
+        and (mode == 0 or mode == 2 and type(head_dim) is int and head_dim > 0
+             and head_dim % 8 == 0 and n % (2 * head_dim) == 0)
+    )
+
+
+def supports_shape(family, n, k, dtype=None, *, rows=1, head_dim=256):
+    if variant_for(family, rows) is None:
+        return False
+    if family == "q8_1_prepare":
+        return type(k) is int and k > 0 and k % 32 == 0
+    if family == "iq4_q8_projection":
+        return (dtype in (None, "bfloat16") and type(n) is int and n < 65536
+                and supports_projection_shape(n, k, 0, rows=rows))
+    return dtype in (None, "bfloat16") and supports_projection_shape(n, k, 2, rows=rows, head_dim=head_dim)
+
+
+def _config(family, shape, variant, *, head_dim=256):
     if family == "q8_1_prepare" and shape in PREPARE_WARPS:
         if variant == MULTIROW_VARIANT:
             return MULTIROW_PREPARE_CONFIGS[shape]
@@ -123,6 +143,20 @@ def _config(family, shape, variant):
             return MULTIROW_PROJECTION_CONFIGS[shape]
         warps, rpw, cap, cache, pipeline = PROJECTION_CONFIGS[shape]
         return MultirowConfig("dp4a", warps, cap, cache, rows_per_warp=rpw, pipelined=pipeline)
+    if family == "q8_1_prepare" and supports_shape(family, None, shape):
+        warps = 8 if shape >= 8192 else 4
+        if variant == MULTIROW_VARIANT:
+            return MultirowConfig("prepare", warps, 48, 0, min_ctas=4, packed_store=False)
+        return MultirowConfig("prepare", warps, 48, 0)
+    if family in FAMILIES[1:] and supports_projection_shape(*shape, head_dim=head_dim):
+        n, _, _ = shape
+        if variant == VARIANT:
+            warps = 4 if n >= 4096 else 2
+            rpw = 2 if n < 2048 and n % 2 == 0 else 1
+            return MultirowConfig("dp4a", warps, 64, 0, rows_per_warp=rpw)
+        rpw = 2 if n % 2 == 0 else 1
+        warps = 4 if 512 <= n < 2048 else 2
+        return MultirowConfig("dp4a", warps, 128, 4, rows_per_warp=rpw, unroll=1)
     raise CodegenError(f"{variant} has no qualified shape for {family}: {shape}")
 
 
@@ -147,7 +181,7 @@ def parameters(family, attrs, *, rows=1, variant=None, num_warps=None, maxnreg=N
     selected = variant_for(family, rows)
     if selected is None or (variant is not None and variant != selected):
         raise CodegenError("Inconsistent warp-row variant or token row count.")
-    config = _config(family, _shape(family, attrs), selected)
+    config = _config(family, _shape(family, attrs), selected, head_dim=attrs.get("feature_shape", (0, 256))[1])
     warps = config.num_warps if num_warps is None else num_warps
     registers = config.maxnreg if maxnreg is None else maxnreg
     if (type(warps) is not int or warps not in _warp_counts(config, selected)
@@ -179,7 +213,7 @@ def validate_raw(raw):
     variant = raw.get("variant")
     if variant not in VARIANTS or family not in FAMILIES or raw.get("shared_workspaces"):
         raise CodegenError("Invalid warp-row family, variant or shared workspace.")
-    accepted.validate_raw(_accepted_view(raw))
+    accepted._validate_abi(_accepted_view(raw))
     p, a = raw["parameters"], raw["semantic_attrs"]
     expected = parameters(family, a, rows=token_rows(raw), variant=variant,
                           num_warps=p.get("num_warps"), maxnreg=p.get("maxnreg"))
@@ -200,11 +234,11 @@ def validate_raw(raw):
 
 def materialize(raw):
     validate_raw(raw)
-    previous = accepted.materialize(_accepted_view(raw))
+    previous = accepted._materialize(_accepted_view(raw))
     family, attrs, p = (raw[key] for key in ("family", "semantic_attrs", "parameters"))
     k, warps = attrs["logical_k"], p["num_warps"]
     rows = token_rows(raw)
-    config = replace(_config(family, _shape(family, attrs), raw["variant"]), num_warps=warps)
+    config = replace(_config(family, _shape(family, attrs), raw["variant"], head_dim=attrs.get("feature_shape", (0, 256))[1]), num_warps=warps)
     if family == "q8_1_prepare":
         constants = dict(K=k, ROWS=rows, NUM_WARPS=warps)
         entry, pointers = "q8_prepare_warp_row", previous["pointers"]
@@ -216,6 +250,8 @@ def materialize(raw):
         pointers = [q, w, y, z]
         constants = dict(N=attrs["logical_n"], K=k, MODE=2 if family == "iq4_q8_interleaved" else 0,
                          OUT_FP32=attrs["output_data_type"] == "float32")
+        if family == "iq4_q8_interleaved" and attrs["feature_shape"][1] != 256:
+            constants["HEAD_DIM"] = attrs["feature_shape"][1]
         if raw["variant"] == VARIANT:
             constants.update(NUM_WARPS=warps, ROWS_PER_WARP=p["rows_per_warp"],
                              CACHE_MODE=p["cache_mode"], PIPELINED=p["pipelined"])
@@ -258,7 +294,7 @@ def implementations():
 
     return tuple(TritonImplementation(
         f"tir.{family}.{variant}", family, variant,
-        facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"},
+        requires=("ptx",), facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"},
     ) for family in FAMILIES for variant in VARIANTS)
 
 

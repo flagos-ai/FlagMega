@@ -5,9 +5,10 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from flagmega.codegen.triton.candidates.gdn_sm120 import matches_recurrent_attrs
+from flagmega.codegen.triton.gdn_fused_q8_metadata import native_geometry_supported
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops.nn.gdn_fused_q8 import CONV_ATTRS, RECURRENT_ATTRS, GdnFusedQ8
+from flagmega.ir.ops.nn.gdn_fused_q8 import CONV_ATTRS, RECURRENT_ATTRS, GDN_ROWS, GdnFusedQ8, geometry_from_types
 from flagmega.rules.neutral._utility import make_node
 
 
@@ -29,15 +30,13 @@ def fuse_sm120_gdn_q8(module):
     defaults = GdnFusedQ8.normalize_attrs({})
 
     for q8 in module.nodes:
-        if q8.op != "math.q8_1_prepare" or any(q8.attrs.get(name) != value for name, value in (
-            ("logical_k", 6144), ("padded_k", 6144), ("group_count", 192), ("source_dtype", "bfloat16"),
-        )):
+        if q8.op != "math.q8_1_prepare" or q8.attrs["source_dtype"] != "bfloat16":
             continue
         gated = nodes[q8.inputs[0]]
         if not _item(gated, 0) or users[gated.id] != [q8]:
             continue
         recurrent = nodes[gated.inputs[0]]
-        if (recurrent.op != "nn.gdn_recurrent_core" or not matches_recurrent_attrs(recurrent.attrs)
+        if (recurrent.op != "nn.gdn_recurrent_core" or not _compatible_recurrent(recurrent.attrs)
                 or recurrent.attrs.get("round_normalized_qk", False)):
             continue
         other = [user for user in users[recurrent.id] if user != gated]
@@ -47,9 +46,12 @@ def fuse_sm120_gdn_q8(module):
         if not _item(convolved, 0) or users[convolved.id] != [recurrent]:
             continue
         conv = nodes[convolved.inputs[0]]
-        if conv.op != "nn.gdn_convolution" or conv.attrs.get("conv_kernel_size") != 4:
+        if conv.op != "nn.gdn_convolution":
             continue
         qkv, state, weight, *state_out = (nodes[source] for source in conv.inputs)
+        shape = tensor_of(qkv.type).shape
+        if not shape[0].is_fixed or shape[0].fixed_value not in GDN_ROWS:
+            continue
         dead = {conv.id, convolved.id, recurrent.id, gated.id}
         if state_out:
             if operands[-1:] != state_out or rec_state_in != state or users[conv.id] != [convolved]:
@@ -67,6 +69,14 @@ def fuse_sm120_gdn_q8(module):
         attrs.update((name, recurrent.attrs.get(name, "grouped" if name == "value_head_order" else defaults[name]))
                      for name in RECURRENT_ATTRS)
         try:
+            geometry = geometry_from_types(state.type, qkv.type, operands[0].type, operands[1].type)
+            if (not native_geometry_supported(geometry) or q8.attrs["logical_k"] != geometry.value_width
+                    or conv.attrs["conv_kernel_size"] != geometry.conv_kernel_size
+                    or any(recurrent.attrs.get(name) != value for name, value in (
+                        ("num_key_heads", geometry.num_key_heads), ("num_value_heads", geometry.num_value_heads),
+                        ("key_head_dim", geometry.key_dim), ("value_head_dim", geometry.value_dim),
+                    ))):
+                continue
             fused = make_node("nn.gdn_fused_q8", recurrent.id + ".fused_q8",
                               (state, qkv, weight, *operands, *state_out), attrs, recurrent.metadata)
         except IRSchemaError:
@@ -85,3 +95,11 @@ def fuse_sm120_gdn_q8(module):
         return module
     return replace(module, nodes=tuple(replacements.get(node.id, node)
                                        for node in module.nodes if node.id not in removed))
+
+
+def _compatible_recurrent(attrs):
+    required = {"b_weight_encoding": "IQ4_XS", "a_weight_encoding": "IQ4_XS"}
+    defaults = {"phase_plan": None, "packed_projection_q8_1": False,
+                "gate_math_mode": "accurate", "norm_math_mode": "fast"}
+    return (all(attrs.get(key) == value for key, value in required.items())
+            and all(attrs.get(key, value) == value for key, value in defaults.items()))

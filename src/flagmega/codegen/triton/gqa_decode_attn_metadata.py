@@ -19,7 +19,8 @@ SM120_GQA_DECODE_IMPLEMENTATION = TritonImplementation(
         "maxnreg": None,
         "clamped_tiles": False,
     },
-    {"architecture": "sm120", "query_heads": 24, "kv_heads": 4, "head_dim": 256, "block_size": 256},
+    {"architecture": "sm120"},
+    requires=("ptx",),
     facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0, "program_kind": "ordinary"},
 )
 
@@ -55,19 +56,39 @@ MULTIROW_CONFIGS = {
 }
 
 
+def multirow_config(rows, query_heads, kv_heads, head_dim, block_size):
+    if (query_heads, kv_heads, head_dim, block_size) == (24, 4, 256, 256) and rows in MULTIROW_CONFIGS:
+        return MULTIROW_CONFIGS[rows]
+    group_size = query_heads // kv_heads
+    heads = next(divisor for divisor in (3, 2, 1) if group_size % divisor == 0)
+    return MultiRowDecodeConfig(heads, 1, 4, 4)
+
+
 class GqaDecodeCandidateProvider:
     op_names = frozenset({"nn.gqa_decode_attn"})
 
     def propose(self, node, context):
         from .candidates.core import TritonCandidateProposal
 
-        rows = tensor_of(context.module.node_map[node.inputs[0]].type).shape[0].fixed_value
+        from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
+        from flagmega.ir.ops.nn.gqa_decode_attn import valid_geometry
+
+        args = [context.module.node_map[key].type for key in node.inputs]
+        rows, query_heads, head_dim = (dim.fixed_value for dim in tensor_of(args[0]).shape)
+        rotary_dim = tensor_of(args[6]).shape[-1].fixed_value
+        cache = paged_attention_state_config_from_type(args[8])
+        if cache.lanes != 8 or not valid_geometry(
+            rows, query_heads, cache.num_kv_heads, head_dim, rotary_dim, cache.block_size
+        ):
+            return None
         spec = SM120_GQA_DECODE_IMPLEMENTATION if rows == 1 else SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION
         implementation = context.implementation_model.implementation(spec.id)
         if implementation is None or context.codegen_backend not in (None, "triton"):
             return None
-        config = MULTIROW_CONFIGS.get(rows)
+        config = None if rows == 1 else multirow_config(rows, query_heads, cache.num_kv_heads, head_dim, cache.block_size)
         parameters = None if config is None else {**asdict(config), "block_n": config.block_n}
+        if cache.block_size % (implementation.parameters["block_n"] if config is None else config.block_n):
+            return None
         candidate = context.configure_implementation(implementation, semantic_parameters=parameters)
         return TritonCandidateProposal((candidate,), candidate.id)
 

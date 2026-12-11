@@ -8,8 +8,8 @@ from flagmega.ir.model import TupleType
 from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math._iq4_q8 import Q8Contract, bind_q8_attributes
 from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import (
-    SCALES,
-    activation_rows,
+    activation_geometry,
+    scale_matches_width,
     complete_operands,
     normalize_rms_q8_attrs,
     normalized_bf16,
@@ -42,8 +42,10 @@ class NormApplyQ8Prepare(Q8Contract):
     @classmethod
     def infer_type(cls, inputs, attrs):
         value, stats, scale = (node.type for node in inputs)
-        rows = activation_rows(value)
-        if (rows is None or tensor_of(stats) != stats_type(rows) or tensor_of(scale) not in SCALES
+        geometry = activation_geometry(value)
+        width = attrs["logical_k"]
+        if (geometry is None or geometry[1] != width or tensor_of(stats) != stats_type(geometry[0])
+                or not scale_matches_width(scale, width)
                 or not complete_operands(value, stats, scale)):
             raise IRSchemaError("RMSNorm Q8 requires complete, contiguous BF16 input, FP32 square sum and FP32 scale.")
         packed = q8_result(value)

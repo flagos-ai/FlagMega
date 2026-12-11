@@ -1,6 +1,10 @@
 # flagmega-kernel: matmul_glu/simt platform={{ matmul_glu_simt_platform | default("generic") }}
 {% set matmul_glu_variant = "simt" %}
+{% set native_calls = render_calls | default(()) | selectattr("family", "equalto", "matmul_glu") | list %}
+{% if render_calls is not defined or native_calls | rejectattr("weight_encoding", "defined") | list
+      or native_calls | selectattr("weight_encoding", "none") | list %}
 {% include "kernels/_activation_quantization.py.jinja" %}
+{% endif %}
 {% if matmul_glu_native_gguf_helpers is defined %}
 {% include matmul_glu_native_gguf_helpers %}
 {% else %}

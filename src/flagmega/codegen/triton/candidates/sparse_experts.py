@@ -8,7 +8,7 @@ from flagmega.codegen.triton.sparse_experts.cooperative_geometry import cooperat
 from flagmega.codegen.triton.sparse_experts.mma import supports_block_fp8_wgmma
 from flagmega.codegen.triton.sparse_experts.routed import encoding_for
 from flagmega.errors import CodegenError
-from flagmega.ir import DistributedType, VectorType, local_tensor_type, local_shard_descriptor, logical_type
+from flagmega.ir import DType, DistributedType, VectorType, local_tensor_type, local_shard_descriptor, logical_type
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
 
@@ -31,8 +31,17 @@ class SparseExpertsCandidateProvider:
             candidate = context.configure_implementation(matches[0])
             return TritonCandidateProposal((candidate,), candidate.id)
         family = {'ftt.dispatched_experts_gate_up': "sparse_experts_gate_up", 'ftt.sparse_experts_down_combine': "sparse_experts_down"}.get(node.op, node.op.removeprefix("nn."))
+        facts = {}
+        if family == "partitioned_sparse_experts_down":
+            from flagmega.ir.ops.nn._sparse_experts import element_type
+
+            parameters = get_definition(node.op).input_parameters
+            weight = next(parameter for parameter in parameters if parameter.name == "down_weight")
+            dtype = element_type(logical_type(context.module.node_map[weight.read(node.inputs)].type).dtype)
+            if dtype == DType.FLOAT8_E4M3FN or node.attrs.get("activation_quantization", "dynamic_fp8") != "none":
+                facts["requires"] = ("fp8",)
         candidates = tuple(
-            context.configure_implementation(implementation)
+            context.configure_implementation(implementation, facts=facts)
             for implementation in context.implementations(family, node=node, indexing="local", rounding="explicit")
             if _supports_local_n(implementation, node.type)
             and _supports_reduction_order(implementation, node.attrs)

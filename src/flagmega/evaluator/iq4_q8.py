@@ -94,7 +94,9 @@ def evaluate_consumer(node,arguments,context):
         gate=np.stack([np.float32(silu(value)*_dot(records,up_weight,k))
                        for value,records in zip(gate,q,strict=True)])
     if node.op=='nn.iq4_xs_q8_1_interleaved_projection':
-        fields=gate.reshape(rows,24,2,256)
-        return tuple(_result(fields[:,:,i,:].reshape(rows,24,32,8),context,'bfloat16') for i in range(2))
+        heads, width = a["feature_shape"]
+        fields = gate.reshape(rows, heads, 2, width)
+        return tuple(_result(fields[:, :, i, :].reshape(rows, heads, width // 8, 8), context, "bfloat16")
+                     for i in range(2))
     lanes=tuple(a['output_lanes'])
     return _result(gate.reshape(rows,a['logical_n']//int(np.prod(lanes)),*lanes),context,a['output_data_type'])

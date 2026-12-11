@@ -12,7 +12,10 @@ def {{ call.symbol }}({{ call.signature }}):
         1, {{ call.round_products }}, {{ call.round_before_activation }}, {{ call.current_first }},
         {{ call.qk_norm_add }}, {{ call.qk_norm_epsilon }}, True, False, True, True, {{ call.round_beta }},
         ROWS={{ call.rows }}, history_out={{ call.conv_state_out }},
-        PREP_NUM_WARPS={{ num_warps }}, CONV_HEADS_PER_CTA={{ call.prep_conv_heads_per_cta }})
+        PREP_NUM_WARPS={{ num_warps }}, CONV_HEADS_PER_CTA={{ call.prep_conv_heads_per_cta }},
+        CONV_CHANNELS={{ call.conv_channels }}, HIDDEN_K={{ call.hidden_k }},
+        NUM_KEY_HEADS={{ call.num_key_heads }}, NUM_VALUE_HEADS={{ call.num_value_heads }},
+        KEY_DIM={{ call.key_dim }}, CONV_KERNEL_SIZE={{ call.conv_kernel_size }})
 {% elif call.native_phase == "program_6_core_fused" %}
     _gdn_state_core_q8_kernel(
         {{ call.normalized_qkv }}, {{ call.beta }}, {{ call.gate }}, {{ call.rec_state }},
@@ -20,7 +23,9 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.value_tile }}, {{ num_warps }}, True, {{ call.epsilon }},
         {{ call.tiled_value_heads }}, {{ call.round_core }}, {{ call.sigmoid_only }},
         ROWS={{ call.rows }}, UNROLL_M={{ call.unroll_m }}, HEAD_CONTIGUOUS={{ call.head_contiguous }},
-        state_out={{ call.rec_state_out }})
+        state_out={{ call.rec_state_out }}, NUM_KEY_HEADS={{ call.num_key_heads }},
+        NUM_VALUE_HEADS={{ call.num_value_heads }}, KEY_DIM={{ call.key_dim }}, VALUE_DIM={{ call.value_dim }},
+        CONV_CHANNELS={{ call.conv_channels }})
 {% endif %}
 
 {% endfor %}

@@ -4,6 +4,7 @@
 import ast
 from itertools import product
 
+from flagmega.codegen.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.codegen.triton.candidates.gdn_head_gates import (
     IMPLEMENTATION, dense_head_geometry, dense_value_geometry,
 )
@@ -126,15 +127,15 @@ def validate_call(call, context):
                 or tuple(abi.get("local_capacity_shape", ())) != (1, capacity)
                 or abi.get("scalar_dtype") != "bfloat16" or abi.get("scalar_lane_count", 1) != 1):
             raise CodegenError("Scalar head gates result ABI differs from its dense proposal geometry.")
-    allowed = (ast.Expression, ast.BinOp, ast.Add, ast.Mult, ast.Name, ast.Load, ast.Constant)
+    allowed = (ast.BinOp, ast.Add, ast.Mult, ast.Name, ast.Load, ast.Constant)
     def affine(expression):
         try:
-            tree = ast.parse(expression, mode="eval")
-        except (SyntaxError, TypeError) as error:
+            parsed = parse_arithmetic_expr(expression)
+        except SafeExpressionError as error:
             raise CodegenError("Scalar head gates cannot prove the value map.") from error
-        if any(not isinstance(n, allowed) for n in ast.walk(tree)):
+        if any(not isinstance(n, allowed) for n in ast.walk(parsed.node)):
             raise CodegenError("Scalar head gates require a proven dense affine value map.")
-        return compile(tree, "<scalar-head-gates-map>", "eval")
+        return parsed
     code = affine(call["global_value"])
     first_code = affine(call.get("head_gate_first_value"))
     for shard, coordinates in enumerate(product(*(range(n) for n in hierarchy))):
@@ -143,11 +144,11 @@ def validate_call(call, context):
             env.update(shard_y=coordinates[0], shard_x=coordinates[1])
         try:
             # First value must be independent of the per-thread induction variable.
-            if eval(first_code, {"__builtins__": {}}, env) != shard * capacity:
+            if first_code.evaluate(env) != shard * capacity:
                 raise CodegenError("Scalar head gates first value differs from its proposal proof.")
             for value in range(capacity):
-                actual = eval(code, {"__builtins__": {}}, {**env, "local_values": value})
+                actual = code.evaluate({**env, "local_values": value})
                 if actual != value + shard * capacity:
                     raise CodegenError("Scalar head gates value map differs from its proposal proof.")
-        except (NameError, TypeError) as error:
+        except (SafeExpressionError, TypeError) as error:
             raise CodegenError("Scalar head gates cannot prove the value map.") from error

@@ -64,7 +64,7 @@ def test_gqa_type_and_causal_evaluation(rows):
     assert updated.query_start_loc.tolist() == [0, rows]
 
 
-def _attention_graph(rows):
+def _attention_graph(rows, *, q=24, kv=4, d=256, rotary=64, block_size=256, probability_rounding="normalized"):
     from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
     from flagmega.ir.ops.nn.gqa_decode_attn import operands_for_rows
 
@@ -72,15 +72,17 @@ def _attention_graph(rows):
         def forward(self):
             query, gate, key, value, qw, kw, cos, sin = operands = tuple(
                 self.input(name, fm.tensor_type(dtype, shape))
-                for name, (dtype, shape) in operands_for_rows(rows).items()
+                for name, (dtype, shape) in operands_for_rows(
+                    rows, num_q_heads=q, num_kv_heads=kv, head_dim=d, rotary_dim=rotary,
+                ).items()
             )
-            config = PagedAttentionStateConfig(1, 4, 256, block_size=256, num_blocks=4)
+            config = PagedAttentionStateConfig(1, kv, d, block_size=block_size, num_blocks=4)
             state = self.input("state", config.ref_type)
             layer = self.input("layer_id", fm.tensor_type("int32", ()))
             bool_type = fm.tensor_type("bool", ())
             advance = self.input("advance", bool_type)
             no_advance = fm.F.builtin.scalar_const(bool_type, False)
-            bias = fm.F.builtin.splat_const(fm.tensor_type("float32", (256,)), 0.0)
+            bias = fm.F.builtin.splat_const(fm.tensor_type("float32", (d,)), 0.0)
             layout = ("seq", "head", "dim")
 
             def prepare(x, weight):
@@ -89,7 +91,7 @@ def _attention_graph(rows):
                     x, stats, weight, bias, axis=-1, epsilon=9.999999974752427e-07,
                     use_mean=False, round_before_scale=False, output_dtype="bfloat16",
                 )
-                rope = fm.F.nn.rope(norm, cos, sin, rotary_dim=64)
+                rope = fm.F.nn.rope(norm, cos, sin, rotary_dim=rotary)
                 return fm.F.tensors.pack(rope, lanes=(8,), axis=-1)
 
             q_pack, k_pack = prepare(query, qw), prepare(key, kw)
@@ -100,7 +102,10 @@ def _attention_graph(rows):
             state_kv = fm.F.nn.update_paged_attention_kv_cache(
                 v_pack, state_k, layer, advance, cache_kind="value", layout=layout,
             )
-            attended = fm.F.nn.paged_attention(q_pack, state_kv, layer, scale=0.0625, layout=layout, hidden_size=6144)
+            attended = fm.F.nn.paged_attention(
+                q_pack, state_kv, layer, scale=d ** -0.5, layout=layout, hidden_size=q * d,
+                probability_rounding=probability_rounding,
+            )
             output = fm.F.math.mul(fm.F.tensors.unpack(attended, axis=-1), fm.F.math.sigmoid(gate), name="gated")
             self.function("main", (*operands, state, layer, advance), (output, state_kv))
 
@@ -109,6 +114,30 @@ def _attention_graph(rows):
         metadata={"model_type": "qwen3_5", "scope": "text-decoder", "mode": "decode-1",
                   "hidden_size": 5120, "tokens_per_call": rows},
     ).build()
+
+
+@pytest.mark.parametrize(("rows", "rounding"), [
+    (4, "normalized"),
+    (1, "normalized"),
+    (4, "online_bf16"),
+])
+def test_generalized_gqa_fusion_respects_probability_rounding(rows, rounding):
+    from flagmega.passes.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
+
+    original = _attention_graph(rows, q=16, kv=2, d=64, rotary=32, probability_rounding=rounding)
+    module = fuse_sm120_gqa_decode(original)
+    fm.verify_module(module)
+    assert module == original
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_gqa_fusion_preserves_rounding_with_nonlegacy_page_size(rows):
+    from flagmega.passes.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
+
+    original = _attention_graph(rows, block_size=128, probability_rounding="normalized")
+    module = fuse_sm120_gqa_decode(original)
+    fm.verify_module(module)
+    assert module == original
 
 
 @pytest.mark.parametrize("rows", range(1, 7))

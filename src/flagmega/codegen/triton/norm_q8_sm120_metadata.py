@@ -12,13 +12,26 @@ from flagmega.codegen.triton.vectorization import configured_vector_schedule, ve
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.model import TupleType
 from flagmega.ir.op_fusion import has_ops
-from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import SCALES, WIDTH, activation_rows, complete_operands, stats_type
+from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import SCALES, activation_geometry, complete_operands, stats_type
 
 
-def _implementation(family, variant, **parameters):
+SM120_TUNED_WIDTH = 5120
+WIDTH = SM120_TUNED_WIDTH
+SUPPORTED_ROWS = range(1, 7)
+
+
+def activation_rows(ir_type):
+    geometry = activation_geometry(ir_type)
+    if geometry is None or geometry[1] != SM120_TUNED_WIDTH or geometry[0] not in SUPPORTED_ROWS:
+        return None
+    return geometry[0]
+
+
+def _implementation(family, variant):
+    dimensions = {"hidden_size": SM120_TUNED_WIDTH} if variant == "sm120_fast" else {}
     return TritonImplementation(
-        f"tir.{family}.{variant}", family, variant, {"hidden_size": WIDTH, **parameters},
-        {"architecture": "sm120", "hidden_size": WIDTH},
+        f"tir.{family}.{variant}", family, variant, dimensions,
+        {"architecture": "sm120", **dimensions},
         facts={"required_codegen_backend": "triton", "program_kind": "ordinary",
                "internal_grid_barriers": 0, "source_memory_scope": "chip", "result_memory_scope": "chip"},
     )
@@ -84,7 +97,13 @@ class Sm120NormQ8CandidateProvider(AddNormStatsCandidateProvider):
         source = context.module.node_map[node.inputs[0]].type
         rows = activation_rows(source)
         contract = None
-        if implementation is None and _fast_stats_supported(node, context.module):
+        if implementation is not None:
+            geometry = activation_geometry(source)
+            if geometry is None or geometry[1] % 256:
+                return None
+            rows, width = geometry
+            return _native_proposal(context, implementation, rows, hidden_size=width)
+        if _fast_stats_supported(node, context.module):
             implementation = ADD_NORM_STATS_FAST
             contract = vectorization_contract(replace(node, op="math.add", type=node.type.fields[0], attrs={}))
         if implementation is not None:
@@ -101,6 +120,9 @@ def _native_proposal(context, implementation, rows, *, contract=None, **semantic
     if configured is None:
         return None
     geometry = norm_geometry(implementation.family, rows)
+    width = semantic.get("hidden_size", SM120_TUNED_WIDTH)
+    if implementation.variant == "sm120_fused" and (width != SM120_TUNED_WIDTH or rows not in SUPPORTED_ROWS):
+        geometry["num_warps"] = 16 if width % 512 == 0 else 8
     geometry.update({key: configured.parameters[key] for key in geometry.keys() & configured.parameters.keys()})
     if contract is not None:
         if implementation is NORM_APPLY_FAST:

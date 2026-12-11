@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Execution and binding contract for two-shard SM120 decode attention."""
 
-import ast
 from itertools import combinations
 
+from flagmega.codegen.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.codegen.triton.physical_access import emit_storage_pointer
 from flagmega.errors import CodegenError
 from flagmega.ir.execution_mesh import ExecutionMesh
@@ -43,19 +43,19 @@ def _workspace_view(binding, dtype, lanes, count):
     return start, start + count * itemsize
 
 
-def _expression(text):
+def _expression(text, *, predicate=False):
     """Evaluate the renderer's integer address and predicate expressions."""
-    tree = ast.parse(text, mode="eval")
-    allowed = (ast.Expression, ast.BinOp, ast.Add, ast.Mult, ast.FloorDiv, ast.Mod, ast.BitAnd,
-               ast.Compare, ast.Lt, ast.Name, ast.Load, ast.Constant)
-    _require(all(isinstance(node, allowed) for node in ast.walk(tree)),
-             "requires static scalar address arithmetic")
-    code = compile(tree, "<paged-attention-address>", "eval")
+    try:
+        expression = parse_arithmetic_expr(
+            text, allow_bitwise_and_compare=predicate, allow_boolean_literals=predicate,
+        )
+    except SafeExpressionError as error:
+        raise CodegenError("Paged-attention requires static scalar address arithmetic.") from error
 
     def value(coordinates):
         try:
-            return eval(code, {"__builtins__": {}}, coordinates)
-        except (NameError, TypeError) as error:
+            return expression.evaluate(coordinates)
+        except (SafeExpressionError, TypeError) as error:
             raise CodegenError("Paged-attention address uses an unverified coordinate.") from error
 
     return value
@@ -139,10 +139,12 @@ def verify_attention_head_mesh(request, descriptor, calls, events):
     read_owners = [_expression(combine[field]) for field in owner_fields]
     read_offsets = [_expression(combine[f"{field}_offset"]) for field in _PARTIAL_FIELDS]
     read_strides = [combine[f"{field}_owner_stride"] for field in _PARTIAL_FIELDS]
-    partial_active, shard, head, token = (_expression(partial[field]) for field in
-                                          ("active", "context_shard", "head", "query_token"))
-    combine_active, writer, combine_head, dimension, result_offset = (
-        _expression(combine[field]) for field in ("active", "writer_active", "head", "dimension", "result_offset"))
+    partial_active = _expression(partial["active"], predicate=True)
+    shard, head, token = (_expression(partial[field]) for field in ("context_shard", "head", "query_token"))
+    combine_active = _expression(combine["active"], predicate=True)
+    writer = _expression(combine["writer_active"], predicate=True)
+    combine_head, dimension, result_offset = (
+        _expression(combine[field]) for field in ("head", "dimension", "result_offset"))
 
     for pid in range(owners * tasks):
         s, h = divmod(pid, tasks)

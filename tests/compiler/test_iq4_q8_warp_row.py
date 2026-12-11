@@ -1,17 +1,22 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+import pytest
+
 from flagmega import ir
 from flagmega.passes.insert_iq4_q8_preparation import InsertIQ4Q8Preparation
 from flagmega.rules.neutral._utility import make_node
 
 
-def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=1024, interleaved=True):
+def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=1024,
+                     interleaved=True, feature_shape=(24, 256)):
     builder = ir.IRBuilder(dialect="high_level", stage="decomposed",
                            metadata={"tokens_per_call": rows, **({"iq4_q8_share_same_source": True} if smoke else {})})
     x = builder.var("x", ir.tensor_type("bfloat16", (rows, k)), id="x")
     outputs = []
     params = [x]
-    shapes = (("linear", n), ("qg", 12288)) if interleaved else (("linear", n),)
+    heads, head_dim = feature_shape
+    field_size = heads * head_dim
+    shapes = (("linear", n), ("qg", 2 * field_size)) if interleaved else (("linear", n),)
     for name, width in shapes:
         w = builder.var(f"{name}_weight", ir.tensor_type("uint8", (width, 136 * (k // 256))),
                         id=f"{name}_weight")
@@ -22,7 +27,7 @@ def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=10
                              {**attrs, "output_data_type": "bfloat16"}, {})
         else:
             node = make_node("nn.interleaved_projection", name, (x, w, s),
-                             {**attrs, "feature_shape": (24, 256)}, {})
+                             {**attrs, "feature_shape": feature_shape}, {})
         metadata = {"execution_mesh": ir.ExecutionMesh.dynamic().to_data()} if smoke else {}
         outputs.append(builder.call(node.op, node.inputs, node.type, id=name, attrs=node.attrs, metadata=metadata))
         params.extend((w, s))
@@ -32,9 +37,9 @@ def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=10
         for index in range(2):
             output = builder.call("builtin.get_item", (qg,), qg.type.fields[index],
                                   id=f"field{index}", attrs={"index": index})
-            fields.append(builder.call("tensors.reshape", (output,), ir.tensor_type("bfloat16", (1, 6144)),
-                                       id=f"flat{index}", attrs={"shape": (1, 6144)}))
-        output = builder.call("tensors.concat", (linear, *fields), ir.tensor_type("bfloat16", (1, 13312)),
+            fields.append(builder.call("tensors.reshape", (output,), ir.tensor_type("bfloat16", (1, field_size)),
+                                       id=f"flat{index}", attrs={"shape": (1, field_size)}))
+        output = builder.call("tensors.concat", (linear, *fields), ir.tensor_type("bfloat16", (1, n + 2 * field_size)),
                               id="output", attrs={"axis": 1})
         outputs = [output]
     builder.function("main", params, outputs[:1] if second_function else outputs)
@@ -84,12 +89,90 @@ def _raw(family, attrs, parameters, *, rows=1, variant=None):
                   dict(formal="weight_scale", actual_value="scale", role="metadata", buffers=[],
                        type=ir.tensor_type("float32", (n, k // 256)).to_data())]
         if family == "iq4_q8_interleaved":
-            outputs = [_binding(f"result_{i}", "bfloat16", (rows, 24, 32), lanes=(8,)) for i in range(2)]
+            heads, head_dim = attrs["feature_shape"]
+            outputs = [_binding(f"result_{i}", "bfloat16", (rows, heads, head_dim // 8), lanes=(8,))
+                       for i in range(2)]
         else:
             outputs = [_binding("result", "bfloat16", (rows, n))]
     return dict(variant=variant or warp_row.VARIANT, family=family, semantic_attrs=attrs, execution_kind="local_shard",
                 facts=dict(internal_grid_barriers=0, required_codegen_backend="triton"),
                 inputs=inputs, outputs=outputs, parameters=parameters)
+
+
+@pytest.mark.parametrize("head_dim", [64, 256])
+@pytest.mark.parametrize("legacy", ["baseline", "transport"])
+def test_legacy_interleaved_kernels_require_fixed_head_dim(head_dim, legacy):
+    from flagmega.codegen.triton import iq4_q8_pipeline_renderer as pipeline
+    from flagmega.codegen.triton import iq4_q8_renderer as accepted
+    from flagmega.errors import CodegenError
+
+    module = InsertIQ4Q8Preparation()(projection_layer(k=1024, feature_shape=(2, head_dim)))
+    attrs = module.node_map["qg.q8"].attrs
+    family = "iq4_q8_interleaved"
+    if legacy == "baseline":
+        raw = _raw(family, attrs, accepted.implementation_parameters(family), variant=accepted.VARIANT)
+    else:
+        raw = _raw(family, attrs, pipeline.parameters(family), variant=pipeline.VARIANT)
+        raw["shared_workspaces"] = [
+            dict(shape=(2, *pipeline.BLOCK_SHAPE), dtype="uint8", matrix_compatible=True),
+        ]
+        raw["transfer_pipeline"] = dict(
+            capacity=2, producer_read_argument_indices=(), consumer_shared_workspace_indices=(),
+            auxiliary_consumer=None, channels=[
+                dict(name="weight", source_argument_indices=(1,), shared_workspace_indices=(0,),
+                     source_alignment_bytes=16),
+            ],
+        )
+    if head_dim == 256:
+        accepted._dispatch_validate(raw)
+    else:
+        with pytest.raises(CodegenError, match="head_dim.*256"):
+            accepted._dispatch_validate(raw)
+
+
+@pytest.mark.parametrize("rows", [1, 2])
+def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
+    from flagmega.codegen.triton import iq4_q8_renderer as accepted
+    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp
+    from flagmega.codegen.triton.candidates.core import TritonCandidateContext
+    from flagmega.codegen.triton.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
+    from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
+
+    module = InsertIQ4Q8Preparation()(projection_layer(rows=rows, k=1024, feature_shape=(2, 64)))
+    node = module.node_map["qg.q8"]
+    model = NvidiaSm120Machine().triton_implementation_model()
+    context = TritonCandidateContext(module, None, {}, {}, {}, frozenset(), False, model)
+    proposal = Sm120Iq4Q8CandidateProvider().propose(node, context)
+    candidate, = proposal.candidates
+    family = "iq4_q8_interleaved"
+    variant = warp.variant_for(family, rows)
+    assert candidate.id == f"tir.{family}.{variant}"
+    raw = _raw(family, node.attrs, candidate.parameters, rows=rows, variant=variant)
+    accepted._dispatch_validate(raw)
+    assert accepted._dispatch(raw)["constexprs"]["HEAD_DIM"] == 64
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_large_warp_row_weight_offsets(rows):
+    from flagmega.codegen.triton import iq4_q8_warp_row as kernels
+    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp
+    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
+
+    k, n = 1 << 20, 1 << 15
+    assert (n - 1) * (k // 256 * 17) > (1 << 31) - 1
+    module = InsertIQ4Q8Preparation()(projection_layer(rows=rows, k=k, n=n, interleaved=False))
+    attrs = module.node_map["linear"].attrs
+    family = "iq4_q8_projection"
+    variant = warp.variant_for(family, rows)
+    raw = _raw(family, attrs, warp.parameters(family, attrs, rows=rows), rows=rows, variant=variant)
+    call = warp.materialize(raw)
+    context = dict(call, family=family, variant=variant, symbol="kernel", signature="q8, weight, result")
+    source = TritonTemplateRegistry().render_kernel(
+        KernelTemplateSpec(family, variant), {"render_calls": [context]},
+    ).source
+    assert f"N={n}, K={k}" in source
+    assert call["jit_entry"] in source
+    assert "row.to(tl.int64) * STRIDE" in getattr(kernels, call["jit_entry"]).src
 
 
 def test_warp_row_native_renderers_and_launch_geometry():

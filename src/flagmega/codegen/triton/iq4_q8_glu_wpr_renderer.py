@@ -59,7 +59,7 @@ def parameters(family, variant=None, *, rows=1):
 def implementations():
     return tuple(TritonImplementation(
         f"tir.{family}.{variant}", family, variant, parameters(family, variant), {"architecture": "sm120"},
-        facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"},
+        requires=("ptx",), facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"},
     ) for family, variant in (*VARIANTS.items(), ("iq4_q8_glu", MULTIROW_VARIANT)))
 
 

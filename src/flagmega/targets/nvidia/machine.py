@@ -205,7 +205,7 @@ def _ordinary_decode_implementations():
         TritonImplementation("tir.qsa_indexer.decode_phased", "qsa_indexer", "decode_phased",
                             {"groups_per_tile": 2, "score_tasks": 64, "compute_num_warps": 8},
                             {"mode": "decode", "single_owner_ordinary": True},
-                            facts={"internal_grid_barriers": 0, "phased_qsa": True}),
+                            requires=("ptx",), facts={"internal_grid_barriers": 0, "phased_qsa": True}),
     )
 
 
@@ -276,7 +276,7 @@ def _sm90_implementation_model():
         "block_fp8": ("tir.block_fp8.mma", Q6_K_DP4A_Q8.id, Q6_K_DP4A.id,
                       *(impl.id for impl in Q5_K_DP4A_V4),
                       *(impl.id for impl in iq4_xs_row_task_implementations() if impl.family == "block_fp8"),
-                      "tir.block_fp8.simt"),
+                      "tir.block_fp8.gguf_simt", "tir.block_fp8.simt"),
         "gated_block_fp8": (*(impl.id for impl in iq4_xs_dp4a_implementations()
                               if impl.family == "gated_block_fp8" and impl.parameters.get("iq4_round_to_even")),
                             "tir.gated_block_fp8.simt"),

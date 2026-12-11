@@ -1,7 +1,7 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "rotary_embedding" and call.variant == "decode" %}
-{% if call.bounded_accurate and not call.cache_table %}
+{% if platform | default("") == "nvidia" and call.bounded_accurate and not call.cache_table %}
 {% include "kernels/rotary_embedding/platforms/nvidia/sm90/bounded_sincos.py.jinja" %}
 {% endif %}
 {{ entry.kernel_decorator(call) }}
@@ -42,17 +42,17 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
         rotary_token_position = rotary_position + ({{ call.token_coordinate }}).to(tl.float32)
         rotary_angle = rotary_token_position * rotary_inverse_frequency
-{% if call.bounded_accurate %}
+{% if platform | default("") == "nvidia" and call.bounded_accurate %}
         rotary_cosine, rotary_sine = {{ call.symbol }}__bounded_sincos(tl.where(rotary_mask, rotary_angle, 0.))
 {% endif %}
         tl.store(
             {{ call.cosine }} + ({{ call.cosine_offset }}),
-            {% if call.bounded_accurate %}rotary_cosine{% else %}{{ "libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+            {% if platform | default("") == "nvidia" and call.bounded_accurate %}rotary_cosine{% else %}{{ "libdevice.cos" if call.math_mode == "accurate" else "libdevice.fast_cosf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
             mask=rotary_mask & ({{ call.cosine_writer_active }}),
         )
         tl.store(
             {{ call.sine }} + ({{ call.sine_offset }}),
-            {% if call.bounded_accurate %}rotary_sine{% else %}{{ "libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
+            {% if platform | default("") == "nvidia" and call.bounded_accurate %}rotary_sine{% else %}{{ "libdevice.sin" if call.math_mode == "accurate" else "libdevice.fast_sinf" }}(rotary_angle){% endif %} * {{ call.attention_scaling }},
             mask=rotary_mask & ({{ call.sine_writer_active }}),
         )
 {% endif %}

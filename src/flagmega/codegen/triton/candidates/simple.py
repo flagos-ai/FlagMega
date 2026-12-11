@@ -78,12 +78,21 @@ def _elementwise_semantic_op(node: Node) -> str:
     return node.op
 
 
-def _native_gguf_applicable(implementation, native_quant) -> bool:
-    # Native GGUF weights run only on the SIMT template; its fp8-free native
-    # implementation must not serve a block-FP8 (activation-quantizing) call.
-    if native_quant is not None:
-        return implementation.variant == "simt"
-    return implementation.contract.get("weight_encoding") != "gguf_native"
+def _is_gguf_block_scaled(attrs):
+    return any(attrs.get(key) is not None for key in (
+        "weight_encoding", "gate_weight_encoding", "up_weight_encoding",
+    ))
+
+
+def _matches_block_scaled_storage(implementation, gguf, target):
+    storage = implementation.contract.get("weight_storage")
+    if not gguf:
+        return storage != "gguf"
+    if implementation.variant != "simt":
+        return False
+    # Preserve explicit NVIDIA plans written against the former shared SIMT
+    # identity. Portable targets use the dedicated software-dequantized entry.
+    return storage != "fp8" or getattr(target, "codegen_platform", None) == "nvidia"
 
 
 class BlockFp8CandidateProvider:
@@ -93,7 +102,7 @@ class BlockFp8CandidateProvider:
     })
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        native_quant = node.attrs.get("weight_encoding")
+        gguf = _is_gguf_block_scaled(node.attrs)
         if not block_scaled_precision_supports_target(
                 node.attrs, getattr(context.target, "codegen_platform", None),
                 getattr(context.target, "codegen_architecture", None)):
@@ -102,9 +111,12 @@ class BlockFp8CandidateProvider:
         mma_legal = block_scaled_mma_supports_precision(node.attrs, value_dtype,
                                                        block_k=int(node.attrs["weight_block_k"]))
         candidates = tuple(
-            context.configure_implementation(implementation)
+            context.configure_implementation(
+                implementation,
+                facts={"explicit_only": True} if gguf and implementation.contract.get("weight_storage") == "fp8" else None,
+            )
             for implementation in context.implementations("block_fp8")
-            if _native_gguf_applicable(implementation, native_quant)
+            if _matches_block_scaled_storage(implementation, gguf, context.target)
             and (implementation.variant != "mma" or mma_legal)
             and (not implementation.parameters.get("iq4_xs_dp4a")
                  or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
@@ -303,11 +315,14 @@ class MatmulGluCandidateProvider:
                 node.attrs, getattr(context.target, "codegen_platform", None),
                 getattr(context.target, "codegen_architecture", None)):
             raise CodegenError("SM90 reciprocal activation quantization requires the NVIDIA SM90 target.")
-        native_quant = node.attrs.get("gate_weight_encoding") or node.attrs.get("up_weight_encoding")
+        gguf = _is_gguf_block_scaled(node.attrs)
         candidates = tuple(
-            context.configure_implementation(implementation)
+            context.configure_implementation(
+                implementation,
+                facts={"explicit_only": True} if gguf and implementation.contract.get("weight_storage") == "fp8" else None,
+            )
             for implementation in context.implementations("matmul_glu")
-            if _native_gguf_applicable(implementation, native_quant)
+            if _matches_block_scaled_storage(implementation, gguf, context.target)
             and (not implementation.contract.get("requires_chip_glu_blocks", False)
                  or _supports_chip_glu_blocks(node, context)))
         if not candidates:
@@ -432,7 +447,7 @@ class GdnCandidateProvider:
                                    node_id=node.id)
             return _proposal((context.configure_implementation(implementation),))
         candidates = tuple(
-            context.configure_implementation(implementation)
+            _configure_gdn(implementation, node, context)
             for implementation in context.implementations(family, node=node)
             if implementation.id != gdn_head_cta.SM120_IMPLEMENTATION.id
             and _gdn_applicable(node, context, implementation)
@@ -440,6 +455,22 @@ class GdnCandidateProvider:
         if not candidates:
             return None
         return _proposal(candidates, context.choose_default(family, candidates, node=node))
+
+
+def _configure_gdn(implementation, node, context):
+    from flagmega.targets.nvidia.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, sm90_value_tile
+
+    if implementation not in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
+        return context.configure_implementation(implementation)
+    attrs = node.attrs
+    value_heads, value_dim = attrs["num_value_heads"], attrs["value_head_dim"]
+    tile = sm90_value_tile(implementation, value_dim)
+    params = {"tile_state": (attrs["key_head_dim"], tile)}
+    if implementation.facts.get("phased_whole_head"):
+        params["prep_grid"] = 2 * value_heads + 2 * attrs["num_key_heads"]
+    return context.configure_implementation(
+        implementation, semantic_parameters=params, facts={"tasks_per_owner": value_heads * (value_dim // tile)},
+    )
 
 
 def _gdn_applicable(node, context, implementation):
@@ -450,7 +481,7 @@ def _gdn_applicable(node, context, implementation):
     from flagmega.targets.nvidia.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
 
     if implementation in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
-        if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module):
+        if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module, implementation):
             return False
         output = node.type.fields[0]
         return (isinstance(output, DistributedType) and output.partial is None and output.exclusive is None

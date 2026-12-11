@@ -11,20 +11,6 @@ from .dimension_expression import emit_dimension
 from .physical_access import emit_local_scalar_offset, emit_storage_pointer
 
 
-def gather_reduce_qkv_statistics_call(raw):
-    from .kernel_call_renderers import _buffer, _encode_qkv_rope_with_cache
-
-    partials = tuple(_buffer(raw, "inputs", "qkv", index) for index in range(3))
-    logical = raw["semantic_attrs"]["logical_qkv_type"]
-    if isinstance(logical, Mapping):
-        logical = type_from_data(logical)
-    if not isinstance(logical, TupleType) or len(logical.fields) != 3:
-        raise CodegenError("Fused QKV statistics require three typed logical views.")
-    views = tuple({**dict(source), "abi": _logical_view_abi(source["abi"], field)}
-                  for source, field in zip(partials, logical.fields, strict=True))
-    return _encode_qkv_rope_with_cache(raw, *views, partial_sources=partials)
-
-
 def _dense_strides(shape):
     return tuple(prod(shape[index + 1:]) for index in range(len(shape)))
 
@@ -59,9 +45,8 @@ def _logical_view_abi(source, value_type):
 
 
 def partial_qkv_access(source, domain, layout, member, *, materialized_dtype):
-    from .kernel_call_renderers import (
-        _compact_source_coordinates, _linear_owner_expression, _static_shape, _triton_dtype,
-    )
+    from flagmega.codegen.triton.renderers.common import _static_shape, _triton_dtype
+    from flagmega.codegen.triton.renderers.distributed import _compact_source_coordinates, _linear_owner_expression
 
     abi = source["abi"]
     distributed = abi.get("distributed_type", {})

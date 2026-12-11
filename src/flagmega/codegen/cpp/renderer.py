@@ -22,7 +22,9 @@ import ast
 import os
 import hashlib
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
+
+from flagmega.codegen.safe_expr import SafeExpressionError, parse_arithmetic_expr
 
 from flagmega.codegen.cpp.templates import (
     CppKernelTemplateSpec,
@@ -754,6 +756,25 @@ def _gemv_k_streams(descriptor: Mapping[str, object]) -> None:
                 call["weight_group_stride"] = stride
 
 
+def _compile_weight_offset(
+    call: Mapping[str, object], prefix: str
+) -> Callable[[int, int], int] | None:
+    source = call.get("weight_offset") or call.get("gate_weight_offset")
+    if not isinstance(source, str) or not source:
+        return None
+    try:
+        expression = parse_arithmetic_expr(
+            source, allow_broadcast_subscript=True, allow_min_max=True
+        )
+    except SafeExpressionError:
+        return None
+
+    def offset(k: int, n: int) -> int:
+        return expression.evaluate({f"{prefix}_global_k": k, f"{prefix}_global_n": n, "one": 1})
+
+    return offset
+
+
 def _weight_block(
     call: Mapping[str, object],
     prefix: str,
@@ -784,21 +805,11 @@ def _weight_block(
     reading the wrong bytes.
     """
 
-    import re
-
     if lane < 8 or lane % 8 or capacity <= 0 or capacity % lane:
         return None
-    expression = call.get("weight_offset") or call.get("gate_weight_offset")
-    if not isinstance(expression, str) or not expression:
+    offset = _compile_weight_offset(call, prefix)
+    if offset is None:
         return None
-    flat = re.sub(r"\[\s*(?:None\s*,\s*:|:\s*,\s*None)\s*\]", "", expression)
-
-    def offset(k: int, n: int) -> int:
-        return eval(  # noqa: S307 - renderer-generated integer algebra
-            flat,
-            {"__builtins__": {}, "tl": None},
-            {f"{prefix}_global_k": k, f"{prefix}_global_n": n, "one": 1},
-        )
 
     try:
         # Widen the N extent while the tile stays contiguous. `lane` is the K
@@ -837,19 +848,9 @@ def _weight_group_stride(
     falls back to the non-staged path instead of staging wrong bytes.
     """
 
-    import re
-
-    expression = call.get("weight_offset") or call.get("gate_weight_offset")
-    if not isinstance(expression, str) or not expression:
+    offset = _compile_weight_offset(call, prefix)
+    if offset is None:
         return None
-    flat = re.sub(r"\[\s*(?:None\s*,\s*:|:\s*,\s*None)\s*\]", "", expression)
-
-    def offset(k: int, n: int) -> int:
-        return eval(  # noqa: S307 - renderer-generated integer algebra
-            flat,
-            {"__builtins__": {}, "tl": None},
-            {f"{prefix}_global_k": k, f"{prefix}_global_n": n, "one": 1},
-        )
 
     try:
         base = offset(0, 0)
@@ -883,19 +884,9 @@ def _weight_k_lane(call: Mapping[str, object], prefix: str) -> int:
     property of the formula and not of any single ABI axis.
     """
 
-    import re
-
-    expression = call.get("weight_offset") or call.get("gate_weight_offset")
-    if not isinstance(expression, str) or not expression:
+    offset = _compile_weight_offset(call, prefix)
+    if offset is None:
         return 0
-    flat = re.sub(r"\[\s*(?:None\s*,\s*:|:\s*,\s*None)\s*\]", "", expression)
-
-    def offset(k: int, n: int) -> int:
-        return eval(  # noqa: S307 - renderer-generated integer algebra
-            flat,
-            {"__builtins__": {}, "tl": None},
-            {f"{prefix}_global_k": k, f"{prefix}_global_n": n, "one": 1},
-        )
 
     try:
         base = offset(0, 0)

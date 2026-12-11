@@ -16,8 +16,10 @@ from flagmega.ir.ops.math._iq4_q8 import OPS
 ORDINARY_VARIANTS = frozenset((*glu.WPR_VARIANTS, *down.ALL_VARIANTS, *lm_head.VARIANTS, *warp_row.VARIANTS))
 
 
-def variant(family, k, n=None, dtype=None, *, rows=1):
-    if k is None or k % 1024 or rows is None or not 1 <= rows <= 6:
+def variant(family, k, n=None, dtype=None, *, rows=1, head_dim=256):
+    if type(rows) is not int or not 1 <= rows <= 6 or type(k) is not int or k <= 0:
+        return None
+    if family != "q8_1_prepare" and k % 1024:
         return None
     if family == "iq4_q8_glu":
         return glu.variant_for(family, rows) if n is not None and n * (k // 256 * 17) < 2**31 else None
@@ -26,16 +28,17 @@ def variant(family, k, n=None, dtype=None, *, rows=1):
             return down.variant_for(family, rows)
         if k == 10240 or (rows > 1 and k in warp_row.MULTIROW_PREPARE_CONFIGS):
             return warp_row.variant_for(family, rows)
-        return glu.PREPARE_VARIANT
+        if k in warp_row.PREPARE_WARPS:
+            return glu.PREPARE_VARIANT
+        return warp_row.variant_for(family, rows) if warp_row.supports_shape(family, n, k, rows=rows) else None
     if family == "iq4_q8_projection" and (k, n) == (down.K, down.N):
         return down.variant_for(family, rows)
     if family not in warp_row.FAMILIES[1:] or n is None:
         return None
     if family == lm_head.FAMILY and lm_head.applicable_shape(n, k, dtype, rows):
         return lm_head.variant_for(rows)
-    shape = (n, k, 2 if family == "iq4_q8_interleaved" else 0)
-    configs = warp_row.PROJECTION_CONFIGS if rows == 1 else warp_row.MULTIROW_PROJECTION_CONFIGS
-    return warp_row.variant_for(family, rows) if shape in configs else None
+    return (warp_row.variant_for(family, rows)
+            if warp_row.supports_shape(family, n, k, dtype, rows=rows, head_dim=head_dim) else None)
 
 
 def implementations():
@@ -57,7 +60,8 @@ class Sm120Iq4Q8CandidateProvider:
             return None
         k = attrs["logical_k"]
         rows = tensor_of(context.module.node_map[node.inputs[0]].type).shape[0].fixed_value
-        selected = variant(family, k, attrs.get("logical_n"), attrs.get("output_data_type"), rows=rows)
+        selected = variant(family, k, attrs.get("logical_n"), attrs.get("output_data_type"), rows=rows,
+                           head_dim=attrs.get("feature_shape", (0, 256))[1])
         implementation = context.implementation_model.implementation(f"tir.{family}.{selected}")
         if implementation is None:
             return None

@@ -74,14 +74,15 @@ ROUTER_IDS = is_tensor() & has_rank(2) & TypePattern(lambda value: tensor_of(val
 EXPERT_SCALE = expert_scale_tensor()
 
 
-def normalize_sparse_quantization(attrs):
+def normalize_sparse_quantization(attrs, *, allow_unquantized=False):
     attrs = dict(attrs)
     for name in ("weight_block_n", "weight_block_k"):
         if type(attrs[name]) is not int or attrs[name] <= 0:
             raise IRSchemaError(f"SparseExperts {name} must be a positive integer.")
     mode = attrs.pop("activation_quantization", "dynamic_fp8")
-    if not isinstance(mode, str) or mode not in {"dynamic_fp8", "dynamic_fp8_ue8m0"}:
-        raise IRSchemaError("SparseExperts activation_quantization must be dynamic_fp8 or dynamic_fp8_ue8m0.")
+    modes = ("dynamic_fp8", "dynamic_fp8_ue8m0", "none") if allow_unquantized else ("dynamic_fp8", "dynamic_fp8_ue8m0")
+    if not isinstance(mode, str) or mode not in modes:
+        raise IRSchemaError(f"SparseExperts activation_quantization must be one of {modes}.")
     if mode != "dynamic_fp8":
         attrs["activation_quantization"] = mode
     return attrs

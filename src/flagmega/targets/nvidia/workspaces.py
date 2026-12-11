@@ -149,16 +149,18 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
 
     if family == "gdn_fused_q8":
-        from flagmega.codegen.triton.gdn_fused_q8_metadata import workspaces_for
+        from flagmega.codegen.triton.gdn_fused_q8_metadata import geometry_for_node, workspaces_for
 
-        rows = tensor_of(node.type.fields[0]).shape[0].fixed_value
-        for name, (dtype, shape) in workspaces_for(rows).items():
+        geometry = geometry_for_node(node, module)
+        for name, (dtype, shape) in workspaces_for(
+            geometry.rows, geometry.conv_channels, geometry.num_value_heads, geometry.value_dim
+        ).items():
             workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
 
     if family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
-        from flagmega.targets.nvidia.gdn import SM90_PHASED_SCRATCH
+        from flagmega.targets.nvidia.gdn import sm90_head_geometry, sm90_phased_scratch_for
 
-        for name, (dtype, shape) in SM90_PHASED_SCRATCH.items():
+        for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
             workspace(name, dtype, shape, 128)
     elif family == "gdn_recurrent" and variant != "whole_head_sm90_direct32":
         from flagmega.codegen.triton.candidates.gdn_sm120 import RECURRENT
@@ -181,11 +183,11 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         )
 
         if variant == "whole_head_sm90_direct128" or variant.endswith("_v3") and variant.startswith("whole_head_sm90_direct"):
-            partials = 4 if variant == "whole_head_sm90_direct128" else (
-                128 // candidate.parameters["tile_state"][1] * candidate.parameters["num_warps"]
-            )
-            workspace("partial_ss", DType.FLOAT32, (32, partials), 128)
-            workspace("head_arrival_counter", DType.INT32, (32,), 128, lifetime="persistent_zeroed")
+            heads = node.attrs["num_value_heads"]
+            slices = node.attrs["value_head_dim"] // candidate.parameters["tile_state"][1]
+            partials = slices if variant == "whole_head_sm90_direct128" else slices * candidate.parameters["num_warps"]
+            workspace("partial_ss", DType.FLOAT32, (heads, partials), 128)
+            workspace("head_arrival_counter", DType.INT32, (heads,), 128, lifetime="persistent_zeroed")
 
     if family == "greedy_sample" and variant in ("distributed_argmax", "sm120_two_pass"):
         logits = module.node_map[GreedySample.logits.read(node.inputs)].type

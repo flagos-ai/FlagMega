@@ -21,7 +21,8 @@ class RoutedBankDownCandidateProvider:
 
     def propose(self, node, context):
         mesh = effective_execution_mesh(context.module, node)
-        if mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC or context.target.codegen_architecture != "sm90":
+        if (mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC
+                or context.target.codegen_architecture != "sm90" or "ptx" not in context.target.capability.features):
             return None
         activation = tensor_of(context.module.node_map[node.inputs[0]].type)
         routes, width = (dim.fixed_value for dim in activation.shape)

@@ -2,30 +2,41 @@
 # SPDX-License-Identifier: Apache-2.0
 """Batch-one gated attention with Q/K RMS normalization and paged state."""
 
+from math import isfinite
+
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, DistributedType, TupleType, effect, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
+from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 from ._paged_attention_state import _scalar_bool, _scalar_int, paged_attention_state_config_from_type
 from .paged_attention import paged_attention_scalar_value
 from .rope import RoPE
 
-def operands_for_rows(rows: int):
-    if type(rows) is not int or not 1 <= rows <= 6:
-        raise IRSchemaError("Fused GQA requires a static query chunk of one to six rows.")
+def operands_for_rows(rows, *, num_q_heads=24, num_kv_heads=4, head_dim=256, rotary_dim=64):
     return {
-        "query": (DType.BFLOAT16, (rows, 24, 256)),
-        "gate": (DType.BFLOAT16, (rows, 24, 256)),
-        "key": (DType.BFLOAT16, (rows, 4, 256)),
-        "value": (DType.BFLOAT16, (rows, 4, 256)),
-        "query_weight": (DType.FLOAT32, (256,)),
-        "key_weight": (DType.FLOAT32, (256,)),
-        "cosine": (DType.FLOAT32, (rows, 1, 64)),
-        "sine": (DType.FLOAT32, (rows, 1, 64)),
+        "query": (DType.BFLOAT16, (rows, num_q_heads, head_dim)),
+        "gate": (DType.BFLOAT16, (rows, num_q_heads, head_dim)),
+        "key": (DType.BFLOAT16, (rows, num_kv_heads, head_dim)),
+        "value": (DType.BFLOAT16, (rows, num_kv_heads, head_dim)),
+        "query_weight": (DType.FLOAT32, (head_dim,)),
+        "key_weight": (DType.FLOAT32, (head_dim,)),
+        "cosine": (DType.FLOAT32, (rows, 1, rotary_dim)),
+        "sine": (DType.FLOAT32, (rows, 1, rotary_dim)),
     }
+
+
+def valid_geometry(rows, query_heads, kv_heads, head_dim, rotary_dim, block_size):
+    def power_of_two(value, minimum):
+        return value >= minimum and value & (value - 1) == 0
+
+    return (
+        rows >= 1 and query_heads >= 1 and kv_heads >= 1 and query_heads % kv_heads == 0
+        and power_of_two(head_dim, 32) and power_of_two(rotary_dim, 2) and rotary_dim <= head_dim
+        and power_of_two(block_size, 16)
+    )
 
 
 OPERANDS = operands_for_rows(1)
@@ -49,20 +60,50 @@ class GqaDecodeAttention(OpDefinition):
     advance_sequence = input_parameter(is_tensor() & has_rank(0) & has_dtype(DType.BOOL),
                                        parameter_kind=ParameterKind.ATTRIBUTE)
 
+    epsilon = attribute_parameter(default=1e-6)
+    scale = attribute_parameter(default=None)
+
+    @classmethod
+    def normalize_attrs(cls, attributes):
+        attrs = super().normalize_attrs(attributes)
+        for name in ("epsilon", "scale"):
+            value = attrs[name]
+            if name == "scale" and value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value <= 0:
+                raise IRSchemaError(f"Fused GQA {name} must be finite and positive.")
+            attrs[name] = float(value)
+        return attrs
+
+    @classmethod
+    def ir_attrs(cls, attrs):
+        return {name: value for name, value in attrs.items()
+                if not (name == "epsilon" and value == 1e-6 or name == "scale" and value is None)}
+
     @classmethod
     def infer_type(cls, inputs, attrs):
         query = tensor_of(cls.query.type_of(inputs))
-        rows = getattr(query.shape[0], "value", None) if query.rank else None
-        for node, (dtype, shape) in zip(inputs[:8], operands_for_rows(rows).values(), strict=True):
+        cosine = tensor_of(cls.cosine.type_of(inputs))
+        if query.rank != 3 or cosine.rank != 3 or not all(
+            dim.is_fixed for dim in (*query.shape, *cosine.shape)
+        ):
+            raise IRSchemaError("Fused GQA requires fixed rank-three query and rotary operands.")
+        rows, query_heads, head_dim = (dim.fixed_value for dim in query.shape)
+        rotary_dim = cosine.shape[-1].fixed_value
+        state_type = cls.state.type_of(inputs)
+        config = paged_attention_state_config_from_type(state_type)
+        if (not valid_geometry(rows, query_heads, config.num_kv_heads, head_dim, rotary_dim, config.block_size)
+                or config.head_dim != head_dim or config.cache_dtype != DType.BFLOAT16):
+            raise IRSchemaError("Invalid fused GQA head, rotary or paged-cache geometry.")
+        operands = operands_for_rows(
+            rows, num_q_heads=query_heads, num_kv_heads=config.num_kv_heads,
+            head_dim=head_dim, rotary_dim=rotary_dim,
+        )
+        for node, (dtype, shape) in zip(inputs[:8], operands.values(), strict=True):
             if tensor_of(node.type) != tensor_type(dtype, shape):
                 raise IRSchemaError(f"Fused GQA requires {dtype.value} {shape} for {node.id}.")
             if isinstance(node.type, DistributedType) and not all_broadcast(node.type):
                 raise IRSchemaError("Fused GQA requires complete chip-local operands.")
-        state_type = cls.state.type_of(inputs)
-        config = paged_attention_state_config_from_type(state_type)
-        if (config.num_kv_heads, config.head_dim, config.block_size, config.lanes, config.cache_dtype) != (
-                4, 256, 256, 8, DType.BFLOAT16):
-            raise IRSchemaError("Fused GQA cache must use BF16 vec8 and [page, layer, K/V, 256, 4, 256] geometry.")
         return TupleType((cls.query.type_of(inputs), state_type))
 
     @classmethod
@@ -73,18 +114,22 @@ class GqaDecodeAttention(OpDefinition):
     def evaluate(cls, node, arguments, context):
         query, gate, key, value, q_weight, k_weight, cosine, sine, state, layer, advance = arguments
 
+        epsilon = node.attrs.get("epsilon", 1e-6)
+        scale = node.attrs.get("scale") or query.shape[-1] ** -0.5
+        rotary_dim = cosine.shape[-1]
+
         def norm_rope(x, weight):
             wide = x.float()
-            norm = (wide * context.torch.rsqrt(wide.square().mean(-1, keepdim=True) + 1e-6)
+            norm = (wide * context.torch.rsqrt(wide.square().mean(-1, keepdim=True) + epsilon)
                     * weight).to(x.dtype)
-            return RoPE.apply_rotary(norm, cosine, sine, 64, context.torch)
+            return RoPE.apply_rotary(norm, cosine, sine, rotary_dim, context.torch)
 
         query = norm_rope(query, q_weight)
         state.append(norm_rope(key, k_weight), value, layer_id=_scalar_int(layer), advance_sequence=_scalar_bool(advance))
         # Decode-1 keeps its legacy evaluator rounding. Multi-row decode uses FP32 online softmax and PV.
         attended = paged_attention_scalar_value(
             query, tensor_type(DType.BFLOAT16, tuple(query.shape)), state, layer,
-            scale=0.0625, layout=("seq", "head", "dim"), context=context,
+            scale=scale, layout=("seq", "head", "dim"), context=context,
             probability_rounding="normalized" if query.shape[0] == 1 else "none",
         )
         return (attended.to(gate.dtype) * gate.float().sigmoid().to(gate.dtype)), state

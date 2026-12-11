@@ -49,11 +49,8 @@ def _workspace(binding, shape, name):
 
 
 def cooperative_gate_up_context(raw, context, operands, result):
-    from flagmega.codegen.triton.kernel_call_renderers import (
-        _buffer,
-        _exclusive_participation_active,
-        _pointer,
-    )
+    from flagmega.codegen.triton.renderers.common import _buffer, _pointer
+    from flagmega.codegen.triton.renderers.distributed import _exclusive_participation_active
 
     geometry = cooperative_gate_geometry(
         {name: _tensor_type(value["abi"]) for name, value in operands.items()}, _tensor_type(result["abi"])
@@ -87,7 +84,7 @@ def cooperative_gate_up_context(raw, context, operands, result):
 
 def gate_up_peer_context(geometry, context, operands):
     """Address complete chip route/row domains using the physical owner maps."""
-    from flagmega.codegen.triton.kernel_call_renderers import _pointer
+    from flagmega.codegen.triton.renderers.common import _pointer
 
     route_coordinates = _peer_coordinates(geometry, route="_fm_route_owner")
     row_coordinates = _peer_coordinates(geometry, row="_fm_row_owner")

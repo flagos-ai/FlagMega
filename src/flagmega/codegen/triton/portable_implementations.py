@@ -17,13 +17,16 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 
 
 def portable_sparse_experts_implementations() -> tuple[TritonImplementation, ...]:
-    """SIMT selected-expert projections without moving route rounding across K."""
+    """SIMT selected-expert projections without moving route rounding across K.
+
+    Candidate selection adds the FP8 requirement for partitioned down projections
+    that use FP8 weights or activations.
+    """
     return tuple(
         TritonImplementation(
             f"tir.{family}.simt", family, "simt",
             {"block_n": 8, "block_k": 128},
             {"indexing": "local", "rounding": "explicit"},
-            requires=("fp8",) if family == "partitioned_sparse_experts_down" else (),
             facts={"portable_triton": True},
         ) for family in ("sparse_experts_gate_up", "sparse_experts_down", "sparse_experts_dispatch", "sparse_experts_weighted_sum",
                          "partitioned_sparse_experts_down"))

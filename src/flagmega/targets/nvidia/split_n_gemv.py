@@ -54,6 +54,7 @@ def staged_routing_warp_implementations():
             f"tir.staged_routing.warp{tile}", "staged_routing", "warp",
             {"elements_per_program": tile, "compute_num_warps": 1, "exact_num_warps": 1},
             {"indexing": "local"},
+            requires=("ptx",),
             facts={"portable_triton": False},
         )
         for tile in (128, 256, 512, 1024)
