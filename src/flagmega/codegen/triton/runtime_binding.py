@@ -444,9 +444,9 @@ def _argument_stem(value: str) -> str:
     return stem or "argument"
 
 
-def _moved_stem(stem: str) -> str | None:
+def _moved_stem(stem: str, generated: frozenset[str] = frozenset()) -> str | None:
     """The spelling a name must move to when generated code binds or forbids it."""
-    if stem[0].isdigit() or keyword.iskeyword(stem) or _reserved_argument_name(stem):
+    if stem[0].isdigit() or keyword.iskeyword(stem) or _reserved_argument_name(stem) or stem in generated:
         return f"argument_{stem}"
     return None
 
@@ -495,10 +495,15 @@ def _package_argument_names(
     can only land on a name nothing else uses.
 
     A runtime pool is an argument too, and its type (a byte pointer) differs
-    from an external's, so each pool storage gets one package-wide name chosen
-    the same way. Every function that uses the storage then agrees on it.
+    from an external's, so each pool storage gets one package-wide name. That
+    name is the storage's own: kernel templates, the paged-attention mesh
+    validator and the IQ4 call-graph entry read the pool as `workspace` or
+    `rdata` literally. An external spelled like a pool storage therefore moves
+    out of its way, as `tl` does, rather than pushing the pool to a suffix.
     """
     taken = {"device_dptr", *DEVICE_CONTEXT_ARGUMENTS}
+    pool_stems = frozenset(
+        _argument_stem(storage) for storage in plan.memory_space_map if _is_runtime_pool_storage(plan, storage))
     names: dict[str, dict[tuple[str, str, int], str]] = {}
     pending: list[tuple[str, tuple[str, str, int], str]] = []
     # What each kept spelling stands for. Functions share a spelling only when
@@ -509,7 +514,7 @@ def _package_argument_names(
         kept = names[function_name] = {}
         used: set[str] = set()
         for key, stem, signature in _external_argument_candidates(plan, function_name):
-            if (_moved_stem(stem) is None and stem not in used
+            if (_moved_stem(stem, pool_stems) is None and stem not in used
                     and stem not in {"device_dptr", *DEVICE_CONTEXT_ARGUMENTS}
                     and owner.setdefault(stem, signature) == signature):
                 kept[key] = stem
@@ -518,7 +523,7 @@ def _package_argument_names(
             else:
                 pending.append((function_name, key, stem))
     for function_name, key, stem in pending:
-        base = _moved_stem(stem) or stem
+        base = _moved_stem(stem, pool_stems) or stem
         result, ordinal = base, 1
         while result in taken:
             result = f"{base}_{ordinal}"
