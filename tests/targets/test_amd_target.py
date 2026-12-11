@@ -85,6 +85,13 @@ def test_cooperative_warp_cap_applies_to_a_supplied_implementation_model():
         assert warps is None or warps <= cap
 
 
+@pytest.mark.parametrize("target_name", AMD_TARGETS)
+def test_amd_target_excludes_nvidia_only_threaded_fma(target_name):
+    """RDNA selection must not choose the NVIDIA-only threaded FMA template."""
+    model = get_target(target_name).triton_implementation_model
+    assert all(impl.variant != "packed_k_major_threaded_fma" for impl in model.implementations)
+
+
 @pytest.mark.parametrize("target_cls_name", ("AmdGfx1100Target", "AmdGfx1201Target"))
 def test_amd_target_resolves_a_capped_model_from_a_supplied_one(target_cls_name):
     """The recipe path supplies an implementation model THROUGH the target, not

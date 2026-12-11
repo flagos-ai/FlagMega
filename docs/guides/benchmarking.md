@@ -121,6 +121,30 @@ A chart without provenance is decoration. A chart with provenance is evidence.
 - [ ] Figures have pinned sources.
 - [ ] The artifact was verified before timing.
 
+## Qwen3-1.7B example performance gate
+
+FlagTree's `FlagMega-Test` reuses the current job's installed FlagTree and
+FlagMega. The gate builds one temporary Qwen3-1.7B BF16 artifact with locally
+generated random weights (seed 2026), verifies it, and checks that logits are
+finite and greedy tokens match the logits before timing.
+
+The example's `benchmark/performance_baseline.json` records five measured
+latencies, hardware, and provenance per target and GPU.
+The gate measures five samples with the current build and fails if their median
+is more than 10% above the recorded median. Each sample measures synchronized
+host time per token for 100 decode steps after 128 warmup tokens, including GPU
+token selection and feedback. The recorded CI baselines cover the H100 and the
+AMD gfx1100 runner. A new runner needs a measured baseline for its hardware
+before it can run the gate.
+
+To build the artifact independently in an existing FlagMega environment, run
+
+```sh
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/02-qwen3-1.7b-bf16/benchmark/build_performance_artifact.py \
+    --target nvidia-sm90 --output /tmp/qwen3-1.7b-artifact
+```
+
 ## Next
 
 - [Example 03](https://github.com/flagos-ai/FlagMega/blob/main/examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/README.md) — the method applied end to end.

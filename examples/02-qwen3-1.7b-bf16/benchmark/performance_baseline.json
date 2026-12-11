@@ -1,0 +1,49 @@
+{
+  "workload": {
+    "model": "Qwen3-1.7B BF16",
+    "numerical_profile": "vllm-493bd8323-inductor-level3",
+    "weight_seed": 2026,
+    "prompt_token": 9707,
+    "warmup_tokens": 128,
+    "timed_tokens": 100,
+    "metric": "synchronized greedy decode ms/token"
+  },
+  "baselines": [
+    {
+      "target": "nvidia-sm90",
+      "gpu_name": "NVIDIA H100 80GB HBM3",
+      "hardware": "NVIDIA H100 80GB HBM3",
+      "pytorch": "2.13.0+cu129",
+      "gpu_runtime": "CUDA 12.9",
+      "flagtree_revision": "62a0f6c04a956e8a34265c917e42db5358288aa1",
+      "flagmega_revision": "98cfb6f76ea7495a7af83a0f29aff113b4ecfa8e",
+      "artifact_semantic_hash": "9bb359b3fe702d3d235757faa21f8e1a3ef109c830a1ab2f1aea3f347f1effc1",
+      "source": "https://github.com/flagos-ai/FlagTree/actions/runs/48459343565/job/148855449458",
+      "samples_ms_per_token": [
+        1.9693482667207718,
+        1.9662665016949177,
+        1.971418410539627,
+        1.9689207896590233,
+        1.9680413231253624
+      ]
+    },
+    {
+      "target": "amd-gfx1100",
+      "gpu_name": "",
+      "hardware": "AMD gfx1100 (W7900D runner)",
+      "pytorch": "2.11.0+gitd0c8b1f",
+      "gpu_runtime": "ROCm 7.2.53211",
+      "flagtree_revision": "62a0f6c04a956e8a34265c917e42db5358288aa1",
+      "flagmega_revision": "98cfb6f76ea7495a7af83a0f29aff113b4ecfa8e",
+      "artifact_semantic_hash": "f5e5b6d439fe00390a5fe764c9d6eb37a4ceebcb5f595b7fc07e3884b30ab114",
+      "source": "https://github.com/flagos-ai/FlagTree/actions/runs/48459343565/job/148855449178",
+      "samples_ms_per_token": [
+        8.365447353571653,
+        8.37472042068839,
+        8.3629328943789,
+        8.361593801528215,
+        12.522575818002224
+      ]
+    }
+  ]
+}
