@@ -11,6 +11,7 @@ from .call_accesses import CallAccessResolver, outlined_routed_stage
 from .graph import function_nodes
 from .synchronization import _node_accesses, _plan_memory_synchronization, _requires_device
 from flagmega.ir.bufferization import MemorySharingScope
+from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
 from flagmega.errors import IRVerificationError
 from flagmega.ir.program_order import program_ancestors
 
@@ -73,7 +74,6 @@ def completion_lifetime_ends(module, plan, *, include_chip_local=False):
 def expert_bank_epochs(module, plan):
     """Prove the fixed stage bank's byte users and inter-launch completion."""
     from flagmega.artifacts.source_layout import expert_pack_layer_encodings
-    from flagmega.ir.ops.nn.routed_experts import STAGE_SLOT_BYTES
 
     programs = module.metadata.get("kernel_program_partition")
     ancestors = program_ancestors(programs)

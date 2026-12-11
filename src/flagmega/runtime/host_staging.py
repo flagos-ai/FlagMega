@@ -4,9 +4,11 @@
 
 from bisect import bisect_right
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import mmap
 import os
+from typing import Any
 
 from flagmega.artifacts.host_staging import (
     resolve_legacy_host_staging,
@@ -213,6 +215,24 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
             staging_complete=torch.cuda.Event() if self._staging_cuda else None,
         )
         return state
+
+    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+        state = self.create_state()
+        logits, next_token = self.create_outputs()
+        self.prepare(step_inputs[0], state, logits=logits, next_token=next_token)
+        for step_input in step_inputs:
+            self.run_into(logits, next_token, step_input, state)
+        self._synchronize_device(_torch())
+        return {
+            "logits": logits.detach().cpu(),
+            "next_token": next_token.detach().cpu(),
+            "convolution_state": state.gdn.convolution.detach().cpu(),
+            "recurrent_state": state.gdn.recurrent.detach().cpu(),
+            "kv_caches": state.paged.kv_caches.detach().cpu(),
+            "index_caches": state.index.kv_caches.detach().cpu(),
+            "ple_history": tuple(value.detach().cpu() for value in state.history),
+            "seq_lens": state.paged.seq_lens.detach().cpu(),
+        }
 
     def create_outputs(self):
         self._require_loaded()

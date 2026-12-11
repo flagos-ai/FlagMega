@@ -17,12 +17,10 @@ from typing import Mapping
 
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import Node, TensorType, VectorType, logical_type
+from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.ops.tensors.pack import normalize_axes
 
 SCALAR_VECTORIZATION = {"kind": "scalar", "axes": (), "lanes": (), "lane_count": 1}
-ELEMENTWISE_OP_NAMES = frozenset({
-    "math.add", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu",
-    "math.vectorized_binary", "math.vectorized_unary", "ntt.vectorized_cast", "tensors.cast", 'ftt.vectorized_cast'})
 _TYPED_LANE_OP_NAMES = ELEMENTWISE_OP_NAMES - {"ftt.vectorized_cast", "math.div", "math.exp", "math.sigmoid", 'ntt.vectorized_cast'}
 
 

@@ -136,23 +136,24 @@ class BufferPlanner:
     def __init__(self, module: IRModule, options: BufferizationOptions, *, reuse_preferences=None,
                  allocation_session=None, completion_ends=None) -> None:
         self.module = module
-        from flagmega.ir.ops.nn.qsa_indexer import QSA_RANK_MEMORY_SPACE
-        from flagmega.ir.tir import kernel_dispatch_of
-        if any(
-            workspace.memory_space == QSA_RANK_MEMORY_SPACE
-            for function in module.kernel_callable_map.values()
-            if (dispatch := kernel_dispatch_of(function)) is not None
-            for workspace in dispatch.workspaces
-        ):
-            # The mesh publishes rank keys through one chip-global arena.
-            # Its merge/reuse epochs are independent of the model's
-            # scheduled projection and collective workspaces.
-            rank_space = MemorySpace(
-                QSA_RANK_MEMORY_SPACE, "device", 256, (1 << 62) - 1,
-                AllocationStrategy.REUSE, AllocationPolicy.GRANULARITY_ALIGNED,
-                MemoryAllocationScope.FUNCTION, MemorySharingScope.CHIP,
-            )
-            options = replace(options, memory_spaces=(*options.memory_spaces, rank_space))
+        from flagmega.ir.tir import auxiliary_workspace_memory_space, kernel_dispatch_of
+
+        existing_names = set(options.memory_space_map)
+        extra_spaces = []
+        for function in module.kernel_callable_map.values():
+            dispatch = kernel_dispatch_of(function)
+            if dispatch is None:
+                continue
+            for workspace in dispatch.workspaces:
+                name = workspace.memory_space
+                if name in existing_names:
+                    continue
+                auxiliary = auxiliary_workspace_memory_space(name)
+                if auxiliary is not None:
+                    extra_spaces.append(auxiliary)
+                    existing_names.add(name)
+        if extra_spaces:
+            options = replace(options, memory_spaces=(*options.memory_spaces, *extra_spaces))
         self.options = options
         self.reuse_preferences = reuse_preferences or {}
         self.completion_ends = completion_ends or {}

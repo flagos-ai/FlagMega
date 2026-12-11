@@ -155,7 +155,7 @@ def build_document(
 
     from flagmega.runtime.graph_trace import normalize_trace
 
-    trace = normalize_trace(trace)
+    trace = normalize_trace(trace, error_cls=StateError)
     kernel = _nonempty(kernel, "kernel")
     names = _programs(list(programs), "programs")
     invocation = _nonempty(invocation, "invocation") if invocation is not None else f"step-{trace['step']}"

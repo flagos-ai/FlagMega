@@ -4,12 +4,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from math import inf
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.errors import IRSchemaError
+from flagmega.errors import IRSchemaError, StageError
 from flagmega.ir import DimConst, Placement
 from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
 
@@ -62,6 +63,82 @@ _PRESETS = {profile.profile_id: profile for profile in (
     H800_SXM_132SM, H20_SXM_78SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
 )}
 
+_NVIDIA_PRESET_BY_CC_AND_SM: dict[tuple[int, int, int], tuple[str, DeviceTopologyProfile]] = {
+    (9, 0, 132): ("h800", H800_SXM_132SM),
+    (9, 0, 78): ("h20", H20_SXM_78SM),
+    (8, 9, 128): ("4090", RTX_4090_128SM),
+    (12, 0, 36): (r"5060\s*ti", RTX_5060TI_36SM),
+    (12, 0, 170): ("5090", RTX_5090_170SM),
+}
+
+
+def topology_preset_names() -> tuple[str, ...]:
+    """Return sorted registered DeviceTopologyProfile preset IDs."""
+    return tuple(sorted(_PRESETS))
+
+
+def detect_device_topology(
+    *,
+    device: int | str | None = None,
+    target_name: str | None = None,
+    expected_platform: str | None = None,
+    expected_compute_capability: tuple[int, int] | None = None,
+    default_profile: DeviceTopologyProfile | None = None,
+) -> DeviceTopologyProfile:
+    """Resolve a calibrated preset or fill in a profile from live CUDA properties."""
+    unavailable = "Automatic topology detection (--topology auto) requires an available CUDA device."
+    try:
+        import torch
+    except ImportError as error:
+        raise StageError(unavailable) from error
+
+    selected_device = 0 if device is None else device
+    try:
+        available = torch.cuda.is_available()
+        props = torch.cuda.get_device_properties(selected_device) if available else None
+    except (RuntimeError, AssertionError, ValueError, TypeError, OSError) as error:
+        raise StageError(f"Could not query CUDA device {selected_device!r} for --topology auto: {error}") from error
+    if props is None:
+        raise StageError(unavailable)
+
+    major, minor = int(props.major), int(props.minor)
+    if expected_platform == "nvidia" and expected_compute_capability is not None:
+        if getattr(torch.version, "hip", None) is not None:
+            raise StageError(f"Live device uses ROCm, which does not match NVIDIA target {target_name!r}.")
+        expected_major, expected_minor = expected_compute_capability
+        if (major, minor) != (expected_major, expected_minor):
+            raise StageError(
+                f"Live CUDA device compute capability ({props.major}.{props.minor}) does not match "
+                f"target {target_name!r} ({expected_major}.{expected_minor})."
+            )
+
+    sm_count = int(props.multi_processor_count)
+    preset = _NVIDIA_PRESET_BY_CC_AND_SM.get((major, minor, sm_count))
+    if preset is not None:
+        model, profile = preset
+        name = re.sub(r"[\W_]+", " ", str(getattr(props, "name", "")).casefold())
+        if re.search(rf"\b{model}\b", name):
+            return profile
+    fallback = default_profile or H800_SXM_132SM
+    return replace(
+        fallback,
+        profile_id=f"auto-{target_name or 'device'}-{sm_count}sm",
+        sm_count=sm_count,
+        l2_cache_bytes=int(getattr(props, "L2_cache_size", 0) or fallback.l2_cache_bytes),
+    )
+
+
+def detect_device_topology_for_target(target, *, device: int | str | None = None) -> DeviceTopologyProfile:
+    machine = getattr(target, "machine", None)
+    capability = getattr(machine, "capability", None) or getattr(target, "capability", None)
+    return detect_device_topology(
+        device=device,
+        target_name=getattr(target, "name", None),
+        expected_platform=getattr(target, "codegen_platform", None),
+        expected_compute_capability=getattr(capability, "compute_capability", None),
+        default_profile=getattr(machine, "topology", None),
+    )
+
 
 def resolve_device_topology(
     spec_or_profile: DeviceTopologyProfile | str | None,
@@ -85,6 +162,43 @@ def default_cooperative_placement(topology: DeviceTopologyProfile) -> Placement:
     x = min(16, 1 << ((count // 4).bit_length() - 1))
     y = (count // x) & ~1
     return Placement((y, x), "yx", "bb")
+
+
+def _reconfigure_nvidia_target(
+    target, topology: DeviceTopologyProfile | str, *, placement: Placement | None = None,
+):
+    topology = resolve_device_topology(topology)
+    options = target.options
+    if placement is not None:
+        options = replace(options, placements=(placement,))
+    elif not target._explicit_placement:
+        options = replace(options, placements=(default_cooperative_placement(topology),))
+    # Distribution and its cost models are rebuilt from topology and options.
+    configured = type(target)(
+        target.machine.capability,
+        topology=topology,
+        options=options,
+        vectorization_policy=target.vectorization_policy,
+        selection_policy=target.selection_policy,
+        bufferization_policy=target.bufferization_policy,
+        packing_policy=target.packing_policy,
+        tir_lowering_policy=target.tir_lowering_policy,
+        microkernel_selection_policy=target.microkernel_selection_policy,
+        triton_implementation_model=target.triton_implementation_model,
+    )
+    # Passing options to rebuild the target also carries implicit placements.
+    configured._explicit_placement = target._explicit_placement or placement is not None
+    return _rebind_nvidia_tir_selection_policy(target, configured)
+
+
+def _rebind_nvidia_tir_selection_policy(target, configured):
+    from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
+
+    policy = target.tir_selection_policy
+    if type(policy) is TritonTirSelectionPolicy and policy.workspace_annotator == target.machine.annotate_workspaces:
+        policy = TritonTirSelectionPolicy(configured.machine.annotate_workspaces, policy.registry)
+    configured.tir_selection_policy = policy
+    return configured
 
 
 def cost_model_from_topology(
@@ -168,5 +282,8 @@ __all__ = [
     "bound_transfer_pipeline_to_shared_memory",
     "cost_model_from_topology",
     "default_cooperative_placement",
+    "detect_device_topology",
+    "detect_device_topology_for_target",
     "resolve_device_topology",
+    "topology_preset_names",
 ]

@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Admission for a nondefault scalar-ordered, per-invocation CTA gate cache."""
-import os
 from math import prod
 
 from flagmega.ir import (
@@ -85,8 +84,12 @@ def applicable(node, context):
     if (node.op != "nn.gdn_recurrent_core" or context.codegen_backend != "cpp"
             or not context.cooperative_grid
             or getattr(context.target, "codegen_platform", None) != "nvidia"
-            or getattr(context.target, "codegen_architecture", None) != "sm120"
-            or os.environ.get("FLAGMEGA_CPP_BLOCK_THREADS", "128") != "128"):
+            or getattr(context.target, "codegen_architecture", None) != "sm120"):
+        return False
+    from flagmega.codegen.cpp import CppCodegenConfig
+
+    cpp_config = getattr(context.target, "cpp_codegen_config", None) or CppCodegenConfig.from_env_or_defaults()
+    if cpp_config.block_threads not in (None, 128):
         return False
     attrs = node.attrs
     flags = {"round_beta": True, "round_core": False, "round_normalized_qk": False,

@@ -1165,7 +1165,7 @@ def _graph_trace(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dic
         )
     try:
         data = path.read_bytes()
-        trace = normalize_trace(json.loads(data.decode("utf-8")))
+        trace = normalize_trace(json.loads(data.decode("utf-8")), error_cls=StateError)
     except (OSError, ValueError) as error:
         raise FigureError(f"{path}: {error}") from error
     except StateError as error:

@@ -32,13 +32,17 @@ from flagmega.targets.topology import (
     bound_transfer_pipeline_to_shared_memory,
     cost_model_from_topology,
     default_cooperative_placement,
+    detect_device_topology,
+    detect_device_topology_for_target,
     resolve_device_topology,
+    topology_preset_names,
 )
 from flagmega.targets.iluvatar_bi_v150 import (
     IluvatarBiV150Capability,
     IluvatarBiV150Machine,
     IluvatarBiV150Target,
     IluvatarBiV150TargetNtt,
+    IluvatarTargetConfig,
 )
 from flagmega.targets.nvidia_sm89 import NvidiaSm89Target
 from flagmega.targets.amd_gfx1100 import AmdGfx1100Target, AmdGfx1100TargetNtt
@@ -71,10 +75,14 @@ __all__ = [
     "bound_transfer_pipeline_to_shared_memory",
     "cost_model_from_topology",
     "default_cooperative_placement",
+    "detect_device_topology",
+    "detect_device_topology_for_target",
     "resolve_device_topology",
+    "topology_preset_names",
     "IluvatarBiV150Capability",
     "IluvatarBiV150Machine",
     "IluvatarBiV150Target",
+    "IluvatarTargetConfig",
     "FttTargetOptions",
     "PyFttTargetOptions",
     "FttTargetMachine",

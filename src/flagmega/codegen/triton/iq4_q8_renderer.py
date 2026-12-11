@@ -383,6 +383,15 @@ def register():
         register_family_encoder(family, _dispatch, schema=SCHEMA, validate_raw=_dispatch_validate)
 
 
+def _transport_renderer(raw):
+    from . import iq4_q8_transport_renderer as transport
+
+    if raw["variant"] == "r006_glu_transport_t3" and transport.TRANSPORT_CONFIG_KEY not in raw["parameters"]:
+        from . import iq4_q8_r031_transport_renderer as legacy
+        return legacy
+    return transport
+
+
 # Transport version dispatch is local to the isolated r006 experiment.
 def _dispatch_validate(raw):
     if raw.get('variant') in ('iq4_q8_glu_wpr_v1', 'iq4_q8_glu_wpr_m_v1', 'q8_prepare_w8_v1'):
@@ -430,12 +439,8 @@ def _dispatch_validate(raw):
     if raw.get('variant') == 'r038_glu_global_prefetch_v1':
         from .iq4_q8_global_prefetch_renderer import validate_raw as check
         return check(raw)
-    if raw.get('variant') == 'r006_glu_transport_t3':
-        from .iq4_q8_r031_transport_renderer import validate_raw as check
-        return check(raw)
     if str(raw.get('variant', '')).startswith('r006_glu_transport_t'):
-        from .iq4_q8_transport_renderer import validate_raw as check
-        return check(raw)
+        return _transport_renderer(raw).validate_raw(raw)
     if raw.get('variant') == 'r006_glu_persistent_v1':
         from .iq4_q8_persistent_renderer import validate_raw as encode
         return encode(raw)
@@ -497,13 +502,8 @@ def _dispatch(raw):
         from .iq4_q8_global_prefetch_renderer import materialize as encode
         result = encode(raw)
         return {**result, 'schema': SCHEMA, 'transfer_schema': result['schema']}
-    if raw.get('variant') == 'r006_glu_transport_t3':
-        from .iq4_q8_r031_transport_renderer import materialize as encode
-        result = encode(raw)
-        return {**result, 'schema': SCHEMA, 'transfer_schema': result['schema']}
     if str(raw.get('variant', '')).startswith('r006_glu_transport_t'):
-        from .iq4_q8_transport_renderer import materialize as encode
-        result = encode(raw)
+        result = _transport_renderer(raw).materialize(raw)
         return {**result, 'schema': SCHEMA, 'transfer_schema': result['schema']}
     if raw.get('variant') == 'r006_glu_persistent_v1':
         from .iq4_q8_persistent_renderer import materialize as encode

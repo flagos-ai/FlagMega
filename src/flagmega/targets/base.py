@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from flagmega.ir import IRModule, Placement, SelectionPoint
 from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry as _ftt_VectorizeRuleRegistry
@@ -14,6 +14,9 @@ from flagmega.passes.auto_distributed import (
     DistributedCandidateProviderRegistry,
     DistributedReshardRealizationPolicy,
 )
+
+if TYPE_CHECKING:
+    from flagmega.targets.topology import DeviceTopologyProfile
 
 
 class Target(Protocol):
@@ -82,6 +85,8 @@ class Target(Protocol):
     def with_bufferize_opt_level(self, level: str) -> Target: ...
 
     def with_placement(self, placement: Placement) -> Target: ...
+
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> Target: ...
 
     def plan_function_memory(self, module: IRModule) -> IRModule: ...
 
