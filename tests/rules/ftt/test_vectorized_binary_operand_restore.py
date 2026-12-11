@@ -15,8 +15,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.ntt.vectorize.propagation.binary import binary_propagation_rules
-from flagmega.rules.ntt.vectorize.propagation.producer_demand import final_axis_pack_demand
+from flagmega.rules.ftt.vectorize.propagation.binary import binary_propagation_rules
+from flagmega.rules.ftt.vectorize.propagation.producer_demand import final_axis_pack_demand
 
 PACK = {"lanes": (8, ), "axes": (1, )}
 VECTOR = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 4))
@@ -78,10 +78,9 @@ def test_qwen3_residual_adds_form_norm_stats_combines(target):
     # The nncase profile keeps default statistics; FormAddNormStats leaves the
     # vLLM profile's custom-compute statistics unfused on purpose.
     module = apply_numerical_profile(import_qwen3_model(full_checkpoint(num_hidden_layers=2)), "nncase")
-    # The VectorizedBinary operand rules belong to the PyNTT graph backend.
-    options = CompileOptions(target=target, target_backend="ntt")
+    options = CompileOptions(target=target)
     packed = Compiler(options).compile(module, stop_after="AutoPackingPass").module
     # Both residual adds of the reusable decode layer combine with the next norm's statistics.
-    assert sum(node.op == "ntt.add_norm_stats" for node in packed.nodes) == 2
+    assert sum(node.op == "ftt.add_norm_stats" for node in packed.nodes) == 2
     assert not any(node.op == "nn.norm_stats" and packed.node_map[node.inputs[0]].op == "math.vectorized_binary"
                    for node in packed.nodes)

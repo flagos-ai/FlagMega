@@ -1,4 +1,4 @@
-// FlagMega bufferized_tir stage=bufferized_tir semantic_hash=4a3d94383f1fea15ac99793f6731d5afcc3487273a6409a3b2fc50158eba7dd1
+// FlagMega bufferized_tir stage=bufferized_tir semantic_hash=d13e6392bdd2295173c202eb5ad27d5e7b6588af1d0281677a9d025aafab87fa
 
 T.KernelDef("kernel_embedding_decode_ada1154b5018f123", kind='triton', %indices: Dist(i32[1], (B), [1], ) [input], %weight: Dist(U8[248320,2720], (B,B), [248320,2720], ) [input], %result: Dist(bf16<8>[1,640], (B,B), [1,640], ) [output]) {
   T.Kernel(SemanticOp: 'nn.embedding', SemanticCandidate: 'tir.embedding.decode', MicroKernel: 'tir.embedding.decode', Parameters: {distribution: {input_types: [Dist(i32[1], (B), [x:1], Partial: ), Dist(U8[248320,2720], (B,B), [x:1], Partial: )], output_type: Dist(bf16<8>[1,640], (B,B), [x:1], Partial: ), placement: {hierarchy: [1], hierarchy_levels: 'b', name: 'x'}}, elements_per_program: 1024, family: 'embedding', variant: 'decode'}, Inputs: [%indices, %weight], Workspaces: [], SharedWorkspaces: [], InplaceAliases: [], Reads: ['indices', 'weight'], Writes: ['result']) -> (%result)
@@ -265,7 +265,7 @@ T.PrimFunc("main", %input_ids: i32[1], %hidden_input: bf16[1,5120], %paged_state
     }
     T.ConstantRecipe constant_recipe_0018 // fingerprint=1624ed781c0b9b0b4c0c53d41925ebddeb9aaff68334c9b29e18bbb0ada2686d
     {
-      %0 = Distributed.ShardedView(NewType: Dist(U8[248320,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[248320,2720], 'lm_head.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[248320,2720], (B,B), [248320,2720], ) name='w_lm_head_weight.reshard43'
+      %0 = Distributed.ShardedView(NewType: Dist(U8[248320,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[248320,2720], 'lm_head.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[248320,2720], (B,B), [248320,2720], ) name='w_lm_head_weight.reshard893'
       yield (%0)
     }
     T.ConstantRecipe constant_recipe_0019 // fingerprint=ab8cd2add1340ba143719aa8177d275eccb887b6005d0e712c69b82a12a391fd
@@ -293,7 +293,7 @@ T.PrimFunc("main", %input_ids: i32[1], %hidden_input: bf16[1,5120], %paged_state
   %15 = T.GetItem(%14, 0) // Dist(bf16<8>[1,640], (B,B), [1,640], ) name='final_norm.vectorized.compute'
   %16 = T.BufferView(AliasKind: 'vector_reinterpret', %15) // Dist(bf16[1,5120], (B,B), [1,5120], ) name='final_norm'
   %17 = T.GetItem(%14, 1) // Dist(U8[1,160,36], (B,B,B), [1,160,36], ) name='logits.q8_prepare'
-  %18 = T.Call(@kernel_iq4_q8_projection_lm_head_warp_row_v1_91aac7c3d55cc9ea, %17, T.Buffer(Dist(U8[248320,2720], (B,B), [248320,2720], ), Name: 'w_lm_head_weight.reshard43', storage='rdata', alignment=256, key='w_lm_head_weight.reshard43'), T.Buffer(Dist(f32[1940,40], (B,B), [1940,40], ), Name: 'n69.reshard44', storage='rdata', alignment=256, key='n69.reshard44')) // Dist(f32[1,248320], (B,B), [1,248320], ) name='logits'
+  %18 = T.Call(@kernel_iq4_q8_projection_lm_head_warp_row_v1_91aac7c3d55cc9ea, %17, T.Buffer(Dist(U8[248320,2720], (B,B), [248320,2720], ), Name: 'w_lm_head_weight.reshard43', storage='rdata', alignment=256, key='w_lm_head_weight.reshard893'), T.Buffer(Dist(f32[1940,40], (B,B), [1940,40], ), Name: 'n69.reshard44', storage='rdata', alignment=256, key='n69.reshard44')) // Dist(f32[1,248320], (B,B), [1,248320], ) name='logits'
   %19 = T.Call(@kernel_greedy_sample_sm120_two_pass_7a11556c929dcb37, %18) // Dist(i32[1], (B), [1], ) name='next_token'
   %20 = T.GetItem(%11, 1) // &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} name='layer_64_1'
   T.Return(%18, %19, %16, %20)
@@ -494,43 +494,43 @@ T.Buffer(i32[1,243], MemSpan: T.MemSpan('workspace:47', Start: 0, Size: 972), St
 T.KernelCallWorkspace('next_token', Caller: @main, Callee: @kernel_greedy_sample_sm120_two_pass_7a11556c929dcb37, Bindings: [%partial_max -> %next_token.workspace.partial_max, %partial_index -> %next_token.workspace.partial_index])
 
 // selections
-T.Select('vectorization.n10', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('vectorization.decode_attention_0_output', 'vectorization.last_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('vectorization.final_norm', 'vectorization.norm_apply.reduction_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('distribution.n10', 'distribution.n10.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.layer_64_call.norm_stats', 'distribution.layer_64_call.norm_stats.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.final_norm', 'distribution.final_norm.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.decode_attention_0_output.vectorized.compute.norm_stats_combine', 'distribution.decode_attention_0_output.vectorized.compute.norm_stats_combine.sum_partial_materialize_add_norm_stats_sbp.mesh_x_1_b.in_d_b_b__d_b_b.out_tuple_d_b_b__d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('tir.token_embedding.packed', 'tir.embedding.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n10.vectorized.pack0', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.mtp_eh_proj.q8_prepare', 'tir.dual_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.mtp_eh_proj', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.mtp_eh_proj', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.position_embeddings', 'semantic.nn.rotary_embedding', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_q.q8_prepare', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_q.q8', 'tir.iq4_q8_interleaved.warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_q.q8', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_k', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_k', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_v', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_v', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n50.gqa', 'tir.gqa_decode_attn.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_attention_output.q8_prepare', 'tir.q8_1_prepare.q8_prepare_w8_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_attention_output', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_attention_output', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_attention_residual.vectorized.compute.operand_pack0', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_attention_residual.vectorized.compute.operand_pack1', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_mlp_gate_up.q8_prepare.norm_q8', 'tir.add_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_mlp_gate_up', 'tir.iq4_q8_glu.iq4_q8_glu_wpr_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_mlp_down.q8_prepare', 'tir.q8_1_prepare.sm120_q8_prepare_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.layer_64_call.arg0.boundary_pack', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.layer_64_call.norm_stats', 'tir.norm_stats.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.logits.q8_prepare.norm_q8', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_mlp_down', 'tir.iq4_q8_projection.sm120_mlp_down_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_mlp_down', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_output.vectorized.compute.operand_pack1', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_output.vectorized.compute.norm_stats_combine', 'tir.add_norm_stats.sm120_fast', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.logits', 'tir.iq4_q8_projection.lm_head_warp_row_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.logits', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.next_token', 'tir.greedy_sample.sm120_two_pass', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_nn_rotary_embedding_semantic_nn_rotary_embedding_417ef045368ece4a', 'tir.rotary_embedding.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
+T.Select('vectorization.n10', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('vectorization.decode_attention_0_output', 'vectorization.last_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('vectorization.final_norm', 'vectorization.norm_apply.reduction_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('distribution.n10', 'distribution.n10.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.layer_64_call.norm_stats', 'distribution.layer_64_call.norm_stats.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.final_norm', 'distribution.final_norm.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.decode_attention_0_output.vectorized.compute.norm_stats_combine', 'distribution.decode_attention_0_output.vectorized.compute.norm_stats_combine.sum_partial_materialize_add_norm_stats_sbp.mesh_x_1_b.in_d_b_b__d_b_b.out_tuple_d_b_b__d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('tir.token_embedding.packed', 'tir.embedding.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n10.vectorized.pack0', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.mtp_eh_proj.q8_prepare', 'tir.dual_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.mtp_eh_proj', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.mtp_eh_proj', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.position_embeddings', 'semantic.nn.rotary_embedding', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_q.q8_prepare', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_q.q8', 'tir.iq4_q8_interleaved.warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_q.q8', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_k', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_k', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_v', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_v', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n50.gqa', 'tir.gqa_decode_attn.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_attention_output.q8_prepare', 'tir.q8_1_prepare.q8_prepare_w8_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_attention_output', 'tir.iq4_q8_projection.warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_attention_output', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_attention_residual.vectorized.compute.operand_pack0', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_attention_residual.vectorized.compute.operand_pack1', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_mlp_gate_up.q8_prepare.norm_q8', 'tir.add_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_mlp_gate_up', 'tir.iq4_q8_glu.iq4_q8_glu_wpr_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_mlp_down.q8_prepare', 'tir.q8_1_prepare.sm120_q8_prepare_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.layer_64_call.arg0.boundary_pack', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.layer_64_call.norm_stats', 'tir.norm_stats.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.logits.q8_prepare.norm_q8', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_mlp_down', 'tir.iq4_q8_projection.sm120_mlp_down_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_mlp_down', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_output.vectorized.compute.operand_pack1', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_output.vectorized.compute.norm_stats_combine', 'tir.add_norm_stats.sm120_fast', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.logits', 'tir.iq4_q8_projection.lm_head_warp_row_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.logits', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.next_token', 'tir.greedy_sample.sm120_two_pass', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_nn_rotary_embedding_semantic_nn_rotary_embedding_417ef045368ece4a', 'tir.rotary_embedding.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')

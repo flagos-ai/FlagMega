@@ -15,7 +15,6 @@ from math import prod
 from collections.abc import Mapping
 
 from flagmega.codegen.triton.iq4_q8_renderer import (
-    cooperative_calls,
     q8_program_options as _q8_program_options,
 )
 from flagmega.codegen.triton.package_plan import plain_package_value
@@ -41,6 +40,17 @@ IQ4_V2_ROW_GEOMETRIES = (
 IQ4_V2_SPLIT_K_GEOMETRIES = (
     ("_t16w32", 16, 32), ("_t8w16", 8, 16), ("_t8w32", 8, 32), ("_t4w16", 4, 16),
 )
+
+
+def _supports_static_shared(capability):
+    """Accept a declared target capability or the NVIDIA compiler option."""
+    if "enable_static_shared" in getattr(capability, "supported_program_compile_options", ()):
+        return True
+    if not any(base.__module__.startswith("flagmega.targets.nvidia.") for base in type(capability).__mro__):
+        return False
+    from triton.backends.nvidia.compiler import CUDAOptions
+
+    return "enable_static_shared" in CUDAOptions.__dataclass_fields__
 
 
 def _valid_symbol(symbol):
@@ -106,8 +116,7 @@ def target_kernel_programs(module, capability):
                     or 'maxnreg' not in getattr(capability, 'supported_program_compile_options', ())):
                 raise IRVerificationError('Program register cap is unsupported by this target/resource contract.', stage=module.stage)
         if 'enable_static_shared' in request:
-            from flagmega.codegen.triton.tir_package import supports_legacy_static_shared
-            if type(request['enable_static_shared']) is not bool or not supports_legacy_static_shared(capability):
+            if type(request['enable_static_shared']) is not bool or not _supports_static_shared(capability):
                 raise IRVerificationError('Program enable_static_shared must be a supported strict bool.', stage=module.stage)
         if 'requires_grid_wide_sync' in request and type(request['requires_grid_wide_sync']) is not bool:
             raise IRVerificationError('Program requires_grid_wide_sync must be a strict bool.', stage=module.stage)
@@ -328,13 +337,8 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
                        for call in selected for side in ('inputs', 'outputs')
                        for binding in call.get(side, ()) for buffer in binding.get('buffers', ()))):
             raise CodegenError('Kernel program physical grid requires an explicit task-to-owner ABI: mesh/mapping/barrier/pool mismatch.')
-        # Existing row-major rank-two native implementations retain their
-        # physical-access verifier. Explicit x-fast phase meshes additionally
-        # bind the complete scalar census to the selected contract.
         if request['execution_mesh'].get('mapping') == 'x-fast' or len(mesh_shape) == 3:
-            from flagmega.codegen.triton.tir_package import verify_scalar_writer_mapping
-            for call in selected:
-                verify_scalar_writer_mapping(call, grid)
+            raise CodegenError('Custom x-fast program requires the complete per-scalar writer proof.')
         return None
     if (len(grid) != 3 or any(type(v) is not int or v <= 0 for v in grid)
             or tasks == 1 and grid != logical
@@ -812,8 +816,6 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
     symbols = set()
     device_channels = {}
     for request in raw:
-        from flagmega.rules.ntt.mtp4_gdn_cooperative import verify_cooperative_request
-        cooperative = verify_cooperative_request(module, request)
         symbol = request["symbol"]
         warps = request["num_warps"]
         if (
@@ -847,8 +849,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 segment, symbol, raw, accesses, device_completion)
             segment = _incoming_completion(segment)
         if (grid == [1, 1, 1] and request.get("program_kind") == "ordinary"
-                and "launch_recipe" not in request and request.get("tasks_per_owner", 1) == 1
-                and not cooperative):
+                and "launch_recipe" not in request and request.get("tasks_per_owner", 1) == 1):
             segment = _single_cta_barriers(segment)
         selected = {}
         used_functions = {}
@@ -877,22 +878,16 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         from flagmega.codegen.triton.pipeline_programs import project_pipeline_schedule
         pipeline = project_pipeline_schedule(module, descriptor["pipeline_schedule"], segment,
                                              complete_entry=complete_entry)
-        if cooperative:
-            if streams is not None or used_functions:
-                raise CodegenError('Cooperative GDN requires one serial program over leaf calls.')
-            segment = cooperative_calls(selected, segment, pipeline)
-            visited_events = segment
-            pipeline = None
         mesh_context = {}
         if 'execution_mesh' in request:
             from flagmega.codegen.triton.tir_package import _mesh_context, _attach_grid_barrier_axis_groups
             mesh_context = _mesh_context(request['data_placement'])
             mesh_context.update(distributed_entry=True, use_tle=True,
-                                dynamic_execution=cooperative or request['execution_mesh']['kind'] == 'dynamic')
+                                dynamic_execution=request['execution_mesh']['kind'] == 'dynamic')
             # Scope the rendezvous to the events reached by this program.
             mesh_context['grid_barrier_axis_groups'] = _attach_grid_barrier_axis_groups(
                 visited_events, None, mesh_context)
-        task_owner = None if cooperative else _task_owner_partition(
+        task_owner = _task_owner_partition(
             request, {**descriptor, **mesh_context}, list(selected.values()), events=segment)
         attention_head_mesh = bool(task_owner and "attention_writers" in task_owner)
         if attention_head_mesh:
@@ -918,7 +913,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             for c in selected.values()
         )
         synchronized |= completes_device
-        if not cooperative and ('launch_recipe' in request or task_owner and any(c['family'] == 'block_fp8' for c in selected.values())) and synchronized:
+        if ('launch_recipe' in request or task_owner and any(c['family'] == 'block_fp8' for c in selected.values())) and synchronized:
             raise CodegenError('Independent dynamic tiles cannot contain grid/device waits.')
         if 'requires_grid_wide_sync' in request and request['requires_grid_wide_sync'] != bool(synchronized):
             raise CodegenError('Program requires_grid_wide_sync differs from its internal barriers.')
@@ -941,8 +936,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         }
         if synchronized and any("routed_grid" in c for c in selected.values()):
             raise CodegenError("Routed expert launches publish through program completion.")
-        if not cooperative:
-            _q8_program_options(list(selected.values()), launch)
+        _q8_program_options(list(selected.values()), launch)
         launches.append(launch)
         inline_function = None
         if any(c.get('facts', {}).get('warp_specialized_entry') for c in selected.values()) and used_functions:
@@ -991,7 +985,6 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 **({"tasks_per_owner": task_owner["tasks_per_owner"]} if task_owner else {}),
                 **({"attention_head_mesh": True} if attention_head_mesh else {}),
                 "completed_device_barriers": completion_elisions,
-                **({"cooperative_gdn": True} if cooperative else {}),
                 **({'mesh_context': mesh_context} if mesh_context else {}),
                 **({'entry_inline_function': inline_function} if inline_function else {}),
                 **templates,
@@ -1170,23 +1163,31 @@ def verify_q8_schedule_export(manifest, module, records):
             raise ArtifactError(f"Artifact Q8_0 source differs from the resolved schedule for {symbol}.")
 
 
+def _same_program_contract(actual, expected):
+    if isinstance(expected, dict):
+        return isinstance(actual, Mapping) and actual.keys() == expected.keys() and all(
+            _same_program_contract(actual[key], value) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return isinstance(actual, (list, tuple)) and len(actual) == len(expected) and all(
+            _same_program_contract(left, right) for left, right in zip(actual, expected)
+        )
+    return type(actual) is type(expected) and actual == expected
+
+
 def verified_option_programs(codegen, kernels, module):
     """Reload options by rebuilding the authoritative typed package, losslessly."""
     from flagmega.runtime.kernel_programs import _verify_source_program_literals
     from flagmega.codegen.triton.tir_package import describe_tir_package
-    from flagmega.errors import ArtifactError
-    from flagmega.codegen.triton.tir_package import same_program_contract
-    expected=describe_tir_package(module)
-    raw=codegen.get('kernels')
-    if (not isinstance(raw,(list,tuple)) or len(raw)!=len(kernels)
-            or expected.get('kernel_program_schema')!=codegen.get('kernel_program_schema')
-            or not same_program_contract(raw,plain_package_value(expected.get('kernels')))):
-        raise ArtifactError('Program options/resources differ from the rebuilt typed package.')
-    _verify_source_program_literals(codegen,raw,kernels)
-    return tuple({**s,'grid':tuple(s['grid']),'dynamic_argument_indices':tuple(s['dynamic_argument_indices'])} for s in raw)
 
-
-def verified_phase_programs(codegen, kernels, module):
-    from flagmega.codegen.triton.tir_package import verify_legacy_phase_programs
-
-    return verify_legacy_phase_programs(codegen, kernels, module)
+    expected = describe_tir_package(module)
+    raw = codegen.get("kernels")
+    if (not isinstance(raw, (list, tuple)) or len(raw) != len(kernels)
+            or expected.get("kernel_program_schema") != codegen.get("kernel_program_schema")
+            or not _same_program_contract(raw, plain_package_value(expected.get("kernels")))):
+        raise ArtifactError("Program options/resources differ from the rebuilt typed package.")
+    _verify_source_program_literals(codegen, raw, kernels)
+    return tuple(
+        {**spec, "grid": tuple(spec["grid"]), "dynamic_argument_indices": tuple(spec["dynamic_argument_indices"])}
+        for spec in raw
+    )

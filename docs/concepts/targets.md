@@ -42,21 +42,6 @@ Because the target owns these, two targets can produce genuinely different artif
 the same imported IR. That is expected; a cross-target numerical comparison must use the
 same numerical profile and compare within each target's own contract.
 
-## Graph backend
-
-Each target lowers through one of two graph backends, PyFTT or PyNTT. A target name keeps
-its default backend: PyFTT on `amd-*`, `iluvatar-bi-v150` and `nvidia-sm90`, PyNTT on
-`nvidia-sm120`. `--target-backend {ftt,ntt}` (or `CompileOptions.target_backend`) selects
-the other backend's variant of the same target, for a model that needs it: the Qwen3.8 GDN
-layers and native IQ4_XS weights lower through PyNTT, so the AMD example compiles with
-`--target amd-gfx1201 --target-backend ntt`.
-
-The choice is part of the checkpoint once a compiler stage has run: a checkpoint compiled
-through a non-default backend records it in `metadata["graph_backend"]`, and `resume`,
-`stage` and `compile --input` continue it through that backend without the flag. A
-`--target-backend` that differs from the checkpoint's backend (recorded, or the default when
-none is recorded) is rejected, since the stages already depend on the choice.
-
 ## Placement
 
 A target that supports explicit placement can be configured with `--placement`:
@@ -150,7 +135,7 @@ a correctness result, not a cross-backend performance claim.
 A new target normally means:
 
 1. A machine/capability description.
-2. A `PyFttTarget` or `PyNttTarget` subclass with `name`, `policy_version`, and codegen
+2. A `PyFttTarget` subclass with `name`, `policy_version`, and codegen
    platform/architecture.
 3. Policy objects for distribution, vectorization, packing, selection, bufferization, and
    TIR.

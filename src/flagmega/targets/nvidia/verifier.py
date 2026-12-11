@@ -25,7 +25,6 @@ from flagmega.passes.tir import (
 )
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.package import sm90_codegen_package_plan
 
@@ -98,7 +97,7 @@ def verify_sm90_module(
         options_snapshot = module.metadata.get("target_options")
         try:
             snapshot_options = (
-                (NttTargetOptions if isinstance(target_options, NttTargetOptions) else FttTargetOptions).from_data(options_snapshot)
+                FttTargetOptions.from_data(options_snapshot)
                 if isinstance(options_snapshot, Mapping)
                 else None
             )
@@ -122,7 +121,7 @@ def verify_sm90_module(
         try:
             # Class-agnostic: parse the snapshot with the active capability's own
             # schema (Sm90Capability for NV, AmdCapability for RDNA) so this
-            # verifier can serve any NttTargetMachine, not just SM90.
+            # verifier can serve any FttTargetMachine, not just SM90.
             snapshot_capability = (
                 type(capability).from_data(snapshot)
                 if isinstance(snapshot, Mapping)

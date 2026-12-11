@@ -165,7 +165,7 @@ def main():
         arch, path = item.split('=', 1)
         report = json.loads(Path(path).read_text())
         builds[arch] = {key: report.get(key) for key in (
-            'target', 'target_backend', 'mesh', 'q8_activations', 'q8_activation_calls', 'semantic_hash',
+            'target', 'mesh', 'q8_activations', 'q8_activation_calls', 'semantic_hash',
             'generated_source_sha256', 'compiler_source_sha256', 'artifact_verified')}
     data = {
         'schema': 'flagmega.backend-measurements/v1',

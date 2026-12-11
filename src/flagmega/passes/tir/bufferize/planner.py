@@ -9,7 +9,6 @@ from dataclasses import dataclass, replace
 from math import gcd, isfinite, prod
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.backend import backend_for
 from flagmega.ir.bufferization import (
     AliasInfo,
     AliasKind,
@@ -1522,11 +1521,11 @@ class BufferPlanner:
                 for user in get_item_users.get(node.id, ())
             ]
         )
-        # NTT calls can release scratch pools after call completion. FTT
-        # structured calls retain the frame through the last use of its results.
+        # Non-loop calls release scratch after completion. Pools backing
+        # formal results stay live through the last use of those results.
         reuse_call_scratch = (
             (function.name == self.module.entry and self.concurrent_programs)
-            or (not is_loop and backend_for(self.module) == "ntt")
+            or not is_loop
         )
         memory_pools = []
         for pool in callee_plan.memory_pools:

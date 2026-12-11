@@ -3,7 +3,6 @@
 """Dense MatMul candidates selected from a target-owned implementation catalog."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from functools import lru_cache
 from itertools import product
@@ -38,11 +37,7 @@ from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.ops.math.matmul import MatMul
-from flagmega.ir.ops.ftt._matmul_promotion import promoted_projection_type as _ftt_promoted_projection_type
-from flagmega.ir.ops.ntt._matmul_promotion import promoted_projection_type as _ntt_promoted_projection_type
 from flagmega.ir.ops.ftt._matmul_promotion import promoted_projection_type
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul as _ftt_PackedMatMul
-from flagmega.ir.ops.ntt.packed_matmul import PackedMatMul as _ntt_PackedMatMul
 from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
 from flagmega.ir.ops.tensors._k_major import k_major_layout_name
 
@@ -52,7 +47,7 @@ from .core import TritonCandidateContext, TritonCandidateProposal
 class DenseMatmulCandidateProvider:
     op_names = frozenset({
         "math.matmul", "math.packed_dense_matmul", "math.vectorized_matmul",
-        "ntt.packed_matmul", 'ftt.packed_matmul'})
+        'ftt.packed_matmul'})
 
     def propose(
         self,
@@ -85,7 +80,7 @@ class DenseMatmulCandidateProvider:
             return self._propose_logical(
                 node, context, vector_contract, distribution_contract
             )
-        if node.op in {"math.packed_dense_matmul", "ntt.packed_matmul", 'ftt.packed_matmul'}:
+        if node.op in {"math.packed_dense_matmul", 'ftt.packed_matmul'}:
             return self._propose_packed(
                 node, context, vector_contract, distribution_contract
             )
@@ -114,7 +109,7 @@ class DenseMatmulCandidateProvider:
         reduction_extent = (
             reduction_dimension.fixed_value if reduction_dimension.is_fixed else None
         )
-        if node.op in {'ntt.packed_matmul', 'ftt.packed_matmul'}:
+        if node.op == 'ftt.packed_matmul':
             weight_type = logical_type(context.module.node_map[node.inputs[1]].type)
             if (
                 not isinstance(weight_type, TensorType)
@@ -575,7 +570,7 @@ def _supports_packed_descriptor_tiles(
     """Prove that each packed descriptor issue names one affine rectangle."""
 
     if (
-        node.op not in {'ntt.packed_matmul', 'ftt.packed_matmul'}
+        node.op != 'ftt.packed_matmul'
         or not isinstance(block_k, int)
         or isinstance(block_k, bool)
         or not isinstance(tile_n, int)
@@ -707,15 +702,13 @@ def _local_scalar_last_axis_extent(value) -> int | None:
 class MatMulNormStatsCandidateProvider:
     """Select a direct multi-result projection/residual/statistics kernel."""
 
-    op_names = frozenset({"ftt.matmul_norm_stats", 'ntt.matmul_norm_stats'})
+    op_names = frozenset({"ftt.matmul_norm_stats"})
 
     def propose(
         self,
         node: Node,
         context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
-        PackedMatMul = _ntt_PackedMatMul if backend_for(context.module, node) == "ntt" else _ftt_PackedMatMul
-        promoted_projection_type = _ntt_promoted_projection_type if backend_for(context.module, node) == "ntt" else _ftt_promoted_projection_type
         result_type = node.type
         output_type = logical_type(result_type)
         if (

@@ -19,9 +19,8 @@ from dataclasses import replace
 from flagmega.ir import IRModule, Placement
 from flagmega.errors import IRVerificationError
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.rules.ntt.decompose_paged_attention import (
+from flagmega.rules.ftt.decompose_paged_attention import (
     head_divisible_paged_attention_split_plan,
 )
 from flagmega.targets.amd.capability import (
@@ -91,7 +90,7 @@ class _AmdRdnaMachine:
             packing_k_pack=2,
         )
 
-    def paged_attention_split_plan(self, module, placements, work):
+    def paged_attention_split_plan(self, module, placements):
         """Split decode attention context on the smallest axis that keeps heads sharded.
 
         RDNA decode keeps every query head count divisible by the blocks left
@@ -113,19 +112,6 @@ class _AmdRdnaMachine:
                 return None
             query_heads.append(heads.fixed_value)
         return head_divisible_paged_attention_split_plan(placements, query_heads)
-
-    def default_ntt_options(self) -> NttTargetOptions:
-        # The placement is the on-chip physical block hierarchy ("bb") that tiles
-        # a megakernel across the block grid of a single GPU -- not a device mesh.
-        # It must stay non-degenerate (at least one block axis extent > 1) or the
-        # paged-attention decomposition has no block axis to split across.
-        return NttTargetOptions(
-            placements=(Placement((8, 16), "yx", "bb"),),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
-        )
 
     # RDNA runs the whole model as ONE cooperative megakernel: every workgroup
     # in the launch grid must be co-resident for the grid barriers to make

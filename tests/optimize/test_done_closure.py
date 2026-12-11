@@ -16,7 +16,7 @@ from flagmega.optimize import brief as brief_mod
 from flagmega.optimize import figures as figures_mod
 from flagmega.optimize import gates
 from flagmega.optimize import state as state_mod
-from flagmega.optimize.errors import StateError
+from flagmega.optimize.errors import StateError, TaskError
 
 from .conftest import FAKE_DIGEST, record_profile_job
 
@@ -209,4 +209,114 @@ def test_artifact_publish_supports_multi_entry_subdirs_and_refuses_clutter(tmp_p
     (work / "artifacts" / "leaked.bin").write_bytes(b"123")
     problems = artifacts_mod.verify_published(work / "artifacts", expected_best_sha256=mtp_sha)
     assert any("leaked.bin" in p for p in problems)
+
+
+def test_artifact_publish_links_superseded_digest_without_replacing_current_digest(tmp_path, capsys):
+    prior, historical_digest = _make_exec_artifact(tmp_path / "measured", tag="measured")
+    artifact, actual_digest = _make_exec_artifact(tmp_path / "rebuilt", tag="rebuilt")
+    kernels = (prior / "generated_kernels.py").read_bytes()
+    (artifact / "generated_kernels.py").write_bytes(kernels)
+    bundle = tmp_path / "published"
+    artifacts_mod.publish(tmp_path, artifact=prior, output=bundle)
+    args = [
+        "opt", "artifact", "publish", "--work-dir", str(tmp_path),
+        "--artifact", str(artifact), "--output", str(bundle), "--json",
+        "--supersedes-artifact-sha256",
+    ]
+    assert cli.main([*args, historical_digest]) == 0
+    capsys.readouterr()
+    manifest = bundle / "published.json"
+    original = manifest.read_bytes()
+    published = json.loads(original)
+    entry = published["entries"]["."]
+    assert entry["artifact_sha256"] == actual_digest
+    assert entry["supersedes_artifact_sha256"] == historical_digest
+    problems = artifacts_mod.verify_published(bundle, expected_best_sha256=historical_digest)
+    assert any("missing final best artifact" in problem for problem in problems)
+    assert artifacts_mod.verify_published(bundle, expected_best_sha256=actual_digest) == []
+    assert entry["supersedes_kernels_sha256"] == hashlib.sha256(kernels).hexdigest()
+    for digest in (actual_digest, historical_digest):
+        assert artifacts_mod.verify_published(
+            bundle, expected_best_sha256=digest, allow_superseded=True,
+        ) == []
+
+    # A republish can carry forward the same verified historical digest.
+    assert cli.main([*args, historical_digest]) == 0
+    capsys.readouterr()
+    assert manifest.read_bytes() == original
+
+    invalid_digest = historical_digest.upper()
+    assert cli.main([*args, invalid_digest]) != 0
+    assert "64 lowercase hexadecimal" in capsys.readouterr().out
+    assert manifest.read_bytes() == original
+
+    entry["supersedes_artifact_sha256"] = invalid_digest
+    manifest.write_text(json.dumps(published), encoding="utf-8")
+    problems = artifacts_mod.verify_published(
+        bundle, expected_best_sha256=invalid_digest, allow_superseded=True,
+    )
+    assert any("invalid supersedes_artifact_sha256" in problem for problem in problems)
+    assert any("missing final best artifact" in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("changed_kernels", "kernel source"),
+        ("wrong_digest", "prior publication digest"),
+        ("tampered_export", "kernel source"),
+        ("unverified_history", "kernel source"),
+    ],
+)
+def test_artifact_publish_rejects_unverified_supersession(tmp_path, failure, message):
+    prior, measured_digest = _make_exec_artifact(tmp_path / "measured", tag="measured")
+    artifact, _ = _make_exec_artifact(tmp_path / "rebuilt", tag="rebuilt")
+    bundle = tmp_path / "published"
+    artifacts_mod.publish(tmp_path, artifact=prior, output=bundle)
+
+    manifest = bundle / "published.json"
+    kernels_path = bundle / "generated" / "generated_kernels.py"
+    kernels = (prior / "generated_kernels.py").read_bytes()
+    if failure == "wrong_digest":
+        measured_digest = "ab" * 32
+    elif failure == "tampered_export":
+        kernels_path.write_bytes(b"# changed on disk\n")
+    elif failure == "unverified_history":
+        published = json.loads(manifest.read_bytes())
+        entry = published["entries"]["."]
+        measured_digest = "ab" * 32
+        entry["supersedes_artifact_sha256"] = measured_digest
+        manifest.write_text(json.dumps(published), encoding="utf-8")
+    if failure != "changed_kernels":
+        (artifact / "generated_kernels.py").write_bytes(kernels)
+
+    original = manifest.read_bytes()
+    original_kernels = kernels_path.read_bytes()
+    with pytest.raises(TaskError, match=message):
+        artifacts_mod.publish(
+            tmp_path, artifact=artifact, output=bundle, supersedes_artifact_sha256=measured_digest,
+        )
+    assert manifest.read_bytes() == original
+    assert kernels_path.read_bytes() == original_kernels
+
+
+@pytest.mark.parametrize("provenance_hash", [None, "ab" * 32])
+def test_verify_published_rejects_supersession_without_matching_kernel_hash(tmp_path, provenance_hash):
+    artifact, _ = _make_exec_artifact(tmp_path / "rebuilt")
+    bundle = tmp_path / "published"
+    artifacts_mod.publish(tmp_path, artifact=artifact, output=bundle)
+    manifest = bundle / "published.json"
+    published = json.loads(manifest.read_bytes())
+    entry = published["entries"]["."]
+    historical_digest = "cd" * 32
+    entry["supersedes_artifact_sha256"] = historical_digest
+    if provenance_hash is not None:
+        entry["supersedes_kernels_sha256"] = provenance_hash
+    manifest.write_text(json.dumps(published), encoding="utf-8")
+
+    problems = artifacts_mod.verify_published(
+        bundle, expected_best_sha256=historical_digest, allow_superseded=True,
+    )
+    assert any("supersedes_kernels_sha256" in problem for problem in problems)
+    assert any("missing final best artifact" in problem for problem in problems)
 

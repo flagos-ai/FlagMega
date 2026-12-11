@@ -11,7 +11,7 @@ import pytest
     "codegen/cpp/templates/kernels/matmul_glu/simt.cpp.jinja",
     "codegen/cpp/ftt/include/ftt/ftt.h",
     "codegen/cpp/ftt/include/ftt/detail/shape_ops.h",
-    "codegen/cpp/ftt/NTT-LICENSE",
+    "codegen/cpp/ftt/THIRD-PARTY-LICENSE",
     "codegen/triton/iq4_q8_four_rows.cu",
 ])
 def test_compiler_assets_are_available_from_installed_package(relative_path):

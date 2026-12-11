@@ -21,7 +21,7 @@ from flagmega.ir import (
 
 
 class DistributedBoxingCandidateProvider:
-    """Map boxing leaves to nncase's three explicit NTT transfer forms.
+    """Map boxing leaves to three explicit FTT transfer forms.
 
     Applicability is purely semantic: the logical tensor is unchanged.  The
     target implementation model decides which physical transfer forms exist

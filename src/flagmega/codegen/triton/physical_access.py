@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Emit structured local-shard accesses for Triton package renderers.
 
-This is the renderer-side equivalent of nncase/PyNTT's canonical access
+This is the renderer-side equivalent of PyFTT's canonical access
 rewriter. Kernel algorithms are written over dense local coordinates. The
 buffer ABI decides whether those coordinates address a compact owner slice or
 must first be mapped into canonical-global storage.

@@ -580,7 +580,7 @@ def test_q8_1_choice_survives_resume_and_artifact_verification(tmp_path, install
 
     module, count = _q8_ir().record_q8_1_activations(gemv._glu("IQ4_XS", 64, 5120))
     assert count == 1 and module.metadata["numerical_acceptance"]["activation_quantization"] == "q8_1_rne"
-    options = CompileOptions(target="amd-gfx1201", target_backend="ntt")
+    options = CompileOptions(target="amd-gfx1201")
     distributed = Compiler(options).compile(module, stop_after="auto-distributed").module
     checkpoint = load_module(emit_module(distributed, tmp_path / "distributed.py"))
     lowered = Compiler(options).compile(checkpoint).module

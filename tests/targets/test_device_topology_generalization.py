@@ -10,8 +10,8 @@ from flagmega.ir import Placement
 
 @pytest.mark.parametrize("target_name, profile_name, shape, sm_count", [
     ("NvidiaSm90Target", "H800_SXM_132SM", (8, 16), 132),
-    ("NvidiaSm90TargetNtt", "H20_SXM_78SM", (4, 16), 78),
-    ("NvidiaSm120TargetFtt", "RTX_5060TI_36SM", (4, 8), 36),
+    ("NvidiaSm90Target", "H20_SXM_78SM", (4, 16), 78),
+    ("NvidiaSm120Target", "RTX_5060TI_36SM", (4, 8), 36),
     ("NvidiaSm120Target", "RTX_5090_170SM", (10, 16), 170),
 ])
 def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, shape, sm_count):
@@ -31,9 +31,7 @@ def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, s
 
 @pytest.mark.parametrize("target_name, shape", [
     ("NvidiaSm90Target", (8, 16)),
-    ("NvidiaSm90TargetNtt", (8, 16)),
     ("NvidiaSm120Target", (4, 8)),
-    ("NvidiaSm120TargetFtt", (4, 8)),
     ("NvidiaSm89Target", (8, 16)),
 ])
 def test_topology_preserves_explicit_placement_equal_to_default(target_name, shape):

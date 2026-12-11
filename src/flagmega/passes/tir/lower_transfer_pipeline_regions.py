@@ -7,7 +7,6 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
-from flagmega.ir.backend import backend_for
 from flagmega.errors import IRVerificationError
 from flagmega.ir.model import IRModule
 from flagmega.ir import verify_buffer_plan
@@ -138,10 +137,6 @@ def verify_program_publication(module, host_functions):
     requests = {p['symbol']: p for p in module.metadata['kernel_program_partition']}
     if any('depends_on' in p for p in requests.values()):
         raise IRVerificationError('Host pipeline publication requires the verified sequential program stream.')
-    launch = module.metadata.get('launch_contract', {}).get('grid_mesh', {})
-    if backend_for(module) == 'ntt' and any(size != 1 and level in ('n', 'c') for size, level in
-           zip(launch.get('hierarchy', ()), launch.get('hierarchy_levels', ''), strict=True)):
-        raise IRVerificationError('Chip-local launch completion cannot publish a peer-device pipeline source.')
     resolver = CallAccessResolver(module, plan, _node_accesses)
     for function in execution.functions:
         if function.function not in host_functions:

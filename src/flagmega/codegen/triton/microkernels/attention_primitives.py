@@ -28,7 +28,7 @@ _FAMILY_BY_OP = {
     "nn.dsa_paged_attention_gated": "dsa_paged_attention",
     "nn.rms_norm_rope": "rms_norm_rope",
     "nn.mla_projection": "mla_projection",
-    "ftt.vectorized_rope": "rope", 'ntt.vectorized_rope': "rope"}
+    "ftt.vectorized_rope": "rope"}
 
 _ARITY_BY_OP = {
     "nn.rotary_embedding": (2, 2),
@@ -45,7 +45,7 @@ _ARITY_BY_OP = {
     "nn.dsa_paged_attention_gated": (5, 1),
     "nn.rms_norm_rope": (4, 1),
     "nn.mla_projection": (3, 1),
-    "ftt.vectorized_rope": (3, 1), 'ntt.vectorized_rope': (3, 1)}
+    "ftt.vectorized_rope": (3, 1)}
 
 
 class AttentionPrimitiveMicroKernelProvider:
@@ -128,7 +128,7 @@ def _validate_semantic_contract(
         _positive_real(attrs, "theta", operation)
         _positive_real(attrs, "attention_scaling", operation)
         return
-    if operation in {"nn.rope", "ftt.vectorized_rope", 'ntt.vectorized_rope'}:
+    if operation in {"nn.rope", "ftt.vectorized_rope"}:
         try:
             get_definition(operation).normalize_attrs(attrs)
         except IRSchemaError as error:

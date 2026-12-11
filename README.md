@@ -36,7 +36,7 @@ compiler's decisions; you can open the decision, change it, and continue from wh
 | | |
 | --- | --- |
 | **Editable at every stage** | Python IR is an executable serialization format, not a debug dump. Emit a stage, edit it, verify it, resume. `flagmega stage`, `resume`, `replay`, `diff`, `select`. |
-| **One IR, two codegen backends** | The same buffer plan and call ABI produce Triton Python (default) or C++ against FTT, a small C++20 header library modelled on nncase's NTT. Backend choice is recorded in the artifact. |
+| **One IR, two codegen backends** | The same buffer plan and call ABI produce Triton Python (default) or C++ against FTT, a small C++20 header library for static-shape vector and tensor ops (see [the third-party license](src/flagmega/codegen/cpp/ftt/THIRD-PARTY-LICENSE)). Backend choice is recorded in the artifact. |
 | **Numerical contracts are explicit** | Import profiles name their source runtime (`nncase`, vLLM levels). Rounding boundaries are preserved through fusion and lowering; relaxed transforms are labeled as relaxed. |
 | **Agent-ready by construction** | Every command has a stable JSON envelope (`flagmega.cli/v1`) and typed exit codes. `AGENTS.md`, `llms.txt`, and the `flagmega-developer` skill give an agent a short contract; `flagmega opt` enforces the optimization workflow in code. |
 | **Proof, not adjectives** | Examples ship measured numbers, matched baselines, and artifacts you can inspect. Where the result is a tie, it is reported as a tie. |

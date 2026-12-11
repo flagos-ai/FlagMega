@@ -9,8 +9,7 @@ from math import prod
 
 from flagmega.ir import DistributedType, ReduceOp, TupleType
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.ntt.add_norm_stats import can_materialize_sum_partial as ntt_can_materialize_sum_partial
-from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial as ftt_can_materialize_sum_partial
+from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial
 
 from .core import TritonCandidateContext, TritonCandidateProposal
 
@@ -18,7 +17,7 @@ from .core import TritonCandidateContext, TritonCandidateProposal
 class GatherReduceAddNormApplyCandidateProvider:
     """Bind a target-neutral fused collective to reviewed implementations."""
 
-    op_names = frozenset({"ftt.gather_reduce_add_norm_apply", 'ntt.gather_reduce_add_norm_apply'})
+    op_names = frozenset({"ftt.gather_reduce_add_norm_apply"})
 
     def propose(
         self,
@@ -32,8 +31,6 @@ class GatherReduceAddNormApplyCandidateProvider:
         source_type = context.module.node_map[node.inputs[0]].type
         addend_type = context.module.node_map[node.inputs[1]].type
         value_type, norm_output_type = node.type.fields
-        can_materialize_sum_partial = (ntt_can_materialize_sum_partial if node.op.startswith("ntt.")
-                                       else ftt_can_materialize_sum_partial)
         if (
             not isinstance(source_type, DistributedType)
             or source_type.partial is None

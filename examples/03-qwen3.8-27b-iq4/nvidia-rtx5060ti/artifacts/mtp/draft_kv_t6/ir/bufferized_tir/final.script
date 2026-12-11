@@ -1,4 +1,4 @@
-// FlagMega bufferized_tir stage=bufferized_tir semantic_hash=80fe220243446b1cf0e4358443f3cb14c0fc123e3ab5fac0e3891037d3020030
+// FlagMega bufferized_tir stage=bufferized_tir semantic_hash=ac976e17b7f9aa8f638b1cb16ac9e67ac93e1222bfb3e5d64633f3254ed8a883
 
 T.KernelDef("kernel_embedding_decode_b2dab8c693b18ecb", kind='triton', %indices: Dist(i32[6], (B), [6], ) [input], %weight: Dist(U8[248320,2720], (B,B), [248320,2720], ) [input], %result: Dist(bf16<8>[6,640], (B,B), [6,640], ) [output]) {
   T.Kernel(SemanticOp: 'nn.embedding', SemanticCandidate: 'tir.embedding.decode', MicroKernel: 'tir.embedding.decode', Parameters: {distribution: {input_types: [Dist(i32[6], (B), [x:1], Partial: ), Dist(U8[248320,2720], (B,B), [x:1], Partial: )], output_type: Dist(bf16<8>[6,640], (B,B), [x:1], Partial: ), placement: {hierarchy: [1], hierarchy_levels: 'b', name: 'x'}}, elements_per_program: 1024, family: 'embedding', variant: 'decode'}, Inputs: [%indices, %weight], Workspaces: [], SharedWorkspaces: [], InplaceAliases: [], Reads: ['indices', 'weight'], Writes: ['result']) -> (%result)
@@ -40,8 +40,8 @@ T.KernelDef("kernel_norm_apply_local_f619c5121c7c9324", kind='triton', %input: D
   T.Kernel(SemanticOp: 'nn.norm_apply', SemanticCandidate: 'tir.norm_apply.local', MicroKernel: 'tir.norm_apply.local', Parameters: {axis: 2, bias_mode: 'tensor', block_size: 1024, distribution: {input_types: [Dist(bf16[6,4,256], (B,B,B), [x:1], Partial: ), Dist(f32[1,6,4,1], (B,B,B,B), [x:1], Partial: ), Dist(f32[256], (B), [x:1], Partial: ), Dist(f32[1], (B), [x:1], Partial: )], output_type: Dist(bf16[6,4,256], (B,B,B), [x:1], Partial: ), placement: {hierarchy: [1], hierarchy_levels: 'b', name: 'x'}}, family: 'norm_apply', use_mean: False, variant: 'local', vector_schedule: {contract: {axes: [], kind: 'scalar', lane_count: 1, lanes: []}, lowering: 'local_elementwise', physical: {block_size: 1024}}}, Inputs: [%input, %stats, %scale, %bias], Workspaces: [], SharedWorkspaces: [], InplaceAliases: [%result <- %input], Reads: ['input', 'stats', 'scale', 'bias'], Writes: ['result']) -> (%result)
 }
 
-T.KernelDef("kernel_ntt_vectorized_rope_semantic_ntt_vectorized_rope_51f28914bf48d176", kind='triton', %input: Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) [input], %cos: Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) [input], %sin: Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) [input], %result: Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) [output]) {
-  T.Kernel(SemanticOp: 'ntt.vectorized_rope', SemanticCandidate: 'semantic.ntt.vectorized_rope', MicroKernel: 'tir.rope.decode', Parameters: {distribution: {input_types: [Dist(bf16<8>[6,4,32], (B,B,B), [x:1], Partial: ), Dist(f32<2,8>[6,1,4], (B,B,B), [x:1], Partial: ), Dist(f32<2,8>[6,1,4], (B,B,B), [x:1], Partial: )], output_type: Dist(bf16<8>[6,4,32], (B,B,B), [x:1], Partial: ), placement: {hierarchy: [1], hierarchy_levels: 'b', name: 'x'}}, elements_per_program: 128, family: 'rope', variant: 'decode'}, Inputs: [%input, %cos, %sin], Workspaces: [], SharedWorkspaces: [], InplaceAliases: [], Reads: ['input', 'cos', 'sin'], Writes: ['result']) -> (%result)
+T.KernelDef("kernel_ftt_vectorized_rope_semantic_ftt_vectorized_rope_8e9d2be62db0c235", kind='triton', %input: Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) [input], %cos: Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) [input], %sin: Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) [input], %result: Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) [output]) {
+  T.Kernel(SemanticOp: 'ftt.vectorized_rope', SemanticCandidate: 'semantic.ftt.vectorized_rope', MicroKernel: 'tir.rope.decode', Parameters: {distribution: {input_types: [Dist(bf16<8>[6,4,32], (B,B,B), [x:1], Partial: ), Dist(f32<2,8>[6,1,4], (B,B,B), [x:1], Partial: ), Dist(f32<2,8>[6,1,4], (B,B,B), [x:1], Partial: )], output_type: Dist(bf16<8>[6,4,32], (B,B,B), [x:1], Partial: ), placement: {hierarchy: [1], hierarchy_levels: 'b', name: 'x'}}, elements_per_program: 128, family: 'rope', variant: 'decode'}, Inputs: [%input, %cos, %sin], Workspaces: [], SharedWorkspaces: [], InplaceAliases: [], Reads: ['input', 'cos', 'sin'], Writes: ['result']) -> (%result)
 }
 
 T.KernelDef("kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_450c937660e97f9d", kind='triton', %slots: Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) [input], %state: &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} [inout], %layer_id: i32[] [input], %advance_sequence: bool[] [input], %result: &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} [output]) {
@@ -68,7 +68,7 @@ T.ExecutionFunc("decode_attention_0", [%decode_attention_0_hidden, %decode_atten
   T.Barrier(Chip, After: ['n13'], Before: 'decode_attention_0_k_norm', Hazards: ['READ->READ_WRITE', 'WRITE->READ'], Ranges: [workspace:workspace:@decode_attention_0[12288:24576]/read_write, workspace:workspace:@decode_attention_0[0:96]/read, workspace:workspace:@decode_attention_0[256:260]/read])
   T.Invoke('decode_attention_0_k_norm', @kernel_norm_apply_local_f619c5121c7c9324, Args: [%input -> %n21, %stats -> %n28, %scale -> %n27.constant_parameter, %bias -> %n13], Results: [%result -> %decode_attention_0_k_norm], Workspaces: [], MemoryPools: [], DependsOn: ['decode_attention_0_k.packed', 'n28', 'n13'], Shared: [], TransferSources: [])
   T.Barrier(Chip, After: ['decode_attention_0_k_norm'], Before: 'n29', Hazards: ['READ->WRITE', 'READ_WRITE->READ'], Ranges: [workspace:workspace:@decode_attention_0[12288:24576]/read, workspace:workspace:@decode_attention_0[0:96]/write, workspace:workspace:@decode_attention_0[256:260]/write])
-  T.Invoke('n29', @kernel_ntt_vectorized_rope_semantic_ntt_vectorized_rope_51f28914bf48d176, Args: [%input -> %n29.propagated.input_pack, %cos -> %decode_attention_0_rotary_cos, %sin -> %decode_attention_0_rotary_sin], Results: [%result -> %n29], Workspaces: [], MemoryPools: [], DependsOn: ['decode_attention_0_k_norm'], Shared: [], TransferSources: [])
+  T.Invoke('n29', @kernel_ftt_vectorized_rope_semantic_ftt_vectorized_rope_8e9d2be62db0c235, Args: [%input -> %n29.propagated.input_pack, %cos -> %decode_attention_0_rotary_cos, %sin -> %decode_attention_0_rotary_sin], Results: [%result -> %n29], Workspaces: [], MemoryPools: [], DependsOn: ['decode_attention_0_k_norm'], Shared: [], TransferSources: [])
   T.Barrier(Chip, After: ['n29'], Before: 'n32', Hazards: ['WRITE->READ'], Ranges: [workspace:workspace:@decode_attention_0[0:12288]/read])
   T.Invoke('n32', @kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_450c937660e97f9d, Args: [%slots -> %n29, %state.kv_caches -> %decode_attention_0_state.kv_caches, %state.query_start_loc -> %decode_attention_0_state.query_start_loc, %state.seq_lens -> %decode_attention_0_state.seq_lens, %state.slot_mapping -> %decode_attention_0_state.slot_mapping, %state.block_table -> %decode_attention_0_state.block_table, %layer_id -> %decode_attention_0_layer_id, %advance_sequence -> %n31], Results: [%result.kv_caches -> %decode_attention_0_state.kv_caches, %result.query_start_loc -> %decode_attention_0_state.query_start_loc, %result.seq_lens -> %decode_attention_0_state.seq_lens, %result.slot_mapping -> %decode_attention_0_state.slot_mapping, %result.block_table -> %decode_attention_0_state.block_table], Workspaces: [], MemoryPools: [], DependsOn: ['n29'], Shared: [], TransferSources: [])
   T.Barrier(Chip, After: ['n32'], Before: 'decode_attention_0_v.packed', Hazards: ['READ->WRITE'], Ranges: [workspace:workspace:@decode_attention_0[0:12288]/write])
@@ -93,23 +93,23 @@ T.PrimFunc("decode_attention_0", %decode_attention_0_hidden: Dist(bf16<8>[6,640]
     // display grouping only; not an execution schedule
     T.ConstantRecipe constant_recipe_0005 // fingerprint=8e9b061373412c5d72b0d1ce1239cef9817c91f97dc566e4a8e6f0fd7eb18bf8
     {
-      %0 = Distributed.ShardedView(NewType: Dist(f32[8,40], (B,B), [x:1], Partial: ), T.Const(f32[8,40] : splat(1.0))): // Dist(f32[8,40], (B,B), [8,40], ) name='n20.reshard13'
+      %0 = Distributed.ShardedView(NewType: Dist(f32[8,40], (B,B), [x:1], Partial: ), T.Const(f32[8,40] : splat(1.0))): // Dist(f32[8,40], (B,B), [8,40], ) name='n25.reshard16'
       yield (%0)
     }
   }
   // compute
   %0  = T.Call(@kernel_norm_stats_sm120_fast_4e9328678fe30e56, %decode_attention_0_hidden) // Dist(f32[1,6,1], (B,B,B), [1,6,1], ) name='n18'
   %1  = T.Call(@kernel_norm_apply_q8_sm120_fused_9485ee78d52139e9, %decode_attention_0_hidden, %0, %decode_attention_0_input_norm.vectorized.pack2.constant_parameter) // Dist(U8[6,160,36], (B,B,B), [6,160,36], ) !read_write<q8-activation:decode_attention_0_input_norm:current-call-step/rewrite-every-replay:decode_attention_0_k> name='decode_attention_0_k.q8_prepare'
-  %2  = T.Call(@kernel_iq4_q8_projection_warp_row_m_v1_97e3aaecfbc2cce5, %1, %decode_attention_0_self_attn_k_proj_weight, T.Buffer(Dist(f32[8,40], (B,B), [8,40], ), Name: 'n20.reshard13', storage='rdata', alignment=256, key='n20.reshard13')) // Dist(bf16<8>[6,128], (B,B), [6,128], ) name='decode_attention_0_k.packed'
+  %2  = T.Call(@kernel_iq4_q8_projection_warp_row_m_v1_97e3aaecfbc2cce5, %1, %decode_attention_0_self_attn_k_proj_weight, T.Buffer(Dist(f32[8,40], (B,B), [8,40], ), Name: 'n20.reshard13', storage='rdata', alignment=256, key='n25.reshard16')) // Dist(bf16<8>[6,128], (B,B), [6,128], ) name='decode_attention_0_k.packed'
   %3  = T.BufferView(AliasKind: 'reshape', %2) // Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) name='n28.vectorized.pack0'
   %4  = T.BufferView(AliasKind: 'vector_reinterpret', %3) // Dist(bf16[6,4,256], (B,B,B), [6,4,256], ) name='n21'
   %5  = T.Call(@kernel_norm_stats_local_ddc83a52f9dfd558, %3) // Dist(f32[1,6,4,1], (B,B,B,B), [1,6,4,1], ) name='n28'
   %6  = T.Call(@kernel_broadcast_to_local_382c2afe6763ae76, %decode_attention_0_key_bias) // Dist(f32[1], (B), [1], ) name='n13'
   %7  = T.Call(@kernel_norm_apply_local_f619c5121c7c9324, %4, %5, %n27.constant_parameter, %6) // Dist(bf16[6,4,256], (B,B,B), [6,4,256], ) name='decode_attention_0_k_norm'
   %8  = T.BufferView(AliasKind: 'vector_reinterpret', %7) // Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) name='n29.propagated.input_pack'
-  %9  = T.Call(@kernel_ntt_vectorized_rope_semantic_ntt_vectorized_rope_51f28914bf48d176, %8, %decode_attention_0_rotary_cos, %decode_attention_0_rotary_sin) // Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) name='n29'
+  %9  = T.Call(@kernel_ftt_vectorized_rope_semantic_ftt_vectorized_rope_8e9d2be62db0c235, %8, %decode_attention_0_rotary_cos, %decode_attention_0_rotary_sin) // Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) name='n29'
   %10 = T.Call(@kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_450c937660e97f9d, %9, %decode_attention_0_state, %decode_attention_0_layer_id, T.Const(bool[] : False)) // &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} !read_write<paged_attention_kv_cache> name='n32'
-  %11 = T.Call(@kernel_iq4_q8_projection_warp_row_m_v1_97e3aaecfbc2cce5, %1, %decode_attention_0_self_attn_v_proj_weight, T.Buffer(Dist(f32[8,40], (B,B), [8,40], ), Name: 'n20.reshard13', storage='rdata', alignment=256, key='n20.reshard13')) // Dist(bf16<8>[6,128], (B,B), [6,128], ) name='decode_attention_0_v.packed'
+  %11 = T.Call(@kernel_iq4_q8_projection_warp_row_m_v1_97e3aaecfbc2cce5, %1, %decode_attention_0_self_attn_v_proj_weight, T.Buffer(Dist(f32[8,40], (B,B), [8,40], ), Name: 'n20.reshard13', storage='rdata', alignment=256, key='n25.reshard16')) // Dist(bf16<8>[6,128], (B,B), [6,128], ) name='decode_attention_0_v.packed'
   %12 = T.BufferView(AliasKind: 'reshape', %11) // Dist(bf16<8>[6,4,32], (B,B,B), [6,4,32], ) name='n30'
   %13 = T.Call(@kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_d494cd07d1c81ddf, %12, %10, %decode_attention_0_layer_id, %decode_attention_0_advance_sequence) // &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} !read_write<paged_attention_kv_cache> name='n33'
   %14 = T.BufferView(AliasKind: 'vector_reinterpret', %decode_attention_0_rotary_cos) // Dist(f32[6,1,64], (B,B,B), [6,1,64], ) name='decode_attention_0_rotary_cos.boundary_restore'
@@ -154,17 +154,17 @@ T.PrimFunc("main", %input_ids: i32[6], %hidden_input: bf16[6,5120], %paged_state
       %0 = Distributed.ShardedView(NewType: Dist(f32[256], (B), [x:1], Partial: ), T.Const(f32[256] : splat(1.0))): // Dist(f32[256], (B), [256], ) name='n26.reshard15'
       %1 = Distributed.ShardedView(NewType: Dist(f32[256], (B), [x:1], Partial: ), T.WeightRef(f32[256], 'model.language_model.layers.64.self_attn.k_norm.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(f32[256], (B), [256], ) name='w_model_language_model_layers_64_self_attn_k_norm_weight.reshard24'
       %2 = Math.VectorizedBinary(BinaryOp: 'add', LhsPack: {axes: [0], lanes: [4]}, RhsPack: {axes: [0], lanes: [4]}, %1, %0): // Dist(f32<4>[64], (B), [64], ) name='layer_64_call.n27.vectorized.compute.constant'
-      %3 = Tensors.Bitcast(Dtype: 'float32', %2): // Dist(f32[256], (B), [256], ) name='layer_64_call.n27.constant'
+      %3 = Tensors.Bitcast(Dtype: 'float32', %2): // Dist(f32[256], (B), [256], ) name='layer_64_call.n38.constant'
       yield (%3)
     }
     T.ConstantRecipe constant_recipe_0007 // fingerprint=e3e4219a792a74a77b48f74b14bb59cc4954c1916a9fdc13b4adf4f39516b05c
     {
-      %0 = Distributed.ShardedView(NewType: Dist(U8[1024,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[1024,2720], 'model.language_model.layers.64.self_attn.k_proj.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[1024,2720], (B,B), [1024,2720], ) name='w_model_language_model_layers_64_self_attn_k_proj_weight.reshard22'
+      %0 = Distributed.ShardedView(NewType: Dist(U8[1024,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[1024,2720], 'model.language_model.layers.64.self_attn.k_proj.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[1024,2720], (B,B), [1024,2720], ) name='w_model_language_model_layers_64_self_attn_k_proj_weight.reshard35'
       yield (%0)
     }
     T.ConstantRecipe constant_recipe_0008 // fingerprint=d04ff1ed3cbaae002a9abba5530375973bfc7be7920a79aaec7f7e60a277c2b7
     {
-      %0 = Distributed.ShardedView(NewType: Dist(U8[1024,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[1024,2720], 'model.language_model.layers.64.self_attn.v_proj.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[1024,2720], (B,B), [1024,2720], ) name='w_model_language_model_layers_64_self_attn_v_proj_weight.reshard23'
+      %0 = Distributed.ShardedView(NewType: Dist(U8[1024,2720], (B,B), [x:1], Partial: ), T.WeightRef(U8[1024,2720], 'model.language_model.layers.64.self_attn.v_proj.weight', Source: 'qwen3.8-27b-IQ4_XS-pure.gguf')): // Dist(U8[1024,2720], (B,B), [1024,2720], ) name='w_model_language_model_layers_64_self_attn_v_proj_weight.reshard36'
       yield (%0)
     }
   }
@@ -179,7 +179,7 @@ T.PrimFunc("main", %input_ids: i32[6], %hidden_input: bf16[6,5120], %paged_state
   %7  = T.GetItem(%6, 0) // Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) name='position_embeddings.packed.0'
   %8  = T.GetItem(%6, 1) // Dist(f32<2,8>[6,1,4], (B,B,B), [6,1,4], ) name='position_embeddings.packed.1'
   %9  = T.BufferView(AliasKind: 'sharded_view', T.Const(f32[] : 0.0)) // Dist(f32[], (), [], ) name='n36.reshard20'
-  %10 = T.Call(@decode_attention_0, %5, %paged_state, T.Const(i32[] : 0), T.Const(bool[] : True), %7, %8, %9, T.Buffer(Dist(U8[1024,2720], (B,B), [1024,2720], ), Name: 'w_model_language_model_layers_64_self_attn_k_proj_weight.reshard22', storage='rdata', alignment=256, key='w_model_language_model_layers_64_self_attn_k_proj_weight.reshard22'), T.Buffer(Dist(U8[1024,2720], (B,B), [1024,2720], ), Name: 'w_model_language_model_layers_64_self_attn_v_proj_weight.reshard23', storage='rdata', alignment=256, key='w_model_language_model_layers_64_self_attn_v_proj_weight.reshard23'), T.Buffer(Dist(f32<8>[640], (B), [640], ), Name: 'layer_64_call.decode_attention_0_input_norm.vectorized.pack2.constant', storage='rdata', alignment=256, key='layer_64_call.decode_attention_0_input_norm.vectorized.pack2.constant'), T.Buffer(Dist(f32[256], (B), [256], ), Name: 'layer_64_call.n27.constant', storage='rdata', alignment=256, key='layer_64_call.n27.constant')) // (Dist(bf16[6,4,256], (B,B,B), [6,4,256], ), &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]}) !read_write<paged_attention_kv_cache> name='layer_64_call'
+  %10 = T.Call(@decode_attention_0, %5, %paged_state, T.Const(i32[] : 0), T.Const(bool[] : True), %7, %8, %9, T.Buffer(Dist(U8[1024,2720], (B,B), [1024,2720], ), Name: 'w_model_language_model_layers_64_self_attn_k_proj_weight.reshard22', storage='rdata', alignment=256, key='w_model_language_model_layers_64_self_attn_k_proj_weight.reshard35'), T.Buffer(Dist(U8[1024,2720], (B,B), [1024,2720], ), Name: 'w_model_language_model_layers_64_self_attn_v_proj_weight.reshard23', storage='rdata', alignment=256, key='w_model_language_model_layers_64_self_attn_v_proj_weight.reshard36'), T.Buffer(Dist(f32<8>[640], (B), [640], ), Name: 'layer_64_call.decode_attention_0_input_norm.vectorized.pack2.constant', storage='rdata', alignment=256, key='layer_64_call.decode_attention_0_input_norm.vectorized.pack2.constant'), T.Buffer(Dist(f32[256], (B), [256], ), Name: 'layer_64_call.n27.constant', storage='rdata', alignment=256, key='layer_64_call.n38.constant')) // (Dist(bf16[6,4,256], (B,B,B), [6,4,256], ), &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]}) !read_write<paged_attention_kv_cache> name='layer_64_call'
   %11 = T.GetItem(%10, 0) // Dist(bf16[6,4,256], (B,B,B), [6,4,256], ) name='layer_64_0'
   %12 = T.GetItem(%10, 1) // &paged_attention_kv_cache{kv_caches: bf16<8>[16,1,2,256,4,32], query_start_loc: i32[2], seq_lens: i32[1], slot_mapping: i64[1], block_table: i32[1,16]} name='layer_64_1'
   T.Return(%11, %12)
@@ -308,41 +308,41 @@ T.Buffer(Dist(f32[], (), [], ), MemSpan: T.MemSpan('scalar:n36', Start: 0, Size:
 T.Buffer(Dist(bf16[6,4,256], (B,B,B), [6,4,256], ), MemSpan: T.MemSpan('external:main:result:layer_64_call.0', Start: 0, Size: 12288), Strides: [1024,256,1], Storage: output, Alignment: 256, DistributedStorage: canonical_global, Function: @main, Role: function_result) // %layer_64_call.0
 
 // selections
-T.Select('vectorization.n10', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('vectorization.n18', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('vectorization.n28', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
-T.Select('distribution.n10', 'distribution.n10.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n18', 'distribution.n18.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n28.vectorized.pack0', 'distribution.n28.vectorized.pack0.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n21', 'distribution.n21.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n28', 'distribution.n28.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.decode_attention_0_k_norm', 'distribution.decode_attention_0_k_norm.norm_apply_compatible_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b_b__d_b__d_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n29.propagated.input_pack', 'distribution.n29.propagated.input_pack.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n29', 'distribution.n29.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b__d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.n32', 'distribution.n32.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__ref_paged_attention_kv_cache__tensor__tensor.out_ref_paged_attention_kv_cache', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('distribution.decode_attention_0_k_rope', 'distribution.decode_attention_0_k_rope.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b__d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ntt-auto-distributed/v11(placements=x=1/b,split=pyntt-block-cyclic/v1(block_bytes=128))')
-T.Select('tir.token_embedding.packed', 'tir.embedding.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n10.vectorized.pack0', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.mtp_eh_proj.q8_prepare', 'tir.dual_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.mtp_eh_proj.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.mtp_eh_proj.packed', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.position_embeddings.packed', 'semantic.nn.rotary_embedding', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n18', 'tir.norm_stats.sm120_fast', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_k.q8_prepare', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_k.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_k.packed', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n28', 'tir.norm_stats.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n13', 'tir.broadcast_to.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_k_norm', 'tir.norm_apply.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n29.propagated.input_pack', 'tir.pack.local', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n29', 'semantic.ntt.vectorized_rope', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n32', 'semantic.nn.update_paged_attention_kv_cache', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_v.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('launch.decode_attention_0_v.packed', 'default', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.n33', 'semantic.nn.update_paged_attention_kv_cache', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('tir.decode_attention_0_k_rope', 'semantic.nn.rope', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_nn_rotary_embedding_semantic_nn_rotary_embedding_f0062d32b6480c18', 'tir.rotary_embedding.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_ntt_vectorized_rope_semantic_ntt_vectorized_rope_51f28914bf48d176', 'tir.rope.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_450c937660e97f9d', 'tir.update_paged_attention_kv_cache.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_d494cd07d1c81ddf', 'tir.update_paged_attention_kv_cache.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
-T.Select('microkernel.kernel_nn_rope_semantic_nn_rope_a8ec2fe65fb4e2ab', 'tir.rope.decode', origin='default-policy', policy='pyntt-nvidia-sm120/v1')
+T.Select('vectorization.n10', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('vectorization.n18', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('vectorization.n28', 'vectorization.norm_stats.reduction_axis', origin='default-policy', policy='ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)')
+T.Select('distribution.n10', 'distribution.n10.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n18', 'distribution.n18.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n28.vectorized.pack0', 'distribution.n28.vectorized.pack0.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n21', 'distribution.n21.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n28', 'distribution.n28.norm_stats_additive_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.decode_attention_0_k_norm', 'distribution.decode_attention_0_k_norm.norm_apply_compatible_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b_b__d_b__d_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n29.propagated.input_pack', 'distribution.n29.propagated.input_pack.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n29', 'distribution.n29.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b__d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.n32', 'distribution.n32.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__ref_paged_attention_kv_cache__tensor__tensor.out_ref_paged_attention_kv_cache', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('distribution.decode_attention_0_k_rope', 'distribution.decode_attention_0_k_rope.operation_type_inference_sbp.mesh_x_1_b.in_d_b_b_b__d_b_b_b__d_b_b_b.out_d_b_b_b', origin='ortools-cp-sat', policy='ftt-auto-distributed/v11(placements=x=1/b,split=pyftt-block-cyclic/v1(block_bytes=128))')
+T.Select('tir.token_embedding.packed', 'tir.embedding.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n10.vectorized.pack0', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.mtp_eh_proj.q8_prepare', 'tir.dual_rms_norm_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.mtp_eh_proj.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.mtp_eh_proj.packed', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.position_embeddings.packed', 'semantic.nn.rotary_embedding', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n18', 'tir.norm_stats.sm120_fast', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_k.q8_prepare', 'tir.norm_apply_q8.sm120_fused', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_k.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_k.packed', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n28', 'tir.norm_stats.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n13', 'tir.broadcast_to.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_k_norm', 'tir.norm_apply.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n29.propagated.input_pack', 'tir.pack.local', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n29', 'semantic.ftt.vectorized_rope', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n32', 'semantic.nn.update_paged_attention_kv_cache', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_v.packed', 'tir.iq4_q8_projection.warp_row_m_v1', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('launch.decode_attention_0_v.packed', 'default', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.n33', 'semantic.nn.update_paged_attention_kv_cache', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('tir.decode_attention_0_k_rope', 'semantic.nn.rope', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_nn_rotary_embedding_semantic_nn_rotary_embedding_f0062d32b6480c18', 'tir.rotary_embedding.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_ftt_vectorized_rope_semantic_ftt_vectorized_rope_8e9d2be62db0c235', 'tir.rope.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_450c937660e97f9d', 'tir.update_paged_attention_kv_cache.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_nn_update_paged_attention_kv_cache_semantic_nn_update_paged_atte_d494cd07d1c81ddf', 'tir.update_paged_attention_kv_cache.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')
+T.Select('microkernel.kernel_nn_rope_semantic_nn_rope_a8ec2fe65fb4e2ab', 'tir.rope.decode', origin='default-policy', policy='pyftt-nvidia-sm120/v1')

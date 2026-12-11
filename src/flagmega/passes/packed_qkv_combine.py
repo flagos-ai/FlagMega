@@ -3,14 +3,11 @@
 """nncase-aligned post-distribution packed Q/K/V combine passes."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from dataclasses import replace
 
 from flagmega.ir import IRModule
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.ftt import fold_materialized_packed_qkv_parallel_linear_combine_rule as _ftt_fold_materialized_packed_qkv_parallel_linear_combine_rule, lower_packed_qkv_parallel_linear_combine_rule as _ftt_lower_packed_qkv_parallel_linear_combine_rule
-from flagmega.rules.ntt import fold_materialized_packed_qkv_parallel_linear_combine_rule as _ntt_fold_materialized_packed_qkv_parallel_linear_combine_rule, lower_packed_qkv_parallel_linear_combine_rule as _ntt_lower_packed_qkv_parallel_linear_combine_rule
 from flagmega.rules.ftt import (
     fold_materialized_packed_qkv_parallel_linear_combine_rule,
     lower_packed_qkv_parallel_linear_combine_rule,
@@ -22,12 +19,11 @@ def fold_materialized_packed_qkv_parallel_linear_combine(
 ) -> IRModule:
     """Remove exact materialized identity combines after layout extraction."""
 
-    fold_materialized_packed_qkv_parallel_linear_combine_rule = _ntt_fold_materialized_packed_qkv_parallel_linear_combine_rule if backend_for(module) == "ntt" else _ftt_fold_materialized_packed_qkv_parallel_linear_combine_rule
     removed_points = {
         point.id
         for point in module.selection_points
         if point.owner is not None
-        and module.node_map[point.owner].op in {'ntt.packed_qkv_parallel_linear_combine', 'ftt.packed_qkv_parallel_linear_combine'}
+        and module.node_map[point.owner].op == 'ftt.packed_qkv_parallel_linear_combine'
     }
     # A redirect normally transfers selection-point ownership to its target.
     # Here the source point describes the combine relation while the target
@@ -55,7 +51,6 @@ def fold_materialized_packed_qkv_parallel_linear_combine(
 def lower_packed_qkv_parallel_linear_combine(module: IRModule) -> IRModule:
     """Lower an unfused partial combine to generic distributed Boxing."""
 
-    lower_packed_qkv_parallel_linear_combine_rule = _ntt_lower_packed_qkv_parallel_linear_combine_rule if backend_for(module) == "ntt" else _ftt_lower_packed_qkv_parallel_linear_combine_rule
     return DataflowPass(
         "LowerPackedQKVParallelLinearCombine",
         (lower_packed_qkv_parallel_linear_combine_rule(),),

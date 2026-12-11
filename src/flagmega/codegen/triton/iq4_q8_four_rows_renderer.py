@@ -169,10 +169,3 @@ def materialize(raw):
             'native_output_f32': int(raw['semantic_attrs']['output_data_type'] == 'float32'),
             'native_ptx': inline_ptx(c['N'], c['K'], c['MODE'],
                                      int(raw['semantic_attrs']['output_data_type'] == 'float32'))}
-
-
-def cooperative_ptx(call):
-    """Compile the same consumer with its tile bound by an inline operand."""
-    constexprs = call['constexprs']
-    return inline_ptx(constexprs['N'], constexprs['K'], constexprs['MODE'], call['native_output_f32'],
-                      columns=constexprs['COLS'], virtual_cta=True)

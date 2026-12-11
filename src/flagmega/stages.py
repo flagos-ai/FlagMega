@@ -3,7 +3,6 @@
 """Composable stage registry and built-in FlagMega pipeline."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from dataclasses import dataclass, replace
 from typing import Callable
@@ -64,8 +63,6 @@ from flagmega.passes.tir import (
 )
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
-from flagmega.rules.ftt.decompose_paged_attention import decompose_paged_attention_rule as _ftt_decompose_paged_attention_rule, paged_attention_split_plan as _ftt_paged_attention_split_plan, paged_attention_work as _ftt_paged_attention_work
-from flagmega.rules.ntt.decompose_paged_attention import decompose_paged_attention_rule as _ntt_decompose_paged_attention_rule, paged_attention_split_plan as _ntt_paged_attention_split_plan, paged_attention_work as _ntt_paged_attention_work
 from flagmega.rules.ftt.decompose_paged_attention import (
     decompose_paged_attention_rule,
     paged_attention_split_plan,
@@ -100,8 +97,6 @@ class Stage:
                 f"Stage {self.name!r} requires one of {accepted}, got {module.stage!r}.",
                 stage=module.stage,
             )
-        backend, default_backend = _graph_backends(target)
-        _require_graph_backend(module, backend, default_backend)
         parent_hash = module.semantic_hash
         result = self.transform(module, target)
         result = replace(
@@ -111,55 +106,11 @@ class Stage:
             provenance=result.provenance +
             (ProvenanceRecord(self.output_stage, parent_hash, f"flagmega.stage:{self.name}"), ),
         )
-        if backend != default_backend:
-            result = replace(result, metadata={**dict(result.metadata), GRAPH_BACKEND_METADATA: backend})
         verify_module(result, expected_stage=self.output_stage)
         target.verify(result)
         if require_adapter_free and self.adapter_checkpoint is not None:
             check_g3_adapters(result, checkpoint=self.adapter_checkpoint)
         return result
-
-
-# The graph backend (ftt/ntt) a checkpoint was compiled through, recorded when
-# the target's non-default backend was selected (--target-backend). Without
-# the record, a checkpoint that has passed a compiler stage used the default.
-GRAPH_BACKEND_METADATA = "graph_backend"
-
-
-def _graph_backends(target) -> tuple[str, str]:
-    """The target's graph backend and the default backend of its name."""
-    from flagmega.targets.base import get_target, target_backend_of
-
-    backend = target_backend_of(target)
-    name = getattr(target, "name", None)
-    try:
-        default = backend if name is None else target_backend_of(get_target(name))
-    except ValueError:
-        default = backend
-    return backend, default
-
-
-def checkpoint_graph_backend(module: IRModule) -> str | None:
-    """The non-default graph backend a checkpoint was compiled with, if recorded."""
-    value = module.metadata.get(GRAPH_BACKEND_METADATA)
-    return None if value is None else str(value)
-
-
-def _require_graph_backend(module: IRModule, backend: str, default_backend: str) -> None:
-    """Reject continuing a checkpoint through another graph backend.
-
-    Compiler stages already depend on the backend (target machine hooks,
-    distribution policy, op namespaces), so a checkpoint keeps it for the rest
-    of the pipeline.
-    """
-    compiled = any(record.producer.startswith("flagmega.stage:") for record in module.provenance)
-    recorded = checkpoint_graph_backend(module) or (default_backend if compiled else None)
-    if recorded is not None and recorded != backend:
-        raise StageError(
-            f"The checkpoint was compiled through the {recorded!r} graph backend; continue it with "
-            f"--target-backend {recorded} (the active target uses {backend!r}).",
-            stage=module.stage,
-        )
 
 
 _STAGES: dict[str, Stage] = {}
@@ -271,28 +222,21 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # The split count is a property of the attention work (context geometry and
     # the GQA group), not of the mesh shape; the mesh only says which split
     # counts are expressible.
-    ntt = backend_for(module) == "ntt"
-    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if ntt else _ftt_decompose_paged_attention_rule
-    paged_attention_split_plan = _ntt_paged_attention_split_plan if ntt else _ftt_paged_attention_split_plan
-    paged_attention_work = _ntt_paged_attention_work if ntt else _ftt_paged_attention_work
     work = paged_attention_work(module)
     if work is None:
         # No paged attention in this module, so there is no attention work to
         # plan a split for and the rule would match nothing.
         return module
-    # A PyNTT target may choose the split axis itself (e.g. RDNA keeps decode
-    # attention heads shardable); it falls back to the workload plan.
-    target_plan = getattr(target, "paged_attention_split_plan", None) if ntt else None
     placements = target.distributed_placements(module)
-    if target_plan is not None:
-        split_axis, split_count = target_plan(module, work)
-    elif (getattr(target, "ordinary_decode", False)
+    if (getattr(target, "ordinary_decode", False)
             and placements == (Placement((1,), "x", "b"),)):
         # Multi-token verification still uses the unfused attention path.
         # Its sole physical owner computes the full causal prefix.
         split_axis, split_count = 0, 1
     else:
-        split_axis, split_count = paged_attention_split_plan(placements, work)
+        machine_plan = getattr(getattr(target, "machine", None), "paged_attention_split_plan", None)
+        plan = machine_plan(module, placements) if machine_plan is not None else None
+        split_axis, split_count = plan if plan is not None else paged_attention_split_plan(placements, work)
     return DataflowRewriter((decompose_paged_attention_rule(split_axis, split_count), )).rewrite(module)
 
 
@@ -416,7 +360,7 @@ def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:
     from flagmega.passes.routed_bank_gate_up import fuse_routed_bank_gate_up
 
     catalog = getattr(target, "triton_implementation_model", None)
-    if (backend_for(module, target=target) == "ftt"
+    if (target.codegen_architecture == "sm90"
             and getattr(target, "codegen_backend", None) in (None, "triton")
             and catalog is not None):
         catalog = catalog() if callable(catalog) else catalog

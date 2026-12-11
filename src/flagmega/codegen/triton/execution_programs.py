@@ -328,12 +328,6 @@ def plan_execution_programs(module, target, kernels):
                 dispatch = kernel_dispatch_for_call(module, nodes[0])
                 if dispatch is not None:
                     maxnreg = dispatch.resolved_parameters.get('maxnreg')
-        if maxnreg is None:
-            from flagmega.codegen.triton.tir_package import inherited_program_register_cap
-            maxnreg = inherited_program_register_cap(module, nodes)
-        from flagmega.rules.ntt.mtp4_gdn_cooperative import cooperative_program_options
-        cooperative = cooperative_program_options(module, function, nodes)
-        symbol = cooperative.get('symbol', symbol)
         programs.append({
             'symbol': symbol,
             'function': function,
@@ -346,7 +340,6 @@ def plan_execution_programs(module, target, kernels):
             **({'maxnreg': maxnreg} if maxnreg is not None else {}),
             **({'launch_recipe': recipe.to_data()} if recipe is not None else {}),
             **({'enable_static_shared': group['key'][5]} if group['key'][5] is not None else {}),
-            **cooperative,
         })
         return ProgramInvocation(symbol)
 
@@ -419,9 +412,8 @@ def verify_program_mesh(module, request):
     if mesh.kind is ExecutionMeshKind.DYNAMIC and len(request['calls']) != 1:
         raise IRVerificationError('Dynamic programs never fuse with other kernel calls.', stage=module.stage)
     if 'launch_recipe' in request:
-        from flagmega.rules.ntt.mtp4_gdn_cooperative import verify_cooperative_request
         recipe = TaskLaunchRecipe.from_data(request['launch_recipe'])
-        if not verify_cooperative_request(module, request) and (
+        if (
                 mesh.kind is not ExecutionMeshKind.DYNAMIC or recipe.program_kind.value != request['program_kind']
                 or tuple(request.get('grid', ())) != recipe.grid_upper_bound
                 or domain.physical_level_size('b') != 1):

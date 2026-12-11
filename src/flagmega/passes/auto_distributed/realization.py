@@ -244,23 +244,13 @@ __all__ = [
     "DistributedReshardSourceKind",
     "DistributedReshardUsageKind",
     "FttDistributedReshardRealizationPolicy",
-    "NttDistributedReshardRealizationPolicy",
-    "PyNttDistributedReshardRealizationPolicy",
     "PyFttDistributedReshardRealizationPolicy",
     "SameChipParameterViewReshardRealizationPolicy",
 ]
 
 
-class NttDistributedReshardRealizationPolicy(FttDistributedReshardRealizationPolicy):
-    """NTT realization uses the shared physical transfer contracts."""
-
-
-class PyNttDistributedReshardRealizationPolicy(PyFttDistributedReshardRealizationPolicy):
-    """PyNTT storage realization uses the shared physical transfer contracts."""
-
-
-class SameChipParameterViewReshardRealizationPolicy(PyNttDistributedReshardRealizationPolicy):
-    """PyNTT realization that also views a function parameter within one chip.
+class SameChipParameterViewReshardRealizationPolicy(PyFttDistributedReshardRealizationPolicy):
+    """FTT realization that also views a function parameter within one chip.
 
     A distributed function parameter is bound to canonical-global storage, so
     a same-chip reshard of it at an internal use can read the parameter's

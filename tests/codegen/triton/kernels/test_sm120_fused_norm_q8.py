@@ -27,7 +27,7 @@ BENCHMARK = (Path(__file__).resolve().parents[4] / "examples/03-qwen3.8-27b-iq4/
 
 class NormGraph(ir.Module):
     def __init__(self, *, packed=True, dual=True, bias=0.0, width=D, rows=1, stage="frozen_constants",
-                 residual_kind="ntt", standalone=False):
+                 residual_kind="ftt", standalone=False):
         super().__init__(dialect="high_level", stage=stage, entry="main",
                          metadata={**METADATA, "tokens_per_call": rows})
         self.packed, self.dual, self.bias, self.width = packed, dual, bias, width
@@ -64,8 +64,7 @@ class NormGraph(ir.Module):
                 value = F.math.vectorized_binary(scalar_lhs, scalar_rhs, binary_op="add", lhs_pack=pack,
                                                   rhs_pack=pack, name=f"{name}_value")
                 return value, F.nn.norm_stats(value, axis=-1, use_mean=False, name=f"{name}_stats")
-            operation = F.ntt.add_norm_stats if self.residual_kind == "ntt" else F.ftt.add_norm_stats
-            combined = operation(lhs, rhs, axis=1, use_mean=False, name=name)
+            combined = F.ftt.add_norm_stats(lhs, rhs, axis=1, use_mean=False, name=name)
             return (F.tensors.get_item(combined, 0, name=f"{name}_value"),
                     F.tensors.get_item(combined, 1, name=f"{name}_stats"))
 
@@ -102,7 +101,7 @@ def test_fusion_keeps_residual_and_live_norm_output(packed, dual, rows):
     assert module.node_map["post_q8.norm_q8"].op == "nn.add_rms_norm_q8_prepare"
     assert "post_add" not in module.node_map
     assert module.node_map["post_add_value"].op == "builtin.get_item"
-    assert module.node_map["layer_add"].op == "ntt.add_norm_stats"
+    assert module.node_map["layer_add"].op == "ftt.add_norm_stats"
     norm = module.node_map["layer_q8.norm_q8" if dual else "layer_q8"]
     assert norm.op == "nn.norm_apply_q8_prepare"
     assert norm.attrs["dual_output"] == dual
@@ -330,7 +329,7 @@ def test_tiny_sm120_artifact(tmp_path, capsys, gpu, rows):
     source = tmp_path / "frozen.py"
     fused = tmp_path / "fused.py"
     artifact = tmp_path / "artifact"
-    module = NormGraph(rows=rows, standalone=rows == 6, residual_kind="vectorized" if rows == 6 else "ntt").build()
+    module = NormGraph(rows=rows, standalone=rows == 6, residual_kind="vectorized" if rows == 6 else "ftt").build()
     ir.emit_module(freeze_constant_islands(module), source)
     _cli(capsys, "verify", source, "--expect-stage", "frozen_constants", "--expect-dialect", "high_level")
     _cli(capsys, "stage", "fuse-distributed-ops", "--input", source, "--output", fused, *OPTIONS)

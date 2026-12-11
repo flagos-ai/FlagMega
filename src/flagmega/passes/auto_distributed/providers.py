@@ -3,7 +3,6 @@
 """Per-family FTT distributed candidate providers."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from collections.abc import Mapping
 from dataclasses import replace
@@ -39,10 +38,7 @@ from flagmega.ir.distributed_inference import (
 from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
 from flagmega.ir.ops.tensors._k_major import parse_k_major_layout
-from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv as _ftt_can_materialize_packed_qkv
-from flagmega.ir.ops.ntt.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv as _ntt_can_materialize_packed_qkv
-from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import (
-    can_materialize_packed_qkv, )
+from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
@@ -661,7 +657,7 @@ def _is_scale_group_aligned_reduction(
 class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase):
     """Couple Q/K/V K/N policies like nncase's packed-QKV provider."""
 
-    op_names = frozenset({"ftt.packed_qkv_parallel_linear", 'ntt.packed_qkv_parallel_linear'})
+    op_names = frozenset({"ftt.packed_qkv_parallel_linear"})
     allows_partial_inputs = False
     is_exhaustive = True
 
@@ -974,7 +970,7 @@ class PackedQKVParallelLinearCombineCandidateProvider(
 ):
     """Materialize all three Q/K/V partials through one collective boundary."""
 
-    op_names = frozenset({"ftt.packed_qkv_parallel_linear_combine", 'ntt.packed_qkv_parallel_linear_combine'})
+    op_names = frozenset({"ftt.packed_qkv_parallel_linear_combine"})
     allows_partial_inputs = True
     is_exhaustive = True
 
@@ -1016,7 +1012,6 @@ class PackedQKVParallelLinearCombineCandidateProvider(
                      is not None)
 
     def _candidate(self, context, input_type, output_type):
-        can_materialize_packed_qkv = _ntt_can_materialize_packed_qkv if backend_for(context.module, context.source_call) == "ntt" else _ftt_can_materialize_packed_qkv
         node = context.source_call
         expected = node.attrs.get("output_type")
         if (
@@ -1231,7 +1226,7 @@ class BinaryCandidateProvider(TypeInferenceCandidateProvider):
         "math.add",
         "math.mul",
         "math.vectorized_binary",
-        "ftt.vectorized_add_norm_stats", 'ntt.vectorized_add_norm_stats'})
+        "ftt.vectorized_add_norm_stats"})
     def __init__(self):
         super().__init__(self.op_names)
 

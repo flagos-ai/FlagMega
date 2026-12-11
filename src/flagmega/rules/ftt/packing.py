@@ -363,6 +363,21 @@ class FttPackingPolicy:
                 ), tuple(helpers))
 
         packed = DataflowRewriter((RewriteRule("ftt-auto-packing", matches, rewrite), )).rewrite(module)
+        vector_weights = {}
+        for node in packed.nodes:
+            if node.op != "math.vectorized_matmul":
+                continue
+            rhs = packed.node_map[node.inputs[1]]
+            if rhs.op != "tensors.pack":
+                continue
+            source = _parameter_transform_origin(rhs, packed)
+            if source.metadata.get("offline_vector_rhs"):
+                vector_weights[rhs.id] = replace(
+                    rhs,
+                    metadata={**dict(rhs.metadata), "packed_from": source.id, "packed_layout": "output_axis"},
+                )
+        if vector_weights:
+            packed = replace(packed, nodes=tuple(vector_weights.get(node.id, node) for node in packed.nodes))
         return absorb_bank_parameter_transforms(lift_parameter_constant_transforms(packed))
 
     def _pack_vectorized_matmul(
@@ -882,6 +897,8 @@ class FttPackingPolicy:
         n_axis = 0 if bool(node.attrs.get("transpose_b", False)) else 1
         if tuple(node.attrs.get("rhs_axes", ())) != (n_axis, ):
             return False
+        if _parameter_transform_origin(module.node_map[node.inputs[1]], module).metadata.get("offline_vector_rhs"):
+            return False
         parameters = self._vectorized_k_major_parameters(node, module)
         return (parameters is not None and _is_offline_parameter_transform(node.inputs[1], module)
                 and prod(node.attrs.get("output_lanes", ())) == int(parameters["n_vector"]))
@@ -891,6 +908,8 @@ class FttPackingPolicy:
         node: Node,
         module: IRModule,
     ) -> dict[str, object] | None:
+        if any(node.attrs.get(f"{role}_weight_encoding") is not None for role in ("q", "k", "v")):
+            return None
         input_type = module.node_map[node.inputs[0]].type
         if not isinstance(input_type, TensorType) or not isinstance(input_type.dtype, DType):
             return None

@@ -131,15 +131,6 @@ def matches_sm90_direct_kernel(node, module):
                for value, (dtype, shape) in zip(views, tuple(SM90_DIRECT_VIEWS.values())[:10], strict=True))
 
 
-from . import _legacy_gdn_reference
-
-
-def __getattr__(name):
-    if name in _legacy_gdn_reference.LEGACY_EXPORTS:
-        return getattr(_legacy_gdn_reference, name)
-    raise AttributeError(name)
-
-
 def gdn_state_pipeline_implementations():
     for columns in (32, 64, 128, 256, 512):
         for rows in (4, 16, 32):
@@ -202,4 +193,4 @@ def gdn_sm120_implementations():
 
 
 __all__ = ["gdn_state_pipeline_implementations", "gdn_large_key_implementations",
-           "gdn_scalar_head_gate_implementations", "gdn_sm120_implementations", *_legacy_gdn_reference.LEGACY_EXPORTS]
+           "gdn_scalar_head_gate_implementations", "gdn_sm120_implementations"]

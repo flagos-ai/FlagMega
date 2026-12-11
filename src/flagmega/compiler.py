@@ -45,7 +45,7 @@ class Compiler:
             raise StageError("Dump flags require CompileOptions.work_dir (CLI: --work-dir).")
         # Registry entries are shared, while the selected policies and codegen
         # options belong to one compiler invocation.
-        self.target = copy(get_target(self.options.target, self.options.target_backend))
+        self.target = copy(get_target(self.options.target))
         if self.options.topology is not None:
             from flagmega.targets.topology import detect_device_topology_for_target, resolve_device_topology
 

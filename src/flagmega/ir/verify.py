@@ -22,6 +22,7 @@ from flagmega.ir.model import (
     logical_type,
 )
 from flagmega.ir.ops.core import get_definition
+from flagmega.ir.ops.nn.gdn_recurrent_core import RETIRED_NATIVE_MODEL_REQUEST
 from flagmega.ir.tir import (
     PrimFunction,
     kernel_dispatch_of,
@@ -99,9 +100,11 @@ def verify_module(
     expected_stage: str | None = None,
     expected_dialect: str | None = None,
 ) -> IRModule:
-    from flagmega.ir._legacy_launch_recipes import verify_legacy_module_metadata
-
-    verify_legacy_module_metadata(module)
+    if RETIRED_NATIVE_MODEL_REQUEST in module.metadata:
+        raise IRVerificationError(
+            f"Obsolete module metadata {RETIRED_NATIVE_MODEL_REQUEST!r} is unsupported.",
+            stage=module.stage,
+        )
     try:
         phase = ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
     except ValueError as error:

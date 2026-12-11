@@ -15,7 +15,7 @@ inspect a checkpoint, edit it, override a selection and resume through the CLI.
 without Slice/Concat nodes. `rotary_dim` is a positive even scalar-coordinate
 prefix length, bounded by the input head dimension; omitting it preserves full-head
 rotation and the existing serialized contract. Tables cover only that prefix.
-The tail is copied unchanged. `F.ntt.vectorized_rope` uses the same scalar units
+The tail is copied unchanged. `F.ftt.vectorized_rope` uses the same scalar units
 after packing. RoPE promotes inputs and tables independently to FP32, computes the products
 and sum in FP32, and rounds only the result back to the input dtype, as nncase
 does. `F.nn.rotary_embedding(..., output_dtype="bfloat16")` expresses a rounded
@@ -80,7 +80,7 @@ Use `--require-adapter-free` to require zero runtime representation adapters
 after packing and distribution. `--shape-bucket-segment` selects the declared
 shape bucket for specialization. Both controls can be used together.
 
-The standalone package keeps FTT as well as the NTT/IQ4 backend and the SM120
+The standalone package keeps FTT as well as the IQ4 backend and the SM120
 native consumer. Install dependencies through the `flagmega` package extra.
 
 ## Workspace implementation summary
@@ -217,7 +217,7 @@ Existing rules do not implicitly treat a fused call as a naked op; a rule that
 understands these boundaries declares `supports_fusion=True`. Fusion bodies
 participate in inference-cache keys, e-graph identity and cost accounting.
 
-The PyNTT target registers shared Pattern rules in the existing
+The PyFTT target registers shared Pattern rules in the existing
 `FuseDistributedOps` DataflowPass. Automatic fusion currently covers unary
 casts/activations around **elementwise and scalar-axis softmax** kernels.
 Elementwise supports explicit vectorized-cast lane repacking. Manually authored
@@ -245,7 +245,7 @@ unsupported bodies/families, partial reductions and effectful boundaries;
 they never silently drop a Fusion. Other kernel families require explicit
 boundary-emitter support before they can use this facility.
 
-`FuseDistributedOps` also forms `NTT.PagedAttentionGatedCombine` from a private
+`FuseDistributedOps` also forms `FTT.PagedAttentionGatedCombine` from a private
 attention combine followed by `attention * sigmoid(gate)`. Unlike a unary
 `Fusion`, this op has four explicit operands: max/sum/acc partial states and
 the gate. It preserves both BF16 producer rounding boundaries and the final
@@ -665,10 +665,10 @@ separately. The device implementation neither selects ownership nor reads
 another owner's Q/K elements. Full-head normalization, the untouched normalized
 tail, cache writes and sequence advancement remain part of the contract.
 
-`NTT.AddNormStats` (`F.ntt.add_norm_stats`) adds two values and returns the
+`FTT.AddNormStats` (`F.ftt.add_norm_stats`) adds two values and returns the
 rounded sum plus additive normalization statistics. Its first input may be
 materialized or Sum-partial; it does not perform a matrix multiplication or
-require a MatMul producer. `NTT.MatMulNormStats` is the distinct operation that
+require a MatMul producer. `FTT.MatMulNormStats` is the distinct operation that
 also performs the projection. The former `MatMulNormStatsCombine` name is not
 an alias; regenerate old checkpoints from an earlier stage when resuming.
 
@@ -685,7 +685,7 @@ For a multi-result producer, a value publication and a statistics reduction
 share the same input-completion barrier. Search charges that barrier once per
 invocation, including callee returns, while retaining each reduction's data
 transfer and arithmetic costs. Independent producers never share completion.
-PyNTT applies its canonical-storage view proof to callee-owned return values
+PyFTT applies its canonical-storage view proof to callee-owned return values
 as well as internal uses, rather than requiring an artificial copy at every
 function return. This does not grant canonical provenance to an unknown
 function parameter or turn a Partial reduction into a view.
@@ -861,11 +861,9 @@ raises, so a new renderer construct surfaces as a codegen error instead of
 wrong arithmetic.
 
 The emitted source is built against **FTT** (FlagMega Tensor Template), a small
-C++20 header library under `codegen/cpp/ftt/include/ftt`, modelled on nncase's
-NTT and scoped to what the FlagMega IR emits. Two deliberate differences from
-NTT: shapes are always fixed, because the IR resolves every extent before a
-codegen package plan exists; and tensors are views only, because generated
-kernels never allocate. Arch dispatch follows NTT's pattern — `ftt.h` includes
+C++20 header library under `codegen/cpp/ftt/include/ftt`, for fixed-shape tensor operations. The IR resolves every extent before codegen,
+and generated kernels operate on caller-owned tensor views without allocating.
+For architecture dispatch, `ftt.h` includes
 `arch/<name>/{arch_types,primitive_ops}.h`, and adding a target means adding a
 sibling directory rather than touching the layers above. Iluvatar BI-V150 is
 the first arch.

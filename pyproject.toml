@@ -44,7 +44,7 @@ flagmega = [
     "codegen/triton/**/*.cu",
     "codegen/cpp/templates/**/*.jinja",
     "codegen/cpp/ftt/include/**/*.h",
-    "codegen/cpp/ftt/NTT-LICENSE",
+    "codegen/cpp/ftt/THIRD-PARTY-LICENSE",
     "optimize/assets/**/*",
 ]
 

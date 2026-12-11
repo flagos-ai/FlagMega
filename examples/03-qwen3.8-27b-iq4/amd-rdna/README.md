@@ -186,9 +186,7 @@ python "$EXAMPLE/measure_rounds.py" --arch $ARCH --artifact "$TRIALS/$ARCH/artif
 
 ```
 
-`compile.py` runs the `flagmega` CLI with `--target amd-$ARCH --target-backend ntt`:
-the GDN layers and native IQ4_XS weights lower through the PyNTT graph backend,
-while the AMD targets default to PyFTT. `benchmark.py` reports ms/token, GB/s and
+`compile.py` runs the `flagmega` CLI with `--target amd-$ARCH`. `benchmark.py` reports ms/token, GB/s and
 whether the tokens are accepted against llama.cpp. Run GPU jobs one at a time, on
 an otherwise idle GPU, and alternate the FlagMega / llama.cpp order between rounds.
 On a multi-GPU host, check the `HIP_VISIBLE_DEVICES` index against the PCI bus,

@@ -1,13 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Candidates for the explicit five-input RMS/BF16/GLU contract."""
-from flagmega.ir.backend import backend_for
 from dataclasses import replace
 from math import copysign
 
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import composition_nodes as _ftt_composition_nodes
-from flagmega.ir.ops.ntt.rms_packed_dense_matmul_glu import composition_nodes as _ntt_composition_nodes
 from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import composition_nodes
 from flagmega.passes.tir.norm_consumer import _constant_splat_value
 from .core import TritonCandidateProposal
@@ -15,10 +12,9 @@ from .dense_matmul_glu import dense_glu_implementation_applicable
 
 
 class RmsPackedDenseMatmulGluCandidateProvider:
-    op_names = frozenset({'ftt.rms_packed_dense_matmul_glu', 'ntt.rms_packed_dense_matmul_glu'})
+    op_names = frozenset({'ftt.rms_packed_dense_matmul_glu'})
 
     def propose(self, node, context):
-        composition_nodes = _ntt_composition_nodes if backend_for(context.module, node) == "ntt" else _ftt_composition_nodes
         inputs = tuple(context.module.node_map[key] for key in node.inputs)
         _, normalized, glu = composition_nodes(inputs, node.attrs)
         # This proxy is used only by the existing physical-shape proof. The

@@ -39,9 +39,6 @@ def parse_placement(value: str) -> Placement:
 @dataclass(frozen=True)
 class CompileOptions:
     target: str = "nvidia-sm90"
-    # None selects the target's default graph backend; "ftt" or "ntt" selects
-    # that backend's variant of the same target explicitly.
-    target_backend: str | None = None
     emit_every_stage: bool = False
     require_review: bool = False
     work_dir: Path | None = None
@@ -74,8 +71,6 @@ class CompileOptions:
                 raise ValueError(f"topology must be 'auto' or a registered preset ({', '.join(presets)}).")
         if self.heterogeneous_protocol is not None and (not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()):
             raise ValueError("heterogeneous_protocol must be a non-empty protocol name.")
-        if self.target_backend not in (None, "ftt", "ntt"):
-            raise ValueError("target_backend must be 'ftt' or 'ntt'.")
         if self.codegen_backend not in (None, "cpp", "triton"):
             raise ValueError("codegen_backend must be 'cpp' or 'triton'.")
         if self.bufferize_opt_level not in (None, "fast", "optimized"):

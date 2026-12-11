@@ -35,7 +35,6 @@
  "builds": {
   "gfx1201": {
    "target": "amd-gfx1201",
-   "target_backend": "ntt",
    "mesh": "8x16",
    "q8_activations": true,
    "q8_activation_calls": 12,
@@ -46,7 +45,6 @@
   },
   "gfx1100": {
    "target": "amd-gfx1100",
-   "target_backend": "ntt",
    "mesh": "8x24",
    "q8_activations": true,
    "q8_activation_calls": 12,

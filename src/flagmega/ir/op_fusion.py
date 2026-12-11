@@ -128,7 +128,7 @@ def _inverse_fusion_types(body, output_type):
                     kind = get_definition(node.op).infer_call_type(
                         (_type_node(requested),), {"dtype": data_type_to_data(tensor_of(original_input).dtype)})
                     inverse = ((kind,),)
-                elif node.op in {'ntt.vectorized_cast', 'ftt.vectorized_cast'}:
+                elif node.op == 'ftt.vectorized_cast':
                     kind = get_definition(node.op).infer_call_type(
                         (_type_node(requested),), {**node.attrs,
                         "new_type": data_type_to_data(tensor_of(original_input).dtype)})
