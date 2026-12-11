@@ -7,9 +7,9 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import IRType, Node, TensorType
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
+from flagmega.ir.model import DistributedType, IRType, Node, SBP, TensorType
+from flagmega.ir.ops.core import OpCost, OpCostFactors, OpDefinition, _local_cost_type, tensor_elements, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.nn.rms_norm import rms_norm
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
@@ -46,16 +46,42 @@ class VectorizedRMSNorm(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
-        value = cls.value.type_of(inputs)
-        weight = cls.weight.type_of(inputs)
-        assert isinstance(value, TensorType) and isinstance(weight, TensorType)
+        value_type = cls.value.type_of(inputs)
+        weight_type = cls.weight.type_of(inputs)
+        value, weight = tensor_of(value_type), tensor_of(weight_type)
         if (
             not isinstance(value.dtype, VectorType) or not isinstance(weight.dtype, VectorType)
             or value.dtype != weight.dtype or value.dtype.elem_type != weight.dtype.elem_type
             or value.rank < 1 or weight.rank != 1
         ):
             raise IRSchemaError("VectorizedRMSNorm requires compatible packed value and weight tensors.")
-        return value
+        if placement_of(value_type, weight_type) is None:
+            return value
+        if (not isinstance(value_type, DistributedType) or not isinstance(weight_type, DistributedType)
+                or value_type.partial is not None or value_type.exclusive is not None
+                or value_type.axis_policies[-1] != SBP.broadcast() or not all_broadcast(weight_type)):
+            raise IRSchemaError("VectorizedRMSNorm requires complete reduction axes and weight.")
+        return value_type
+
+    @classmethod
+    def infer_distributed_input_types(cls, output_type, input_types, attrs):
+        if not isinstance(output_type, DistributedType) or output_type.axis_policies[-1] != SBP.broadcast():
+            return ()
+        return ((output_type, broadcast_type(tensor_of(input_types[1]), output_type.placement)),)
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        output = _local_cost_type(return_type)
+        elements = tensor_elements(output)
+        weight_bytes = tensor_nbytes(_local_cost_type(inputs[1].type))
+        output_bytes = tensor_nbytes(output)
+        if None in (elements, weight_bytes, output_bytes):
+            return None
+        return OpCostFactors(
+            elementwise_operations=5 * elements,
+            chip_global_memory_load_bytes=output_bytes + weight_bytes,
+            chip_global_memory_store_bytes=output_bytes,
+        )
 
     @classmethod
     def evaluate(cls, node, arguments, context):

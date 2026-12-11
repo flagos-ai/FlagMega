@@ -13,6 +13,8 @@ from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
+from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
+from flagmega.ir.ops.core import _local_cost_type
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.ops.math.matmul import matmul_value, normalize_output_data_type, normalize_reduction_order, validate_reduction_order
@@ -106,6 +108,20 @@ class VectorizedMatMul(OpDefinition):
                               reduction_order=node.attrs.get("reduction_order"))
         lanes = tuple(node.attrs["output_lanes"])
         return result if not lanes else pack_physical(result, 2, lanes, tuple(node.attrs["output_axes"]))
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        lhs_type, rhs_type = (value.type for value in inputs)
+        lhs = _logical_type(_local_cost_type(lhs_type), tuple(attrs["lhs_axes"]))
+        out = _logical_type(_local_cost_type(return_type), tuple(attrs["output_axes"]))
+        m, n = (dimension.value for dimension in out.shape)
+        k = lhs.shape[0 if attrs.get("transpose_a") else 1].value
+        if None in (m, n, k):
+            return None
+        return matmul_cost_factors(
+            lhs_type=lhs_type, weight_types=(rhs_type,), scale_types=(), output_type=return_type,
+            m=m, n=n, k=k, is_fp32_strict=lhs.dtype == DType.FLOAT32,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

@@ -235,10 +235,17 @@ class NormStats(OpDefinition):
         ):
             return None
         input_elements = tensor_elements(input_tensor)
+        outer_elements = prod(dimension.fixed_value for dimension in input_tensor.shape)
+        reduction_work = 3 if attrs["use_mean"] else 2
+        # Packed lanes are scalarized by the reduction kernel. Each lane
+        # needs an outer coordinate, a lane coordinate, an offset and a mask.
+        packed_index_work = 4 * input_elements if isinstance(input_tensor.dtype, VectorType) else 0
         return OpCostFactors(
-            elementwise_operations=input_elements * (3 if attrs["use_mean"] else 2),
+            cpu_cycles=outer_elements * reduction_work,
+            elementwise_operations=input_elements * reduction_work + packed_index_work,
             block_local_memory_load_bytes=_fixed_tensor_nbytes(input_tensor),
             block_local_memory_store_bytes=_fixed_tensor_nbytes(output_tensor),
+            block_synchronizations=1,
         )
 
 

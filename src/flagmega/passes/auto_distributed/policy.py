@@ -49,6 +49,9 @@ from flagmega.passes.auto_distributed.sparse_experts_providers import (
     SparseExpertsCombineCandidateProvider,
     SparseExpertsDispatchCandidateProvider,
     SparseExpertsDownCandidateProvider,
+    GatedBlockScaledMatMulCandidateProvider,
+    RoutedBankDownCandidateProvider,
+    RoutedBankGateUpCandidateProvider,
     SparseExpertsGateUpCandidateProvider,
 )
 from flagmega.passes.auto_distributed.split_candidates import (
@@ -114,6 +117,9 @@ class FttDistributionPolicy:
         registry.add(MatMulCandidateProvider())
         registry.add(PackedMatMulCandidateProvider())
         registry.add(MatMulGluCandidateProvider())
+        registry.add(GatedBlockScaledMatMulCandidateProvider())
+        registry.add(RoutedBankGateUpCandidateProvider())
+        registry.add(RoutedBankDownCandidateProvider())
         registry.add(SparseExpertsGateUpCandidateProvider())
         registry.add(SparseExpertsDownCandidateProvider())
         registry.add(PartitionedSparseExpertsDownCandidateProvider())
@@ -138,6 +144,11 @@ class FttDistributionPolicy:
         registry.add(
             TypeInferenceCandidateProvider(
                 frozenset({
+                    "nn.vectorized_rms_norm",
+                    "tensors.cast",
+                    "tensors.pad",
+                    "tensors.permute",
+                    "tensors.slice_to_shape",
                     "math.div",
                     "math.exp",
                     "math.sigmoid",
@@ -195,22 +206,13 @@ class FttDistributionPolicy:
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({
             "nn.fp32_router_logits",
-            "nn.routed_bank_gate_up",
-            "nn.routed_bank_down",
             # The mHC stages contract the hidden axis inside the Sinkhorn
             # normalization and reject any non-broadcast operand in their own
             # inference, so replication is the only legal layout today.
             "nn.mhc_post",
-            "nn.gated_block_scaled_matmul",
-            "nn.swiglu_block_scaled_matmul",
             "nn.gated_residual_inject",
             "nn.mhc_pre",
             "nn.rotary_embedding",
-            "nn.vectorized_rms_norm",
-            "tensors.cast",
-            "tensors.pad",
-            "tensors.permute",
-            "tensors.slice_to_shape",
         })))
 
     def reshard_realization_policy(self) -> DistributedReshardRealizationPolicy:

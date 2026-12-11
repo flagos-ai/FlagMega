@@ -2,9 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """An IQ4_XS projection with four independently scaled output segments."""
 
+from dataclasses import replace
+
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
+from flagmega.ir.model import DistributedType, SBP, SBPPartial, tensor_type
+from flagmega.ir.distributed_type import SBPSplit
+from flagmega.ir.distributed_type import scale_split_units
+from flagmega.ir.ops.core import _local_cost_type
+from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
+from flagmega.ir.ops.math._quantized import BLOCK_BYTES, aligned_quantized_split
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.type_pattern import has_rank, is_tensor
@@ -39,10 +46,11 @@ class GatedBlockScaledMatMul(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        projected = BlockScaledMatMul.infer_type(inputs[:3], attrs)
-        value = tensor_of(inputs[0].type)
-        output = tensor_of(projected)
-        gate_type = inputs[3].type
+        types = tuple(node.type for node in inputs)
+        value_type, weight_type, scale_type, gate_type = types
+        logical_inputs = tuple(replace(node, type=tensor_of(node.type)) for node in inputs[:3])
+        output = BlockScaledMatMul.infer_type(logical_inputs, attrs)
+        value = tensor_of(value_type)
         gate = tensor_of(gate_type)
         if (attrs.get("weight_encoding") != "IQ4_XS" or attrs["weight_block_n"] != 1
                 or attrs["weight_block_k"] != 256 or attrs.get("activation_quantization") != "ggml_q8_1_fp32"
@@ -50,12 +58,37 @@ class GatedBlockScaledMatMul(OpDefinition):
                 or gate.dtype != DType.FLOAT32 or gate.shape != tensor_type(DType.FLOAT32, (value.shape[0], 4)).shape):
             raise IRSchemaError("GatedBlockScaledMatMul requires an FP32 IQ4_XS/Q8_1 projection and four FP32 gates.")
         result = tensor_type(output.dtype, (output.shape[0], output.shape[1] * 4))
-        placement = placement_of(projected, gate_type)
+        placement = placement_of(*types)
         if placement is None:
             return result
-        if not all(isinstance(t, DistributedType) and all_broadcast(t) for t in (projected, gate_type)):
-            raise IRSchemaError("GatedBlockScaledMatMul requires replicated operands.")
-        return DistributedType(result, (SBP.broadcast(), SBP.broadcast()), placement)
+        if (not all(isinstance(t, DistributedType) and t.partial is None and t.exclusive is None for t in types)
+                or not all_broadcast(scale_type)):
+            raise IRSchemaError("GatedBlockScaledMatMul requires complete colocated input shards.")
+        broad = SBP.broadcast()
+        m, k = value_type.axis_policies
+        packed_k = broad
+        if isinstance(k, SBPSplit):
+            packed_k = scale_split_units(k, BLOCK_BYTES["IQ4_XS"], 256)
+            if packed_k is None or not aligned_quantized_split(value_type, 1, 256):
+                raise IRSchemaError("GatedBlockScaledMatMul K splits must preserve IQ4_XS blocks.")
+        if weight_type.axis_policies != (broad, packed_k) or gate_type.axis_policies != (m, broad):
+            raise IRSchemaError("GatedBlockScaledMatMul requires matching M and packed K owners.")
+        partial = SBPPartial(k.hierarchy_axes) if isinstance(k, SBPSplit) else None
+        return DistributedType(result, (m, broad), placement, partial=partial)
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        value = _local_cost_type(inputs[0].type)
+        output = _local_cost_type(return_type)
+        m, width = (dim.value for dim in output.shape)
+        k = value.shape[1].value
+        if None in (m, width, k):
+            return None
+        return matmul_cost_factors(
+            lhs_type=inputs[0].type, weight_types=(inputs[1].type,), scale_types=(inputs[2].type,),
+            output_type=return_type, m=m, n=width // 4, k=k, is_dp4a=True,
+            extra_elementwise_ops=m * width, extra_read_types=(inputs[3].type,),
+        )
 
     @classmethod
     def evaluate(cls, node, arguments, context):

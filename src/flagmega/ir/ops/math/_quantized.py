@@ -112,3 +112,22 @@ def native_linear(value, weight, encoding, *, output_dtype=None):
     decoded = decode_native_rows(weight, encoding, logical_k=value.shape[-1])
     result = torch.matmul(value.float(), decoded.transpose(0, 1))
     return result.to(output_dtype or value.dtype)
+
+
+def aligned_quantized_split(source, axis, alignment):
+    from flagmega.ir.distributed_type import BlockCyclicSplit, SBPSplit
+    from flagmega.ir.local_shard import local_shard_descriptor
+
+    policy = source.axis_policies[axis]
+    if not isinstance(policy, SBPSplit):
+        return True
+    coordinates = tuple(f"owner_{index}" for index in range(source.placement.rank))
+    for stage in local_shard_descriptor(source, coordinates).axes[axis].stages:
+        if stage.shard_count == 1:
+            continue
+        distribution = stage.stage.distribution
+        span = (distribution.block_size if isinstance(distribution, BlockCyclicSplit)
+                else stage.local_capacity.value)
+        if span is None or span % alignment:
+            return False
+    return True

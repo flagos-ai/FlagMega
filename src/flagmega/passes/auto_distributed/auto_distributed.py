@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
@@ -46,6 +47,8 @@ class AutoDistributedPass:
         metadata["auto_distribution_proposal"] = {
             "schema": "flagmega.auto-distributed-proposal/v1",
             "placement": graph.placement.to_data(),
+            "policy": target.distribution_policy.identity,
+            "operation_cost_model": graph.operation_cost_model.identity,
             "solver": "ortools-cp-sat",
             "status": result.status,
             "objective": result.objective,
@@ -85,6 +88,18 @@ class AutoDistributedPass:
 
     @staticmethod
     def _apply_from_graph(module, target, graph):
+        proposal = module.metadata.get("auto_distribution_proposal", {})
+        if not isinstance(proposal, Mapping):
+            raise IRVerificationError("AutoDistributed proposal metadata must be a mapping.", stage=module.stage)
+        for field, expected_identity in (
+            ("policy", target.distribution_policy.identity),
+            ("operation_cost_model", graph.operation_cost_model.identity),
+        ):
+            if field in proposal and proposal[field] != expected_identity:
+                raise IRVerificationError(
+                    f"AutoDistributed proposal {field} {proposal[field]!r} does not match {expected_identity!r}.",
+                    stage=module.stage,
+                )
         proposal_points = {
             point.id: point
             for point in module.selection_points

@@ -211,7 +211,10 @@ class KdaInputProjection(OpDefinition):
         reduction = tensors[0].shape[-1].fixed_value * getattr(tensors[0].dtype, "lane_count", 1)
         outputs = sum(tensor_nbytes(field) // 2 for field in fields)
         # Aggregate chip work is shared by CTAs, not repeated in every block.
-        return OpCostFactors(cpu_cycles=2 * outputs * reduction,
+        macs = outputs * reduction
+        decode = tensors[0].shape[0].fixed_value == 1
+        return OpCostFactors(simt_fma_operations=macs if decode else 0,
+                             tensor_core_mac_operations=macs if not decode else 0,
                              chip_aggregate_memory_load_bytes=sum(tensor_nbytes(t) for t in tensors),
                              chip_aggregate_memory_store_bytes=2 * outputs)
 

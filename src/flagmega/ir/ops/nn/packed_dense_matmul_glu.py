@@ -29,6 +29,8 @@ from flagmega.ir.ops.tensors._k_major import (
     unpack_k_major_weight,
     unpack_k_major_n8_k16_weight,
 )
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.types import DType
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
 
@@ -143,6 +145,13 @@ class PackedDenseMatMulGlu(OpDefinition):
         if not node.attrs.get("round_activation", True):
             return (context.torch.nn.functional.silu(gate.float()) * up.float()).to(value.dtype)
         return context.torch.nn.functional.silu(gate) * up
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(
+            inputs, return_type, weight_indexes=(1, 2), projections=2, epilogue_ops=5,
+            is_fp32_strict=tensor_of(inputs[0].type).dtype == DType.FLOAT32,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

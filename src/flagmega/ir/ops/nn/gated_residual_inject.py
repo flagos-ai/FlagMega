@@ -4,6 +4,7 @@
 
 from math import isfinite
 
+from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
@@ -57,6 +58,24 @@ class GatedResidualInject(OpDefinition):
         if activation != weight or shared != routed or leftover or attrs["inject_offset"] + gates > injection:
             raise IRSchemaError("GatedResidualInject requires matching projection widths and one gate per stream.")
         return types[0]
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        tensors = tuple(_local_cost_type(node.type) for node in inputs)
+        reads = tuple(tensor_nbytes(tensor) for tensor in tensors)
+        output = _local_cost_type(return_type)
+        elements, written = tensor_elements(output), tensor_nbytes(output)
+        width, projection = tensors[3].shape[1].value, tensors[1].shape[1].value
+        if None in (*reads, elements, written, width, projection) or not width:
+            return None
+        gates = elements // width
+        gate_ops = 5 * gates if attrs.get("apply_inject_scale", False) else 0
+        return OpCostFactors(
+            simt_fma_operations=projection,
+            elementwise_operations=2 * elements + 2 * width + gate_ops + 4,
+            chip_global_memory_load_bytes=sum(reads),
+            chip_global_memory_store_bytes=written,
+        )
 
     @classmethod
     def evaluate(cls, node, arguments, context):

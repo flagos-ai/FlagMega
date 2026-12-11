@@ -9,6 +9,8 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
 from flagmega.ir.model import DistributedType, IRType, Node, SBP, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.types import DType
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
 
@@ -86,6 +88,13 @@ class DenseMatMulGlu(OpDefinition):
         if not node.attrs.get("round_activation", True):
             return (context.torch.nn.functional.silu(gate.float()) * up.float()).to(value.dtype)
         return context.torch.nn.functional.silu(gate) * up
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(
+            inputs, return_type, weight_indexes=(1, 2), projections=2, epilogue_ops=5,
+            is_fp32_strict=tensor_of(inputs[0].type).dtype == DType.FLOAT32,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

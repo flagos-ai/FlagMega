@@ -3,10 +3,11 @@
 """Selected native expert down projections followed by ordered weighted reduction."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
+from flagmega.ir.distributed_inference import placement_of, tensor_of
+from flagmega.ir.distributed_type import SBPSplit
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.model import DType, DistributedType, SBP, tensor_type
+from flagmega.ir.ops.core import OpCostFactors, OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.math._block_scaled import block_scaled_linear
 from flagmega.ir.ops.math._quantized import BLOCK_BYTES
 from flagmega.ir.type_pattern import has_rank, is_tensor
@@ -54,9 +55,35 @@ class RoutedBankDown(OpDefinition):
         placement = placement_of(*types)
         if placement is None:
             return result
-        if any(extent != 1 for extent in placement.hierarchy) or not all(map(all_broadcast, types)):
-            raise IRSchemaError("Routed down requires one complete buffer owner.")
-        return broadcast_ir_type(result, placement)
+        value_type, ids_type, bank_type, scores_type = types
+        if not all(isinstance(value, DistributedType) and value.partial is None and value.exclusive is None
+                   for value in types):
+            raise IRSchemaError("Routed down requires complete colocated input shards.")
+        broad = SBP.broadcast()
+        # Complete each K projection before weighting it, then add routes in order.
+        feature = bank_type.axis_policies[1]
+        if ((feature != broad and not isinstance(feature, SBPSplit))
+                or value_type.axis_policies != (broad, broad) or ids_type.axis_policies != (broad, broad)
+                or scores_type.axis_policies != (broad, broad)
+                or bank_type.axis_policies != (broad, feature, broad)):
+            raise IRSchemaError("Routed down requires replicated routes and K for its ordered weighted reduction.")
+        return DistributedType(result, (broad, feature), placement)
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        value, ids, bank, scores = (_local_cost_type(node.type) for node in inputs)
+        routes, k = (dim.value for dim in value.shape)
+        features, row_bytes = (dim.value for dim in bank.shape[1:])
+        reads = tuple(tensor_nbytes(tensor) for tensor in (value, ids, scores))
+        output = tensor_nbytes(_local_cost_type(return_type))
+        if None in (routes, k, features, row_bytes, *reads, output):
+            return None
+        return OpCostFactors(
+            dp4a_mac_operations=routes * features * k,
+            elementwise_operations=(routes + max(routes - 1, 0)) * features,
+            chip_global_memory_load_bytes=routes * features * row_bytes + sum(reads),
+            chip_global_memory_store_bytes=output,
+        )
 
     @classmethod
     def evaluate(cls, node, arguments, context):

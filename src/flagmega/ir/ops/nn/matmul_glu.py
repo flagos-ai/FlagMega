@@ -21,6 +21,7 @@ from flagmega.ir.ops.math._block_scaled import (
     verify_block_scaled_precision_inputs,
 )
 from flagmega.ir.ops.math._quantized import matrix_width, verify_native_scale_type
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -145,6 +146,15 @@ class MatMulGlu(OpDefinition):
         if node.attrs["up_clamp"] is not None:
             up = context.torch.clamp(up, min=-node.attrs["up_clamp"], max=node.attrs["up_clamp"])
         return (context.torch.nn.functional.silu(gate) * up).to(output_dtype)
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        encoding = attrs.get("gate_weight_encoding")
+        return projection_cost_factors(
+            inputs, return_type, weight_indexes=(1, 2), scale_indexes=range(3, len(inputs)),
+            projections=2, epilogue_ops=5, is_dp4a=encoding is not None,
+            is_fp8=encoding is None and tensor_of(inputs[1].type).dtype in ("float8_e4m3fn", "float8_e5m2"),
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

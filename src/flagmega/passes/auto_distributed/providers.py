@@ -24,6 +24,7 @@ from flagmega.ir import (
     TensorType,
     TupleType,
     VectorType,
+    get_definition,
     is_distributable,
     local_shape,
     local_tensor_type,
@@ -47,7 +48,7 @@ from flagmega.passes.auto_distributed.candidates import (
 )
 from flagmega.passes.auto_distributed.candidate_identity import (
     distributed_candidate_id, )
-from flagmega.passes.auto_distributed.inference_providers import TypeInferenceCandidateProvider
+from flagmega.passes.auto_distributed.inference_providers import TypeInferenceCandidateProvider, memory_cost_factors
 
 
 def _replicated(context: DistributedCandidateContext, cost: int) -> DistributedCandidate:
@@ -83,21 +84,8 @@ class BroadcastCandidateProvider(DistributedCandidateProviderBase):
         self,
         context: DistributedCandidateContext,
     ) -> tuple[DistributedCandidate, ...]:
-        work = max(_ir_type_bytes(context.source_call.type), 1)
-        candidate = _replicated(context, min(work, 2_000_000_000))
-        return (
-            DistributedCandidate(
-                candidate.id,
-                candidate.return_type,
-                candidate.input_types,
-                candidate.operation_cost,
-                "explicit-broadcast-inference",
-                candidate.target_op,
-                candidate.objective_kind,
-                "flagmega.explicit-broadcast-work/v1",
-                ("registered-broadcast-provider",),
-            ),
-        )
+        candidate = replace(_replicated(context, 0), reason="explicit-broadcast-inference")
+        return (_cost_candidate(context, candidate, evidence=("registered-broadcast-provider",)),)
 
 
 class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
@@ -129,13 +117,12 @@ class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
                 or output.shape[-1] * prod(node.attrs.get("output_lanes", ())) != matrix_width(weight, node.attrs.get("weight_encoding"))):
             return ()
 
-        work = max(_tensor_bytes(output), 1)
-        replicated = _replicated(context, work)
+        replicated = _replicated(context, 0)
         values = [replace(replicated, reason="embedding-replicated")]
         if node.attrs.get("weight_encoding") is not None:
             # Packed rows have a different byte extent from decoded features.
             # Keep the immutable table canonical; consumers may shard activations.
-            return tuple(values)
+            return tuple(_cost_candidate(context, candidate) for candidate in values)
         placement = context.placement
         for hierarchy_axes in _mesh_axis_combinations(placement):
             for output_index, feature_policy in enumerate(
@@ -173,10 +160,7 @@ class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
                             broadcast_type(indices, placement),
                             weight_type,
                         ),
-                        max(
-                            work // _shard_count(placement, hierarchy_axes),
-                            1,
-                        ),
+                        0,
                         "embedding-exact-output-sbp",
                         objective_kind="analytic",
                         objective_model="flagmega.embedding-gather-bytes/v1",
@@ -186,7 +170,7 @@ class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
                             "vocabulary-axis-broadcast",
                         ),
                     ))
-        return tuple(values)
+        return tuple(_cost_candidate(context, candidate) for candidate in values)
 
 
 def _tensor_bytes(value: IRType) -> int:
@@ -329,7 +313,6 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
         value = tensor_of(module.node_map[node.inputs[0]].type)
         weight = tensor_of(module.node_map[node.inputs[1]].type)
         output = tensor_of(node.type)
-        work = _matmul_work(output, value)
         placement = context.placement
         original_inputs = tuple(module.node_map[value_id].type for value_id in node.inputs)
 
@@ -364,7 +347,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
         else:
             weight_n_axis = 0 if transpose_b else 1
             weight_k_axis = 1 if transpose_b else 0
-        values = [_replicated(context, work)]
+        values = [_replicated(context, 0)]
 
         if node.op == "math.vectorized_matmul":
             m = value.shape[1 if transpose_a else 0]
@@ -373,7 +356,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     or tuple(node.attrs["output_axes"]) not in ((), (1,))
                     or getattr(weight.dtype, "lane_count", 1) != getattr(output.dtype, "lane_count", 1)
                     or weight.shape[weight_n_axis] != output.shape[-1]):
-                return tuple(values)
+                return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
 
         output_splits: list[tuple[tuple[int, ...], SBPSplit, SBPSplit]] = []
         if not mesh_interleaved:
@@ -434,14 +417,14 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     ),
                     output_type,
                     tuple(output_inputs),
-                    max(work // _shard_count(placement, hierarchy_axes), 1),
+                    0,
                     "matmul-output-sbp",
                 ))
 
         if node.op == "math.vectorized_matmul":
             # Logical vectorized GEMM only exposes materialized output-N
             # splits. Its operands keep the complete reduction axis.
-            return tuple(values)
+            return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
 
         if mesh_interleaved:
             for hierarchy_axes in _mesh_axis_combinations(placement):
@@ -471,7 +454,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     ),
                     output_type,
                     tuple(output_inputs),
-                    max(work // _shard_count(placement, hierarchy_axes), 1),
+                    0,
                     "matmul-mesh-interleaved-output-sbp",
                 ))
 
@@ -537,13 +520,6 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                         placement,
                         partial=SBPPartial(reduction_axes),
                     )
-                    fallback = max(
-                        work // (
-                            _shard_count(placement, reduction_axes)
-                            * _shard_count(placement, output_axes)
-                        ),
-                        1,
-                    )
                     values.append(DistributedCandidate(
                         _candidate_id(
                             node.id,
@@ -558,7 +534,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                         ),
                         hybrid_output,
                         tuple(hybrid_inputs),
-                        fallback,
+                        0,
                         "matmul-output-K-sbp-partial",
                     ))
         if (
@@ -627,7 +603,6 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     placement,
                     partial=SBPPartial(hierarchy_axes),
                 )
-                fallback = max(work // _shard_count(placement, hierarchy_axes), 1)
                 values.append(DistributedCandidate(
                     _candidate_id(
                         node.id,
@@ -637,7 +612,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     ),
                     partial,
                     tuple(reduction_inputs),
-                    fallback,
+                    0,
                     "matmul-K-sbp-partial",
                 ))
         if node.attrs.get("reduction_order", "relaxed") in ("mma_k16", SPLIT_K4_REDUCTION_ORDER):
@@ -645,7 +620,7 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
             # independently completed K sums change its rounding order.
             values = [candidate for candidate in values
                       if candidate.input_types[0].axis_policies[value_k_axis] == SBP.broadcast()]
-        return tuple(values)
+        return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
 
 
 def _is_scale_group_aligned_reduction(
@@ -964,21 +939,33 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
         return tuple(_target_qkv_cost(context, candidate) for candidate in candidates)
 
 
-def _target_qkv_cost(context, candidate):
-    from flagmega.ir import get_definition
-
-    definition = get_definition(context.source_call.op)
-    inputs = tuple(Node(f"<qkv-cost-{index}>", "builtin.var", (), value, attrs={"name": f"arg{index}"})
+def _cost_candidate(context, candidate, *, evidence=(), preserve_unit_heuristic=False):
+    node = context.source_call
+    definition = get_definition(node.op)
+    inputs = tuple(Node(f"<cost-{index}>", "builtin.var", (), value, attrs={"name": f"arg{index}"})
                    for index, value in enumerate(candidate.input_types))
-    factors = definition.cost_factors(inputs, context.source_call.attrs, candidate.return_type)
+    attrs = node.attrs if candidate.target_attrs is None else candidate.target_attrs
+    factors = definition.cost_factors(inputs, attrs, candidate.return_type)
+    model = context.operation_cost_model
+    reason = f"candidate-reason:{candidate.reason}"
     if factors is None:
-        # Unbounded shapes retain their explicitly heuristic estimate; no
-        # unavailable physical throughput is advertised as an analytic cost.
-        return replace(candidate, objective_kind="heuristic", objective_evidence=(
-            *candidate.objective_evidence, "unbounded-shape-no-target-cost-factors"))
-    return replace(candidate, operation_cost=context.operation_cost_model.get_latency(factors, candidate.return_type),
-                   objective_kind="analytic", objective_model=context.operation_cost_model.identity,
-                   objective_evidence=("op-definition-cost-factors", "hierarchical-target-latency", "coupled-qkv-work"))
+        factors = memory_cost_factors(candidate.return_type, candidate.input_types)
+        kind, identity = "heuristic", "flagmega.distributed-memory-estimate/v1"
+        cost_evidence = ("local-input-output-traffic", "hierarchical-target-latency", reason)
+    elif preserve_unit_heuristic and model.identity == "flagmega.target-op-cost.unit/v2":
+        kind, identity = "heuristic", "flagmega.distributed-work/v1"
+        cost_evidence = (reason,)
+    else:
+        kind, identity = "analytic", model.identity
+        cost_evidence = ("op-definition-cost-factors", "hierarchical-target-latency", reason)
+    return replace(
+        candidate, operation_cost=model.get_latency(factors, candidate.return_type),
+        objective_kind=kind, objective_model=identity, objective_evidence=(*cost_evidence, *evidence),
+    )
+
+
+def _target_qkv_cost(context, candidate):
+    return _cost_candidate(context, candidate, evidence=("coupled-qkv-work",))
 
 
 class PackedQKVParallelLinearCombineCandidateProvider(
@@ -1164,16 +1151,20 @@ class MatMulGluCandidateProvider(DistributedCandidateProviderBase):
         "nn.packed_dense_matmul_glu",
         "nn.matmul_glu",
         "nn.packed_matmul_glu",
+        "nn.swiglu_block_scaled_matmul",
     })
     allows_partial_inputs = False
     is_exhaustive = True
 
     def _enumerate_candidates(self, context: DistributedCandidateContext) -> tuple[DistributedCandidate, ...]:
         node = context.source_call
+        replicated = _replicated(context, 0)
+        if node.op == "nn.swiglu_block_scaled_matmul":
+            # The Triton renderer requires a dense output row of logical width.
+            return (_cost_candidate(context, replicated),)
         module = context.module
         value = tensor_of(module.node_map[node.inputs[0]].type)
         output = tensor_of(node.type)
-        work = min(_matmul_work(output, value) * 2, 2_000_000_000)
         placement = context.placement
         original_inputs = [module.node_map[value_id].type for value_id in node.inputs]
         gate = tensor_of(original_inputs[1])
@@ -1184,7 +1175,7 @@ class MatMulGluCandidateProvider(DistributedCandidateProviderBase):
             if node.op == "nn.packed_dense_matmul_glu"
             else 1
         )
-        values = [_replicated(context, work)]
+        values = [replicated]
         split_index = 0
         for hierarchy_axes in _mesh_axis_combinations(placement):
             for output_policy in context.split_candidates(
@@ -1225,11 +1216,11 @@ class MatMulGluCandidateProvider(DistributedCandidateProviderBase):
                         output, tuple(output_policies), placement
                     ),
                     tuple(inputs),
-                    max(work // _shard_count(placement, hierarchy_axes), 1),
+                    0,
                     "matmul-glu-output-sbp",
                 ))
                 split_index += 1
-        return tuple(values)
+        return tuple(_cost_candidate(context, candidate) for candidate in values)
 
 
 def _axis_divides(tensor: TensorType, axis: int, divisor: int) -> bool:
@@ -1257,17 +1248,15 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
         module = context.module
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
-        replicated = _replicated(context, 900_000_000)
+        replicated = _replicated(context, 0)
         if len(logical_inputs) == 4:
-            return (replicated,)
+            return (_cost_candidate(context, replicated),)
         assert isinstance(node.type, TupleType) and len(node.type.fields) == 2
         qkv = tensor_of(logical_inputs[0])
         conv_weight = tensor_of(logical_inputs[2])
         output = tensor_of(node.type.fields[0])
-        work = 900_000_000
         values = [replicated]
         hierarchy_axes = tuple(range(placement.rank))
-        divisor = _shard_count(placement, hierarchy_axes)
         if _can_split(
                 hierarchy_axes,
                 placement,
@@ -1287,7 +1276,7 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
                         logical_inputs[1],
                         split_type(conv_weight, 0, placement, hierarchy_axes),
                     ),
-                    max(work // divisor, 1),
+                    0,
                     "gdn-convolution-channel-sbp",
                 ))
             values.extend(
@@ -1304,7 +1293,6 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
                         split_type(conv_weight, 0, placement, hierarchy_axes),
                     ),
                     source_input_index=0,
-                    work=work,
                     reason="gdn-convolution-direct-sum-partial",
                 ))
         else:
@@ -1316,10 +1304,10 @@ class GdnConvolutionCandidateProvider(DistributedCandidateProviderBase):
                         _candidate_id(node.id, "channel_split", hierarchy_axes, placement),
                         TupleType((output_type, node.type.fields[1])),
                         (qkv_type, logical_inputs[1], weight_type),
-                        max(work // divisor, 1),
+                        0,
                         "gdn-convolution-channel-sbp",
                     ))
-        return tuple(values)
+        return tuple(_cost_candidate(context, candidate) for candidate in values)
 
 
 class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
@@ -1332,16 +1320,14 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
         module = context.module
         placement = context.placement
         logical_inputs = [module.node_map[value].type for value in node.inputs]
-        replicated = _replicated(context, 1_200_000_000)
+        replicated = _replicated(context, 0)
         if len(logical_inputs) == 10:
-            return (replicated,)
+            return (_cost_candidate(context, replicated),)
         assert isinstance(node.type, TupleType) and isinstance(node.type.fields[0], TensorType)
         z = tensor_of(logical_inputs[2])
         output = tensor_of(node.type.fields[0])
-        work = 1_200_000_000
         values = [replicated]
         hierarchy_axes = tuple(range(placement.rank))
-        divisor = _shard_count(placement, hierarchy_axes)
         if _can_split(hierarchy_axes, placement, (z, 1), (output, 1)):
             inputs: list[IRType] = [logical_inputs[0]]
             for index, value in enumerate(logical_inputs[1:], start=1):
@@ -1358,7 +1344,7 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
                     _candidate_id(node.id, "head_split", hierarchy_axes, placement),
                     return_type,
                     tuple(inputs),
-                    max(work // divisor, 1),
+                    0,
                     "gdn-recurrent-head-sbp",
                 ))
             values.extend(
@@ -1368,7 +1354,6 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
                     materialized_return=return_type,
                     base_inputs=tuple(inputs),
                     source_input_index=2,
-                    work=work,
                     reason="gdn-recurrent-direct-sum-partial",
                 ))
         else:
@@ -1381,10 +1366,10 @@ class GdnRecurrentCandidateProvider(DistributedCandidateProviderBase):
                         _candidate_id(node.id, "head_split", hierarchy_axes, placement),
                         TupleType((output_type, node.type.fields[1])),
                         inputs,
-                        max(work // divisor, 1),
+                        0,
                         "gdn-recurrent-head-sbp",
                     ))
-        return tuple(values)
+        return tuple(_cost_candidate(context, candidate) for candidate in values)
 
 
 def _gdn_ragged_split_types(context, tensor_axes, hierarchy_axes):
@@ -1416,7 +1401,6 @@ def _gdn_direct_partial_candidates(
     materialized_return: IRType,
     base_inputs: tuple[IRType, ...],
     source_input_index: int,
-    work: int,
     reason: str,
 ) -> tuple[DistributedCandidate, ...]:
     """Reuse legal upstream Sum-partial values, matching nncase's providers."""
@@ -1452,7 +1436,7 @@ def _gdn_direct_partial_candidates(
             f"distribution.{context.source_call.id}.partial_{axes}.direct",
             materialized_return,
             tuple(inputs),
-            max(work // placement.size, 1),
+            0,
             reason,
         ))
     return tuple(result)

@@ -3,7 +3,11 @@
 """Two native IQ4_XS projections sharing one activation quantization."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.model import SBP, DistributedType
+from flagmega.ir.distributed_type import SBPSplit
+from flagmega.ir.ops.core import _local_cost_type
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.ops.nn.gated_block_scaled_matmul import project_iq4_xs_q8_1_numpy
@@ -43,8 +47,6 @@ class SwigluBlockScaledMatMul(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         types = tuple(node.type for node in inputs)
-        if placement_of(*types) is not None and not all(map(all_broadcast, types)):
-            raise IRSchemaError("SwiGLU requires replicated operands.")
         gate = BlockScaledMatMul.infer_type(inputs[:3], attrs)
         up = BlockScaledMatMul.infer_type((inputs[0], *inputs[3:]), attrs)
         activation = tensor_of(types[0])
@@ -55,7 +57,25 @@ class SwigluBlockScaledMatMul(OpDefinition):
                 or rows.fixed_value != 1 or n.fixed_value < 4 or n.fixed_value % 4
                 or k.fixed_value < 256 or k.fixed_value % 256):
             raise IRSchemaError("SwiGLU requires one FP32 activation row, K divisible by 256 and N divisible by four.")
+        if isinstance(gate, DistributedType) and not all(map(all_broadcast, types)):
+            gate_weight, up_weight = types[1], types[3]
+            n_policy = gate.axis_policies[1]
+            local_n = _local_cost_type(gate).shape[1].value
+            if (not isinstance(n_policy, SBPSplit)
+                    or not all(isinstance(weight, DistributedType) and weight.partial is None
+                               and weight.exclusive is None and weight.axis_policies == (n_policy, SBP.broadcast())
+                               for weight in (gate_weight, up_weight))
+                    or not all(all_broadcast(types[index]) for index in (0, 2, 4))
+                    or local_n is None or local_n < 4 or local_n % 4):
+                raise IRSchemaError("SwiGLU requires matching, four-row-aligned weight and output shards.")
         return gate
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(
+            inputs, return_type, weight_indexes=(1, 3), scale_indexes=(2, 4),
+            projections=2, epilogue_ops=5, is_dp4a=True,
+        )
 
     @classmethod
     def evaluate(cls, node, arguments, context):

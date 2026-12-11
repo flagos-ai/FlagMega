@@ -24,6 +24,7 @@ from flagmega.ir.ops.math._block_scaled import (
     normalize_glu_activation_quantization,
     verify_block_scaled_precision_inputs,
 )
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import VectorType
 
@@ -151,6 +152,13 @@ class PackedMatMulGlu(OpDefinition):
             limit = node.attrs["up_clamp"]
             up = context.torch.clamp(up, min=-limit, max=limit)
         return context.torch.nn.functional.silu(gate) * up
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(
+            inputs, return_type, weight_indexes=(1, 2), scale_indexes=(3, 4),
+            projections=2, epilogue_ops=5, is_fp8=True, packed_k=True,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

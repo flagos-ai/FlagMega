@@ -11,6 +11,7 @@ from flagmega.ir.distributed_inference import all_broadcast, placement_of, split
 from flagmega.ir.distributed_type import SBPSplit
 from flagmega.ir.model import DistributedType, IRType, Node, SBP, SBPPartial, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
 
@@ -128,6 +129,13 @@ class MatMul(OpDefinition):
             rhs = rhs.transpose(-2, -1)
         return matmul_value(lhs, rhs, node.attrs.get("output_data_type"), context,
                             reduction_order=node.attrs.get("reduction_order"))
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(
+            inputs, return_type, k_axis=0 if attrs.get("transpose_a") else 1,
+            is_fp32_strict=tensor_of(inputs[0].type).dtype == DType.FLOAT32,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

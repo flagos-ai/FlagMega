@@ -8,7 +8,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of, all_broadcast, broadcast_type
 from flagmega.ir.distributed_type import SBP, SBPBroadCast, SBPSplit, scale_split_units
 from flagmega.ir.model import DistributedType, DType, TupleType, VectorType, tensor_type
-from flagmega.ir.ops.core import OpDefinition, OpCost, OpCostFactors, input_parameter, attribute_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import OpDefinition, OpCost, OpCostFactors, input_parameter, attribute_parameter, op_definition, tensor_elements, tensor_nbytes
 from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.math._block_scaled import normalize_output_lanes, block_scaled_linear
 from flagmega.ir.type_pattern import is_tensor, has_rank
@@ -174,6 +174,11 @@ class InterleavedProjection(OpDefinition):
         if not k.is_fixed or any(not d.is_fixed for t in fields for d in t.shape):
             return None
         outputs = sum(tensor_nbytes(t) for t in fields)
-        return OpCostFactors(cpu_cycles=outputs*k.fixed_value,
+        macs = sum(tensor_elements(t) for t in fields) * k.fixed_value
+        dp4a = attrs.get("weight_encoding") == "IQ4_XS"
+        decode = tensors[0].shape[0].fixed_value == 1
+        return OpCostFactors(dp4a_mac_operations=macs if dp4a else 0,
+                             simt_fma_operations=macs if not dp4a and decode else 0,
+                             tensor_core_mac_operations=macs if not dp4a and not decode else 0,
                              chip_aggregate_memory_load_bytes=sum(tensor_nbytes(t) for t in tensors),
                              chip_aggregate_memory_store_bytes=outputs)

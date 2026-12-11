@@ -4,6 +4,11 @@
 
 from typing import Mapping, Sequence
 
+from math import prod
+
+from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_nbytes
+from flagmega.ir.ops.distributed.boxing import Boxing
+from flagmega.ir.distributed_type import boxing_crossing_chip_axes
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
@@ -113,6 +118,33 @@ class GatedDeltaNetConvolution(OpDefinition):
         )
 
     @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        source = inputs[0].type
+        output_type = return_type.fields[0]
+        output = _local_cost_type(output_type)
+        qkv = _local_cost_type(source)
+        weight = _local_cost_type(inputs[2].type)
+        tokens, channels = (dim.value for dim in output.shape)
+        kernel = attrs.get("conv_kernel_size", weight.shape[-1].value)
+        reads = tensor_nbytes(qkv)
+        weight_bytes = tensor_nbytes(weight)
+        output_bytes = tensor_nbytes(output)
+        if None in (tokens, channels, kernel, reads, weight_bytes, output_bytes):
+            return None
+        state = dict(inputs[1].type.fields).get("convolution")
+        dtype = tensor_of(state).dtype if state is not None else output.dtype
+        state_bytes = channels * (kernel - 1) * dtype.itemsize
+        fan_in, remote = gdn_partial_work(source, output_type)
+        return OpCostFactors(
+            simt_fma_operations=tokens * channels * kernel,
+            elementwise_operations=tokens * channels * (4 + fan_in - 1),
+            chip_global_memory_load_bytes=reads * fan_in + weight_bytes + state_bytes,
+            chip_global_memory_store_bytes=output_bytes + state_bytes,
+            grid_synchronizations=int(fan_in > 1 or _has_replicated_physical_blocks(output_type)),
+            **remote,
+        )
+
+    @classmethod
     def cost(cls, node: Node) -> OpCost:
         del node
         return OpCost(
@@ -121,6 +153,36 @@ class GatedDeltaNetConvolution(OpDefinition):
             bytes_written=None,
             notes=("stateful-depthwise-convolution",),
         )
+
+
+def _has_replicated_physical_blocks(output_type: IRType) -> bool:
+    if not isinstance(output_type, DistributedType):
+        return False
+    partitioned_axes = {
+        axis for policy in output_type.axis_policies if isinstance(policy, SBPSplit) for axis in policy.hierarchy_axes
+    }
+    exclusive_axes = () if output_type.exclusive is None else output_type.exclusive.axes
+    return any(
+        extent > 1 and output_type.placement.is_physical_block_axis(axis)
+        and axis not in partitioned_axes and axis not in exclusive_axes
+        for axis, extent in enumerate(output_type.placement.hierarchy)
+    )
+
+
+def gdn_partial_work(source, target):
+    if not isinstance(source, DistributedType) or source.partial is None:
+        return 1, {}
+    fan_in = prod(source.placement.hierarchy[axis] for axis in source.partial.axes)
+    if not boxing_crossing_chip_axes(source, target):
+        return fan_in, {}
+    factors = Boxing.cost_factors((Node("<gdn-partial>", "builtin.var", (), source),), {}, target)
+    if factors is None:
+        return fan_in, {}
+    return fan_in, {
+        "inter_chip_load_bytes": factors.inter_chip_load_bytes,
+        "inter_chip_store_bytes": factors.inter_chip_store_bytes,
+        "inter_chip_synchronizations": factors.inter_chip_synchronizations,
+    }
 
 
 def gated_delta_net_convolution(

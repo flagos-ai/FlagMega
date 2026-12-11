@@ -199,7 +199,10 @@ class PartitionedBlockScaledLinear(OpDefinition):
         del attrs
         x, weight, scale = (local_tensor_type(v.type) if isinstance(v.type, DistributedType) else v.type for v in inputs)
         output = local_tensor_type(return_type) if isinstance(return_type, DistributedType) else return_type
-        return OpCostFactors(cpu_cycles=2 * x.shape[0].fixed_value * prod(d.fixed_value for d in weight.shape),
+        m = x.shape[0].fixed_value
+        macs = m * prod(d.fixed_value for d in weight.shape)
+        return OpCostFactors(simt_fma_operations=macs if m == 1 else 0,
+            tensor_core_mac_operations=(macs + 1) // 2 if m > 1 else 0,
             chip_aggregate_memory_load_bytes=sum(tensor_nbytes(kind) for kind in (x, weight, scale)),
             chip_aggregate_memory_store_bytes=tensor_nbytes(output))
 

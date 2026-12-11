@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 from math import isfinite, prod
 
+from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.ops._compute_profile import require_host_reference
 from flagmega.ir.distributed_inference import tensor_of
@@ -196,6 +197,19 @@ class RotaryEmbedding(OpDefinition):
         dtype = getattr(context.torch, node.attrs.get("output_dtype", "float32"))
         return ((frequency.cos() * scale).to(dtype).reshape(shape),
                 (frequency.sin() * scale).to(dtype).reshape(shape))
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        outputs = _local_cost_type(return_type).fields
+        elements = tuple(tensor_elements(value) for value in outputs)
+        stores = tuple(tensor_nbytes(value) for value in outputs)
+        if None in (*elements, *stores):
+            return None
+        return OpCostFactors(
+            elementwise_operations=3 * sum(elements),
+            chip_global_memory_load_bytes=sum(stores) if len(inputs) > 2 else 0,
+            chip_global_memory_store_bytes=sum(stores),
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

@@ -28,36 +28,64 @@ class DeviceTopologyProfile:
     simt_fma_per_sm_cycle: int = 64
     grid_sync_cycles: int = 2200
     ordinary_launch_cycles: int = 2800
+    tensor_core_mac_per_sm_cycle: int = 2048
+    dp4a_mac_per_sm_cycle: int = 256
+    inter_chip_bandwidth_gbps: float = 200.0
+    inter_chip_collective_latency_cycles: int = 8000
 
     def __post_init__(self) -> None:
         if not isinstance(self.profile_id, str) or not self.profile_id.strip():
             raise IRSchemaError("Device topology profile_id must be a non-empty string.")
-        bandwidth = self.dram_bandwidth_gbps
-        if type(bandwidth) not in (int, float) or not 0 < bandwidth < inf:
-            raise IRSchemaError("Device topology dram_bandwidth_gbps must be finite and positive.")
+        bandwidth_fields = ("dram_bandwidth_gbps", "inter_chip_bandwidth_gbps")
+        for name in bandwidth_fields:
+            bandwidth = getattr(self, name)
+            if type(bandwidth) not in (int, float) or not 0 < bandwidth < inf:
+                raise IRSchemaError(f"Device topology {name} must be finite and positive.")
         for item in fields(self):
-            if item.name in ("profile_id", "dram_bandwidth_gbps"):
+            if item.name in ("profile_id", *bandwidth_fields):
                 continue
             value = getattr(self, item.name)
-            if type(value) is not int or value <= 0:
-                raise IRSchemaError(f"Device topology {item.name} must be a positive integer.")
+            allows_zero = item.name == "inter_chip_collective_latency_cycles"
+            if type(value) is not int or value < (0 if allows_zero else 1):
+                constraint = "non-negative" if allows_zero else "positive"
+                raise IRSchemaError(f"Device topology {item.name} must be a {constraint} integer.")
 
     def to_data(self) -> dict[str, object]:
         return {"schema": DEVICE_TOPOLOGY_SCHEMA, **asdict(self)}
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> DeviceTopologyProfile:
+        required = {"schema", "profile_id", "sm_count", "l2_cache_bytes",
+                    "dram_bandwidth_gbps", "clock_mhz"}
+        allowed = {"schema", *(item.name for item in fields(cls))}
         if (not isinstance(data, Mapping) or data.get("schema") != DEVICE_TOPOLOGY_SCHEMA
-                or set(data) != {"schema", *(item.name for item in fields(cls))}):
+                or not required <= data.keys() <= allowed):
             raise IRSchemaError("Invalid or unsupported device topology profile.")
-        return cls(**{item.name: data[item.name] for item in fields(cls)})
+        return cls(**{item.name: data[item.name] for item in fields(cls) if item.name in data})
 
 
+# Link rates are unidirectional. Startup cycles are cost-model inputs.
 H800_SXM_132SM = DeviceTopologyProfile("nvidia-h800-sxm", 132, 52_428_800, 3352.32, 1755)
-H20_SXM_78SM = DeviceTopologyProfile("nvidia-h20-sxm", 78, 62_914_560, 4000.0, 1980)
-RTX_4090_128SM = DeviceTopologyProfile("nvidia-rtx4090", 128, 75_497_472, 1008.0, 2520)
-RTX_5060TI_36SM = DeviceTopologyProfile("nvidia-rtx5060ti", 36, 33_554_432, 448.0, 2572)
-RTX_5090_170SM = DeviceTopologyProfile("nvidia-rtx5090", 170, 100_663_296, 1792.0, 2407)
+H20_SXM_78SM = DeviceTopologyProfile(
+    "nvidia-h20-sxm", 78, 62_914_560, 4000.0, 1980,
+    tensor_core_mac_per_sm_cycle=512, inter_chip_bandwidth_gbps=450.0,
+    inter_chip_collective_latency_cycles=7920,
+)
+RTX_4090_128SM = DeviceTopologyProfile(
+    "nvidia-rtx4090", 128, 75_497_472, 1008.0, 2520,
+    tensor_core_mac_per_sm_cycle=256, inter_chip_bandwidth_gbps=31.5,
+    inter_chip_collective_latency_cycles=37800,
+)
+RTX_5060TI_36SM = DeviceTopologyProfile(
+    "nvidia-rtx5060ti", 36, 33_554_432, 448.0, 2572,
+    tensor_core_mac_per_sm_cycle=256, inter_chip_bandwidth_gbps=31.5,
+    inter_chip_collective_latency_cycles=38580,
+)
+RTX_5090_170SM = DeviceTopologyProfile(
+    "nvidia-rtx5090", 170, 100_663_296, 1792.0, 2407,
+    tensor_core_mac_per_sm_cycle=256, inter_chip_bandwidth_gbps=63.0,
+    inter_chip_collective_latency_cycles=36105,
+)
 
 _PRESETS = {profile.profile_id: profile for profile in (
     H800_SXM_132SM, H20_SXM_78SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
@@ -205,6 +233,7 @@ def cost_model_from_topology(
     topology: DeviceTopologyProfile, *, resident_ctas_per_sm: int = 1,
 ) -> DistributedOperationCostModel:
     bandwidth = max(1, round(topology.dram_bandwidth_gbps / (topology.clock_mhz * 1e-3)))
+    inter_chip_bandwidth = max(1, round(topology.inter_chip_bandwidth_gbps / (topology.clock_mhz * 1e-3)))
     identity = f"topology.{topology.profile_id}/v1"
     if topology == H800_SXM_132SM:
         # Preserve the calibrated cost catalog used by existing checkpoints.
@@ -216,6 +245,11 @@ def cost_model_from_topology(
         block_local_latency_cycles=20,
         elementwise_elements_per_cycle=128,
         simt_fma_per_cycle=topology.simt_fma_per_sm_cycle,
+        tensor_core_mac_per_cycle=topology.tensor_core_mac_per_sm_cycle,
+        dp4a_mac_per_cycle=topology.dp4a_mac_per_sm_cycle,
+        inter_chip_read_bytes_per_cycle=inter_chip_bandwidth,
+        inter_chip_write_bytes_per_cycle=inter_chip_bandwidth,
+        inter_chip_collective_latency_cycles=topology.inter_chip_collective_latency_cycles,
         chip_global_read_bytes_per_cycle=bandwidth,
         chip_global_write_bytes_per_cycle=bandwidth,
         chip_global_latency_cycles=300,

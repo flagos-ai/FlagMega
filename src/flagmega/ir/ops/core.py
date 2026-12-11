@@ -333,6 +333,12 @@ class OpCostFactors:
     chip_aggregate_memory_load_bytes: int = 0
     chip_aggregate_memory_store_bytes: int = 0
 
+    tensor_core_mac_operations: int = 0
+    dp4a_mac_operations: int = 0
+    inter_chip_load_bytes: int = 0
+    inter_chip_store_bytes: int = 0
+    inter_chip_synchronizations: int = 0
+
     def __post_init__(self) -> None:
         values = tuple(vars(self).values())
         if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
@@ -787,11 +793,11 @@ class OpDefinition:
         ):
             return None
         return OpCostFactors(
-            cpu_cycles=metric.flops or 0,
-            block_local_memory_load_bytes=metric.bytes_read or 0,
-            block_local_memory_store_bytes=metric.bytes_written or 0,
+            elementwise_operations=metric.flops or 0,
+            chip_global_memory_load_bytes=metric.bytes_read or 0,
+            chip_global_memory_store_bytes=metric.bytes_written or 0,
             grid_synchronizations=metric.synchronizations or 0,
-            communication_cycles=metric.communication_bytes or 0,
+            inter_chip_load_bytes=metric.communication_bytes or 0,
         )
 
     @classmethod

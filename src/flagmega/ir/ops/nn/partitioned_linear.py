@@ -218,7 +218,11 @@ class PartitionedLinear(OpDefinition):
         parts = (1 if isinstance(weight_kind, DistributedType)
                  and isinstance(weight_kind.axis_policies[1], SBPSplit) else attrs["partitions"])
         split_additions = parts * (attrs.get("accumulation_splits", 1) - 1) * w.shape[0].fixed_value
-        return OpCostFactors(cpu_cycles=2 * prod(d.fixed_value for d in w.shape) + split_additions,
+        m = x.shape[0].fixed_value
+        macs = m * prod(d.fixed_value for d in w.shape)
+        return OpCostFactors(cpu_cycles=split_additions,
+                             simt_fma_operations=macs if m == 1 else 0,
+                             tensor_core_mac_operations=macs if m > 1 else 0,
                              chip_aggregate_memory_load_bytes=tensor_nbytes(x) + tensor_nbytes(w),
                              chip_aggregate_memory_store_bytes=tensor_nbytes(output))
 

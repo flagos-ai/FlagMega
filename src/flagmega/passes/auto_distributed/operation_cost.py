@@ -47,12 +47,22 @@ class DistributedOperationCostModel:
     wave_launch_cycles: int = 0
     identity: str = "flagmega.target-op-cost.unit/v2"
 
+    tensor_core_mac_per_cycle: int = 1
+    dp4a_mac_per_cycle: int = 1
+    inter_chip_read_bytes_per_cycle: int = 1
+    inter_chip_write_bytes_per_cycle: int = 1
+    inter_chip_collective_latency_cycles: int = 0
+
     def __post_init__(self) -> None:
         rates = (
             self.block_local_read_bytes_per_cycle,
             self.block_local_write_bytes_per_cycle,
             self.elementwise_elements_per_cycle,
             self.simt_fma_per_cycle,
+            self.tensor_core_mac_per_cycle,
+            self.dp4a_mac_per_cycle,
+            self.inter_chip_read_bytes_per_cycle,
+            self.inter_chip_write_bytes_per_cycle,
             self.chip_global_read_bytes_per_cycle,
             self.chip_global_write_bytes_per_cycle,
         )
@@ -62,6 +72,7 @@ class DistributedOperationCostModel:
             self.block_synchronization_cycles,
             self.grid_synchronization_cycles,
             self.wave_launch_cycles,
+            self.inter_chip_collective_latency_cycles,
         )
         if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in rates):
             raise ValueError("Distributed operation bandwidths must be positive integers.")
@@ -85,6 +96,10 @@ class DistributedOperationCostModel:
     def get_latency(self, factors: OpCostFactors, result_type: IRType) -> int:
         active_blocks = _active_block_count(result_type)
         waves = _execution_waves(active_blocks, self)
+        chip_parallelism = 1
+        if (self.physical_sm_count > 1 and _is_distributed(result_type)
+                and not _has_physical_block_axis(result_type)):
+            chip_parallelism = self.physical_sm_count
         local_load = factors.block_local_memory_load_bytes
         local_store = factors.block_local_memory_store_bytes
         chip_load = factors.chip_global_memory_load_bytes
@@ -113,11 +128,18 @@ class DistributedOperationCostModel:
                 / self.elementwise_elements_per_cycle
             )
             + ceil(factors.simt_fma_operations / self.simt_fma_per_cycle)
+            + ceil(factors.tensor_core_mac_operations / self.tensor_core_mac_per_cycle)
+            + ceil(factors.dp4a_mac_operations / self.dp4a_mac_per_cycle)
+        )
+        inter_chip_cycles = (
+            factors.inter_chip_load_bytes / self.inter_chip_read_bytes_per_cycle
+            + factors.inter_chip_store_bytes / self.inter_chip_write_bytes_per_cycle
         )
         overlapped_cycles = max(
-            compute_cycles * waves,
-            block_memory_cycles * waves,
+            compute_cycles * waves / chip_parallelism,
+            block_memory_cycles * waves / chip_parallelism,
             chip_memory_cycles,
+            inter_chip_cycles,
         )
         latency = (
             overlapped_cycles
@@ -126,6 +148,7 @@ class DistributedOperationCostModel:
             * self.block_synchronization_cycles
             + factors.grid_synchronizations
             * self.grid_synchronization_cycles
+            + factors.inter_chip_synchronizations * self.inter_chip_collective_latency_cycles
             + factors.communication_cycles
         )
         return min(max(ceil(latency), 0), 2_000_000_000)
@@ -146,6 +169,18 @@ def _active_block_count(value: IRType) -> int:
     if isinstance(value, TupleType):
         return max((_active_block_count(field) for field in value.fields), default=1)
     return 1
+
+
+def _has_physical_block_axis(value: IRType) -> bool:
+    if isinstance(value, DistributedType):
+        return "b" in value.placement.hierarchy_levels
+    return isinstance(value, TupleType) and any(_has_physical_block_axis(field) for field in value.fields)
+
+
+def _is_distributed(value: IRType) -> bool:
+    return isinstance(value, DistributedType) or (
+        isinstance(value, TupleType) and any(_is_distributed(field) for field in value.fields)
+    )
 
 
 __all__ = ["DistributedOperationCostModel"]

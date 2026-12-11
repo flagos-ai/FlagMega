@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 from math import prod
 
+from flagmega.ir.ops.core import OpCostFactors, _local_cost_type
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
@@ -120,6 +121,26 @@ class Embedding(OpDefinition):
             padding_idx=cls.padding_idx.read(arguments, node.attrs),
             weight_encoding=node.attrs.get("weight_encoding"), output_lanes=node.attrs.get("output_lanes", ()),
             output_data_type=node.attrs.get("output_data_type"),
+        )
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        output = _local_cost_type(return_type)
+        indices_bytes = tensor_nbytes(_local_cost_type(inputs[0].type))
+        output_bytes, elements = tensor_nbytes(output), tensor_elements(output)
+        if None in (indices_bytes, output_bytes, elements):
+            return None
+        row_bytes = output_bytes
+        if attrs.get("weight_encoding") is not None:
+            indices = tensor_elements(_local_cost_type(inputs[0].type))
+            weight = _local_cost_type(inputs[1].type)
+            if weight.shape[1].value is None:
+                return None
+            row_bytes = indices * weight.shape[1].value * weight.dtype.itemsize
+        return OpCostFactors(
+            elementwise_operations=elements,
+            chip_global_memory_load_bytes=row_bytes + indices_bytes,
+            chip_global_memory_store_bytes=output_bytes,
         )
 
     @classmethod

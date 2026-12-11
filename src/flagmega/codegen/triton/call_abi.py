@@ -20,6 +20,7 @@ from flagmega.ir import (
     execution_calls_of,
     kernel_dispatch_of,
     kernel_dispatch_for_call,
+    is_fully_replicated,
     local_shape as distributed_local_shape,
     placement_owner_count,
     block_owner_count,
@@ -631,11 +632,15 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
             f"Buffer {buffer.id!r} has an unbounded storage component shape."
         )
     owner_count = placement_owner_count(distributed)
-    physical_owner_count = (
-        block_owner_count(storage_type)
-        if buffer.distributed_storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP
-        else owner_count
-    )
+    physical_owner_count = owner_count
+    if buffer.distributed_storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP:
+        physical_owner_count = block_owner_count(storage_type)
+    elif (buffer.distributed_storage_kind is DistributedBufferStorageKind.CANONICAL_GLOBAL
+          and distributed.placement.physical_level_size("b") == 1
+          and is_fully_replicated(distributed)):
+        # Each chip has one complete buffer and one local owner. Chip
+        # replicas still count toward placement_owner_count.
+        physical_owner_count = 1
     coordinate_names = tuple(
         f"shard_coord_{axis}" for axis in range(distributed.placement.rank)
     )

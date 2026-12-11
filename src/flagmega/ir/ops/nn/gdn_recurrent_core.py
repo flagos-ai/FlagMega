@@ -5,6 +5,8 @@
 import math
 from typing import Mapping, Sequence
 
+from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_nbytes
+from flagmega.ir.ops.nn.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
@@ -198,6 +200,40 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         )
 
 
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        output_type = return_type.fields[0]
+        output = _local_cost_type(output_type)
+        state = dict(inputs[0].type.fields).get("recurrent")
+        state_shape = () if state is None else tensor_of(state).shape
+        dimensions = tuple(dim.value for dim in state_shape[-3:]) if len(state_shape) >= 3 else (None,) * 3
+        heads, key_width, value_width = (
+            attrs.get(name, fallback) for name, fallback in
+            zip(("num_value_heads", "key_head_dim", "value_head_dim"), dimensions)
+        )
+        tokens, local_value = (dim.value for dim in output.shape)
+        global_value = tensor_of(output_type).shape[1].value
+        projection = _local_cost_type(inputs[3].type)
+        projection_width = matrix_width(
+            tensor_of(inputs[4].type), attrs.get("b_weight_encoding")
+        ).value if attrs.get("packed_projection_q8_1") else projection.shape[-1].value
+        reads = tuple(tensor_nbytes(_local_cost_type(value.type)) for value in inputs[1:9])
+        output_bytes = tensor_nbytes(output)
+        if None in (heads, key_width, value_width, tokens, local_value, global_value,
+                    projection_width, output_bytes, *reads) or not global_value:
+            return None
+        local_heads = (heads * local_value + global_value - 1) // global_value
+        state_bytes = local_heads * key_width * value_width * 4
+        fan_in, remote = gdn_partial_work(inputs[2].type, output_type)
+        return OpCostFactors(
+            simt_fma_operations=tokens * local_heads * (3 * key_width * value_width + 2 * projection_width),
+            elementwise_operations=tokens * local_heads * (6 * value_width + 4 * key_width + (fan_in - 1) * value_width),
+            chip_global_memory_load_bytes=state_bytes + sum(reads) + reads[1] * (fan_in - 1),
+            chip_global_memory_store_bytes=state_bytes + output_bytes,
+            grid_synchronizations=int(fan_in > 1 or _has_replicated_physical_blocks(output_type)),
+            **remote,
+        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

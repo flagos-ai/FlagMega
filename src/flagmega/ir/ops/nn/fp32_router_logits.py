@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decode-one FP32 router projection with the materialized product association."""
 
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of
 from flagmega.ir.memory_effect import MemoryEffect
@@ -28,6 +29,10 @@ class Fp32RouterLogits(OpDefinition):
     result_memory_effects = (MemoryEffect.CHIP_WRITE,)
     supports_broadcast_lifting = False
     const_evaluable = False
+
+    @classmethod
+    def cost_factors(cls, inputs, attrs, return_type):
+        return projection_cost_factors(inputs, return_type, is_fp32_strict=True)
 
     @classmethod
     def infer_type(cls, inputs, attrs):
