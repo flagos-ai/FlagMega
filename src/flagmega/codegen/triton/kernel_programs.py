@@ -20,6 +20,11 @@ from flagmega.codegen.triton.iq4_q8_renderer import (
 )
 from flagmega.codegen.triton.package_plan import plain_package_value
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
+from flagmega.ir.block_formats import (
+    Q5_V4_SPLIT_GEOMETRIES,
+    iq4_schedule_supports_k,
+    q5_v4_geometry_supports_k,
+)
 from flagmega.ir.launch_geometry import is_register_budget
 
 KERNEL_PROGRAM_SCHEMA = "flagmega.kernel-programs/v1"
@@ -236,35 +241,6 @@ def native_gemv_task_geometry(
     if width > tile and width % tile == 0:
         return width // tile, warps
     return None
-
-
-Q5_V4_SPLIT_GEOMETRIES = ((2, 4), (2, 8), (4, 8), (4, 16), (1, 8), (1, 16), (2, 16))
-
-
-def iq4_schedule_supports_k(parameters, k):
-    schedule = parameters.get("iq4_schedule")
-    if not schedule:
-        return 0 < k <= 4096 and k % 256 == 0 and (not parameters.get("iq4_xs_dp4a_v2") or k == 4096)
-    tile, warps = (parameters[name] for name in ("dp4a_tile_n", "dp4a_warps"))
-    split_k = max(1, warps // tile)
-    if schedule == "fp32_simt":
-        return (k == 256 and tile >= 2 * warps) or (512 <= k <= 8192 and k % (512 * split_k) == 0)
-    if k < 256 or k % 256 or (split_k > 1 and k % (512 * split_k)):
-        return False
-    if schedule == "coalesced128":
-        return k == 2048 and split_k == 1
-    if schedule in ("pipelined_cs", "pipelined_nc"):
-        return k == 256 or k % 512 == 0
-    return schedule == "v3"
-
-
-def q5_v4_geometry_supports_k(parameters, k):
-    tile, warps = (parameters[name] for name in ("dp4a_tile_n", "dp4a_warps"))
-    pairs = k // 512
-    # Unsplit row tiles use a compact power-of-two shared allocation.
-    return k > 0 and k % (512 * max(1, warps // tile)) == 0 and (
-        pairs & (pairs - 1) == 0 or (tile, warps) in Q5_V4_SPLIT_GEOMETRIES
-    )
 
 
 def iq4_v2_geometry_supported(tile, warps, *, gated):

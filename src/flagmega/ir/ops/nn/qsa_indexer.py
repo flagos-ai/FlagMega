@@ -5,6 +5,9 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.bufferization.memory import (
+    AllocationPolicy, AllocationStrategy, MemoryAllocationScope, MemorySharingScope, MemorySpace,
+)
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, effect, tensor_type
@@ -12,11 +15,20 @@ from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parame
 from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
 from flagmega.ir.ops.nn.qwen3_paged_attention import _scalar_int
 from flagmega.ir.ops.nn.rope import RoPE
-from flagmega.ir.tir.workspace_requirement import WorkspaceRequirement
+from flagmega.ir.tir.workspace_requirement import (
+    WorkspaceRequirement,
+    register_auxiliary_workspace_memory_space,
+)
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 QSA_RANK_MEMORY_SPACE = "qsa_rank_workspace"
+# Rank keys use a chip-global arena with independent merge and reuse epochs.
+register_auxiliary_workspace_memory_space(MemorySpace(
+    QSA_RANK_MEMORY_SPACE, "device", 256, (1 << 62) - 1,
+    AllocationStrategy.REUSE, AllocationPolicy.GRANULARITY_ALIGNED,
+    MemoryAllocationScope.FUNCTION, MemorySharingScope.CHIP,
+))
 
 
 @op_definition("nn.qsa_indexer", namespace="nn", functional_name="qsa_indexer", display_name="NN.QSAIndexer")

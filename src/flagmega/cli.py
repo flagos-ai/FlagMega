@@ -99,6 +99,7 @@ def _parser() -> argparse.ArgumentParser:
     stage.add_argument("--input", required=True)
     stage.add_argument("--output", required=True)
     stage.add_argument("--decisions")
+    _codegen_option(stage, default_backend=None, include_cpp_executable_options=False)
     _compiler_options(stage)
 
     compile_command = subparsers.add_parser("compile", help="Compile an imported checkpoint end to end")
@@ -198,18 +199,39 @@ def _stage_evidence_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _codegen_option(parser: argparse.ArgumentParser) -> None:
+def _codegen_option(
+    parser: argparse.ArgumentParser,
+    *,
+    default_backend: str | None = "triton",
+    include_cpp_executable_options: bool = True,
+) -> None:
     from flagmega.artifacts.module import CODEGEN_BACKENDS
-    parser.add_argument("--codegen-backend", choices=CODEGEN_BACKENDS, default="triton",
-                        help="Executable source backend (default: triton)")
-    parser.add_argument("--cpp-operator-profile", choices=("cta-globaltimer-v1", "cta-globaltimer-v2"),
-                        help="Separate eager diagnostic operator timestamps; ordinary timing ineligible")
-    parser.add_argument("--cpp-max-registers", type=int,
-                        help="Optional NVIDIA executable C++ register limit per thread (1..255)")
+
+    help_text = (
+        f"Executable source backend (default: {default_backend})"
+        if default_backend is not None
+        else "Select the backend for backend-specific passes and proposals. Omitting this option leaves "
+        "codegen_backend unset (None) and preserves target-defined stage defaults. An explicit backend such "
+        "as cpp can change which rewrites run."
+    )
+    parser.add_argument("--codegen-backend", choices=CODEGEN_BACKENDS, default=default_backend, help=help_text)
+    if include_cpp_executable_options:
+        parser.add_argument("--cpp-operator-profile", choices=("cta-globaltimer-v1", "cta-globaltimer-v2"),
+                            help="Separate eager diagnostic operator timestamps; ordinary timing ineligible")
+        parser.add_argument("--cpp-max-registers", type=int,
+                            help="Optional NVIDIA executable C++ register limit per thread (1..255)")
 
 
 def _compiler_options(parser: argparse.ArgumentParser) -> None:
+    from flagmega.targets.topology import topology_preset_names
+
     parser.add_argument("--target", choices=target_names(), default="nvidia-sm90")
+    parser.add_argument(
+        "--topology",
+        choices=("auto", *topology_preset_names()),
+        help="Device topology profile preset or 'auto' to probe the active GPU; "
+             "updates default placement unless --placement is also given",
+    )
     parser.add_argument(
         "--placement",
         type=parse_placement,
@@ -255,6 +277,7 @@ def _options(args: argparse.Namespace) -> CompileOptions:
         dump_flags=DumpFlags(args.dump_flags),
         bufferize_opt_level=args.bufferize_opt_level,
         placement=args.placement,
+        topology=getattr(args, "topology", None),
         codegen_backend=getattr(args, "codegen_backend", None),
         shape_bucket_segment=getattr(args, "shape_bucket_segment", None),
         require_adapter_free=args.require_adapter_free,
@@ -493,86 +516,18 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             raise RuntimeContractError("Artifact run --steps must be positive.")
         runtime = load_runtime(args.path, device=device)
         try:
-            if hasattr(runtime, "create_state"):
+            if hasattr(runtime, "run_cli_steps"):
                 if len(inputs) not in {1, args.steps}:
                     raise RuntimeContractError(
                         "Stateful artifact expects one reusable input tensor or exactly "
-                        f"--steps tensors, got {len(inputs)} inputs for {args.steps} steps.")
+                        f"--steps tensors, got {len(inputs)} inputs for {args.steps} steps."
+                    )
                 step_inputs = inputs * args.steps if len(inputs) == 1 else inputs
-                state = runtime.create_state()
-                result_kind = getattr(runtime, "result_kind", None)
-                if result_kind == "logits_token_state":
-                    output, next_token = runtime.create_outputs()
-                    runtime.prepare(
-                        step_inputs[0], state, logits=output, next_token=next_token)
-                    for input_ids in step_inputs:
-                        runtime.run_into(output, next_token, input_ids, state)
-                elif result_kind == "tensor_state":
-                    output = runtime.create_outputs()
-                    runtime.prepare(step_inputs[0], state, output=output)
-                    for input_ids in step_inputs:
-                        runtime.run_into(output, input_ids, state)
-                elif result_kind in {"composite_logits_token_state", "qwen4_logits_token_state", "host_staged_logits_token_state"}:
-                    output, next_token = runtime.create_outputs()
-                    runtime.prepare(
-                        step_inputs[0], state, logits=output, next_token=next_token)
-                    for input_ids in step_inputs:
-                        runtime.run_into(output, next_token, input_ids, state)
-                else:
-                    raise RuntimeContractError(
-                        f"Stateful runtime has unsupported result contract {result_kind!r}."
-                    )
-                torch.cuda.synchronize(torch.device(device))
-                if hasattr(state, "kv_caches"):
-                    serialized_output = {
-                        (
-                            "logits"
-                            if result_kind == "logits_token_state"
-                            else "hidden"
-                        ): output.detach().cpu(),
-                        "kv_caches": state.kv_caches.detach().cpu(),
-                        "query_start_loc": state.query_start_loc.detach().cpu(),
-                        "seq_lens": state.seq_lens.detach().cpu(),
-                        "slot_mapping": state.slot_mapping.detach().cpu(),
-                        "block_table": state.block_table.detach().cpu(),
-                    }
-                    if result_kind == "logits_token_state":
-                        serialized_output["next_token"] = next_token.detach().cpu()
-                elif hasattr(state, "convolution") and hasattr(state, "recurrent"):
-                    serialized_output = {
-                        "hidden": output.detach().cpu(),
-                        "convolution_state": state.convolution.detach().cpu(),
-                        "recurrent_state": state.recurrent.detach().cpu(),
-                    }
-                elif result_kind in {"qwen4_logits_token_state", "host_staged_logits_token_state"}:
-                    serialized_output = {
-                        "logits": output.detach().cpu(),
-                        "next_token": next_token.detach().cpu(),
-                        "convolution_state": state.gdn.convolution.detach().cpu(),
-                        "recurrent_state": state.gdn.recurrent.detach().cpu(),
-                        "kv_caches": state.paged.kv_caches.detach().cpu(),
-                        "index_caches": state.index.kv_caches.detach().cpu(),
-                        "ple_history": tuple(value.detach().cpu() for value in state.history),
-                        "seq_lens": state.paged.seq_lens.detach().cpu(),
-                    }
-                elif result_kind == "composite_logits_token_state":
-                    serialized_output = {
-                        "logits": output.detach().cpu(),
-                        "next_token": next_token.detach().cpu(),
-                        "kda_states": {
-                            layer: (conv.detach().cpu(), rec.detach().cpu())
-                            for layer, (conv, rec) in state.tensor_states.items()
-                        },
-                        "kv_caches": state.paged.kv_caches.detach().cpu(),
-                        "query_start_loc": state.paged.query_start_loc.detach().cpu(),
-                        "seq_lens": state.paged.seq_lens.detach().cpu(),
-                        "slot_mapping": state.paged.slot_mapping.detach().cpu(),
-                        "block_table": state.paged.block_table.detach().cpu(),
-                    }
-                else:
-                    raise RuntimeContractError(
-                        "Stateful runtime returned an unsupported state ABI."
-                    )
+                serialized_output = runtime.run_cli_steps(step_inputs)
+            elif hasattr(runtime, "create_state"):
+                raise RuntimeContractError(
+                    f"Stateful runtime {type(runtime).__name__!r} does not implement run_cli_steps()."
+                )
             else:
                 if args.steps != 1:
                     raise RuntimeContractError("Stateless artifacts only support --steps 1.")

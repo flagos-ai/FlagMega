@@ -60,8 +60,15 @@ class CompileOptions:
     # (or its largest bucket); the applied bindings are recorded in the
     # artifact's ``shape_bucket_binding`` metadata.
     shape_bucket_segment: int | None = None
+    topology: str | None = None
 
     def __post_init__(self) -> None:
+        if self.topology is not None:
+            from flagmega.targets.topology import topology_preset_names
+
+            presets = topology_preset_names()
+            if not isinstance(self.topology, str) or self.topology not in ("auto", *presets):
+                raise ValueError(f"topology must be 'auto' or a registered preset ({', '.join(presets)}).")
         if self.heterogeneous_protocol is not None and (not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()):
             raise ValueError("heterogeneous_protocol must be a non-empty protocol name.")
         if self.codegen_backend not in (None, "cpp", "triton"):

@@ -13,7 +13,11 @@ from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.ir import Placement
 from flagmega.targets.nvidia import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
-from flagmega.targets.topology import DeviceTopologyProfile
+from flagmega.targets.topology import (
+    DeviceTopologyProfile,
+    _rebind_nvidia_tir_selection_policy,
+    _reconfigure_nvidia_target,
+)
 
 
 class NvidiaSm90Target(PyFttTarget):
@@ -40,6 +44,7 @@ class NvidiaSm90Target(PyFttTarget):
         microkernel_selection_policy=None,
         triton_implementation_model=None,
     ) -> None:
+        self._explicit_placement = options is not None
         machine = NvidiaSm90Machine(
             capability,
             topology=topology,
@@ -95,12 +100,16 @@ class NvidiaSm90Target(PyFttTarget):
         if not isinstance(placement, Placement):
             raise TypeError("placement must be a Placement")
         options = replace(self.options, placements=(placement,))
-        return type(self)(
+        configured = type(self)(
             self.machine.capability,
             topology=self.machine.topology,
             options=options,
             triton_implementation_model=self.triton_implementation_model,
         )
+        return _rebind_nvidia_tir_selection_policy(self, configured)
+
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm90Target":
+        return _reconfigure_nvidia_target(self, topology)
 
 
 class NvidiaSm90TargetNtt(PyNttTarget):
@@ -127,6 +136,7 @@ class NvidiaSm90TargetNtt(PyNttTarget):
         microkernel_selection_policy=None,
         triton_implementation_model=None,
     ) -> None:
+        self._explicit_placement = options is not None
         machine = NvidiaSm90Machine(
             capability,
             topology=topology,
@@ -161,9 +171,13 @@ class NvidiaSm90TargetNtt(PyNttTarget):
         if not isinstance(placement, Placement):
             raise TypeError("placement must be a Placement")
         options = replace(self.options, placements=(placement,))
-        return type(self)(
+        configured = type(self)(
             self.machine.capability,
             topology=self.machine.topology,
             options=options,
             triton_implementation_model=self.triton_implementation_model,
         )
+        return _rebind_nvidia_tir_selection_policy(self, configured)
+
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm90TargetNtt":
+        return _reconfigure_nvidia_target(self, topology)

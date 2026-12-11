@@ -52,6 +52,10 @@ class RuntimeModule:
             raise RuntimeContractError(
                 f"Runtime module must be prepared, current state is {self._runtime_state.value!r}.")
 
+    def _synchronize_device(self, torch) -> None:
+        if self._device is not None and torch.device(self._device).type == "cuda":
+            torch.cuda.synchronize(torch.device(self._device))
+
     def close(self, *, synchronize: bool = True) -> None:
         if self._runtime_state is RuntimeState.CLOSED:
             return

@@ -8,7 +8,7 @@ from flagmega.errors import IRVerificationError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.rules.neutral._utility import make_node
 from flagmega.ir.ops.math._iq4_q8 import SCHEMA, PLAN, NUM, INTERFACE, ABI, Q8Contract
-from flagmega.codegen.triton.formats import get_block_format_trait
+from flagmega.ir.block_formats import get_block_format_trait
 from flagmega.passes.functions.graph import function_nodes
 
 class InsertIQ4Q8Preparation:

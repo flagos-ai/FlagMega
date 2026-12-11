@@ -3,6 +3,7 @@
 """Typed inputs, outputs and memory effects of staged routed expert programs."""
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type
 from flagmega.ir.model import DType, DistributedType, logical_type, tensor_type
@@ -11,7 +12,6 @@ from flagmega.ir.type_pattern import is_tensor
 
 
 PACKET_PROFILE = "ggml-cuda-q8_1-input-sum/v1"
-STAGE_SLOT_BYTES = 1_974_272
 ENCODING_IDS = {"IQ3_S": 21, "IQ4_XS": 23, "Q6_K": 14}
 BLOCK_BYTES = {"IQ3_S": 110, "IQ4_XS": 136, "Q6_K": 210}
 DOWN_ENCODINGS = ("IQ4_XS", "Q6_K")

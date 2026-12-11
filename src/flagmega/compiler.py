@@ -46,6 +46,18 @@ class Compiler:
         # Registry entries are shared, while the selected policies and codegen
         # options belong to one compiler invocation.
         self.target = copy(get_target(self.options.target))
+        if self.options.topology is not None:
+            from flagmega.targets.topology import detect_device_topology_for_target, resolve_device_topology
+
+            configure = getattr(self.target, "with_topology", None)
+            if configure is None:
+                raise StageError(
+                    f"Target {self.target.name!r} does not support explicit device topologies."
+                )
+            topology = self.options.topology
+            profile = (detect_device_topology_for_target(self.target) if topology == "auto"
+                       else resolve_device_topology(topology))
+            self.target = configure(profile)
         if self.options.placement is not None:
             configure = getattr(self.target, "with_placement", None)
             if configure is None:

@@ -63,6 +63,7 @@ Accepted by `stage`, `compile`, `resume`, and `replay`:
 | Option | Meaning |
 | --- | --- |
 | `--target NAME` | Target; default `nvidia-sm90`. Choices are the registered targets. |
+| `--topology {auto,nvidia-h20-sxm,nvidia-h800-sxm,nvidia-rtx4090,nvidia-rtx5060ti,nvidia-rtx5090}` | Select an NVIDIA device topology profile. `auto` probes the first visible CUDA device and requires an exact compute capability match with the target. It uses a calibrated preset when the GPU model and SM count match, and otherwise uses the detected SM count and L2 size where available. The topology updates the default cooperative placement unless `--placement` is also provided. |
 | `--placement SPEC` | Explicit physical placement, e.g. `cyx=4x8x16/cbb`; target must support it. |
 | `--work-dir DIR` | Dump/diagnostic directory; required when dump flags are set. |
 | `--bufferize-opt-level {fast,optimized}` | Allocation policy; must be set before bufferize. |
@@ -73,13 +74,13 @@ Accepted by `stage`, `compile`, `resume`, and `replay`:
 | `--require-adapter-free` | Require zero runtime representation adapters after packing/distribution. |
 | `--json` | Single-line JSON output. |
 
-Codegen options on `compile`, `resume`, `replay`:
+Codegen options:
 
 | Option | Meaning |
 | --- | --- |
-| `--codegen-backend {triton,cpp}` | Executable source backend; default `triton`. |
-| `--cpp-operator-profile {...}` | Separate eager diagnostic timestamps; ordinary timing is ineligible. |
-| `--cpp-max-registers N` | Optional NVIDIA C++ register limit per thread (1–255). |
+| `--codegen-backend {triton,cpp}` | Selects the backend for backend-specific passes and proposals, and for executable source when emitted. Defaults to `triton` on `compile`, `resume`, and `replay`. On `stage`, omitting the flag leaves `codegen_backend` unset (`None`) and preserves target-defined stage defaults. |
+| `--cpp-operator-profile {...}` | Separate eager diagnostic timestamps that are ineligible for ordinary timing. Available on `compile`, `resume`, and `replay` when emitting a C++ executable. |
+| `--cpp-max-registers N` | Optional NVIDIA C++ register limit per thread (1–255). Available on `compile`, `resume`, and `replay` when emitting a C++ executable. |
 
 ## verify
 
@@ -149,12 +150,15 @@ Writes `FILE.py` and its readable companion.
 
 ```sh
 flagmega stage STAGE --input FILE.py --output FILE.py \
-  [--decisions PLAN.json] [compiler options]
+  [--decisions PLAN.json] [--codegen-backend {triton,cpp}] [compiler options]
 ```
 
 Runs exactly one stage. `STAGE` must be a registered stage name. `--decisions` applies a
 selection plan at the consuming stage. The output is a verified checkpoint at the stage's
-output state.
+output state. Omitting `--codegen-backend` leaves `codegen_backend` unset (`None`) and
+preserves the target's stage defaults, which may include backend-specific rewrites.
+For example, `nvidia-sm90` can form DSA attention with the backend unset. An explicit
+`--codegen-backend cpp` skips that rewrite on this target.
 
 ## compile
 

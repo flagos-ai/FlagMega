@@ -1,9 +1,56 @@
 """Native, versioned GLU/Q8/down source scheduling on a single cyclic pipe."""
-from copy import deepcopy
+from __future__ import annotations
+
 import os
+from collections.abc import Mapping
+from copy import deepcopy
+from dataclasses import dataclass
+
 from flagmega.errors import CodegenError
+
 ABI='H003ConsumerPartial-f32-3x32/bar3-count128/v9-continuous-stream'
-def fuse_single(module, result):
+
+
+@dataclass(frozen=True)
+class ContinuousIq4StreamConfig:
+    """Options shared by all chains fused into one continuous stream."""
+
+    down_pair_pack: bool = False
+    q8_aligned: bool = False
+    q8_work_queue: bool = False
+    q8_boundary_trace: bool = False
+    q8_prepare_stage: str = "incremental"
+    q8_group_order: str = "contiguous"
+    cross_layers: int = 1
+    cross_layerwise: bool = False
+    cross_trace_diagnostics: bool = False
+    cross_lookahead_rows: int = 0
+    cross_prefetch_registers: int = 24
+    cross_trace: bool = False
+    cross_prefetch_rows: int = 4
+
+    @classmethod
+    def from_env_or_defaults(cls, env: Mapping[str, str] | None = None) -> ContinuousIq4StreamConfig:
+        source = os.environ if env is None else env
+        return cls(
+            down_pair_pack=source.get("DOWN_PAIR_PACK") == "1",
+            q8_aligned=source.get("Q8_ALIGNED") == "1",
+            q8_work_queue=source.get("Q8_WORK_QUEUE") == "1",
+            q8_boundary_trace=source.get("Q8_BOUNDARY_TRACE") == "1",
+            q8_prepare_stage=source.get("Q8_PREPARE_STAGE", "incremental"),
+            q8_group_order=source.get("Q8_GROUP_ORDER", "contiguous"),
+            cross_layers=int(source.get("CROSS_LAYERS", "1")),
+            cross_layerwise=source.get("CROSS_LAYERWISE") == "1",
+            cross_trace_diagnostics=source.get("CROSS_TRACE_DIAGNOSTICS") == "1",
+            cross_lookahead_rows=int(source.get("CROSS_LOOKAHEAD_ROWS", "0")),
+            cross_prefetch_registers=int(source.get("CROSS_PREFETCH_REGISTERS", "24")),
+            cross_trace=source.get("CROSS_TRACE") == "1",
+            cross_prefetch_rows=int(source.get("CROSS_PREFETCH_ROWS", "4")),
+        )
+
+
+def fuse_single(module, result, *, config: ContinuousIq4StreamConfig | None = None):
+    active = ContinuousIq4StreamConfig.from_env_or_defaults() if config is None else config
     ps=result['programs'];ks=result['kernels']
     if len(ps)!=4 or [p['render_calls'][0]['family'] for p in ps]!=['q8_1_prepare','iq4_q8_glu','q8_1_prepare','iq4_q8_projection']:
         raise CodegenError('continuous stream requires exactly XQ, GLU, YQ, down')
@@ -17,12 +64,19 @@ def fuse_single(module, result):
     names=[n.strip() for n in gc['signature'].split(',')]
     extra=[n.strip() for n in dc['signature'].split(',') if n.strip() not in names]
     gc['signature']+=', '+', '.join(extra)
-    gc.update(down_pair_pack=os.environ.get("DOWN_PAIR_PACK","0")=="1",continuous_stream=True,continuous_down_pointers=dc['pointers'],continuous_q8_pointers=qc['pointers'])
-    aligned=os.environ.get('Q8_ALIGNED','0')=='1'
+    gc.update(down_pair_pack=active.down_pair_pack, continuous_stream=True,
+              continuous_down_pointers=dc['pointers'], continuous_q8_pointers=qc['pointers'])
+    aligned = active.q8_aligned
     if aligned:
         grid=gc['grid'][0]
-        if os.environ.get('Q8_WORK_QUEUE')!='1' or grid not in (216,252,288,324): raise CodegenError('R22 requires resident grid216 work queue')
-        gc.update(q8_boundary_trace=os.environ.get("Q8_BOUNDARY_TRACE","0")=="1",q8_local_end=os.environ.get("Q8_PREPARE_STAGE","incremental")=="local_end",q8_cyclic=os.environ.get("Q8_GROUP_ORDER","contiguous")=="cyclic",q8_work_queue=True,q8_aligned=True,q8_rows_per_cta=32,q8_groups_per_cta=1)
+        if not active.q8_work_queue or grid not in (216, 252, 288, 324):
+            raise CodegenError('R22 requires resident grid216 work queue')
+        gc.update(
+            q8_boundary_trace=active.q8_boundary_trace,
+            q8_local_end=active.q8_prepare_stage == "local_end",
+            q8_cyclic=active.q8_group_order == "cyclic",
+            q8_work_queue=True, q8_aligned=True, q8_rows_per_cta=32, q8_groups_per_cta=1,
+        )
     abi='H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous' if gc.get('bounded_prefetch') else ABI
     if aligned: abi='H003ConsumerPartial-f32-3x32/bar3-count128/v13-q8-work-queue'
     if gc.get('no_shared_staging'): abi='H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2'
@@ -59,26 +113,28 @@ def fuse_single(module, result):
     return result
 
 
-def fuse_programs(module, result):
-    n=int(os.environ.get('CROSS_LAYERS','1'))
-    if n==1:return fuse_single(module,result)
+def fuse_programs(module, result, *, config: ContinuousIq4StreamConfig | None = None):
+    active = ContinuousIq4StreamConfig.from_env_or_defaults() if config is None else config
+    n = active.cross_layers
+    if n == 1:
+        return fuse_single(module, result, config=active)
     ps=result['programs'];ks=result['kernels']
     if n not in (2,4) or len(ps)!=4*n:
         raise CodegenError('cross-layer native stream requires 2 or 4 full dependent chains')
-    if os.environ.get('CROSS_LAYERWISE')=='1':
+    if active.cross_layerwise:
         programs=[];kernels=[];contract=None
         for i in range(n):
-            part=fuse_single(module,{'programs':deepcopy(ps[4*i:4*i+4]),'kernels':deepcopy(ks[4*i:4*i+4])})
+            part=fuse_single(module,{'programs':deepcopy(ps[4*i:4*i+4]),'kernels':deepcopy(ks[4*i:4*i+4])}, config=active)
             programs.extend(part['programs']);kernels.extend(part['kernels']);contract=part['continuous_stream_contract']
         result.update(programs=programs,kernels=kernels,continuous_stream_contract=contract)
         return result
     layers=[]
     for i in range(n):
         part={'programs':deepcopy(ps[4*i:4*i+4]),'kernels':deepcopy(ks[4*i:4*i+4])}
-        part=fuse_single(module,part)
+        part=fuse_single(module, part, config=active)
         c=part['programs'][1]['render_calls'][0]
         layers.append(dict(glu_pointers=list(c['pointers']),down_pointers=list(c['continuous_down_pointers']),q8_pointers=list(c['continuous_q8_pointers'])))
-    base=fuse_single(module,{'programs':deepcopy(ps[:4]),'kernels':deepcopy(ks[:4])})
+    base=fuse_single(module,{'programs':deepcopy(ps[:4]),'kernels':deepcopy(ks[:4])}, config=active)
     g=base['programs'][1];gc=g['render_calls'][0];launch=base['kernels'][1]
     names=[x.strip() for x in gc['signature'].split(',')]
     extra=list(dict.fromkeys(x.strip() for p in ps[4:] for x in p['render_calls'][0]['signature'].split(',') if x.strip() not in names))
@@ -97,7 +153,15 @@ def fuse_programs(module, result):
     gc['padding_prefetch']=False
     gc['cross_worker_warps']=1 if gc.get('no_shared_staging') else 4
     gc['transport_copy_tiles']=((0,128),(128,32),(160,8),(168,8))
-    gc.update(cross_trace_diagnostics=os.environ.get('CROSS_TRACE_DIAGNOSTICS')=='1',cross_lookahead_rows=int(os.environ.get('CROSS_LOOKAHEAD_ROWS','0')),producer_registers=g['pipeline_schedule']['producer_registers'],cross_prefetch_registers=int(os.environ.get('CROSS_PREFETCH_REGISTERS','24')),cross_layers=n,cross_layer_pointers=layers,cross_trace=os.environ.get('CROSS_TRACE')=='1',cross_prefetch_rows=int(os.environ.get('CROSS_PREFETCH_ROWS','4')),q8_boundary_trace=False)
+    gc.update(
+        cross_trace_diagnostics=active.cross_trace_diagnostics,
+        cross_lookahead_rows=active.cross_lookahead_rows,
+        producer_registers=g['pipeline_schedule']['producer_registers'],
+        cross_prefetch_registers=active.cross_prefetch_registers,
+        cross_layers=n, cross_layer_pointers=layers,
+        cross_trace=active.cross_trace, cross_prefetch_rows=active.cross_prefetch_rows,
+        q8_boundary_trace=False,
+    )
     # workspace is the typed pool root in this fixed ABI, verified below.
     if 'workspace' not in gc['signature'].split(', '):raise CodegenError('cross stream needs typed workspace pool')
     table_base=32768+n*32768

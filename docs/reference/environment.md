@@ -69,7 +69,13 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
   `FLAGMEGA_PROGRAM_EXECUTION`);
 - target-specific tuning (`FLAGMEGA_QKV_*`, `FLAGMEGA_FUNCTION_OFFSET_TABLES`).
 
-They are read where the associated feature is implemented. Do not set one because a search
+The C++ renderer reads its `FLAGMEGA_CPP_*` tuning knobs through `CppCodegenConfig` at
+render time. The package records that configuration in `codegen.cpp_codegen_config`,
+which the runtime uses to verify serial programs. The BI-V150 target reads
+`FLAGMEGA_QKV_*` through `IluvatarTargetConfig` for each compile or stage invocation.
+An explicitly supplied config takes precedence over the environment.
+
+Other knobs are read where the associated feature is implemented. Do not set one because a search
 result suggested it; use the documented CLI option when one exists. If a knob is needed to
 reproduce a published result, the page that publishes the result names it.
 

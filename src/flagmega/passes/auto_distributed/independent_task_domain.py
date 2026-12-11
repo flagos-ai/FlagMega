@@ -7,10 +7,13 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
+from flagmega.ir.block_formats import (
+    get_block_format_trait,
+    iq4_schedule_supports_k,
+    q5_v4_geometry_supports_k,
+)
 from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh, with_execution_mesh
-from flagmega.codegen.triton.formats import get_block_format_trait
-from flagmega.codegen.triton.vectorization import ELEMENTWISE_OP_NAMES
-from flagmega.codegen.triton.kernel_programs import iq4_schedule_supports_k, q5_v4_geometry_supports_k
+from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
 
 
 _STANDALONE_MESHES = {

@@ -53,7 +53,7 @@ def g3_adapter_inventory(module, *, checkpoint):
         if bodies:
             # Reuse the owning emitter's capability proof. A Fusion object is
             # not an exemption for unsupported expressions or hidden copies.
-            from flagmega.codegen.triton.fusion import can_fuse
+            from flagmega.ir.fusion_contracts import can_fuse
             if not can_fuse(node, module):
                 raise IRVerificationError("G3: unsupported PreOps/PostOps owner.",
                                           stage=module.stage, node_id=node.id)

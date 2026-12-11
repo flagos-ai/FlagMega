@@ -380,7 +380,7 @@ def verify_graph_trace(
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise StateError(f"{path}: the pinned graph trace is not JSON: {error}") from error
-    document = normalize_trace(document)
+    document = normalize_trace(document, error_cls=StateError)
     recorded = document["artifact"]
     _require(
         Path(str(recorded["path"])).resolve() == Path(str(artifact["path"])).resolve()

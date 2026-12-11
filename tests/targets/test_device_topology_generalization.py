@@ -29,6 +29,30 @@ def test_target_uses_profile_for_cost_and_placement(target_name, profile_name, s
     assert target.with_placement(Placement((2, 4), "yx", "bb")).machine.topology == profile
 
 
+@pytest.mark.parametrize("target_name, shape", [
+    ("NvidiaSm90Target", (8, 16)),
+    ("NvidiaSm90TargetNtt", (8, 16)),
+    ("NvidiaSm120Target", (4, 8)),
+    ("NvidiaSm120TargetFtt", (4, 8)),
+    ("NvidiaSm89Target", (8, 16)),
+])
+def test_topology_preserves_explicit_placement_equal_to_default(target_name, shape):
+    from flagmega import targets
+
+    target_cls = getattr(targets, target_name)
+    target = target_cls()
+    placement = Placement(shape, "yx", "bb")
+    assert target.options.placements == (placement,)
+    implicit = target.with_topology("nvidia-h20-sxm")
+    assert implicit.options.placements == (Placement((4, 16), "yx", "bb"),)
+    assert implicit.with_topology(target.machine.topology).options.placements == (placement,)
+
+    for explicit in (target.with_placement(placement), target_cls(options=target.options)):
+        configured = explicit.with_topology("nvidia-h20-sxm")
+        assert configured.options.placements == (placement,)
+        assert configured.with_topology("nvidia-rtx5090").options.placements == (placement,)
+
+
 def test_topology_round_trip_and_placement_bound():
     from flagmega.targets import DeviceTopologyProfile, H800_SXM_132SM, default_cooperative_placement
 

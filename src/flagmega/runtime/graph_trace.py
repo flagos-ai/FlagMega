@@ -188,18 +188,20 @@ class TorchEventClock:
         return self.torch.cuda.ExternalStream(int(stream))
 
 
-def normalize_trace(document: Any) -> dict[str, Any]:
+def normalize_trace(
+    document: Any,
+    *,
+    error_cls: type[Exception] = GraphTraceError,
+) -> dict[str, Any]:
     """Validate a ``flagmega.graph-trace/v1`` document and return it canonical.
 
     Used where a trace is read back — recording the profile and drawing the
     timeline — so a hand-edited file cannot pass for recorded evidence.
     """
 
-    from flagmega.optimize.errors import StateError
-
     def refuse(condition: bool, message: str) -> None:
         if not condition:
-            raise StateError(message)
+            raise error_cls(message)
 
     refuse(isinstance(document, Mapping), "graph trace must be an object")
     refuse(

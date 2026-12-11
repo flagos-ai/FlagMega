@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 import os
 import re
@@ -13,6 +13,7 @@ from pathlib import Path
 from dataclasses import dataclass, replace
 from math import prod
 from threading import RLock
+from typing import Any
 
 from flagmega.artifacts import read_rdata_index, verify_rdata
 from flagmega.codegen.triton.runtime_binding import (
@@ -69,9 +70,27 @@ from flagmega.runtime.workspace_diagnostics import (
 )
 
 
+def _target_shared_memory_capacity_bytes(target: str) -> int:
+    if target:
+        from flagmega.targets import get_target
+
+        try:
+            registered = get_target(target)
+        except ValueError:
+            registered = None
+        if registered is not None:
+            machine = getattr(registered, "machine", None)
+            capability = getattr(machine, "capability", None) or getattr(registered, "capability", None)
+            capacity = getattr(capability, "max_shared_memory_bytes", None)
+            if type(capacity) is int and capacity > 0:
+                return capacity
+    return ResourceContract.shared_memory_capacity_bytes
+
+
 def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False,
                        device: str | None = None, diagnostic_resources=None):
     target = str(target or "")
+    shared_memory_capacity_bytes = _target_shared_memory_capacity_bytes(target)
     if diagnostic_resources is not None and target != "nvidia-sm90":
         raise ArtifactError("Diagnostic resources require the NVIDIA SM90 Triton runtime.")
     if target == "iluvatar-bi-v150":
@@ -95,7 +114,7 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
             # from the generic NVIDIA-compatible default of 255; see the
             # direct launch evidence in perf-iteration/ITERATION.md Trial 129.
             registers_per_thread_limit=256, register_file_capacity_per_sm=262144,
-            shared_memory_capacity_bytes=131072, warp_size=64,
+            shared_memory_capacity_bytes=shared_memory_capacity_bytes, warp_size=64,
             requires_grid_wide_sync=requires_grid_wide_sync,
             cooperative_launch_admission=False,
             available_sm_count=available_sm_count,
@@ -115,16 +134,6 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
             # a future kernel change) will still raise.
             spill_tolerance_bytes=128,
         )
-    if target == "nvidia-sm89":
-        # Ada (sm_89) exposes a 99 KB opt-in shared-memory limit
-        # (Sm89Capability.max_shared_memory_bytes = 101376), not Hopper's
-        # 227,328-byte ResourceContract default. Use the matching capacity so
-        # the resource check rejects a kernel whose smem would overflow Ada.
-        return ResourceContract(
-            compute_num_warps=int(codegen["num_warps"]), resident_blocks_per_sm=1,
-            requires_grid_wide_sync=requires_grid_wide_sync,
-            shared_memory_capacity_bytes=101376,
-        )
     if target.startswith("amd-"):
         # RDNA register allocation differs from ptxas; a small spill does not
         # affect correctness, so the no-spill residency gate is NVIDIA-only for
@@ -134,6 +143,7 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
         return ResourceContract(
             compute_num_warps=int(codegen["num_warps"]), resident_blocks_per_sm=1,
             requires_grid_wide_sync=requires_grid_wide_sync,
+            shared_memory_capacity_bytes=shared_memory_capacity_bytes,
             forbid_spills=False,
             reports_ptxas_resource_fields=False,
             # RDNA wave32 architecturally allows 256 VGPRs/lane; the 255 default
@@ -143,6 +153,7 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
     return ResourceContract(
         compute_num_warps=int(codegen["num_warps"]), resident_blocks_per_sm=1,
         requires_grid_wide_sync=requires_grid_wide_sync,
+        shared_memory_capacity_bytes=shared_memory_capacity_bytes,
         diagnostic_resources=diagnostic_resources,
     )
 
@@ -1532,6 +1543,19 @@ class GeneratedTirGatedDeltaNetModule(GeneratedTirCallGraphModule):
 
     result_kind = "tensor_state"
 
+    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+        state = self.create_state()
+        output = self.create_outputs()
+        self.prepare(step_inputs[0], state, output=output)
+        for step_input in step_inputs:
+            self.run_into(output, step_input, state)
+        self._synchronize_device(_torch())
+        return {
+            "hidden": output.detach().cpu(),
+            "convolution_state": state.convolution.detach().cpu(),
+            "recurrent_state": state.recurrent.detach().cpu(),
+        }
+
     def create_outputs(self):
         torch = _torch()
         self._require_loaded()
@@ -1728,10 +1752,29 @@ class _GeneratedTirPagedAttentionBase(GeneratedTirCallGraphModule):
         return values
 
 
+def _serialize_paged_cli_state(state: PagedAttentionState) -> dict[str, Any]:
+    return {
+        "kv_caches": state.kv_caches.detach().cpu(),
+        "query_start_loc": state.query_start_loc.detach().cpu(),
+        "seq_lens": state.seq_lens.detach().cpu(),
+        "slot_mapping": state.slot_mapping.detach().cpu(),
+        "block_table": state.block_table.detach().cpu(),
+    }
+
+
 class GeneratedTirPagedAttentionLayerModule(_GeneratedTirPagedAttentionBase):
     """Friendly adapter for an entry returning one tensor and updated state."""
 
     result_kind = "tensor_state"
+
+    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+        state = self.create_state()
+        output = self.create_outputs()
+        self.prepare(step_inputs[0], state, output=output)
+        for step_input in step_inputs:
+            self.run_into(output, step_input, state)
+        self._synchronize_device(_torch())
+        return {"hidden": output.detach().cpu(), **_serialize_paged_cli_state(state)}
 
     def create_outputs(self):
         torch = _torch()
@@ -1785,6 +1828,24 @@ class GeneratedTirPagedAttentionModelModule(_GeneratedTirPagedAttentionBase):
         if len(items) == 1:
             return items[0]
         return None
+
+    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+        state = self.create_state()
+        outputs = self.create_outputs()
+        logits, next_token = outputs[:2]
+        hidden_args = {"hidden": outputs[2]} if len(outputs) > 2 else {}
+        self.prepare(step_inputs[0], state, logits=logits, next_token=next_token, **hidden_args)
+        for step_input in step_inputs:
+            self.run_into(logits, next_token, step_input, state, **hidden_args)
+        self._synchronize_device(_torch())
+        result = {
+            "logits": logits.detach().cpu(),
+            "next_token": next_token.detach().cpu(),
+            **_serialize_paged_cli_state(state),
+        }
+        if hidden_args:
+            result["hidden"] = outputs[2].detach().cpu()
+        return result
 
     def create_outputs(self):
         torch = _torch()
@@ -2030,6 +2091,23 @@ class GeneratedTirCompositeModelModule(GeneratedTirCallGraphModule):
             dsa=(create_dsa_indexer_state(self._dsa_config, device=self._device)
                  if self._dsa_config is not None else None),
         )
+
+    def run_cli_steps(self, step_inputs: Sequence[Any]) -> dict[str, Any]:
+        state = self.create_state()
+        logits, next_token = self.create_outputs()
+        self.prepare(step_inputs[0], state, logits=logits, next_token=next_token)
+        for step_input in step_inputs:
+            self.run_into(logits, next_token, step_input, state)
+        self._synchronize_device(_torch())
+        return {
+            "logits": logits.detach().cpu(),
+            "next_token": next_token.detach().cpu(),
+            "kda_states": {
+                layer: (conv.detach().cpu(), rec.detach().cpu())
+                for layer, (conv, rec) in state.tensor_states.items()
+            },
+            **_serialize_paged_cli_state(state.paged),
+        }
 
     def create_outputs(self):
         torch = _torch()

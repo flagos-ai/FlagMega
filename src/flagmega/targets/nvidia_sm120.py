@@ -15,6 +15,7 @@ from flagmega.targets.pyntt import PyNttTarget
 from flagmega.targets.topology import (
     DeviceTopologyProfile,
     RTX_5060TI_36SM,
+    _reconfigure_nvidia_target,
     bound_transfer_pipeline_to_shared_memory,
     resolve_device_topology,
 )
@@ -104,6 +105,7 @@ class NvidiaSm120TargetFtt(PyFttTarget):
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None, **policies,
     ):
+        self._explicit_placement = options is not None
         super().__init__(
             NvidiaSm120Machine(capability, topology=topology, backend="ftt"),
             target_name=self.name,
@@ -113,27 +115,14 @@ class NvidiaSm120TargetFtt(PyFttTarget):
         )
 
     def with_placement(self, placement: Placement) -> "NvidiaSm120TargetFtt":
-        """Reconfigure distribution before proposal, retaining installed kernels.
-
-        The local TIR registry and other independent policy overrides belong
-        to this target. Reconstructing them from defaults would lose explicit
-        recipe providers. Distribution is rebuilt for the new placement.
-        """
+        """Reconfigure distribution before proposal, retaining installed kernels."""
         if not isinstance(placement, Placement):
             raise TypeError("placement must be a Placement")
-        return type(self)(
-            self.machine.capability,
-            topology=self.machine.topology,
-            options=replace(self.options, placements=(placement,)),
-            vectorization_policy=self.vectorization_policy,
-            selection_policy=self.selection_policy,
-            bufferization_policy=self.bufferization_policy,
-            packing_policy=self.packing_policy,
-            tir_selection_policy=self.tir_selection_policy,
-            tir_lowering_policy=self.tir_lowering_policy,
-            microkernel_selection_policy=self.microkernel_selection_policy,
-            triton_implementation_model=self.triton_implementation_model,
-        )
+        return _reconfigure_nvidia_target(self, self.machine.topology, placement=placement)
+
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm120TargetFtt":
+        return _reconfigure_nvidia_target(self, topology)
+
 
 class NvidiaSm120Target(PyNttTarget):
     name = "nvidia-sm120"
@@ -144,6 +133,7 @@ class NvidiaSm120Target(PyNttTarget):
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None, **policies,
     ):
+        self._explicit_placement = options is not None
         super().__init__(
             NvidiaSm120Machine(capability, topology=topology),
             target_name=self.name,
@@ -165,7 +155,7 @@ class NvidiaSm120Target(PyNttTarget):
             Sm120NormStatsCandidateProvider,
         )
         from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-        from flagmega.importer import supports_sm120_ordinary_decode
+        from flagmega.ir.decode_contract import supports_sm120_ordinary_decode
 
         metadata = module.metadata
         shared_projection = (metadata.get("iq4_q8_share_same_source") is True
@@ -230,24 +220,10 @@ class NvidiaSm120Target(PyNttTarget):
                 *(geometry for candidate in candidates for geometry in launch_geometries(candidate)))
 
     def with_placement(self, placement: Placement) -> "NvidiaSm120Target":
-        """Reconfigure distribution before proposal, retaining installed kernels.
-
-        The local TIR registry and other independent policy overrides belong
-        to this target. Reconstructing them from defaults would lose explicit
-        recipe providers. Distribution is rebuilt for the new placement.
-        """
+        """Reconfigure distribution before proposal, retaining installed kernels."""
         if not isinstance(placement, Placement):
             raise TypeError("placement must be a Placement")
-        return type(self)(
-            self.machine.capability,
-            topology=self.machine.topology,
-            options=replace(self.options, placements=(placement,)),
-            vectorization_policy=self.vectorization_policy,
-            selection_policy=self.selection_policy,
-            bufferization_policy=self.bufferization_policy,
-            packing_policy=self.packing_policy,
-            tir_selection_policy=self.tir_selection_policy,
-            tir_lowering_policy=self.tir_lowering_policy,
-            microkernel_selection_policy=self.microkernel_selection_policy,
-            triton_implementation_model=self.triton_implementation_model,
-        )
+        return _reconfigure_nvidia_target(self, self.machine.topology, placement=placement)
+
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm120Target":
+        return _reconfigure_nvidia_target(self, topology)

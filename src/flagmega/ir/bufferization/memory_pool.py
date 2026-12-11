@@ -14,6 +14,7 @@ from flagmega.errors import IRSchemaError, IRVerificationError
 EXPERT_BANK_SCHEMA = "flagmega.expert-bank/v1"
 I64_MAX = (1 << 63) - 1
 IQ3S_GRID_SHA256 = "bd1af4945a1717c65610b0284e4628b9a1ba3b306fae3a06f6e5f597356e349f"
+STAGE_SLOT_BYTES = 1_974_272
 
 
 @dataclass(frozen=True)
@@ -43,8 +44,6 @@ class ExpertBank:
 
     @property
     def roots(self) -> dict[str, ExpertBankRoot]:
-        from flagmega.ir.ops.nn.routed_experts import STAGE_SLOT_BYTES
-
         return {root.name: root for root in (
             ExpertBankRoot("resident_base", "uint8", (max(128, self.resident_bytes),), 128, "resident_expert_image"),
             ExpertBankRoot("cold_mapped_base", "uint8", (max(128, self.cold_bytes),), 128, "cold_mapped_host"),

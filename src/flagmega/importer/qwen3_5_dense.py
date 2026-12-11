@@ -12,20 +12,11 @@ from flagmega.importer.checkpoint import checkpoint_from_path
 from flagmega.importer.qwen3_5 import Qwen35Layer0Importer, Qwen35LayerConfig, _positive_int
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, VectorType, dim, effect, tensor_type, verify_module
+from flagmega.ir.decode_contract import supports_sm120_ordinary_decode
 from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetStateConfig
 from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
+from flagmega.model_metadata import DENSE_GDN_MODEL_TYPE
 from flagmega.passes.shape_bucket import DECLARATION_SCHEMA
-
-
-def supports_sm120_ordinary_decode(metadata):
-    """Identify the imported decode geometry qualified for SM120 ordinary programs."""
-    if metadata.get("model_type") != "qwen3_5" or metadata.get("hidden_size") != 5120:
-        return False
-    if metadata.get("tokens_per_call") not in range(1, 7):
-        return False
-    scope, mode = metadata.get("scope"), metadata.get("mode")
-    return ((scope, mode) == ("text-decoder", "decode-1")
-            or scope == "mtp-draft" and mode in ("mtp-1", "mtp-kv-sync"))
 
 
 def token_extent(num_tokens):
@@ -464,7 +455,7 @@ class Qwen35DenseImporter:
         tokens_per_call = (self.token_range[1] if self.token_range is not None
                            else int(self.num_tokens))
         metadata = {
-            'architecture': 'Qwen3_5ForConditionalGeneration', 'model_type': 'qwen3_5', 'mode': 'decode-1',
+            'architecture': 'Qwen3_5ForConditionalGeneration', 'model_type': DENSE_GDN_MODEL_TYPE, 'mode': 'decode-1',
             'execution_phase': 'decode', 'tokens_per_call': tokens_per_call,
             'scope': 'text-decoder', 'revision': self.revision,
             'model_prefix': self.model_prefix, 'num_hidden_layers': len(self.layers), 'source_num_hidden_layers':
