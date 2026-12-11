@@ -19,7 +19,6 @@ from .dense_matmul import _supports_reduction_order
 class SparseExpertsCandidateProvider:
     op_names = frozenset({"nn.sparse_experts_gate_up", "nn.sparse_experts_down",
                           "nn.partitioned_sparse_experts_down",
-                          "ntt.dispatched_experts_gate_up", "ntt.sparse_experts_down_combine",
                           "nn.sparse_experts_dispatch", "nn.sparse_experts_weighted_sum", 'ftt.dispatched_experts_gate_up', 'ftt.sparse_experts_down_combine'}) | frozenset(ROUTED_STAGES)
 
     def propose(self, node, context):
@@ -31,8 +30,7 @@ class SparseExpertsCandidateProvider:
                 raise CodegenError(f"{node.op} requires one SM120 native implementation for {encoding!r}.")
             candidate = context.configure_implementation(matches[0])
             return TritonCandidateProposal((candidate,), candidate.id)
-        family = {"ntt.dispatched_experts_gate_up": "sparse_experts_gate_up",
-                  "ntt.sparse_experts_down_combine": "sparse_experts_down", 'ftt.dispatched_experts_gate_up': "sparse_experts_gate_up", 'ftt.sparse_experts_down_combine': "sparse_experts_down"}.get(node.op, node.op.removeprefix("nn."))
+        family = {'ftt.dispatched_experts_gate_up': "sparse_experts_gate_up", 'ftt.sparse_experts_down_combine': "sparse_experts_down"}.get(node.op, node.op.removeprefix("nn."))
         candidates = tuple(
             context.configure_implementation(implementation)
             for implementation in context.implementations(family, indexing="local", rounding="explicit")

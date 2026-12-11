@@ -19,7 +19,6 @@ from dataclasses import replace
 from flagmega.ir import IRModule, Placement
 from flagmega.errors import IRVerificationError
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.targets.amd.capability import (
     AmdCapability,
     Gfx1100Capability,
@@ -71,19 +70,6 @@ class _AmdRdnaMachine:
         # It must stay non-degenerate (at least one block axis extent > 1) or the
         # paged-attention decomposition has no block axis to split across.
         return FttTargetOptions(
-            placements=(Placement((8, 16), "yx", "bb"),),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
-        )
-
-    def default_ntt_options(self) -> NttTargetOptions:
-        # The placement is the on-chip physical block hierarchy ("bb") that tiles
-        # a megakernel across the block grid of a single GPU -- not a device mesh.
-        # It must stay non-degenerate (at least one block axis extent > 1) or the
-        # paged-attention decomposition has no block axis to split across.
-        return NttTargetOptions(
             placements=(Placement((8, 16), "yx", "bb"),),
             vector_lane_bytes=16,
             vector_max_axes=1,

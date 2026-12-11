@@ -47,13 +47,9 @@ from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import IRModule, execution_calls_of, verify_buffer_plan, verify_module
 from flagmega.ir.ops.math._block_scaled import block_scaled_precision_supports_target
 
-from ._legacy_q8_package import (
-    describe_legacy_package, project_legacy_model_programs, supports_legacy_static_shared,
-    verify_scalar_writer_mapping, same_program_contract, verify_legacy_phase_programs,
-    inherited_program_register_cap,
-)
 from .descriptor_resources import DescriptorResources
 from .kernel_programs import describe_kernel_programs
+
 
 TIR_PACKAGE_DESCRIPTOR_SCHEMA = "flagmega.triton-package-descriptor/v1"
 
@@ -107,9 +103,6 @@ def describe_tir_package(
         )
         for name in function_names
     }
-    legacy = describe_legacy_package(module, package_plan, bindings)
-    if legacy is not None:
-        return legacy
     from .function_pool_abi import bank_row_strides, function_pool_origins
     owned_origins = (function_pool_origins(
         bindings, bank_row_strides(module, verify_buffer_plan(module)), entry=module.entry)
@@ -415,7 +408,6 @@ def describe_tir_package(
     if trace_plan is not None:
         trace_plan.finish(descriptor)
     descriptor.update(describe_kernel_programs(module, package_plan, descriptor))
-    descriptor = project_legacy_model_programs(module, descriptor)
     if "persistent_window_resources" in module.metadata:
         from flagmega.ir.persistent_window import plan_window_resources
 

@@ -19,22 +19,11 @@ GENERALIZATION_GATE_SCHEMA = "flagmega.optimize.generalization-gate/v1"
 LEGACY_PRE_REFACTOR_ALLOWLIST: frozenset[str] = LEGACY_EXPERIMENT_SOURCE_PATHS | frozenset({
     "src/flagmega/artifacts/source_layout.py",
     "src/flagmega/codegen/cpp/renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_consumer_prefetch_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_global_prefetch_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_kernels.py",
-    "src/flagmega/codegen/triton/iq4_q8_larger_tiles_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_occupancy_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_pair_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_persistent_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_pipeline_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_prepare_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_projection_consumer_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_staging_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_static_t3.py",
-    "src/flagmega/codegen/triton/iq4_q8_static_t3_compact.py",
-    "src/flagmega/codegen/triton/iq4_q8_static_t3_compact_renderer.py",
-    "src/flagmega/codegen/triton/iq4_q8_static_t3_renderer.py",
     "src/flagmega/codegen/triton/iq4_q8_transport_renderer.py",
     "src/flagmega/codegen/triton/iq4_streaming_renderer.py",
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
@@ -60,7 +49,6 @@ LEGACY_PRE_REFACTOR_ALLOWLIST: frozenset[str] = LEGACY_EXPERIMENT_SOURCE_PATHS |
     "src/flagmega/ir/tir/serialization.py",
     "src/flagmega/passes/tir/materialize_kernel_definitions.py",
     "src/flagmega/passes/tir/split_k_dense_glu.py",
-    "src/flagmega/targets/ntt.py",
     "src/flagmega/targets/portable_triton_implementations.py",
 })
 
@@ -69,8 +57,6 @@ _MODEL_SCOPES = frozenset(("ir", "passes", "targets", "codegen", "runtime", "sta
 _EXEMPT_COMPAT_SHIMS = frozenset({
     _SOURCE / "ir/_legacy_launch_recipes.py",
     _SOURCE / "runtime/_legacy_residency.py",
-    _SOURCE / "targets/nvidia/_legacy_gdn_reference.py",
-    _SOURCE / "codegen/triton/_legacy_q8_package.py",
 })
 _TOPOLOGY = _SOURCE / "targets/topology.py"
 _ROUND_RULE = "gen/no-experiment-round-id"

@@ -8,8 +8,6 @@ from flagmega.codegen.triton.sparse_experts.pipeline import pipeline_context
 from flagmega.errors import CodegenError
 from flagmega.ir.ops.nn.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
-from flagmega.ir.ops.ftt.sparse_experts import SparseExpertsDownCombine as _ftt_SparseExpertsDownCombine
-from flagmega.ir.ops.ntt.sparse_experts import SparseExpertsDownCombine as _ntt_SparseExpertsDownCombine
 from flagmega.ir.ops.ftt.sparse_experts import SparseExpertsDownCombine
 from flagmega.ir.types import VectorType, data_type
 

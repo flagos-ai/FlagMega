@@ -6,8 +6,6 @@ from flagmega.codegen.triton.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.sparse_experts.common import last_axis_offset, stage_context
 from flagmega.codegen.triton.sparse_experts.pipeline import pipeline_context
 from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
-from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp as _ftt_DispatchedExpertsGateUp
-from flagmega.ir.ops.ntt.sparse_experts import DispatchedExpertsGateUp as _ntt_DispatchedExpertsGateUp
 from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp
 
 

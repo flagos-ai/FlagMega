@@ -322,9 +322,14 @@ By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A
 | `block`, `unblock`, `waive` | Ask the user and pause the clock; record the answer (optionally waiving findings with `--waive-finding FP=REASON` and accepted kernels' swimlanes with `--waive-trace K`); waive named failing checks. |
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (accepted while blocked). |
 | `figures collect\|render\|publish [--clean]` | Derive figures and the dashboard from the state (`history`, `comparison`, `operator-latency`, `graph-trace`, `kernel-*`, `kernel-swimlane-*`), draw one source, or publish a clean self-contained bundle to `DIR/figures/` (`DIR/optimize/figures/` for legacy runs). Use `publish --output DIR` to override the destination, or `--no-clean` to retain pre-existing files. |
-| `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH]` | Export lightweight reviewable IR/TIR checkpoints and `generated_kernels.py` (without binary weight `.bin` files, `.gitkeep`, or `__pycache__`) into `DIR/artifacts/` and pin every exported file by sha256 in `published.json`. |
+| `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | Export lightweight reviewable IR/TIR checkpoints and `generated_kernels.py` (without binary weight `.bin` files, `.gitkeep`, or `__pycache__`) into `DIR/artifacts/` and pin every exported file by SHA-256 in `published.json`. The optional supersedes digest must match the same entry's prior artifact digest or its verified historical digest. Publication checks that the prior exported kernel file matches its recorded SHA-256 and the new kernel bytes, then records `supersedes_kernels_sha256` alongside the historical artifact digest. |
 | `finish --reason R`, `report --file F` | Stop at the user's request; record the final report, refresh derived and published figures, and verify embedded `figures/*.svg` links. |
 | `check --action A` | Dry-run an action against the current state. A refused action lists every missing requirement with the command that records it. |
+
+`flagmega opt gate --stage done` and `flagmega opt brief` require a current
+`artifact_sha256` that matches the measured best build. Archive checks can opt in to
+historical matching with `verify_published(..., allow_superseded=True)`. The stored
+historical kernel hash must match the current generated kernel export's SHA-256.
 
 `opt loop artifact` runs a source hygiene scan and compiles two synthetic projection
 shapes for both SM90 and SM120 on CPU. A generalization failure returns exit code

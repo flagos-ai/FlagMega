@@ -7,8 +7,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 from flagmega.ir import IRModule, Placement, SelectionPoint
-from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry as _ftt_VectorizeRuleRegistry
-from flagmega.rules.ntt.vectorize import VectorizeRuleRegistry as _ntt_VectorizeRuleRegistry
 from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry
 from flagmega.passes.auto_distributed import (
     DistributedCandidateProviderRegistry,
@@ -102,9 +100,6 @@ class Target(Protocol):
     ) -> IRModule: ...
 
     def verify(self, module: IRModule) -> None: ...
-
-
-
 
 
 _TARGETS: dict[str, Target] = {}

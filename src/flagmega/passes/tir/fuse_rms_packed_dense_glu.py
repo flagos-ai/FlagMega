@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A closed, typed distributed RMS chain into complete-row GLU staging."""
-from flagmega.ir.backend import backend_for
 from collections import Counter
 from dataclasses import dataclass, replace
 from math import prod
@@ -12,8 +11,6 @@ from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import ReduceOp, SBPSplit, local_tensor_type
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import RmsPackedDenseMatMulGlu as _ftt_RmsPackedDenseMatMulGlu
-from flagmega.ir.ops.ntt.rms_packed_dense_matmul_glu import RmsPackedDenseMatMulGlu as _ntt_RmsPackedDenseMatMulGlu
 from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import RmsPackedDenseMatMulGlu
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 
@@ -119,7 +116,6 @@ def find_complete_rms_glu_matches(module):
 
 def fuse_rms_packed_dense_glu(module, *, partial_group_size):
     """Run after vector-contract lowering, before TIR/physical planning."""
-    RmsPackedDenseMatMulGlu = _ntt_RmsPackedDenseMatMulGlu if backend_for(module) == "ntt" else _ftt_RmsPackedDenseMatMulGlu
     if type(partial_group_size) is not int or partial_group_size <= 0 or partial_group_size & (partial_group_size - 1):
         raise IRSchemaError('RMS/GLU fusion requires an explicit positive power-of-two partial group contract.')
     verify_module(module)

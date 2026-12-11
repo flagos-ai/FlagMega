@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -31,8 +32,10 @@ from flagmega.optimize.errors import TaskError
 
 PUBLISHED_SCHEMA = "flagmega.optimize.published-artifacts/v1"
 PUBLISHED_FILENAME = "published.json"
+_PUBLISHED_KERNELS = Path("generated/generated_kernels.py")
 FORBIDDEN_SUFFIXES = frozenset({".bin", ".gguf", ".pt", ".pth", ".safetensors", ".pyc", ".pyo", ".so", ".cubin"})
 FORBIDDEN_NAMES = frozenset({".gitkeep", ".DS_Store"})
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -138,6 +141,32 @@ def _clean_scope(scope: Path, keep_files: set[Path], *, preserve_subdirs: set[st
             current.rmdir()
 
 
+def _verify_superseded_kernels(
+    entry: Any, digest: str, bundle_root: Path, kernels_path: Path, kernels_sha256: str,
+) -> None:
+    if not isinstance(entry, Mapping) or digest not in (
+        entry.get("artifact_sha256"), entry.get("supersedes_artifact_sha256"),
+    ):
+        raise TaskError(f"--supersedes-artifact-sha256 {digest} must match the prior publication digest for this entry")
+
+    files = entry.get("files")
+    relative_path = kernels_path.relative_to(bundle_root).as_posix()
+    if (
+        not isinstance(files, Mapping)
+        or files.get(relative_path) != kernels_sha256
+        or not kernels_path.is_file()
+        or _sha256_file(kernels_path) != kernels_sha256
+        or (
+            entry.get("artifact_sha256") != digest
+            and entry.get("supersedes_kernels_sha256") != kernels_sha256
+        )
+    ):
+        raise TaskError(
+            f"--supersedes-artifact-sha256 {digest} requires verified, identical kernel source "
+            f"in the prior publication at {kernels_path}"
+        )
+
+
 def publish(
     work_dir: str | Path,
     *,
@@ -146,8 +175,13 @@ def publish(
     subdir: str | None = None,
     stage_checkpoints: Sequence[str] = (),
     clean: bool = True,
+    supersedes_artifact_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Export lightweight compiler checkpoints from ``artifact`` into ``output``."""
+
+    if supersedes_artifact_sha256 is not None:
+        if not isinstance(supersedes_artifact_sha256, str) or not _SHA256.fullmatch(supersedes_artifact_sha256):
+            raise TaskError("--supersedes-artifact-sha256 requires 64 lowercase hexadecimal characters")
 
     root = Path(work_dir).expanduser().resolve()
     state = state_mod.load_state(root)
@@ -182,16 +216,41 @@ def publish(
         entry_key = Path(cleaned_sub).as_posix()
         scope = bundle_root / entry_key
 
+    manifest_file = bundle_root / PUBLISHED_FILENAME
+    existing_entries: dict[str, Any] = {}
+    if manifest_file.is_file():
+        try:
+            prev = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if (
+                isinstance(prev, Mapping)
+                and prev.get("schema") == PUBLISHED_SCHEMA
+                and isinstance(prev.get("entries"), Mapping)
+            ):
+                existing_entries = dict(prev["entries"])
+        except (OSError, json.JSONDecodeError):
+            existing_entries = {}
+
     written: list[Path] = []
 
     # 1. Generated Triton kernel package (no binary weights).
     kernels_src = artifact_dir / "generated_kernels.py"
     if not kernels_src.is_file():
-        kernels_src = artifact_dir / "generated" / "generated_kernels.py"
+        kernels_src = artifact_dir / _PUBLISHED_KERNELS
     if not kernels_src.is_file():
         raise TaskError(f"{artifact_dir}: missing generated_kernels.py")
-    kernels_dst = scope / "generated" / "generated_kernels.py"
-    _atomic_write_bytes(kernels_dst, kernels_src.read_bytes())
+    kernels_dst = scope / _PUBLISHED_KERNELS
+    kernels = kernels_src.read_bytes()
+    provenance = {}
+    if supersedes_artifact_sha256 is not None:
+        kernels_sha256 = _sha256_bytes(kernels)
+        _verify_superseded_kernels(
+            existing_entries.get(entry_key), supersedes_artifact_sha256, bundle_root, kernels_dst, kernels_sha256,
+        )
+        provenance = {
+            "supersedes_artifact_sha256": supersedes_artifact_sha256,
+            "supersedes_kernels_sha256": kernels_sha256,
+        }
+    _atomic_write_bytes(kernels_dst, kernels)
     written.append(kernels_dst)
 
     # 2. Bufferized TIR script dump.
@@ -236,17 +295,6 @@ def publish(
         if dst_comp.is_file():
             written.append(dst_comp)
 
-    # Update published.json manifest at bundle_root.
-    manifest_file = bundle_root / PUBLISHED_FILENAME
-    existing_entries: dict[str, Any] = {}
-    if manifest_file.is_file():
-        try:
-            prev = json.loads(manifest_file.read_text(encoding="utf-8"))
-            if isinstance(prev, Mapping) and isinstance(prev.get("entries"), Mapping):
-                existing_entries = dict(prev["entries"])
-        except (OSError, json.JSONDecodeError):
-            existing_entries = {}
-
     if clean:
         if entry_key == ".":
             preserved = {k.split("/", 1)[0] for k in existing_entries if k != "." and (bundle_root / k).is_dir()}
@@ -272,6 +320,7 @@ def publish(
         "artifact_sha256": digest,
         "target": target_id,
         "files": rel_files,
+        **provenance,
     }
     # Prune entries whose files were removed.
     existing_entries = {
@@ -312,6 +361,7 @@ def publish(
         "target": target_id,
         "manifest": str(manifest_file),
         "files": sorted(rel_files),
+        **provenance,
     }
 
 
@@ -319,8 +369,9 @@ def verify_published(
     bundle_root: str | Path,
     *,
     expected_best_sha256: str | None = None,
+    allow_superseded: bool = False,
 ) -> list[str]:
-    """Return any hygiene or provenance problems with a published ``artifacts/`` directory."""
+    """Verify an export, optionally accepting a historical digest with matching kernel source."""
 
     root = Path(bundle_root).expanduser().resolve()
     if not root.is_dir():
@@ -359,6 +410,21 @@ def verify_published(
         if not isinstance(files, Mapping) or not files:
             problems.append(f"entry {key!r} lists no exported files")
             continue
+        if "supersedes_artifact_sha256" in entry:
+            supersedes = entry["supersedes_artifact_sha256"]
+            if not isinstance(supersedes, str) or not _SHA256.fullmatch(supersedes):
+                problems.append(f"entry {key!r} has an invalid supersedes_artifact_sha256")
+            elif allow_superseded:
+                kernels_sha256 = entry.get("supersedes_kernels_sha256")
+                kernels_rel = (Path(key) / _PUBLISHED_KERNELS).as_posix()
+                if (
+                    isinstance(kernels_sha256, str)
+                    and _SHA256.fullmatch(kernels_sha256)
+                    and files.get(kernels_rel) == kernels_sha256
+                ):
+                    digests.add(supersedes)
+                else:
+                    problems.append(f"entry {key!r} has no matching supersedes_kernels_sha256 for {kernels_rel}")
         for rel, expected_sha in sorted(files.items()):
             tracked_files.add(str(rel))
             target = root / str(rel)

@@ -45,7 +45,7 @@ _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "ftt.vectorized_add_norm_stats",
     "ftt.packed_matmul",
     "ftt.vectorized_cast",
-    "tensors.cast", 'ntt.add_norm_stats', 'ntt.matmul_norm_stats', 'ntt.packed_matmul', 'ntt.vectorized_add_norm_stats', 'ntt.vectorized_cast'})
+    "tensors.cast"})
 
 
 class TritonTirLoweringPolicy:
@@ -491,7 +491,6 @@ def _materialize_direct_implementation_resources(module: IRModule, target) -> IR
         functions.append(replace_kernel_dispatch(function, rewritten))
         changed = True
     return module if not changed else replace_kernel_callables(module, functions)
-
 
 
 def _is_zero_copy_unpack(node: Node, module: IRModule) -> bool:

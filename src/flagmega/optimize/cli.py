@@ -518,6 +518,10 @@ def add_parser(parser: argparse.ArgumentParser) -> None:
         help="Optional subdirectory inside --output (for multi-artifact suites such as mtp/verify_t6)",
     )
     artifact_publish.add_argument(
+        "--supersedes-artifact-sha256",
+        help="Prior digest for this publication entry, supported only when the kernel source bytes match",
+    )
+    artifact_publish.add_argument(
         "--stage-checkpoint",
         dest="stage_checkpoints",
         action="append",
@@ -1853,6 +1857,7 @@ def _cmd_artifact(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
             subdir=args.subdir,
             stage_checkpoints=args.stage_checkpoints,
             clean=args.clean,
+            supersedes_artifact_sha256=args.supersedes_artifact_sha256,
         )
         lines = [
             f"published {len(report['files'])} reviewable file(s) to {report['output']} "

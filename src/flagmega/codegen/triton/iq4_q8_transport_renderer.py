@@ -351,7 +351,7 @@ def _validate_raw(raw, active: Iq4TransportConfig):
     if active.stage == 3:
         q8 = accepted._bindings(raw, "inputs", "q8")[0]
         if accepted._shape(q8["abi"], "logical_shape")[0] != 1:
-            raise CodegenError("Transport t3 requires one token row. Multirow requires r041.")
+            raise CodegenError("Transport t3 requires one token row.")
     defaults = {
         "no_shared_staging": False, "packet_mode": "original", "cp_phase_alignment": False,
         "cp_aligned_carrier": False, "cp_merged_tail": False, "single_epoch": False,

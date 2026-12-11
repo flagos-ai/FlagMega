@@ -23,6 +23,9 @@ from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.ops.math._quantized import matrix_width
 
 
+RETIRED_NATIVE_MODEL_REQUEST = "r004_native_model_request"
+
+
 @op_definition(
     "nn.gdn_recurrent_core",
     namespace="nn",
@@ -118,8 +121,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         if attrs["packed_projection_q8_1"]:
             values["packed_projection_q8_1"] = True
         if attrs.get("phase_plan") is not None:
-            from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan
-            values["phase_plan"] = validate_phase_plan(attrs["phase_plan"])
+            raise IRSchemaError("GDN recurrent core requires an ordinary dispatch contract.")
         return values
 
     @classmethod
@@ -195,51 +197,10 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             state_out=outputs[0] if outputs else None,
         )
 
-    @classmethod
-    def phase_workspaces(cls, node: Node):
-        """Typed subviews of a single CHIP phase arena; no semantic decomposition."""
-        if node.attrs.get('phase_plan') is None:
-            return ()
-        from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan
-        from flagmega.ir.tir import WorkspaceRequirement
-        plan = validate_phase_plan(node.attrs['phase_plan'])
-        # A static token bucket widens the leading row axis of every phase
-        # scratch view, so Bufferize sizes and keeps alive one slot per row.
-        # node.inputs holds value ids, not nodes; the node's own result type
-        # already carries the token extent, so read the row count from there.
-        rows = 1
-        result = node.type
-        fields = getattr(result, 'fields', None)
-        first = fields[0] if fields else result
-        shape = getattr(first, 'shape', ())
-        if shape and getattr(shape[0], 'is_fixed', False):
-            rows = max(1, int(shape[0].fixed_value))
-        return tuple(WorkspaceRequirement(
-                         v['name'],
-                         tensor_type(v['dtype'], tuple(v['shape']) if rows == 1
-                                     else (rows, *v['shape'])),
-                         memory_space='workspace', alignment=256)
-                     for v in plan['pool']['views'])
 
-    @classmethod
-    def phase_effects(cls, node: Node):
-        if node.attrs.get('phase_plan') is None:
-            return ()
-        from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan, phase_tensor_effects
-        plan = validate_phase_plan(node.attrs['phase_plan'])
-        return tuple(phase_tensor_effects(e['phase'],plan) for e in plan['entries'])
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:
-        phase = node.attrs.get("phase_plan")
-        if phase is not None:
-            from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan
-            plan = validate_phase_plan(phase)
-            if plan["module"] == "r004_T_full_p5_v4":
-                return OpCost(flops=None, bytes_read=None, bytes_written=None,
-                              notes=("stateful-rank1-update", plan["schema"], "3-entry-direct-parent", "phase-pool:41472", "new-nodes:96/token", "core-scratch:24576", "qk:16384", "gates:384"))
-            return OpCost(flops=None, bytes_read=None, bytes_written=None,
-                          notes=("stateful-rank1-update", "r004.gdn.column-register/v4", "12-registry-11-subsequent-12-initial", "phase-pool:3212800", "gather-bytes:6291456"))
         return OpCost(
             flops=None,
             bytes_read=None,

@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
 """Explicit occupancy sweep for GLU byte staging.
 
-Eight physical warps keep the R046 producer/consumer ring and use counted
+Eight physical warps keep the producer/consumer ring and use counted
 mbarriers for partial recycling. Smaller CTAs use an asynchronous CTA ring.
 An explicit warp split uses a single ring of multi-column K slices. All
 variants preserve the four logical partials and their reduction order.

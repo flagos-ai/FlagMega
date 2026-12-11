@@ -42,7 +42,6 @@ from flagmega.passes.auto_distributed.qkv_rope_with_cache_provider import (
 from flagmega.passes.auto_distributed.realization import (
     DistributedReshardRealizationPolicy,
     FttDistributedReshardRealizationPolicy,
-    NttDistributedReshardRealizationPolicy,
 )
 from flagmega.passes.auto_distributed.rope_provider import RoPECandidateProvider
 from flagmega.passes.auto_distributed.sparse_experts_providers import (
@@ -70,7 +69,6 @@ _DISTRIBUTION_ADAPTER_OPS = frozenset({
 
 
 class FttDistributionPolicy:
-    backend = "ftt"
     """FTT providers and realization over target-supplied physical meshes."""
 
     def __init__(
@@ -88,7 +86,7 @@ class FttDistributionPolicy:
         )
         self._reshard_realization_policy = (
             reshard_realization_policy
-            or (NttDistributedReshardRealizationPolicy() if self.backend == "ntt" else FttDistributedReshardRealizationPolicy())
+            or FttDistributedReshardRealizationPolicy()
         )
 
     @property
@@ -99,7 +97,7 @@ class FttDistributionPolicy:
             for value in self._placements
         )
         return (
-            f"{self.backend}-auto-distributed/v11("
+            "ftt-auto-distributed/v11("
             f"placements={placements},"
             f"split={self._split_candidate_provider.identity})"
         )
@@ -191,7 +189,7 @@ class FttDistributionPolicy:
                     "tensors.top_k",
                     "tensors.pack",
                     "tensors.reshape",
-                    "tensors.unpack", 'ntt.vectorized_cast'})))
+                    "tensors.unpack"})))
         from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({
@@ -592,7 +590,7 @@ def lower_vectorization_contracts(module: IRModule) -> IRModule:
             parent = module.node_map[node.inputs[0]]
             candidate = (metadata.get("vectorization_candidate") if parent.op in {
                 "ftt.add_norm_stats",
-                "ftt.matmul_norm_stats", 'ntt.add_norm_stats', 'ntt.matmul_norm_stats'} and int(node.attrs.get("index", -1)) == 0 else None)
+                "ftt.matmul_norm_stats"} and int(node.attrs.get("index", -1)) == 0 else None)
             if candidate is not None:
                 metadata.update({
                     "selected_vectorization": str(candidate),
@@ -923,8 +921,4 @@ def _peel_vector_operand(
     )
 
 
-class NttDistributionPolicy(FttDistributionPolicy):
-    backend = "ntt"
-
-
-__all__ = ["FttDistributionPolicy", "NttDistributionPolicy", "lower_vectorization_contracts"]
+__all__ = ["FttDistributionPolicy", "lower_vectorization_contracts"]

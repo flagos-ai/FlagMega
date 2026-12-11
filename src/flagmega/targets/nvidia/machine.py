@@ -14,7 +14,6 @@ from functools import lru_cache
 from flagmega.ir import IRModule
 from flagmega.errors import IRVerificationError
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.targets.nvidia.capability import Sm90Capability, Sm89Capability
 from flagmega.targets.portable_triton_implementations import (
     portable_triton_implementation_model,
@@ -53,11 +52,9 @@ class NvidiaSm90Machine:
         *,
         topology: DeviceTopologyProfile | str | None = None,
         implementation_model=None,
-        backend: str = "ftt",
     ) -> None:
         self.capability = capability or Sm90Capability()
         self.topology = resolve_device_topology(topology, default=H800_SXM_132SM)
-        self._backend = backend
         if implementation_model is not None:
             verify_shared_workspaces(implementation_model)
         self._implementation_model = implementation_model
@@ -73,19 +70,8 @@ class NvidiaSm90Machine:
             packing_k_pack=2,
         )
 
-    def default_ntt_options(self) -> NttTargetOptions:
-        # These are an editable backend configuration selected for this
-        # machine profile, not constants embedded in any rule implementation.
-        return NttTargetOptions(
-            placements=(default_cooperative_placement(self.topology),),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
-        )
-
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or _sm90_implementation_model(self._backend)
+        return supplied or self._implementation_model or _sm90_implementation_model()
 
     def bufferization_options(self):
         return sm90_bufferization_options(self.capability)
@@ -194,7 +180,7 @@ class NvidiaSm90Machine:
 
 
 @lru_cache(maxsize=2)
-def _sm90_implementation_model(backend: str):
+def _sm90_implementation_model():
     from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.codegen.triton.candidates.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
     from flagmega.targets.nvidia.block_fp8 import (
@@ -213,7 +199,7 @@ def _sm90_implementation_model(backend: str):
     from flagmega.targets.nvidia.dense_matmul import (
         packed_mma_accumulator_implementations, packed_mma_norm_stats_implementations, ordered_mma_glu_implementations,
     )
-    base = portable_triton_implementation_model(include_standalone=True, backend=backend)
+    base = portable_triton_implementation_model()
     # These GEMV tiles fit an eight-warp consumer. Requiring sixteen warps
     # enlarges every consumer in a persistent pipeline, where fixed device
     # calls prevent register redistribution to its state-heavy stages.
@@ -312,9 +298,7 @@ class NvidiaSm89Machine(NvidiaSm90Machine):
         )
 
     def triton_implementation_model(self, supplied=None):
-        return supplied or self._implementation_model or portable_triton_implementation_model(
-            include_standalone=True, backend=self._backend,
-        )
+        return supplied or self._implementation_model or portable_triton_implementation_model()
 
 
 __all__ = ["NvidiaSm90Machine", "NvidiaSm89Machine"]

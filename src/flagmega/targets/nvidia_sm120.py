@@ -9,9 +9,7 @@ from typing import ClassVar
 from flagmega.ir import Placement
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
-from flagmega.targets.ftt import FttTarget
 from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.pyntt import PyNttTarget
 from flagmega.targets.topology import (
     DeviceTopologyProfile,
     RTX_5060TI_36SM,
@@ -24,6 +22,11 @@ from flagmega.targets.topology import (
 @dataclass(frozen=True)
 class Sm120Capability(Sm90Capability):
     compute_major: ClassVar[int] = 12
+    # The target declares its source-level option ABI for offline compilation.
+    # Runtime preparation checks the installed NVIDIA compiler separately.
+    supported_program_compile_options: ClassVar[frozenset[str]] = (
+        Sm90Capability.supported_program_compile_options | {"enable_static_shared"}
+    )
     schema: ClassVar[str] = "flagmega.nvidia-sm120-capability/v1"
     compute_capability: tuple[int, int] = (12, 0)
     max_threads_per_sm: int = 1536
@@ -43,13 +46,12 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
 
     def __init__(
         self, capability=None, *, topology: DeviceTopologyProfile | str | None = None,
-        implementation_model=None, backend: str = "ntt",
+        implementation_model=None,
     ):
         super().__init__(
             capability or Sm120Capability(),
             topology=resolve_device_topology(topology, default=RTX_5060TI_36SM),
             implementation_model=implementation_model,
-            backend=backend,
         )
 
     def triton_implementation_model(self, supplied=None):
@@ -96,37 +98,9 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
         )
 
 
-class NvidiaSm120TargetFtt(PyFttTarget):
+class NvidiaSm120Target(PyFttTarget):
     name = "nvidia-sm120"
     policy_version = "pyftt-nvidia-sm120/v1"
-    codegen_platform = "nvidia"
-    codegen_architecture = "sm120"
-
-    def __init__(
-        self, capability=None, *, topology: DeviceTopologyProfile | str | None = None, options=None, **policies,
-    ):
-        self._explicit_placement = options is not None
-        super().__init__(
-            NvidiaSm120Machine(capability, topology=topology, backend="ftt"),
-            target_name=self.name,
-            policy_version=self.policy_version,
-            options=options,
-            **policies,
-        )
-
-    def with_placement(self, placement: Placement) -> "NvidiaSm120TargetFtt":
-        """Reconfigure distribution before proposal, retaining installed kernels."""
-        if not isinstance(placement, Placement):
-            raise TypeError("placement must be a Placement")
-        return _reconfigure_nvidia_target(self, self.machine.topology, placement=placement)
-
-    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm120TargetFtt":
-        return _reconfigure_nvidia_target(self, topology)
-
-
-class NvidiaSm120Target(PyNttTarget):
-    name = "nvidia-sm120"
-    policy_version = "pyntt-nvidia-sm120/v1"
     codegen_platform = "nvidia"
     codegen_architecture = "sm120"
 
@@ -186,6 +160,11 @@ class NvidiaSm120Target(PyNttTarget):
             target.tir_selection_policy = TritonTirSelectionPolicy(self.machine.annotate_workspaces, registry)
         return target
 
+    def register_iq4_q8_preparation_passes(self, registry) -> None:
+        super().register_iq4_q8_preparation_passes(registry)
+        if getattr(self, "enable_iq4_q8_preparation", False):
+            registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
+
     def register_auto_distributed_candidate_providers(self, registry):
         from flagmega.codegen.triton.iq4_q8_warp_row_renderer import register_distribution
         from flagmega.ir.ops.math._iq4_q8 import OPS
@@ -216,7 +195,7 @@ class NvidiaSm120Target(PyNttTarget):
     def launch_geometry_candidates(self, module, node, candidates, default_candidate):
         from flagmega.codegen.triton.iq4_q8_warp_row_renderer import launch_geometries
 
-        return (*FttTarget.launch_geometry_candidates(self, module, node, candidates, default_candidate),
+        return (*super().launch_geometry_candidates(module, node, candidates, default_candidate),
                 *(geometry for candidate in candidates for geometry in launch_geometries(candidate)))
 
     def with_placement(self, placement: Placement) -> "NvidiaSm120Target":

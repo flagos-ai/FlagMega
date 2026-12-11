@@ -10,9 +10,7 @@ from flagmega.errors import IRSchemaError, CodegenError
 from flagmega.ir import Placement
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.pyntt import PyNttTarget
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 
 
 @dataclass(frozen=True)
@@ -267,15 +265,6 @@ class IluvatarBiV150Machine(NvidiaSm90Machine):
             or corex_triton_implementation_model(config=self.config)
         )
 
-    def default_ntt_options(self) -> NttTargetOptions:
-        return NttTargetOptions(
-            placements=(Placement((4, 4), "yx", "bb"),),
-            vector_lane_bytes=16,
-            vector_max_axes=1,
-            packing_vector_bytes=16,
-            packing_k_pack=2,
-        )
-
     def default_ftt_options(self) -> FttTargetOptions:
         return FttTargetOptions(
             placements=(Placement((4, 4), "yx", "bb"),),
@@ -339,7 +328,7 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
 
     def __init__(
         self, capability: IluvatarBiV150Capability | None = None, *,
-        options: FttTargetOptions | NttTargetOptions | None = None,
+        options: FttTargetOptions | None = None,
         config: IluvatarTargetConfig | None = None, triton_implementation_model=None, **kwargs,
     ):
         self._explicit_config = config is not None
@@ -347,25 +336,6 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
         machine = IluvatarBiV150Machine(capability, config=config, implementation_model=triton_implementation_model)
         super().__init__(machine, target_name=self.name, policy_version=self.policy_version,
                          options=options or machine.default_ftt_options(),
-                         triton_implementation_model=triton_implementation_model, **kwargs)
-
-
-class IluvatarBiV150TargetNtt(_IluvatarTargetConfiguration, PyNttTarget):
-    """FlagMega PyNTT target selecting COREX-compatible Triton kernels."""
-
-    name = "iluvatar-bi-v150"
-    policy_version = "pyntt-iluvatar-bi-v150/v1"
-
-    def __init__(
-        self, capability: IluvatarBiV150Capability | None = None, *,
-        options: NttTargetOptions | None = None,
-        config: IluvatarTargetConfig | None = None, triton_implementation_model=None, **kwargs,
-    ):
-        self._explicit_config = config is not None
-        self._explicit_implementation_model = triton_implementation_model is not None
-        machine = IluvatarBiV150Machine(capability, config=config, implementation_model=triton_implementation_model)
-        super().__init__(machine, target_name=self.name, policy_version=self.policy_version,
-                         options=options or machine.default_ntt_options(),
                          triton_implementation_model=triton_implementation_model, **kwargs)
 
 

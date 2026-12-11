@@ -3,7 +3,6 @@
 """Composable stage registry and built-in FlagMega pipeline."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from dataclasses import dataclass, replace
 from typing import Callable
@@ -64,8 +63,6 @@ from flagmega.passes.tir import (
 )
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
-from flagmega.rules.ftt.decompose_paged_attention import decompose_paged_attention_rule as _ftt_decompose_paged_attention_rule, paged_attention_split_plan as _ftt_paged_attention_split_plan, paged_attention_work as _ftt_paged_attention_work
-from flagmega.rules.ntt.decompose_paged_attention import decompose_paged_attention_rule as _ntt_decompose_paged_attention_rule, paged_attention_split_plan as _ntt_paged_attention_split_plan, paged_attention_work as _ntt_paged_attention_work
 from flagmega.rules.ftt.decompose_paged_attention import (
     decompose_paged_attention_rule,
     paged_attention_split_plan,
@@ -225,9 +222,6 @@ def _decompose_paged_attention(module: IRModule, target: Target) -> IRModule:
     # The split count is a property of the attention work (context geometry and
     # the GQA group), not of the mesh shape; the mesh only says which split
     # counts are expressible.
-    decompose_paged_attention_rule = _ntt_decompose_paged_attention_rule if backend_for(module) == "ntt" else _ftt_decompose_paged_attention_rule
-    paged_attention_split_plan = _ntt_paged_attention_split_plan if backend_for(module) == "ntt" else _ftt_paged_attention_split_plan
-    paged_attention_work = _ntt_paged_attention_work if backend_for(module) == "ntt" else _ftt_paged_attention_work
     work = paged_attention_work(module)
     if work is None:
         # No paged attention in this module, so there is no attention work to
@@ -363,7 +357,7 @@ def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:
     from flagmega.passes.routed_bank_gate_up import fuse_routed_bank_gate_up
 
     catalog = getattr(target, "triton_implementation_model", None)
-    if (backend_for(module, target=target) == "ftt"
+    if (target.codegen_architecture == "sm90"
             and getattr(target, "codegen_backend", None) in (None, "triton")
             and catalog is not None):
         catalog = catalog() if callable(catalog) else catalog

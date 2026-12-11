@@ -118,42 +118,6 @@ class TransportRowLaunchRecipe(TaskLaunchRecipe):
 
 
 @dataclass(frozen=True)
-class StagingRowLaunchRecipe(TaskLaunchRecipe):
-    capacity: int = 2
-    transport_kind: str = 'cp_async'
-    register_budget: int = 56
-    token_rows: int = 2
-
-    def __post_init__(self):
-        super().__post_init__()
-        if ((self.work_size, self.tile_size) != (17408, 1)
-                or self.max_ctas not in (432, 2176)
-                or self.ctas_per_sm != (self.max_ctas + 35) // 36
-                or self.program_kind is not KernelProgramKind.PERSISTENT
-                or type(self.capacity) is not int or self.capacity not in (2, 3, 4)
-                or self.transport_kind not in ('tma', 'cp_async')
-                or type(self.register_budget) is not int or self.register_budget not in (56, 64, 80, 104)
-                or type(self.token_rows) is not int or self.token_rows != 2):
-            raise IRSchemaError('R046 staging requires its exact shape, token, ring and register recipe')
-
-    def to_data(self):
-        return {**super().to_data(), 'schema': 'flagmega.r046-glu-staging-row/v1',
-                'identity': 'r046_glu_staging_v1', 'capacity': self.capacity,
-                'transport_kind': self.transport_kind, 'register_budget': self.register_budget,
-                'token_rows': self.token_rows, 'payload_bytes_per_bank': 2720,
-                'stage_bytes': 5632, 'weight_staging': True}
-
-    @classmethod
-    def from_data(cls, data):
-        value = cls(data['work_size'], data['tile_size'], data['program_kind'],
-                    data['max_ctas'], data['ctas_per_sm'], data['capacity'],
-                    data['transport_kind'], data['register_budget'], data['token_rows'])
-        if dict(data) != value.to_data():
-            raise IRSchemaError('R046 staging mapping keys or payload mismatch')
-        return value
-
-
-@dataclass(frozen=True)
 class OccupancyStagingRowLaunchRecipe(TaskLaunchRecipe):
     capacity: int = 2
     transport_kind: str = 'cp_async'
@@ -273,139 +237,8 @@ class OccupancyStagingRowLaunchRecipe(TaskLaunchRecipe):
         return value
 
 
-@dataclass(frozen=True)
-class ConsumerPrefetchRowLaunchRecipe(TaskLaunchRecipe):
-    prefetch_distance: int = 2
-    register_budget: int = 56
-    token_rows: int = 2
-    cta_warps: int = 4
-
-    def __post_init__(self):
-        super().__post_init__()
-        if ((self.work_size, self.tile_size) != (17408, 1)
-                or self.max_ctas not in (432, 1088, 2176)
-                or self.ctas_per_sm != (self.max_ctas + 35) // 36
-                or self.program_kind is not KernelProgramKind.PERSISTENT
-                or type(self.prefetch_distance) is not int or self.prefetch_distance not in (1, 2, 4, 8)
-                or type(self.register_budget) is not int or self.register_budget not in (40, 48, 56, 64)
-                or type(self.cta_warps) is not int or self.cta_warps not in (4, 8)
-                or type(self.token_rows) is not int or self.token_rows != 2):
-            raise IRSchemaError('R049 requires its exact consumer, prefetch and register recipe')
-
-    def to_data(self):
-        return {**super().to_data(), 'schema': 'flagmega.r049-glu-consumer-prefetch-row/v1',
-                'identity': 'r049_glu_consumer_prefetch_v1', 'prefetch_distance': self.prefetch_distance,
-                'register_budget': self.register_budget, 'token_rows': self.token_rows,
-                'cta_warps': self.cta_warps, 'consumer_warps': self.cta_warps, 'producer_warps': 0,
-                'preferred_shared_carveout_percent': 100,
-                'partial_sync': 'named-physical-CTA-count', 'weight_staging': False}
-
-    @classmethod
-    def from_data(cls, data):
-        value = cls(data['work_size'], data['tile_size'], data['program_kind'],
-                    data['max_ctas'], data['ctas_per_sm'], data['prefetch_distance'],
-                    data['register_budget'], data['token_rows'], data['cta_warps'])
-        if dict(data) != value.to_data():
-            raise IRSchemaError('R049 mapping keys or payload mismatch')
-        return value
-
-
-@dataclass(frozen=True)
-class ProjectionConsumerPrefetchLaunchRecipe(TaskLaunchRecipe):
-    prefetch_distance: int = 1
-    register_budget: int = 64
-    token_rows: int = 2
-    cta_warps: int = 4
-    qualification: str = 'mlp_down'
-    columns: int = 1
-
-    def __post_init__(self):
-        super().__post_init__()
-        q = STATIC_PREFETCH_QUALIFICATIONS.get(self.qualification)
-        if (self.qualification not in ('mlp_down', 'in_proj_qkv', 'in_proj_z', 'out_proj')
-                or type(self.columns) is not int or self.columns not in (1, 4 if self.qualification=='mlp_down' else 2)
-                or (self.work_size, self.tile_size) != (q[1], self.columns)
-                or self.max_ctas not in (432, q[1]//8, q[1]//4, q[1]//2,
-                                         q[1]//(8*self.columns),q[1]//(4*self.columns),q[1]//(2*self.columns),
-                                         288,576,864,1152,1728,2304,q[1]//self.columns)
-                or self.ctas_per_sm != (self.max_ctas+35)//36
-                or self.max_ctas > self.work_size//self.columns
-                or self.program_kind is not KernelProgramKind.PERSISTENT
-                or type(self.prefetch_distance) is not int or self.prefetch_distance not in (1,2,4)
-                or type(self.register_budget) is not int or self.register_budget not in (40,48,56,64)
-                or type(self.cta_warps) is not int or self.cta_warps not in (4,8)
-                or type(self.token_rows) is not int or not 2 <= self.token_rows <= 5):
-            raise IRSchemaError('R050 requires its exact projection consumer recipe')
-
-    def to_data(self):
-        return {**super().to_data(), 'schema':'flagmega.r050-projection-consumer-prefetch-row/v1',
-                'identity':'r050_projection_consumer_prefetch_v1','qualification':self.qualification,'columns':self.columns,
-                'prefetch_distance':self.prefetch_distance,'register_budget':self.register_budget,
-                'token_rows':self.token_rows,'cta_warps':self.cta_warps,
-                'consumer_warps':self.cta_warps,'producer_warps':0,
-                'partial_sync':'named-physical-CTA-count','weight_staging':False}
-
-    @classmethod
-    def from_data(cls,data):
-        value=cls(data['work_size'],data['tile_size'],data['program_kind'],
-                  data['max_ctas'],data['ctas_per_sm'],data['prefetch_distance'],
-                  data['register_budget'],data['token_rows'],data['cta_warps'],data['qualification'],data['columns'])
-        if dict(data)!=value.to_data():
-            raise IRSchemaError('R050 mapping keys or payload mismatch')
-        return value
-
-
-@dataclass(frozen=True)
-class LargerTileStagingRowLaunchRecipe(TaskLaunchRecipe):
-    capacity: int = 2
-    register_budget: int = 56
-    token_rows: int = 2
-    cta_warps: int = 4
-    columns: int = 2
-
-    def __post_init__(self):
-        super().__post_init__()
-        if ((self.work_size, self.tile_size) != (17408, 1)
-                or self.max_ctas not in (144, 432, 2176)
-                or self.ctas_per_sm != (self.max_ctas + 35) // 36
-                or self.program_kind is not KernelProgramKind.PERSISTENT
-                or type(self.capacity) is not int or self.capacity not in (1, 2, 3, 4)
-                or type(self.register_budget) is not int or self.register_budget not in (48, 56, 64)
-                or type(self.cta_warps) is not int or self.cta_warps not in (2, 4, 8)
-                or type(self.columns) is not int or self.columns not in (2, 4, 8, 16)
-                or type(self.token_rows) is not int or self.token_rows != 2):
-            raise IRSchemaError('R048 requires its exact tile, CTA, ring and register recipe')
-
-    def to_data(self):
-        return {**super().to_data(), 'schema': 'flagmega.r048-glu-larger-tile-row/v1',
-                'identity': 'r048_glu_larger_tiles_v1', 'capacity': self.capacity,
-                'transport_kind': 'cp_async', 'register_budget': self.register_budget,
-                'token_rows': self.token_rows, 'cta_warps': self.cta_warps,
-                'consumer_warps': self.cta_warps, 'columns': self.columns,
-                'preferred_shared_carveout_percent': 100,
-                'partial_sync': 'named-physical-CTA-count',
-                'payload_bytes_per_bank': self.columns * 2720,
-                'stage_bytes': 2 * self.columns * 2720,
-                'physical_stage_bytes': 2 * self.columns * 2816,
-                'physical_stages': 4 if self.capacity == 3 else self.capacity,
-                'weight_staging': True}
-
-    @classmethod
-    def from_data(cls, data):
-        value = cls(data['work_size'], data['tile_size'], data['program_kind'],
-                    data['max_ctas'], data['ctas_per_sm'], data['capacity'],
-                    data['register_budget'], data['token_rows'], data['cta_warps'], data['columns'])
-        if dict(data) != value.to_data():
-            raise IRSchemaError('R048 mapping keys or payload mismatch')
-        return value
-
-
 LEGACY_LAUNCH_RECIPES = {
-    'flagmega.r050-projection-consumer-prefetch-row/v1': ProjectionConsumerPrefetchLaunchRecipe,
-    'flagmega.r049-glu-consumer-prefetch-row/v1': ConsumerPrefetchRowLaunchRecipe,
-    'flagmega.r048-glu-larger-tile-row/v1': LargerTileStagingRowLaunchRecipe,
     'flagmega.r047-glu-occupancy-row/v1': OccupancyStagingRowLaunchRecipe,
-    'flagmega.r046-glu-staging-row/v1': StagingRowLaunchRecipe,
     'flagmega.r038-global-prefetch-row/v1': StaticGlobalPrefetchLaunchRecipe,
     'flagmega.r006-glu-transport-row/v1': TransportRowLaunchRecipe,
     PERSISTENT_ROW_SCHEMA: PersistentRowLaunchRecipe,
@@ -414,18 +247,6 @@ LEGACY_LAUNCH_RECIPES = {
 
 # Compatibility source paths that still carry experiment identifiers.
 LEGACY_EXPERIMENT_SOURCE_PATHS = frozenset({
-    "src/flagmega/codegen/triton/iq4_q8_r031_transport_renderer.py",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_column_v4.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_column_v6.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_contract_v3.py",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_contract_v4.py",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_helpers_v4.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_model_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_model_v2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_norm_v6.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_reference_v4.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r017_split4lut.py.jinja",
-    "src/flagmega/codegen/triton/kernels/gdn_recurrent/r031_model_r017.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/_r047_accumulate_pair.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/_r047_fixed_columns.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/_r047_multiwarp.py.jinja",
@@ -435,43 +256,12 @@ LEGACY_EXPERIMENT_SOURCE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r006_glu_transport_t1.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r006_glu_transport_t2.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r006_glu_transport_t3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r038_glu_global_prefetch_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r041_glu_transport_t3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r041_glu_transport_t3_compact.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r046_glu_staging_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r047_glu_occupancy_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r047_glu_occupancy_ws_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r048_glu_larger_tiles_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_glu/r049_glu_consumer_prefetch_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_interleaved/q8_r003_v2.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_interleaved/q8_r006_consumer_barrier_v3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_interleaved/r038_glu_global_prefetch_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_projection/q8_r003_v2.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
     "src/flagmega/codegen/triton/kernels/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_projection/r038_glu_global_prefetch_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_projection/r040_down_pair_columns_v1.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_projection/r050_existing_columns.py.jinja",
-    "src/flagmega/codegen/triton/kernels/iq4_q8_projection/r050_projection_consumer_prefetch_v1.py.jinja",
     "src/flagmega/codegen/triton/kernels/q8_1_prepare/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/kernels/q8_1_prepare/r040_q8_prepare_rows_v1.py.jinja",
-    "src/flagmega/codegen/triton/r004_native_model.py",
-    "src/flagmega/rules/ntt/r004_column_phase_bindings.py",
-    "src/flagmega/rules/ntt/r004_column_phase_bindings_v6.py",
-    "src/flagmega/rules/ntt/r004_gdn_phase_bindings.py",
-    "src/flagmega/rules/ntt/r004_model_policy.py",
-    "src/flagmega/rules/ntt/r004_model_policy_v6.py",
-    "src/flagmega/rules/ntt/r004_native_model.py",
-    "src/flagmega/rules/ntt/r017_split4lut_bindings.py",
-    "src/flagmega/rules/ntt/r031_model_policy.py",
-    "src/flagmega/runtime/r004_native_model.py",
-    "src/flagmega/runtime/r004_phase_pool.py",
 })
-
-
-
-def verify_legacy_module_metadata(module):
-    if "r004_native_model_request" in module.metadata:
-        from flagmega.rules.ntt.r004_native_model import native_model_request
-
-        native_model_request(module)

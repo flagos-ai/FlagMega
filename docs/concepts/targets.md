@@ -135,7 +135,7 @@ a correctness result, not a cross-backend performance claim.
 A new target normally means:
 
 1. A machine/capability description.
-2. A `PyFttTarget` or `PyNttTarget` subclass with `name`, `policy_version`, and codegen
+2. A `PyFttTarget` subclass with `name`, `policy_version`, and codegen
    platform/architecture.
 3. Policy objects for distribution, vectorization, packing, selection, bufferization, and
    TIR.

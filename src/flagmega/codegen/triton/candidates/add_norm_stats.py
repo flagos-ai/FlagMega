@@ -3,13 +3,11 @@
 """Target-neutral candidates for partial materialization plus NormStats."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from math import prod
 
 from flagmega.ir import DistributedType, Node, ReduceOp, SBPBroadCast, TupleType
-from flagmega.ir.ops.ntt.add_norm_stats import can_materialize_sum_partial as ntt_can_materialize_sum_partial
-from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial as ftt_can_materialize_sum_partial
+from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial
 from flagmega.codegen.triton.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
@@ -26,7 +24,7 @@ class AddNormStatsCandidateProvider:
     the concrete tile, launch requirements, and implementation template.
     """
 
-    op_names = frozenset({"ftt.add_norm_stats", 'ntt.add_norm_stats'})
+    op_names = frozenset({"ftt.add_norm_stats"})
 
     def propose(
         self,
@@ -40,7 +38,7 @@ class AddNormStatsCandidateProvider:
         source_type = context.module.node_map[node.inputs[0]].type
         addend_type = context.module.node_map[node.inputs[1]].type
         value_type, stats_type = node.type.fields
-        if addend_type != value_type or not (ntt_can_materialize_sum_partial if node.op.startswith("ntt.") else ftt_can_materialize_sum_partial)(
+        if addend_type != value_type or not can_materialize_sum_partial(
             source_type, value_type
         ):
             return None

@@ -22,7 +22,6 @@ from flagmega.ir.model import (
     TensorType,
     TupleType,
     logical_type,
-    tensor_type,
 )
 from flagmega.ir.ops.core import ParameterInfo, get_definition
 from flagmega.ir.tir import (
@@ -65,17 +64,6 @@ def materialize_kernel_definitions(module: IRModule, *, module_kind: str = "trit
             nodes.append(node)
             continue
         function, identity = _kernel_definition(node, module, module_kind=module_kind)
-        if function.dispatch.parameters.get("variant") in ("r004_reference_v4", "r004_column_v4", "r004_column_v6", 'r017_w1', 'r017_w2', 'r017_w4', 'r017_w8', 'r017_w16', 'r017_w32', 'r017_w64', 'r017_split', 'r017_split4', 'r017_split8', 'r017_split4lut'):
-            # One coarse call retains the tuple/state effect. Named native
-            # definitions are contracts; the package projects the 12-entry conditional registry.
-            for phase_definition in r004_phase_definitions(function):
-                previous = next((f for f in result_functions
-                                 if f.name == phase_definition.name), None)
-                if previous is not None and previous != phase_definition:
-                    raise IRVerificationError("Conflicting frozen r004 phase definition.")
-                if previous is None:
-                    result_functions.append(phase_definition)
-                    occupied.add(phase_definition.name)
         existing = identities.get(identity)
         if existing is None:
             name = function.name
@@ -144,15 +132,14 @@ def _native_formal_alignment(node, name):
             return 4
     if params.get("variant") in ("lm_head_warp_row_v1", "lm_head_warp_row_m_v1") and name == "weight":
         return 16
-    if node.attrs.get('parameters', {}).get('variant') in ('q8_r006_consumer_barrier_v3','r038_glu_global_prefetch_v1','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3') and name in ('weight','gate_weight','up_weight'):
+    if node.attrs.get('parameters', {}).get('variant') in ('q8_r006_consumer_barrier_v3','r006_glu_persistent_v1','r006_glu_transport_t1','r006_glu_transport_t2','r006_glu_transport_t3') and name in ('weight','gate_weight','up_weight'):
         return 16
-    if node.attrs.get("parameters", {}).get("variant") in ("r046_glu_staging_v1", "r047_glu_occupancy_v1", "r048_glu_larger_tiles_v1", "iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1") and name in ("gate_weight", "up_weight"):
+    if node.attrs.get("parameters", {}).get("variant") in ("r047_glu_occupancy_v1", "iq4_q8_glu_wpr_v1", "iq4_q8_glu_wpr_m_v1") and name in ("gate_weight", "up_weight"):
         return 16
     from flagmega.codegen.triton.iq4_q8_mlp_down_renderer import DOWN, DOWN_MULTIROW
     if params.get("variant") in (DOWN, DOWN_MULTIROW) and name == "weight":
         return 8
     return parameter_alignments(OPS[op],node.attrs["semantic_attrs"])[name]
-
 
 
 def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "triton") -> tuple[KernelDefinition, str]:
@@ -244,35 +231,6 @@ def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "trit
     if definition.op_name == "nn.qsa_indexer":
         state_type = module.node_map[definition.state.read(node.inputs)].type
         workspaces += definition.rank_workspace(state_type, node.attrs["semantic_attrs"])
-    if kernel_parameters.get("variant") in ("r004_reference_v4", "r004_column_v4", "r004_column_v6", 'r017_w1', 'r017_w2', 'r017_w4', 'r017_w8', 'r017_w16', 'r017_w32', 'r017_w64', 'r017_split', 'r017_split4', 'r017_split8', 'r017_split4lut'):
-        from flagmega.rules.ntt.r004_gdn_phase_bindings import (
-            standalone_request, validate_phase_plan,
-        )
-        from flagmega.rules.ntt.r004_native_model import native_model_request
-        model_contract = native_model_request(module)
-        if model_contract is not None:
-            if module_kind != "triton" or kernel_parameters.get("variant") != model_contract["implementation"].rsplit(".",1)[-1]:
-                raise IRVerificationError("Native model GDN only supports the qualified Triton column path.")
-            kernel_parameters["native_model_contract"] = model_contract
-        elif module_kind != "triton" or standalone_request(module) is None:
-            raise IRVerificationError("r004 reference is standalone Triton only.")
-        plan = validate_phase_plan(node.attrs["semantic_attrs"].get("phase_plan"))
-        if node.attrs.get("candidate") != plan["implementation"]:
-            raise IRVerificationError("r004 phase plan/provider identity mismatch.")
-        kernel_parameters["phase_plan"] = plan
-        # One backing arena keeps exact signed offsets. Its ten typed F32
-        # views/spans/lifetimes live in phase_plan and native definitions.
-        expected_workspaces = (WorkspaceRequirement(
-            "phase_pool", tensor_type("uint8", (plan["pool"]["nbytes"],)),
-            memory_space="workspace", alignment=256),)
-        # The generic GDN target attachment predates the phase provider and
-        # requests core_scratch for every variant. Replace only that known
-        # requirement under this explicit versioned standalone contract.
-        legacy_scratch = (WorkspaceRequirement(
-            "core_scratch", tensor_type("float32", (48, 128)), alignment=128),)
-        if workspaces and workspaces not in (expected_workspaces, legacy_scratch):
-            raise IRVerificationError("r004 typed phase workspaces differ from v4.")
-        workspaces = expected_workspaces
     common_dispatch = {
         "semantic_op": str(node.attrs["semantic_op"]),
         "arguments": parameter_names,
@@ -365,92 +323,6 @@ def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "trit
         attrs={},
     )
     return function, identity
-
-
-def r004_phase_definitions(coarse: KernelDefinition) -> tuple[KernelDefinition, ...]:
-    """Materialize exact native contracts from a selected coarse phase plan.
-
-    No graph partitioning or synthetic generic kernel ops: each definition
-    records its own pool/root effects and the frozen native positional ABI.
-    """
-    from flagmega.rules.ntt.r004_gdn_phase_bindings import (
-        phase_writer_proof, validate_phase_plan,
-    )
-    plan = validate_phase_plan(coarse.dispatch.parameters.get("phase_plan"))
-    if coarse.dispatch.candidate != plan["implementation"]:
-        raise IRVerificationError("r004 native definition has the wrong provider.")
-    from flagmega.codegen.triton.kernels.gdn_recurrent.r004_contract_v4 import native_arguments
-    NATIVE_ARGUMENTS = native_arguments(plan)
-    views = {v["byte_offset"]: v for v in plan["pool"]["views"]}
-    definitions = []
-    for entry in plan["entries"]:
-        phase = entry["phase"]
-        model_contract = coarse.dispatch.parameters.get("native_model_contract")
-        if model_contract is not None:
-            from flagmega.rules.ntt.r004_native_model import model_phase_symbol
-            symbol = model_phase_symbol(phase, model_contract)
-            dependencies = [model_phase_symbol(plan['entries'][i]['phase'], model_contract)
-                            for i in range(len(plan['entries']))
-                            if plan['entries'][i]['symbol'] in entry['depends_on']]
-        else:
-            symbol, dependencies = entry['symbol'], entry['depends_on']
-        parameters, reads, writes, effects = [], [], [], []
-        for i, binding in enumerate(entry["argument_bindings"]):
-            descriptor = (views[binding["byte_offset"]] if binding["kind"] == "pointer"
-                          else plan["roots"][binding["source"]])
-            if model_contract is not None and binding['source'] == 3:
-                descriptor = {**descriptor, 'shape':model_contract['native_state_shape'],
-                              'nbytes':model_contract['native_state_nbytes']}
-            name = NATIVE_ARGUMENTS[phase][i]
-            is_write = (descriptor.get("writer") == phase
-                        or (phase in ("core", "clear") and binding["source"] == 3)
-                        or (phase == "y" and binding["source"] == 5))
-            is_read = not is_write or (binding['source']==3 and (phase=='clear' or plan['module'] in ('r004_T_full_p5_v4', 'r004_T_full_p5_v6', 'r017_T_full_p5_w1', 'r017_T_full_p5_w2', 'r017_T_full_p5_w4', 'r017_T_full_p5_w8', 'r017_T_full_p5_w16', 'r017_T_full_p5_w32', 'r017_T_full_p5_w64', 'r017_T_full_p5_split', 'r017_T_full_p5_split4', 'r017_T_full_p5_split8', 'r017_T_full_p5_split4lut') and phase=='core'))
-            # ParameterRole describes the canonical logical TIR ABI;
-            # memory_effects separately describe physical reads/writes.
-            # The explicit native_parameter_order below restores the frozen
-            # native positions without weakening PrimFunction ordering.
-            role = PrimParameterRole.OUTPUT if is_write else PrimParameterRole.INPUT
-            parameters.append(PrimParameter(name, tensor_type(descriptor["dtype"], descriptor["shape"]), role))
-            access = (MemoryEffect.READ_WRITE if is_read and is_write
-                      else MemoryEffect.WRITE if is_write else MemoryEffect.READ)
-            effects.append((name, access))
-            if is_read: reads.append(name)
-            if is_write: writes.append(name)
-        native_order = tuple(p.name for p in parameters)
-        parameters = [p for p in parameters if p.role == PrimParameterRole.INPUT] + [
-            p for p in parameters if p.role == PrimParameterRole.OUTPUT]
-        # A coarse distributed signature has nine semantic inputs. It cannot
-        # describe a native phase's three/two/eight pointer positions; phase
-        # placement belongs to its own execution mesh and scalar writer proof.
-        selected = {**{k: v for k, v in coarse.dispatch.parameters.items() if k != "distribution"}, "r004_phase": phase,
-                    "phase_plan": plan, "program_grid": entry["grid"],
-                    "program_owner_mapping": "x-fast"}
-        dispatch = KernelDispatch(
-            semantic_op=coarse.dispatch.semantic_op,
-            candidate=plan["implementation"], parameters=selected,
-            facts={"internal_grid_barriers": 0, "scalar_writer_proof": phase_writer_proof(phase, plan)},
-            arguments=tuple(p.name for p in parameters if p.role != PrimParameterRole.OUTPUT),
-            outputs=tuple(p.name for p in parameters if p.role == PrimParameterRole.OUTPUT),
-            semantic_attrs=coarse.dispatch.semantic_attrs,
-            reads=tuple(reads), writes=tuple(writes), memory_effects=tuple(effects),
-            effect_kind=coarse.dispatch.effect_kind if phase in ("core", "clear") else "pure",
-            effect_resource=coarse.dispatch.effect_resource if phase in ("core", "clear") else None,
-        )
-        definitions.append(KernelDefinition(
-            name=symbol, module_kind="triton", parameters=tuple(parameters), dispatch=dispatch,
-            results=Return(tuple(ReturnBinding(ValueRef(p.name, p.type), p.name)
-                                 for p in parameters if p.role == PrimParameterRole.OUTPUT)),
-            attrs={"execution_mesh": entry["execution_mesh"], "kernel_program_kind": "ordinary",
-                   "kernel_num_warps": entry["num_warps"], "kernel_maxnreg": 80,
-                   "kernel_enable_static_shared": entry["enable_static_shared"],
-                   "native_parameter_order": list(native_order),
-                   "argument_bindings": entry["argument_bindings"],
-                   "dynamic_argument_indices": entry["dynamic_argument_indices"],
-                   "depends_on": dependencies, "phase_pool": plan["pool"],
-                   **({"native_model_contract": model_contract} if model_contract is not None else {})},
-        ))
-    return tuple(definitions)
 
 
 def _parameter_role(effect: MemoryEffect, value_type) -> PrimParameterRole:

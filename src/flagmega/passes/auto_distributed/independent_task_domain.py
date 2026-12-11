@@ -145,8 +145,7 @@ def _select_row_tasks(node, module, implementations, topology, cost_model, sm_wa
 
 
 _QSA_EPILOGUES = ELEMENTWISE_OP_NAMES | {
-    "nn.norm_stats", "nn.norm_apply", "nn.rope", "ftt.vectorized_rope", "ntt.vectorized_rope",
-    "tensors.reshape", "tensors.cast", "tensors.pack", "tensors.unpack", "tensors.bitcast",
+    "nn.norm_stats", "nn.norm_apply", "nn.rope", "ftt.vectorized_rope", "tensors.reshape", "tensors.cast", "tensors.pack", "tensors.unpack", "tensors.bitcast",
     "builtin.get_item", "builtin.tuple",
 }
 

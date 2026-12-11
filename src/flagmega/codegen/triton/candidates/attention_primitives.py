@@ -35,7 +35,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.dsa_paged_attention",
         "nn.dsa_paged_attention_gated",
         "nn.rms_norm_rope",
-        "ftt.vectorized_rope", 'ntt.vectorized_rope'})
+        "ftt.vectorized_rope"})
 
     def propose(
         self,

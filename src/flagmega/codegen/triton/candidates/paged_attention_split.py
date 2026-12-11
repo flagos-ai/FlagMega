@@ -15,7 +15,7 @@ class PagedAttentionSplitSemanticTIRCandidateProvider:
     op_names = frozenset({
         "ftt.paged_attention_partial",
         "ftt.paged_attention_combine",
-        "ftt.paged_attention_gated_combine", 'ntt.paged_attention_combine', 'ntt.paged_attention_gated_combine', 'ntt.paged_attention_partial'})
+        "ftt.paged_attention_gated_combine"})
 
     def propose(
         self,

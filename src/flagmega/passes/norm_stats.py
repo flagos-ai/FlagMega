@@ -3,7 +3,6 @@
 """Post-distribution normalization graph transformations."""
 
 from __future__ import annotations
-from flagmega.ir.backend import backend_for
 
 from dataclasses import replace
 
@@ -14,8 +13,6 @@ from flagmega.rules.neutral import (
     fold_bind_norm_stats_rule,
     fuse_norm_stats_apply_rule,
 )
-from flagmega.rules.ftt import lower_add_norm_stats_rule as _ftt_lower_add_norm_stats_rule
-from flagmega.rules.ntt import lower_add_norm_stats_rule as _ntt_lower_add_norm_stats_rule
 from flagmega.rules.ftt import lower_add_norm_stats_rule
 
 
@@ -55,7 +52,6 @@ def fuse_norm_stats_apply(module: IRModule) -> IRModule:
 def lower_add_norm_stats(module: IRModule) -> IRModule:
     """Fuse a private logical MatMul into its explicit value/stats combine."""
 
-    lower_add_norm_stats_rule = _ntt_lower_add_norm_stats_rule if backend_for(module) == "ntt" else _ftt_lower_add_norm_stats_rule
     return DataflowPass(
         "LowerAddNormStats",
         (lower_add_norm_stats_rule(),),

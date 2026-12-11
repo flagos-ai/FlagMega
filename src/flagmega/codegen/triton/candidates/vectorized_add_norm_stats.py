@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Explicit candidates for vectorized residual/local16 statistics."""
-from flagmega.ir.backend import backend_for
 from dataclasses import replace
 from math import prod
 
@@ -9,8 +8,6 @@ from flagmega.ir import DistributedType, DType, TupleType, VectorType
 from flagmega.ir.distributed_type import local_tensor_type
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import has_partial_type
-from flagmega.ir.ops.ftt.vectorized_add_norm_stats import LOCAL16_ORDER as _ftt_LOCAL16_ORDER, VectorizedAddNormStats as _ftt_VectorizedAddNormStats, binary_attrs as _ftt_binary_attrs
-from flagmega.ir.ops.ntt.vectorized_add_norm_stats import LOCAL16_ORDER as _ntt_LOCAL16_ORDER, VectorizedAddNormStats as _ntt_VectorizedAddNormStats, binary_attrs as _ntt_binary_attrs
 from flagmega.ir.ops.ftt.vectorized_add_norm_stats import LOCAL16_ORDER, VectorizedAddNormStats, binary_attrs
 from flagmega.codegen.triton.fusion import require_fusion
 from flagmega.codegen.triton.vectorization import configured_vector_schedule, vectorization_contract
@@ -21,9 +18,6 @@ class VectorizedAddNormStatsCandidateProvider:
     op_names = frozenset({VectorizedAddNormStats.op_name})
 
     def propose(self, node, context):
-        LOCAL16_ORDER = _ntt_LOCAL16_ORDER if backend_for(context.module, node) == "ntt" else _ftt_LOCAL16_ORDER
-        VectorizedAddNormStats = _ntt_VectorizedAddNormStats if backend_for(context.module, node) == "ntt" else _ftt_VectorizedAddNormStats
-        binary_attrs = _ntt_binary_attrs if backend_for(context.module, node) == "ntt" else _ftt_binary_attrs
         inputs = tuple(context.module.node_map[k] for k in node.inputs)
         if (not isinstance(node.type, TupleType) or len(node.type.fields) != 2
                 or node.attrs.get("post_ops") or node.attrs.get("local_reduction_order") != LOCAL16_ORDER

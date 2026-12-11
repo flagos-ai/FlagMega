@@ -330,7 +330,7 @@ class CompositeModelState:
         }
 
 
-class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeModule):
+class GeneratedTirCallGraphModule(RuntimeModule):
     """Model-neutral runtime for the flattened bufferized-TIR entry ABI."""
 
     def __init__(self, artifact: Path, manifest: dict[str, object], ir_module, kernel) -> None:
@@ -353,7 +353,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         if not isinstance(binding, Mapping):
             raise ArtifactError("TIR call-graph artifact has no runtime binding.")
         self.runtime_binding = binding
-        legacy_residency.initialize_phase_binding(self, binding)
         self.buffer_plan = verify_buffer_plan(ir_module)
         self._expert_bank = self.buffer_plan.expert_bank if ir_module.metadata.get("expert_bank") is not None else None
         if self._expert_bank is not None:
@@ -365,7 +364,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                     or self.codegen.get("kernel_program_schema") not in {
                         "flagmega.kernel-programs/v4-functions", "flagmega.kernel-programs/v7-mesh-dag"
                     }
-                    or self._phase_binding or self.codegen.get("distributed_device_dptr")
+                    or self.codegen.get("distributed_device_dptr")
                     or self.codegen.get("device_window_storage") is not None):
                 raise ArtifactError("Expert bank requires its verified single-device function program ABI.")
             self._bank_lock = RLock()
@@ -406,7 +405,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         arguments = tuple(binding.get("arguments", ()))
         pools = tuple(binding.get("pools", ()))
         signature = tuple(str(value) for value in binding.get("signature", ()))
-        ordered = sorted((*arguments,*pools),key=lambda value:value['root_index']) if self._phase_binding else (*arguments,*pools)
+        ordered = (*arguments, *pools)
         expected = tuple(str(value["name"]) for value in ordered)
         if signature != expected:
             raise ArtifactError(
@@ -473,7 +472,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
             if str(spec["source"]) in external_names
         )
         expected_dynamic = (
-            *(binding["root_dynamic_indices"] if self._phase_binding else range(len(arguments))),
+            *range(len(arguments)),
             *(
                 descriptor_base + index
                 for index in self._dynamic_descriptor_indices
@@ -650,9 +649,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         self._prepare_external(tuple(external_arguments))
         return self
 
-    def run_into(self, *external_arguments, stream=None, scenario=None, token_position=None) -> None:
-        if self._phase_binding:
-            legacy_residency.select_phase_variant(self, external_arguments, stream, scenario, token_position)
+    def run_into(self, *external_arguments, stream=None) -> None:
         self._launch_external(tuple(external_arguments), stream=stream)
 
     def diagnostic_workspace(self, *, clone: bool = False) -> dict[str, object]:
@@ -757,9 +754,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         `codegen["kernels"]`, see ITERATION.md Trial 31-32) get one spec per
         list entry instead.
         """
-        legacy = legacy_residency.verified_legacy_programs(self)
-        if legacy is not None:
-            return legacy
         if "kernel_program_schema" in self.codegen:
             if any("enable_static_shared" in spec for spec in self.codegen.get("kernels", ())):
                 from flagmega.codegen.triton.kernel_programs import verified_option_programs
@@ -834,8 +828,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
             self._bank_stream = stream
 
     def _prepare_arguments(self, external_arguments: tuple[object, ...]) -> None:
-        if getattr(self,'_phase_binding',False) and self._prepared is not None:
-            raise RuntimeContractError('GDN phase instance must be prepared once; create a fresh instance for rebinding.')
         context = getattr(self, "_diagnostic_resources", None)
         if context is not None:
             context.verify_artifact(self.artifact, self.manifest, self.codegen)
@@ -867,8 +859,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
             external_arguments
         )
         arguments = (*external_arguments, *pool_arguments)
-        if getattr(self, "_phase_binding", False):
-            arguments = legacy_residency.project_phase_arguments(self, external_arguments, pool_arguments)
         if self._needs_device_dptr:
             if self._device_dptr is None:
                 raise RuntimeContractError(
@@ -928,7 +918,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                     device=self._device,
                     diagnostic_resources=context,
                 )
-                contract, cooperative_gdn = legacy_residency.residency_contract(
+                contract = legacy_residency.residency_contract(
                     self, spec, target, grid, contract, v2_calls,
                 )
                 declared_occupancy = spec.get("compile_options", {})
@@ -1010,9 +1000,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                         if dispatch is not None and dispatch.microkernel.facts.get("phased_whole_head") is True:
                             is_whole_head_gdn = True
                             break
-                if cooperative_gdn:
-                    options["launch_cooperative_grid"] = True
-                if cooperative_gdn or is_whole_head_gdn:
+                if is_whole_head_gdn:
                     options["enable_fp_fusion"] = False
                 if 'maxnreg' in spec:
                     contract = replace(contract, registers_per_thread_limit=min(
@@ -1026,8 +1014,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                     if 'enable_static_shared' not in CUDAOptions.__dataclass_fields__:
                         raise ArtifactError('Backend has no enable_static_shared compilation option.')
                     options['enable_static_shared'] = spec['enable_static_shared']
-                elif getattr(self, "_phase_binding", False):
-                    raise ArtifactError('Phase entry is missing enable_static_shared.')
                 if (target == "nvidia-sm120" and len(spec.get("calls", ())) == 1
                         and down_calls.intersection(spec["calls"])
                         and spec.get("compile_options", {}).get("ptx_options") == ""):
@@ -1060,7 +1046,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                         allocation_device=self._device,
                         **options,
                     )
-                legacy_residency.verify_prepared_residency(spec, instance, cooperative_gdn)
+                legacy_residency.verify_prepared_residency(spec, instance)
                 if wpr_entries:
                     resources = instance.resource_report
                     compiled = instance.compiled_kernel
@@ -1068,11 +1054,8 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                             or getattr(compiled.metadata, "ptxas_spill_store_bytes", 0)
                             or getattr(compiled.metadata, "ptxas_spill_load_bytes", 0)):
                         raise ArtifactError("Warp-per-row Q8 requires zero shared memory and register spills.")
-                if getattr(self, "_phase_binding", False):
-                    prepared.append(legacy_residency.bind_phase_program(self, instance, bindings, spec, index))
-                else:
-                    prepared.append(instance if bindings is None else BoundProgram(
-                        instance, bindings, spec['dynamic_argument_indices'], self.codegen['dynamic_argument_indices']))
+                prepared.append(instance if bindings is None else BoundProgram(
+                    instance, bindings, spec['dynamic_argument_indices'], self.codegen['dynamic_argument_indices']))
             if getattr(self, "_expert_bank", None) is None and self.codegen.get("kernel_program_schema") in {
                 "flagmega.kernel-programs/v2-dag", "flagmega.kernel-programs/v3-dag-completion",
                 "flagmega.kernel-programs/v4-functions",
@@ -1083,8 +1066,6 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
                     specs, tuple(prepared), device=self._device, target=self.manifest.get("target")
                 )
             self._prepared = tuple(prepared)
-        if getattr(self, "_phase_binding", False):
-            legacy_residency.remember_phase_roots(self, arguments)
         self.prepare_count += 1
         self._mark_prepared()
 
@@ -1111,10 +1092,7 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         self._require_prepared()
         if self._prepared is None:
             raise RuntimeContractError("Artifact must be prepared before launch.")
-        if getattr(self, "_phase_binding", False):
-            legacy_residency.enqueue_phase(self, external_arguments, stream, _torch)
-            return
-        elif getattr(self, "_expert_bank", None) is None:
+        if getattr(self, "_expert_bank", None) is None:
             self._validate_external_arguments(external_arguments)
         # Pool-backed descriptors are static arguments captured by prepare.
         # Rebinding all of them here repeats validation and tensor-view work
@@ -1329,19 +1307,9 @@ class GeneratedTirCallGraphModule(legacy_residency.LegacyPhaseBinding, RuntimeMo
         has_device_context = (
             self._device_dptr is not None or self._device_window is not None
         )
-        if getattr(self,'_phase_binding',False) and self._phase_stream is not None and str(self._device).startswith('cuda'):
-            # This also protects close(synchronize=False): host dispatch completion
-            # does not release scratch until the final stream work has completed.
-            _torch().cuda.synchronize(_torch().device(self._device))
         self._prepared = None
         self._program_dag = None
         self._pool_values = {}
-        self._phase_static_roots = ()
-        self._phase_stream = None
-        self._phase_next_entry = 0
-        self._phase_roots = ()
-        self._phase_call_indices = ()
-        self._phase_selector_identity = None
         self._tensor_descriptors.clear()
         self._function_offset_values = ()
         self._device_dptr = None

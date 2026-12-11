@@ -45,7 +45,6 @@ from flagmega.ir.tir import (
 from flagmega.targets.nvidia.gdn import (
     gdn_large_key_implementations, gdn_state_pipeline_implementations,
     gdn_scalar_head_gate_implementations,
-    r004_reference_implementations,
 )
 from flagmega.targets.nvidia.mhc import mhc_contiguous_tf32_implementations
 from flagmega.targets.nvidia.mla import mla_projection_implementations
@@ -104,21 +103,7 @@ def _implementation(
     )
 
 
-class _StandaloneAwareImplementationModel(TritonImplementationModel):
-    """Keep standalone definitions out of every ordinary provider enumeration."""
-
-    def find(self, family: str, **contract: object):
-        return tuple(
-            implementation for implementation in super().find(family, **contract)
-            if implementation.contract.get("standalone_schema") is None
-            or all(contract.get(key) == implementation.contract[key]
-                   for key in ("standalone_schema", "standalone_module"))
-        )
-
-
-def portable_triton_implementation_model(
-    *, include_standalone: bool = False, backend: str = "ftt",
-) -> TritonImplementationModel:
+def portable_triton_implementation_model() -> TritonImplementationModel:
     """Describe implemented SM90 variants without putting machine knobs in rules."""
 
     cooperative = ("cooperative_grid",)
@@ -126,9 +111,6 @@ def portable_triton_implementation_model(
         *gdn_state_pipeline_implementations(),
         *gdn_large_key_implementations(),
         *gdn_scalar_head_gate_implementations(),
-        # Native standalone phase plans belong to the NVIDIA model. Some
-        # historical phase variants have no generic per-call Triton template.
-        *(r004_reference_implementations() if include_standalone else ()),
         *delta_rule_implementations(),
         *portable_tensor_transform_implementations(),
         *portable_gather_implementations(),
@@ -947,7 +929,7 @@ def portable_triton_implementation_model(
             "packed_k_major_gemv_norm_stats",
             {"block_k": 16, "tile_n": 8},
             contract={
-                **({"supports_local_row_loop": True} if backend == "ftt" else {}),
+                "supports_local_row_loop": True,
                 "input_kind": "packed",
                 "epilogue": "residual_norm_stats",
                 "vectorization_kind": "output_axis",
@@ -2250,7 +2232,7 @@ def portable_triton_implementation_model(
             "packed_k_major_gemv", "packed_tensor_descriptor_smem_pipeline_gemv"}
         else implementation for implementation in implementations
     )
-    return _StandaloneAwareImplementationModel(implementations, preferences, "nvidia-sm90/v45")
+    return TritonImplementationModel(implementations, preferences, "nvidia-sm90/v45")
 
 
 __all__ = ["portable_triton_implementation_model"]

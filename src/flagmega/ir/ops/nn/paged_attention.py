@@ -124,11 +124,7 @@ class PagedAttention(OpDefinition):
             softmax_traversal=node.attrs.get("softmax_traversal", "forward"),
         )
         if isinstance(query_type.dtype, VectorType):
-            from flagmega.ir.ops.ntt._paged_attention_split import pack_dim_from_scalar as _ntt_pack_dim_from_scalar
-            from flagmega.ir.ops.ftt._paged_attention_split import pack_dim_from_scalar as _ftt_pack_dim_from_scalar
-            from flagmega.ir.ops.ntt._paged_attention_split import (
-                pack_dim_from_scalar,
-            )
+            from flagmega.ir.ops.ftt._paged_attention_split import pack_dim_from_scalar
 
             result = pack_dim_from_scalar(
                 result,
@@ -192,11 +188,7 @@ def paged_attention_scalar_value(
 ):
     """Evaluate attention as scalar elements, independent of vector packing."""
 
-    from flagmega.ir.ops.ntt._paged_attention_split import unpack_dim_to_scalar as _ntt_unpack_dim_to_scalar
-    from flagmega.ir.ops.ftt._paged_attention_split import unpack_dim_to_scalar as _ftt_unpack_dim_to_scalar
-    from flagmega.ir.ops.ntt._paged_attention_split import (
-        unpack_dim_to_scalar,
-    )
+    from flagmega.ir.ops.ftt._paged_attention_split import unpack_dim_to_scalar
 
     query_value = unpack_dim_to_scalar(
         query_value, query_type, layout.index("dim")

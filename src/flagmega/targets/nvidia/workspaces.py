@@ -259,7 +259,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
 
     if (
-        node.op in {'ntt.matmul_norm_stats', 'ftt.matmul_norm_stats'}
+        node.op == 'ftt.matmul_norm_stats'
         and family == "dense_matmul"
         and candidate.parameters.get("distribution_schedule", {}).get("kind")
         == "reduction_split"

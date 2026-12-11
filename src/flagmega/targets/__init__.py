@@ -3,15 +3,12 @@
 """FlagMega target registry."""
 
 from flagmega.targets.base import Target, get_target, register_target, target_names
-from flagmega.targets.nvidia_sm90 import NvidiaSm90Target, NvidiaSm90TargetNtt, Sm90Capability
-from flagmega.targets.nvidia_sm120 import NvidiaSm120Target, NvidiaSm120TargetFtt, NvidiaSm120Machine, Sm120Capability
-from flagmega.targets.ntt import NttTarget
-from flagmega.targets.ntt_options import NttTargetOptions, PyNttTargetOptions
-from flagmega.targets.pyntt import PyNttTarget
+from flagmega.targets.nvidia_sm90 import NvidiaSm90Target, Sm90Capability
+from flagmega.targets.nvidia_sm120 import NvidiaSm120Target, NvidiaSm120Machine, Sm120Capability
 from flagmega.targets.ftt import FttTarget
 from flagmega.targets.ftt_options import FttTargetOptions, PyFttTargetOptions
 from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.machine import FttTargetMachine, NttTargetMachine
+from flagmega.targets.machine import FttTargetMachine
 from flagmega.targets.nvidia.machine import NvidiaSm89Machine, NvidiaSm90Machine
 from flagmega.targets.topology import (
     DEVICE_TOPOLOGY_SCHEMA,
@@ -69,16 +66,9 @@ __all__ = [
     "PyFttTargetOptions",
     "FttTargetMachine",
     "FttTarget",
-    "NttTarget",
-    "NttTargetMachine",
-    "NttTargetOptions",
-    "PyNttTargetOptions",
-    "PyNttTarget",
-    "NvidiaSm120TargetFtt",
     "PyFttTarget",
     "NvidiaSm89Machine",
     "NvidiaSm90Target",
-    "NvidiaSm90TargetNtt",
     "NvidiaSm90Machine",
     "NvidiaSm120Target",
     "NvidiaSm120Machine",

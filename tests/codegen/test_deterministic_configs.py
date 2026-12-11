@@ -15,7 +15,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.options import CompileOptions
 from flagmega.runtime.cpp_programs import verified_cpp_programs
-from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target, IluvatarBiV150TargetNtt
+from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
 from tests.codegen.test_iq4_q8_mlp_down_renderer import binding
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 
@@ -87,7 +87,7 @@ def test_serial_cpp_verifies_with_recorded_config(monkeypatch, tmp_path, profile
         verified_cpp_programs(codegen, module)
 
 
-@pytest.mark.parametrize("target_cls", [IluvatarBiV150Target, IluvatarBiV150TargetNtt])
+@pytest.mark.parametrize("target_cls", [IluvatarBiV150Target])
 def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, target_cls):
     from flagmega.targets import IluvatarTargetConfig
 

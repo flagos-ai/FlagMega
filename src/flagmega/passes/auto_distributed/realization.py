@@ -244,15 +244,5 @@ __all__ = [
     "DistributedReshardSourceKind",
     "DistributedReshardUsageKind",
     "FttDistributedReshardRealizationPolicy",
-    "NttDistributedReshardRealizationPolicy",
-    "PyNttDistributedReshardRealizationPolicy",
     "PyFttDistributedReshardRealizationPolicy",
 ]
-
-
-class NttDistributedReshardRealizationPolicy(FttDistributedReshardRealizationPolicy):
-    """NTT realization uses the shared physical transfer contracts."""
-
-
-class PyNttDistributedReshardRealizationPolicy(PyFttDistributedReshardRealizationPolicy):
-    """PyNTT storage realization uses the shared physical transfer contracts."""

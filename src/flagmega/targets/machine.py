@@ -5,7 +5,7 @@
 An FTT backend owns graph rules and compilation stages.  A target machine owns
 only physical capabilities, implementation variants, memory spaces, launch
 geometry, package composition, and final legality checks.  Keeping this
-boundary explicit mirrors nncase's ``NTTTarget`` + target-machine split and
+boundary explicit separates graph policy from target-machine services and
 prevents a machine generation from becoming the namespace of semantic rules.
 """
 
@@ -15,7 +15,6 @@ from typing import Protocol
 
 from flagmega.ir import IRModule
 from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.ntt_options import NttTargetOptions
 from flagmega.targets.topology import DeviceTopologyProfile
 
 
@@ -31,8 +30,6 @@ class FttTargetMachine(Protocol):
 
     def default_ftt_options(self) -> FttTargetOptions: ...
 
-    def default_ntt_options(self) -> NttTargetOptions: ...
-
     def triton_implementation_model(self, supplied=None): ...
 
     def bufferization_options(self): ...
@@ -41,7 +38,7 @@ class FttTargetMachine(Protocol):
 
     def distributed_operation_cost_model(self): ...
 
-    def selection_policy(self, options: FttTargetOptions | NttTargetOptions): ...
+    def selection_policy(self, options: FttTargetOptions): ...
 
     def annotate_workspaces(self, node, candidates, module, *, mesh_hierarchy): ...
 
@@ -51,7 +48,7 @@ class FttTargetMachine(Protocol):
         self,
         module,
         kernel_nodes,
-        options: FttTargetOptions | NttTargetOptions,
+        options: FttTargetOptions,
     ) -> dict[str, object]: ...
 
     def verify(
@@ -66,8 +63,4 @@ class FttTargetMachine(Protocol):
     ) -> None: ...
 
 
-__all__ = ["FttTargetMachine", "NttTargetMachine"]
-
-
-class NttTargetMachine(FttTargetMachine, Protocol):
-    """Physical machine services available to the NTT backend."""
+__all__ = ["FttTargetMachine"]

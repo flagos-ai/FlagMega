@@ -27,7 +27,7 @@ def fusion_rules():
     from flagmega.rules.neutral.pre_post_ops import pre_post_ops_rules
     from flagmega.rules.neutral.commute_cast_view import commute_cast_view_rules
     from flagmega.rules.neutral.post_ops_view import post_ops_through_view_rules
-    producers = ("nn.embedding", "ntt.packed_matmul", 'ftt.packed_matmul')
+    producers = ("nn.embedding", 'ftt.packed_matmul')
     return (*commute_cast_view_rules(), *pre_post_ops_rules(FUSION_FAMILIES, can_fuse),
             *post_ops_through_view_rules(("distributed.boxing", "distributed.force_boxing"), can_fuse),
             *pre_post_ops_rules(producers, _can_fuse_producer_widening),
@@ -46,7 +46,7 @@ def expression(node, arguments):
     elif op == "math.vectorized_unary":
         op = f"math.{node.attrs['unary_op']}"
     dtype = triton_type(node.type)
-    if op in {"tensors.cast", "ftt.vectorized_cast", 'ntt.vectorized_cast'}:
+    if op in {"tensors.cast", "ftt.vectorized_cast"}:
         return f"({arguments[0]}).to({dtype})"
     if op in {"builtin.splat_const", "builtin.scalar_const"}:
         return f"tl.full((), {node.attrs['value']!r}, {dtype})"

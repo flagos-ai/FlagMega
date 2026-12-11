@@ -11,8 +11,8 @@ from flagmega.errors import StageError
 from flagmega.ir import Placement
 from flagmega.options import CompileOptions
 from flagmega.targets.nvidia_sm89 import NvidiaSm89Target
-from flagmega.targets.nvidia_sm90 import NvidiaSm90Target, NvidiaSm90TargetNtt
-from flagmega.targets.nvidia_sm120 import NvidiaSm120Target, NvidiaSm120TargetFtt
+from flagmega.targets.nvidia_sm90 import NvidiaSm90Target
+from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
 from flagmega.targets.topology import (
     H20_SXM_78SM, H800_SXM_132SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
 )
@@ -49,7 +49,7 @@ def test_cli_h20_topology_sizes_gqa_split_kv_workspaces():
 
 
 @pytest.mark.parametrize("target_cls", [
-    NvidiaSm90Target, NvidiaSm90TargetNtt, NvidiaSm120Target, NvidiaSm120TargetFtt, NvidiaSm89Target,
+    NvidiaSm90Target, NvidiaSm120Target, NvidiaSm89Target,
 ])
 def test_topology_and_placement_commute(target_cls):
     target = target_cls()

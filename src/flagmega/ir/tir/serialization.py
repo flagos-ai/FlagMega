@@ -8,6 +8,7 @@ from dataclasses import fields
 from enum import Enum
 from typing import Mapping
 
+from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization import MemSpan, PhysicalBuffer
 from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.model import IRType, type_from_data
@@ -78,6 +79,12 @@ def tir_from_data(data: Mapping[str, object]) -> TIRNode:
         cls = node_type(str(data["kind"]))
     except (KeyError, ValueError) as error:
         raise ValueError(f"Unknown TIR node kind {data.get('kind')!r}.") from error
+    if cls.kind == "kernel_dispatch":
+        attrs = data.get("semantic_attrs")
+        if data.get("phase_plan") is not None or (
+            isinstance(attrs, Mapping) and attrs.get("phase_plan") is not None
+        ):
+            raise IRSchemaError("KernelDispatch no longer supports phase_plan.")
     values = {
         field.name: _decode(data[field.name])
         for field in fields(cls)
@@ -96,9 +103,6 @@ def tir_from_data(data: Mapping[str, object]) -> TIRNode:
             ),
         ) if workspace_offset or workspace_nbytes else ()
     node = cls(**values)
-    if node.kind == "kernel_dispatch" and getattr(node, "semantic_attrs", {}).get("phase_plan") is not None:
-        from flagmega.rules.ntt.r004_gdn_phase_bindings import validate_phase_plan
-        validate_phase_plan(node.semantic_attrs["phase_plan"])
     return node
 
 

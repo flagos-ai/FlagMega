@@ -115,8 +115,6 @@ class DsaPagedAttention(OpDefinition):
 
     @classmethod
     def evaluate(cls, node, arguments, context):
-        from flagmega.ir.ops.ftt._paged_attention_split import pack_dim_from_scalar as _ftt_pack_dim_from_scalar, unpack_dim_to_scalar as _ftt_unpack_dim_to_scalar
-        from flagmega.ir.ops.ntt._paged_attention_split import pack_dim_from_scalar as _ntt_pack_dim_from_scalar, unpack_dim_to_scalar as _ntt_unpack_dim_to_scalar
         from flagmega.ir.ops.ftt._paged_attention_split import pack_dim_from_scalar, unpack_dim_to_scalar
         input_type = tensor_of(context.types[cls.q.read(node.inputs)])
         query_type = input_type

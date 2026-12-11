@@ -328,7 +328,7 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
         self._prepare_bound(self._binding_values(input_ids, state, logits, next_token))
         self._prepare_io_guard(input_ids, logits, next_token)
         self._graph_compatible = (
-            self._staging_cuda and not self._phase_binding
+            self._staging_cuda
             and all(not kernel.contract.requires_grid_wide_sync
                     and not getattr(kernel.compiled_kernel.metadata, "launch_cooperative_grid", False)
                     and kernel._global_scratch is None for kernel in self._prepared)
@@ -340,7 +340,7 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
             self._graph_compatible and os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") != "1"
             and PreparedKernel.launch is _BASE_PREPARED_LAUNCH
             and self._program_dag is None and not self._needs_device_dptr
-            and not self._phase_binding and getattr(self, "_expert_bank", None) is None
+            and getattr(self, "_expert_bank", None) is None
             and not _torch().cuda.is_current_stream_capturing()
         )
 

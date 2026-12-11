@@ -12,7 +12,7 @@ from .core import TritonCandidateContext, TritonCandidateProposal
 class PackedQKVSemanticTIRCandidateProvider:
     """Select semantic Packed-QKV TIR without consulting target implementations."""
 
-    op_names = frozenset({"ftt.packed_qkv_parallel_linear", 'ntt.packed_qkv_parallel_linear'})
+    op_names = frozenset({"ftt.packed_qkv_parallel_linear"})
 
     def propose(
         self,
@@ -27,8 +27,7 @@ class PackedQKVSemanticTIRCandidateProvider:
         ):
             return None
         candidate = Candidate(
-            {"ntt.packed_qkv_parallel_linear": "semantic.ntt.packed_qkv_parallel_linear",
-             "ftt.packed_qkv_parallel_linear": "semantic.ftt.packed_qkv_parallel_linear"}[node.op],
+            "semantic.ftt.packed_qkv_parallel_linear",
             {},
             {"canonicalize_fused_rhs_before_microkernel_selection": True},
         )

@@ -26,12 +26,12 @@ from .core import TIRMicroKernelContext, TIRMicroKernelProposal
 _FAMILY_BY_OP = {
     "ftt.paged_attention_partial": "paged_attention_partial",
     "ftt.paged_attention_combine": "paged_attention_combine",
-    "ftt.paged_attention_gated_combine": "paged_attention_gated_combine", 'ntt.paged_attention_partial': "paged_attention_partial", 'ntt.paged_attention_combine': "paged_attention_combine", 'ntt.paged_attention_gated_combine': "paged_attention_gated_combine"}
+    "ftt.paged_attention_gated_combine": "paged_attention_gated_combine"}
 
 _ARITY_BY_OP = {
     "ftt.paged_attention_partial": (3, 3),
     "ftt.paged_attention_combine": (3, 1),
-    "ftt.paged_attention_gated_combine": (4, 1), 'ntt.paged_attention_partial': (3, 3), 'ntt.paged_attention_combine': (3, 1), 'ntt.paged_attention_gated_combine': (4, 1)}
+    "ftt.paged_attention_gated_combine": (4, 1)}
 
 
 class PagedAttentionSplitMicroKernelProvider:
@@ -70,7 +70,7 @@ class PagedAttentionSplitMicroKernelProvider:
             )
         candidates = tuple(context.candidate(value) for value in implementations)
         default = context.choose_default(family, candidates)
-        if operation in {'ftt.paged_attention_gated_combine', 'ntt.paged_attention_gated_combine'}:
+        if operation == 'ftt.paged_attention_gated_combine':
             output = context.function.parameter_map[dispatch.outputs[0]].type
             shape = _fixed_local_shape(output)
             preferred = next(candidate for candidate in candidates if candidate.id == default)
@@ -92,7 +92,7 @@ class PagedAttentionSplitMicroKernelProvider:
 def _applicable(context, contract, parameters) -> bool:
     """Match optional machine profiles to the semantic owner-local ABI."""
 
-    if context.dispatch.semantic_op not in {'ftt.paged_attention_partial', 'ntt.paged_attention_partial'}:
+    if context.dispatch.semantic_op != 'ftt.paged_attention_partial':
         return True
     attrs = context.dispatch.semantic_attrs
     if attrs.get("probability_rounding", "normalized") == "online_bf16":
@@ -221,7 +221,7 @@ def _validate_contract(operation: str, attrs: Mapping[str, object]) -> None:
             f"Semantic op {operation!r} requires a non-negative split_hierarchy_axis."
         )
     _positive_int(attrs, "split_count", operation, minimum=1)
-    if operation in {'ftt.paged_attention_partial', 'ntt.paged_attention_partial'}:
+    if operation == 'ftt.paged_attention_partial':
         scale = attrs.get("scale")
         if isinstance(scale, bool) or not isinstance(scale, Real) or scale <= 0:
             raise CodegenError(

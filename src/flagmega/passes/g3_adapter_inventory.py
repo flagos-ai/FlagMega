@@ -10,7 +10,7 @@ from flagmega.passes.functions.graph import function_nodes
 
 
 ADAPTERS = {"Pack": ("tensors.pack",), "Slice": ("tensors.slice",),
-            "Cast": ("tensors.cast", "ntt.vectorized_cast", 'ftt.vectorized_cast'),
+            "Cast": ("tensors.cast", 'ftt.vectorized_cast'),
             "Concat": ("tensors.concat",), "Unpack": ("tensors.unpack",)}
 
 
@@ -71,7 +71,7 @@ def g3_adapter_inventory(module, *, checkpoint):
             "offline_counts": {name: sum(row["family"] == name and row["offline_recipe"] is not None
                                          for row in rows) for name in ADAPTERS},
             "scalar_casts": sum(row["op"] == "tensors.cast" and row["offline_recipe"] is None for row in rows),
-            "numeric_vector_casts": sum(row["op"] in {'ntt.vectorized_cast', 'ftt.vectorized_cast'} and row["offline_recipe"] is None
+            "numeric_vector_casts": sum(row["op"] == 'ftt.vectorized_cast' and row["offline_recipe"] is None
                                         for row in rows),
             "adapters": rows, "supported_fusions": fused}
 

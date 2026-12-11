@@ -13,8 +13,10 @@ self-consistent program table. Nothing here compiles a kernel or touches a GPU.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -67,15 +69,15 @@ EXPECTED_PROGRAM_COUNT = 726
 EXPECTED_CALL_COUNT = 728
 EXPECTED_ENTRY_COUNT = 29
 DISTRIBUTION_POLICY = (
-    "ntt-auto-distributed/v11(placements=x=1/b,"
-    "split=pyntt-block-cyclic/v1(block_bytes=128))"
+    "ftt-auto-distributed/v11(placements=x=1/b,"
+    "split=pyftt-block-cyclic/v1(block_bytes=128))"
 )
 SELECTION_POLICIES = {
     "distribution": DISTRIBUTION_POLICY,
-    "launch": "pyntt-nvidia-sm120/v1",
-    "microkernel": "pyntt-nvidia-sm120/v1",
-    "tir": "pyntt-nvidia-sm120/v1",
-    "vectorization": "ntt-auto-vectorize/v3(lane_bytes=16,max_axes=1)",
+    "launch": "pyftt-nvidia-sm120/v1",
+    "microkernel": "pyftt-nvidia-sm120/v1",
+    "tir": "pyftt-nvidia-sm120/v1",
+    "vectorization": "ftt-auto-vectorize/v3(lane_bytes=16,max_axes=1)",
 }
 SELECTION_ORIGINS = {
     "distribution": "ortools-cp-sat",
@@ -446,6 +448,69 @@ def test_sm120_draft_norm_candidates_are_scoped_to_ordinary_decode(ordinary):
         proposal = provider.propose(node, context)
         assert proposal is not None
         assert any(candidate.id == implementation for candidate in proposal.candidates) is ordinary
+
+
+def _published_readonly_spans(artifact: Path) -> set[tuple[int, int, str]]:
+    # Read the printed buffer_plan and get its weight keys from the graph's
+    # readonly buffer declarations. The published bundle has no binary data.
+    script = (artifact / "ir" / "bufferized_tir" / "final.script").read_text(encoding="utf-8")
+    starts = {
+        name: int(start)
+        for name, start in re.findall(
+            r"^T\.PhysicalBuffer\('([^']+)', Location: rdata, Start: (\d+),", script, re.M,
+        )
+    }
+    keys = dict(re.findall(
+        r"Name: '([^']+)', storage='rdata', alignment=\d+, key='([^']+)'", script,
+    ))
+    views = re.findall(
+        r"^T\.Buffer\(.*?MemSpan: T\.MemSpan\('([^']+)', Start: (\d+), Size: (\d+)\)"
+        r".*?Storage: rdata, .*?\) // %(\S+)$",
+        script, re.M,
+    )
+    assert len(views) == sum(
+        line.startswith("T.Buffer(") and "Storage: rdata," in line
+        for line in script.splitlines()
+    )
+    assert starts and {physical for physical, *_ in views} == starts.keys()
+    return {
+        (starts[physical] + int(start), int(nbytes), keys[buffer])
+        for physical, start, nbytes, buffer in views
+    }
+
+
+def test_published_mtp_readonly_spans_share_one_layout() -> None:
+    suite = EXAMPLE / "artifacts" / "mtp"
+    plans = {
+        name: _published_readonly_spans(suite / name)
+        for name in ("verify_t6", "draft_mtp1", "draft_kv_t6")
+    }
+    for (left, left_spans), (right, right_spans) in combinations(plans.items(), 2):
+        for a in left_spans:
+            for b in right_spans:
+                assert a == b or a[0] + a[1] <= b[0] or b[0] + b[1] <= a[0], (
+                    f"{left} readonly span {a} conflicts with {right} span {b}"
+                )
+    target_draft_shared = plans["verify_t6"] & plans["draft_mtp1"]
+    assert {key.split(".")[0] for _, _, key in target_draft_shared} == {
+        "w_model_language_model_embed_tokens_weight", "w_lm_head_weight",
+    }
+    assert plans["draft_kv_t6"] <= plans["draft_mtp1"]
+
+
+def test_publication_preserves_measured_g003_digest() -> None:
+    from flagmega.optimize import artifacts as artifacts_mod
+
+    bundle = EXAMPLE / "artifacts"
+    measured_digest = "3f45bc30fc7134e0159ad4657df908fda0b66652359c6f904eebda052a951bc9"
+    assert artifacts_mod.verify_published(
+        bundle, expected_best_sha256=measured_digest, allow_superseded=True,
+    ) == []
+
+
+def test_published_artifact_paths_are_outside_tmp() -> None:
+    manifest = json.loads((EXAMPLE / "artifacts" / "published.json").read_text(encoding="utf-8"))
+    assert all(not entry["artifact_path"].startswith("/tmp/") for entry in manifest["entries"].values())
 
 
 def test_published_artifacts_manifest_and_mtp_suite_checkpoints() -> None:

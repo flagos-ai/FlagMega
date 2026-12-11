@@ -7,20 +7,15 @@ from math import copysign
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import verify_module
-from flagmega.ir.backend import backend_op
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import WIDTH, activation_rows, complete_operands, stats_type
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.rules.neutral._utility import make_node
-from flagmega.rules.ntt.fuse_gather_reduce_norm_apply import (
-    _SPLAT_PRESERVING_VIEWS,
-    _is_zero_splat,
-    _users,
-)
+from flagmega.rules.ftt.fuse_gather_reduce_norm_apply import _SPLAT_PRESERVING_VIEWS, _is_zero_splat, _users
 from flagmega.rules.rewriter import _remove_unused
 
-ADD_NORM_STATS = frozenset({"ftt.add_norm_stats", "ntt.add_norm_stats"})
+ADD_NORM_STATS = frozenset({"ftt.add_norm_stats"})
 GET_ITEM = frozenset({"builtin.get_item", "tensors.get_item"})
 
 
@@ -66,7 +61,7 @@ def _replace_nodes(module, replacements, removed=frozenset()):
 
 def _combine_residual_norm_stats(module):
     nodes = module.node_map
-    combine_op = backend_op(module, "add_norm_stats")
+    combine_op = "ftt.add_norm_stats"
     occupied = set(nodes)
     replacements, combines = {}, {}
 

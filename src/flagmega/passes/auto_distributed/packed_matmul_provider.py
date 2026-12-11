@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """PackedMatMul distribution relations derived from its operand layouts."""
 
-from flagmega.ir.backend import backend_for
 from itertools import combinations, product
 from math import prod
 from dataclasses import replace
@@ -14,8 +13,6 @@ from flagmega.ir import (
 )
 from flagmega.ir.distributed_inference import broadcast_ir_type, tensor_of
 from flagmega.ir.ops.core import tensor_nbytes
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul as _ftt_PackedMatMul
-from flagmega.ir.ops.ntt.packed_matmul import PackedMatMul as _ntt_PackedMatMul
 from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate, DistributedCandidateContext,
@@ -38,7 +35,6 @@ class PackedMatMulCandidateProvider(DistributedCandidateProviderBase):
     def _enumerate_candidates(
         self, context: DistributedCandidateContext,
     ) -> tuple[DistributedCandidate, ...]:
-        PackedMatMul = _ntt_PackedMatMul if backend_for(context.module, context.source_call) == "ntt" else _ftt_PackedMatMul
         node = context.source_call
         if len(context.available_input_types) != len(PackedMatMul.input_parameters):
             return ()
