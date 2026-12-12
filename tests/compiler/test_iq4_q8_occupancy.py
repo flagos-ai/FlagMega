@@ -8,9 +8,9 @@ from math import prod
 
 import pytest
 
-from flagmega.codegen.triton import iq4_q8_occupancy_renderer as r047
-from flagmega.codegen.triton import iq4_q8_renderer as accepted
-from flagmega.codegen.triton.kernel_programs import _q8_program_options
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_occupancy_renderer as r047
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
+from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
@@ -91,6 +91,14 @@ def test_r047_explicit_split_render_and_validation():
             r047.checked_config(bad_config)
 
 
+def _prior_source_sha256(source):
+    for module in ("iq4_q8_kernels", "iq4_q8_batch_reduce", "iq4_q8_persistent_reduce"):
+        relocated = f"from flagmega.codegen.triton.renderers.quantized.{module} import "
+        assert source.count(relocated) == 1
+        source = source.replace(relocated, f"from flagmega.codegen.triton.{module} import ", 1)
+    return hashlib.sha256(source.encode()).hexdigest()
+
+
 def test_r047_legacy_warp_specialized_render_is_byte_identical():
     params = r047.parameters(FAMILY)
     assert 'consumer_warps' not in params
@@ -105,7 +113,7 @@ def test_r047_legacy_warp_specialized_render_is_byte_identical():
                 pipeline_producer_parameters=('gate_writer', 'up_writer'))
     source = TritonTemplateRegistry().render_kernel(KernelTemplateSpec(FAMILY, r047.VARIANT),
                                                      {'render_calls': [call]}).source
-    assert hashlib.sha256(source.encode()).hexdigest() == '98cdf264361c324b3b4e7ac54db6a7006dc3c8e074b6347e1b16ca42a33147ef'
+    assert _prior_source_sha256(source) == '98cdf264361c324b3b4e7ac54db6a7006dc3c8e074b6347e1b16ca42a33147ef'
 
 
 def test_r047_three_producers_render_and_validate_column_banks():
@@ -151,7 +159,7 @@ def test_r047_four_plus_one_control_render_matches_baseline():
                 pipeline_producer_parameters=('gate_writer', 'up_writer'))
     source = TritonTemplateRegistry().render_kernel(KernelTemplateSpec(FAMILY, r047.VARIANT),
                                                      {'render_calls': [call]}).source
-    assert hashlib.sha256(source.encode()).hexdigest() == 'd56a70270d207b635aab649784f5d561559953d3297dfb9dba4bfb9a94ba5955'
+    assert _prior_source_sha256(source) == 'd56a70270d207b635aab649784f5d561559953d3297dfb9dba4bfb9a94ba5955'
 
 
 @pytest.mark.parametrize(('config', 'released_warps'), [

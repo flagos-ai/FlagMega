@@ -16,6 +16,7 @@ import ast
 import json
 import re
 from collections import Counter
+from importlib import import_module
 from itertools import combinations
 from pathlib import Path
 from typing import Any
@@ -23,14 +24,11 @@ from typing import Any
 import pytest
 
 import flagmega as fm
+from flagmega._module_relocations import RELOCATED_MODULE_ALIASES
 from flagmega.ir.printer import text_source
 
-EXAMPLE = (
-    Path(__file__).resolve().parents[2]
-    / "examples"
-    / "03-qwen3.8-27b-iq4"
-    / "nvidia-rtx5060ti"
-)
+REPO = Path(__file__).resolve().parents[2]
+EXAMPLE = REPO / "examples" / "03-qwen3.8-27b-iq4" / "nvidia-rtx5060ti"
 IR_CHECKPOINT = (
     EXAMPLE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
 )
@@ -404,8 +402,8 @@ def test_generated_execution_and_offset_tables_are_coherent(
 
 
 def test_sm120_mtp_projection_uses_ordinary_warp_row_variant() -> None:
-    from flagmega.codegen.triton.iq4_q8_sm120 import variant
-    from flagmega.codegen.triton.iq4_q8_warp_row_renderer import MULTIROW_VARIANT, VARIANT
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import MULTIROW_VARIANT, VARIANT
 
     for rows, expected in ((1, VARIANT), (6, MULTIROW_VARIANT)):
         assert variant("iq4_q8_projection", 10240, 5120, "bfloat16", rows=rows) == expected
@@ -415,7 +413,7 @@ def test_sm120_mtp_projection_uses_ordinary_warp_row_variant() -> None:
 
 @pytest.mark.parametrize("rows", range(1, 7))
 def test_sm120_mtp_vocab_projection_selects_the_lm_head(rows):
-    from flagmega.codegen.triton.iq4_q8_sm120 import variant
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
 
     expected = "lm_head_warp_row_v1" if rows == 1 else "lm_head_warp_row_m_v1"
     assert variant("iq4_q8_projection", 5120, 248320, "float32", rows=rows) == expected
@@ -513,6 +511,25 @@ def test_published_artifact_paths_are_outside_tmp() -> None:
     assert all(not entry["artifact_path"].startswith("/tmp/") for entry in manifest["entries"].values())
 
 
+@pytest.mark.parametrize("subdir", [".", "mtp/verify_t6", "mtp/draft_mtp1", "mtp/draft_kv_t6"])
+def test_published_kernel_helper_imports_resolve_to_canonical_objects(subdir) -> None:
+    path = EXAMPLE / "artifacts" / subdir / "generated" / "generated_kernels.py"
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+    imports = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.level == 0
+        and node.module and (node.module == "flagmega" or node.module.startswith("flagmega."))
+    ]
+    assert any(node.module in RELOCATED_MODULE_ALIASES for node in imports)
+    for node in imports:
+        published = import_module(node.module)
+        canonical = import_module(RELOCATED_MODULE_ALIASES.get(node.module, node.module))
+        for symbol in node.names:
+            assert getattr(published, symbol.name) is getattr(canonical, symbol.name), (
+                path, node.lineno, node.module, symbol.name,
+            )
+
+
 def test_published_artifacts_manifest_and_mtp_suite_checkpoints() -> None:
     from flagmega.optimize import artifacts as artifacts_mod
 
@@ -571,3 +588,74 @@ def test_example_03_directory_layout_keeps_root_clean() -> None:
         assert (EXAMPLE / "mtp" / name).is_file()
 
 
+@pytest.fixture
+def kernel_benchmarks(monkeypatch):
+    benchmark = EXAMPLE / "benchmark"
+    for directory in (EXAMPLE / "mtp", benchmark, benchmark / "kernels"):
+        monkeypatch.syspath_prepend(str(directory))
+    return benchmark / "kernels"
+
+
+def test_kernel_benchmark_repository_paths_resolve(kernel_benchmarks) -> None:
+    scripts = sorted(kernel_benchmarks.glob("bench_*.py"))
+    assert len(scripts) >= 17
+    missing = []
+    for script in scripts:
+        tree = ast.parse(script.read_bytes(), filename=str(script))
+        # Import declarations also reference local helpers and FlagMega kernel modules.
+        assert Path(import_module(script.stem).__file__).resolve() == script
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and node.value.startswith(("src/flagmega/", "tests/", "examples/"))
+                    and not (REPO / node.value).is_file()):
+                missing.append((script.name, node.lineno, node.value))
+    assert not missing
+
+
+def test_prologue_embedding_sweep_reads_both_templates(kernel_benchmarks, monkeypatch) -> None:
+    module = import_module("bench_fused_prologue_norm_m6")
+    paths = []
+
+    def record_decoder(path, _directory, _name):
+        paths.append(path)
+        assert path.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(module, "embedding_decoder", record_decoder)
+    assert module.embedding_graphs(rows=(), tiles=()) == {}
+    directory = REPO / "src/flagmega/codegen/triton/kernels/embedding/embedding"
+    assert paths == [directory / "decode.py.jinja", directory / "platforms/nvidia/sm120/decode.py.jinja"]
+
+
+def test_gdn_prefix_commit_provenance_paths_resolve(kernel_benchmarks) -> None:
+    module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
+    root, owned, protected = module.provenance_paths()
+    assert root == REPO
+    assert len(owned) == 10
+    for path in (*owned, protected):
+        assert path.is_file(), path
+        assert path.resolve().is_relative_to(root), path
+    assert protected.relative_to(root).as_posix() == (
+        "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_kernels.py"
+    )
+
+
+@pytest.mark.parametrize(("package_dir", "relative_import"), [
+    ("", ".iq4_q8_glu_wpr"),
+    ("renderers/recurrent", "..quantized.iq4_q8_glu_wpr"),
+])
+def test_gdn_g002_snapshot_resolves_relative_import(kernel_benchmarks, tmp_path, package_dir, relative_import) -> None:
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import _packets
+
+    module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
+    rel_path = Path("src/flagmega/codegen/triton") / package_dir / "gdn_sm120_kernels.py"
+    (tmp_path / rel_path.name).write_text(f"from {relative_import} import _packets\n", encoding="utf-8")
+    snapshot = module.snapshot_module(tmp_path, rel_path)
+    assert snapshot.__package__ == ".".join(rel_path.relative_to("src").parent.parts)
+    assert snapshot._packets is _packets
+
+
+def test_lm_head_mtp_sampler_template_resolves(kernel_benchmarks, tmp_path) -> None:
+    module = import_module("bench_iq4_q8_lm_head_mtp_m6")
+    sampler = module.greedy_jit(tmp_path, rows=6)
+    assert Path(sampler.__file__).is_file()
+    assert sampler.partials and sampler.finalize

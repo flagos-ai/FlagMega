@@ -31,7 +31,7 @@ def dense_decode(rows=128, width=2048, *, consumer=None, weight_dtype="bfloat16"
 @pytest.mark.parametrize("weight_dtype", ["float32", "bfloat16", "float16"])
 def test_forms_non_routing_decode_linear_without_widening_weight(axis, weight_dtype):
     from dataclasses import replace
-    from flagmega.passes.form_dense_linear import form_dense_linear
+    from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
 
     module = form_dense_linear(replace(dense_decode(width=20, axis=axis, weight_dtype=weight_dtype),
                                        stage="decomposed"))
@@ -45,7 +45,7 @@ def test_forms_non_routing_decode_linear_without_widening_weight(axis, weight_dt
                                                    (32, 20, "softmax"), (32, 20, "cast")])
 def test_excludes_routing_and_unsupported_extents(rows, width, consumer):
     from dataclasses import replace
-    from flagmega.passes.form_dense_linear import form_dense_linear
+    from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
 
     module = replace(dense_decode(rows, width, consumer=consumer), stage="decomposed")
     assert form_dense_linear(module) is module

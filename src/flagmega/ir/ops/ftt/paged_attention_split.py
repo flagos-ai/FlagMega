@@ -5,7 +5,7 @@
 from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.ops.core import ParameterKind, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.ops.nn.paged_attention import PagedAttention, normalize_paged_attention_attrs
+from flagmega.ir.ops.nn.attention.paged_attention import PagedAttention, normalize_paged_attention_attrs
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 from flagmega.ir.types import DType
 

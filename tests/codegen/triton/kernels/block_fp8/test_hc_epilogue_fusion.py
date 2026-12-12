@@ -85,7 +85,7 @@ def _compile(encoding, inject, *, extra_reader=False, reuse_result=False):
 
 
 def _unfused(module, monkeypatch):
-    from flagmega.codegen.triton import kernel_programs
+    from flagmega.codegen.triton.programs import kernel_programs
 
     with monkeypatch.context() as context:
         context.setattr(kernel_programs, "_fuse_structured_hc_epilogues", lambda _, projected: projected, raising=False)
@@ -156,7 +156,7 @@ def test_hc_fusion_keeps_observable_intermediate():
 @pytest.mark.parametrize("encoding", ("IQ4_XS", "Q5_K"))
 @pytest.mark.parametrize("inject", (False, True))
 def test_hc_fusion_gpu_parity(tmp_path, monkeypatch, encoding, inject):
-    from flagmega.codegen.triton import kernel_programs
+    from flagmega.codegen.triton.programs import kernel_programs
 
     _require_sm90()
     module = _compile(encoding, inject, reuse_result=inject)

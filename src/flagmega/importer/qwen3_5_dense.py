@@ -13,8 +13,8 @@ from flagmega.importer.qwen3_5 import Qwen35Layer0Importer, Qwen35LayerConfig, _
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, VectorType, dim, effect, tensor_type, verify_module
 from flagmega.ir.decode_contract import supports_sm120_ordinary_decode
-from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetStateConfig
-from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionStateConfig
+from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
+from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
 from flagmega.model_metadata import DENSE_GDN_MODEL_TYPE
 from flagmega.passes.shape_bucket import DECLARATION_SCHEMA
 

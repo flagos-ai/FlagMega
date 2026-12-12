@@ -247,7 +247,7 @@ def expert_pack_layer_encodings(layer_id):
 
 def validate_expert_bank_tables(manifest, layer_desc, expert_offsets):
     """Verify every C3 row and both tiers using nonwrapping Python integers."""
-    from flagmega.ir.ops.nn.routed_experts import BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES
+    from flagmega.ir.ops.nn.moe.routed_experts import BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES
 
     try:
         _validate_expert_bank_tables(manifest, layer_desc, expert_offsets,

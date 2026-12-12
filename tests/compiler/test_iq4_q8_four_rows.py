@@ -5,10 +5,11 @@ from math import prod
 
 import pytest
 
-from flagmega.codegen.triton import iq4_q8_four_rows_renderer as four_rows
-from flagmega.codegen.triton import iq4_q8_renderer as accepted
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_four_rows_renderer as four_rows
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
-from flagmega.codegen.triton.kernel_programs import _q8_program_options
+from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
@@ -47,7 +48,7 @@ def _raw(qualification, variant=four_rows.VARIANT):
 
 
 def _render(raw):
-    call = accepted._dispatch(raw)
+    call = iq4_q8_dispatch._dispatch(raw)
     context = dict(call, family=raw['family'], variant=raw['variant'], symbol='consume',
                    signature='q8, weight, result')
     source = TritonTemplateRegistry().render_kernel(
@@ -111,10 +112,10 @@ def test_four_rows_native_v2_mlp_down_launch(monkeypatch):
 def test_four_rows_native_v2_rejects_two_columns():
     raw = _raw('mlp_down', V2)
     with pytest.raises(CodegenError, match='parameter mismatch: tile_n'):
-        accepted._dispatch_validate({**raw, 'parameters': {**raw['parameters'], 'tile_n': 2}})
+        iq4_q8_dispatch._dispatch_validate({**raw, 'parameters': {**raw['parameters'], 'tile_n': 2}})
     mapping = TaskLaunchRecipe(5120, 2, 'ordinary').to_data()
     with pytest.raises(CodegenError, match='task mapping mismatch'):
-        accepted._dispatch_validate({**raw, 'parameters': {**raw['parameters'], 'task_mapping': mapping}})
+        iq4_q8_dispatch._dispatch_validate({**raw, 'parameters': {**raw['parameters'], 'task_mapping': mapping}})
 
 
 def test_four_rows_native_v2_rejects_other_qualifications():
@@ -122,4 +123,4 @@ def test_four_rows_native_v2_rejects_other_qualifications():
         with pytest.raises(CodegenError, match='Unqualified four-row implementation'):
             four_rows.implementation(qualification, variant=V2)
         with pytest.raises(CodegenError, match='v2 consumer requires a qualified projection'):
-            accepted._dispatch_validate({**_raw(qualification), 'variant': V2})
+            iq4_q8_dispatch._dispatch_validate({**_raw(qualification), 'variant': V2})

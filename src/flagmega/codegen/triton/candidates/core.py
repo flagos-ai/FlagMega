@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, IRModule, Node
@@ -199,3 +199,39 @@ __all__ = [
     "TritonCandidateProvider",
     "TritonCandidateProviderRegistry",
 ]
+
+
+def _proposal(
+    candidates: tuple[Candidate, ...],
+    default: str | None = None,
+) -> TritonCandidateProposal:
+    return TritonCandidateProposal(candidates, default or candidates[0].id)
+
+
+def _default_proposal(context, node, family, candidates):
+    if not candidates:
+        return None
+    default = context.choose_default(family, candidates, node=node, portable_fallback=candidates[0].id)
+    return TritonCandidateProposal(candidates, default)
+
+
+class _NamedFamilyCandidateProvider:
+    """Offer every owner-local implementation of the family named by the op.
+
+    Operations whose semantic name is already the kernel family need no routing
+    decision: the target's implementation model decides which variants exist,
+    and the portable ``tir.<family>.local`` is the default.
+    """
+
+    op_names = frozenset()
+    family_aliases: ClassVar[dict[str, str]] = {}
+
+    def propose(self, node, context):
+        family = self.family_aliases.get(node.op, node.op.removeprefix("nn."))
+        candidates = tuple(
+            context.configure_implementation(implementation)
+            for implementation in context.implementations(family, indexing="local"))
+        if not candidates:
+            return None
+        return TritonCandidateProposal(
+            candidates, context.choose_default(family, candidates, node=node, portable_fallback=f"tir.{family}.local"))

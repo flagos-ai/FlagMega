@@ -134,6 +134,19 @@ owned by the value.
 - A kernel-level pass is not a full-model result. Correctness, spill, and performance gates
   are separate, and every timing claim carries its hardware and boundary.
 
-Source lives under `src/flagmega/codegen/triton/kernels/<family>/`; tests live under
-`tests/codegen/triton/kernels/` and `tests/runtime/`. FTT headers are in
+Triton templates live under `src/flagmega/codegen/triton/kernels/<category>/<family>/`
+and C++ templates under `src/flagmega/codegen/cpp/templates/kernels/<category>/<family>/`.
+Both backends keep cross-family template partials in `kernels/_shared/`.
+Triton uses the same categories for `renderers/<category>/`, `candidates/<category>/`,
+and `microkernels/<category>/`.
+
+The canonical categories in `flagmega.codegen.categories` are `attention`, `recurrent`,
+`matmul`, `quantized`, `moe`, `norm`, `residual`, `elementwise`, `tensor`, `embedding`,
+`sampling`, and `distributed`. Renderers may use modules in their own category
+if the imports remain acyclic. In order from lowest to highest, the import levels are
+`common`, `distributed`, `tensor` and `elementwise`, `quantized` and `norm`, then
+`matmul`, `attention`, `recurrent`, `moe`, `residual`, `embedding`, and `sampling`.
+Across categories, imports point to a lower level.
+
+Tests live under `tests/codegen/triton/kernels/` and `tests/runtime/`. FTT headers are in
 `src/flagmega/codegen/cpp/ftt/include/ftt/`.

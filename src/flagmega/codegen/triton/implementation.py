@@ -135,21 +135,21 @@ class TritonImplementation:
         if self.facts.get("whole_head_cta") is not True:
             return False
         if self.family == "dsa_paged_attention" and node.op in ("nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"):
-            from flagmega.targets.nvidia.dsa_paged_attention import dsa_decode_extents
+            from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_decode_extents
 
             return dsa_decode_extents(node.attrs, tuple(module.node_map[arg].type for arg in node.inputs)) is not None
         if self.family == "rms_norm_rope" and node.op == "nn.rms_norm_rope":
-            from flagmega.ir.ops.nn.rms_norm_rope import scalar_tensor
+            from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
 
             shape = scalar_tensor(node.type).shape
             return shape[0].value == 1 and all(dim.is_fixed for dim in shape)
         if node.op != "nn.gdn_recurrent_core":
             return False
         if self.facts.get("packed_head_projection") is True:
-            from flagmega.targets.nvidia.gdn import matches_sm90_direct_kernel
+            from flagmega.targets.nvidia.ops.recurrent.gdn import matches_sm90_direct_kernel
 
             return matches_sm90_direct_kernel(node, module, self)
-        from flagmega.codegen.triton.candidates.gdn_head_cta import matches_task_domain
+        from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import matches_task_domain
 
         return matches_task_domain(node, module)
 
@@ -160,7 +160,7 @@ class TritonImplementation:
     ) -> TaskProgramCut | None:
         """Resolve a selected implementation's independent program geometry."""
         from flagmega.ir import DistributedType, DType, TensorType, TupleType, VectorType, local_tensor_type
-        from flagmega.codegen.triton.kernel_programs import native_gemv_task_geometry, q8_k256_tile
+        from flagmega.codegen.triton.programs.kernel_programs import native_gemv_task_geometry, q8_k256_tile
 
         params = {**self.parameters, **resolved_parameters}
         kind, cap = "gemv", self.facts.get("default_maxnreg")
@@ -183,7 +183,7 @@ class TritonImplementation:
             geometry = 1, params["compute_num_warps"]
             kind = "qsa"
         elif self.family == "greedy_sample" and self.variant == "distributed_argmax" and params.get("single_owner"):
-            from flagmega.codegen.triton.kernel_programs import greedy_sample_phase_geometry
+            from flagmega.codegen.triton.programs.kernel_programs import greedy_sample_phase_geometry
 
             logits, = input_types
             logits = local_tensor_type(logits) if isinstance(logits, DistributedType) else logits
@@ -206,14 +206,14 @@ class TritonImplementation:
             geometry = params["inject_ctas"], params["compute_num_warps"]
             kind = "inject"
         elif self.family == "rms_norm_rope":
-            from flagmega.ir.ops.nn.rms_norm_rope import scalar_tensor
+            from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
 
             shape = scalar_tensor(result_type).shape
             if shape[0].value != 1 or not shape[1].is_fixed:
                 return None
             geometry, kind = (shape[1].fixed_value, params["num_warps"]), "rms_norm_rope"
         elif self.family == "dsa_paged_attention" and self.variant == "gqa_split_kv":
-            from flagmega.targets.nvidia.dsa_paged_attention import dsa_decode_geometry
+            from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_decode_geometry
 
             split = dsa_decode_geometry(semantic_attrs, input_types, params, topology)
             if split is None:

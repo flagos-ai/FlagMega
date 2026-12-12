@@ -17,10 +17,10 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.iq4_q8_kernels import dp4a_m1, q8_prepare
-from flagmega.codegen.triton.iq4_q8_lm_head import iq4_q8_lm_head_warp_row
-from flagmega.codegen.triton import iq4_q8_lm_head_renderer as renderer
-from flagmega.codegen.triton.iq4_q8_renderer import implementation_parameters
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_m1, q8_prepare
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_lm_head import iq4_q8_lm_head_warp_row
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head_renderer as renderer
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_renderer import implementation_parameters
 
 N, K = 248320, 5120
 FLUSH_BYTES = 64_000_000

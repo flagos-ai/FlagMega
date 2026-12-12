@@ -20,8 +20,8 @@ from bench_iq4_q8_mlp_glu import (
     dp4a_single_row, environment, kernel_stats, packed_weight, q8_prepare, swiglu,
     time_graph, unpack_iq4, unpack_q8, write_json,
 )
-from flagmega.codegen.triton.iq4_q8_glu_wpr import iq4_q8_glu_wpr, iq4_q8_glu_wpr_m, q8_prepare_w8
-from flagmega.codegen.triton.iq4_q8_glu_wpr_renderer import GLU_CONFIG, GLU_MULTIROW_CONFIG
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import iq4_q8_glu_wpr, iq4_q8_glu_wpr_m, q8_prepare_w8
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr_renderer import GLU_CONFIG, GLU_MULTIROW_CONFIG
 
 BOUNDARY = (
     "64-layer multi-row T=6 MLP SwiGLU total GPU kernel time per verify step "

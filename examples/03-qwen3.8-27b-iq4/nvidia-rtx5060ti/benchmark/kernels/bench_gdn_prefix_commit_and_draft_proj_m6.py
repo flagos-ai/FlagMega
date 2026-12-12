@@ -18,6 +18,8 @@ import triton
 import triton.language as tl
 from triton.errors import TritonError
 
+import flagmega
+
 for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[1],
               Path(__file__).resolve().parents[2] / "mtp"):
     if str(_path) not in sys.path:
@@ -28,9 +30,13 @@ from bench_gdn_layer_core_m6 import environment
 from bench_iq4_q8_attn_proj import Config, activation, capture, time_graph, weight
 from bench_iq4_q8_attn_proj_m6 import OPTIONS, Projection, prepare
 from bench_iq4_q8_mlp_glu import kernel_stats
-from flagmega.codegen.triton import gdn_sm120_kernels as gdn
-from flagmega.codegen.triton import iq4_q8_warp_row as warp_row
-from flagmega.codegen.triton import iq4_q8_warp_row_renderer as renderer
+from flagmega.codegen.triton import kernel_call_renderers, templates
+from flagmega.codegen.triton.programs import structured_programs
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_kernels
+from flagmega.codegen.triton.renderers.recurrent import gdn_fused_q8_metadata
+from flagmega.codegen.triton.renderers.recurrent import gdn_sm120_kernels as gdn
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row as warp_row
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as renderer
 
 LAYERS, ROWS, COUNT, ROTATIONS = 48, 6, 3, 4
 DRAFT_ROTATIONS = 5
@@ -45,9 +51,11 @@ MIN_GAIN_MS = 0.25
 TRANSACTION_ORDER = (COMPONENTS[3], *COMPONENTS[:3], COMPONENTS[4])
 
 
-def snapshot_module(directory, module):
-    name = f"{module.__package__}._g002_{module.__name__.rsplit('.', 1)[1]}"
-    path = directory / f"{module.__name__.rsplit('.', 1)[1]}.py"
+def snapshot_module(directory, rel_path):
+    rel_path = Path(rel_path)
+    package = ".".join(rel_path.relative_to("src").parent.parts)
+    name = f"{package}._g002_{rel_path.stem}"
+    path = directory / rel_path.name
     spec = importlib.util.spec_from_file_location(name, path)
     snapshot = importlib.util.module_from_spec(spec)
     sys.modules[name] = snapshot
@@ -503,11 +511,26 @@ def sweep_eh(work, projection, config, sweep, exhaustive):
     return eh
 
 
+def provenance_paths():
+    import numerics_mtp
+
+    source_root = Path(flagmega.__file__).resolve().parents[2]
+    owned_sources = [
+        Path(gdn.__file__), Path(renderer.__file__), Path(__file__),
+        Path(numerics_mtp.__file__), Path(gdn_fused_q8_metadata.__file__),
+        Path(structured_programs.__file__), Path(kernel_call_renderers.__file__),
+        Path(templates.__file__).parent / "kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
+        source_root / "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
+        source_root / "tests/compiler/test_iq4_q8_warp_row.py",
+    ]
+    protected = Path(iq4_q8_kernels.__file__)
+    return source_root, owned_sources, protected
+
+
 def final_report(work, baseline, args):
-    from flagmega.codegen.triton.gdn_fused_q8_metadata import SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION
     from numerics_mtp import PREFIX_COMMIT_CORE
 
-    parameters = SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION.parameters
+    parameters = gdn_fused_q8_metadata.SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION.parameters
     prep = (parameters.get("prep_grid", 128), parameters.get("prep_num_warps", 4),
             parameters["prep_maxnreg"])
     draft = {shape: Config(*renderer.PROJECTION_CONFIGS[shape]) for shape in set(DRAFT)}
@@ -521,18 +544,7 @@ def final_report(work, baseline, args):
     report = measure_pair(work, baseline, args.runs, prep, PREFIX_COMMIT_CORE)
     runs = report["candidate"]["total"]["runs_ms"]
     gain = report["baseline"]["total"]["median_ms"] - median(runs)
-    source_root = Path(gdn.__file__).resolve().parents[4]
-    owned_sources = [
-        Path(gdn.__file__), Path(renderer.__file__), Path(__file__),
-        Path(__file__).resolve().parents[2] / "mtp/numerics_mtp.py",
-        Path(gdn.__file__).with_name("gdn_fused_q8_metadata.py"),
-        Path(gdn.__file__).with_name("structured_programs.py"),
-        Path(gdn.__file__).with_name("kernel_call_renderers.py"),
-        Path(gdn.__file__).parent / "kernels/gdn_fused_q8/sm120_2launch_q8.py.jinja",
-        source_root / "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
-        source_root / "tests/compiler/test_iq4_q8_warp_row.py",
-    ]
-    protected = Path(gdn.__file__).with_name("iq4_q8_kernels.py")
+    source_root, owned_sources, protected = provenance_paths()
     protected_sha256 = sha256(protected.read_bytes()).hexdigest()
     if protected_sha256 != "917b36093fc4ec7d8597129e20c8d7e7d1935b2170a3ce387ce3552ee9b5b0b4":
         raise RuntimeError("Protected IQ4 kernel hash changed")
@@ -598,7 +610,10 @@ def main():
             torch.cuda.get_device_name() != "NVIDIA GeForce RTX 5060 Ti"):
         raise RuntimeError("Requires an NVIDIA GeForce RTX 5060 Ti (SM120)")
     baseline_dir = args.job_dir / "g002"
-    baseline = tuple(snapshot_module(baseline_dir, module) for module in (gdn, warp_row, renderer))
+    source_dir = Path("src", "flagmega", "codegen", "triton")
+    baseline = tuple(snapshot_module(baseline_dir, source_dir / filename) for filename in (
+        "gdn_sm120_kernels.py", "iq4_q8_warp_row.py", "iq4_q8_warp_row_renderer.py",
+    ))
     work = Workload()
     if args.baseline_only:
         compiled = work.prep(baseline[0], 0)

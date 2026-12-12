@@ -29,7 +29,7 @@ from flagmega.optimize import task as task_mod
 REPO = Path(__file__).resolve().parents[2]
 HOOK = REPO / "src" / "flagmega" / "optimize" / "hook.py"
 SETTINGS = REPO / ".claude" / "settings.json"
-CUDA_SOURCE = "src/flagmega/codegen/triton/iq4_q8_four_rows.cu"
+CUDA_SOURCE = "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_four_rows.cu"
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 POINTER_FILE = ".claude/flagmega-opt.json"
 
@@ -405,7 +405,7 @@ def test_file_tools_cannot_edit_the_run_state(harness, tool) -> None:
     ("tool", "target"),
     [
         ("Edit", CUDA_SOURCE),
-        ("Edit", "src/flagmega/codegen/triton/kernels/iq4_q8_projection/four_rows_native_v1.py.jinja"),
+        ("Edit", "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/four_rows_native_v1.py.jinja"),
         ("Write", ".local/bench/four_rows/bench_v3.cu"),
         ("Write", ".local/bench/kernel.jinja"),
         ("Write", ".local/bench/kernel.ptx"),

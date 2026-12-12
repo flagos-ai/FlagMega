@@ -9,14 +9,14 @@ from flagmega.errors import ArtifactError
 
 
 def four_row_calls(ir_module):
-    from flagmega.codegen.triton.iq4_q8_four_rows_renderer import V2
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_four_rows_renderer import V2
 
     return {call["call"] for call in ir_module.metadata.get("codegen_package_plan", {}).get("calls", ())
             if call.get("variant") == V2}
 
 
 def residency_contract(self, spec, target, grid, contract, v2_calls):
-    from flagmega.codegen.triton.iq4_q8_four_rows_renderer import (
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_four_rows_renderer import (
         V2_MIN_CTAS_PER_SM, V2_STATIC_SHARED_BYTES, v2_parameters,
     )
     declared_occupancy = spec.get("compile_options", {})
@@ -85,7 +85,7 @@ def apply_program_compile_options(self, spec, target, options):
         if isinstance(declared, Mapping) and declared.get('cross_layer_registers') is True:
             allowed.add('cross_layer_registers')
         if isinstance(declared, Mapping) and 'consumer_barrier_abi' in declared:
-            from flagmega.codegen.triton.iq4_q8_persistent_renderer import MULTIROW_ABI
+            from flagmega.codegen.triton.renderers.quantized.iq4_q8_persistent_renderer import MULTIROW_ABI
             recipe = spec.get('launch_recipe', {})
             multirow_abi = (declared['consumer_barrier_abi'] == MULTIROW_ABI
                 and recipe.get('identity') == 'r006_glu_persistent_v1'
@@ -98,7 +98,7 @@ def apply_program_compile_options(self, spec, target, options):
             dynamic_occupancy = False
             if occupancy_staging:
                 from flagmega.ir.launch_recipe import OccupancyStagingRowLaunchRecipe
-                from flagmega.codegen.triton.iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS as occupancy_ptx_options
+                from flagmega.codegen.triton.renderers.quantized.iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS as occupancy_ptx_options
                 occupancy_recipe = OccupancyStagingRowLaunchRecipe.from_data(recipe)
                 dynamic_occupancy = occupancy_recipe.explicit_split
                 expected_barrier_abi = barrier_abi(occupancy_recipe.cta_warps, explicit_split=dynamic_occupancy)

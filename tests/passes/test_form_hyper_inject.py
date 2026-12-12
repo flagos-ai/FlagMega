@@ -12,8 +12,8 @@ from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.ops.nn.hyper_inject import HyperInject
-from flagmega.passes.form_hyper_inject import form_hyper_inject
+from flagmega.ir.ops.nn.residual.hyper_inject import HyperInject
+from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject
 from tests.gdn.recurrent_helpers import recurrent_case
 
 

@@ -9,8 +9,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.execution_programs import plan_execution_programs
-from flagmega.codegen.triton.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.programs.execution_programs import plan_execution_programs
+from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load
@@ -42,7 +42,7 @@ def test_sm90_splits_single_owner_q6_k_gemv(tmp_path):
     assert len(module.metadata['kernel_program_partition']) == 3
     package = render_triton_package(module, tmp_path)
     prefix, gemv, tail = package['kernels']
-    assert gemv['calls'] == ['gemv']
+    assert gemv['calls'] == ['gemv.packed']
     assert gemv['grid'] == [4, 1, 1]
     assert gemv['num_warps'] == 2
     assert gemv['task_owner_partition']['tasks_per_owner'] == 4

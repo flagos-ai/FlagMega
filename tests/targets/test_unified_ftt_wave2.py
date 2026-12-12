@@ -4,7 +4,7 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
 from flagmega.compiler import Compiler
 from flagmega.passes.auto_distributed.fusion_cost import candidate_fusions
 from flagmega.passes.auto_distributed.packed_matmul_provider import PackedMatMulCandidateProvider

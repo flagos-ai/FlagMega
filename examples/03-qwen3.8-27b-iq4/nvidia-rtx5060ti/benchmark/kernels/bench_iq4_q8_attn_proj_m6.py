@@ -23,11 +23,11 @@ from bench_iq4_q8_attn_proj import (
     environment, output_metrics, time_graph, weight,
 )
 from bench_iq4_q8_mlp_glu import kernel_stats
-from flagmega.codegen.triton.iq4_q8_warp_row import (
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row import (
     iq4_q8_gemm_mma, iq4_q8_gemm_warp_row, iq4_q8_gemv_warp_row, q8_prepare_warp_row,
     q8_prepare_warp_row_m,
 )
-from flagmega.codegen.triton.iq4_q8_warp_row_renderer import (
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import (
     MULTIROW_PREPARE_CONFIGS, MULTIROW_PROJECTION_CONFIGS, PREPARE_WARPS,
     PROJECTION_CONFIGS, PTX_OPTIONS, MultirowConfig,
 )

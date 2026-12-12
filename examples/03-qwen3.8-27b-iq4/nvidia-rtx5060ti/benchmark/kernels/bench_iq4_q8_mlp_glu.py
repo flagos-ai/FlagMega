@@ -18,8 +18,8 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.iq4_q8_glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
-from flagmega.codegen.triton.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
 
 N, K, LAYERS, SLOTS = 17408, 5120, 64, 3
 ROW_BYTES = K // 256 * 136
@@ -87,7 +87,7 @@ def workload():
 
 
 def default_config():
-    from flagmega.codegen.triton.iq4_q8_glu_wpr_renderer import GLU_CONFIG, PREPARE_WARPS
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr_renderer import GLU_CONFIG, PREPARE_WARPS
 
     return (*GLU_CONFIG, PREPARE_WARPS)
 

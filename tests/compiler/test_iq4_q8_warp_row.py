@@ -1,9 +1,13 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+from dataclasses import replace
+from inspect import signature
+
 import pytest
 
 from flagmega import ir
-from flagmega.passes.insert_iq4_q8_preparation import InsertIQ4Q8Preparation
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
+from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import InsertIQ4Q8Preparation
 from flagmega.rules.neutral._utility import make_node
 
 
@@ -62,6 +66,53 @@ def test_share_only_inside_one_function():
     assert sum(n.op == "math.q8_1_prepare" for n in rewritten.nodes) == 2
 
 
+@pytest.mark.parametrize("target_kind, expected_prepares", [(None, 2), ("ordinary", 1), ("non-ordinary", 2)])
+def test_legacy_iq4_q8_preparation_accepts_positional_target(target_kind, expected_prepares):
+    from flagmega.passes.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+    from flagmega.targets import get_target
+
+    module = projection_layer()
+    target = None
+    if target_kind is not None:
+        target = get_target("nvidia-sm120").with_placement(ir.Placement((1,), "x", "b"))
+        if target_kind == "ordinary":
+            module = replace(module, metadata={**module.metadata, "scope": "text-decoder",
+                                               "mode": "decode-1", "hidden_size": 5120})
+        target = target.for_module(module)
+        assert target.ordinary_decode == (target_kind == "ordinary")
+
+    assert str(signature(insert_iq4_q8_preparation)) == "(module, target=None)"
+    prepared = insert_iq4_q8_preparation(module, target)
+    assert sum(node.op == "math.q8_1_prepare" for node in prepared.nodes) == expected_prepares
+    ir.verify_module(prepared)
+
+
+def test_legacy_iq4_q8_preparation_shares_activation_with_no_target():
+    from flagmega.passes.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+
+    module = projection_layer(smoke=True)
+    prepared = insert_iq4_q8_preparation(module)
+    [activation] = [node for node in prepared.nodes if node.op == "math.q8_1_prepare"]
+    assert prepared.node_map["linear"].inputs[0] == prepared.node_map["qg.q8"].inputs[0] == activation.id
+    assert prepared.metadata["iq4_q8_insertion"]["launch_credit"] == 1
+    ir.verify_module(prepared)
+
+
+def test_legacy_iq4_q8_preparation_class_accepts_qualified_only():
+    from flagmega.passes.insert_iq4_q8_preparation import InsertIQ4Q8Preparation as LegacyPreparation
+
+    assert str(signature(LegacyPreparation)) == "(*, share_same_source=False, projection_shapes=None, qualified_only=False)"
+    rewrite = LegacyPreparation(share_same_source=True, qualified_only=True)
+    module = projection_layer()
+    prepared = rewrite(module)
+    assert sum(node.op == "math.q8_1_prepare" for node in prepared.nodes) == 1
+    assert prepared.metadata["iq4_q8_insertion"]["launch_credit"] == 1
+    ir.verify_module(prepared)
+
+    unsupported = projection_layer(k=256, interleaved=False)
+    assert rewrite(unsupported) is unsupported
+
+
 def _binding(formal, dtype, shape, *, lanes=()):
     from math import prod
 
@@ -76,7 +127,7 @@ def _binding(formal, dtype, shape, *, lanes=()):
 
 
 def _raw(family, attrs, parameters, *, rows=1, variant=None):
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
 
     k = attrs["logical_k"]
     q = _binding("q8", "uint8", (rows, k // 32, 36))
@@ -102,8 +153,8 @@ def _raw(family, attrs, parameters, *, rows=1, variant=None):
 @pytest.mark.parametrize("head_dim", [64, 256])
 @pytest.mark.parametrize("legacy", ["baseline", "transport"])
 def test_legacy_interleaved_kernels_require_fixed_head_dim(head_dim, legacy):
-    from flagmega.codegen.triton import iq4_q8_pipeline_renderer as pipeline
-    from flagmega.codegen.triton import iq4_q8_renderer as accepted
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_pipeline_renderer as pipeline
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
     from flagmega.errors import CodegenError
 
     module = InsertIQ4Q8Preparation()(projection_layer(k=1024, feature_shape=(2, head_dim)))
@@ -124,18 +175,17 @@ def test_legacy_interleaved_kernels_require_fixed_head_dim(head_dim, legacy):
             ],
         )
     if head_dim == 256:
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
     else:
         with pytest.raises(CodegenError, match="head_dim.*256"):
-            accepted._dispatch_validate(raw)
+            iq4_q8_dispatch._dispatch_validate(raw)
 
 
 @pytest.mark.parametrize("rows", [1, 2])
 def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
-    from flagmega.codegen.triton import iq4_q8_renderer as accepted
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
     from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-    from flagmega.codegen.triton.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
     from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
 
     module = InsertIQ4Q8Preparation()(projection_layer(rows=rows, k=1024, feature_shape=(2, 64)))
@@ -148,14 +198,14 @@ def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
     variant = warp.variant_for(family, rows)
     assert candidate.id == f"tir.{family}.{variant}"
     raw = _raw(family, node.attrs, candidate.parameters, rows=rows, variant=variant)
-    accepted._dispatch_validate(raw)
-    assert accepted._dispatch(raw)["constexprs"]["HEAD_DIM"] == 64
+    iq4_q8_dispatch._dispatch_validate(raw)
+    assert iq4_q8_dispatch._dispatch(raw)["constexprs"]["HEAD_DIM"] == 64
 
 
 @pytest.mark.parametrize("rows", [1, 4])
 def test_large_warp_row_weight_offsets(rows):
-    from flagmega.codegen.triton import iq4_q8_warp_row as kernels
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row as kernels
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
     k, n = 1 << 20, 1 << 15
@@ -176,9 +226,8 @@ def test_large_warp_row_weight_offsets(rows):
 
 
 def test_warp_row_native_renderers_and_launch_geometry():
-    from flagmega.codegen.triton import iq4_q8_renderer as accepted
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
-    from flagmega.codegen.triton.kernel_programs import _q8_program_options
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
     from flagmega.codegen.triton.lowering import _apply_launch_geometry
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.errors import CodegenError
@@ -200,8 +249,8 @@ def test_warp_row_native_renderers_and_launch_geometry():
         update = _apply_launch_geometry(module, node, point, {point.id: choice}, implementation, parameters)
         assert update == {"kernel_num_warps": warps, "kernel_maxnreg": 56}
         raw = _raw(family, node.attrs, parameters)
-        accepted._dispatch_validate(raw)
-        call = dict(accepted._dispatch(raw), family=family, variant=warp_row.VARIANT,
+        iq4_q8_dispatch._dispatch_validate(raw)
+        call = dict(iq4_q8_dispatch._dispatch(raw), family=family, variant=warp_row.VARIANT,
                     symbol="kernel", signature="value, q8, weight, result, result_0, result_1")
         assert call["constexprs"]["NUM_WARPS"] == warps
         launch = dict(grid=call["grid"], program_kind="ordinary", launch_recipe=parameters["task_mapping"],
@@ -216,10 +265,9 @@ def test_warp_row_native_renderers_and_launch_geometry():
 
 
 def test_multirow_projections_and_mtp_schedule(monkeypatch):
-    from flagmega.codegen.triton import iq4_q8_sm120 as sm120
-    from flagmega.codegen.triton import iq4_q8_renderer as accepted
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
-    from flagmega.codegen.triton.kernel_programs import _q8_program_options
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_sm120 as sm120
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
     from flagmega.codegen.triton.lowering import _apply_launch_geometry
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
@@ -240,7 +288,7 @@ def test_multirow_projections_and_mtp_schedule(monkeypatch):
             attrs = module.node_map[node_id].attrs
             params = dict(family=family, variant=variant, **warp_row.parameters(family, attrs, rows=rows))
             raw = _raw(family, attrs, params, rows=rows, variant=variant)
-            call = dict(raw, **{key: value for key, value in accepted._dispatch(raw).items() if key not in raw},
+            call = dict(raw, **{key: value for key, value in iq4_q8_dispatch._dispatch(raw).items() if key not in raw},
                         symbol="kernel", signature="value, q8, weight, result, result_0, result_1",
                         parameters=params, semantic_attrs=attrs)
             assert call["constexprs"].get("ROWS", 1) == rows
@@ -273,8 +321,8 @@ def test_multirow_projections_and_mtp_schedule(monkeypatch):
 
 
 def test_multirow_recipe_carries_tuned_kernel_options(monkeypatch):
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
-    from flagmega.codegen.triton.kernel_programs import _q8_program_options
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.errors import CodegenError
     import pytest
@@ -325,7 +373,7 @@ def test_multirow_recipe_carries_tuned_kernel_options(monkeypatch):
 
 
 def test_draft_projection_defaults_reach_the_launch_recipe():
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
 
     cases = (
         (1, 12288, 5120, True, (2, 1, 48, 1, False)),
@@ -349,7 +397,7 @@ def test_draft_projection_defaults_reach_the_launch_recipe():
 
 
 def test_draft_eh_multirow_defaults_reach_the_launch_recipe():
-    from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
 
     for rows in range(2, 7):
         module = InsertIQ4Q8Preparation(share_same_source=True)(

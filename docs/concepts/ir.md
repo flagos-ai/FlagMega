@@ -74,7 +74,7 @@ boundary" without per-op dtype switches or stringly-typed source templates.
 
 ```python
 from flagmega import ir as fm
-from flagmega.ir.ops.nn.softmax import Softmax
+from flagmega.ir.ops.nn import Softmax
 
 @fm.fusion(fm.tensor_type("bfloat16", (4, 32)))
 def widen(value):

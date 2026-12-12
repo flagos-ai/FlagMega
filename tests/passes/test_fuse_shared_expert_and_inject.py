@@ -11,7 +11,7 @@ from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.passes.auto_distributed.independent_task_domain import apply_independent_task_domains
-from flagmega.passes.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
 from flagmega.selection import apply_plan, override_plan
 from flagmega.stages import _prepare_distribution
 from flagmega.targets import NvidiaSm90Target

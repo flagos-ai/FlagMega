@@ -32,12 +32,13 @@ from bench_fused_norm_q8_prepare_m6 import (
 from bench_iq4_q8_attn_proj import Config, LUT, accepted_prepare, activation, dot_references, weight
 from bench_iq4_q8_attn_proj_m6 import project, projection
 from bench_iq4_q8_mlp_glu import kernel_stats
-from flagmega.codegen.triton.iq4_q8_mlp_down_kernels import iq4_xs_q8_mlp_down_wpr_dp4a
-from flagmega.codegen.triton.iq4_q8_warp_row import iq4_q8_gemm_warp_row
-from flagmega.codegen.triton.iq4_q8_warp_row_renderer import (
+from flagmega.codegen.triton import templates
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_kernels import iq4_xs_q8_mlp_down_wpr_dp4a
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row import iq4_q8_gemm_warp_row
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import (
     MULTIROW_PROJECTION_CONFIGS, PROJECTION_CONFIGS, MultirowConfig,
 )
-from flagmega.codegen.triton.norm_q8_sm120 import dual_rms_norm_q8_sm120
+from flagmega.codegen.triton.renderers.norm.norm_q8_sm120 import dual_rms_norm_q8_sm120
 
 MTP = (5120, 10240, 0)
 G001_NORMS = {
@@ -310,9 +311,7 @@ def embedding_decoder(path, directory, name):
 
 
 def embedding_graphs(rows, tiles):
-    from flagmega.codegen.triton import norm_q8_sm120
-
-    directory = Path(norm_q8_sm120.__file__).parent / "kernels/embedding"
+    directory = Path(templates.__file__).parent / "kernels/embedding/embedding"
     with tempfile.TemporaryDirectory() as temp:
         baseline = embedding_decoder(directory / "decode.py.jinja", Path(temp), "prologue_embedding_g001")
         candidate = embedding_decoder(directory / "platforms/nvidia/sm120/decode.py.jinja",
@@ -481,7 +480,7 @@ def artifact_component(path, component, runs, candidate):
 
 
 def gdn_management(runs):
-    from flagmega.ir.ops.nn.gdn_fused_q8 import STATE_VIEWS
+    from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import STATE_VIEWS
 
     banks = []
     for dtype, shape in STATE_VIEWS.values():

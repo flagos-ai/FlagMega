@@ -34,7 +34,7 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn.qkv_parallel_linear import _check_heads, _project
+from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import _check_heads, _project
 from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
 from flagmega.ir.types import VectorType
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order

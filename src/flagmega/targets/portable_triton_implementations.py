@@ -14,7 +14,7 @@ they genuinely only make sense on NVIDIA hardware.
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.delta_rule_implementations import delta_rule_implementations
+from flagmega.codegen.triton.renderers.recurrent.delta_rule_implementations import delta_rule_implementations
 from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
@@ -42,17 +42,17 @@ from flagmega.ir.tir import (
     TIRTransferPipelineChannel,
     TIRTransferPipelineContract,
 )
-from flagmega.targets.nvidia.gdn import (
+from flagmega.targets.nvidia.ops.recurrent.gdn import (
     gdn_large_key_implementations, gdn_state_pipeline_implementations,
     gdn_scalar_head_gate_implementations,
 )
-from flagmega.targets.nvidia.mhc import mhc_contiguous_tf32_implementations
-from flagmega.targets.nvidia.mla import mla_projection_implementations
-from flagmega.targets.nvidia.kda_input_projection import kda_input_projection_implementations
-from flagmega.targets.nvidia.partitioned_linear import partitioned_linear_implementations
-from flagmega.targets.nvidia.partitioned_block_scaled_linear import partitioned_block_scaled_linear_implementations
+from flagmega.targets.nvidia.ops.residual.mhc import mhc_contiguous_tf32_implementations
+from flagmega.targets.nvidia.ops.attention.mla import mla_projection_implementations
+from flagmega.targets.nvidia.ops.recurrent.kda_input_projection import kda_input_projection_implementations
+from flagmega.targets.nvidia.ops.matmul.partitioned_linear import partitioned_linear_implementations
+from flagmega.targets.nvidia.ops.quantized.partitioned_block_scaled_linear import partitioned_block_scaled_linear_implementations
 from flagmega.targets.nvidia.shared_layout import align_shared_workspaces
-from flagmega.targets.nvidia.sparse_experts import sparse_experts_wgmma_implementations
+from flagmega.targets.nvidia.ops.moe.sparse_experts import sparse_experts_wgmma_implementations
 
 
 def _implementation(
@@ -2104,9 +2104,9 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         and implementation.contract.get("semantic_op") != "math.div"
         and implementation.id.removesuffix(".scalar") + ".typed" not in identities
     )
-    from .nvidia.sparse_experts import sparse_experts_pipeline_implementations
+    from .nvidia.ops.moe.sparse_experts import sparse_experts_pipeline_implementations
     implementations += sparse_experts_pipeline_implementations()
-    from .nvidia.packed_qkv import packed_qkv_n_tiled_implementations, packed_qkv_ordered_implementations
+    from .nvidia.ops.matmul.packed_qkv import packed_qkv_n_tiled_implementations, packed_qkv_ordered_implementations
     implementations += packed_qkv_n_tiled_implementations(next(
         value for value in implementations if value.id == "tir.qkv_parallel_linear.packed_partial_mma_smem_pipeline"))
     implementations += packed_qkv_ordered_implementations(next(
@@ -2116,7 +2116,7 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     staged = next(value for value in implementations if value.id == (
         "tir.dense_matmul.packed_tensor_descriptor_table_smem_pipeline_gemv_norm_stats_lhs8192"
     ))
-    from .nvidia.dense_lhs_staging import dense_lhs_staging_implementations
+    from .nvidia.ops.matmul.dense_lhs_staging import dense_lhs_staging_implementations
     implementations += dense_lhs_staging_implementations(next(
         value for value in implementations if value.id == (
             "tir.dense_matmul.packed_tensor_descriptor_smem_pipeline_gemv")), staged.shared_workspaces[1])
@@ -2336,6 +2336,7 @@ def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str,
         model,
         implementations=tuple(value for value in model.implementations if value.id not in dropped),
         preferences={family: ids for family, ids in preferences.items() if ids},
+        _cost_model_preferences=None,
     )
 
 

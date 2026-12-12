@@ -11,24 +11,24 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton import iq4_q8_mlp_down_renderer as down
-from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp
-from flagmega.codegen.triton.iq4_q8_sm120 import variant
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.evaluator.iq4_q8 import evaluate_prepare
 from flagmega.ir.block_formats import require_block_format_trait
-from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig, GatedDeltaNetStateKind
-from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionState, PagedAttentionStateConfig
-from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
-from flagmega.ir.ops.nn.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
-from flagmega.ir.ops.nn.fp32_router_logits import Fp32RouterLogits
-from flagmega.ir.ops.nn.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
-from flagmega.ir.ops.nn.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
-from flagmega.ir.ops.nn.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
-from flagmega.ir.ops.nn.norm_apply_q8_prepare import NormApplyQ8Prepare
+from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig, GatedDeltaNetStateKind
+from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionState, PagedAttentionStateConfig
+from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
+from flagmega.ir.ops.nn.norm.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits
+from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
+from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
+from flagmega.ir.ops.nn.quantized.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
+from flagmega.ir.ops.nn.norm.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.options import CompileOptions
-from flagmega.targets.nvidia.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
+from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
 
 
 def nodes(*types):
@@ -94,7 +94,7 @@ def test_sm120_router_large_weight_rows_use_64_bit_offsets():
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from flagmega.codegen.triton.fp32_router_logits_renderer import router_row_k256
+    from flagmega.codegen.triton.renderers.moe.fp32_router_logits_renderer import router_row_k256
 
     # At 65,537 experts the last row is 2**31 FP32 elements into the weights.
     source = ASTSource(

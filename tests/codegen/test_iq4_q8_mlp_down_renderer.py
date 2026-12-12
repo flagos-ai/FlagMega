@@ -9,10 +9,11 @@ import sys
 
 import pytest
 
-from flagmega.codegen.triton import iq4_q8_mlp_down_renderer as down
-from flagmega.codegen.triton import iq4_q8_renderer as accepted
-from flagmega.codegen.triton.iq4_q8_sm120 import variant
-from flagmega.codegen.triton.kernel_programs import _q8_program_options
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
+from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega import ir
@@ -55,7 +56,7 @@ def raw_call(family, dtype="bfloat16", rows=1, *, k=down.K, n=down.N):
 
 @pytest.mark.parametrize("rows", [1, 4])
 def test_large_mlp_down_weight_offsets(rows):
-    from flagmega.codegen.triton import iq4_q8_mlp_down_kernels as kernels
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_kernels as kernels
 
     k, n = 1 << 20, 1 << 15
     assert (n - 1) * (k // 256 * 17) > (1 << 31) - 1
@@ -84,11 +85,11 @@ def test_catalog_and_renderer(family, dtype, rows):
     catalog=NvidiaSm120Machine().triton_implementation_model()
     impl,=catalog.find(family,architecture="sm120",logical_k=down.K,rows=1)
     assert impl.variant == down.VARIANTS[family]
-    accepted._dispatch_validate(raw)
-    call=accepted._dispatch(raw)
+    iq4_q8_dispatch._dispatch_validate(raw)
+    call=iq4_q8_dispatch._dispatch(raw)
     assert call["grid"] == list(down.recipe(family, rows).grid_upper_bound)
     assert call["logical_static_shared_bytes"] == down.static_shared_bytes(family, rows)
-    assert call["jit_module"] == "flagmega.codegen.triton.iq4_q8_mlp_down_kernels"
+    assert call["jit_module"] == "flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_kernels"
     if family == "iq4_q8_projection":
         assert call["constexprs"]["HAS_RESIDUAL"] is False
         assert len(call["pointers"]) == 4
@@ -117,16 +118,16 @@ def test_reject_wrong_geometry_and_alignment():
     raw=raw_call("iq4_q8_projection")
     raw["parameters"]["tile_n"] += 1
     with pytest.raises(CodegenError,match="parameter mismatch"):
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
     raw=raw_call("iq4_q8_projection")
     raw["inputs"][1]["buffers"][0]["abi"]["alignment_bytes"]=4
     with pytest.raises(CodegenError,match="misaligned"):
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
 
 
 def test_launch_geometry_register_budget():
     raw = raw_call("iq4_q8_projection")
-    call = accepted._dispatch(raw)
+    call = iq4_q8_dispatch._dispatch(raw)
     launch = dict(grid=call["grid"], program_kind="ordinary",
                   launch_recipe=raw["parameters"]["task_mapping"],
                   num_warps=raw["parameters"]["num_warps"], maxnreg=32,
@@ -142,7 +143,7 @@ def test_launch_geometry_register_budget():
 
 def test_multirow_register_budget_and_alignment():
     raw = raw_call("iq4_q8_projection", rows=6)
-    call = accepted._dispatch(raw)
+    call = iq4_q8_dispatch._dispatch(raw)
     launch = dict(grid=call["grid"], program_kind="ordinary",
                   launch_recipe=raw["parameters"]["task_mapping"],
                   num_warps=raw["parameters"]["num_warps"], maxnreg=128,
@@ -155,7 +156,7 @@ def test_multirow_register_budget_and_alignment():
         _q8_program_options([selected], {**launch, "maxnreg": 72})
     raw["inputs"][1]["buffers"][0]["abi"]["alignment_bytes"] = 4
     with pytest.raises(CodegenError, match="misaligned"):
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
 
 
 def test_multirow_occupancy_options(monkeypatch):
@@ -183,7 +184,7 @@ def test_multirow_rejects_invalid_rows(family):
     q = raw["outputs"][0] if family == "q8_1_prepare" else raw["inputs"][0]
     q["buffers"][0]["abi"]["logical_shape"] = (7, down.K // 32, 36)
     with pytest.raises(CodegenError, match="rows"):
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
 
 
 @pytest.mark.parametrize("rows", range(2, 7))

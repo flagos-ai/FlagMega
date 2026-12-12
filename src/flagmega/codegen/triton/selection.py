@@ -13,7 +13,7 @@ from flagmega.codegen.triton.candidates import (
     default_triton_candidate_registry,
 )
 from flagmega.codegen.triton.cost_model import choose_best_launch_geometry, shared_memory_legal_candidates
-from flagmega.codegen.triton.distribution import requires_distributed_grid
+from flagmega.codegen.triton.abi.distribution import requires_distributed_grid
 from flagmega.ir import Candidate, IRModule, LaunchGeometry, SelectionPoint
 from flagmega.errors import CodegenError
 from flagmega.ir.ops._compute_profile import compute_profile_supports_target
@@ -86,7 +86,7 @@ class TritonTirSelectionPolicy:
             if not compute_profile_supports_target(node.attrs, getattr(target, "codegen_platform", None),
                                                     getattr(target, "codegen_architecture", None)):
                 raise CodegenError(f"{node.op} has a native compute profile unsupported by this target.")
-            from flagmega.codegen.triton.fusion import require_fusion
+            from flagmega.codegen.triton.layout.fusion import require_fusion
             require_fusion(node, tuple(module.node_map[value] for value in node.inputs))
             point_id = f"tir.{node.id}"
             if point_id in existing:
@@ -98,7 +98,7 @@ class TritonTirSelectionPolicy:
                 continue
             provider = self.registry.provider_for(node.op)
             if provider is None:
-                from .iq4_q8_warp_row_renderer import propose as propose_warp_row
+                from .renderers.quantized.iq4_q8_warp_row_renderer import propose as propose_warp_row
                 proposal = propose_warp_row(node, context)
             else:
                 proposal = provider.propose(node, context)

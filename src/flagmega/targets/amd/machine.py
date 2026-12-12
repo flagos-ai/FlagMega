@@ -29,7 +29,7 @@ from flagmega.targets.amd.capability import (
     Gfx1201Capability,
 )
 from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.passes.norm_stats import fold_widening_norm_stats_casts
+from flagmega.passes.graph.norm.norm_stats import fold_widening_norm_stats_casts
 from flagmega.passes.auto_distributed.realization import (
     SameChipParameterViewReshardRealizationPolicy,
 )
@@ -63,10 +63,8 @@ class _AmdRdnaMachine:
     """Physical services for an RDNA device, independent of FTT graph rules."""
 
     codegen_platform = "amd"
-    # RDNA has no interleaved IQ4 projection kernel: the generic one made the
-    # Qwen3.8-27B IQ4 attention q/gate projection 2.1x (W7900) to 5.5x (R9700)
-    # slower per token than the block-FP8 native GGUF GEMV with the RDNA
-    # templates, so keep the q/gate projection a plain block-scaled MatMul.
+    # Keep native IQ4 query/gate projections in the block-scaled MatMul family
+    # so they use the RDNA GEMV instead of the generic interleaved kernel.
     forms_interleaved_projection = False
 
     def __init__(self, capability: AmdCapability, *, implementation_model=None) -> None:
@@ -103,10 +101,9 @@ class _AmdRdnaMachine:
         """Split decode attention context on the smallest axis that keeps heads sharded.
 
         RDNA decode keeps every query head count divisible by the blocks left
-        after the context split (e.g. 24 heads: x on 8x16, y on the W7900's
-        8x24 mesh, where it measured 0.3 ms/token faster than the workload
-        plan's x split for Qwen3.8-27B IQ4). Prefill, and a mesh where no axis
-        keeps the heads shardable, use the workload plan.
+        after the context split. For 24 heads this selects x on an 8x16 mesh
+        and y on an 8x24 mesh. Prefill and meshes with no shardable axis fall
+        back to the workload plan.
         """
 
         query_heads = []

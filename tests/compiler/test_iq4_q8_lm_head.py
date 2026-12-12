@@ -11,16 +11,17 @@ import sys
 
 import pytest
 
-from flagmega.codegen.triton import iq4_q8_lm_head_renderer as lm_head
-from flagmega.codegen.triton import iq4_q8_renderer as accepted
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head_renderer as lm_head
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.codegen.triton.kernel_programs import _q8_program_options
+from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega import ir
 from flagmega.ir import LaunchGeometry, tensor_type
 from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-from flagmega.passes.tir.materialize_kernel_definitions import _native_formal_alignment
+from flagmega.passes.tir.kernel_definitions import _native_formal_alignment
 from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
 
 
@@ -70,8 +71,8 @@ def _raw(rows=1, variant=lm_head.VARIANT, *, n=248320):
 
 def test_materialize_and_render():
     raw = _raw()
-    accepted._dispatch_validate(raw)
-    call = {**raw, **accepted._dispatch(raw)}
+    iq4_q8_dispatch._dispatch_validate(raw)
+    call = {**raw, **iq4_q8_dispatch._dispatch(raw)}
     warps, rows, batch, grid, registers, cache = lm_head.DEFAULT_CONFIG
     assert (warps, rows, batch, grid, registers, cache) == (4, 2, 1, 0, 128, "no_allocate")
     assert call["grid"] == [grid or (248320 + warps * rows - 1) // (warps * rows), 1, 1]
@@ -117,7 +118,7 @@ def test_invalid_contract(defect):
     else:
         raw["parameters"]["task_mapping"]["tile_size"] = 1
     with pytest.raises(CodegenError):
-        accepted._dispatch_validate(raw)
+        iq4_q8_dispatch._dispatch_validate(raw)
 
 
 @pytest.mark.parametrize("override", ({"num_warps": 8}, {"maxnreg": 96}))
@@ -172,7 +173,7 @@ def test_selected_tir_variants_launch_geometry(tmp_path, override):
     params = dispatch.resolved_parameters
     raw = _raw()
     raw["parameters"].update(params)
-    call = accepted._dispatch(raw)
+    call = iq4_q8_dispatch._dispatch(raw)
     assert call["constexprs"]["NUM_WARPS"] == call["compile_options"]["num_warps"] == node.metadata["kernel_num_warps"]
     assert call["compile_options"]["maxnreg"] == node.metadata["kernel_maxnreg"]
     attrs = dict(parameters=params, semantic_attrs=raw["semantic_attrs"],
@@ -183,7 +184,7 @@ def test_selected_tir_variants_launch_geometry(tmp_path, override):
 @pytest.mark.parametrize("rows", range(2, 7))
 def test_multirow_materialize_and_render(rows):
     raw = _raw(rows, lm_head.MULTIROW_VARIANT)
-    call = {**raw, **accepted._dispatch(raw)}
+    call = {**raw, **iq4_q8_dispatch._dispatch(raw)}
     config = lm_head.MULTIROW_CONFIG
     assert call["jit_entry"] == config.jit_entry
     assert call["constexprs"] == dict(N=248320, K=5120, MODE=0, ROWS=rows, **config.constexprs())
@@ -205,7 +206,7 @@ def test_multirow_materialize_and_render(rows):
 @pytest.mark.parametrize("rows", (1, 7))
 def test_multirow_variant_rejects_out_of_range(rows):
     with pytest.raises(CodegenError, match="compatible token"):
-        accepted._dispatch_validate(_raw(rows, lm_head.MULTIROW_VARIANT))
+        iq4_q8_dispatch._dispatch_validate(_raw(rows, lm_head.MULTIROW_VARIANT))
 
 
 def _graph(rows=6, n=131072, *, stage="imported"):
@@ -270,7 +271,7 @@ def test_multirow_cli_launch_override(tmp_path):
     dispatch = kernel_dispatch_for_call(module, node)
     raw = _raw(6, lm_head.MULTIROW_VARIANT, n=131072)
     raw["parameters"].update(dispatch.resolved_parameters)
-    call = accepted._dispatch(raw)
+    call = iq4_q8_dispatch._dispatch(raw)
     assert call["constexprs"]["NUM_WARPS"] == call["compile_options"]["num_warps"] == alternate_warps
 
 
@@ -312,8 +313,8 @@ def _greedy_jit(tmp_path, rows):
 ])
 def test_no_allocate_matches_g002(sm120, rows, n, grid, loop_mode):
     import triton
-    from flagmega.codegen.triton.iq4_q8_glu_wpr import q8_prepare_w8
-    from flagmega.codegen.triton.iq4_q8_lm_head import (
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_lm_head import (
         iq4_q8_lm_head_warp_row, iq4_q8_lm_head_warp_row_m,
     )
 
@@ -400,8 +401,8 @@ def test_greedy_two_pass_matches_argmax(tmp_path, monkeypatch, sm120, rows):
 @pytest.mark.parametrize("rows", (1, 6))
 def test_cli_synthetic_lm_head_artifact(tmp_path, monkeypatch, sm120, rows):
     import triton
-    from flagmega.codegen.triton import iq4_q8_lm_head as kernels
-    from flagmega.codegen.triton.iq4_q8_glu_wpr import q8_prepare_w8
+    from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head as kernels
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
 
     torch = sm120
     n, k = 131072, 5120

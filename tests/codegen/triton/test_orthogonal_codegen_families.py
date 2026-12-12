@@ -36,7 +36,7 @@ def test_gdn_slice_planner(profile, heads, slices):
 
 
 def test_gdn_arithmetic_generalizes():
-    from flagmega.codegen.triton.candidates.gdn_head_cta import matches_arithmetic
+    from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import matches_arithmetic
 
     assert matches_arithmetic(dict(num_key_heads=8, num_value_heads=16,
                                   key_head_dim=128, value_head_dim=128,
@@ -57,7 +57,7 @@ def test_routed_bank_geometry():
 def test_routed_hidden_q8_shape():
     from types import SimpleNamespace
     from flagmega.ir import tensor_type
-    from flagmega.ir.ops.nn.routed_experts import RoutedExpertsHiddenQ8
+    from flagmega.ir.ops.nn.moe.routed_experts import RoutedExpertsHiddenQ8
 
     assert RoutedExpertsHiddenQ8.infer_type(
         (SimpleNamespace(type=tensor_type("float32", (1, 2048))),), {}
@@ -65,7 +65,7 @@ def test_routed_hidden_q8_shape():
 
 
 def test_channel_driven_template():
-    from flagmega.codegen.triton.pipeline_geometry import phase_alignment
+    from flagmega.codegen.triton.programs.pipeline_geometry import phase_alignment
 
     assert phase_alignment(2720) == dict(phase_step_bytes=32, phase_count=4, arena_phase_pad_bytes=96)
     assert phase_alignment(2640) == dict(phase_step_bytes=16, phase_count=8, arena_phase_pad_bytes=112)
@@ -81,7 +81,7 @@ def test_routed_expert_program_uses_connected_shapes():
     from math import prod
 
     from flagmega import ir
-    from flagmega.codegen.triton.sparse_experts import routed
+    from flagmega.codegen.triton.renderers.moe import routed
     from flagmega.errors import CodegenError, IRSchemaError
     from flagmega.ir.ops.core import construction_scope
 

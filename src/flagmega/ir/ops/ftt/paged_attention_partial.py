@@ -20,7 +20,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.paged_attention import (
+from flagmega.ir.ops.nn.attention.paged_attention import (
     PagedAttention,
     normalize_paged_attention_attrs,
     paged_attention_scalar_value,

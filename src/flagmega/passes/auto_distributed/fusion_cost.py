@@ -91,7 +91,7 @@ def _expert_candidate_fusions(graph, users, exported):
     from flagmega.ir import DistributedType
     from flagmega.ir.op_fusion import has_ops
     from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp, SparseExpertsDownCombine
-    from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsWeightedSum
+    from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum
 
     nodes = graph.module.node_map
     pairs = {"nn.sparse_experts_gate_up": "nn.sparse_experts_dispatch",

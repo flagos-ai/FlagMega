@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from flagmega.artifacts import load_artifact, write_artifact
-from flagmega.codegen.triton.function_schedule import (
+from flagmega.codegen.triton.programs.function_schedule import (
     describe_function_schedule, )
-from flagmega.codegen.triton.runtime_binding import (
+from flagmega.codegen.triton.abi.runtime_binding import (
     describe_function_runtime_binding, )
 from flagmega.compiler import Compiler
 from flagmega.diagnostics import DumpFlags, dump_flags_text, parse_dump_flags

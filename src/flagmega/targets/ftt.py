@@ -217,7 +217,7 @@ class FttTarget(ABC):
                     variants.append(geometry)
         mesh = effective_execution_mesh(module, node)
         if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
-            from flagmega.codegen.triton.execution_programs import task_recipe
+            from flagmega.codegen.triton.programs.execution_programs import task_recipe
             try:
                 recipe = task_recipe(base.parameters, node.type, node_id=node.id)
             except (IRSchemaError, IRVerificationError, KeyError, TypeError, ValueError):

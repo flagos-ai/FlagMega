@@ -9,9 +9,9 @@ import runpy
 import pytest
 
 from flagmega import cli, ir
-from flagmega.codegen.triton.candidates.add_norm_stats import AddNormStatsCandidateProvider
+from flagmega.codegen.triton.candidates.norm.add_norm_stats import AddNormStatsCandidateProvider
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-from flagmega.codegen.triton.norm_q8_sm120_metadata import Sm120NormQ8CandidateProvider
+from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import Sm120NormQ8CandidateProvider
 from flagmega.ir.distributed_inference import broadcast_type
 from flagmega.passes.constants import freeze_constant_islands
 from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
@@ -193,7 +193,7 @@ def test_dual_rms_norm_fuses_mixed_activation_types(tmp_path, capsys, monkeypatc
     class DualNorm(ir.Module):
         def forward(self):
             from flagmega.ir import F
-            from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import SCALES, activation_types
+            from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import SCALES, activation_types
 
             placement = ir.Placement((1,), "x", "b")
             operands, branches = [], []

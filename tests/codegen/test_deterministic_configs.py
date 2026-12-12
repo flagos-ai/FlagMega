@@ -10,7 +10,7 @@ from flagmega.codegen.cpp import renderer
 from flagmega.codegen.cpp.package import cpp_runtime_metadata
 from flagmega.codegen.cpp.program_abi import identity
 from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
-from flagmega.codegen.triton import continuous_iq4_stream, iq4_q8_renderer, iq4_q8_transport_renderer
+from flagmega.codegen.triton.renderers.quantized import continuous_iq4_stream, iq4_q8_dispatch, iq4_q8_renderer, iq4_q8_transport_renderer
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.options import CompileOptions
@@ -123,7 +123,7 @@ def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, ta
 def test_import_ignores_invalid_transport_environment():
     probe = subprocess.run(
         [sys.executable, "-c", """
-from flagmega.codegen.triton import iq4_q8_transport_renderer as transport
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_transport_renderer as transport
 from flagmega.errors import CodegenError
 try:
     transport.Iq4TransportConfig.from_env_or_defaults()
@@ -209,8 +209,8 @@ def test_transport_dispatch_uses_candidate_config(monkeypatch, stage):
     implementation, = transport.implementations(config=explicit)
     raw = json.loads(json.dumps(_transport_call(implementation, explicit.n, explicit.k)))
 
-    iq4_q8_renderer._dispatch_validate(raw)
-    rendered = iq4_q8_renderer._dispatch(raw)
+    iq4_q8_dispatch._dispatch_validate(raw)
+    rendered = iq4_q8_dispatch._dispatch(raw)
     assert rendered["schema"] == iq4_q8_renderer.SCHEMA
     assert rendered["transfer_schema"] == explicit.schema
     assert rendered["grid"] == [72, 1, 1]
@@ -222,17 +222,17 @@ def test_transport_dispatch_uses_candidate_config(monkeypatch, stage):
                                             if key != transport.TRANSPORT_CONFIG_KEY}}
         monkeypatch.setenv("TRANSPORT_STAGE", "2")
         monkeypatch.setenv("WARP_GRID", "72")
-        iq4_q8_renderer._dispatch_validate(legacy_raw)
-        assert iq4_q8_renderer._dispatch(legacy_raw) == rendered
+        iq4_q8_dispatch._dispatch_validate(legacy_raw)
+        assert iq4_q8_dispatch._dispatch(legacy_raw) == rendered
     else:
         multirow = _transport_call(implementation, explicit.n, explicit.k, rows=2)
         with pytest.raises(CodegenError, match="requires one token row"):
-            iq4_q8_renderer._dispatch_validate(multirow)
+            iq4_q8_dispatch._dispatch_validate(multirow)
 
     monkeypatch.setenv("TRANSPORT_STAGE", "invalid")
     raw["parameters"]["num_stages"] = 17
     with pytest.raises(CodegenError, match="transport parameter mismatch num_stages"):
-        iq4_q8_renderer._dispatch(raw)
+        iq4_q8_dispatch._dispatch(raw)
 
 
 @pytest.mark.parametrize("render", [iq4_q8_transport_renderer.validate_raw, iq4_q8_transport_renderer.materialize])

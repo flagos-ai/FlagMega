@@ -41,81 +41,81 @@ from flagmega.ir.ops.math.silu import Silu
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
 from flagmega.ir.ops.math.vectorized_matmul import VectorizedMatMul
 from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
-from flagmega.ir.ops.nn.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
-from flagmega.ir.ops.nn.bind_norm_stats import BindNormStats
-from flagmega.ir.ops.nn.delta_rule_block_update import DeltaRuleBlockUpdate
-from flagmega.ir.ops.nn.delta_rule_chunk_transfer import DeltaRuleChunkTransfer, DeltaRuleChunkFixup, DeltaRuleChunkedBlockUpdate
-from flagmega.ir.ops.nn.delta_rule_coefficients import DeltaRuleCoefficients
-from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
-from flagmega.ir.ops.nn.delta_rule_log_prefix import DeltaRuleLogPrefix
-from flagmega.ir.ops.nn.dense_matmul_glu import DenseMatMulGlu
-from flagmega.ir.ops.nn.routed_bank_gate_up import RoutedBankGateUp
-from flagmega.ir.ops.nn.routed_bank_down import RoutedBankDown
-from flagmega.ir.ops.nn.ple import PleGate, PleGatedNorm, PleGroupedGate, PleShortConv
-from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
-from flagmega.ir.ops.nn.qwen4_hc_pre import Qwen4HcPre
-from flagmega.ir.ops.nn.dsa_indexer import DsaIndexer
-from flagmega.ir.ops.nn.dsa_paged_attention import DsaPagedAttention
-from flagmega.ir.ops.nn.dsa_paged_attention_gated import DsaPagedAttentionGated
-from flagmega.ir.ops.nn.embedding import Embedding
-from flagmega.ir.ops.nn.interleaved_projection import InterleavedProjection
-from flagmega.ir.ops.nn.gated_delta_net import GatedDeltaNet
-from flagmega.ir.ops.nn.gqa_decode_attn import GqaDecodeAttention
-from flagmega.ir.ops.nn.gdn_convolution import GatedDeltaNetConvolution
-from flagmega.ir.ops.nn.gdn_fused_q8 import GdnFusedQ8
-from flagmega.ir.ops.nn.gdn_recurrent_core import GatedDeltaNetRecurrentCore
-from flagmega.ir.ops.nn.gdn_state_slice import GatedDeltaNetStateSlice
-from flagmega.ir.ops.nn.greedy_sample import GreedySample
-from flagmega.ir.ops.nn.kda import KdaConvolution, KdaRecurrentCore
-from flagmega.ir.ops.nn.kda_gated_recurrent_core import KdaGatedRecurrentCore
-from flagmega.ir.ops.nn.kda_gated_step import KdaGatedStep
-from flagmega.ir.ops.nn.kda_input_projection import KdaInputProjection
-from flagmega.ir.ops.nn.partitioned_linear import PartitionedLinear
-from flagmega.ir.ops.nn.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
-from flagmega.ir.ops.nn.l2_normalization import L2Normalization
-from flagmega.ir.ops.nn.layer_norm import LayerNorm
-from flagmega.ir.ops.nn.matmul_glu import MatMulGlu
-from flagmega.ir.ops.nn.gated_norm_apply import GatedNormApply
-from flagmega.ir.ops.nn.norm_apply import NormApply
-from flagmega.ir.ops.nn.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
-from flagmega.ir.ops.nn.norm_apply_q8_prepare import NormApplyQ8Prepare
-from flagmega.ir.ops.nn.norm_stats import NormStats
-from flagmega.ir.ops.nn.packed_dense_matmul_glu import PackedDenseMatMulGlu
-from flagmega.ir.ops.nn.packed_matmul_glu import PackedMatMulGlu
-from flagmega.ir.ops.nn.packed_qwen3_paged_attention import PackedQwen3PagedAttention
-from flagmega.ir.ops.nn.paged_attention import PagedAttention
-from flagmega.ir.ops.nn.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
-from flagmega.ir.ops.nn.qkv_parallel_linear import QKVParallelLinear
-from flagmega.ir.ops.nn.qkv_rope_with_cache import QKVRoPEWithCache
-from flagmega.ir.ops.nn.qwen3_paged_attention import Qwen3PagedAttention
-from flagmega.ir.ops.nn.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
-from flagmega.ir.ops.nn.rms_norm import RMSNorm
-from flagmega.ir.ops.nn.rms_norm_rope import RMSNormRoPE
-from flagmega.ir.ops.nn.rope import RoPE
-from flagmega.ir.ops.nn.rotary_embedding import RotaryEmbedding
-from flagmega.ir.ops.nn.rotary_cache_table import RotaryCacheTable
-from flagmega.ir.ops.nn.softmax import Softmax
-from flagmega.ir.ops.nn import routed_experts
-from flagmega.ir.ops.nn.fp32_router_logits import Fp32RouterLogits
-from flagmega.ir.ops.nn.sparse_experts import SparseExperts
-from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsCombine, SparseExpertsWeightedSum
-from flagmega.ir.ops.nn.sparse_experts_dispatch import SparseExpertsDispatch
-from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
-from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
-from flagmega.ir.ops.nn.gated_block_scaled_matmul import GatedBlockScaledMatMul
-from flagmega.ir.ops.nn.hyper_inject import HyperInject
-from flagmega.ir.ops.nn.hc_pre import HcPreCollapse, HcPreDownGate, HcPreNorm
-from flagmega.ir.ops.nn.gated_residual_inject import GatedResidualInject
-from flagmega.ir.ops.nn.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
-from flagmega.ir.ops.nn.mhc_post import MhcPost
-from flagmega.ir.ops.nn.mhc_pre import MhcPre
-from flagmega.ir.ops.nn.mla_projection import MlaProjection
-from flagmega.ir.ops.nn.staged_routing import StagedRouting
-from flagmega.ir.ops.nn.update_paged_attention_kv_cache import (
+from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
+from flagmega.ir.ops.nn.norm.bind_norm_stats import BindNormStats
+from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import DeltaRuleBlockUpdate
+from flagmega.ir.ops.nn.recurrent.delta_rule_chunk_transfer import DeltaRuleChunkTransfer, DeltaRuleChunkFixup, DeltaRuleChunkedBlockUpdate
+from flagmega.ir.ops.nn.recurrent.delta_rule_coefficients import DeltaRuleCoefficients
+from flagmega.ir.ops.nn.recurrent.delta_rule_gates import DeltaRuleGates
+from flagmega.ir.ops.nn.recurrent.delta_rule_log_prefix import DeltaRuleLogPrefix
+from flagmega.ir.ops.nn.matmul.dense_matmul_glu import DenseMatMulGlu
+from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp
+from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.recurrent.ple import PleGate, PleGatedNorm, PleGroupedGate, PleShortConv
+from flagmega.ir.ops.nn.attention.qsa_indexer import QsaIndexer
+from flagmega.ir.ops.nn.residual.qwen4_hc_pre import Qwen4HcPre
+from flagmega.ir.ops.nn.attention.dsa_indexer import DsaIndexer
+from flagmega.ir.ops.nn.attention.dsa_paged_attention import DsaPagedAttention
+from flagmega.ir.ops.nn.attention.dsa_paged_attention_gated import DsaPagedAttentionGated
+from flagmega.ir.ops.nn.embedding.token_embedding import Embedding
+from flagmega.ir.ops.nn.matmul.interleaved_projection import InterleavedProjection
+from flagmega.ir.ops.nn.recurrent.gated_delta_net import GatedDeltaNet
+from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention
+from flagmega.ir.ops.nn.recurrent.gdn_convolution import GatedDeltaNetConvolution
+from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import GdnFusedQ8
+from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
+from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
+from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
+from flagmega.ir.ops.nn.recurrent.kda import KdaConvolution, KdaRecurrentCore
+from flagmega.ir.ops.nn.recurrent.kda_gated_recurrent_core import KdaGatedRecurrentCore
+from flagmega.ir.ops.nn.recurrent.kda_gated_step import KdaGatedStep
+from flagmega.ir.ops.nn.recurrent.kda_input_projection import KdaInputProjection
+from flagmega.ir.ops.nn.matmul.partitioned_linear import PartitionedLinear
+from flagmega.ir.ops.nn.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
+from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
+from flagmega.ir.ops.nn.norm.layer_norm import LayerNorm
+from flagmega.ir.ops.nn.quantized.matmul_glu import MatMulGlu
+from flagmega.ir.ops.nn.norm.gated_norm_apply import GatedNormApply
+from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.ir.ops.nn.norm.norm_apply_q8_prepare import NormApplyQ8Prepare
+from flagmega.ir.ops.nn.norm.norm_stats import NormStats
+from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
+from flagmega.ir.ops.nn.quantized.packed_matmul_glu import PackedMatMulGlu
+from flagmega.ir.ops.nn.attention.packed_qwen3_paged_attention import PackedQwen3PagedAttention
+from flagmega.ir.ops.nn.attention.paged_attention import PagedAttention
+from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
+from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import QKVParallelLinear
+from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import QKVRoPEWithCache
+from flagmega.ir.ops.nn.attention.qwen3_paged_attention import Qwen3PagedAttention
+from flagmega.ir.ops.nn.quantized.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
+from flagmega.ir.ops.nn.norm.rms_norm import RMSNorm
+from flagmega.ir.ops.nn.attention.rms_norm_rope import RMSNormRoPE
+from flagmega.ir.ops.nn.attention.rope import RoPE
+from flagmega.ir.ops.nn.attention.rotary_embedding import RotaryEmbedding
+from flagmega.ir.ops.nn.attention.rotary_cache_table import RotaryCacheTable
+from flagmega.ir.ops.nn.elementwise.softmax import Softmax
+from flagmega.ir.ops.nn.moe import routed_experts
+from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits
+from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
+from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine, SparseExpertsWeightedSum
+from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
+from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
+from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
+from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
+from flagmega.ir.ops.nn.residual.hyper_inject import HyperInject
+from flagmega.ir.ops.nn.residual.hc_pre import HcPreCollapse, HcPreDownGate, HcPreNorm
+from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
+from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
+from flagmega.ir.ops.nn.residual.mhc_post import MhcPost
+from flagmega.ir.ops.nn.residual.mhc_pre import MhcPre
+from flagmega.ir.ops.nn.attention.mla_projection import MlaProjection
+from flagmega.ir.ops.nn.moe.staged_routing import StagedRouting
+from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
-from flagmega.ir.ops.nn.update_paged_attention_kv_cache_pair import UpdatePagedAttentionKVCachePair
-from flagmega.ir.ops.nn.vectorized_rms_norm import VectorizedRMSNorm
+from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache_pair import UpdatePagedAttentionKVCachePair
+from flagmega.ir.ops.nn.norm.vectorized_rms_norm import VectorizedRMSNorm
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 from flagmega.ir.ops.tensors.cast import Cast
@@ -141,8 +141,8 @@ from flagmega.ir.ops.tir.ref_slice import RefSlice
 from flagmega.ir.ops.tir.scalar_const import ScalarConst
 from flagmega.ir.ops.math.q8_1_prepare import Q8_1Prepare
 from flagmega.ir.ops.math.iq4_xs_q8_1_matmul import IQ4XSQ8_1MatMul
-from flagmega.ir.ops.nn.iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
-from flagmega.ir.ops.nn.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
+from flagmega.ir.ops.nn.quantized.iq4_xs_q8_1_glu import IQ4XSQ8_1Glu
+from flagmega.ir.ops.nn.quantized.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
 from flagmega.ir.ops.builtin.parameter_bank import ParameterBank as BuiltinParameterBank
 from flagmega.ir.ops.builtin.parameter_bank import BankGet as BuiltinBankGet
 from flagmega.ir.ops.control.for_loop import ForLoop

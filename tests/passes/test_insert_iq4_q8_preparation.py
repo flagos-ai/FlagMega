@@ -3,7 +3,7 @@
 
 from flagmega import ir
 from flagmega.ir.ops.core import construction_scope
-from flagmega.passes.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
 
 
 def test_existing_fp32_q8_iq4_boundary_is_preserved():

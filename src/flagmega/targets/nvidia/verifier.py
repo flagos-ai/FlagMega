@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from flagmega.codegen.triton.implementation import TritonImplementationModel
-from flagmega.codegen.triton.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import (
     IRModule,
@@ -333,7 +333,7 @@ def verify_sm90_module(
 
 def _pipeline_execution_functions(module: IRModule) -> frozenset[str]:
     if module.metadata.get('kernel_program_execution') is not None:
-        from flagmega.passes.tir.lower_transfer_pipeline_regions import _pipeline_execution_functions as native_domains
+        from flagmega.passes.tir.transfer_pipeline_regions import _pipeline_execution_functions as native_domains
         return native_domains(module)
     result = {
         function.name

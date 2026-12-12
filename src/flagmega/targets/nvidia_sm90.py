@@ -66,7 +66,7 @@ class NvidiaSm90Target(PyFttTarget):
         )
 
     def form_dsa_attention(self, module):
-        from flagmega.passes.form_dsa_attention import form_dsa_attention_blocks
+        from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
 
         if (getattr(self, "codegen_backend", None) in (None, "triton")
                 and any(impl.variant == "gqa_split_kv"
@@ -77,7 +77,9 @@ class NvidiaSm90Target(PyFttTarget):
 
     def register_iq4_q8_preparation_passes(self, registry) -> None:
         super().register_iq4_q8_preparation_passes(registry)
-        registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
+        candidates = getattr(self.tir_selection_policy, "registry", None)
+        if candidates is not None and candidates.provider_for("math.q8_1_prepare") is not None:
+            registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
         registry.add("FormHyperInject", "form-hyper-inject")
         registry.add("FormDsaAttention", "form-dsa-attention")
         registry.add("FormInterleavedProjection", "form-interleaved-projection")

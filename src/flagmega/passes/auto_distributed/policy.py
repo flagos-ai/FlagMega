@@ -202,7 +202,7 @@ class FttDistributionPolicy:
                     "tensors.pack",
                     "tensors.reshape",
                     "tensors.unpack"})))
-        from flagmega.ir.ops.nn.routed_experts import ROUTED_STAGES
+        from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
         registry.add(BroadcastCandidateProvider(frozenset(ROUTED_STAGES)))
         registry.add(BroadcastCandidateProvider(frozenset({
             "nn.fp32_router_logits",

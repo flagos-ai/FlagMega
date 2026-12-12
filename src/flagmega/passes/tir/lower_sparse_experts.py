@@ -9,7 +9,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, VectorType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import has_ops
-from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsWeightedSum
+from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum
 from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp, SparseExpertsDownCombine
 from flagmega.rules.neutral._utility import make_node
 

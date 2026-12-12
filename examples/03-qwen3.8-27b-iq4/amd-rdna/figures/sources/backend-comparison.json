@@ -12,7 +12,7 @@
  "provenance": [
   {
    "path": "../data/backend-comparison.json",
-   "sha256": "8da706e4cc4e523396b45ae5d59a33eeb13e6fe46aa8f01fa24e3d5c0f8f7861"
+   "sha256": "c99236652c18f519d4deac00ff3e9a8abbcbeb2c636bd189485faa89815e26e2"
   }
  ],
  "scenarios": [
@@ -132,9 +132,9 @@
   }
  ],
  "template_binding": {
-  "path": "skills/flagmega-developer/assets/workspace-figures/backends.json",
+  "source": "package",
   "template_id": "backends",
   "sha256": "e402651ccb10a784c9c636ac5655def7661114c82e98485bc3121182ca4e3ecf",
-  "renderer_sha256": "454ff30751bb298c8087567b5f5a426cdbe3ec6dceb5597a8ac4bbb37e2c7028"
+  "renderer_sha256": "0e9cef6f1a8888c87169366d48f68b7c80349a9a946190c615126fd92850666b"
  }
 }

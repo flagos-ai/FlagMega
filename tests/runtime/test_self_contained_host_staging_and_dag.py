@@ -234,7 +234,7 @@ def test_p2_source_hygiene_and_zero_runtime_importer_imports():
     }
     assert not regression_paths & LEGACY_PRE_REFACTOR_ALLOWLIST
     assert not (runtime / "qwen4.py").exists()
-    assert not (repo / "src/flagmega/codegen/triton/kernels/gdn_recurrent/r004_helpers_v3.py.jinja").exists()
+    assert not (repo / "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/r004_helpers_v3.py.jinja").exists()
     for path in runtime.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             names = ((node.module or "",) if isinstance(node, ast.ImportFrom)

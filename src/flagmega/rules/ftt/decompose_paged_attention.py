@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from flagmega.ir import IRModule, Node
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn._paged_attention_state import (
+from flagmega.ir.ops.nn.attention._paged_attention_state import (
     paged_attention_state_config_from_type, )
 from flagmega.ir.ops.ftt.paged_attention_partial import (
     PagedAttentionPartial, )

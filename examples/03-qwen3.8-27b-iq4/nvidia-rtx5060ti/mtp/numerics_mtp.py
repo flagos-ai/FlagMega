@@ -154,7 +154,7 @@ PREFIX_COMMIT_CORE = (16, 8, 80, 0, 1)
 class GdnPrefixCommit:
     def __init__(self, verify, shared_rdata, backups):
         from triton.language import bfloat16, float32
-        from flagmega.codegen.triton.gdn_sm120_kernels import (
+        from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
             _gdn_commit_prefix_kernel, _gdn_commit_prefix_prep_kernel,
         )
 
@@ -226,7 +226,7 @@ class GdnPrefixCommit:
 
     def sequential_reference(self, count, *, parity=None):
         """Replay each layer's captured inputs with the ordinary one-row kernels."""
-        from flagmega.codegen.triton.gdn_sm120_kernels import (
+        from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
             _gdn_prep_fused_q8_kernel, _gdn_state_core_q8_kernel,
         )
         source = 1 if parity is None else parity

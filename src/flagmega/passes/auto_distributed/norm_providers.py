@@ -18,9 +18,9 @@ from flagmega.ir import (
     SBP,
 )
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn.gated_norm_apply import GatedNormApply
-from flagmega.ir.ops.nn.norm_apply import NormApply
-from flagmega.ir.ops.nn.norm_stats import NormStats
+from flagmega.ir.ops.nn.norm.gated_norm_apply import GatedNormApply
+from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.ops.ftt.add_norm_stats import AddNormStats, can_materialize_sum_partial
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,

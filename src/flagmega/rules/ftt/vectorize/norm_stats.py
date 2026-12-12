@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
-from flagmega.ir.ops.nn._norm import normalize_axis
-from flagmega.ir.ops.nn.norm_stats import NormStats
+from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.rules import RewriteResult
 from flagmega.rules.ftt.vectorize.base import VectorizeCandidate
 from flagmega.rules.ftt.vectorize.utility import (

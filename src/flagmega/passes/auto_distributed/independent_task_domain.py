@@ -18,7 +18,7 @@ from flagmega.ir.execution_mesh import (
     ExecutionMesh, effective_execution_mesh, node_execution_mesh, with_execution_mesh,
 )
 from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.nn._paged_attention_state import paged_attention_state_config_from_type
+from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
 from flagmega.passes.functions.graph import function_nodes
 
 

@@ -7,9 +7,9 @@ from __future__ import annotations
 import keyword
 import re
 from collections.abc import Mapping
-from flagmega.codegen.triton.descriptor_abi import device_descriptor_request
-from flagmega.codegen.triton.dimension_expression import emit_dimension
-from flagmega.codegen.triton.physical_access import (
+from flagmega.codegen.triton.descriptors.descriptor_abi import device_descriptor_request
+from flagmega.codegen.triton.layout.dimension_expression import emit_dimension
+from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_buffer_pointer,
     emit_global_scalar_offset,
@@ -1170,7 +1170,7 @@ def _encoder_arguments(raw, family, owned_pool_origins, readonly_device_views):
 
 
 def _bind_rendered_operands(call, raw, family):
-    from flagmega.codegen.triton.fusion import decode_fusion_attrs, require_fusion
+    from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, require_fusion
     from flagmega.ir.op_fusion import has_ops
     if has_ops(raw.get("semantic_attrs", {})):
         from flagmega.ir import Node, NoneType, get_definition
@@ -1219,3 +1219,39 @@ def _tensor_type(abi):
     if abi["scalar_lane_shape"]:
         dtype = vector_type(dtype, abi["scalar_lane_shape"])
     return tensor_type(dtype, abi["logical_shape"])
+
+
+def dense_row_abi(abi, dtype):
+    shape = _static_shape(abi, "logical_shape")
+    if (len(shape) != 2 or _static_shape(abi, "local_capacity_shape") != shape
+            or abi["scalar_dtype"] != dtype or int(abi.get("scalar_lane_count", 1)) != 1
+            or tuple(abi["scalar_storage_strides"]) != (shape[1], 1)):
+        raise CodegenError("A dense scalar row ABI is required.")
+    return shape
+
+
+_FAMILY_ENCODERS = {}
+_LOCAL_FAMILY_ENCODERS = {}
+
+
+def register_family_encoder(family, encoder, *, schema, validate_raw):
+    """Register a local typed operand encoder before package description.
+
+    ``validate_raw(raw)`` checks the local semantic/physical ABI and raises on
+    failure. ``encoder(raw)`` returns JSON fields including ``schema`` equal
+    to the registered version. Scheduling and call identity stay compiler-owned.
+    Re-registering the identical registration is harmless; replacement is not.
+    """
+    if (not isinstance(family, str) or not family.isidentifier() or
+            not isinstance(schema, str) or '/' not in schema or
+            not callable(encoder) or not callable(validate_raw)):
+        raise CodegenError('Invalid versioned family encoder registration.')
+    identity = (encoder, schema, validate_raw)
+    previous = _LOCAL_FAMILY_ENCODERS.get(family)
+    if previous == identity:
+        return
+    if family in _FAMILY_ENCODERS:
+        raise CodegenError(f'Family encoder {family!r} already registered.')
+
+    _LOCAL_FAMILY_ENCODERS[family] = identity
+    _FAMILY_ENCODERS[family] = _checked_encoder(family, encoder, schema, validate_raw)

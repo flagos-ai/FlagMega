@@ -87,7 +87,7 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
             weight_row_offset=f"local_n_offsets * {row_bytes}", destination_offset="local_n_offsets",
         )
         arguments = (source, weight, result)
-    ttgir = launch(tmp_path, f"{call['family']}/simt",
+    ttgir = launch(tmp_path, f"quantized/{call['family']}/simt",
                    {**call, "value": "source", "weight": "weight", "result": "result",
                     "tile_n": 16, "k": k, "row_bytes": row_bytes}, arguments, tasks=tasks)
     if not gated:
@@ -118,7 +118,7 @@ def test_simt_paged_attention(tmp_path, rounding):
         result_head_stride=dim, result_dim_stride=1, writer_active="True", probability_rounding=rounding,
         query_value_type="tl.bfloat16", scale=scale,
     )
-    ttgir = launch(tmp_path, "dsa_paged_attention/decode", call, (query, cache, table, topk, position, result))
+    ttgir = launch(tmp_path, "attention/dsa_paged_attention/decode", call, (query, cache, table, topk, position, result))
     tokens = topk[(topk >= 0) & (topk <= position)]
     pages = table[tokens // page_size]
     keys, values = (cache[pages, i, tokens % page_size].float() for i in range(2))
@@ -165,7 +165,7 @@ def test_qsa_ranking(tmp_path, warps, budget, length, pages):
         ratio_tile=ratio, head_tile=heads, dim_tile=dim, rotary_half=32, log2_theta=13.287712379549449,
         epsilon=1e-6, scale=dim**-0.5,
     )
-    ttgir = launch(tmp_path, "qsa_indexer/decode", call,
+    ttgir = launch(tmp_path, "attention/qsa_indexer/decode", call,
                    (query, cache, table, norm, rank_keys, position, result), warps=warps)
     complete = length // ratio
     keys = cache[table].reshape(-1, dim)[:complete * ratio]

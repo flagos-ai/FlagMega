@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops.nn.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
 
 
 @pytest.mark.parametrize("layout", ("broadcast", "feature", "route", "reduction"))

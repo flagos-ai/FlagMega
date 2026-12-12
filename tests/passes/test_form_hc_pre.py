@@ -106,7 +106,7 @@ def test_hc_pre_and_shared_expert_reuse_scaled_inject_gate(shared_gate):
     (4, 2048, 256, "Q5_K", True, "bfloat16", 0, False),
 ])
 def test_form_hc_pre_matches_and_preserves_evaluation(count, width, rank, encoding, residual, dtype, bias, raw):
-    from flagmega.passes.form_hc_pre import form_hc_pre
+    from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
 
     source = hc_graph(count, width, rank, encoding, residual, dtype, bias, raw_inject=raw)
     formed = form_hc_pre(source)
@@ -141,7 +141,7 @@ def test_form_hc_pre_matches_and_preserves_evaluation(count, width, rank, encodi
 @pytest.mark.parametrize("topology", TOPOLOGIES)
 @pytest.mark.parametrize("rank,encoding", [(256, "IQ4_XS"), (260, "IQ4_XS"), (260, "Q5_K")])
 def test_hc_chain_uses_independent_ctas(topology, rank, encoding):
-    from flagmega.passes.form_hc_pre import form_hc_pre
+    from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
 
     target = NvidiaSm90Target(topology=topology)
     formed = form_hc_pre(hc_graph(4, 2048, rank, encoding, True, "bfloat16", 1))

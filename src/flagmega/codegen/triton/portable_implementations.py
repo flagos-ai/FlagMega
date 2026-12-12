@@ -254,7 +254,7 @@ def portable_attention_implementations() -> tuple[TritonImplementation, ...]:
             facts=portable,
         ),
         # Larger token tiles. These templates
-        # (kernels/paged_attention_partial/decode_t128.py.jinja,
+        # (kernels/attention/paged_attention_partial/decode_t128.py.jinja,
         # decode_t256.py.jinja, decode_layout4/32 above and
         # decode_t128_layout32 below) were in the tree but had no registration
         # entry, so they were unselectable. ITERATION.md's t128 measurement

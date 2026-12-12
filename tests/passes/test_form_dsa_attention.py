@@ -64,7 +64,7 @@ def attention_graph(*, heads=12, kv_heads=2, dim=128, width=512, split_norm=True
 @pytest.mark.parametrize("split_norm", [False, True])
 @pytest.mark.parametrize("packed", [False, True])
 def test_fuses_only_attention_dataflow(split_norm, packed):
-    from flagmega.passes.form_dsa_attention import form_dsa_attention_blocks
+    from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
 
     module, _ = attention_graph(split_norm=split_norm, packed=packed, unrelated=True)
     fused = form_dsa_attention_blocks(module)
@@ -77,7 +77,7 @@ def test_fuses_only_attention_dataflow(split_norm, packed):
 
 
 def test_shared_rope_stays_unfused():
-    from flagmega.passes.form_dsa_attention import form_dsa_attention_blocks
+    from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
 
     module, _ = attention_graph(extra_query_use=True)
     fused = form_dsa_attention_blocks(module)
@@ -85,7 +85,7 @@ def test_shared_rope_stays_unfused():
 
 
 def test_single_owner_and_split_count_from_topology():
-    from flagmega.targets.nvidia.dsa_paged_attention import dsa_gqa_split_kv_geometry
+    from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_gqa_split_kv_geometry
 
     counts = []
     for topology in (RTX_5060TI_36SM, H800_SXM_132SM, RTX_5090_170SM):

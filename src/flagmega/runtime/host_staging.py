@@ -18,7 +18,7 @@ from flagmega.artifacts.host_staging import (
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
-from flagmega.ir.ops.nn._paged_attention_state import (
+from flagmega.ir.ops.nn.attention._paged_attention_state import (
     create_paged_attention_state,
     paged_attention_state_config_from_type,
 )

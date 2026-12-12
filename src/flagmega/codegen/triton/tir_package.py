@@ -8,19 +8,19 @@ import re
 from collections.abc import Mapping
 from math import prod
 
-from flagmega.codegen.triton.amd_uniform_parameters import (
+from flagmega.codegen.triton.layout.amd_uniform_parameters import (
     add_uniform_parameter_prologue,
     amd_uniform_parameters,
     skipped_symbols,
 )
-from flagmega.codegen.triton.amd_prefetch import (
+from flagmega.codegen.triton.layout.amd_prefetch import (
     add_next_invocation_qkv_prefetch,
     add_split_k_weight_tile_prefetch,
 )
-from flagmega.codegen.triton.function_call import (
+from flagmega.codegen.triton.programs.function_call import (
     emit_function_call_arguments,
 )
-from flagmega.codegen.triton.function_schedule import (
+from flagmega.codegen.triton.programs.function_schedule import (
     describe_function_schedule,
     memory_barriers_for_function,
 )
@@ -31,19 +31,19 @@ from flagmega.codegen.triton.package_plan import (
     plain_package_value,
     require_package_plan,
 )
-from flagmega.codegen.triton.physical_access import emit_triton_scalar_type
-from flagmega.codegen.triton.pipeline_source import (
+from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
+from flagmega.codegen.triton.programs.pipeline_source import (
     build_pipeline_source_schedule,
     function_call_storage_roots,
 )
-from flagmega.codegen.triton.runtime_binding import (
+from flagmega.codegen.triton.abi.runtime_binding import (
     DEVICE_CONTEXT_ABI,
     DEVICE_CONTEXT_ARGUMENTS,
     DEVICE_CONTEXT_HANDLES,
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
-from flagmega.codegen.triton.counter_lifetime import (
+from flagmega.codegen.triton.programs.counter_lifetime import (
     call_writes_published_before_next_statement,
     counter_call_is_grid_fenced,
 )
@@ -57,8 +57,8 @@ from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import IRModule, execution_calls_of, verify_buffer_plan, verify_module
 from flagmega.ir.ops.math._block_scaled import block_scaled_precision_supports_target
 
-from .descriptor_resources import DescriptorResources
-from .kernel_programs import describe_kernel_programs
+from .descriptors.descriptor_resources import DescriptorResources
+from .programs.kernel_programs import describe_kernel_programs
 
 
 TIR_PACKAGE_DESCRIPTOR_SCHEMA = "flagmega.triton-package-descriptor/v1"
@@ -113,7 +113,7 @@ def describe_tir_package(
         )
         for name in function_names
     }
-    from .function_pool_abi import bank_row_strides, function_pool_origins
+    from .abi.function_pool_abi import bank_row_strides, function_pool_origins
     owned_origins = (function_pool_origins(
         bindings, bank_row_strides(module, verify_buffer_plan(module)), entry=module.entry)
         if pool_function_arguments else {})
@@ -127,7 +127,7 @@ def describe_tir_package(
     }
     nvidia_readonly_plan = None
     if readonly_layout_policy is not None:
-        from .nvidia_readonly_layout import plan_readonly_layout, finish_layout_data
+        from .layout.nvidia_readonly_layout import plan_readonly_layout, finish_layout_data
         nvidia_readonly_plan = plan_readonly_layout(
             module, (call for calls in encoded_calls.values() for call in calls), readonly_layout_policy)
         encoded_calls = {
@@ -142,7 +142,7 @@ def describe_tir_package(
                 _attach_greedy_sample_workspace_slots(call)
     trace_plan = None
     if triton_trace is not None:
-        from .trace_config import TracePlan
+        from .programs.trace_config import TracePlan
         trace_plan = TracePlan(module, bindings, encoded_calls, triton_trace)
     _verify_package_call_closure(package_plan, bindings)
 
@@ -324,10 +324,10 @@ def describe_tir_package(
     readonly_layout = (None if nvidia_readonly_plan is None else
                        dict(nvidia_readonly_plan.data["device_layout"]))
     if platform == "corex" and architecture == "bi_v150" and int(plan_launch["num_warps"]) == 16:
-        from flagmega.codegen.triton.corex_sme_abi import attach_flat_sme_calls
+        from flagmega.codegen.triton.abi.corex_sme_abi import attach_flat_sme_calls
         attach_flat_sme_calls(encoded_calls, source_schedule)
         if specialize_readonly_layout:
-            from flagmega.codegen.triton.corex_readonly_layout import select_readonly_layouts
+            from flagmega.codegen.triton.layout.corex_readonly_layout import select_readonly_layouts
             readonly_layout = select_readonly_layouts(module, wrappers)
     amd_prefetch = add_next_invocation_qkv_prefetch(
         source_schedule["device_functions"] if source_schedule else (),
@@ -784,7 +784,7 @@ def _kernel_source_event(
     memory_dependencies,
 ) -> dict[str, object]:
     if "trace_layer_actual" in call:
-        from .trace_config import LAYER_ARGUMENT
+        from .programs.trace_config import LAYER_ARGUMENT
         actual_by_formal = {
             **actual_by_formal,
             LAYER_ARGUMENT: _substitute(str(call["trace_layer_actual"]), actual_by_formal),
@@ -1397,7 +1397,7 @@ def _shared_template_context(
         "padded_shape": (),
         "logical_strides": (),
         "logical_shape": (),
-        "prefetch_slots": __import__("flagmega.codegen.triton.pipeline_geometry", fromlist=["PREFETCH_PROGRESS_SLOTS"]).PREFETCH_PROGRESS_SLOTS,
+        "prefetch_slots": __import__("flagmega.codegen.triton.programs.pipeline_geometry", fromlist=["PREFETCH_PROGRESS_SLOTS"]).PREFETCH_PROGRESS_SLOTS,
     }
 
 

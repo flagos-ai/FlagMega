@@ -32,7 +32,7 @@ from flagmega.rules.ftt.decompose_paged_attention import (
 class PyFttTarget(FttTarget):
 
     def pre_post_ops_rules(self):
-        from flagmega.codegen.triton.fusion import fusion_rules
+        from flagmega.codegen.triton.layout.fusion import fusion_rules
         return fusion_rules()
 
     """FTT graph stages plus Triton codegen, parameterized by a machine.

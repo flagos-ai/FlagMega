@@ -17,7 +17,7 @@ from threading import RLock
 from typing import Any, NamedTuple
 
 from flagmega.artifacts import read_rdata_index, verify_rdata
-from flagmega.codegen.triton.runtime_binding import (
+from flagmega.codegen.triton.abi.runtime_binding import (
     DEVICE_CONTEXT_ABI, DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES,
 )
 from flagmega.errors import ArtifactError, EvaluationError, IRSchemaError, IRVerificationError, RuntimeContractError
@@ -32,22 +32,22 @@ from flagmega.ir import (
     tensor_type,
     verify_buffer_plan,
 )
-from flagmega.ir.ops.nn._gdn_state import (
+from flagmega.ir.ops.nn.recurrent._gdn_state import (
     GatedDeltaNetStateConfig,
     GatedDeltaNetStateKind,
 )
-from flagmega.ir.ops.nn._dsa_indexer_state import (
+from flagmega.ir.ops.nn.attention._dsa_indexer_state import (
     DsaIndexerState,
     DsaIndexerStateConfig,
     create_dsa_indexer_state,
 )
-from flagmega.ir.ops.nn._kda_state import (
+from flagmega.ir.ops.nn.recurrent._kda_state import (
     KdaState,
     KdaStateConfig,
     create_kda_state,
 )
 from flagmega.ir.types import data_type_from_data
-from flagmega.ir.ops.nn._paged_attention_state import (
+from flagmega.ir.ops.nn.attention._paged_attention_state import (
     PagedAttentionState,
     PagedAttentionStateConfig,
     create_paged_attention_state,
@@ -370,7 +370,7 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         self._expert_bank = self.buffer_plan.expert_bank if ir_module.metadata.get("expert_bank") is not None else None
         if self._expert_bank is not None:
             from flagmega.codegen.triton.package_plan import plain_package_value
-            from flagmega.codegen.triton.runtime_binding import describe_function_runtime_binding
+            from flagmega.codegen.triton.abi.runtime_binding import describe_function_runtime_binding
 
             expected = describe_function_runtime_binding(ir_module)
             if (plain_package_value(expected) != plain_package_value(binding)
@@ -793,7 +793,7 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         """
         if "kernel_program_schema" in self.codegen:
             if any("enable_static_shared" in spec for spec in self.codegen.get("kernels", ())):
-                from flagmega.codegen.triton.kernel_programs import verified_option_programs
+                from flagmega.codegen.triton.programs.kernel_programs import verified_option_programs
                 return verified_option_programs(self.codegen, self.kernels, self.ir_module)
             return verified_kernel_programs(self.codegen, self.kernels, self.ir_module)
         raw_kernels = self.codegen.get("kernels")
@@ -930,13 +930,13 @@ class GeneratedTirCallGraphModule(RuntimeModule):
         specs = getattr(self, "_bank_launch_specs", None) or self._kernel_launch_specs()
         target = self.manifest.get("target", "")
         v2_calls = legacy_residency.four_row_calls(self.ir_module)
-        from flagmega.codegen.triton import iq4_q8_glu_wpr_renderer as wpr
+        from flagmega.codegen.triton.renderers.quantized import iq4_q8_glu_wpr_renderer as wpr
         planned_calls = self.ir_module.metadata.get('codegen_package_plan', {}).get('calls', ())
         wpr_calls = {call["call"]: call for call in planned_calls if call.get("variant") in wpr.WPR_VARIANTS}
-        from flagmega.codegen.triton import iq4_q8_warp_row_renderer as warp_row
+        from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
         warp_row_calls = {call["call"]: call for call in planned_calls
                           if call.get("variant") in warp_row.VARIANTS}
-        from flagmega.codegen.triton.iq4_q8_mlp_down_renderer import ALL_VARIANTS as down_variants
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_renderer import ALL_VARIANTS as down_variants
         down_calls = {call["call"] for call in planned_calls if call.get("variant") in down_variants}
         with compilation_knobs(target):
             prepared = []
@@ -2584,7 +2584,7 @@ def _triton_readonly_device_pool(pool, codegen, module):
     if contract is None:
         return pool
     if codegen.get("triton_readonly_layout") is not None:
-        from flagmega.codegen.triton.nvidia_readonly_layout import validate_layout_data
+        from flagmega.codegen.triton.layout.nvidia_readonly_layout import validate_layout_data
         validate_layout_data(codegen, module_semantic_hash=module.semantic_hash)
     from flagmega.codegen.readonly_layout import apply_readonly_layout
     return apply_readonly_layout(pool, contract, module)

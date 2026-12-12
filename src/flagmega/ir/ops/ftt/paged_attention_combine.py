@@ -23,7 +23,7 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn._attention_layout import normalize_attention_layout
+from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_layout
 from flagmega.ir.ops.ftt._paged_attention_split import (
     create_combine_output_type,
     pack_dim_from_scalar,

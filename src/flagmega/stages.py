@@ -12,14 +12,14 @@ from flagmega.ir import IRModule, ProvenanceRecord, verify_module
 from flagmega.passes.auto_distributed.independent_task_domain import (
     apply_independent_task_domains, ordinary_paged_attention_supported, prepare_ordinary_decode,
 )
-from flagmega.passes.form_dense_linear import form_dense_linear
-from flagmega.passes.form_hc_pre import form_hc_pre
-from flagmega.passes.form_hyper_inject import form_hyper_inject, hoist_gated_projection_gates
-from flagmega.passes.interleaved_projection import form_interleaved_projection
+from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
+from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
+from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject, hoist_gated_projection_gates
+from flagmega.passes.graph.matmul.interleaved_projection import form_interleaved_projection
 from flagmega.passes.shape_bucket import bind_shape_buckets
 from flagmega.passes.target_independent import decompose_complex_ops
-from flagmega.passes.form_dense_routing import form_dense_routing
-from flagmega.passes.form_parallel_ple import form_parallel_ple
+from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
+from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple
 from flagmega.ir.execution_mesh import (
     ExecutionMesh, effective_execution_mesh, node_execution_mesh, placement_for_execution_mesh, with_execution_mesh,
 )
@@ -27,7 +27,7 @@ from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
 from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
 from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
 from flagmega.passes.g3_adapter_inventory import check_g3_adapters
-from flagmega.passes.norm_stats import (
+from flagmega.passes.graph.norm.norm_stats import (
     finalize_norm_stats_bindings,
     fuse_norm_stats_apply,
     lower_add_norm_stats,
@@ -52,7 +52,7 @@ from flagmega.passes.constants import (
     thaw_constant_islands,
 )
 from flagmega.passes.tir.lower_tensor_subspans import lower_tensor_subspans
-from flagmega.passes.packed_qkv_combine import (
+from flagmega.passes.graph.matmul.packed_qkv_combine import (
     fold_materialized_packed_qkv_parallel_linear_combine,
     lower_packed_qkv_parallel_linear_combine,
 )
@@ -72,7 +72,7 @@ from flagmega.rules.ftt.decompose_paged_attention import (
     paged_attention_split_plan,
     paged_attention_work,
 )
-from flagmega.codegen.triton.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.targets.base import Target
 
 StageTransform = Callable[[IRModule, Target], IRModule]
@@ -298,7 +298,7 @@ def _select_microkernels(module: IRModule, target: Target) -> IRModule:
 
 def _finalize_tir_package(module: IRModule, target: Target) -> IRModule:
     kernels = selected_kernel_nodes(module)
-    from flagmega.codegen.triton.execution_programs import plan_execution_programs
+    from flagmega.codegen.triton.programs.execution_programs import plan_execution_programs
     module = plan_execution_programs(module, target, kernels)
     launch_contract = {
         **dict(module.metadata.get("launch_contract", {})),
@@ -383,9 +383,9 @@ register_stage(Stage(
 ))
 
 def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:
-    from flagmega.codegen.triton.candidates.routed_bank_down import supports_routed_bank_down
-    from flagmega.passes.routed_bank_down import fuse_routed_bank_down
-    from flagmega.passes.routed_bank_gate_up import fuse_routed_bank_gate_up
+    from flagmega.codegen.triton.candidates.moe.routed_bank_down import supports_routed_bank_down
+    from flagmega.passes.graph.moe.routed_bank_down import fuse_routed_bank_down
+    from flagmega.passes.graph.moe.routed_bank_gate_up import fuse_routed_bank_gate_up
 
     catalog = getattr(target, "triton_implementation_model", None)
     if (target.codegen_architecture == "sm90"
@@ -413,7 +413,7 @@ register_stage(Stage(
 
 
 def _fuse_shared_expert_and_inject(module: IRModule, target: Target) -> IRModule:
-    from flagmega.passes.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+    from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
 
     if getattr(target, "codegen_backend", None) in (None, "triton") and target.codegen_architecture == "sm90":
         return fuse_shared_expert_and_inject(module)
@@ -807,9 +807,23 @@ register_stage(
         output_dialect="bufferized_tir",
     ))
 
+def _insert_iq4_q8_preparation(module, target):
+    from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+
+    if getattr(target, "ordinary_decode", False):
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
+
+        return insert_iq4_q8_preparation(module, qualified_variant=variant)
+    if module.metadata.get("iq4_q8_share_same_source") is True:
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import supports_projection_shape
+
+        return insert_iq4_q8_preparation(module, projection_shapes=supports_projection_shape)
+    return insert_iq4_q8_preparation(module)
+
+
 register_stage(Stage(
     "insert-iq4-q8-preparation", "dense_routing_formed", "iq4_q8_prepared",
-    lambda module, target: __import__("flagmega.passes.insert_iq4_q8_preparation", fromlist=["insert_iq4_q8_preparation"]).insert_iq4_q8_preparation(module, target),
+    _insert_iq4_q8_preparation,
     compatible_input_stages=frozenset({"decomposed"}),
     target_extension=True,
 ))

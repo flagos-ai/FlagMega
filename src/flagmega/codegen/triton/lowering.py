@@ -7,13 +7,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.codegen.triton.distribution import requires_distributed_grid
-from flagmega.codegen.triton.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.abi.distribution import requires_distributed_grid
+from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
-from flagmega.codegen.triton.vectorization import require_vector_schedule
+from flagmega.codegen.triton.abi.vectorization import require_vector_schedule
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, kernel_dispatch_of
 from flagmega.ir.launch_geometry import LaunchGeometry
@@ -68,7 +68,7 @@ class TritonTirLoweringPolicy:
             return node_id
 
         for node in module.nodes:
-            from flagmega.codegen.triton.fusion import require_fusion
+            from flagmega.codegen.triton.layout.fusion import require_fusion
             require_fusion(node, tuple(module.node_map[value] for value in node.inputs))
             inputs = tuple(resolve(input_id) for input_id in node.inputs)
             if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
@@ -243,7 +243,7 @@ class TritonTirLoweringPolicy:
                 }
             launch_metadata: dict[str, object] = {}
             launch_point_id = f"launch.{node.id}"
-            from .iq4_q8_lm_head_renderer import VARIANTS as LM_HEAD_VARIANTS
+            from .renderers.quantized.iq4_q8_lm_head_renderer import VARIANTS as LM_HEAD_VARIANTS
             warp_row_lm_head = parameters.get("variant") in LM_HEAD_VARIANTS
             if warp_row_lm_head:
                 # The Q8 graph records the baseline's launch before TIR selection.
@@ -259,9 +259,9 @@ class TritonTirLoweringPolicy:
                     parameters,
                 )
             if warp_row_lm_head:
-                from .iq4_q8_lm_head_renderer import apply_launch
+                from .renderers.quantized.iq4_q8_lm_head_renderer import apply_launch
                 apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
-            from .iq4_q8_sm120 import ORDINARY_VARIANTS
+            from .renderers.quantized.iq4_q8_sm120 import ORDINARY_VARIANTS
             if parameters.get("variant") in ORDINARY_VARIANTS:
                 from flagmega.ir.execution_mesh import ExecutionMesh
                 launch_metadata.update(
@@ -619,7 +619,7 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
     if parameters.get("variant") in ("warp_row_v1", "warp_row_m_v1"):
-        from .iq4_q8_warp_row_renderer import parameters as warp_row_parameters
+        from .renderers.quantized.iq4_q8_warp_row_renderer import parameters as warp_row_parameters
 
         parameters.update(warp_row_parameters(
             parameters["family"], node.attrs, rows=parameters.get("token_rows", 1),

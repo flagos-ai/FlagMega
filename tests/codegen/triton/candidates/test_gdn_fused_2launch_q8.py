@@ -11,7 +11,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.ir.distributed_inference import broadcast_type
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetStateConfig
+from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
 from flagmega.targets import NvidiaSm120Target
 
 
@@ -19,7 +19,7 @@ EXAMPLE = Path(__file__).resolve().parents[4] / "examples/03-qwen3.8-27b-iq4/nvi
 
 
 def test_fuse_decode_linear_0():
-    from flagmega.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
 
     original = fm.load_module(EXAMPLE / "artifacts/ir/unused_functions_removed/final.py")
@@ -115,7 +115,7 @@ def _graph(*, rows=1, distributed=False, slice_state=False, intervening_write=Fa
 
 @pytest.mark.parametrize("rows", [1, 2, 6])
 def test_fuse_gdn_region_checks_effects_and_proposes(rows):
-    from flagmega.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
 
     original = _graph(rows=rows, slice_state=True)
     fused = fuse_sm120_gdn_q8(original)
@@ -135,14 +135,14 @@ def test_fuse_gdn_region_checks_effects_and_proposes(rows):
 
 
 def test_gdn_multirow_prep_geometry():
-    from flagmega.codegen.triton.gdn_fused_q8_metadata import SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION
+    from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION
 
     params = SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION.parameters
     assert (params.get("prep_grid"), params.get("prep_num_warps"), params["prep_maxnreg"]) == (68, 4, 96)
 
 
 def test_gdn_fusion_retains_separate_state_bank():
-    from flagmega.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.ir.memory_effect import MemoryEffect
 
     original = _graph(rows=6, slice_state=True, out_of_place=True)
@@ -156,7 +156,7 @@ def test_gdn_fusion_retains_separate_state_bank():
 
 
 def test_gdn_fusion_rejects_more_than_six_rows():
-    from flagmega.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
 
     unsupported = _graph(rows=7)
     assert fuse_sm120_gdn_q8(unsupported) is unsupported
@@ -171,7 +171,7 @@ def test_gdn_prefix_commit_history_stride_multilayer(count):
 
     import triton.language as tl
 
-    from flagmega.codegen.triton.gdn_sm120_kernels import _gdn_commit_prefix_prep_kernel
+    from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import _gdn_commit_prefix_prep_kernel
 
     layers, rows = 4, 6
     channels, hidden = 10240, 5120
@@ -209,7 +209,7 @@ def test_fused_gdn_cli_artifact(tmp_path, monkeypatch, rows, out_of_place):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("Requires SM120 CUDA")
-    from flagmega.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.runtime import load
 
     def cli(*arguments):
@@ -238,7 +238,7 @@ def test_fused_gdn_cli_artifact(tmp_path, monkeypatch, rows, out_of_place):
 
     monkeypatch.syspath_prepend(str(EXAMPLE / "benchmark/kernels"))
     import bench_gdn_fused_2launch_q8 as bench
-    from flagmega.codegen.triton.gdn_fused_q8_metadata import (
+    from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import (
         SM120_GDN_FUSED_Q8_IMPLEMENTATION, SM120_GDN_FUSED_Q8_MULTIROW_IMPLEMENTATION,
     )
 
@@ -318,7 +318,7 @@ def test_gdn_prep_vectorized_rows_match_original_reductions(monkeypatch, rows, p
     monkeypatch.syspath_prepend(str(EXAMPLE / "benchmark/kernels"))
     import bench_gdn_fused_2launch_q8 as bench
     from bench_gdn_layer_core_m6 import Layer
-    from flagmega.codegen.triton.gdn_sm120_kernels import (
+    from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
         _gdn_prep_fused_kernel, _gdn_prep_fused_q8_kernel,
     )
 

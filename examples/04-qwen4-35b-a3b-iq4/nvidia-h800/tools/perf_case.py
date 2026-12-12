@@ -15,10 +15,20 @@ import subprocess
 import sys
 
 
-DEFAULT_CASES = (
-    Path(__file__).resolve().parents[1] / "optimize/jobs/j1796672432-c722/cases.json"
-)
+_WORK_DIR = Path(__file__).resolve().parents[1]
+_PINNED_CASES = Path("optimize/jobs/j1796672432-c722/cases.json")
 PER_RUN = re.compile(r"(?<!\S)(\S+)\s+(us|ms)/run\b")
+
+
+def default_cases_path(work_dir: Path = _WORK_DIR) -> Path:
+    local_cases = work_dir / ".local" / _PINNED_CASES
+    legacy_cases = work_dir / _PINNED_CASES
+    if not local_cases.is_file() and legacy_cases.is_file():
+        return legacy_cases
+    return local_cases
+
+
+DEFAULT_CASES = default_cases_path()
 
 
 def parse_timing(output, case):
@@ -119,7 +129,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", required=True, help="kernel_id from the case definitions")
     parser.add_argument("--job-dir", required=True, type=Path, help="where to write job receipts")
-    parser.add_argument("--cases", type=Path, default=DEFAULT_CASES, help="pinned cases.json")
+    parser.add_argument("--cases", type=Path, default=default_cases_path(), help="pinned cases.json")
     parser.add_argument("--repeats", type=int, default=3, help="independent harness runs per case")
     args = parser.parse_args()
     if args.repeats < 1:

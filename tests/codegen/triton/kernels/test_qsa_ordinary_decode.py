@@ -13,7 +13,7 @@ from flagmega.analyze.ttgir import parse_convert_layouts
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
-from flagmega.ir.ops.nn.qsa_indexer import QsaIndexer
+from flagmega.ir.ops.nn.attention.qsa_indexer import QsaIndexer
 from flagmega.runtime import load
 from flagmega.rules.neutral._utility import make_node
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _artifact, _run

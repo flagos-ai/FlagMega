@@ -182,7 +182,7 @@ class NvidiaSm90Machine:
 
 def _ordinary_decode_implementations():
     from flagmega.codegen.triton.implementation import TritonImplementation
-    from flagmega.targets.nvidia.split_n_gemv import split_n_lowp_gemv_implementations
+    from flagmega.targets.nvidia.ops.matmul.split_n_gemv import split_n_lowp_gemv_implementations
 
     return (
         *split_n_lowp_gemv_implementations(),
@@ -218,21 +218,22 @@ def _ordinary_portable_model():
 
 @lru_cache(maxsize=2)
 def _sm90_implementation_model():
-    from flagmega.codegen.triton.candidates.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
-    from flagmega.targets.nvidia.block_fp8 import (
+    from flagmega.codegen.triton.candidates.moe.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
+    from flagmega.targets.nvidia.ops.quantized.block_fp8 import (
         Q5_K_DP4A, Q5_K_DP4A_ROW4, Q5_K_DP4A_V3, Q5_K_DP4A_V4, Q5_K_DP4A_WARP,
         Q6_K_DP4A, Q6_K_DP4A_Q8, Q6_K_Q8_PREPARE, iq4_xs_dp4a_implementations,
         iq4_xs_row_task_implementations,
     )
-    from flagmega.targets.nvidia.routed_bank_down import ROUTED_BANK_DOWN
-    from flagmega.targets.nvidia.shared_expert_and_inject import INJECT_IMPLEMENTATIONS, SWIGLU_IMPLEMENTATIONS
-    from flagmega.targets.nvidia.split_k_dense_glu import split_k_dense_glu_implementations
-    from flagmega.targets.nvidia.delta_rule import resident_delta_rule_implementations
-    from flagmega.targets.nvidia.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, SM90_PHASED_IMPLEMENTATIONS, SM90_DIRECT_IMPLEMENTATIONS
-    from flagmega.targets.nvidia.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
-    from flagmega.targets.nvidia.sparse_experts_ordered import ordered_sparse_experts_implementations
-    from flagmega.targets.nvidia.split_n_gemv import split_n_fp32_gemv_implementations, staged_routing_warp_implementations
-    from flagmega.targets.nvidia.dense_matmul import (
+    from flagmega.targets.nvidia.ops.moe.routed_bank_down import ROUTED_BANK_DOWN
+    from flagmega.targets.nvidia.ops.residual.gated_residual_inject import INJECT_IMPLEMENTATIONS
+    from flagmega.targets.nvidia.ops.quantized.swiglu_block_scaled_matmul import SWIGLU_IMPLEMENTATIONS
+    from flagmega.targets.nvidia.ops.matmul.split_k_dense_glu import split_k_dense_glu_implementations
+    from flagmega.targets.nvidia.ops.recurrent.delta_rule import resident_delta_rule_implementations
+    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, SM90_PHASED_IMPLEMENTATIONS, SM90_DIRECT_IMPLEMENTATIONS
+    from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
+    from flagmega.targets.nvidia.ops.moe.sparse_experts_ordered import ordered_sparse_experts_implementations
+    from flagmega.targets.nvidia.ops.matmul.split_n_gemv import split_n_fp32_gemv_implementations, staged_routing_warp_implementations
+    from flagmega.targets.nvidia.ops.matmul.dense_matmul import (
         packed_mma_accumulator_implementations, packed_mma_norm_stats_implementations, ordered_mma_glu_implementations,
     )
     base = _ordinary_portable_model()

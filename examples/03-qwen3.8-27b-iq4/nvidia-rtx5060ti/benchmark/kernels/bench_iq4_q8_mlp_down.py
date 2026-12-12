@@ -10,8 +10,8 @@ import subprocess
 import sys
 
 import torch
-from flagmega.codegen.triton import iq4_q8_mlp_down_kernels as kernels
-from flagmega.codegen.triton.iq4_q8_mlp_down_renderer import prepare_geometry, projection_geometry
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_kernels as kernels
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_renderer import prepare_geometry, projection_geometry
 
 N, K, LAYERS, SLOTS = 5120, 17408, 64, 4
 LUT = [-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113]

@@ -422,7 +422,7 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig):
         "grid_barrier_group_bases": _barrier_group_bases(descriptor),
         "argument_types": _argument_types(descriptor, module),
     })
-    from flagmega.codegen.triton.gdn_head_gates import validate_call as validate_head_gates
+    from flagmega.codegen.triton.renderers.recurrent.gdn_head_gates import validate_call as validate_head_gates
     for call in descriptor.get("render_calls", ()):
         validate_head_gates(call, descriptor)
     if use_sme and descriptor["sme_arena_elems"]:
@@ -929,8 +929,8 @@ def _argument_types(
     """
 
     from flagmega.codegen.cpp.expressions import cpp_scalar_type
-    from flagmega.codegen.triton.call_abi import describe_local_buffer_abi
-    from flagmega.codegen.triton.runtime_binding import describe_function_runtime_binding
+    from flagmega.codegen.triton.abi.call_abi import describe_local_buffer_abi
+    from flagmega.codegen.triton.abi.runtime_binding import describe_function_runtime_binding
     from flagmega.ir import verify_buffer_plan
 
     byte_pointer = "unsigned char"
@@ -1157,7 +1157,7 @@ def render_cpp_source_package(
         },
     }
     if dumper is not None:
-        from flagmega.codegen.triton.diagnostics import (
+        from flagmega.codegen.triton.programs.diagnostics import (
             dump_codegen,
             dump_schedules,
         )

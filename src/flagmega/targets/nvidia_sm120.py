@@ -57,18 +57,18 @@ class NvidiaSm120Machine(NvidiaSm90Machine):
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:
             return super().triton_implementation_model(supplied)
-        from flagmega.codegen.triton.sparse_experts.routed import implementations
-        from flagmega.codegen.triton.candidates.fp32_router_logits import SM120_IMPLEMENTATION
-        from flagmega.codegen.triton.candidates.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
+        from flagmega.codegen.triton.renderers.moe.routed import implementations
+        from flagmega.codegen.triton.candidates.moe.fp32_router_logits import SM120_IMPLEMENTATION
+        from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
 
-        from flagmega.codegen.triton.iq4_q8_sm120 import implementations as iq4_q8
-        from flagmega.codegen.triton.gdn_fused_q8_metadata import IMPLEMENTATIONS as GDN_FUSED_Q8
-        from flagmega.codegen.triton.gqa_decode_attn_metadata import (
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import implementations as iq4_q8
+        from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import IMPLEMENTATIONS as GDN_FUSED_Q8
+        from flagmega.codegen.triton.renderers.attention.gqa_decode_attn_metadata import (
             SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
         )
-        from flagmega.codegen.triton.norm_q8_sm120_metadata import IMPLEMENTATIONS as NORM_Q8
-        from flagmega.codegen.triton.greedy_sample_sm120 import IMPLEMENTATION as GREEDY_SAMPLE
-        from flagmega.targets.nvidia.gdn import gdn_sm120_implementations
+        from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import IMPLEMENTATIONS as NORM_Q8
+        from flagmega.codegen.triton.renderers.sampling.greedy_sample_sm120 import IMPLEMENTATION as GREEDY_SAMPLE
+        from flagmega.targets.nvidia.ops.recurrent.gdn import gdn_sm120_implementations
 
         base = super().triton_implementation_model()
         bounded = tuple(bound_transfer_pipeline_to_shared_memory(value, self.capability)
@@ -116,10 +116,10 @@ class NvidiaSm120Target(PyFttTarget):
 
     def for_module(self, module):
         from flagmega.codegen.triton.candidates import default_triton_candidate_registry
-        from flagmega.codegen.triton.gdn_fused_q8_metadata import GdnFusedQ8CandidateProvider
-        from flagmega.codegen.triton.gqa_decode_attn_metadata import GqaDecodeCandidateProvider
-        from flagmega.codegen.triton.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
-        from flagmega.codegen.triton.norm_q8_sm120_metadata import (
+        from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import GdnFusedQ8CandidateProvider
+        from flagmega.codegen.triton.renderers.attention.gqa_decode_attn_metadata import GqaDecodeCandidateProvider
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
+        from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import (
             FUSED_OPS, Sm120NormApplyCandidateProvider,
             Sm120NormQ8CandidateProvider,
             Sm120NormStatsCandidateProvider,
@@ -164,7 +164,7 @@ class NvidiaSm120Target(PyFttTarget):
             registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.codegen.triton.iq4_q8_warp_row_renderer import register_distribution
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import register_distribution
         from flagmega.ir.ops.math._iq4_q8 import OPS
         from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
 
@@ -172,13 +172,13 @@ class NvidiaSm120Target(PyFttTarget):
         if self.options.placements != (Placement((1,), "x", "b"),):
             return
         if self.ordinary_decode or self.tir_selection_policy.registry.provider_for("nn.gdn_fused_q8") is not None:
-            from flagmega.codegen.triton.gdn_fused_q8_metadata import distributed_provider
+            from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import distributed_provider
             registry.add(distributed_provider())
         if self.tir_selection_policy.registry.provider_for("nn.gqa_decode_attn") is not None:
-            from flagmega.codegen.triton.gqa_decode_attn_metadata import distributed_provider
+            from flagmega.codegen.triton.renderers.attention.gqa_decode_attn_metadata import distributed_provider
 
             registry.add(distributed_provider())
-        from flagmega.codegen.triton.norm_q8_sm120_metadata import FUSED_OPS
+        from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import FUSED_OPS
 
         fused_norms = frozenset(op for op in FUSED_OPS
                                 if self.tir_selection_policy.registry.provider_for(op) is not None)
@@ -195,7 +195,7 @@ class NvidiaSm120Target(PyFttTarget):
                 registry.add(BroadcastCandidateProvider(remaining))
 
     def launch_geometry_candidates(self, module, node, candidates, default_candidate):
-        from flagmega.codegen.triton.iq4_q8_warp_row_renderer import launch_geometries
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import launch_geometries
 
         return (*super().launch_geometry_candidates(module, node, candidates, default_candidate),
                 *(geometry for candidate in candidates for geometry in launch_geometries(candidate)))

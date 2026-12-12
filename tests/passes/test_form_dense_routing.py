@@ -34,7 +34,7 @@ def _routing_graph(projection, normalize, *, expose=None, largest=True):
 @pytest.mark.parametrize("projection,expected", [("matmul", "math.matmul"), ("recover", "math.matmul"), ("cast", "tensors.reshape")])
 @pytest.mark.parametrize("normalize", [False, True])
 def test_forms_routing_from_matmul_or_decomposed_projection(projection, expected, normalize):
-    from flagmega.passes.form_dense_routing import form_dense_routing
+    from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
 
     module = form_dense_routing(_routing_graph(projection, normalize))
     router, = [node for node in module.nodes if node.op == "nn.staged_routing"]
@@ -47,7 +47,7 @@ def test_forms_routing_from_matmul_or_decomposed_projection(projection, expected
 
 @pytest.mark.parametrize("expose,largest", [("softmax", True), ("top", True), (None, False)])
 def test_keeps_softmax_with_observable_intermediates_or_smallest_selection(expose, largest):
-    from flagmega.passes.form_dense_routing import form_dense_routing
+    from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
 
     module = _routing_graph("recover", True, expose=expose, largest=largest)
     assert form_dense_routing(module) == module
@@ -59,7 +59,7 @@ def test_keeps_softmax_with_observable_intermediates_or_smallest_selection(expos
     ("sum", False, "math.matmul"),
 ])
 def test_preserves_observable_projection_or_normalization(expose, normalize, projection):
-    from flagmega.passes.form_dense_routing import form_dense_routing
+    from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
 
     module = form_dense_routing(_routing_graph("recover", True, expose=expose))
     router, = [node for node in module.nodes if node.op == "nn.staged_routing"]

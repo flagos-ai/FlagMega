@@ -55,7 +55,7 @@ def _module(value_expansion, *, width=8, convolution=False, residual_epilogue=Fa
 
 @pytest.mark.parametrize("value_expansion", ["concat", "broadcast"])
 def test_parallel_ple_formation(value_expansion):
-    from flagmega.passes.form_parallel_ple import form_parallel_ple
+    from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple
 
     module = _module(value_expansion)
     formed = ir.verify_module(form_parallel_ple(module))
@@ -69,7 +69,7 @@ def test_parallel_ple_formation(value_expansion):
 def test_ple_short_conv_folds_residuals_in_order(dtype):
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-    from flagmega.passes.form_parallel_ple import form_parallel_ple
+    from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple
 
     class Graph(ir.Module):
         def forward(self):
@@ -117,7 +117,7 @@ def test_parallel_ple_kernel_parity(tmp_path):
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
 
-    from flagmega.passes.form_parallel_ple import form_parallel_ple
+    from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple
 
     width = 2048
     module = _module("broadcast", width=width, convolution=True, residual_epilogue=True)

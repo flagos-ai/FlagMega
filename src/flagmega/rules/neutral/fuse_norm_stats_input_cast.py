@@ -5,7 +5,7 @@
 from math import prod
 from flagmega.ir import DType, VectorType, TensorLayout
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn._norm import normalize_axis, scalar_dtype
+from flagmega.ir.ops.nn.norm._norm import normalize_axis, scalar_dtype
 from flagmega.ir.ops.ftt.vectorized_cast import cast_vector_axes
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node

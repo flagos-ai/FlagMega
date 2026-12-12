@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """FlagMega: an editable, staged model compiler for FlagTree."""
 
+from flagmega._module_relocations import install_relocation_finder as _install_relocation_finder
+
+_install_relocation_finder()
+
 from flagmega._version import __version__
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import CompileResult, Compiler

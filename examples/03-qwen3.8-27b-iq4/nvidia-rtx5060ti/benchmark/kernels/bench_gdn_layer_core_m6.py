@@ -28,14 +28,14 @@ from bench_gdn_layer_core import (
     CHANNELS, DIM, EPS, HEADS, HIDDEN, KEY_HEADS, LAYERS, SotaInputs,
     command_output, decode_native_rows, graph_kernel_count, numerical_gate, write_json,
 )
-from flagmega.codegen.triton.gdn_sm120_kernels import (
+from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
     _gdn_conv_l2_kernel, _gdn_prep_fused_kernel, _gdn_prep_fused_q8_kernel,
     _gdn_state_core_kernel, _gdn_state_core_q8_kernel, _rms_silu_rows, _state_update_rows,
 )
-from flagmega.codegen.triton.iq4_q8_glu_wpr import q8_prepare_w8
-from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig
-from flagmega.ir.ops.nn.gdn_convolution import gated_delta_net_convolution
-from flagmega.ir.ops.nn.gdn_recurrent_core import gated_delta_net_recurrent_core
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
+from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig
+from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
+from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 
 BOUNDARY = (
     "48-layer multi-row T=6 GDN core total GPU kernel time per verify step (48x "
@@ -46,14 +46,14 @@ BOUNDARY = (
 STRATA_MS = 2.0326
 REJECTIONS = (AssertionError, RuntimeError, TritonError, ValueError)
 FILES = (
-    "examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/bench_gdn_layer_core_m6.py",
-    "src/flagmega/codegen/triton/gdn_sm120_kernels.py",
-    "src/flagmega/codegen/triton/gdn_fused_q8_metadata.py",
+    "examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/benchmark/kernels/bench_gdn_layer_core_m6.py",
+    "src/flagmega/codegen/triton/renderers/recurrent/gdn_sm120_kernels.py",
+    "src/flagmega/codegen/triton/renderers/recurrent/gdn_fused_q8_metadata.py",
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
-    "src/flagmega/codegen/triton/kernels/gdn_fused_q8/sm120_2launch_q8.py.jinja",
-    "src/flagmega/codegen/triton/structured_programs.py",
-    "src/flagmega/ir/ops/nn/gdn_fused_q8.py",
-    "src/flagmega/passes/fuse_sm120_gdn_q8.py",
+    "src/flagmega/codegen/triton/kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
+    "src/flagmega/codegen/triton/programs/structured_programs.py",
+    "src/flagmega/ir/ops/nn/recurrent/gdn_fused_q8.py",
+    "src/flagmega/passes/graph/recurrent/fuse_sm120_gdn_q8.py",
     "src/flagmega/targets/nvidia/workspaces.py",
     "src/flagmega/targets/nvidia_sm120.py",
     "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",

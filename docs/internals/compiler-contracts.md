@@ -95,7 +95,7 @@ native consumer. Install dependencies through the `flagmega` package extra.
 | `diagnostics` | Pass/stage Before and After directories, per-function names, dump flags, editable Python IR and readable `.il`/`.script` companions. |
 | `evaluator`, `artifacts` | Lazy constant islands compatible with graph/egraph rewriting, reference evaluation, readonly-data materialization/cache, section hashes and artifact validation. |
 | `targets` | Target-machine capabilities, selection policies, implementation catalogs and launch/package contracts, separated from model import. |
-| `codegen/triton` | Kernel-family/variant/platform templates; function-level producer/consumer regions; reusable decode functions, kernel definitions and tensor-map tables. |
+| `codegen/triton` | Templates in `kernels/<category>/<family>/` and operation-specific modules in `renderers/<category>/`, `candidates/<category>/`, and `microkernels/<category>/`. Shared infrastructure lives in `abi/`, `layout/`, `descriptors/`, and `programs/`. |
 | `runtime` | Prepared launches, argument binding, persistent state, descriptors, compiler scratch and explicit resource/spill validation. |
 | `serving` | Standalone artifact-only prompt prefill and decode, chat templates, prefix-cache reuse, sampling, interactive CLI and per-turn performance metrics. |
 
@@ -195,7 +195,7 @@ or source strings are needed.
 
 ```python
 from flagmega import ir as fm
-from flagmega.ir.ops.nn.softmax import Softmax
+from flagmega.ir.ops.nn import Softmax
 
 @fm.fusion(fm.tensor_type("bfloat16", (4, 32)))
 def widen(value):
@@ -964,13 +964,19 @@ Latest targeted validation before publication:
 | Selected native MLIR/LLVM tests | 205 passed, 13 pre-existing failures; unchanged failure set |
 | Single-layer/full-model artifacts | Manifest, IR, readonly data and three-step references passed |
 
-These numbers are targeted results, not a claim that the entire Triton test
-matrix is green. Tests are under `python/test/flagmega`, `python/test/tle` and
-`third_party/tle/{test,unittest}`. For example:
+In the historical FlagTree monorepo, these tests lived under
+`python/test/flagmega`, `python/test/tle`, and `third_party/tle/{test,unittest}`.
+Run the codegen, runtime, and target implementation-model tests from the
+standalone FlagMega checkout with the following command.
 
 ```sh
-python -m pytest python/test/flagmega/codegen python/test/flagmega/runtime \
-  python/test/flagmega/targets/nvidia/test_implementation_model.py -q
+python -m pytest tests/codegen tests/runtime tests/targets/nvidia/test_implementation_model.py -q
+```
+
+Run the native TLE tests from the FlagTree checkout after building FlagTree.
+The paths below use the FlagTree build directory from the historical validation.
+
+```sh
 lit -v build/cmake.linux-x86_64-cpython-3.10/third_party/tle/test \
   build/cmake.linux-x86_64-cpython-3.10/test/Conversion/allocate_warp_groups.mlir
 ```

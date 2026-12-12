@@ -172,7 +172,7 @@ def _k128_reference(value, bank, ids, scores, encoding):
 @pytest.mark.parametrize("width", [512, 1024])
 @pytest.mark.parametrize("tile", [4, 8, 16])
 def test_routed_bank_down_k128_order(encoding, cap, width, tile):
-    from flagmega.codegen.triton.routed_bank_down import routed_down
+    from flagmega.codegen.triton.renderers.moe.routed_bank_down import routed_down
 
     rng = torch.Generator(device="cuda").manual_seed(591)
     q5 = encoding == "Q5_K"
@@ -271,7 +271,7 @@ def test_routed_bank_down_structured_program(encoding, variant, tile, cap, cache
     (32, 4, False, False, True),
 ])
 def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector_source, pre_load):
-    from flagmega.codegen.triton.routed_bank_down import routed_down_v4
+    from flagmega.codegen.triton.renderers.moe.routed_bank_down import routed_down_v4
 
     rng = torch.Generator(device="cuda").manual_seed(591)
     q5 = encoding == "Q5_K"
@@ -337,7 +337,7 @@ def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector
 def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_scale):
     from triton import next_power_of_2
 
-    from flagmega.codegen.triton.gated_residual_inject import gated_residual_inject
+    from flagmega.codegen.triton.renderers.residual.gated_residual_inject import gated_residual_inject
 
     rng = torch.Generator(device="cuda").manual_seed(82)
     streams, activation, gate_weight, down, routed, gate = (
@@ -367,7 +367,7 @@ def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_sc
 
 @pytest.mark.parametrize("direct", [True, False])
 def test_routed_bank_down_fuses_four_routes_without_metadata(direct):
-    from flagmega.passes.routed_bank_down import fuse_routed_bank_down
+    from flagmega.passes.graph.moe.routed_bank_down import fuse_routed_bank_down
 
     module = _module("IQ4_XS", direct, routes=4, experts=64, width=256, metadata={})
     fused = fuse_routed_bank_down(module)

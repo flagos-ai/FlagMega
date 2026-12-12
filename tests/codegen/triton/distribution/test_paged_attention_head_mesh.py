@@ -4,9 +4,9 @@
 
 import pytest
 
-from flagmega.codegen.triton.paged_attention_mesh import verify_attention_head_mesh
-from flagmega.codegen.triton.physical_access import emit_storage_pointer
-from flagmega.codegen.triton.renderers.distributed import _canonical_writer_active
+from flagmega.codegen.triton.renderers.attention.paged_attention_mesh import verify_attention_head_mesh
+from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
+from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 from flagmega.errors import CodegenError
 
 

@@ -22,7 +22,7 @@ from flagmega.ir.model import (
     logical_type,
 )
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.ops.nn.gdn_recurrent_core import RETIRED_NATIVE_MODEL_REQUEST
+from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import RETIRED_NATIVE_MODEL_REQUEST
 from flagmega.ir.tir import (
     PrimFunction,
     kernel_dispatch_of,

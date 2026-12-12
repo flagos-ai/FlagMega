@@ -11,9 +11,9 @@ import sys
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton import iq4_q8_glu_wpr_renderer as wpr
+from flagmega.codegen.triton.renderers.quantized import iq4_q8_glu_wpr_renderer as wpr
 from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
-from flagmega.codegen.triton.kernel_programs import _q8_program_options
+from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
@@ -158,7 +158,7 @@ def sm120():
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_gpu_n_tail_and_native_parity(sm120, dtype):
     torch, bench = sm120, _benchmark()
-    from flagmega.codegen.triton.iq4_q8_kernels import dp4a_single_row, q8_prepare
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
 
     torch.manual_seed(7)
     x = torch.randn(K, device="cuda", dtype=getattr(torch, dtype))

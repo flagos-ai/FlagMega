@@ -7,7 +7,7 @@ from functools import lru_cache
 import numpy as np
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.ops.nn.routed_experts import (
+from flagmega.ir.ops.nn.moe.routed_experts import (
     BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES, gather_extent,
 )
 

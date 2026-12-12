@@ -13,15 +13,15 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import SBP, DistributedType, Node
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.core import tensor_nbytes
-from flagmega.ir.ops.nn.gated_block_scaled_matmul import GatedBlockScaledMatMul
-from flagmega.ir.ops.nn.routed_bank_down import RoutedBankDown
-from flagmega.ir.ops.nn.routed_bank_gate_up import RoutedBankGateUp
-from flagmega.ir.ops.nn._sparse_experts import lanes, role_axes, scale_policy
-from flagmega.ir.ops.nn.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
-from flagmega.ir.ops.nn.sparse_experts_combine import SparseExpertsCombine
-from flagmega.ir.ops.nn.sparse_experts_dispatch import SparseExpertsDispatch
-from flagmega.ir.ops.nn.sparse_experts_down import SparseExpertsDown
-from flagmega.ir.ops.nn.sparse_experts_gate_up import SparseExpertsGateUp
+from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
+from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp
+from flagmega.ir.ops.nn.moe._sparse_experts import lanes, role_axes, scale_policy
+from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
+from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
+from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
+from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
+from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.passes.auto_distributed.candidates import DistributedCandidate, DistributedCandidateProviderBase
 from flagmega.passes.auto_distributed.inference_providers import memory_cost_factors
 

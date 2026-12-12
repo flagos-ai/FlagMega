@@ -19,8 +19,8 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.rope import RoPE
-from flagmega.ir.ops.nn._rotary_distribution import has_remote_rotary_pairs
+from flagmega.ir.ops.nn.attention.rope import RoPE
+from flagmega.ir.ops.nn.attention._rotary_distribution import has_remote_rotary_pairs
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import has_rank, is_tensor

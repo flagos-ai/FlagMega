@@ -33,7 +33,7 @@ from flagmega.artifacts.program_sources import (
     PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name,
 )
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.diagnostics import dump_schedules
+from flagmega.codegen.triton.programs.diagnostics import dump_schedules
 from flagmega.errors import ArtifactError, IRSchemaError
 from flagmega.ir import (
     IRModule,
@@ -108,7 +108,7 @@ def write_artifact(
         validate_option(cpp_operator_profile, target=target, codegen_backend=codegen_backend,
                         emit_executable=emit_executable)
     if triton_trace is not None:
-        from flagmega.codegen.triton.trace_config import validate_option
+        from flagmega.codegen.triton.programs.trace_config import validate_option
         validate_option(triton_trace, target=target, codegen_backend=codegen_backend,
                         emit_executable=emit_executable)
     if readonly_layout_policy is not None:
@@ -450,12 +450,13 @@ def load_artifact(
         raise ArtifactError(
             f"Artifact declares unknown codegen backend {codegen_backend!r}."
         )
-    if manifest.get("status") == "executable":
+    status = manifest.get("status")
+    if not isinstance(status, str) or status not in {"executable", "compiler_ir"}:
+        raise ArtifactError(f"Unsupported artifact status {status!r}.")
+    if status == "executable":
         required["codegen.source"] = _CODEGEN_SECTION_KINDS[codegen_backend]
         if codegen_backend == "cpp":
             required["codegen.library"] = "codegen.cpp-library/v1"
-    elif manifest.get("status") != "compiler_ir":
-        raise ArtifactError(f"Unsupported artifact status {manifest.get('status')!r}.")
     require_sections(by_name, required)
     if str(manifest.get("final_ir")) != by_name["ir.python"].path:
         raise ArtifactError("Artifact final_ir does not identify the ir.python section.")
@@ -529,7 +530,7 @@ def load_artifact(
         if not str(codegen.get("kind", "")) or not str(codegen.get("symbol", "")):
             raise ArtifactError("Artifact codegen descriptor requires non-empty kind and symbol.")
         if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in by_name:
-            from flagmega.codegen.triton.nvidia_readonly_layout import validate_layout_section
+            from flagmega.codegen.triton.layout.nvidia_readonly_layout import validate_layout_section
             validate_layout_section(artifact, codegen, by_name, module.semantic_hash)
         records = program_source_records(codegen)
         expected_programs = {program_source_section_name(record): record for record in records}
@@ -545,9 +546,12 @@ def load_artifact(
                     or section.sha256 != record["source_sha256"]):
                 raise ArtifactError("Artifact program source descriptor does not match its source section.")
         if any("q8_schedule" in scope for scope in (manifest.get("metadata", {}), module.metadata, codegen)):
-            from flagmega.codegen.triton.kernel_programs import verify_q8_schedule_export
+            from flagmega.codegen.triton.programs.kernel_programs import verify_q8_schedule_export
 
-            verify_q8_schedule_export(manifest, module, records)
+            verify_q8_schedule_export(
+                manifest, module, records,
+                read_source=lambda path: resolve_artifact_path(artifact, path).read_bytes(),
+            )
         if codegen_backend == "cpp":
             library = by_name["codegen.library"]
             if (

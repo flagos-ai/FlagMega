@@ -1,5 +1,7 @@
 """Exercise the portable GGUF capability contract without a GPU."""
 
+import ast
+
 import pytest
 
 from flagmega import ir as fm
@@ -12,9 +14,17 @@ from flagmega.options import CompileOptions
 
 AMD = "amd-gfx1100"
 NVIDIA_INSTRUCTIONS = (
-    "inline_asm_elementwise", "redux.sync", "shfl.sync", "dp4a", "fma.rn.ftz",
+    "redux.sync", "shfl.sync", "dp4a", "fma.rn.ftz",
     "tanh.approx", "div.approx.ftz", "rcp.approx.ftz", "prefetch.global.L2", "tl.float8e4nv",
 )
+
+
+def assert_rdna_source(source):
+    assert not {instruction for instruction in NVIDIA_INSTRUCTIONS if instruction in source}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "inline_asm_elementwise":
+            assert isinstance(node.args[0], ast.Constant)
+            assert node.args[0].value.split()[0] in {"v_perm_b32", "v_readfirstlane_b32"}
 
 
 def projection(family, encoding):
@@ -77,7 +87,7 @@ def test_gguf_uses_portable_simt(tmp_path, family, encoding):
     package = render_triton_package(final, tmp_path)
     source = (tmp_path / package["source"]).read_text()
     compile(source, package["source"], "exec")
-    assert not {instruction for instruction in NVIDIA_INSTRUCTIONS if instruction in source}
+    assert_rdna_source(source)
 
 
 @pytest.mark.parametrize("family", ["block_fp8", "matmul_glu"])
@@ -143,5 +153,5 @@ def test_partitioned_bf16_experts_require_no_fp8(tmp_path):
     package = render_triton_package(compiler.compile(proposed).module, tmp_path)
     source = (tmp_path / package["source"]).read_text()
     compile(source, package["source"], "exec")
-    assert not {instruction for instruction in NVIDIA_INSTRUCTIONS if instruction in source}
+    assert_rdna_source(source)
     assert "_fm_activation_quantized" not in source

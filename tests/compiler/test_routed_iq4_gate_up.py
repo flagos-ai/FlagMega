@@ -159,7 +159,7 @@ def test_routed_gate_up_fp32_q8_1_codes():
     import triton
     import triton.language as tl
 
-    from flagmega.codegen.triton.routed_bank_gate_up import _quantize_q8_1
+    from flagmega.codegen.triton.renderers.moe.routed_bank_gate_up import _quantize_q8_1
     from flagmega.ir.ops.math._block_scaled import _ggml_q8_1_quantize
 
     @triton.jit
@@ -195,12 +195,12 @@ def _simt_iq4_projection(tmp_path):
 
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
-    template = TritonTemplateRegistry().environment.get_template("kernels/block_fp8/_iq4_xs_simt.py.jinja")
+    template = TritonTemplateRegistry().environment.get_template("kernels/quantized/block_fp8/_iq4_xs_simt.py.jinja")
     source = template.render(tn=16, gated_iq4=False)
     path = tmp_path / "simt_iq4_projection.py"
     path.write_text(
         "import triton\nimport triton.language as tl\n"
-        "from flagmega.codegen.triton.ggml_quantization import "
+        "from flagmega.codegen.triton.renderers.quantized.ggml_quantization import "
         "q8_1_dequantize as _flagmega_ggml_q8_1_dequantize\n"
         + source
         + """
@@ -232,7 +232,7 @@ def silu_mul(gate, up, output):
 def test_routed_gate_up_gpu_matches_iq4_reference(k, offset, variant, tmp_path):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
-    from flagmega.codegen.triton.routed_bank_gate_up import routed_gate_up_v2, routed_gate_up_v3, routed_gate_up_v4
+    from flagmega.codegen.triton.renderers.moe.routed_bank_gate_up import routed_gate_up_v2, routed_gate_up_v3, routed_gate_up_v4
     from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
     from flagmega.ir.ops.math._quantized import decode_native_rows
 
@@ -368,7 +368,7 @@ def test_routed_gate_up_renders_pipelined_schedule(tmp_path, tile, warps, cache,
 def test_routed_gate_up_pipeline_matches_simt(k, n, tile, warps, offset, direct):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
-    from flagmega.codegen.triton.routed_bank_gate_up import routed_gate_up_v4
+    from flagmega.codegen.triton.renderers.moe.routed_bank_gate_up import routed_gate_up_v4
 
     rng = torch.Generator().manual_seed(621)
     routes = 8

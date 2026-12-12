@@ -18,8 +18,8 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.iq4_q8_kernels import q8_prepare as accepted_prepare
-from flagmega.codegen.triton.iq4_q8_warp_row import iq4_q8_gemv_warp_row, q8_prepare_warp_row
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import q8_prepare as accepted_prepare
+from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row import iq4_q8_gemv_warp_row, q8_prepare_warp_row
 
 KERNEL = "iq4_q8_attn_proj"
 BOUNDARY = (
@@ -380,7 +380,7 @@ def main():
                for family, shape in SHAPES.items()}
     prepare_warps = {5120: 8, 6144: 8}
     if not args.sweep:
-        from flagmega.codegen.triton.iq4_q8_warp_row_renderer import PROJECTION_CONFIGS, PREPARE_WARPS
+        from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import PROJECTION_CONFIGS, PREPARE_WARPS
         configs = {key: Config(*value) for key, value in PROJECTION_CONFIGS.items()}
         prepare_warps = PREPARE_WARPS
     numerics, parity, q8_inputs = numerical_gate(groups, configs, prepare_warps)

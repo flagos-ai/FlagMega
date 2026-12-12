@@ -24,7 +24,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from bench_gdn_layer_core import graph_kernel_count
 from bench_gqa_decode_attn import loop_barriers, time_replays
-from flagmega.codegen.triton.gqa_decode_attn_sm120 import (
+from flagmega.codegen.triton.renderers.attention.gqa_decode_attn_sm120 import (
     DEFAULT_CONFIG,
     MULTIROW_DEFAULT_CONFIGS,
     MultiRowDecodeConfig,
@@ -32,9 +32,9 @@ from flagmega.codegen.triton.gqa_decode_attn_sm120 import (
     launch_decode_layer_m,
 )
 from flagmega.ir import tensor_type
-from flagmega.ir.ops.nn._paged_attention_state import PagedAttentionState, PagedAttentionStateConfig
-from flagmega.ir.ops.nn.paged_attention import paged_attention_scalar_value
-from flagmega.ir.ops.nn.rope import RoPE
+from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionState, PagedAttentionStateConfig
+from flagmega.ir.ops.nn.attention.paged_attention import paged_attention_scalar_value
+from flagmega.ir.ops.nn.attention.rope import RoPE
 
 
 GATE_POSITIONS = (0, 1, 32, 96, 160, 254, 300)

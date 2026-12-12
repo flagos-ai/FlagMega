@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn._norm import normalize_axis
-from flagmega.ir.ops.nn._paged_attention_state import (
+from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.attention._paged_attention_state import (
     paged_attention_state_config_from_type, )
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.rules import RewriteResult

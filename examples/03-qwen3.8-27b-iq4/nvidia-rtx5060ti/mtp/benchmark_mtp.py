@@ -99,13 +99,13 @@ def run(args):
     if baseline:
         files.extend(str(repo / name) for name in (
             "src/flagmega/codegen/triton/kernel_call_renderers.py",
-            "src/flagmega/codegen/triton/interleaved_projection_renderer.py",
+            "src/flagmega/codegen/triton/renderers/matmul/interleaved_projection_renderer.py",
             "src/flagmega/runtime/speculative.py",
             "tests/codegen/triton/test_owner_local_rows_t6.py",
         ))
     else:
         files.extend(str(repo / name) for name in (
-            "src/flagmega/codegen/triton/gdn_sm120_kernels.py",
+            "src/flagmega/codegen/triton/renderers/recurrent/gdn_sm120_kernels.py",
             "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
         ))
     files.extend(map(str, (suite / "suite.json", args.runs_json, args.detail_json, result_path)))
