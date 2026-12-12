@@ -3,7 +3,7 @@ from flagmega import ir as fm
 from flagmega.selection import SelectionPlan
 
 PLAN = SelectionPlan(
-    input_semantic_hash='93a1eb6edeead104a40af18f540671c8385349248a0616741cbb7c571ae14f2e',
+    input_semantic_hash='969b461692fd65402e67bdda7738ce64e28a319226b90902603d199ee827d507',
     records=(
         fm.SelectionRecord(
             point_id='launch.decode_linear_gguf_0_attention_output',
