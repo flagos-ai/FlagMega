@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import gguf
@@ -47,6 +48,18 @@ def test_rejects_h20_even_with_the_same_compute_capability():
     )
     with pytest.raises(ValueError, match="requires an H100 or H800"):
         gate.device_info(torch)
+
+
+@pytest.mark.parametrize(("gpu", "clocks", "error"), [
+    ("NVIDIA H100 80GB HBM3", [1980, 2619], "No Qwen4 performance baseline for NVIDIA H100"),
+    ("NVIDIA H800", [1800, 2619], "GPU application clocks differ"),
+])
+def test_gate_rejects_unmatched_hardware(tmp_path, monkeypatch, gpu, clocks, error):
+    baseline = Path(gate.__file__).with_name("performance_baseline_h800.json")
+    monkeypatch.setattr(gate, "device_info", lambda _: {"gpu": gpu, "application_clocks_mhz": clocks})
+    args = SimpleNamespace(baseline=baseline)
+    with pytest.raises(ValueError, match=error):
+        gate.run_gate(args, tmp_path)
 
 
 @pytest.mark.parametrize(("numerics_pass", "latency", "error"), [

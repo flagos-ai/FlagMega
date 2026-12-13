@@ -153,9 +153,9 @@ python "$WORK_DIR/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
   --output "$WORK_DIR/.local/repro-benchmark.json"
 ```
 
-### H800 CI performance gate
+### Synthetic decode performance gate
 
-The H800 gate uses a two-layer Qwen4 GGUF fixture with seeded local random weights. It
+The decode gate uses a two-layer Qwen4 GGUF fixture with seeded local random weights. It
 covers native IQ4_XS routed experts, GDN, QSA and the PLE sidecar. A fresh checkout can
 compile and verify the fixture without model files, a tokenizer, or a published IR.
 
@@ -164,6 +164,7 @@ From the repository root with the NVIDIA FlagTree build and `flagmega[gguf]` ins
 ```bash
 CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   python -m tests.qwen4.performance_gate \
+  --baseline tests/qwen4/performance_baseline_h800.json \
   --candidate-revision "$FLAGTREE_REVISION" \
   --candidate-flagmega "$(git rev-parse HEAD)"
 ```
@@ -171,9 +172,11 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=
 The gate checks finite logits and greedy token selection for 228 steps before timing.
 Each of five runs measures 100 batch-one greedy decode steps after 128 warmup steps,
 including runtime PLE staging and GPU synchronization. The gate fails if the median is
-more than 10% above the [recorded H800 baseline](../../../tests/qwen4/performance_baseline.json).
-Set `FLAGMEGA_QWEN4_H800_RUNNER` in FlagTree to a runner label for an H800 SXM 80GB
-configured for 1980 MHz SM and 2619 MHz memory application clocks.
+more than 10% above the median for the matching GPU.
+FlagTree runs the gate on its existing H100 runner with the
+[H100 baseline](../../../tests/qwen4/performance_baseline.json).
+The command above uses the [local H800 baseline](../../../tests/qwen4/performance_baseline_h800.json),
+recorded at 1980 MHz SM and 2619 MHz memory application clocks.
 
 ---
 
