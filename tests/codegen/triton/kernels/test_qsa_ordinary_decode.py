@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir
-from flagmega.analyze.ttgir import parse_convert_layouts
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
@@ -17,6 +16,7 @@ from flagmega.ir.ops.nn.attention.qsa_indexer import QsaIndexer
 from flagmega.runtime import load
 from flagmega.rules.neutral._utility import make_node
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _artifact, _run
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.data.iq4 import packed_rows
 from tests.devices import requires_nvidia_sm90
 from tests.passes.test_execution_domain_generalization import _projection
@@ -40,7 +40,7 @@ def _check_lowering(tmp_path, runtime):
     for kernel in runtime._prepared:
         ttgir = kernel.compiled_kernel.asm["ttgir"]
         (tmp_path / f"{kernel.compiled_kernel.name}.ttgir").write_text(ttgir)
-        assert parse_convert_layouts(ttgir) == ()
+        assert_no_layout_changes(ttgir)
         assert kernel.resource_report["spill_bytes"] == 0
 
 

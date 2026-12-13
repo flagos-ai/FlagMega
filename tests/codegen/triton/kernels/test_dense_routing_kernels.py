@@ -7,11 +7,11 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir
-from flagmega.analyze.ttgir import parse_convert_layouts
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
 from flagmega.selection import apply_plan, override_plan
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.devices import requires_nvidia_sm90
 from tests.ir.ops.primitive_helpers import primitive_module
 
@@ -96,7 +96,7 @@ def _assert_single_warp_lowering(runtime):
     assert program.resource_report["num_warps"] == 1
     assert program.resource_report["shared_memory_bytes"] == 0
     assert program.resource_report["spill_bytes"] == 0
-    assert parse_convert_layouts(program.compiled_kernel.asm["ttgir"]) == ()
+    assert_no_layout_changes(program.compiled_kernel.asm["ttgir"])
     assert "bar.sync" not in program.compiled_kernel.asm["ptx"]
 
 

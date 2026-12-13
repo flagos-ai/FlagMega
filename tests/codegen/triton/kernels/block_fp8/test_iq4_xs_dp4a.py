@@ -309,7 +309,7 @@ def test_gated_iq4_int8_geometry(tmp_path, tile, warps):
     assert not re.search(r"\bcall(?:\.uni)?\b", compiled.asm["ptx"], re.IGNORECASE)
     binary = tmp_path / "projection.cubin"
     binary.write_bytes(compiled.asm["cubin"])
-    sass = subprocess.check_output(["cuobjdump", "--dump-sass", str(binary)], text=True)
+    sass = subprocess.check_output([triton.knobs.nvidia.nvdisasm.path, str(binary)], text=True)
     assert not re.search(r"\bCALL(?:\.[A-Z]+)*\s", sass)
 
 

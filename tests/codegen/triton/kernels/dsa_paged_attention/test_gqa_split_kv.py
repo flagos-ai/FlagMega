@@ -5,11 +5,11 @@ import pytest
 import torch
 
 from flagmega import ir
-from flagmega.analyze.ttgir import parse_convert_layouts
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.evaluator import create_paged_attention_state
 from flagmega.runtime import load
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.devices import requires_nvidia_sm90
 from tests.passes.test_form_dsa_attention import attention_graph
 from .test_decode_runtime import prepare
@@ -95,7 +95,7 @@ def test_gqa_split_kv(tmp_path, heads, kv_heads, dim, width, pattern, gated):
             compiled = prepared.compiled_kernel
             source = compiled.asm["ttgir"]
             if "rms_norm_rope" in source or "gqa_split_kv" in source:
-                assert parse_convert_layouts(source) == ()
+                assert_no_layout_changes(source)
                 assert prepared.resource_report["spill_bytes"] == 0
                 symbols.add(compiled.name)
         assert len(symbols) == 3
@@ -145,7 +145,7 @@ def test_rms_norm_rope_per_kernel(tmp_path, packed):
         runtime.run_into(out, *args)
         torch.testing.assert_close(out.reshape_as(expected), expected, rtol=1e-4, atol=1e-4)
         kernel, = runtime._prepared
-        assert parse_convert_layouts(kernel.compiled_kernel.asm["ttgir"]) == ()
+        assert_no_layout_changes(kernel.compiled_kernel.asm["ttgir"])
         assert kernel.resource_report["spill_bytes"] == 0
     finally:
         runtime.close()

@@ -11,6 +11,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.runtime import load
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.devices import is_nvidia_sm90
 from .test_phase_boundaries import compile_single_owner_argmax
 
@@ -81,7 +82,6 @@ def test_phased_argmax_tail_ties_infinities_and_nan(tmp_path, batch, dtype):
     torch = pytest.importorskip("torch")
     if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA is required by the current executable target")
-    from flagmega.analyze.ttgir import parse_convert_layouts
 
     shape = (batch, 248320)
     module = compile_single_owner_argmax(shape, dtype)
@@ -114,7 +114,7 @@ def test_phased_argmax_tail_ties_infinities_and_nan(tmp_path, batch, dtype):
 
         partials, finalize = runtime._prepared
         for kernel in (partials, finalize):
-            assert parse_convert_layouts(kernel.compiled_kernel.asm["ttgir"]) == ()
+            assert_no_layout_changes(kernel.compiled_kernel.asm["ttgir"])
             assert kernel.resource_report["spill_bytes"] == 0
         assert finalize.compiled_kernel.metadata.shared == 0
         assert "bar.sync" not in finalize.compiled_kernel.asm["ptx"]
