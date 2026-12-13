@@ -36,16 +36,16 @@ def test_median_requires_five_positive_finite_samples(invalid):
         gate.median_latency(invalid)
 
 
-def test_rejects_h100_even_with_the_same_compute_capability():
+def test_rejects_h20_even_with_the_same_compute_capability():
     torch = SimpleNamespace(
         version=SimpleNamespace(hip=None),
         cuda=SimpleNamespace(
             device_count=lambda: 1,
             get_device_capability=lambda _: (9, 0),
-            get_device_properties=lambda _: SimpleNamespace(name="NVIDIA H100 80GB HBM3"),
+            get_device_properties=lambda _: SimpleNamespace(name="NVIDIA H20-3e"),
         ),
     )
-    with pytest.raises(ValueError, match="requires an H800"):
+    with pytest.raises(ValueError, match="requires an H100 or H800"):
         gate.device_info(torch)
 
 

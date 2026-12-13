@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compare seeded Qwen4 IQ4_XS decode latency with a recorded H800 baseline."""
+"""Compare seeded Qwen4 IQ4_XS decode latency with a recorded baseline for the visible GPU."""
 
 import argparse
 import json
@@ -22,6 +22,11 @@ STEPS = 100
 SAMPLES = 5
 MAX_SLOWDOWN = 0.10
 BASELINE_PATH = Path(__file__).with_name("performance_baseline.json")
+GPU_NAMES = {
+    "NVIDIA H100 80GB HBM3": "h100",
+    "NVIDIA H800": "h800",
+    "NVIDIA H800 80GB HBM3": "h800",
+}
 WORKLOAD = {
     "model": "Qwen4 IQ4_XS two-layer GGUF fixture v1",
     "weight_seed": WEIGHT_SEED,
@@ -63,11 +68,11 @@ def build_artifact(work):
 
 def device_info(torch):
     if torch.version.hip or torch.cuda.device_count() != 1 or torch.cuda.get_device_capability(0) != (9, 0):
-        raise ValueError("Expose one NVIDIA H800 (SM90) to the Qwen4 gate.")
+        raise ValueError("Expose one NVIDIA H100 or H800 (SM90) to the Qwen4 gate.")
     props = torch.cuda.get_device_properties(0)
-    if (props.name not in {"NVIDIA H800", "NVIDIA H800 80GB HBM3"}
-            or props.multi_processor_count != 132 or props.total_memory < 75 * 1024**3):
-        raise ValueError(f"The Qwen4 gate requires an H800 SXM 80GB, got {props.name}.")
+    if (props.name not in GPU_NAMES or props.multi_processor_count != 132
+            or props.total_memory < 75 * 1024**3):
+        raise ValueError(f"The Qwen4 gate requires an H100 or H800 SXM 80GB, got {props.name}.")
     driver, sm, memory = subprocess.check_output([
         "nvidia-smi", "-i", f"GPU-{props.uuid}",
         "--query-gpu=driver_version,clocks.applications.graphics,clocks.applications.memory",
@@ -75,7 +80,7 @@ def device_info(torch):
     ], text=True).strip().split(", ")
     return {
         "gpu": props.name, "driver": driver, "pytorch": torch.__version__, "cuda": torch.version.cuda,
-        "application_clocks_mhz": [int(sm), int(memory)],
+        "application_clocks_mhz": [int(clock) if clock.isdecimal() else None for clock in (sm, memory)],
     }
 
 
@@ -129,19 +134,7 @@ def median_latency(samples):
     return median(samples)
 
 
-def run_gate(args, work):
-    import torch
-
-    baseline = json.loads(args.baseline.read_text())
-    if baseline["workload"] != WORKLOAD:
-        raise ValueError("Qwen4 workload differs from the performance baseline.")
-    reference = baseline["samples_ms_per_token"]
-    reference_median = median_latency(reference)
-    hardware = device_info(torch)
-    clocks = hardware["application_clocks_mhz"]
-    if clocks != baseline["application_clocks_mhz"]:
-        raise ValueError(f"H800 application clocks must match the recorded SM and memory clocks, got {clocks} MHz.")
-
+def measure(work):
     artifact = work / "artifact"
     manifest = build_artifact(work)
     checked = run_sample(artifact, "check")
@@ -150,7 +143,46 @@ def run_gate(args, work):
     for _ in range(SAMPLES):
         latency = run_sample(artifact, "measure")
         samples.append(latency)
-        print(f"Candidate sample {len(samples)}: {latency:.6f} ms/token", flush=True)
+        print(f"Sample {len(samples)}: {latency:.6f} ms/token", flush=True)
+    median_latency(samples)
+    return manifest["semantic_hash"], samples
+
+
+def record_baseline(args, work, hardware):
+    artifact_hash, samples = measure(work)
+    source = "Local measurement"
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        source = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    baseline = {
+        "source": source,
+        "workload": WORKLOAD,
+        **hardware,
+        "flagtree_revision": args.candidate_revision,
+        "flagtree_build": args.flagtree_build,
+        "flagmega_revision": args.candidate_flagmega,
+        "artifact_semantic_hash": artifact_hash,
+        "samples_ms_per_token": samples,
+    }
+    document = json.dumps(baseline, indent=2) + "\n"
+    args.record_baseline.write_text(document)
+    print(document, end="", flush=True)
+
+
+def run_gate(args, work):
+    import torch
+
+    hardware = device_info(torch)
+    baseline = json.loads(args.baseline.read_text())
+    if baseline["workload"] != WORKLOAD:
+        raise ValueError("Qwen4 workload differs from the performance baseline.")
+    if GPU_NAMES[hardware["gpu"]] != GPU_NAMES.get(baseline["gpu"]):
+        raise ValueError(f"No Qwen4 performance baseline for {hardware['gpu']} in {args.baseline}.")
+    clocks = hardware["application_clocks_mhz"]
+    if clocks != baseline["application_clocks_mhz"]:
+        raise ValueError(f"GPU application clocks differ from the performance baseline, got {clocks} MHz.")
+    reference = baseline["samples_ms_per_token"]
+    reference_median = median_latency(reference)
+    artifact_hash, samples = measure(work)
     candidate_median = median_latency(samples)
     summary = (
         "### FlagMega Qwen4 IQ4_XS synthetic decode performance\n\n"
@@ -162,7 +194,7 @@ def run_gate(args, work):
         f"FlagMega `{baseline['flagmega_revision']}`, artifact `{baseline['artifact_semantic_hash']}`, "
         f"driver {baseline['driver']}, PyTorch {baseline['pytorch']}, CUDA {baseline['cuda']}\n"
         f"- Candidate FlagTree `{args.candidate_revision}`, FlagMega `{args.candidate_flagmega}`, "
-        f"artifact `{manifest['semantic_hash']}`\n"
+        f"artifact `{artifact_hash}`\n"
         f"- Baseline {reference} ms/token, median {reference_median:.6f}\n"
         f"- Candidate {samples} ms/token, median {candidate_median:.6f}\n"
         f"- Median change {candidate_median / reference_median - 1:+.2%}. Maximum slowdown {MAX_SLOWDOWN:.0%}.\n"
@@ -178,6 +210,8 @@ def run_gate(args, work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, default=BASELINE_PATH)
+    parser.add_argument("--record-baseline", type=Path, help="Write raw measurements to this path")
+    parser.add_argument("--flagtree-build", help="Describe the FlagTree build when recording a baseline")
     parser.add_argument("--candidate-revision")
     parser.add_argument("--candidate-flagmega")
     parser.add_argument("--artifact", type=Path, help=argparse.SUPPRESS)
@@ -187,7 +221,15 @@ def main():
         print(json.dumps(decode(args.artifact, args.mode)), flush=True)
     elif not args.artifact and not args.mode and args.candidate_revision and args.candidate_flagmega:
         with tempfile.TemporaryDirectory(prefix="flagmega-qwen4-gate-") as directory:
-            run_gate(args, Path(directory))
+            work = Path(directory)
+            if args.record_baseline:
+                if not args.flagtree_build:
+                    parser.error("--record-baseline requires --flagtree-build.")
+                import torch
+
+                record_baseline(args, work, device_info(torch))
+            else:
+                run_gate(args, work)
     else:
         parser.error("The gate requires --candidate-revision and --candidate-flagmega.")
 
