@@ -153,6 +153,30 @@ python "$WORK_DIR/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
   --output "$WORK_DIR/.local/repro-benchmark.json"
 ```
 
+### H800 CI performance gate
+
+The gate verifies the three GGUF shards, the PLE sidecar, and the prompt IDs
+against the hashes in [performance_baseline.json](performance_baseline.json).
+It compiles and verifies the tuned artifact and checks finite logits and
+teacher-forced perplexity before timing. The gate fails if the median of three
+128-token prompt runs exceeds the recorded median by more than 10%. Each run
+measures 63 host-visible intervals from the first to the last of 64 greedy
+tokens.
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python "$WORK_DIR/performance_gate.py" \
+  --checkpoint "$CHECKPOINT" \
+  --candidate-revision "$FLAGTREE_REVISION" \
+  --candidate-flagmega "$(git rev-parse HEAD)"
+```
+
+In FlagTree, set `FLAGMEGA_QWEN4_H800_RUNNER` to the label of a dedicated
+H800 SXM 80GB runner configured for 1980 MHz SM and 2619 MHz memory
+application clocks. Set `FLAGMEGA_QWEN4_H800_CHECKPOINT` to the path of the
+cached first GGUF shard on that runner. Keep the other two shards and the
+PLE sidecar in the same directory. The workflow restores the pinned input
+IR before compiling.
+
 ---
 
 ## 5. Committed Directory Layout
