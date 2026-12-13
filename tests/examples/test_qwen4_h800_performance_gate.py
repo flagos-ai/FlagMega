@@ -16,7 +16,14 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "examples/04-qwen4-35b-a3b-iq4/n
 @pytest.fixture
 def gate(monkeypatch):
     monkeypatch.syspath_prepend(str(EXAMPLE))
-    return runpy.run_path(str(EXAMPLE / "performance_gate.py"))
+    # Other standalone examples use the same module names.
+    monkeypatch.delitem(sys.modules, "benchmark", raising=False)
+    monkeypatch.delitem(sys.modules, "numerics", raising=False)
+    try:
+        yield runpy.run_path(str(EXAMPLE / "performance_gate.py"))
+    finally:
+        sys.modules.pop("numerics", None)
+        sys.modules.pop("benchmark", None)
 
 
 def test_rejects_a_changed_gguf_shard(gate, tmp_path):
