@@ -1510,6 +1510,10 @@ def _norm_stats_call(raw) -> dict[str, object]:
     use_mean = bool(attrs.get("use_mean", False))
     if reduction_algorithm == "fma_1024" and use_mean:
         raise CodegenError("TIR NormStats fma_1024 supports RMS statistics only.")
+    if reduction_algorithm == "fma_1024":
+        distributed = source_abi.get("distributed_type") or {}
+        if any(policy["kind"] != "broadcast" for policy in distributed.get("axis_policies", ())[axis:]):
+            raise CodegenError("TIR NormStats fma_1024 requires complete reduction axes.")
     stats_count = 2 if use_mean else 1
     expected_result_shape = (
         stats_count, *source_shape[:axis],

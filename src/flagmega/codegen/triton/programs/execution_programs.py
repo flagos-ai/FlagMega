@@ -390,6 +390,16 @@ def plan_execution_programs(module, target, kernels):
     plan_function(module.entry)
     if not programs:
         raise IRVerificationError('Execution mesh edits produced no executable programs.', stage=module.stage)
+    if not structured and len(programs) > 1:
+        from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+
+        # Each launch needs its own transfer arena and the host publication
+        # checks when selected pipeline calls span a partitioned entry.
+        structured = any(
+            dispatch is not None and dispatch.microkernel is not None and dispatch.microkernel.transfer_pipeline is not None
+            for node in kernels
+            for dispatch in (kernel_dispatch_for_call(module, module.node_map[node.id]),)
+        )
     metadata = {**module.metadata, 'kernel_program_partition': programs}
     if ordinary_decode:
         metadata['sm120_ordinary_decode'] = True

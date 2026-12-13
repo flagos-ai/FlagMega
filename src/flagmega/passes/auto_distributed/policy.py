@@ -760,6 +760,17 @@ def lower_vectorization_contracts(module: IRModule) -> IRModule:
             attrs=definition.ir_attrs(normalized_attrs),
             metadata={**metadata, "prepared_from_vectorization": True},
         )
+        if node.op == "tensors.slice_to_shape" and tensor_of(prepared.type).shape != tensor_of(node.type).shape:
+            # A distributed operand can retain its physical padding when the
+            # vectorized compute is reconstructed. Keep the logical crop.
+            uncropped = replace(prepared, id=f"{prepared.id}.uncropped.compute")
+            while uncropped.id in node_ids or uncropped.id in prepared_by_id:
+                uncropped = replace(uncropped, id=f"{uncropped.id}.view")
+            nodes.append(uncropped)
+            prepared_by_id[uncropped.id] = uncropped
+            crop = get_definition(node.op).prepare((uncropped,), node.attrs)
+            prepared = replace(node, inputs=(uncropped.id,), type=crop.result_type, attrs=crop.attrs,
+                               effect=crop.effect, metadata={"introduced_by": "LowerVectorizationContracts"})
         nodes.append(prepared)
         prepared_by_id[prepared.id] = prepared
     live = {node.id for node in nodes}
