@@ -20,6 +20,7 @@ from flagmega.runtime import load
 from flagmega.runtime.kernel_programs import verified_kernel_programs
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 from flagmega.selection import apply_plan, override_plan
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _require_sm90
 from tests.codegen.triton.kernels.block_fp8.test_hc_dp4a_shapes import _projection_operands
 
@@ -92,6 +93,7 @@ def _unfused(module, monkeypatch):
         return describe_tir_package(module)
 
 
+@pytest.mark.nvidia
 @pytest.mark.parametrize("encoding", ("IQ4_XS", "Q5_K"))
 @pytest.mark.parametrize("inject", (False, True))
 def test_hc_fusion_preserves_symbols_and_runtime_bindings(tmp_path, monkeypatch, encoding, inject):
@@ -123,7 +125,7 @@ def test_hc_fusion_preserves_symbols_and_runtime_bindings(tmp_path, monkeypatch,
         signature = {name: "*u8" for name in entry.arg_names}
         compiled = triton.compile(ASTSource(entry, signature), target=GPUTarget("cuda", 90, 32),
                                   options={"num_warps": launch["num_warps"], "enable_fp_fusion": False})
-        assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+        assert_no_layout_changes(compiled.asm["ttgir"])
         if index == 2:
             assert compiled.metadata.shared == 0
             assert "bar.sync" not in compiled.asm["ptx"]

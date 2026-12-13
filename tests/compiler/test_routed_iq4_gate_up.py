@@ -8,6 +8,7 @@ from flagmega import ir
 from flagmega.compiler import Compiler
 from flagmega.importer.qwen4_moe.decoder import feature_slice, linear
 from flagmega.ir.ops.core import construction_scope
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.devices import is_nvidia_sm90
 
 
@@ -400,7 +401,7 @@ def test_routed_gate_up_pipeline_matches_simt(k, n, tile, warps, offset, direct)
     )
     torch.testing.assert_close(output, expected[:, :n], atol=5e-6, rtol=1e-5)
     assert "dp4a.s32" in compiled.asm["ptx"]
-    assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+    assert_no_layout_changes(compiled.asm["ttgir"])
     assert compiled.n_spills == 0
     staged_k = 1 << (k - 1).bit_length()
     assert compiled.metadata.shared == (0 if direct else staged_k + staged_k // 8)

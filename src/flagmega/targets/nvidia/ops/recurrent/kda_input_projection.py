@@ -25,7 +25,8 @@ def kda_input_projection_implementations():
             {"tile_n": 64, "block_k": 512, "num_stages": 2, "consumer_warps": 8,
              "producer_warps": 4, "producer_registers": 64},
             requires=("cooperative_grid", "mma_v3", "tma", "warp_specialize"),
-            facts={**facts, "host_tensor_descriptor": True, "transfer_pipeline": True},
+            # Use the local pipeline by default in the shared cooperative entry.
+            facts={**facts, "host_tensor_descriptor": True, "transfer_pipeline": True, "explicit_only": True},
             shared_workspaces=align_shared_workspaces((
                 TIRSharedWorkspaceDescriptor("weight", tensor_type("bfloat16", (2, 64, 512)), 128,
                                              matrix_compatible=True),

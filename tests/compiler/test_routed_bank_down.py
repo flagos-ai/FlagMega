@@ -13,6 +13,8 @@ from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.importer.qwen4_moe.decoder import feature_slice, linear
 from flagmega.ir.ops.core import construction_scope
 from flagmega.selection import apply_plan, override_plan
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
+from tests.devices import require_nvidia_sm90
 
 
 def _module(encoding, direct, *, gate_up=False, routes=8, experts=12, width=512, metadata=None):
@@ -172,6 +174,7 @@ def _k128_reference(value, bank, ids, scores, encoding):
 @pytest.mark.parametrize("width", [512, 1024])
 @pytest.mark.parametrize("tile", [4, 8, 16])
 def test_routed_bank_down_k128_order(encoding, cap, width, tile):
+    require_nvidia_sm90()
     from flagmega.codegen.triton.renderers.moe.routed_bank_down import routed_down
 
     rng = torch.Generator(device="cuda").manual_seed(591)
@@ -271,6 +274,7 @@ def test_routed_bank_down_structured_program(encoding, variant, tile, cap, cache
     (32, 4, False, False, True),
 ])
 def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector_source, pre_load):
+    require_nvidia_sm90()
     from flagmega.codegen.triton.renderers.moe.routed_bank_down import routed_down_v4
 
     rng = torch.Generator(device="cuda").manual_seed(591)
@@ -310,7 +314,7 @@ def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector
         assert "dp4a.s32" in compiled.asm["ptx"]
         assert "ld.shared.v2.u32" in compiled.asm["ptx"]
         assert "st.global.v4.f32" in compiled.asm["ptx"]
-        assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+        assert_no_layout_changes(compiled.asm["ttgir"])
         assert compiled.n_spills == 0
     if not q5:
         quantized = routed_down_v4[(32 // tile,)](
@@ -324,7 +328,7 @@ def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector
             assert "dp4a.s32" in quantized.asm["ptx"]
             assert "st.shared.v2.u32" in quantized.asm["ptx"]
             assert "st.global.v4.f32" in quantized.asm["ptx"]
-            assert "ttg.convert_layout" not in quantized.asm["ttgir"]
+            assert_no_layout_changes(quantized.asm["ttgir"])
             assert quantized.n_spills == 0
 
 
@@ -335,6 +339,7 @@ def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector
     (67, 65, 8, 4, False, True),
 ])
 def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_scale):
+    require_nvidia_sm90()
     from triton import next_power_of_2
 
     from flagmega.codegen.triton.renderers.residual.gated_residual_inject import gated_residual_inject
@@ -361,7 +366,7 @@ def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_sc
     vector_stores = sum(ptx.count(f"st.global.v4.{kind}") for kind in ("b32", "f32"))
     assert vector_loads >= 5 if vector else vector_loads == 0
     assert bool(vector_stores) == vector
-    assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+    assert_no_layout_changes(compiled.asm["ttgir"])
     assert compiled.n_spills == 0
 
 

@@ -104,6 +104,19 @@ def test_parse_convert_layouts_survives_a_multiline_operation():
     assert ops[0].out_layout == _MMA
 
 
+def test_parse_convert_layouts_reads_flagtree_encoding_annotations():
+    text = """module {
+  %0 = ttg.convert_layout %arg0 {tle.explicit_encoding.0 = #ttg.slice<{dim = 1, parent = #blocked}>}
+    : tensor<8xi32, #blocked> -> tensor<8xi32, #blocked>
+  %1 = ttg.convert_layout %0 {tle.inferred_encoding.0}
+    : tensor<8xi32, #blocked> -> tensor<8xi32, #blocked1>
+}
+"""
+    identity, transition = parse_convert_layouts(text)
+    assert (identity.line, identity.in_layout, identity.out_layout) == (2, "#blocked", "#blocked")
+    assert (transition.line, transition.in_layout, transition.out_layout) == (4, "#blocked", "#blocked1")
+
+
 def test_parse_convert_layouts_ignores_clean_ir():
     assert parse_convert_layouts(_CLEAN) == ()
 

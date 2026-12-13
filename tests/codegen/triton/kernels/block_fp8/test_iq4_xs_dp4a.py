@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
 import re
 import subprocess
 from types import SimpleNamespace
@@ -15,6 +14,7 @@ import triton.language as tl
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
+from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
@@ -149,9 +149,7 @@ def _compare_q8_parameters(
 @pytest.mark.parametrize("pack", [1, 2, 4])
 def test_gated_iq4_subwarp_q8_parameters_match_reference_bits(tmp_path, pack):
     _require_sm90()
-    from flagmega.codegen.triton import kernels
-
-    template = Path(kernels.__file__).with_name("block_fp8") / "_iq4_xs_dp4a_v2.py.jinja"
+    template = TritonTemplateRegistry().root / "kernels/quantized/block_fp8/_iq4_xs_dp4a_v2.py.jinja"
     source = tmp_path / "q8_parameters.py"
     source.write_text("import triton\nimport triton.language as tl\n" + template.read_text())
     spec = spec_from_file_location(source.stem, source)
@@ -288,9 +286,7 @@ def _run_int8_rows(
 @pytest.mark.parametrize(("tile", "warps"), [(t, w) for _, t, w in V2_GEOMETRIES])
 def test_gated_iq4_int8_geometry(tmp_path, tile, warps):
     _require_sm90()
-    from flagmega.codegen.triton import kernels
-
-    template = Path(kernels.__file__).with_name("block_fp8") / "_iq4_xs_dp4a_v2.py.jinja"
+    template = TritonTemplateRegistry().root / "kernels/quantized/block_fp8/_iq4_xs_dp4a_v2.py.jinja"
     source = tmp_path / "int8_rows.py"
     source.write_text("import triton\nimport triton.language as tl\n"
                       "import triton.experimental.tle.language as tle\n"

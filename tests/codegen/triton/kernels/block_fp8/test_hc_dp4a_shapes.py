@@ -19,6 +19,7 @@ from flagmega.ir.execution_mesh import ExecutionMesh
 from flagmega.ir.ops.math._block_scaled import _ggml_q8_1_quantize
 from flagmega.ir.ops.math._quantized import decode_native_rows
 from flagmega.selection import apply_plan, override_plan
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _artifact, _require_sm90, _run
 from tests.passes.test_execution_domain_generalization import _projection
 
@@ -56,6 +57,7 @@ def _compile_entry(path, kernel, signature):
                           options={"num_warps": kernel["num_warps"], "enable_fp_fusion": False})
 
 
+@pytest.mark.nvidia
 @pytest.mark.parametrize("encoding,n,k,tile", CASES)
 def test_hc_projection_candidate_and_ttgir(tmp_path, encoding, n, k, tile):
     graph = _projection(n, k, encoding=encoding, metadata={"execution_mesh": (1,)})
@@ -70,7 +72,7 @@ def test_hc_projection_candidate_and_ttgir(tmp_path, encoding, n, k, tile):
     compiled = _compile_entry(tmp_path / package["source"], kernel, ("*fp32", "*u8", "*fp32", "*fp32"))
     ttgir = compiled.asm["ttgir"]
     (tmp_path / "projection.ttgir").write_text(ttgir)
-    assert "ttg.convert_layout" not in ttgir
+    assert_no_layout_changes(ttgir)
 
 
 def _projection_operands(encoding, n, k):
@@ -118,6 +120,7 @@ def _iq4_candidate(schedule, tile, warps):
     return f"tir.block_fp8.iq4_xs_dp4a_{schedule}_t{tile}w{warps}"
 
 
+@pytest.mark.nvidia
 @pytest.mark.parametrize("n,k,tile,warps", FP32_CASES)
 def test_hc_fp32_projection_ttgir(tmp_path, n, k, tile, warps):
     graph = _projection(n, k, metadata={"execution_mesh": (1,)})
@@ -133,7 +136,7 @@ def test_hc_fp32_projection_ttgir(tmp_path, n, k, tile, warps):
     compiled = _compile_entry(tmp_path / package["source"], kernel, ("*fp32", "*u8", "*fp32", "*fp32"))
     ttgir = compiled.asm["ttgir"]
     (tmp_path / "projection.ttgir").write_text(ttgir)
-    assert "ttg.convert_layout" not in ttgir
+    assert_no_layout_changes(ttgir)
     ptx = compiled.asm["ptx"]
     if k == 256 or tile == warps:
         assert compiled.metadata.shared == 0
@@ -148,6 +151,7 @@ def _aligned_fp32_projection(x, w, y, K: tl.constexpr, TILE: tl.constexpr):
     iq4_xs_dp4a_rows(x, w, y, K, TILE, 4, 8, True, SCHEDULE="fp32_simt")
 
 
+@pytest.mark.nvidia
 @pytest.mark.parametrize("k,tile,vector_loads", [(256, 8, 2), (8192, 4, 4)])
 def test_hc_fp32_aligned_vector_loads(k, tile, vector_loads):
     source = ASTSource(_aligned_fp32_projection, signature={"x": "*fp32", "w": "*u8", "y": "*fp32"},
@@ -155,7 +159,7 @@ def test_hc_fp32_aligned_vector_loads(k, tile, vector_loads):
     compiled = triton.compile(source, target=GPUTarget("cuda", 90, 32),
                               options={"num_warps": 4, "enable_fp_fusion": False})
     assert compiled.asm["ptx"].count("ld.global.nc.v4.f32") == vector_loads
-    assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+    assert_no_layout_changes(compiled.asm["ttgir"])
     assert compiled.metadata.shared == 0
 
 
@@ -254,6 +258,7 @@ def _semantic_package(path, kind, extra, *, dynamic=False, width=2048, output_dt
     return graph, kernel, path / package["source"]
 
 
+@pytest.mark.nvidia
 @pytest.mark.parametrize("kind,extra", SEMANTIC_CASES)
 def test_hc_semantic_ops_lower_to_ordinary_kernels(tmp_path, kind, extra):
     graph, kernel, path = _semantic_package(tmp_path, kind, extra)
@@ -263,7 +268,7 @@ def test_hc_semantic_ops_lower_to_ordinary_kernels(tmp_path, kind, extra):
     compiled = _compile_entry(path, kernel, signature)
     ttgir = compiled.asm["ttgir"]
     (tmp_path / f"{kind}.ttgir").write_text(ttgir)
-    assert "ttg.convert_layout" not in ttgir
+    assert_no_layout_changes(ttgir)
 
 
 @pytest.mark.gpu
@@ -322,6 +327,6 @@ def _check_semantic_gpu_parity(tmp_path, kind, extra, *, atol, weight_scale=1.0,
     assert compiled.n_spills == 0
     ttgir = compiled.asm["ttgir"]
     (tmp_path / f"{kind}.ttgir").write_text(ttgir)
-    assert "ttg.convert_layout" not in ttgir
+    assert_no_layout_changes(ttgir)
     for actual, reference in zip(outputs, expected, strict=True):
         torch.testing.assert_close(actual.cpu(), reference, rtol=0, atol=atol)

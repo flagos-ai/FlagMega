@@ -112,6 +112,10 @@ def parse_convert_layouts(text: str) -> tuple[ConvertLayoutOp, ...]:
             cursor += 1
         while cursor < len(text) and text[cursor] in " \t\r\n":
             cursor += 1
+        if cursor < len(text) and text[cursor] == "{":
+            cursor = _balanced(text, cursor, "{", "}")
+            while cursor < len(text) and text[cursor] in " \t\r\n":
+                cursor += 1
         if cursor >= len(text) or text[cursor] != ":":
             continue
         cursor += 1

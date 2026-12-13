@@ -7,6 +7,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.gdn.recurrent_helpers import recurrent_module
 
 CONFIG = GatedDeltaNetStateConfig(1, 16, 32, 128, 128, 4, 2048, activation_dtype=fm.DType.FLOAT32)
@@ -354,7 +355,7 @@ def test_sm90_phased_v5_prep(grid, warps):
         assert not compiled.n_spills
         assert not compiled.metadata.ptxas_spill_load_bytes
         assert not compiled.metadata.ptxas_spill_store_bytes
-        assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+        assert_no_layout_changes(compiled.asm["ttgir"])
         assert "dp4a.s32.s32" in compiled.asm["ptx"]
         assert "ld.global.nc.v2.u32" in compiled.asm["ptx"]
         assert "ld.shared.v4.u32" in compiled.asm["ptx"]
@@ -404,7 +405,7 @@ def test_sm90_phased_v5_core_vectors_through_indirect_workspace(grid, warps):
     assert not compiled.n_spills
     assert not compiled.metadata.ptxas_spill_load_bytes
     assert not compiled.metadata.ptxas_spill_store_bytes
-    assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+    assert_no_layout_changes(compiled.asm["ttgir"])
 
 
 @pytest.mark.gpu
@@ -434,4 +435,4 @@ def test_sm90_phased_v5_norm(core_modifier, z_modifier):
     assert not compiled.n_spills
     assert not compiled.metadata.ptxas_spill_load_bytes
     assert not compiled.metadata.ptxas_spill_store_bytes
-    assert "ttg.convert_layout" not in compiled.asm["ttgir"]
+    assert_no_layout_changes(compiled.asm["ttgir"])

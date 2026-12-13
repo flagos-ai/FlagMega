@@ -70,8 +70,7 @@ class PagedAttentionSplitMicroKernelProvider:
             )
         candidates = tuple(context.candidate(value) for value in implementations)
         default = context.choose_default(family, candidates, function=context.function)
-        if (operation == "ftt.paged_attention_gated_combine"
-                and (context.target is None or not getattr(context.implementation_model, "use_cost_model", False))):
+        if operation == "ftt.paged_attention_gated_combine":
             output = context.function.parameter_map[dispatch.outputs[0]].type
             shape = _fixed_local_shape(output)
             preferred = next(candidate for candidate in candidates if candidate.id == default)

@@ -102,7 +102,9 @@ def _flagmega_q4_q5_k_linear_local_tile(
         lane = tle.gpu.set_layout(tl.arange(0, 32), _flagmega_q45_k32_layout)
         for k_start in tl.range(0, K, 128):
             strip_sum = tle.gpu.set_layout(tl.zeros((TN,), tl.float32), _flagmega_q45_row_layout)
-            for sub in tl.static_range(4):
+            for step in tl.static_range(4):
+                # The DS4 DP4A kernels sum (g0 + g2) + (g1 + g3) per K128.
+                sub = step // 2 + 2 * (step % 2) if Q5 and Q8_1_DS4 else step
                 k_sub = k_start + sub * 32
                 group = (k_sub % 256) // 32
                 k = k_sub + lane
@@ -158,7 +160,7 @@ def _flagmega_q4_q5_k_linear_local_tile(
                         x = libdevice.round(normalized) * act_scale.to(tl.float16).to(tl.float32)
                     products = (weight_scale[:, None] * code.to(tl.float32) - weight_min[:, None]) * x[None, :]
                     contribution = tl.sum(products, axis=1)
-                if sub % 2 == 0:
+                if step % 2 == 0:
                     first_in_pair = contribution
                 else:
                     strip_sum += first_in_pair + contribution

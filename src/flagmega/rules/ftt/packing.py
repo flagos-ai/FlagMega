@@ -129,6 +129,8 @@ class FttPackingPolicy:
             # feed a norm-stats fused epilogue (which needs the packed layout).
             if module.metadata.get("single_gpu_ordinary_decode") and node.metadata.get("kernel_program_kind") == "ordinary":
                 return "packing.logical"
+            if node.attrs.get("reduction_order", "relaxed") != "relaxed":
+                return packed_layout
             if not prefer_logical_matmul:
                 return packed_layout
             rows = _matmul_leading_rows(node, module)

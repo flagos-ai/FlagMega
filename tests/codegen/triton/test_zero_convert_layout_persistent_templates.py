@@ -3,14 +3,12 @@
 """SM90 layout and numerical regressions for persistent decode callees."""
 
 import importlib.util
-from pathlib import Path
 
 import pytest
-from jinja2 import Environment, FileSystemLoader
 
-from flagmega.analyze.ttgir import parse_convert_layouts
-from flagmega.codegen import triton as triton_codegen
+from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.ir.ops.math._block_scaled import block_scaled_linear
+from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.data.iq4 import packed_rows
 from tests.devices import requires_nvidia_sm90
 
@@ -20,12 +18,13 @@ pytestmark = [pytest.mark.gpu, pytest.mark.nvidia, requires_nvidia_sm90]
 
 def launch(tmp_path, template, call, arguments, *, warps=4, tasks=1):
     """Compile the production template inside a one-program caller."""
-    root = Path(triton_codegen.__file__).resolve().parent
-    env = Environment(loader=FileSystemLoader(root), extensions=["jinja2.ext.do"])
-    body = env.get_template(f"kernels/{template}.py.jinja").render(
-        render_calls=[{"symbol": "decode", **call}], platform="nvidia", target_architecture="sm90",
-        use_tle=True, tn=16 if tasks == 1 else call["local_n_capacity"] // tasks, num_warps=warps, tasks_per_owner=tasks, single_owner_cta_tasks=tasks > 1,
-    )
+    body = TritonTemplateRegistry().render(f"kernels/{template}.py.jinja", {
+        "render_calls": [{"symbol": "decode", **call}],
+        "platform": "nvidia", "target_architecture": "sm90", "use_tle": True,
+        "tn": 16 if tasks == 1 else call["local_n_capacity"] // tasks,
+        "num_warps": warps, "tasks_per_owner": tasks, "single_owner_cta_tasks": tasks > 1,
+        "distributed_entry": False, "mesh_hierarchy": (1,),
+    })
     signature = call["signature"]
     path = tmp_path / "decode.py"
     path.write_text(
@@ -94,7 +93,7 @@ def test_native_projection(tmp_path, encoding, quantization, gated, tasks):
         assert result[rows:].isnan().all()
         result = result[:rows]
     torch.testing.assert_close(result, expected, rtol=2e-5, atol=2e-5)
-    assert parse_convert_layouts(ttgir) == ()
+    assert_no_layout_changes(ttgir)
 
 
 @pytest.mark.parametrize("rounding", ["online_bf16", "two_pass"])
@@ -135,7 +134,7 @@ def test_simt_paged_attention(tmp_path, rounding):
     else:
         expected = scores.softmax(dim=1).bfloat16().float() @ values
     torch.testing.assert_close(result, expected.bfloat16(), rtol=0.008, atol=0.002)
-    assert parse_convert_layouts(ttgir) == ()
+    assert_no_layout_changes(ttgir)
 
 
 @pytest.mark.parametrize("warps", [4, 8])
@@ -181,4 +180,4 @@ def test_qsa_ranking(tmp_path, warps, budget, length, pages):
     selected = (winners[:, None] * ratio + torch.arange(ratio, device="cuda")).flatten()
     expected = torch.cat((selected, torch.tensor([length - 1, -1, -1], device="cuda"))).int()
     torch.testing.assert_close(result, expected, atol=0, rtol=0)
-    assert parse_convert_layouts(ttgir) == ()
+    assert_no_layout_changes(ttgir)
