@@ -34,7 +34,7 @@ def _artifact_cli(*args):
 @pytest.fixture
 def host_staged_artifact(tmp_path):
     pytest.importorskip("gguf")
-    from tests.importer.test_qwen4_gguf import build_split_checkpoint
+    from tests.qwen4.gguf_fixture import build_split_checkpoint
 
     source = tmp_path / "source_ckpt"
     source.mkdir()

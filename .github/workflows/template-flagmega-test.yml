@@ -382,7 +382,7 @@ jobs:
           fi
           VENV="$RUNNER_TEMP/flagmega-venv"
           if [[ "${{ steps.venv-cache.outputs.cache-hit }}" == "true" ]] && \
-             "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, torch, flagmega' >/dev/null 2>&1; then
+             "$VENV/bin/python" -c 'import pytest, xdist, jinja2, numpy, ortools, safetensors, gguf, torch, flagmega' >/dev/null 2>&1; then
             echo "reusing cached test environment"
             echo "reused=true" >> "$GITHUB_OUTPUT"
           else

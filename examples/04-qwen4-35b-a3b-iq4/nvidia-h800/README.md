@@ -155,27 +155,25 @@ python "$WORK_DIR/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
 
 ### H800 CI performance gate
 
-The gate verifies the three GGUF shards, the PLE sidecar, and the prompt IDs
-against the hashes in [performance_baseline.json](performance_baseline.json).
-It compiles and verifies the tuned artifact and checks finite logits and
-teacher-forced perplexity before timing. The gate fails if the median of three
-128-token prompt runs exceeds the recorded median by more than 10%. Each run
-measures 63 host-visible intervals from the first to the last of 64 greedy
-tokens.
+The H800 gate uses a two-layer Qwen4 GGUF fixture with seeded local random weights. It
+covers native IQ4_XS routed experts, GDN, QSA and the PLE sidecar. A fresh checkout can
+compile and verify the fixture without model files, a tokenizer, or a published IR.
+
+From the repository root with the NVIDIA FlagTree build and `flagmega[gguf]` installed:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 python "$WORK_DIR/performance_gate.py" \
-  --checkpoint "$CHECKPOINT" \
+CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python -m tests.qwen4.performance_gate \
   --candidate-revision "$FLAGTREE_REVISION" \
   --candidate-flagmega "$(git rev-parse HEAD)"
 ```
 
-In FlagTree, set `FLAGMEGA_QWEN4_H800_RUNNER` to the label of a dedicated
-H800 SXM 80GB runner configured for 1980 MHz SM and 2619 MHz memory
-application clocks. Set `FLAGMEGA_QWEN4_H800_CHECKPOINT` to the path of the
-cached first GGUF shard on that runner. Keep the other two shards and the
-PLE sidecar in the same directory. The workflow restores the pinned input
-IR before compiling.
+The gate checks finite logits and greedy token selection for 228 steps before timing.
+Each of five runs measures 100 batch-one greedy decode steps after 128 warmup steps,
+including runtime PLE staging and GPU synchronization. The gate fails if the median is
+more than 10% above the [recorded H800 baseline](../../../tests/qwen4/performance_baseline.json).
+Set `FLAGMEGA_QWEN4_H800_RUNNER` in FlagTree to a runner label for an H800 SXM 80GB
+configured for 1980 MHz SM and 2619 MHz memory application clocks.
 
 ---
 

@@ -21,7 +21,7 @@ dependencies = [
 safetensors = ["safetensors"]
 gguf = ["gguf"]
 chat = ["transformers"]
-test = ["pytest", "pytest-xdist>=3.2", "safetensors"]
+test = ["pytest", "pytest-xdist>=3.2", "safetensors", "gguf"]
 
 [project.scripts]
 flagmega = "flagmega.cli:main"
