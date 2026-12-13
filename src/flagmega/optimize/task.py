@@ -359,15 +359,31 @@ def optimize_dir(work_dir: os.PathLike[str] | str) -> Path:
     return hook.optimize_dir(Path(work_dir))
 
 
-def ignore_local_dir(work: Path) -> None:
-    entry = ("/" + hook.LOCAL_DIR_NAME).encode()
+_PUBLICATION_IGNORE = (b"/artifacts/**/*.py", b"/figures/**/*.json")
+_LOCAL_IGNORE = ("/" + hook.LOCAL_DIR_NAME).encode()
+
+
+def _append_gitignore(work: Path, entries: tuple[bytes, ...]) -> None:
     with (work / ".gitignore").open("a+b") as ignore:
         fcntl.flock(ignore, fcntl.LOCK_EX)
         ignore.seek(0)
         content = ignore.read()
-        if entry not in content.splitlines():
+        existing = set(content.splitlines())
+        missing = [entry for entry in entries if entry not in existing]
+        if missing:
             newline = b"\n" if content and not content.endswith(b"\n") else b""
-            ignore.write(newline + entry + b"\n")
+            ignore.write(newline + b"\n".join(missing) + b"\n")
+
+
+def ignore_local_dir(work: Path) -> None:
+    _append_gitignore(work, (_LOCAL_IGNORE,))
+
+
+def ignore_legacy_publications(work: Path) -> None:
+    try:
+        _append_gitignore(work, (*_PUBLICATION_IGNORE, b"/optimize/figures/**/*.json"))
+    except OSError as error:
+        raise TaskError(f"{work}: cannot update the optimization work directory's .gitignore: {error}") from error
 
 
 def prepare_local_layout(work: Path, run: Path) -> None:
@@ -375,7 +391,7 @@ def prepare_local_layout(work: Path, run: Path) -> None:
 
     try:
         work.mkdir(parents=True, exist_ok=True)
-        ignore_local_dir(work)
+        _append_gitignore(work, (_LOCAL_IGNORE, *_PUBLICATION_IGNORE))
         cache = work / hook.LOCAL_DIR_NAME / "cache"
         directories = (
             *(run / name for name in ("state", "jobs", "figures", "plans", "briefs", "cache", "artifacts")),

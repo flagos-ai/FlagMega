@@ -1,11 +1,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""CPU-only checks for the compiler artifacts committed by example 03.
+"""CPU-only checks for example 03 compiler artifacts and benchmarks.
 
-Example 03 keeps real compiler output under ``artifacts/``. These tests re-run
-the parts that need no device: the Python IR checkpoint must load and verify at
-its recorded stage, its committed ``.il`` dump must be byte-for-byte what the
-printer derives from it, the bufferized TIR dump must record every selection
+When the example 03 compiler output is available locally, the Python IR
+checkpoint must load and verify at its recorded stage, its committed ``.il``
+dump must be byte-for-byte what the printer derives from it, the bufferized TIR dump must record every selection
 decision it applied, and the generated Triton package must parse with a
 self-consistent program table. Nothing here compiles a kernel or touches a GPU.
 """
@@ -141,9 +140,17 @@ def _selection_records(source: str) -> list[tuple[str, str, str, str]]:
 
 
 @pytest.fixture(scope="module")
-def generated_kernels() -> tuple[ast.Module, dict[str, Any]]:
-    source = GENERATED_KERNELS.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(GENERATED_KERNELS))
+def published_bundle():
+    bundle = EXAMPLE / "artifacts"
+    if not any(bundle.rglob("*.py")):
+        pytest.skip("requires the local RTX 5060 Ti artifact publication")
+    return bundle
+
+
+@pytest.fixture(scope="module")
+def generated_kernels(published_bundle) -> tuple[ast.Module, dict[str, Any]]:
+    path = published_bundle / "generated" / "generated_kernels.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     assignments = _top_level_assignments(tree)
     return tree, {
         "programs": _table(assignments, "FLAGMEGA_KERNEL_PROGRAMS"),
@@ -152,8 +159,8 @@ def generated_kernels() -> tuple[ast.Module, dict[str, Any]]:
     }
 
 
-def test_committed_text_ir_matches_the_printer() -> None:
-    # The checkpoint is tracked example content, so loading it is trusted.
+def test_committed_text_ir_matches_the_printer(published_bundle) -> None:
+    # This checkpoint comes from a trusted local publication.
     module = fm.load_module(
         IR_CHECKPOINT,
         expected_stage="unused_functions_removed",
@@ -221,6 +228,16 @@ def test_bufferized_tir_records_every_selection_decision() -> None:
         assert policy == SELECTION_POLICIES[kind]
     assert counts == SELECTION_COUNTS
 
+    # Every distribution choice targets the same single data owner.
+    assert all(
+        "mesh_x_1_b" in candidate_id
+        for point_id, candidate_id, _, _ in records
+        if point_id.startswith("distribution.")
+    )
+
+
+def test_bufferized_tir_prunes_consumed_vectorization_selections(published_bundle) -> None:
+    records = _selection_records(BUFFERIZED_TIR.read_text(encoding="utf-8"))
     # The GQA and norm/Q8 fusions prune the selections they consume.
     boundary = fm.load_module(IR_CHECKPOINT)
     assert Counter(record.point_id.split(".", 1)[0] for record in boundary.selections) == {
@@ -247,13 +264,6 @@ def test_bufferized_tir_records_every_selection_decision() -> None:
     carried_records = {record for record in records if record[0].startswith("vectorization.")}
     assert carried_records <= boundary_records
     assert {point for point, *_ in boundary_records - carried_records} == pruned_vectorizations
-
-    # Every distribution choice targets the same single data owner.
-    assert all(
-        "mesh_x_1_b" in candidate_id
-        for point_id, candidate_id, _, _ in records
-        if point_id.startswith("distribution.")
-    )
 
 
 def test_generated_kernel_program_table_is_self_consistent(
@@ -496,13 +506,12 @@ def test_published_mtp_readonly_spans_share_one_layout() -> None:
     assert plans["draft_kv_t6"] <= plans["draft_mtp1"]
 
 
-def test_publication_preserves_measured_g003_digest() -> None:
+def test_publication_preserves_measured_g003_digest(published_bundle) -> None:
     from flagmega.optimize import artifacts as artifacts_mod
 
-    bundle = EXAMPLE / "artifacts"
     measured_digest = "3f45bc30fc7134e0159ad4657df908fda0b66652359c6f904eebda052a951bc9"
     assert artifacts_mod.verify_published(
-        bundle, expected_best_sha256=measured_digest, allow_superseded=True,
+        published_bundle, expected_best_sha256=measured_digest, allow_superseded=True,
     ) == []
 
 
@@ -512,8 +521,8 @@ def test_published_artifact_paths_are_outside_tmp() -> None:
 
 
 @pytest.mark.parametrize("subdir", [".", "mtp/verify_t6", "mtp/draft_mtp1", "mtp/draft_kv_t6"])
-def test_published_kernel_helper_imports_resolve_to_canonical_objects(subdir) -> None:
-    path = EXAMPLE / "artifacts" / subdir / "generated" / "generated_kernels.py"
+def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_bundle, subdir) -> None:
+    path = published_bundle / subdir / "generated" / "generated_kernels.py"
     tree = ast.parse(path.read_bytes(), filename=str(path))
     imports = [
         node for node in ast.walk(tree)
@@ -530,10 +539,10 @@ def test_published_kernel_helper_imports_resolve_to_canonical_objects(subdir) ->
             )
 
 
-def test_published_artifacts_manifest_and_mtp_suite_checkpoints() -> None:
+def test_published_artifacts_manifest_and_mtp_suite_checkpoints(published_bundle) -> None:
     from flagmega.optimize import artifacts as artifacts_mod
 
-    bundle = EXAMPLE / "artifacts"
+    bundle = published_bundle
     assert artifacts_mod.verify_published(bundle) == []
 
     expected_mtp = {
@@ -622,21 +631,24 @@ def test_prologue_embedding_sweep_reads_both_templates(kernel_benchmarks, monkey
 
     monkeypatch.setattr(module, "embedding_decoder", record_decoder)
     assert module.embedding_graphs(rows=(), tiles=()) == {}
-    directory = REPO / "src/flagmega/codegen/triton/kernels/embedding/embedding"
+    directory = Path(fm.__file__).resolve().parent / "codegen/triton/kernels/embedding/embedding"
     assert paths == [directory / "decode.py.jinja", directory / "platforms/nvidia/sm120/decode.py.jinja"]
 
 
 def test_gdn_prefix_commit_provenance_paths_resolve(kernel_benchmarks) -> None:
     module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
-    root, owned, protected = module.provenance_paths()
-    assert root == REPO
+    owned, protected = module.provenance_paths()
+    package = Path(fm.__file__).resolve().parent
     assert len(owned) == 10
-    for path in (*owned, protected):
+    assert sum(name.startswith("src/flagmega/") for name in owned) == 6
+    for name, path in owned.items():
+        relative = Path(name)
+        expected = (package / relative.relative_to("src/flagmega")
+                    if relative.is_relative_to("src/flagmega") else REPO / relative)
+        assert path == expected
         assert path.is_file(), path
-        assert path.resolve().is_relative_to(root), path
-    assert protected.relative_to(root).as_posix() == (
-        "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_kernels.py"
-    )
+    assert protected == package / "codegen/triton/renderers/quantized/iq4_q8_kernels.py"
+    assert protected.is_file()
 
 
 @pytest.mark.parametrize(("package_dir", "relative_import"), [

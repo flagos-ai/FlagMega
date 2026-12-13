@@ -30,7 +30,7 @@ from bench_gdn_layer_core_m6 import environment
 from bench_iq4_q8_attn_proj import Config, activation, capture, time_graph, weight
 from bench_iq4_q8_attn_proj_m6 import OPTIONS, Projection, prepare
 from bench_iq4_q8_mlp_glu import kernel_stats
-from flagmega.codegen.triton import kernel_call_renderers, templates
+from flagmega.codegen.triton import kernel_call_renderers
 from flagmega.codegen.triton.programs import structured_programs
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_kernels
 from flagmega.codegen.triton.renderers.recurrent import gdn_fused_q8_metadata
@@ -514,17 +514,25 @@ def sweep_eh(work, projection, config, sweep, exhaustive):
 def provenance_paths():
     import numerics_mtp
 
-    source_root = Path(flagmega.__file__).resolve().parents[2]
-    owned_sources = [
-        Path(gdn.__file__), Path(renderer.__file__), Path(__file__),
-        Path(numerics_mtp.__file__), Path(gdn_fused_q8_metadata.__file__),
-        Path(structured_programs.__file__), Path(kernel_call_renderers.__file__),
-        Path(templates.__file__).parent / "kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
-        source_root / "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
-        source_root / "tests/compiler/test_iq4_q8_warp_row.py",
+    repo = Path(__file__).resolve().parents[5]
+    package = Path(flagmega.__file__).resolve().parent
+    package_sources = [
+        Path(module.__file__).resolve()
+        for module in (gdn, renderer, gdn_fused_q8_metadata, structured_programs, kernel_call_renderers)
+    ] + [
+        package / "codegen/triton/kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
     ]
-    protected = Path(iq4_q8_kernels.__file__)
-    return source_root, owned_sources, protected
+    checkout_sources = [
+        Path(__file__).resolve(), Path(numerics_mtp.__file__).resolve(),
+        repo / "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
+        repo / "tests/compiler/test_iq4_q8_warp_row.py",
+    ]
+    owned_sources = {
+        (Path("src/flagmega") / path.relative_to(package)).as_posix(): path
+        for path in package_sources
+    }
+    owned_sources.update({path.relative_to(repo).as_posix(): path for path in checkout_sources})
+    return owned_sources, Path(iq4_q8_kernels.__file__).resolve()
 
 
 def final_report(work, baseline, args):
@@ -544,7 +552,7 @@ def final_report(work, baseline, args):
     report = measure_pair(work, baseline, args.runs, prep, PREFIX_COMMIT_CORE)
     runs = report["candidate"]["total"]["runs_ms"]
     gain = report["baseline"]["total"]["median_ms"] - median(runs)
-    source_root, owned_sources, protected = provenance_paths()
+    owned_sources, protected = provenance_paths()
     protected_sha256 = sha256(protected.read_bytes()).hexdigest()
     if protected_sha256 != "917b36093fc4ec7d8597129e20c8d7e7d1935b2170a3ce387ce3552ee9b5b0b4":
         raise RuntimeError("Protected IQ4 kernel hash changed")
@@ -554,8 +562,8 @@ def final_report(work, baseline, args):
     report.update({
         "target": "nvidia-sm120",
         "environment": env,
-        "source_sha256": {str(p.resolve().relative_to(source_root)): sha256(p.read_bytes()).hexdigest()
-                          for p in owned_sources},
+        "source_sha256": {name: sha256(path.read_bytes()).hexdigest()
+                          for name, path in owned_sources.items()},
         "protected_iq4_sha256": protected_sha256,
         "boundary": BOUNDARY,
         "baseline_name": "g002",

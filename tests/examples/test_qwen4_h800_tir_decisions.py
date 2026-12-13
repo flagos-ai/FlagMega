@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "04-qwen4-35b-a3b-iq4" / "nvidia-h800"
 
@@ -21,6 +23,8 @@ def _flagmega(*args: str) -> None:
 
 def test_qwen4_h800_tir_decisions_match_published_ir(tmp_path):
     published_ir = EXAMPLE / "artifacts" / "ir" / "unused_functions_removed" / "final.py"
+    if not published_ir.is_file():
+        pytest.skip("requires the local H800 decision input checkpoint")
     proposal = tmp_path / "proposal"
     proposal_ir = proposal / "ir" / "final.py"
     selected_ir = tmp_path / "selected.py"

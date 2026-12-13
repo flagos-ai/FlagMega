@@ -3,6 +3,7 @@
 """The on-disk layout created and discovered by ``flagmega opt``."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,36 @@ from flagmega.optimize import hook
 from flagmega.optimize import jobs
 from flagmega.optimize import state as state_mod
 from flagmega.optimize import task as task_mod
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["local", "legacy"])
+def test_init_ignores_only_generated_publication_files(tmp_path, legacy) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    if legacy:
+        (tmp_path / "optimize" / "state").mkdir(parents=True)
+    assert cli.main(["opt", "init", "--work-dir", str(tmp_path)]) == 0
+
+    ignored = (
+        "artifacts/generated_kernels.py",
+        "artifacts/mtp/ir/final.py",
+        "figures/comparison.json",
+        "figures/data/profile.json",
+    )
+    if legacy:
+        ignored += ("optimize/figures/sources/history.json",)
+    tracked = (
+        "artifacts/published.json",
+        "artifacts/ir/final.il",
+        "benchmark/kernels/bench_op.py",
+        "figures/comparison.svg",
+        "tir_decisions.py",
+    )
+    check = subprocess.run(
+        ["git", "-C", str(tmp_path), "check-ignore", *ignored, *tracked],
+        capture_output=True, text=True,
+    )
+    assert check.returncode == 0, check.stderr
+    assert check.stdout.splitlines() == list(ignored)
 
 
 def test_init_creates_the_local_layout(tmp_path, manifest, capsys) -> None:
@@ -29,7 +60,9 @@ def test_init_creates_the_local_layout(tmp_path, manifest, capsys) -> None:
     assert list((work / "artifacts").iterdir()) == [work / "artifacts" / ".gitkeep"]
     assert (work / "benchmark" / "kernels").is_dir()
     assert (work / "figures").is_dir()
-    assert (work / ".gitignore").read_text().splitlines() == ["/.local"]
+    assert (work / ".gitignore").read_text().splitlines() == [
+        "/.local", "/artifacts/**/*.py", "/figures/**/*.json",
+    ]
     assert not (work / "optimize").exists()
 
     assert cli.main([*init, "--answers", json.dumps(manifest()), "--apply"]) == 0
@@ -87,7 +120,9 @@ def test_migrate_layout_rewrites_snapshot_and_repairable_events(
     for name in ("plans", "briefs"):
         assert (local / name / "keep.txt").read_text() == name
     assert (work / "artifacts" / "keep.txt").read_text() == "artifacts"
-    assert (work / ".gitignore").read_text().splitlines() == ["/keep", "/.local"]
+    assert (work / ".gitignore").read_text().splitlines() == [
+        "/keep", "/.local", "/artifacts/**/*.py", "/figures/**/*.json",
+    ]
     assert state_mod.ensure_state(work) == state_mod.load_state(work)
     record = state_mod.load_state(work)["jobs"][job_id]
     assert record["job_file"] == str(local / "jobs" / job_id)
@@ -119,13 +154,14 @@ def test_migrate_layout_refuses_a_running_job(harness, capsys) -> None:
 
 
 @pytest.mark.parametrize("original", [b"# existing\r\n/keep\r\n", b"/keep"])
-def test_init_appends_the_gitignore_entry_once(tmp_path, original) -> None:
+def test_init_appends_the_gitignore_entries_once(tmp_path, original) -> None:
     ignore = tmp_path / ".gitignore"
     ignore.write_bytes(original)
     init = ["opt", "init", "--work-dir", str(tmp_path)]
 
     assert cli.main(init) == 0
-    expected = original + (b"" if original.endswith(b"\n") else b"\n") + b"/.local\n"
+    newline = b"" if original.endswith(b"\n") else b"\n"
+    expected = original + newline + b"/.local\n/artifacts/**/*.py\n/figures/**/*.json\n"
     assert ignore.read_bytes() == expected
     assert cli.main([*init, "--force"]) == 0
     assert ignore.read_bytes() == expected

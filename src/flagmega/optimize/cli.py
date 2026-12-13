@@ -729,7 +729,9 @@ def _cmd_init(args: argparse.Namespace) -> tuple[dict[str, Any], list[str]]:
     answers = _json_arg(args.answers, "--answers")
     run = task_mod.optimize_dir(root)
     legacy = run == root / hook.WORK_DIR_NAME
-    if not legacy:
+    if legacy:
+        task_mod.ignore_legacy_publications(root)
+    else:
         task_mod.prepare_local_layout(root, run)
     path = run / task_mod.TASK_FILE
 

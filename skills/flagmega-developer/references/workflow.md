@@ -88,6 +88,8 @@ entrypoint (`compile.py`), and curated subdirectories:
   `numerics_mtp.py`, `benchmark_mtp.py`).
 - `DIR/artifacts/` and `DIR/figures/` — tool-published lightweight checkpoints
   (`opt artifact publish`) and derived figures (`opt figures publish`).
+  Keep Python checkpoints, generated kernels, and figure JSON in the local
+  publication. Keep the rendered SVGs with the versioned report.
 
 Never dump `bench_*.py`, `benchmark*.py`, `numerics*.py`, or `sota_*.py` flat
 into the root of `DIR/`.

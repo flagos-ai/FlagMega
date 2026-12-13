@@ -51,7 +51,7 @@ def transfer_dtype_mismatch(implementation, argument_types):
             shared = implementation.shared_workspaces[workspace]
             if dtype != shared.type.dtype:
                 return (f"transfer channel {channel.name!r} source operand {source} has element dtype "
-                        f"{dtype}, but shared workspace {shared.name!r} has dtype {shared.type.dtype}.")
+                        f"{dtype.value}, but shared workspace {shared.name!r} has dtype {shared.type.dtype.value}.")
     return None
 
 

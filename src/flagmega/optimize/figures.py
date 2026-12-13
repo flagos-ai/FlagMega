@@ -1540,7 +1540,8 @@ def publish(work_dir: str | Path, output: str | Path | None = None, *, clean: bo
     The bundle keeps the ``sources/<name>.json`` and ``../snapshots/state-*.json``
     layout, because every source pins the frozen state it was derived from; the
     renderer reproduces each SVG from the bundle alone, wherever it lives.  The
-    same state copies the same bytes, so a published bundle is reviewable in git.
+    same state copies the same bytes. The run's Git ignore rules keep the
+    JSON provenance local while allowing the rendered SVGs into the report.
     When ``clean`` is true (the default), stale snapshots, sources, SVGs, and data
     files from earlier runs in ``output`` are removed.
     """

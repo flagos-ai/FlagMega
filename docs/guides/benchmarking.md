@@ -99,8 +99,8 @@ bitwise equal to a single K = 10240 dot product.
 
 A figure should name its input, its transformation, and its hash. In the Qwen3.8 example,
 each figure is rendered from one captured invocation of the compiled artifact; the sources
-and derived datasets live under `figures/`, and a figure can be re-rendered from its pinned
-source:
+and derived datasets live under `figures/` in the local publication. With the
+published JSON available, re-render a figure from its pinned source.
 
 ```sh
 flagmega opt figures render \

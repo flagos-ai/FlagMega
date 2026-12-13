@@ -68,8 +68,9 @@ put E2E/SOTA/numerics harnesses and `prompts.json` / `reference_tokens.json` in
 `DIR/benchmark/`, per-operator microbenchmarks (`bench_*.py`) in
 `DIR/benchmark/kernels/`, and mode-specific suites (e.g. MTP) in `DIR/<mode>/`
 (never dump `bench_*.py`, `benchmark*.py`, or `numerics*.py` flat in `DIR/`).
-Commit only curated `DIR/artifacts/`, `DIR/benchmark/`, mode subdirs, and
-`DIR/figures/`; migrate legacy `DIR/optimize/` runs when idle.
+Commit curated scripts, reports, and SVGs. Git ignores generated
+`artifacts/**/*.py` and `figures/**/*.json` for local publication and verification.
+Migrate legacy `DIR/optimize/` runs when idle.
 
 `examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/` is a full worked run on one
 RTX 5060 Ti. Start your work dir from it when the task is similar.

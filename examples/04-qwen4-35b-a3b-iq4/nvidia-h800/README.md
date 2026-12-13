@@ -103,7 +103,10 @@ Every operator family with a standalone `llama.cpp@dd3417b` CUDA SM90 counterpar
 
 ## 4. Reproducing Compilation, Verification & Benchmarks
 
-All commands use the FlagMega CLI (`python -m flagmega`) and target `nvidia-sm90` with `--codegen-backend triton`:
+All commands use the FlagMega CLI (`python -m flagmega`) and target
+`nvidia-sm90` with `--codegen-backend triton`. The tuned plan pins an edited
+Python IR checkpoint. Restore it from the trusted FlagMega commit below or
+supply your copy with `compile.py --ir PATH`.
 
 ```bash
 export PATH="/root/miniconda3/envs/flagtree/bin:$PATH"
@@ -114,17 +117,23 @@ WORK_DIR="/root/repos/FlagMega/examples/04-qwen4-35b-a3b-iq4/nvidia-h800"
 # 1. Fetch the 3-shard Qwen4-35B-A3B IQ4_XS GGUF + PLE IQ4_NL sidecar (if not cached locally)
 bash "$WORK_DIR/fetch_checkpoint.sh" /root/models/Qwen4-35B-A3B-IQ4_XS
 
-# 2. Compile & verify the g005 Tier-L1 executable artifact (applies tir_decisions.py + flagmega artifact verify)
+# 2. Restore the tuned decision input from the repository root
+mkdir -p "$WORK_DIR/.local"
+git show 1fc8128edeeb530d1fc08d611101b3e634db4b7d:examples/04-qwen4-35b-a3b-iq4/nvidia-h800/artifacts/ir/unused_functions_removed/final.py \
+  > "$WORK_DIR/.local/h800-boundary.py"
+
+# 3. Compile & verify the g005 Tier-L1 executable artifact (applies tir_decisions.py + flagmega artifact verify)
 python "$WORK_DIR/compile.py" \
   --checkpoint "$CHECKPOINT" \
+  --ir "$WORK_DIR/.local/h800-boundary.py" \
   --output "$WORK_DIR/.local/repro-artifact"
 
-# 3. Verify zero static analyzer findings on the compiled artifact
+# 4. Verify zero static analyzer findings on the compiled artifact
 python -m flagmega analyze \
   --artifact "$WORK_DIR/.local/repro-artifact" \
   --format json
 
-# 4. Run the Teacher-Forced Perplexity & finite-logits numerical gate (32 / 128 / 1024 prompts)
+# 5. Run the Teacher-Forced Perplexity & finite-logits numerical gate (32 / 128 / 1024 prompts)
 python "$WORK_DIR/compile.py" \
   --checkpoint "$CHECKPOINT" \
   --decisions none \
@@ -136,7 +145,7 @@ python "$WORK_DIR/numerics.py" perplexity "$WORK_DIR/.local/repro-artifact" \
   --device cuda:0 \
   --output "$WORK_DIR/.local/repro-perplexity.json"
 
-# 5. Run the 3-round host-visible greedy decode benchmark across Prompts 32 / 128 / 1024 / 2048
+# 6. Run the 3-round host-visible greedy decode benchmark across Prompts 32 / 128 / 1024 / 2048
 python "$WORK_DIR/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
   --prompts "$WORK_DIR/prompts.json" \
   --device cuda:0 \
@@ -148,12 +157,12 @@ python "$WORK_DIR/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
 
 ## 5. Committed Directory Layout
 
-- `compile.py` — Standalone `decode-1` compiler entrypoint. It starts from the published Python IR checkpoint, applies the TIR decisions, and uses the supplied GGUF checkpoint to pack weights before verifying the executable. Use `--decisions none` to compile the baseline directly from the GGUF checkpoint.
+- `compile.py` — Standalone `decode-1` compiler entrypoint. It starts from the trusted local Python IR checkpoint, applies the TIR decisions, and uses the supplied GGUF checkpoint to pack weights before verifying the executable. Use `--decisions none` to compile the baseline directly from the GGUF checkpoint.
 - `tir_decisions.py` — Sanitized 173-record `SelectionPlan` reproducing the winning `g005` Tier-`L1` `nvidia-sm90` TIR & launch geometry selections.
 - `benchmark.py` — Multi-prompt (`32 / 128 / 1024 / 2048`) host-visible batch-1 greedy decode benchmark (`64` generated tokens = `63` timed intervals per run).
 - `numerics.py` — Finite-logits check and Teacher-Forced Perplexity evaluation harness.
 - `prompts.json` — Fixed benchmark & perplexity prompt suite (`32`, `128`, `1024`, `2048` tokens).
 - `fetch_checkpoint.sh` — Checkpoint downloader for the 3-shard Qwen4-35B-A3B IQ4_XS GGUF and `ple-Qwen4-35B-A3B-IQ4_NL.gguf` sidecar.
 - `tools/perf_case.py` — Per-operator microbenchmark case runner.
-- `artifacts/` — Lightweight reviewable compiler outputs (`ir/unused_functions_removed/final.{py,il}`, `ir/bufferized_tir/final.script`, `generated/generated_kernels.py`) exported without binary `.bin` weights via `flagmega opt artifact publish` and SHA-256 pinned in `artifacts/published.json`.
-- `figures/` — Single-snapshot provenance-pinned SVG figures (`comparison.svg`, `history.svg`, `operator-latency.svg`, `graph-trace.svg`, plus 22 `kernel-*.svg` and 22 `kernel-swimlane-*.svg` charts) and JSON sources published by `flagmega opt figures publish --clean`.
+- `artifacts/` — Lightweight reviewable compiler outputs (`ir/unused_functions_removed/final.{py,il}`, `ir/bufferized_tir/final.script`, `generated/generated_kernels.py`) exported locally without binary `.bin` weights via `flagmega opt artifact publish` and SHA-256 pinned in `artifacts/published.json`.
+- `figures/` — Single-snapshot provenance-pinned SVG figures (`comparison.svg`, `history.svg`, `operator-latency.svg`, `graph-trace.svg`, plus 22 `kernel-*.svg` and 22 `kernel-swimlane-*.svg` charts) and local JSON sources published by `flagmega opt figures publish --clean`.

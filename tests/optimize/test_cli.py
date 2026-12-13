@@ -1226,17 +1226,21 @@ def test_job_cancel_cli_terminates_a_workload_and_releases_its_lease(
     # Let the subprocess use its own caches when pytest runs inside a dispatched job.
     monkeypatch.delenv("FLAGMEGA_OPT_TRITON_SEED_DIR", raising=False)
     monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
-    script = "import time; time.sleep(30)"
+    script = "import threading; threading.Event().wait()"
     job_id = jobs_mod.spawn(h.work, action="command", argv=[sys.executable, "-c", script], gpus=[gpu])
     worker = state_mod.load_state(h.work)["jobs"][job_id]
     try:
-        deadline = time.monotonic() + 10
-        child = None
-        while child is None and time.monotonic() < deadline:
-            child = jobs_mod._read_int(jobs_mod.child_pid_path(h.work, job_id))
-            if child is None:
-                time.sleep(0.02)
-        assert child is not None and jobs_mod.alive(child)
+        # Starting a fresh Python worker can take longer on a saturated CI runner.
+        deadline = time.monotonic() + 60
+        child_path = jobs_mod.child_pid_path(h.work, job_id)
+        child = jobs_mod._read_int(child_path)
+        while child is None and jobs_mod.alive(worker["pid"], worker["start_ticks"]):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+            child = jobs_mod._read_int(child_path)
+        log = jobs_mod.job_dir(h.work, job_id) / "log.txt"
+        assert child is not None and jobs_mod.alive(child), log.read_text(errors="replace")
         assert resources.holder(gpu)["job"] == job_id
         out = _opt(capsys, h.work, "job", "cancel", *id_option, job_id, "--reason", "stuck", "--json")
         assert json.loads(out)["status"] == "cancelled"

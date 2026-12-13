@@ -290,9 +290,12 @@ details every stage.
 For a new run, it creates `.local/optimize/` with the draft contract and directories for
 state, jobs, and derived figures. It adds `/.local` to the work directory's `.gitignore`
 and creates `artifacts/` (with a `.gitkeep`), `benchmark/` (including `benchmark/kernels/`),
-and `figures/` for curated scripts and published output. Pass
-`--apply` to freeze the answered contract. If `optimize/task.yaml` or `optimize/state`
-already exists, the run stays in `optimize/` and `init` prints a one-time layout hint.
+and `figures/` for curated scripts and published output. In both layouts, `init`
+adds `/artifacts/**/*.py` and `/figures/**/*.json` to the work directory's
+`.gitignore`. Publication still writes the complete bundles for local verification.
+Pass `--apply` to freeze the answered contract. If `optimize/task.yaml` or `optimize/state`
+already exists, the run stays in `optimize/`, `init` also ignores
+`/optimize/figures/**/*.json`, and it prints a one-time layout hint.
 
 Other commands use `--work-dir`, then `$FLAGMEGA_OPT_WORK_DIR`, then the project pointer
 if present or the nearest ancestor with `.local/optimize/task.yaml` or `optimize/task.yaml`.

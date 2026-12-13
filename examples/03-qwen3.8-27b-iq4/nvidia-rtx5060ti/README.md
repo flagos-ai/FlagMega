@@ -187,3 +187,15 @@ python "$WORK_DIR/benchmark/benchmark.py" "$WORK_DIR/.local/repro-artifact" \
   - `benchmark/kernels/bench_*.py` — Standalone SM120 pure Triton-TLE per-operator microbenchmarks and numerical gates across all multi-row (`M=1..6`) and single-row (`M=1`) kernel units.
 - `artifacts/` — Lightweight compiler boundary checkpoints (`ir/unused_functions_removed/final.{py,il}`, `ir/bufferized_tir/final.script`, `generated/generated_kernels.py`) for both standalone `decode-1` (`.`) and the `g003` NextN MTP suite (`mtp/verify_t6`, `mtp/draft_mtp1`, `mtp/draft_kv_t6`), exported without binary `.bin` weights via `flagmega opt artifact publish`, pinned in `artifacts/published.json`, and verified by `tests/examples/test_example_03_artifacts.py`.
 - `figures/` — Single-snapshot provenance-pinned SVG figures (`history`, `comparison`, `operator-latency`, `graph-trace`, `kernel-*_m6`, `kernel-swimlane-*_m6`) and JSON sources published by `flagmega opt figures publish --clean` and verified byte-for-byte by `tests/examples/test_example_03_figures.py`.
+
+The local publication includes the Python IR and generated kernels under
+`artifacts/` and the JSON provenance under `figures/`. To restore the snapshots
+for this report from the reviewed FlagMega history, run the following from the
+repository root.
+
+```sh
+git archive 1fc8128edeeb530d1fc08d611101b3e634db4b7d \
+  examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/artifacts \
+  examples/03-qwen3.8-27b-iq4/nvidia-rtx5060ti/figures |
+  tar -x --wildcards --skip-old-files '*/artifacts/*.py' '*/figures/*.json'
+```

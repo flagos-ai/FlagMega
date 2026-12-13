@@ -29,6 +29,10 @@ def main() -> int:
         default=str(DEFAULT_DECISIONS),
         help="TIR/launch SelectionPlan override file (pass 'none' for default policy)",
     )
+    parser.add_argument(
+        "--ir", type=Path, default=PUBLISHED_IR,
+        help="Trusted unused_functions_removed Python IR for the TIR decision plan",
+    )
     parser.add_argument("--placement", help="Override the target's placement mesh")
     args = parser.parse_args()
 
@@ -51,12 +55,17 @@ def main() -> int:
             return rc
         return _run([*flagmega, "artifact", "verify", args.output])
 
+    source_ir = args.ir.expanduser()
+    if not source_ir.is_file():
+        parser.error(f"missing decision input {source_ir}; supply its trusted checkpoint with --ir, "
+                     "or use --decisions none for a baseline build")
+
     with tempfile.TemporaryDirectory(prefix="flagmega-qwen4-sm90-") as tmp_text:
         tmp = Path(tmp_text)
         proposal = tmp / "proposal"
         rc = _run([
             *flagmega, "compile",
-            "--input", str(PUBLISHED_IR),
+            "--input", str(source_ir),
             "--target", "nvidia-sm90",
             "--codegen-backend", "triton",
             *placement,

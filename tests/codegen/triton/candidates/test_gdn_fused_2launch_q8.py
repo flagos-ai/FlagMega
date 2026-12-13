@@ -22,7 +22,10 @@ def test_fuse_decode_linear_0():
     from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.passes.tir.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
 
-    original = fm.load_module(EXAMPLE / "artifacts/ir/unused_functions_removed/final.py")
+    checkpoint = EXAMPLE / "artifacts/ir/unused_functions_removed/final.py"
+    if not checkpoint.is_file():
+        pytest.skip("requires the local RTX 5060 Ti decode checkpoint")
+    original = fm.load_module(checkpoint)
     fused = fuse_sm120_gdn_q8(original)
     assert "decode_linear_0_convolution" not in fused.node_map
     assert "decode_linear_0_recurrent" not in fused.node_map
