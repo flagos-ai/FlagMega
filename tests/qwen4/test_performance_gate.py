@@ -96,7 +96,9 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
 
     monkeypatch.setattr(gate, "build_artifact", build_artifact)
     monkeypatch.setattr(gate, "run_sample", run_sample)
-    args = SimpleNamespace(baseline=baseline, candidate_revision="tree-head", candidate_flagmega="mega-head")
+    result = tmp_path / "result.json"
+    args = SimpleNamespace(baseline=baseline, candidate_revision="tree-head", candidate_flagmega="mega-head",
+                           result_json=result)
     if error:
         with pytest.raises(error):
             gate.run_gate(args, tmp_path)
@@ -105,5 +107,9 @@ def test_gate_checks_numerics_before_timing(tmp_path, monkeypatch, numerics_pass
     assert commands == ["build and verify", "check", *(["measure"] * gate.SAMPLES if numerics_pass else [])]
     if numerics_pass:
         assert "tree-head" in summary.read_text()
+        report = json.loads(result.read_text())
+        assert report["target"] == "nvidia-sm90"
+        assert report["candidate_median_ms_per_token"] == latency
     else:
         assert not summary.exists()
+        assert not result.exists()

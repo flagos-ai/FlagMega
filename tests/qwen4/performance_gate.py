@@ -184,6 +184,7 @@ def run_gate(args, work):
     reference_median = median_latency(reference)
     artifact_hash, samples = measure(work)
     candidate_median = median_latency(samples)
+    slowdown = candidate_median / reference_median - 1
     summary = (
         "### FlagMega Qwen4 IQ4_XS synthetic decode performance\n\n"
         f"- {hardware['gpu']} (`{TARGET}`), driver {hardware['driver']}, "
@@ -197,12 +198,20 @@ def run_gate(args, work):
         f"artifact `{artifact_hash}`\n"
         f"- Baseline {reference} ms/token, median {reference_median:.6f}\n"
         f"- Candidate {samples} ms/token, median {candidate_median:.6f}\n"
-        f"- Median change {candidate_median / reference_median - 1:+.2%}. Maximum slowdown {MAX_SLOWDOWN:.0%}.\n"
+        f"- Median change {slowdown:+.2%}. Maximum slowdown {MAX_SLOWDOWN:.0%}.\n"
     )
     print(summary, flush=True)
     if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary_path, "a", encoding="utf-8") as output:
             output.write(summary)
+    if args.result_json:
+        args.result_json.write_text(json.dumps({
+            "gpu": hardware["gpu"],
+            "target": TARGET,
+            "baseline_median_ms_per_token": reference_median,
+            "candidate_median_ms_per_token": candidate_median,
+            "max_slowdown": MAX_SLOWDOWN,
+        }) + "\n", encoding="utf-8")
     if candidate_median > reference_median * (1 + MAX_SLOWDOWN):
         raise SystemExit("Qwen4 IQ4_XS decode performance regressed.")
 
@@ -212,6 +221,7 @@ def main():
     parser.add_argument("--baseline", type=Path, default=BASELINE_PATH)
     parser.add_argument("--record-baseline", type=Path, help="Write raw measurements to this path")
     parser.add_argument("--flagtree-build", help="Describe the FlagTree build when recording a baseline")
+    parser.add_argument("--result-json", type=Path, help="Write the gate measurements for CI")
     parser.add_argument("--candidate-revision")
     parser.add_argument("--candidate-flagmega")
     parser.add_argument("--artifact", type=Path, help=argparse.SUPPRESS)

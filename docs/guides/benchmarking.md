@@ -126,10 +126,16 @@ A chart without provenance is decoration. A chart with provenance is evidence.
 - [ ] Figures have pinned sources.
 - [ ] The artifact was verified before timing.
 
-## Qwen3-1.7B example performance gate
+## Decode performance gates in FlagTree CI
 
 FlagTree's `FlagMega-Test` reuses the current job's installed FlagTree and
-FlagMega. The gate builds one temporary Qwen3-1.7B BF16 artifact with locally
+FlagMega. A single step runs Qwen3 on NVIDIA and AMD pull requests to `main`
+and Qwen4 IQ4_XS on the H100 job for those pull requests or manual runs.
+The job summary shows the baseline and candidate medians, change, threshold,
+and verdict for each model. The job log retains all samples and the revisions
+and measurement boundaries.
+
+The Qwen3 gate builds one temporary Qwen3-1.7B BF16 artifact with locally
 generated random weights (seed 2026), verifies it, and checks that logits are
 finite and greedy tokens match the logits before timing.
 
