@@ -1,7 +1,7 @@
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "greedy_sample" and call.variant == "distributed_argmax" %}
-@triton.jit(noinline=True)
+@triton.jit(noinline={{ (platform | default(none), target_architecture | default(none)) != ("metax", "c550") }})
 def {{ call.symbol }}__partials({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     for batch_local in tl.range(0, {{ call.batch_capacity }}):
@@ -26,9 +26,20 @@ def {{ call.symbol }}__partials({{ call.signature }}):
         tl.store({{ call.partial_index }} + partial_offset, greedy_index)
 
 
-@triton.jit(noinline=True)
+@triton.jit(noinline={{ (platform | default(none), target_architecture | default(none)) != ("metax", "c550") }})
 def {{ call.symbol }}__finalize({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% if call.metax_persistent_finalize is defined %}
+    shards = tl.arange(0, triton.next_power_of_2({{ call.metax_persistent_finalize }}))
+    active = shards < {{ call.metax_persistent_finalize }}
+    for batch in tl.static_range({{ call.result_capacity }}):
+        offset = batch * {{ call.metax_persistent_finalize }} + shards
+        values = tl.load({{ call.partial_max }} + offset, active, other=-float('inf'){% if call.metax_head_schedule_volatile_finalize | default(false) %}, volatile=True{% endif %})
+        indices = tl.load({{ call.partial_index }} + offset, active, other={{ call.vocab_size }}{% if call.metax_head_schedule_volatile_finalize | default(false) %}, volatile=True{% endif %})
+        maximum = tl.max(values, 0)
+        winner = tl.min(tl.where(values == maximum, indices, {{ call.vocab_size }}), 0)
+        tl.store({{ call.result }} + batch, winner.to(tl.int32))
+{% else %}
     if {{ call.result_writer }}:
         greedy_owners = tl.arange(0, triton.next_power_of_2({{ call.partial_owner_count }}))
         for result_batch in tl.range(0, {{ call.result_capacity }}):
@@ -51,6 +62,7 @@ def {{ call.symbol }}__finalize({{ call.signature }}):
                      greedy_result.to(tl.int32), mask={{ call.result_active }})
 
 
+{% endif %}
 {% if call.single_owner | default(false) %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):

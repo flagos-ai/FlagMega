@@ -11,6 +11,56 @@ from flagmega.codegen.triton.layout.dimension_expression import emit_dimension
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_storage_pointer
 
 
+def _separate_cache_writer_types(logical, raw):
+    """Place K on the opposite head axis to Q, V on Q's axis.
+
+    These are *virtual* post-sum iteration domains. Physical partial owners,
+    scalar loads, reduction order, and cache destinations are not rewritten.
+    A square two-axis mesh and one whole head per owner establish a bijection
+    on active head rows; ragged tokens or mixed split policies are not admitted.
+    """
+    from dataclasses import replace
+    from flagmega.ir.distributed_type import BlockCyclicSplit, ContiguousSplit, SBPBroadCast, SBPSplit
+
+    q, k, v = logical.fields
+    if (not all(isinstance(t, DistributedType) for t in (q, k, v))
+            or not q.placement == k.placement == v.placement
+            or q.placement.hierarchy_levels != 'bb' or len(set(q.placement.hierarchy)) != 1
+            or q.placement.hierarchy[0] < 4
+            or tuple(raw.get('semantic_attrs', {}).get('qkv_layout', ())) != ('seq', 'head', 'dim')):
+        raise CodegenError('C550 separate cache writers require the supported square decode head mesh.')
+
+    def axis(t):
+        if (len(t.axis_policies) != 3 or t.partial is not None or t.exclusive is not None
+                or t.tensor.shape[0].fixed_value != 1
+                or not all(isinstance(t.axis_policies[i], SBPBroadCast) for i in (0, 2))):
+            raise CodegenError('C550 separate cache writers require one decode token and whole heads.')
+        policy = t.axis_policies[1]
+        if not isinstance(policy, SBPSplit) or len(policy.stages) != 1:
+            raise CodegenError('C550 separate cache writers require one typed head split.')
+        stage, = policy.stages
+        gran = stage.distribution
+        if (len(stage.hierarchy_axes) != 1
+                or not ((isinstance(gran, BlockCyclicSplit) and gran.block_size == 1)
+                        or (isinstance(gran, ContiguousSplit) and gran.granularity is not None
+                            and gran.granularity.fixed_value == 1))):
+            raise CodegenError('C550 separate cache writers require exactly one head per owner.')
+        return stage.hierarchy_axes[0], stage
+
+    qaxis, _ = axis(q)
+    if not k.tensor == v.tensor or tuple(k.tensor.shape) == tuple(q.tensor.shape):
+        raise CodegenError('C550 separate cache writers require matching K/V and grouped-query head domains.')
+    def remap(t, new_axis):
+        _, stage = axis(t)
+        if not 0 < t.tensor.shape[1].fixed_value <= t.placement.hierarchy[new_axis]:
+            raise CodegenError('C550 separate cache writers cannot cover the head extent.')
+        return replace(t, axis_policies=(t.axis_policies[0],
+                       replace(t.axis_policies[1], stages=(replace(stage,hierarchy_axes=(new_axis,)),)),
+                       t.axis_policies[2]))
+
+    return replace(logical, fields=(q, remap(k, 1-qaxis), remap(v, qaxis)))
+
+
 def _dense_strides(shape):
     return tuple(prod(shape[index + 1:]) for index in range(len(shape)))
 

@@ -172,8 +172,15 @@ def _kernel_definition(node: Node, module: IRModule, *, module_kind: str = "trit
         # Keep placeholder pointer identity in the formal ABI without READ effects.
         roles = tuple(PrimParameterRole.INPUT if name.endswith("_scale") else role
                       for name, role in zip(parameter_names, roles, strict=True))
+    kv_alignment_ops = {
+        "nn.decode_qsa_sparse_attend_gate_batch",
+        "nn.decode_qsa_qkv_rope_kv_batch",
+        "nn.decode_qsa_cache_write_batch",
+    }
+    align_kv = node.attrs["semantic_op"] in kv_alignment_ops
     parameters = tuple(
-        PrimParameter(name, value_type, role, alignment_bytes=_native_formal_alignment(node, name))
+        PrimParameter(name, value_type, role,
+                      alignment_bytes=16 if align_kv and name == "kv_state" else _native_formal_alignment(node, name))
         for name, value_type, role in zip(
             parameter_names,
             (module.node_map[value].type for value in node.inputs),

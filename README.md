@@ -218,6 +218,26 @@ Start with the path that matches what you are doing:
 The full map, including concepts, guides, reference, internals, FAQ, and troubleshooting,
 is [`docs/README.md`](docs/README.md). `llms.txt` is the compact machine-readable index.
 
+## Qwen4 GGUF on MetaX C550
+
+Use the MetaX builds of PyTorch and FlagTree with MACA and Triton TLE. Compile
+from the directory containing both original Qwen4-35B-A3B-UD-IQ4_XS GGUF shards
+(or pass the first shard directly):
+
+```sh
+flagmega compile --model "$GGUF_DIR" --target metax-c550 \
+    --codegen-backend triton-tle --qwen4-draft-steps 2 --context 512 \
+    --emit-executable --output qwen4-k2
+flagmega compile --model "$GGUF_DIR" --target metax-c550 \
+    --codegen-backend triton-tle --qwen4-draft-steps 0 --context 512 \
+    --emit-executable --output qwen4-m1
+```
+
+The first command builds a three-token speculative round; the second builds an
+independent one-token target graph. Both use the same original GGUF weights.
+See the [C550 example](examples/04-qwen4-35b-a3b/metax-c550-iq4/README.md)
+for environment setup, artifact verification, and a decode smoke test.
+
 ## Repository layout
 
 | Directory | Contents |
@@ -231,3 +251,4 @@ is [`docs/README.md`](docs/README.md). `llms.txt` is the compact machine-readabl
 ## License
 
 Apache License 2.0. See [`LICENSE`](LICENSE).
+The MetaX C550 port retains the [upstream MIT notice](src/flagmega/codegen/triton/formats/metax/LICENSE.metax-upstream.txt) for its FlagTree-derived portions.

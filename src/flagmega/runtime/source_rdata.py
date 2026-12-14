@@ -114,10 +114,15 @@ class _RegisteredFile:
             raise ArtifactError("Readonly source registration needs an aligned, nonempty file range.")
         self.offset = offset
         import torch
-        # ROCm's torch reports device type "cuda" but ships no libcuda; the HIP
-        # host-register API mirrors the CUDA one, so route by build. Mapped
-        # (0x02) is required before a device pointer can be taken on either.
-        if getattr(torch.version, "hip", None):
+        # All three torch builds use the cuda device namespace; host-page
+        # registration must use the driver that owns the target device.
+        if getattr(torch.version, "maca", None):
+            self.driver = ctypes.CDLL("libmcruntime.so")
+            register = self.driver.mcHostRegister
+            get_pointer = self.driver.mcHostGetDevicePointer
+            self._unregister = self.driver.mcHostUnregister
+            register_flags = 0x01 | 0x02 | 0x08  # portable, mapped, read-only
+        elif getattr(torch.version, "hip", None):
             self.driver = ctypes.CDLL("libamdhip64.so")
             register = self.driver.hipHostRegister
             get_pointer = self.driver.hipHostGetDevicePointer

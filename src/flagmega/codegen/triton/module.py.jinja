@@ -8,11 +8,12 @@ from triton.language.extra import libdevice
 {% if function_offset_tables | default(()) %}
 FLAGMEGA_FUNCTION_OFFSET_TABLES = {{ function_offset_tables }}
 {% endif %}
-{% if use_tle | default(false) %}
+{% set c550_ordinary = (platform | default(none), target_architecture | default(none)) == ("metax", "c550") %}
+{% if codegen_backend | default('triton') == 'triton-tle' or (use_tle | default(false) and not c550_ordinary) %}
 import triton.experimental.tle.language as tle
 
 {% endif %}
-{% if grid_mesh %}
+{% if grid_mesh and not c550_ordinary %}
 _FLAGMEGA_GRID_MESH_VALUE = tle.device_mesh({{ mesh_topology_repr }})
 {% if tasks_per_owner | default(1) > 1 %}
 _FLAGMEGA_GRID_MESH_VALUE = tle.device_mesh(dict({{ mesh_topology_repr }}, block={{ mesh_axes_repr }} + [('block_task', {{ tasks_per_owner }})]))
@@ -49,6 +50,7 @@ def _flagmega_silu(value):
 {% endif %}
 
 
+{% set shared_includes = [] %}
 {% for kernel_template in kernel_templates %}
 {% include kernel_template %}
 {% endfor %}

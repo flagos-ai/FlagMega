@@ -38,7 +38,8 @@ from flagmega.options import CompileOptions
 from flagmega.options import parse_placement
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
-from flagmega.targets import target_names
+from flagmega import model_recipe_cli as metax_cli
+from flagmega.targets import get_target, target_names
 from flagmega.runtime import load as load_runtime
 
 CLI_SCHEMA = "flagmega.cli/v1"
@@ -110,6 +111,7 @@ def _parser() -> argparse.ArgumentParser:
     compile_command.add_argument("--numerical-profile", help="Importer contract; with --input it must match the saved IR")
     compile_command.add_argument("--layer", type=int, default=0)
     compile_command.add_argument("--full-model", action="store_true")
+    metax_cli.add_compile_arguments(compile_command)
     compile_command.add_argument("--mode", choices=("decode-1", "prefill"), help="Execution phase selected at model import")
     compile_command.add_argument("--num-tokens", type=int, help="Static prompt token count selected at model import")
     compile_command.add_argument(
@@ -184,6 +186,7 @@ def _parser() -> argparse.ArgumentParser:
 
     opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
     _optimize_cli.add_parser(opt)
+    metax_cli.add_subcommand(subparsers, _json_option)
     return parser
 
 
@@ -220,6 +223,8 @@ def _codegen_option(
                             help="Separate eager diagnostic operator timestamps; ordinary timing ineligible")
         parser.add_argument("--cpp-max-registers", type=int,
                             help="Optional NVIDIA executable C++ register limit per thread (1..255)")
+    parser.add_argument("--emit-logits", action="store_true", help="Include full model logits in a C550 TLE artifact")
+    parser.add_argument("--metax-readonly-layout", action="store_true", help="Enable the C550 device-only SoA layout")
 
 
 def _compiler_options(parser: argparse.ArgumentParser) -> None:
@@ -256,6 +261,8 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Compatibility alias that adds the compile dump flag",
     )
+    parser.add_argument("--preset", help="Target-local recipe (metax-c550: ordinary-fast)")
+    parser.add_argument("--launch-mode", help="Target-local execution mode (metax-c550 ordinary-fast: graph or prebound)")
     parser.add_argument("--require-review", action="store_true")
     parser.add_argument(
         "--shape-bucket-segment",
@@ -269,6 +276,17 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _options(args: argparse.Namespace) -> CompileOptions:
+    target_options = None
+    if args.preset is not None or args.launch_mode is not None:
+        parse = getattr(get_target(args.target), "target_options_from_cli", None)
+        if parse is None:
+            raise ValueError(f"Target {args.target!r} does not accept --preset or --launch-mode.")
+        target_options = parse(args.preset, args.launch_mode)
+    c550 = None
+    if getattr(args, "metax_readonly_layout", False):
+        from flagmega.targets.metax.compile_options import C550LoweringOptions
+
+        c550 = C550LoweringOptions(metax_readonly_layout=True)
     return CompileOptions(
         target=args.target,
         emit_every_stage=bool(args.emit_every_stage),
@@ -280,7 +298,10 @@ def _options(args: argparse.Namespace) -> CompileOptions:
         topology=getattr(args, "topology", None),
         codegen_backend=getattr(args, "codegen_backend", None),
         shape_bucket_segment=getattr(args, "shape_bucket_segment", None),
+        emit_logits=getattr(args, "emit_logits", False),
+        c550_lowering=c550,
         require_adapter_free=args.require_adapter_free,
+        target_options=target_options,
     )
 
 
@@ -315,6 +336,9 @@ def _selection_points(module: IRModule) -> list[dict[str, object]]:
 
 
 def _run(args: argparse.Namespace) -> dict[str, Any]:
+    result = metax_cli.run_subcommand(args, _ok)
+    if result is not None:
+        return result
     if args.command == "verify":
         module = load_module(args.input, expected_stage=args.expect_stage, expected_dialect=args.expect_dialect)
         return _ok(args.command, input_semantic_hash=module.semantic_hash, module=_summary(module))
@@ -433,14 +457,20 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             from flagmega.codegen.cpp.operator_profile import validate_option
             validate_option(args.cpp_operator_profile, target=args.target,
                             codegen_backend=args.codegen_backend, emit_executable=args.emit_executable)
-        source = ((import_model(args.model, revision=args.revision, numerical_profile=args.numerical_profile
-                                or "nncase", mode=args.mode or "decode-1",
-                                num_tokens=1 if args.num_tokens is None else args.num_tokens) if args.full_model else
-                   import_model_layer(args.model, layer=args.layer, revision=args.revision,
-                                      numerical_profile=args.numerical_profile or "nncase", mode=args.mode
-                                      or "decode-1", num_tokens=1 if args.num_tokens is None else args.num_tokens))
-                  if args.command == "compile" and args.model is not None else load_module(args.input))
-        compiler = Compiler(_options(args))
+        options = _options(args)
+        target_import = metax_cli.try_import(args, options)
+        if target_import is not None:
+            source, options, checkpoint = target_import
+        else:
+            checkpoint = None
+            source = ((import_model(args.model, revision=args.revision, numerical_profile=args.numerical_profile
+                                    or "nncase", mode=args.mode or "decode-1",
+                                    num_tokens=1 if args.num_tokens is None else args.num_tokens) if args.full_model else
+                       import_model_layer(args.model, layer=args.layer, revision=args.revision,
+                                          numerical_profile=args.numerical_profile or "nncase", mode=args.mode
+                                          or "decode-1", num_tokens=1 if args.num_tokens is None else args.num_tokens))
+                      if args.command == "compile" and args.model is not None else load_module(args.input))
+        compiler = Compiler(options)
         if args.command == "compile" and args.input is not None:
             if args.mode is not None and args.mode != source.metadata.get("mode", "decode-1"):
                 raise IRSchemaError("--mode does not match the saved IR; select execution phase at import.")
@@ -457,7 +487,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                 capture.check_requested()
             checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
                 args, "checkpoint", None))
-            checkpoint = None if checkpoint_path is None else checkpoint_from_path(checkpoint_path)
+            if checkpoint is None and checkpoint_path is not None:
+                checkpoint = checkpoint_from_path(checkpoint_path)
             integrity_report = getattr(args, "checkpoint_integrity_report", None)
             if integrity_report is not None:
                 if not isinstance(checkpoint, DirectoryCheckpoint):

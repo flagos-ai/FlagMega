@@ -19,6 +19,7 @@ from flagmega.importer.qwen3_5 import Qwen35Layer0Importer
 from flagmega.importer.qwen3_5_dense import Qwen35DenseImporter
 from flagmega.importer.qwen3_5_moe import Qwen35MoeImporter
 from flagmega.importer.qwen4_moe import Qwen4MoeImporter
+from flagmega.importer.qwen4 import Qwen4ModelImporter
 from flagmega.importer.registry import ModelImporterRegistry, ModelImporterSpec
 from flagmega.ir import IRModule, verify_module
 
@@ -83,6 +84,10 @@ def _register_builtin_importers() -> None:
             execution_modes=frozenset({"decode-1", "prefill"}),
             numerical_profiles={VLLM_AE10_INDUCTOR_LEVEL3: apply_qwen35_moe_vllm_profile},
         ))
+    importer_registry.register(ModelImporterSpec(
+        'qwen4exp', frozenset({'Qwen4ForCausalLM'}), frozenset({'qwen4_native_gguf'}),
+        _qwen4_full_only, lambda source, revision, **options: Qwen4ModelImporter(source, revision=revision, **options).import_module(),
+    ))
 
     importer_registry.register(ModelImporterSpec(
         "qwen4_moe",
@@ -100,6 +105,10 @@ def _import_qwen35_layer(source: Checkpoint, layer: int, revision: str | None) -
 
         raise ImporterError("Qwen3.5/Qwen3.8 single-layer import currently supports only layer 0.")
     return Qwen35Layer0Importer(source, revision=revision).import_module()
+
+
+def _qwen4_full_only(*_args, **_kwargs):
+    raise ImporterError('The Qwen4 compiler entry requires --full-model; partial layers are not a serving model.')
 
 
 _register_builtin_importers()
@@ -129,14 +138,42 @@ def import_model(
     numerical_profile: str = "nncase",
     mode: str = "decode-1",
     num_tokens: int = 1,
+    context_capacity: int | None = None,
+    mtp_steps: int = 0,
+    mtp_phase: str | None = None,
+    fuse_hc_norm_prepare: bool = False,
+    qwen4_grouped_moe: bool = False,
+    qwen4_fuse_hc_b1: bool = False,
+    qwen4_fuse_hc_b2: bool = False,
 ) -> IRModule:
     """Import a complete supported model after architecture dispatch."""
 
-    source = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
+    if mtp_phase is not None and isinstance(checkpoint, (str, Path)):
+        from flagmega.importer.qwen4_checkpoint import Qwen4GGUFCheckpoint
+        source = Qwen4GGUFCheckpoint(checkpoint, include_mtp=True)
+    else:
+        source = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
     spec = importer_registry.resolve(source.config, full_model=True)
     assert spec.import_model is not None
     transform = spec.numerical_transform(numerical_profile)
-    return transform(spec.import_model(source, revision, **_execution_options(spec, mode, num_tokens)))
+    options = _execution_options(spec, mode, num_tokens)
+    if context_capacity is not None:
+        if spec.name != 'qwen4exp':
+            raise ImporterError(f'Explicit context_capacity is unsupported for {spec.name!r}.')
+        options['context'] = context_capacity
+    if mtp_phase is not None or mtp_steps != 0:
+        if spec.name != 'qwen4exp' or mode != 'decode-1':
+            raise ImporterError('MTP phases currently require the Qwen4 decode-1 importer.')
+        options.update(mtp_phase=mtp_phase, mtp_steps=mtp_steps)
+    if fuse_hc_norm_prepare:
+        if spec.name != 'qwen4exp' or mtp_phase is None:
+            raise ImporterError('HC norm preparation fusion requires Qwen4 MTP.')
+        options['fuse_hc_norm_prepare'] = fuse_hc_norm_prepare
+    if qwen4_grouped_moe or qwen4_fuse_hc_b1 or qwen4_fuse_hc_b2:
+        if spec.name != 'qwen4exp' or mtp_phase not in ('target', 'round'):
+            raise ImporterError('Grouped MoE / HC B1 requires the Qwen4 target or round importer.')
+        options.update(qwen4_grouped_moe=qwen4_grouped_moe, qwen4_fuse_hc_b1=qwen4_fuse_hc_b1, qwen4_fuse_hc_b2=qwen4_fuse_hc_b2)
+    return transform(spec.import_model(source, revision, **options))
 
 
 def _execution_options(spec, mode, num_tokens):

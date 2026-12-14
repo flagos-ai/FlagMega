@@ -42,6 +42,12 @@ def _register_builtin_packages() -> None:
     # differs only in device validation (HIP vs CUDA capability).
     package_registry.register("tir_call_graph/v1", "amd-gfx1100", create_tir_runtime)
     package_registry.register("tir_call_graph/v1", "amd-gfx1201", create_tir_runtime)
+    # MetaX C550 runs the same portable TIR call graph. Only the ordinary
+    # (non-cooperative) launch path is ported: device validation and the wave-64
+    # resource contract differ, and a grid-wide-sync artifact is refused rather
+    # than admitted. The "tir_call_graph_cpp/v1" C++ adapter is NOT registered
+    # here because this tree has no create_cpp_tir_runtime.
+    package_registry.register("tir_call_graph/v1", "metax-c550", create_tir_runtime)
 
 
 _register_builtin_packages()

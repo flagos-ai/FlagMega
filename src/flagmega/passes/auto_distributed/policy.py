@@ -79,10 +79,13 @@ class FttDistributionPolicy:
         placements: tuple[Placement, ...],
         split_candidate_provider=None,
         reshard_realization_policy: DistributedReshardRealizationPolicy | None = None,
+        *,
+        allow_attention_block_reduce_scatter: bool = True,
     ) -> None:
         if not placements:
             raise ValueError("FTT AutoDistribution requires at least one placement.")
         self._placements = tuple(placements)
+        self._allow_attention_block_reduce_scatter = allow_attention_block_reduce_scatter
         self._split_candidate_provider = (
             split_candidate_provider
             or ContiguousDistributedSplitCandidateProvider()
@@ -102,7 +105,8 @@ class FttDistributionPolicy:
         return (
             "ftt-auto-distributed/v11("
             f"placements={placements},"
-            f"split={self._split_candidate_provider.identity})"
+            f"split={self._split_candidate_provider.identity}"
+            f"{'' if self._allow_attention_block_reduce_scatter else ',attention=block-materialize'})"
         )
 
     def placements(self, module: IRModule) -> tuple[Placement, ...]:
@@ -138,7 +142,9 @@ class FttDistributionPolicy:
         registry.add(BindNormStatsCandidateProvider())
         registry.add(AddNormStatsCandidateProvider())
         registry.add(PagedAttentionPartialCandidateProvider())
-        registry.add(PagedAttentionCombineCandidateProvider())
+        registry.add(PagedAttentionCombineCandidateProvider(
+            allow_block_reduce_scatter=self._allow_attention_block_reduce_scatter,
+        ))
         registry.add(QKVRoPEWithCacheCandidateProvider())
         registry.add(RoPECandidateProvider())
         registry.add(
@@ -214,6 +220,75 @@ class FttDistributionPolicy:
             "nn.mhc_pre",
             "nn.rotary_embedding",
         })))
+        registry.add(
+            BroadcastCandidateProvider(
+                frozenset({
+                    # Native GGML decode keeps original byte columns and explicit state refs.
+                    "nn.ggml_prepare_activation",
+                    "nn.ggml_matvec",
+                    "nn.ggml_routed_matvec",
+                    "nn.ggml_matvec_batch",
+                    "nn.ggml_routed_matvec_batch",
+                    "nn.ggml_grouped_matvec_batch",
+                    "nn.decode_shift_conv_ring",
+                    "nn.decode_delta_recurrence_ring",
+                    "nn.decode_dilated_conv_ring",
+                    "nn.decode_ngram_hash_ring",
+                    "nn.decode_history_advance_ring",
+                    "nn.decode_control_read",
+                    "nn.decode_hc_norm_batch",
+                    "nn.decode_hc_norm_prepare_batch",
+                    "nn.decode_hc_add_norm_prepare_batch",
+                    "nn.decode_hc_moe_norm_prepare_batch",
+                    "nn.decode_hc_down_low_prepare_batch",
+                    "nn.decode_hc_up_collapse_prepare_batch",
+                    "nn.decode_hc_low_up_collapse_prepare_batch",
+                    "nn.decode_hc_low_prepare_batch",
+                    "nn.decode_hc_collapse_prepare_batch",
+                    "nn.decode_gdn_gated_rms_prepare_batch",
+                    "nn.decode_swiglu_prepare_batch",
+                    "nn.decode_gdn_normalize_batch",
+                    "nn.decode_qsa_qkv_rope_kv_batch",
+                    "nn.decode_qsa_pool_score_batch",
+                    "nn.decode_qsa_cache_write_batch",
+                    "nn.decode_shift_conv_norm_ring_batch",
+                    "nn.decode_qsa_all_visible_pools",
+                    "nn.decode_qsa_pool_select_batch",
+                    "nn.decode_qsa_sparse_attend_gate_batch",
+                    "nn.decode_hc_low_inject_batch",
+                    "nn.decode_hc_collapse_batch",
+                    "nn.decode_hc_add_batch",
+                    "nn.decode_router_batch",
+                    "nn.decode_router_gemv_topk_batch",
+                    "nn.decode_moe_combine_batch",
+                    "nn.decode_shift_conv_ring_batch",
+                    "nn.decode_delta_recurrence_ring_batch",
+                    "nn.decode_gdn_gated_rms_batch",
+                    "nn.decode_speculative_commit",
+                    "nn.decode_speculative_feedback",
+                    "nn.decode_speculative_seed",
+                    "nn.ggml_gather_rows",
+                    "nn.decode_router",
+                    "nn.decode_ngram_hash",
+                    "nn.decode_history_advance",
+                    "nn.decode_history_position",
+                    "nn.decode_shift_conv",
+                    "nn.decode_dilated_conv",
+                    "nn.decode_delta_recurrence",
+                    "nn.decode_pooled_index_write",
+                    "nn.decode_pooled_index_score",
+                    "nn.decode_pool_selection",
+                    "nn.decode_paged_kv_write",
+                    "nn.decode_sparse_paged_attention",
+                    "nn.decode_position_rope",
+                    "nn.decode_grouped_rms",
+                    "nn.decode_ple_gate",
+                    "nn.decode_gdn_normalize",
+                    "nn.decode_route_weighted_sum",
+                    # The mHC stages contract the hidden axis inside the Sinkhorn
+                    # normalization and reject any non-broadcast operand in their own
+                    # inference, so replication is the only legal layout today.
+                })))
 
     def reshard_realization_policy(self) -> DistributedReshardRealizationPolicy:
         return self._reshard_realization_policy
@@ -276,7 +351,7 @@ def lower_vectorization_contracts(module: IRModule) -> IRModule:
         or vectorization_root(node) in native_vector_roots
         or node.id in native_vector_roots and node.metadata.get("vectorized_from") is not None
         or (
-            large_model
+            (large_model or node.op == "tensors.broadcast_to")
             and node.metadata.get("vectorization_propagated") is not None
             and isinstance(tensor_of(node.type).dtype, VectorType)
         )

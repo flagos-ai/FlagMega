@@ -1,0 +1,88 @@
+    pid = tl.program_id(0)
+    layer = {{ o.layer }}
+    if pid < 3:
+        lane = tl.arange(0, 128)
+        base = layer.to(tl.int64) * 65536
+        row = pid
+        if row < 3:
+            pos = tl.load({{ o.positions }} + row)
+            if (layer >= 0) & (layer < 10) & (pos >= 0) & (pos < 512):
+                dst = tl.load({{ o.pages }} + pos // 256) * 256 + pos % 256
+                x = tl.load({{ o.raw }} + row * 128 + lane, lane < 128, other=0.).to(tl.float16).to(tl.float32)
+                tl.store({{ o.index_state_0 }} + base + dst * 128 + lane, x, lane < 128)
+                if pos % 4 == 3:
+                    offset = base + (dst - 3) * 128 + lane
+                    prev0 = -999
+                    prev1 = -999
+                    if row > 0:
+                        old0 = tl.load({{ o.positions }})
+                        if (old0 >= 0) & (old0 < 512):
+                            prev0 = tl.load({{ o.pages }} + old0 // 256) * 256 + old0 % 256
+                    if row > 1:
+                        old1 = tl.load({{ o.positions }} + 1)
+                        if (old1 >= 0) & (old1 < 512):
+                            prev1 = tl.load({{ o.pages }} + old1 // 256) * 256 + old1 % 256
+                    p0 = tl.load({{ o.index_state_0 }} + offset, (lane < 128) & (prev0 != dst - 3) & (prev1 != dst - 3), other=0.).to(tl.float32)
+                    p1 = tl.load({{ o.index_state_0 }} + offset + 128, (lane < 128) & (prev0 != dst - 2) & (prev1 != dst - 2), other=0.).to(tl.float32)
+                    p2 = tl.load({{ o.index_state_0 }} + offset + 256, (lane < 128) & (prev0 != dst - 1) & (prev1 != dst - 1), other=0.).to(tl.float32)
+                    for prior in tl.static_range(2):
+                        if prior < row:
+                            old_pos = tl.load({{ o.positions }} + prior)
+                            if (old_pos >= 0) & (old_pos < 512):
+                                old_dst = tl.load({{ o.pages }} + old_pos // 256) * 256 + old_pos % 256
+                                if (old_dst >= dst - 3) & (old_dst < dst):
+                                    old = tl.load({{ o.raw }} + prior * 128 + lane).to(tl.float16).to(tl.float32)
+                                    p0 = tl.where(old_dst == dst - 3, old, p0)
+                                    p1 = tl.where(old_dst == dst - 2, old, p1)
+                                    p2 = tl.where(old_dst == dst - 1, old, p2)
+                    pooled = ((p0 + p1) + (p2 + x)) * .25
+                    gamma = tl.load({{ o.index_key_norm }} + lane, lane < 128, other=0.)
+                    norm = (pooled * tl.rsqrt(tl.sum(pooled * pooled, 0) / 128 + 1.0e-6)) * gamma
+                    y = _flagmega_qsa_batch_rope(norm, lane, pos - 3, 64, -0.5036904890924475, True)
+                    tl.store({{ o.index_state_1 }} + offset, y, lane < 128)
+    else:
+        row = (pid - 3) // 40
+        task = (pid - 3) % 40
+        pos = tl.load({{ o.positions }} + row)
+        if task < 4:
+            lane = tl.arange(0, 128)
+            offset = (row * 4 + task) * 128 + lane
+            x = tl.load({{ o.index_query }} + offset, lane < 128, other=0.)
+            gamma = tl.load({{ o.index_query_norm }} + lane, lane < 128, other=0.)
+            norm = (x * tl.rsqrt(tl.sum(x*x, 0) / 128 + 1e-06)) * gamma
+            y = _flagmega_qsa_batch_rope(norm, lane, pos, 64, -0.5036904890924475, True)
+            tl.store({{ o.result_0 }} + offset, y, lane < 128)
+        elif task < 36:
+            h = (task - 4) % 16
+            lane = tl.arange(0, 256)
+            offset = (row * 16 + h) * 256 + lane
+            x = tl.load({{ o.query_gate }} + (row * 16 + h) * 512 + lane, lane < 256, other=0.)
+            gamma = tl.load({{ o.query_norm }} + lane, lane < 256, other=0.)
+            norm = (x * tl.rsqrt(tl.sum(x*x, 0) / 256 + 1e-06)) * gamma
+            if task < 20:
+                y = _flagmega_qsa_batch_rope(norm, lane, pos, 64, -0.5036904890924475, True)
+                tl.store({{ o.result_1 }} + offset, y, lane < 64)
+            else:
+                tl.store({{ o.result_1 }} + offset, norm, lane >= 64)
+        elif (layer >= 0) & (layer < 10) & (pos >= 0) & (pos < 512):
+            if task < 38:
+                h = task - 36
+                lane = tl.arange(0, 256)
+                offset = (row * 2 + h) * 256 + lane
+                x = tl.load({{ o.key }} + offset, lane < 256, other=0.)
+                gamma = tl.load({{ o.key_norm }} + lane, lane < 256, other=0.)
+                norm = (x * tl.rsqrt(tl.sum(x*x, 0) / 256 + 1e-06)) * gamma
+                y = _flagmega_qsa_batch_rope(norm, lane, pos, 64, -0.5036904890924475, True)
+                dst = tl.load({{ o.pages }} + pos // 256) * 256 + pos % 256
+                cache = ((layer.to(tl.int64) * 512 + dst) * 2 + h) * 256 + lane
+                tl.store({{ o.kv_state_0 }} + cache, y, lane < 256)
+            else:
+                h = task - 38
+                lane = tl.arange(0, 256)
+                offset = (row * 2 + h) * 256 + lane
+                chunk = tl.arange(0, 32) * 8
+                source = {{ o.value }} + (row * 2 + h) * 256 + chunk
+                dst = tl.load({{ o.pages }} + pos // 256) * 256 + pos % 256
+                cache = ((layer.to(tl.int64) * 512 + dst) * 2 + h) * 256 + lane
+                destination = {{ o.kv_state_1 }} + ((layer.to(tl.int64) * 512 + dst) * 2 + h) * 256 + chunk
+                _qsa_copy_copy8(source.to(tl.int64), destination.to(tl.int64))

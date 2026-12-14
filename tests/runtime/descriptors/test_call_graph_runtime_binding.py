@@ -1,6 +1,7 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +34,7 @@ def _runtime(monkeypatch, descriptor_spec):
         )
         return prepared
 
-    monkeypatch.setattr(runtime_module, "verify_buffer_plan", lambda module: object())
+    monkeypatch.setattr(runtime_module, "verify_buffer_plan", lambda module: SimpleNamespace(proven_buffer_alignments=defaultdict(lambda: 1)))
     monkeypatch.setattr(runtime_module, "prepare_jit_kernel", prepare)
     binding = {
         "arguments": ({

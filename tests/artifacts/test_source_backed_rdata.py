@@ -280,6 +280,7 @@ def _registered_file(tmp_path, monkeypatch, build, **statuses):
     driver = _FakeDriver(names, **statuses)
     opened = []
     monkeypatch.setattr(torch.version, "hip", hip_version, raising=False)
+    monkeypatch.setattr(torch.version, "maca", None, raising=False)
     monkeypatch.setattr(source_rdata.ctypes, "CDLL", lambda name: opened.append(name) or driver)
     path = tmp_path / "source.bin"
     path.write_bytes(bytes(range(64)))

@@ -51,6 +51,7 @@ def test_invalid_or_unprotected_persistent_range_is_rejected(field, value):
 
 def test_load_reserves_and_initializes_persistent_window_tail(monkeypatch):
     runtime = object.__new__(GeneratedTirCallGraphModule)
+    runtime.ir_module = SimpleNamespace(metadata={})
     runtime.codegen = {
         "device_window_storage": "workspace",
         "persistent_window_resources": {

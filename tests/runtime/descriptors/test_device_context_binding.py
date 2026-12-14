@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runtime handles precede descriptors and remain static prepared arguments."""
 
+from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +24,7 @@ class _WindowContext:
 
 
 def _runtime(monkeypatch, abi, *, lite=False, descriptor_name='weight_descriptor'):
-    monkeypatch.setattr(runtime_module, 'verify_buffer_plan', lambda module: object())
+    monkeypatch.setattr(runtime_module, 'verify_buffer_plan', lambda module: SimpleNamespace(proven_buffer_alignments=defaultdict(lambda: 1)))
     names = ('device_mem_ptr', 'device_comm_ptr') if abi else ('device_dptr', )
     if abi == 'runtime-handles/v2':
         names = (*names, 'device_context_mode')

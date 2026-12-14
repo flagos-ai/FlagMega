@@ -1,0 +1,79 @@
+{% if 'hc-down-ready' not in shared_includes %}
+{% do shared_includes.append('hc-down-ready') %}
+# C550 HC-down; call _hc_panel_hc_down_ready(X, W, Y) with grid=(260,).
+# Requires _flagmega_q8_sdot4 and _flagmega_hc_bperm.
+@triton.jit
+def _hc_panel_hc_down_half(X, W, Y, C:tl.constexpr, O, NROWS:tl.constexpr, UNROLL:tl.constexpr, LDSIN:tl.constexpr, MASK:tl.constexpr):
+    pid=tl.program_id(0)
+    lane=tl.arange(0,256)%64
+    tid=tl.arange(0,256)
+    wave=tid//64
+    k=tid%(256//NROWS)
+    row=pid*NROWS+wave//(4//NROWS)
+    pair=k//2
+    ii=tl.arange(0,4)
+    acc0=tl.full((256,),0.,tl.float32)
+    acc1=tl.full((256,),0.,tl.float32)
+    acc2=tl.full((256,),0.,tl.float32)
+    acc0hi=tl.full((256,),0.,tl.float32)
+    acc1hi=tl.full((256,),0.,tl.float32)
+    acc2hi=tl.full((256,),0.,tl.float32)
+    layout:tl.constexpr=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    red=tle.gpu.alloc((16,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+    WR=tl.multiple_of(W,256).to(tl.pointer_type(tl.int32))
+    valid=row<260
+    for slab in tl.range(2,num_stages=1,loop_unroll_factor=UNROLL):
+        for half in tl.static_range(NROWS):
+            pair0=slab*128+half*(128//NROWS)+pair
+            wk=(pair0*8+lane%2*4)[:,None]+ii[None,:]
+            wi=tl.multiple_of(row[:,None]*2048+wk-ii[None,:],(4,4))+ii[None,:]
+            if MASK:
+                w=tl.load(tl.max_contiguous(WR+wi,(1,4)),valid[:,None],other=0)
+            else:
+                w=tl.load(tl.max_contiguous(WR+wi,(1,4)))
+            wd=tl.load((W+2129920).to(tl.pointer_type(tl.float16))+row*256+pair0,valid,other=0.).to(tl.float32)
+            for c in tl.static_range(C):
+                xc=X+(c+O)*8704
+                xp=tl.multiple_of(xc,256).to(tl.pointer_type(tl.int32))
+                x=tl.load(tl.max_contiguous(xp+tl.multiple_of(wk-ii[None,:],(4,4))+ii[None,:],(1,4)))
+                xd=tl.load((xc+8192).to(tl.pointer_type(tl.float16))+pair0).to(tl.float32)
+                dp=tl.sum(_flagmega_q8_sdot4(w,x),1)
+                dp=(dp+_flagmega_hc_bperm((lane^1)<<2,dp)).to(tl.float32)
+                contribution=dp*(wd*xd)
+                if half==0:
+                    if c==0: acc0=acc0+contribution
+                    elif c==1: acc1=acc1+contribution
+                    else: acc2=acc2+contribution
+                else:
+                    if c==0: acc0hi=acc0hi+contribution
+                    elif c==1: acc1hi=acc1hi+contribution
+                    else: acc2hi=acc2hi+contribution
+    for c in tl.static_range(C):
+        a=acc0 if c==0 else acc1 if c==1 else acc2
+        for step in tl.static_range(5):
+            a=a+_flagmega_hc_bperm((lane^(32>>step))<<2,a.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+        if NROWS==2:
+            b=acc0hi if c==0 else acc1hi if c==1 else acc2hi
+            for step in tl.static_range(5):
+                b=b+_flagmega_hc_bperm((lane^(32>>step))<<2,b.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+            a=a+b
+        tl.store(tle.gpu.local_ptr(red,(c*4+wave,),(256,)),a,lane==0)
+    tl.debug_barrier()
+    i=tl.arange(0,4//NROWS)
+    ri=pid*NROWS+i
+    for c in tl.static_range(C):
+        if NROWS==1:
+            a=tl.load(tle.gpu.local_ptr(red,(c*4+0+i,),i.shape)); b=tl.load(tle.gpu.local_ptr(red,(c*4+1+i,),i.shape))
+            e=tl.load(tle.gpu.local_ptr(red,(c*4+2+i,),i.shape)); f=tl.load(tle.gpu.local_ptr(red,(c*4+3+i,),i.shape))
+            tl.store(Y+(c+O)*260+ri,(a+e)+(b+f),i==0)
+        else:
+            a=tl.load(tle.gpu.local_ptr(red,(c*4+2*i,),i.shape)); b=tl.load(tle.gpu.local_ptr(red,(c*4+2*i+1,),i.shape))
+            tl.store(Y+(c+O)*260+ri,a+b,ri<260)
+
+
+
+@triton.jit
+def _hc_panel_hc_down_ready(X,W,Y):
+    _hc_panel_hc_down_half(X,W,Y,3,0,1,1,False,False)
+
+{% endif %}

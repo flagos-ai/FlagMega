@@ -1,0 +1,41 @@
+{# Dual HC Up with a signed Q8_K epilogue. #}
+@triton.jit
+def _decode_dual_q8k_b128(FP32,QK,group):
+    tid=tl.arange(0,256)
+    token=tid>>6
+    lane=tid&63
+    read=FP32+tl.minimum(token,2)*2048+group*256+4*lane
+    flat=tl.load(tl.multiple_of(read[:,None],(4,4))+tl.arange(0,4)[None,:],cache_modifier='.cg')
+    e,o=tl.split(tl.reshape(flat,(256,2,2)))
+    x0,x2=tl.split(e)
+    x1,x3=tl.split(o)
+    a0,a1,a2,a3=tl.abs(x0),tl.abs(x1),tl.abs(x2),tl.abs(x3)
+    am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(a0,a1),tl.maximum(a2,a3)),lane,6)
+    ix=4*lane+tl.where(a0==am,0,tl.where(a1==am,1,tl.where(a2==am,2,tl.where(a3==am,3,256))))
+    for k in tl.static_range(6):
+        ix=tl.minimum(ix,_flagmega_hc_bperm((lane^(32>>k))<<2,ix))
+    v=tl.where((ix&3)==0,x0,tl.where((ix&3)==1,x1,tl.where((ix&3)==2,x2,x3)))
+    m=_flagmega_hc_bperm_f32(ix>>2,v)
+    inv=_hc_panel_div(-127.,tl.where(am==0.,1.,m),1)
+    scale=tl.where(am==0.,0.,_hc_panel_div(1.,inv,1))
+    packed=QK+token*2304
+    tl.store((packed+2048).to(tl.pointer_type(tl.float32))+group,scale,(token<3)&(lane==0))
+    q0=tl.minimum(_hc_panel_even(x0*inv,1),127.).to(tl.int32)
+    q1=tl.minimum(_hc_panel_even(x1*inv,1),127.).to(tl.int32)
+    q2=tl.minimum(_hc_panel_even(x2*inv,1),127.).to(tl.int32)
+    q3=tl.minimum(_hc_panel_even(x3*inv,1),127.).to(tl.int32)
+    q=(q0&255)|((q1&255)<<8)|((q2&255)<<16)|((q3&255)<<24)
+    tl.store(packed.to(tl.pointer_type(tl.int32))+group*64+lane,q,token<3)
+    ss=(q0+q1)+(q2+q3)
+    for k in tl.static_range(3):
+        ss=ss+_flagmega_hc_bperm((lane^(4>>k))<<2,ss)
+    tl.store((packed+2176).to(tl.pointer_type(tl.int16))+group*8+(lane>>3),ss.to(tl.int16),(token<3)&((lane&7)==0))
+
+@triton.jit
+def _hc_dual_hc_up_dual_ready(DOWN, WEIGHT, NORM, FP32, Q8, INJECT, QK, Counters):
+    _hc_ready_hc_up_vector_ready(DOWN,WEIGHT,NORM,FP32,Q8,INJECT)
+    group=tl.program_id(0)//8
+    tl.debug_barrier()
+    ticket=tl.atomic_add(Counters+{{ metax_hc_up_ticket }}+group,1,sem='acq_rel',scope='gpu')
+    if (ticket&7)==7:
+        _decode_dual_q8k_b128(FP32,QK,group)

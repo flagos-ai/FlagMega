@@ -1,0 +1,144 @@
+@triton.jit
+def _decode_pipeline_head_panel_load(W, row_first, panel_k, lane, active, CHUNKS:tl.constexpr, V:tl.constexpr):
+    # The packer writes [panel, k_subpanel, lane=kword*16+row, fragment].
+    # The plane-relative offset fits i32; W already carries the i64 expert base.
+    ix = ((row_first // 16) * CHUNKS + panel_k) * (64 * V) + lane * V
+    sub = tl.arange(0,V)
+    payload = tl.load(tl.max_contiguous(tl.multiple_of(W + ix[:,None], (4*V,4*V)) + sub[None,:], (1,V)),
+                      )
+    if V == 2:
+        return tl.split(payload)
+    else:
+        e,o = tl.split(tl.reshape(payload,(256,2,2)))
+        a,c = tl.split(e)
+        b,d = tl.split(o)
+        return a,b,c,d
+
+
+@triton.jit
+def _decode_pipeline_head(Q, S, W, Y, V, I, extent, N: tl.constexpr, M: tl.constexpr,
+                      QL: tl.constexpr, QH: tl.constexpr, SC: tl.constexpr, D: tl.constexpr, GRID: tl.constexpr, PACKED: tl.constexpr, LOGITS: tl.constexpr, PANEL16:tl.constexpr=False):
+    shared: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    q_cache = tle.gpu.alloc((triton.next_power_of_2(M) * 512,), tl.int32, layout=shared, nv_mma_shared_layout=False)
+    s_cache = tle.gpu.alloc((triton.next_power_of_2(M) * 8,), tl.float32, layout=shared, nv_mma_shared_layout=False)
+    red_v = tle.gpu.alloc((64,), tl.float32, layout=shared, nv_mma_shared_layout=False)
+    red_i = tle.gpu.alloc((64,), tl.int32, layout=shared, nv_mma_shared_layout=False)
+
+    tid = tl.arange(0, 256)
+    wave = tid >> 6
+    lane = tid & 63
+    sidx = tl.arange(0, 8)
+    if M == 1:
+        qi = tl.arange(0, 512)
+        tl.store(tle.gpu.local_ptr(q_cache, (qi,), qi.shape), tl.load(Q + qi))
+        tl.store(tle.gpu.local_ptr(s_cache, (sidx,), sidx.shape), tl.load((Q + 512).to(tl.pointer_type(tl.float32)) + sidx) if PACKED else tl.load(S + sidx))
+    else:
+        for m in tl.range(M, num_stages=1, loop_unroll_factor=1):
+            for half in tl.static_range(2):
+                qi = tid + half * 256
+                tl.store(tle.gpu.local_ptr(q_cache, (m * 512 + qi,), (256,)), tl.load(Q + m * (576 if PACKED else 512) + qi))
+            tl.store(tle.gpu.local_ptr(s_cache, (m * 8 + sidx,), (8,)), tl.load((Q + m * 576 + 512).to(tl.pointer_type(tl.float32)) + sidx) if PACKED else tl.load(S + m * 8 + sidx))
+    tl.debug_barrier()
+
+    ld_r = wave * 16 + (lane >> 2)
+    ld_s = lane & 3
+    src_mma = ((lane & 15) << 2) | (lane >> 4)
+    k_grp = lane >> 4
+    out_tok = (lane >> 2) & 3
+    out_r_loc = wave * 16 + (((lane >> 4) << 2) | (lane & 3))
+    tok_c = tl.minimum(out_tok, M - 1)
+    words = tl.arange(0, 4)
+    raw = tl.multiple_of(W.to(tl.pointer_type(tl.uint8)), 128).to(tl.pointer_type(tl.uint32))
+    pid = tl.program_id(0)
+
+    best = tl.full((256,), -float('inf'), tl.float32)
+    best_idx = tl.full((256,), N, tl.int32)
+
+    TILES: tl.constexpr = (N + 63) // 64
+    for tile in tl.range(pid, TILES, GRID, num_stages=1, loop_unroll_factor=1):
+        row_base = tile * 64
+        r_ld = row_base + ld_r
+        r_out = row_base + out_r_loc
+        v_ld = tl.full(r_ld.shape, True, tl.int1)
+        v_out = tl.full(r_out.shape, True, tl.int1)
+
+        acc = tl.zeros((256,), tl.float32)
+        for blk in tl.range(8, num_stages=1, loop_unroll_factor=1):
+            wb_ld = r_ld * 8 + blk
+            wb_out = r_out * 8 + blk
+            if PANEL16:
+                sb = (((row_base//16 + wave)*8 + blk)*16 + (r_out&15))
+                d = tl.load((raw + D // 4).to(tl.pointer_type(tl.float16)) + sb, v_out, other=0).to(tl.float32)
+            else:
+                sb = wb_out
+                bits = tl.load(raw + D // 4 + wb_out // 2, v_out, other=0)
+                d = (bits >> ((wb_out & 1) * 16)).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+            df = d * tl.load(tle.gpu.local_ptr(s_cache, (tok_c * 8 + blk,), (256,)))
+
+            if PANEL16:
+                qh0, qh1, qh2, qh3 = _decode_pipeline_head_panel_load(raw + QH//4, row_base + wave*16, blk, lane, v_out, 8, 4)
+            else:
+                qh_p16 = tl.multiple_of(raw + QH // 4 + wb_ld[:, None] * 16 + (ld_s * 4)[:, None], (16, 16)) + words[None, :]
+                qh_vec = tl.load(tl.max_contiguous(qh_p16, (1, 4)), v_ld[:, None], other=0)
+                qh0, qh1, qh2, qh3 = bsm_transpose_4x4(qh_vec, lane, ld_s, src_mma)
+            for h in tl.range(2, num_stages=1, loop_unroll_factor=1):
+                hi_a = tl.where(h == 0, qh0, qh2)
+                hi_b = tl.where(h == 0, qh1, qh3)
+
+                if PANEL16:
+                    ql0, ql1, ql2, ql3 = _decode_pipeline_head_panel_load(raw + QL//4, row_base + wave*16, blk*2+h, lane, v_out, 16, 4)
+                else:
+                    ql_p = tl.multiple_of(raw + QL // 4 + wb_ld[:, None] * 32 + (h * 16 + ld_s * 4)[:, None], (16, 16)) + words[None, :]
+                    ql_vec = tl.load(tl.max_contiguous(ql_p, (1, 4)), v_ld[:, None], other=0)
+                    ql0, ql1, ql2, ql3 = bsm_transpose_4x4(ql_vec, lane, ld_s, src_mma)
+
+                sc_lo = tl.load(raw + SC // 4 + sb * 4 + h * 2 + 0, v_out, other=0)
+                sc_hi = tl.load(raw + SC // 4 + sb * 4 + h * 2 + 1, v_out, other=0)
+
+
+                xb = tok_c * 512 + blk * 64 + h * 32 + k_grp
+                for g8 in tl.range(8, num_stages=1, loop_unroll_factor=1):
+                    ql_w = ql0 if (g8 % 4 == 0) else (ql1 if (g8 % 4 == 1) else (ql2 if (g8 % 4 == 2) else ql3))
+                    hi_w = hi_a if (g8 % 2 == 0) else hi_b
+                    nib = (ql_w >> ((g8 // 4) * 4)) & 0x0f0f0f0f
+                    hcode = (hi_w >> ((g8 // 2) * 2)) & 0x03030303
+                    if PANEL16:
+                        # BYTEPERM table [0xe0,0xf0,0x00,0x10] gives 16*h-32.
+                        # The low nibble is zero, so OR adds the QL nibble.
+                        hbits = _flagmega_iq4_byte_select(tl.full((), 0x1000f0e0, tl.int32), tl.full((), 0, tl.int32), hcode.to(tl.int32)).to(tl.uint32)
+                        qa = (nib | hbits).to(tl.int32)
+                    else:
+                        qa = q6_signed(nib | (hcode << 4))
+                    xv = tl.load(tle.gpu.local_ptr(q_cache, (xb + g8 * 4,), (256,)))
+                    dot = _flagmega_mma_i8x16(qa, xv, lane)
+                    sc_w = sc_lo if g8 < 4 else sc_hi
+                    sc = (sc_w >> ((g8 % 4) * 8)).to(tl.int8).to(tl.float32)
+                    acc += dot.to(tl.float32) * (df * sc)
+
+        if LOGITS:
+            tl.store(Y + out_tok * N + r_out, acc, v_out & (out_tok < M))
+        take = v_out & ((acc > best) | ((acc == best) & (best_idx == N))) if PANEL16 else v_out & ((acc > best) | ((acc == best) & (r_out < best_idx)))
+        best = tl.where(take, acc, best)
+        # A lane visits rows in increasing order, so panel16 keeps the first tie.
+        best_idx = tl.where(take, tile if PANEL16 else r_out, best_idx)
+    if PANEL16:
+        best_idx = tl.where(best_idx == N, N, best_idx * 64 + out_r_loc)
+
+    # 1-barrier LDS reduction over the 64 rows per token (256 lanes = 4 tokens x 64 rows!)
+    slot = out_r_loc
+    tl.store(tle.gpu.local_ptr(red_v, (slot,), (256,)), best, out_tok==0)
+    tl.store(tle.gpu.local_ptr(red_i, (slot,), (256,)), best_idx, out_tok==0)
+    tl.debug_barrier()
+    # Wave 0..3 each reduces 1 token across 64 lanes using 6 bperms!
+    my_tok = wave
+    rv = tl.load(tle.gpu.local_ptr(red_v, (lane,), (256,)))
+    ri = tl.load(tle.gpu.local_ptr(red_i, (lane,), (256,)))
+    for step_s in tl.static_range(6):
+        pv = _flagmega_wave_bperm(lane ^ (32 >> step_s), rv.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        pi = _flagmega_wave_bperm(lane ^ (32 >> step_s), ri)
+        win = (pv > rv) | ((pv == rv) & (pi < ri))
+        rv = tl.where(win, pv, rv)
+        ri = tl.where(win, pi, ri)
+    out_ok = (lane == 0) & (my_tok < M)
+    tl.store(V + my_tok * GRID + pid, rv, out_ok)
+    tl.store(I + my_tok * GRID + pid, ri, out_ok)

@@ -1,0 +1,42 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_shift_conv_ring_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_shift_conv_ring_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    lane = pid * 256 + tl.arange(0, 256)
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    base_slot = tl.load({{ o.committed_slot }})
+    active = (lane < {{ a.width }}) & (layer >= 0) & (layer < {{ a.layers }})
+    base = (layer.to(tl.int64) * {{ a.width }} + lane) * {{ a.taps - 1 }}
+    stride: tl.constexpr = {{ a.layers * a.width * (a.taps - 1) }}
+    src = base + (base_slot % {{ a.slots }}).to(tl.int64) * stride
+{% for tap in range(a.taps) %}
+    w{{ tap }} = tl.load({{ o.weight }} + lane * {{ a.taps }} + {{ tap }}, active, other=0.)
+{% if tap < a.taps - 1 %}
+    h{{ tap }} = tl.load({{ o.state }} + src + {{ tap }}, active, other=0.)
+{% endif %}
+{% endfor %}
+    for row in tl.static_range({{ a.rows }}):
+        next_slot = (base_slot + row + 1) % {{ a.slots }}
+        dst = base + next_slot.to(tl.int64) * stride
+        x = tl.load({{ o.x }} + row * {{ a.columns }} + lane, lane < {{ a.width }}, other=0.)
+        acc = tl.full((256,), 0., tl.float32)
+{% for tap in range(a.taps - 1) %}
+        acc += h{{ tap }} * w{{ tap }}
+{% endfor %}
+        y = acc + x * w{{ a.taps - 1 }}
+{% for tap in range(a.taps - 2) %}
+        h{{ tap }} = h{{ tap + 1 }}
+        tl.store({{ o.state }} + dst + {{ tap }}, h{{ tap }}, active)
+{% endfor %}
+        h{{ a.taps - 2 }} = x
+        tl.store({{ o.state }} + dst + {{ a.taps - 2 }}, x, active)
+        tl.store({{ o.result_0 }} + row * {{ a.width }} + lane, y * tl.div_rn(1., 1. + tl.exp(-y)), lane < {{ a.width }})
+
+{% endfor %}

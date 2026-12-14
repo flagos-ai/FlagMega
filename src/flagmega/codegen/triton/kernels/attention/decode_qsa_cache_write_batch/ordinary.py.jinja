@@ -1,0 +1,56 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_qsa_cache_write_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+@triton.jit
+def _flagmega_qsa_cache_batch_rope(x, lane, pos, rotary: tl.constexpr, coefficient: tl.constexpr):
+    j = tl.where(lane < rotary, tl.where(lane < rotary // 2, lane + rotary // 2, lane - rotary // 2), lane)
+    partner = tl.gather(x, j, 0)
+    angle = tl.exp(coefficient * (lane % (rotary // 2)).to(tl.float32)) * pos.to(tl.float32)
+    y = x * tl.cos(angle) + partner * tl.sin(angle) * tl.where(lane < rotary // 2, -1., 1.)
+    return tl.where(lane < rotary, y, x)
+
+{% for call in render_calls if call.family == "decode_qsa_cache_write_batch" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    if pid == 0:
+        lane = tl.arange(0, {{ a.index_block }})
+        base = layer.to(tl.int64) * {{ a.capacity * a.index_width }}
+        for row in tl.static_range({{ a.rows }}):
+            pos = tl.load({{ o.positions }} + row)
+            if (layer >= 0) & (layer < {{ a.layers }}) & (pos >= 0) & (pos < {{ a.capacity }}):
+                dst = tl.load({{ o.pages }} + pos // {{ a.page_size }}) * {{ a.page_size }} + pos % {{ a.page_size }}
+                x = tl.load({{ o.raw }} + row * {{ a.index_width }} + lane, lane < {{ a.index_width }}, other=0.).to(tl.float16).to(tl.float32)
+                tl.store({{ o.index_state_0 }} + base + dst * {{ a.index_width }} + lane, x, lane < {{ a.index_width }})
+                if pos % 4 == 3:
+                    offset = base + (dst - 3) * {{ a.index_width }} + lane
+                    p0 = tl.load({{ o.index_state_0 }} + offset, lane < {{ a.index_width }}, other=0.).to(tl.float32)
+                    p1 = tl.load({{ o.index_state_0 }} + offset + {{ a.index_width }}, lane < {{ a.index_width }}, other=0.).to(tl.float32)
+                    p2 = tl.load({{ o.index_state_0 }} + offset + {{ 2 * a.index_width }}, lane < {{ a.index_width }}, other=0.).to(tl.float32)
+                    pooled = ((p0 + p1) + (p2 + x)) * .25
+                    gamma = tl.load({{ o.index_key_norm }} + lane, lane < {{ a.index_width }}, other=0.)
+                    norm = (pooled * tl.rsqrt(tl.sum(pooled * pooled, 0) / {{ a.index_width }} + 1.0e-6)) * gamma
+                    y = _flagmega_qsa_cache_batch_rope(norm, lane, pos - 3, {{ a.rotary }}, {{ a.theta_coefficient }})
+                    tl.store({{ o.index_state_1 }} + offset, y, lane < {{ a.index_width }})
+    else:
+        row = (pid - 1) // {{ a.kv_heads }}
+        h = (pid - 1) % {{ a.kv_heads }}
+        pos = tl.load({{ o.positions }} + row)
+        if (layer >= 0) & (layer < {{ a.layers }}) & (pos >= 0) & (pos < {{ a.capacity }}):
+            lane = tl.arange(0, {{ a.block }})
+            offset = (row * {{ a.kv_heads }} + h) * {{ a.width }} + lane
+            x = tl.load({{ o.key }} + offset, lane < {{ a.width }}, other=0.)
+            gamma = tl.load({{ o.key_norm }} + lane, lane < {{ a.width }}, other=0.)
+            norm = (x * tl.rsqrt(tl.sum(x*x, 0) / {{ a.width }} + {{ a.epsilon }})) * gamma
+            y = _flagmega_qsa_cache_batch_rope(norm, lane, pos, {{ a.rotary }}, {{ a.theta_coefficient }})
+            v = tl.load({{ o.value }} + offset, lane < {{ a.width }}, other=0.)
+            dst = tl.load({{ o.pages }} + pos // {{ a.page_size }}) * {{ a.page_size }} + pos % {{ a.page_size }}
+            cache = ((layer.to(tl.int64) * {{ a.capacity }} + dst) * {{ a.kv_heads }} + h) * {{ a.width }} + lane
+            tl.store({{ o.kv_state_0 }} + cache, y, lane < {{ a.width }})
+            tl.store({{ o.kv_state_1 }} + cache, v, lane < {{ a.width }})
+{% endfor %}

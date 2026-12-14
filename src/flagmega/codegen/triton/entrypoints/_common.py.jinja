@@ -1,9 +1,56 @@
-{% macro mesh_coordinates() -%}
+{% macro mesh_coordinates(pid='tl.program_id(0)') -%}
 {% if single_owner_cta_tasks | default(false) %}
     _flagmega_task_index = tl.program_id(0).to(tl.int64)
     shard_coord0 = tl.full((), 0, tl.int64)
     shard_index = shard_coord0
     block_index = _flagmega_task_index
+{% elif distributed_entry and platform | default(none) == "metax" and target_architecture | default(none) == "c550" %}
+{# MetaX has no TLE shard_id frontend support. A static block-only mesh is
+   ordinary program-id arithmetic; it needs no distributed hardware primitive.
+   Keep cross-device and cluster meshes outside this lowering's contract. #}
+{% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
+{% set effective_mesh_levels = mesh_levels | default("b" * effective_mesh_rank) %}
+{% do require_codegen(effective_mesh_levels | join("") == "b" * effective_mesh_rank and not (mesh_requires_device_dptr | default(false)), "MetaX program-id coordinates require a single-device block-only mesh.") %}
+{% set task_count = tasks_per_owner | default(1) %}
+{% if task_count > 1 %}
+    _flagmega_task_index = {{ pid }}.to(tl.int64) % {{ task_count }}
+{% endif %}
+{% for axis in range(effective_mesh_rank) %}
+{% set suffix = namespace(stride=task_count) %}
+{% for extent in mesh_hierarchy[axis + 1:] %}
+{% set suffix.stride = suffix.stride * extent %}
+{% endfor %}
+{% if metax_sparse_owner_projection | default(none) %}
+{% if axis == 0 %}
+    shard_coord0 = ({{ metax_sparse_owner_projection.shift }} + {{ pid }}.to(tl.int64)) % {{ mesh_hierarchy[0] }}
+{% else %}
+    shard_coord1 = {{ pid }}.to(tl.int64)
+{% endif %}
+{% elif metax_compact_ordinary_region | default(none) %}
+{% if axis == 0 %}
+    shard_coord0 = ({{ metax_compact_ordinary_region.shift }} + {{ pid }}.to(tl.int64)) % {{ mesh_hierarchy[0] }}
+{% else %}
+    shard_coord1 = {{ pid }}.to(tl.int64)
+{% endif %}
+{% elif logical_owner_formal | default(none) %}
+    shard_coord{{ axis }} = ({{ logical_owner_formal }}.to(tl.int64) // {{ suffix.stride }}) % {{ mesh_hierarchy[axis] }}
+{% elif dynamic_execution | default(false) %}
+    shard_coord{{ axis }} = tl.full((), 0, tl.int64)
+{% else %}
+    shard_coord{{ axis }} = ({{ pid }}.to(tl.int64) // {{ suffix.stride }}) % {{ mesh_hierarchy[axis] }}
+{% endif %}
+{% endfor %}
+{% if effective_mesh_rank == 2 %}
+    shard_y = shard_coord0
+    shard_x = shard_coord1
+{% endif %}
+{% set linear = namespace(expression="0") %}
+{% for axis in range(effective_mesh_rank) %}
+{% set linear.expression = "(" ~ linear.expression ~ " * " ~ mesh_hierarchy[axis] ~ " + shard_coord" ~ axis ~ ")" %}
+{% endfor %}
+    shard_index = {{ linear.expression }}
+    block_index = shard_index * {{ task_count }}{% if task_count > 1 %} + _flagmega_task_index{% endif %}
+
 {% elif distributed_entry %}
 {% set effective_mesh_rank = mesh_rank | default(mesh_hierarchy | length) %}
 {% set effective_mesh_levels = mesh_levels | default("b" * effective_mesh_rank) %}
@@ -78,6 +125,7 @@
 {# All cross-phase values have explicit buffer/workspace ABI storage. Only
    compute phases are device functions; synchronization stays in the caller's
    entry-relative grid scratch scope. No register values cross the barrier. #}
+{% if call.kernel_phase is not defined %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
 {% for phase in phases %}
@@ -86,6 +134,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {{ stage_barrier() }}
 {% endif %}
 {% endfor %}
+{% endif %}
 {%- endmacro %}
 
 {% macro stage_barrier(axis_group_key=none, census=none) -%}
@@ -125,7 +174,7 @@ def {{ call.symbol }}({{ call.signature }}):
    force-inlinable (0.098ms) -- a ~17% win on that operator alone, with the
    two forms measured bitwise-identical in output. #}
 {% if (call.internal_grid_barriers | default(0)) == 0 and not prefer_inline %}
-@triton.jit(noinline=True)
+@triton.jit(noinline={{ (platform | default(none), target_architecture | default(none)) != ("metax", "c550") }})
 {% else %}
 @triton.jit
 {% endif %}

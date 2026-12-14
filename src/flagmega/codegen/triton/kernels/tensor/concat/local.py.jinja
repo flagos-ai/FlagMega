@@ -6,13 +6,29 @@
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
+{% set mesh_programs = call.mesh_programs | default(1) %}
+{% set parallel = mesh_programs > 1 and distributed_entry | default(false) and (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') and not (dynamic_execution | default(false) or logical_owner_formal | default(none) or metax_sparse_owner_projection | default(none) or metax_compact_ordinary_region | default(none)) and tasks_per_owner | default(1) == 1 %}
+{% set c550 = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% set gated = c550 and call.writer_active != 'True' %}
+{% if call.entries %}
+{% if parallel %}
+    # A clustered entry may launch more CTAs than this leaf's static mesh.
+    if tl.program_id(0) < {{ mesh_programs }}:
+{% elif gated %}
+    if {{ call.writer_active }}:
+{% endif %}
+{% filter indent(4 if parallel or gated else 0, true) %}
 {% for input in call.entries %}
-    for _fm_start in tl.range(0, {{ input.capacity }}, {{ call.tile }}):
+    for _fm_start in tl.range({{ 'tl.program_id(0) * ' ~ call.tile if parallel else 0 }}, {{ input.capacity }}, {{ call.tile * (mesh_programs if parallel else 1) }}):
         _fm_offsets = _fm_start + tl.arange(0, {{ call.tile }})
         _fm_mask = (_fm_offsets < {{ input.capacity }}) & ({{ input.active }})
         _fm_value = tl.load({{ input.source }} + ({{ input.input_offset }}), mask=_fm_mask, other=0.0)
-        tl.store({{ call.result }} + ({{ input.output_offset }}), _fm_value, mask=_fm_mask & ({{ call.writer_active }}))
+        tl.store({{ call.result }} + ({{ input.output_offset }}), _fm_value, mask=_fm_mask{% if not c550 and call.writer_active != 'True' %} & ({{ call.writer_active }}){% endif %})
 {% endfor %}
+{% endfilter %}
+{% else %}
+    pass
+{% endif %}
 
 
 {% endif %}

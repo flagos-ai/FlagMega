@@ -1,0 +1,71 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_low_prepare_batch/ordinary platform=generic
+{% include "kernels/_shared/_ggml_native.py.jinja" %}
+{% if 'producer-prepare' not in shared_includes %}
+{% do shared_includes.append('producer-prepare') %}
+@triton.jit
+def _flagmega_producer_prepare(x, group: tl.constexpr, cuda_round: tl.constexpr):
+    amax = tl.max(tl.abs(x), 1)
+    if group == 32:
+        d = tl.div_rn(amax, 127.)
+        scale = d.to(tl.float16).to(tl.float32)
+        if cuda_round:
+            z = tl.div_rn(x, tl.where(d == 0., 1., d)[:, None])
+            mag = tl.abs(z)
+            lo = tl.floor(mag)
+            rounded = lo + ((mag - lo) >= 0.5).to(tl.float32)
+            q = tl.where(d[:, None] == 0., 0., tl.where(z < 0., -rounded, rounded))
+        else:
+            inv = tl.div_rn(127., tl.where(amax == 0., 1., amax))
+            q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    else:
+        lane = tl.arange(0, group)
+        best = tl.min(tl.where(tl.abs(x) == amax[:, None], lane[None, :], group), 1)
+        signed = tl.sum(tl.where(lane[None, :] == best[:, None], x, 0.), 1)
+        inv = tl.div_rn(-127., tl.where(amax == 0., 1., signed))
+        scale = tl.where(amax == 0., 0., tl.div_rn(1., inv))
+        q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    return q, scale
+
+@triton.jit
+def _flagmega_store_prepared(x, result, row, first, width: tl.constexpr, tile: tl.constexpr,
+                             group: tl.constexpr, packed: tl.constexpr, cuda_round: tl.constexpr):
+    q, scale = _flagmega_producer_prepare(tl.reshape(x, (tile // group, group)), group, cuda_round)
+    lane = first + tl.arange(0, tile)
+    if packed:
+        stride: tl.constexpr = width + width // (16 if group == 32 else 8)
+        ptr = result.to(tl.pointer_type(tl.uint8)) + row * stride
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + lane, tl.reshape(q, (tile,)).to(tl.int8), lane < width)
+        indices = first // group + tl.arange(0, tile // group)
+        if group == 32:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float16)) + indices, scale.to(tl.float16), indices < width // 32)
+        else:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float32)) + indices, scale, indices < width // 256)
+            blocks = first // 32 + tl.arange(0, tile // 32)
+            sums = tl.sum(tl.reshape(q.to(tl.int32), (tile // 32, 32)), 1)
+            tl.store((ptr + width + width // 16).to(tl.pointer_type(tl.int16)) + blocks, sums.to(tl.int16), blocks < width // 32)
+    else:
+        tl.store(result + row * width + lane, tl.reshape(q * scale[:, None], (tile,)), lane < width)
+{% endif %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_low_prepare_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    lane = tl.arange(0, {{ a.block }})
+    x = tl.load({{ o.x }} + pid * {{ a.rank + a.streams }} + lane, lane < {{ a.rank }}, other=0.) * .25
+    activated = x * tl.sigmoid(x)
+    _flagmega_store_prepared(activated, {{ o.result_0 if a.streams else o.result }}, pid, 0, {{ a.rank }},
+                             {{ a.block }}, {{ a.group }}, {{ (a.compact_q8_elements | default(0) or a.compact_q8k_elements | default(0)) > 0 }},
+                             {{ a.compact_q8_cuda_round | default(false) }})
+{% if a.streams %}
+    i = tl.arange(0, {{ a.stream_block }})
+    y = tl.load({{ o.x }} + pid * {{ a.rank + a.streams }} + {{ a.rank }} + i, i < {{ a.streams }}, other=0.) * .25
+    tl.store({{ o.result_1 }} + pid * {{ a.streams }} + i, 2. * tl.sigmoid(y), i < {{ a.streams }})
+{% endif %}
+
+{% endfor %}

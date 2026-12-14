@@ -1,10 +1,20 @@
-{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% if render_calls | selectattr("metax_prepare_to", "defined") | list %}
+{% include "kernels/_shared/_ggml_native.py.jinja" %}
+{% endif %}
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}{% import "entrypoints/_common.py.jinja" as entry with context %}
 {% for call in render_calls %}
 {% if call.family == "elementwise" and call.variant == elementwise_variant %}
 {{ entry.kernel_decorator(call) }}
-def {{ call.symbol }}({{ call.signature }}):
+def {{ call.symbol }}({{ call.signature }}{% if call.metax_reg_in | default(false) %}, _fm_live_value{% endif %}):
 {{ entry.mesh_coordinates() }}
-{% if call.task_launch_recipe | default(none) %}
+{% if call.compact_rhs_lanes | default(0) %}
+    compact_rhs = tl.load({{ call.rhs }} + tl.arange(0, {{ call.compact_rhs_lanes }}))
+{% endif %}
+{% if call.metax_reg_out | default(false) %}
+    if True:
+        local_start = 0
+{% elif call.task_launch_recipe | default(none) %}
 {% if call.task_launch_recipe.program_kind == 'persistent' %}
     for local_start in tl.range(tl.program_id(0) * {{ call.tile }}, {{ call.local_capacity }}, tl.num_programs(0) * {{ call.tile }}):
 {% else %}
@@ -17,7 +27,11 @@ def {{ call.symbol }}({{ call.signature }}):
         local_mask = (
             (local_offsets < {{ call.local_capacity }}) & ({{ call.active }})
         )
-{% if call.lhs_scalar_type | default(none) %}
+{% if call.metax_reg_in | default(false) %}
+        lhs_value = _fm_live_value
+{% elif call.get('metax_nextn_projection_schedule_ple_copy', [''])[0] == 'broadcast' %}
+        lhs_value = tl.load({{ call.metax_nextn_projection_schedule_ple_copy[1] }} + ({{ call.lhs_offset }}) // 2048, mask=local_mask, other=0.)
+{% elif call.lhs_scalar_type | default(none) %}
         lhs_value = tl.cast({{ call.lhs }}, {{ call.lhs_scalar_type }})
 {% else %}
         lhs_value = tl.load(
@@ -27,7 +41,14 @@ def {{ call.symbol }}({{ call.signature }}):
         )
 {% endif %}
 {% if call.variant in ("add", "mul", "div") %}
-{% if call.rhs_scalar_type | default(none) %}
+{% if call.compact_rhs_lanes | default(0) %}
+        rhs_value = tl.gather(compact_rhs, tl.where(local_mask, {{ call.rhs_offset }}, 0).to(tl.int32), axis=0)
+{% elif call.get('metax_nextn_projection_schedule_ple_copy', [''])[0] == 'concat' %}
+        _copy_offset = {{ call.rhs_offset }}
+        _copy_row = _copy_offset // 8192
+        _copy_src = tl.where(_copy_row == 0, ({{ call.metax_nextn_projection_schedule_ple_copy[1] }}).to(tl.uint64), tl.where(_copy_row == 1, ({{ call.metax_nextn_projection_schedule_ple_copy[2] }}).to(tl.uint64), ({{ call.metax_nextn_projection_schedule_ple_copy[3] }}).to(tl.uint64))).to(tl.pointer_type(tl.float32))
+        rhs_value = tl.load(_copy_src + _copy_offset % 8192, mask=local_mask, other=0.)
+{% elif call.rhs_scalar_type | default(none) %}
         rhs_value = tl.cast({{ call.rhs }}, {{ call.rhs_scalar_type }})
 {% else %}
         rhs_value = tl.load(
@@ -40,6 +61,17 @@ def {{ call.symbol }}({{ call.signature }}):
 {% for line in call.fusion_lines %}
         {{ line }}
 {% endfor %}
+{% if call.metax_prepare_to | default(false) %}
+        group_value = tl.reshape(({{ call.fusion_value }}).to(tl.float32), ({{ call.tile // 32 }}, 32))
+        group_max = tl.max(tl.abs(group_value), 1)
+        group_scale = tl.div_rn(group_max, 127.).to(tl.float16).to(tl.float32)
+        group_inv = tl.div_rn(127., tl.where(group_max == 0., 1., group_max))
+        group_q = tl.minimum(_flagmega_ggml_round_even(group_value * group_inv[:,None]), 127.)
+        tl.store({{ call.metax_prepare_to }} + (({{ call.result_offset }}) + tl.zeros_like(local_offsets)),
+                 tl.reshape(group_q * group_scale[:,None], ({{ call.tile }},)), mask=local_mask)
+{% elif call.metax_reg_out | default(false) %}
+        return (lhs_value + rhs_value).to(tl.float32)
+{% else %}
         tl.store(
             {{ call.result }} + (({{ call.result_offset }}) + tl.zeros_like(local_offsets)),
 {% if call.fusion_lines %}
@@ -63,6 +95,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endif %}
             mask=local_mask,
         )
+{% endif %}
 
 
 {% endif %}

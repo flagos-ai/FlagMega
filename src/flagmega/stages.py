@@ -110,6 +110,12 @@ class Stage:
             provenance=result.provenance +
             (ProvenanceRecord(self.output_stage, parent_hash, f"flagmega.stage:{self.name}"), ),
         )
+        if self.output_stage == "bufferized_tir":
+            # A target may refine launch boundaries only after its physical
+            # buffer, synchronization and ordinary program plans are complete.
+            finalize = getattr(target, "finalize_bufferized_module", None)
+            if finalize is not None:
+                result = finalize(result)
         verify_module(result, expected_stage=self.output_stage)
         target.verify(result)
         if require_adapter_free and self.adapter_checkpoint is not None:
@@ -696,7 +702,10 @@ register_stage(
     Stage("freeze-constants", "constant_parameters_lifted", "frozen_constants", _freeze_constants,
           compatible_input_stages=frozenset({"canonical_constants"})))
 def _fuse_distributed_ops(module, target):
-    module = fuse_distributed_ops(module, fusion_rules=target.pre_post_ops_rules())
+    module = fuse_distributed_ops(
+        module, fusion_rules=target.pre_post_ops_rules(),
+        fuse_partial_norm_apply=getattr(target, "fuse_partial_norm_apply", True),
+    )
     if getattr(target, "ordinary_decode", False):
         module = fuse_sm120_norm_q8(module)
     return module

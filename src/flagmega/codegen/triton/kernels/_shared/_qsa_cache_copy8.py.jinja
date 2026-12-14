@@ -1,0 +1,5 @@
+from triton.language import core as _qsa_copy_core
+@_qsa_copy_core.extern
+def _qsa_copy_copy8(src, dst, _semantic=None):
+    return _qsa_copy_core.extern_elementwise('flagmega_iq4_byteperm', '', [src, dst],
+        {(tl.int64, tl.int64): ('flagmega_qsa_copy8', tl.int32)}, is_pure=False, _semantic=_semantic)

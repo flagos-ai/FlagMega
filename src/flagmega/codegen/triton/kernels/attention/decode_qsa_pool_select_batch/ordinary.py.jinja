@@ -1,0 +1,24 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_qsa_pool_select_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_qsa_pool_select_batch" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    i=tl.arange(0,{{ a.block }})
+    n=(tl.load({{ o.positions }} + pid)+1)//{{ a.pool_size }}
+    if n<={{ a.budget_pools }}:
+        tl.store({{ o.result }} + pid * {{ a.width }} + i,i<n,i<{{ a.width }})
+    else:
+        s=tl.load({{ o.x }} + pid * {{ a.width }} + i,(i<n)&(i<{{ a.width }}),-1.)
+        key=(s.to(tl.uint32,bitcast=True).to(tl.uint64)<<32)|(0xffffffff-i.to(tl.uint64))
+        key=tl.where((i<n)&(i<{{ a.width }}),key,0)
+        ranked=tl.sort(key,descending=True)
+        threshold=tl.min(tl.where(i<{{ a.budget_pools }},ranked,tl.full((),0xffffffffffffffff,tl.uint64)),0)
+        tl.store({{ o.result }} + pid * {{ a.width }} + i,(i<n)&(key>=threshold),i<{{ a.width }})
+
+{% endfor %}

@@ -196,6 +196,10 @@ def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_pat
         return Prepared()
 
     monkeypatch.setattr(runtime_module, "prepare_jit_kernel", prepare)
+    # This CPU test exercises runtime propagation, not discovery of the
+    # NVIDIA Triton backend (which is absent in single-backend MACA builds).
+    monkeypatch.setattr(runtime_module, "compilation_options",
+                        lambda contract, _target, **_: {"num_warps": contract.compute_num_warps})
     monkeypatch.setattr(runtime, "_validate_external_arguments", lambda args: None)
     runtime._pool_values = {str(v["name"]): object() for v in runtime.runtime_binding["pools"]}
     runtime._mark_loaded("cpu")

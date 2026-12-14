@@ -35,6 +35,7 @@ from flagmega.targets.iluvatar_bi_v150 import (
 from flagmega.targets.nvidia_sm89 import NvidiaSm89Target
 from flagmega.targets.amd_gfx1100 import AmdGfx1100Target
 from flagmega.targets.amd_gfx1201 import AmdGfx1201Target
+from flagmega.targets.metax_c550 import MetaxC550Capability, MetaxC550Machine, MetaxC550Target
 
 register_target(NvidiaSm90Target())
 register_target(NvidiaSm120Target())
@@ -42,6 +43,7 @@ register_target(IluvatarBiV150Target())
 register_target(NvidiaSm89Target())
 register_target(AmdGfx1100Target())
 register_target(AmdGfx1201Target())
+register_target(MetaxC550Target())
 
 __all__ = [
     "DEVICE_TOPOLOGY_SCHEMA",
@@ -58,6 +60,9 @@ __all__ = [
     "detect_device_topology_for_target",
     "resolve_device_topology",
     "topology_preset_names",
+    "MetaxC550Capability",
+    "MetaxC550Machine",
+    "MetaxC550Target",
     "IluvatarBiV150Capability",
     "IluvatarBiV150Machine",
     "IluvatarBiV150Target",

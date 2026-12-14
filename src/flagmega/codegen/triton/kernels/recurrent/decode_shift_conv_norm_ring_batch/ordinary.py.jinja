@@ -1,0 +1,100 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_shift_conv_norm_ring_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_shift_conv_norm_ring_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% set row_parallel = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') and a.head_rows | default(false) and a.rows == 3 and a.slots == 4 and a.taps == 4 and a.head_width == 128 and a.layers * a.width * (a.taps - 1) * a.slots <= 2147483648 %}
+{% if row_parallel %}
+    row = tl.program_id(0) // {{ a.width // a.head_width }}
+    pid = tl.program_id(0) % {{ a.width // a.head_width }}
+    i = tl.arange(0, 128)
+    lane = pid * 128 + i
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    base_slot = tl.load({{ o.committed_slot }})
+    active = (i < 128) & (lane < {{ a.width }}) & (layer >= 0) & (layer < {{ a.layers }})
+    base = (layer.to(tl.int32) * {{ a.width }} + lane) * 3
+    stride: tl.constexpr = {{ a.layers * a.width * 3 }}
+    src = base + (base_slot % 4).to(tl.int32) * stride
+{% for tap in range(4) %}
+    w{{ tap }} = tl.load({{ o.weight }} + lane * 4 + {{ tap }}, active, other=0.)
+{% if tap < 3 %}
+    history{{ tap }} = tl.load({{ o.state }} + src + {{ tap }}, active, other=0.)
+{% endif %}
+{% endfor %}
+    # x and the committed slot are immutable across these speculative rows.
+    next_slot = (base_slot + row + 1) % 4
+    xptr = {{ o.x }}
+{% for tap in range(3) %}
+    h{{ tap }} = tl.load(xptr + (row + {{ tap }} - 3) * {{ a.columns }} + lane, (row + {{ tap }} >= 3) & (lane < {{ a.width }}), other=0.)
+{% for past in range(tap,3) %}
+    h{{ tap }} = tl.where(row == {{ past - tap }}, history{{ past }}, h{{ tap }})
+{% endfor %}
+{% endfor %}
+    dst = base + next_slot.to(tl.int32) * stride
+    x = tl.load(xptr + row * {{ a.columns }} + lane, lane < {{ a.width }}, other=0.)
+    acc = tl.full((128,), 0., tl.float32)
+    acc += h0 * w0
+    acc += h1 * w1
+    acc += h2 * w2
+    y = acc + x * w3
+    tl.store({{ o.state }} + dst + 0, h1, active)
+    tl.store({{ o.state }} + dst + 1, h2, active)
+    tl.store({{ o.state }} + dst + 2, x, active)
+    conv = y * tl.div_rn(1., 1. + tl.exp(-y))
+    tl.store({{ o.result_0 }} + row * {{ a.width }} + lane, conv, i < 128)
+    if pid < {{ a.heads }}:
+        ratio = tl.rsqrt(tl.sum(conv * conv, 0) / 128 + ({{ a.epsilon }} / 128))
+        norm = (conv * ratio) * {{ 1.0 / (128 ** 0.5) }}
+        tl.store({{ o.result_1 }} + row * {{ a.heads * 128 }} + lane, norm, i < 128)
+{% else %}
+    pid = tl.program_id(0)
+    i = tl.arange(0, {{ a.block }})
+    lane = pid * {{ a.head_width }} + i
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    base_slot = tl.load({{ o.committed_slot }})
+    active = (i < {{ a.head_width }}) & (lane < {{ a.width }}) & (layer >= 0) & (layer < {{ a.layers }})
+    base = (layer.to(tl.int64) * {{ a.width }} + lane) * {{ a.taps - 1 }}
+    stride: tl.constexpr = {{ a.layers * a.width * (a.taps - 1) }}
+    src = base + (base_slot % {{ a.slots }}).to(tl.int64) * stride
+{% for tap in range(a.taps) %}
+    w{{ tap }} = tl.load({{ o.weight }} + lane * {{ a.taps }} + {{ tap }}, active, other=0.)
+{% if tap < a.taps - 1 %}
+    h{{ tap }} = tl.load({{ o.state }} + src + {{ tap }}, active, other=0.)
+{% endif %}
+{% endfor %}
+    next_slot = (base_slot + 1) % {{ a.slots }}
+    for row in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+        dst = base + next_slot.to(tl.int64) * stride
+        x = tl.load({{ o.x }} + row * {{ a.columns }} + lane, lane < {{ a.width }}, other=0.)
+        acc = tl.full(({{ a.block }},), 0., tl.float32)
+{% for tap in range(a.taps - 1) %}
+        acc += h{{ tap }} * w{{ tap }}
+{% endfor %}
+        y = acc + x * w{{ a.taps - 1 }}
+{% if a.taps > 2 %}
+{{ '        ' }}{% for tap in range(a.taps - 1) %}h{{ tap }}, {% endfor %}= {% for tap in range(1, a.taps - 1) %}h{{ tap }}, {% endfor %}x,
+
+{% else %}
+        h0 = x
+{% endif %}
+{% for tap in range(a.taps - 1) %}
+        tl.store({{ o.state }} + dst + {{ tap }}, h{{ tap }}, active)
+{% endfor %}
+        conv = y * tl.div_rn(1., 1. + tl.exp(-y))
+        tl.store({{ o.result_0 }} + row * {{ a.width }} + lane, conv, i < {{ a.head_width }})
+        next_slot = tl.where(next_slot == {{ a.slots - 1 }}, 0, next_slot + 1)
+    if pid < {{ a.heads }}:
+        tl.debug_barrier()
+        for row in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+            conv = tl.load({{ o.result_0 }} + row * {{ a.width }} + lane, i < {{ a.head_width }}, other=0.)
+            ratio = tl.rsqrt(tl.sum(conv * conv, 0) / {{ a.head_width }} + ({{ a.epsilon }} / {{ a.head_width }}))
+            norm = (conv * ratio) * {{ 1.0 / (a.head_width ** 0.5) }}
+            tl.store({{ o.result_1 }} + row * {{ a.heads * a.head_width }} + lane, norm, i < {{ a.head_width }})
+
+{% endif %}
+{% endfor %}

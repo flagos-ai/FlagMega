@@ -102,3 +102,12 @@ def test_qwen4_registry_supports_full_model_decode(model_type):
     spec = importer_registry.resolve({"model_type": model_type}, full_model=True)
     assert spec.name == "qwen4_moe"
     assert "decode-1" in spec.execution_modes
+
+
+def test_native_split_gguf_has_unambiguous_dispatch():
+    spec = importer_registry.resolve(
+        {"model_type": "qwen4_native_gguf", "architectures": ["Qwen4ForCausalLM"]},
+        full_model=True,
+    )
+    assert spec.name == "qwen4exp"
+    assert "decode-1" in spec.execution_modes

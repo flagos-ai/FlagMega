@@ -1,0 +1,87 @@
+{# Dual HC normalization; SPLIT=1/2/4 with grid (12,SPLIT,1). #}
+@triton.jit
+def _decode_dual_vec_ptr(p, N:tl.constexpr):
+    return tl.multiple_of(p,16).to(tl.pointer_type(tl.uint32))+tl.arange(0,N)
+
+@triton.jit
+def _decode_dual_load4(p, N:tl.constexpr):
+    value=tl.load(_decode_dual_vec_ptr(p,N)).to(tl.float32,bitcast=True)
+    e,o=tl.split(tl.reshape(value,(N//4,2,2)))
+    a,c=tl.split(e)
+    b,d=tl.split(o)
+    return a,b,c,d
+
+@triton.jit
+def _decode_dual_store4(p,a,b,c,d,N:tl.constexpr):
+    value=tl.reshape(tl.join(tl.join(a,c),tl.join(b,d)),(N,)).to(tl.uint32,bitcast=True)
+    tl.store(_decode_dual_vec_ptr(p,N),value)
+
+@triton.jit
+def _decode_dual_p10_new(X,S,inject, N:tl.constexpr):
+    a,b,c,d=_decode_dual_load4(X,N)
+    u,v,w,z=_decode_dual_load4(S,N)
+    return a+_flagmega_hc_mul(u,inject),b+_flagmega_hc_mul(v,inject),c+_flagmega_hc_mul(w,inject),d+_flagmega_hc_mul(z,inject)
+
+@triton.jit
+def _decode_dual_p10_emit(W,OUT,PREP,Y,pid,first,rr,a,b,c,d,N:tl.constexpr):
+    stream=pid%4
+    token=pid//4
+    ix=tl.arange(0,N//4)
+    w0,w1,w2,w3=_decode_dual_load4(W+stream*2048+first,N)
+    _decode_dual_store4(Y+pid*2048+first,a,b,c,d,N)
+    a=(a*rr)*w0; b=(b*rr)*w1; c=(c*rr)*w2; d=(d*rr)*w3
+    _decode_dual_store4(OUT+pid*2048+first,a,b,c,d,N)
+    am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(tl.abs(a),tl.abs(b)),tl.maximum(tl.abs(c),tl.abs(d))),ix&63,3)
+    d8=_hc_ready_own_norm_div(am,127.,1)
+    q0=_hc_ready_qbyte(a,d8,0.,4,1); q1=_hc_ready_qbyte(b,d8,0.,4,1)
+    q2=_hc_ready_qbyte(c,d8,0.,4,1); q3=_hc_ready_qbyte(d,d8,0.,4,1)
+    dst=PREP+token*8704
+    tl.store((dst+stream*2048).to(tl.pointer_type(tl.uint32))+(first>>2)+ix,q0|(q1<<8)|(q2<<16)|(q3<<24))
+    tl.store((dst+8192+stream*128).to(tl.pointer_type(tl.float16))+(first>>5)+(ix>>3),d8.to(tl.float16),(ix&7)==0)
+
+@triton.jit
+def _decode_dual_p10(X,W,S,I,OUT,PREP,Y,SPLIT:tl.constexpr,TREE:tl.constexpr=0):
+    pid=tl.program_id(0)
+    piece=tl.program_id(1)
+    X=X+pid*2048
+    S=S+(pid//4)*2048
+    inj=tl.load(I+pid)
+    a,b,c,d=_decode_dual_p10_new(X,S,inj,1024)
+    e,f,g,h=_decode_dual_p10_new(X+1024,S+1024,inj,1024)
+    ev0=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(c,c)
+    ev1=_flagmega_hc_mul(e,e)+_flagmega_hc_mul(g,g)
+    od0=_flagmega_hc_mul(b,b)+_flagmega_hc_mul(d,d)
+    od1=_flagmega_hc_mul(f,f)+_flagmega_hc_mul(h,h)
+    ss=(ev0+ev1)+(od0+od1)
+    if TREE==1:
+        wave=tl.sum(tl.reshape(ss,(4,64)),1)
+        even,odd=tl.split(tl.reshape(wave,(2,2)))
+        total=tl.sum(even,0)+tl.sum(odd,0)
+    elif TREE==2:
+        wave=tl.sum(tl.reshape(ss,(4,64)),1)
+        total=tl.sum(wave,0)
+    elif TREE==3:
+        # Explicit physical order independent of Triton's 2/4-wave layouts.
+        rridx=tl.arange(0,256)
+        vv=ss
+        for k in tl.static_range(6):
+            vv=vv+_flagmega_hc_bperm_f32((rridx&63)^(32>>k),vv)
+        w0=tl.sum(tl.where(rridx==0,vv,0.),0)
+        w1=tl.sum(tl.where(rridx==64,vv,0.),0)
+        w2=tl.sum(tl.where(rridx==128,vv,0.),0)
+        w3=tl.sum(tl.where(rridx==192,vv,0.),0)
+        total=(w0+w2)+(w1+w3)
+    else:
+        total=tl.sum(ss,0)
+    rr=_hc_ready_native_rsqrt(total*.00048828125+1e-6)
+    if SPLIT==1:
+        _decode_dual_p10_emit(W,OUT,PREP,Y,pid,0,rr,a,b,c,d,1024)
+        _decode_dual_p10_emit(W,OUT,PREP,Y,pid,1024,rr,e,f,g,h,1024)
+    elif SPLIT==2:
+        islo=piece==0
+        _decode_dual_p10_emit(W,OUT,PREP,Y,pid,piece*1024,rr,tl.where(islo,a,e),tl.where(islo,b,f),tl.where(islo,c,g),tl.where(islo,d,h),1024)
+    else:
+        # Avoid a cross-CTA rendezvous: every CTA reduces the source, but writes only its slice.
+        q=piece*512
+        va,vb,vc,vd=_decode_dual_p10_new(X+q,S+q,inj,512)
+        _decode_dual_p10_emit(W,OUT,PREP,Y,pid,q,rr,va,vb,vc,vd,512)

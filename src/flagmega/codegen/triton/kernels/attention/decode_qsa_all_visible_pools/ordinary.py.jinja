@@ -1,0 +1,14 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_qsa_all_visible_pools/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_qsa_all_visible_pools" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    row = tl.program_id(0)
+    index = tl.arange(0, {{ a.block }})
+    complete = (tl.load({{ o.positions }} + row) + 1) // {{ a.pool_size }}
+    tl.store({{ o.result }} + row * {{ a.pools }} + index, index < complete, index < {{ a.pools }})
+{% endfor %}

@@ -88,7 +88,18 @@ def describe_tir_package(
         raise CodegenError(
             str(error), stage=error.stage, node_id=error.node_id
         ) from error
+    if module.metadata.get('target') == 'metax-c550':
+        from flagmega.targets.metax.options import reject_retired_metadata
+
+        reject_retired_metadata(module.metadata, error=CodegenError)
     verify_buffer_plan(module)
+    codegen_backend = module.metadata.get('codegen_backend', 'triton')
+    if codegen_backend == 'triton-tle' and (module_template_target(module) != ('metax', 'c550')
+                                           or type(module.metadata.get('emit_logits')) is not bool):
+        raise CodegenError('C550 triton-tle IR must bind its output mode before lowering.')
+    if readonly_layout_policy is None and module.metadata.get('metax_readonly_layout'):
+        from flagmega.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
+        readonly_layout_policy = ReadonlyLayoutPolicy(kind='metax_ggml_soa_v1')
     package_plan = require_package_plan(module, "tir_call_graph")
     launch = module.metadata.get("launch_contract")
     if not isinstance(launch, Mapping):
@@ -117,19 +128,170 @@ def describe_tir_package(
     owned_origins = (function_pool_origins(
         bindings, bank_row_strides(module, verify_buffer_plan(module)), entry=module.entry)
         if pool_function_arguments else {})
+    separate_cache_writers = module.metadata.get('metax_separate_cache_writers', False)
+    if type(separate_cache_writers) is not bool or (separate_cache_writers and (
+            module_template_target(module) != ('metax', 'c550')
+            or module.metadata.get('floating_point_contract') != 'strict')):
+        raise CodegenError('Separate cache writers are a strict C550-only recipe option.')
+
+    def kernel_calls(name):
+        calls = bindings[name]["call_abi"]["kernel_calls"]
+        if module_template_target(module) != ('metax', 'c550'):
+            return calls
+        return tuple(
+            {**c, 'metax_separate_cache_writers': True}
+            if separate_cache_writers and c.get('family') == 'gather_reduce_qkv_rope_with_cache'
+            else {**c, 'metax_writer_election': True} if c.get('family') == 'paged_attention_combine'
+            else c for c in calls
+        )
+
     encoded_calls = {
         name: prepare_kernel_calls(
-            bindings[name]["call_abi"]["kernel_calls"],
+            kernel_calls(name),
             function_name=name,
             owned_pool_origins=owned_origins.get(name),
         )
         for name in function_names
     }
-    nvidia_readonly_plan = None
+    platform, architecture = module_template_target(module)
+    metax_ordinary = (platform, architecture) == ('metax', 'c550')
+    metax_soa = None
+    q5_mtile = module.metadata.get('metax_q5_mtile') is True or module.metadata.get('metax_dense_xpose') is True
     if readonly_layout_policy is not None:
+        from flagmega.codegen.readonly_layout_policy import validate_option
+        validate_option(readonly_layout_policy, target=module.metadata['target'],
+                        codegen_backend=codegen_backend, emit_executable=True)
+    if metax_ordinary and triton_trace is not None:
+        raise CodegenError('C550 ordinary codegen does not support native tracing.')
+    nvidia_readonly_plan = None
+    if readonly_layout_policy is not None and metax_ordinary:
+        from flagmega.codegen.triton.layout.metax_readonly_layout import select_ggml_soa
+        calls = tuple(call for group in encoded_calls.values() for call in group)
+        compact_kquant = any(c.get('leaf', {}).get('compact_q8k_elements') for c in calls)
+        exact_order = module.metadata.get('metax_soa_exact') is True
+        exact_formats = module.metadata.get('metax_soa_exact_formats')
+        if module.metadata.get('metax_soa_head_only') is True:
+            exact_formats = ()
+        fast_integer = not exact_order and (compact_kquant or module.metadata.get('metax_soa_fast_q8') is True)
+        if (module.metadata.get('speculative_decode_phase') or module.metadata.get('metax_full_soa') is True
+                or compact_kquant):
+            for call in calls:
+                family, leaf = call['family'], call.get('leaf', {})
+                encoding, width = leaf.get('encoding'), leaf.get('k', 0)
+                batch = leaf.get('batch', 1)
+                if (family.removesuffix('_batch') not in readonly_layout_policy.families
+                        or call.get('second_routed') or width < 256 or width % 256
+                        or leaf.get('load_rounding', 'none') not in ('none', 'bf16')):
+                    continue
+                if (encoding, width, leaf.get('n')) == ('Q6_K', 2048, 248320):
+                    call['supports_metax_soa'] = True
+                    leaf['metax_soa_rows'] = 4
+                    if exact_order:
+                        call['metax_head_reference_order'] = True
+                elif exact_order and exact_formats is not None and encoding not in exact_formats:
+                    continue
+                elif (encoding == 'Q8_0' and leaf.get('compact_q8_integer') and batch <= 8
+                      and (fast_integer or width & (width - 1) == 0)
+                      and (not exact_order or (width, leaf.get('rows_per_cta', 4)) == (8192, 2))):
+                    call.update(supports_metax_soa=True, metax_soa_q8_order=True)
+                    if fast_integer:
+                        call['metax_soa_q8_fast'] = True
+                elif encoding in ('Q5_K', 'Q6_K', 'Q4_K', 'IQ4_XS', 'Q8_0') and (
+                        (batch <= 8 or (q5_mtile
+                          and encoding == 'Q5_K' and width == 4096 and batch in (12, 16)
+                          and leaf.get('compact_q8k_elements'))) and not leaf.get('compact_q8_elements') and leaf.get('row_panels', 1) == 1):
+                    slab = (2048 if batch < 5 and width % 2048 == 0 else 1024 if width % 1024 == 0
+                            else 512 if width % 512 == 0 else 256)
+                    if (not exact_order and encoding in ('Q5_K', 'Q6_K', 'Q4_K', 'IQ4_XS')
+                            and (fast_integer
+                                 or (call.get('metax_prepared_q8') == 'q8_k_signed_max_f32_scale'
+                                     and leaf.get('load_rounding', 'none') == 'none'
+                                     and (1 if batch == 1 else 4 if batch <= 4 else 8) * slab <= 16384))):
+                        call.update(supports_metax_soa=True, metax_soa_fp32=True, metax_soa_integer=True)
+                        if module.metadata.get('metax_soa_pair_k') is True and (width == 256 or width % 512 == 0):
+                            call['metax_soa_pair'] = True
+                    else:
+                        call.update(supports_metax_soa=True, metax_soa_fp32=True)
+        metax_soa = select_ggml_soa(module, calls, readonly_layout_policy)
+        for call in calls:
+            leaf = call.get('leaf', {})
+            if call['family'] in ('decode_hc_down_low_prepare_batch', 'decode_hc_up_collapse_prepare_batch') and (
+                    not call.get('metax_soa_weights') or not leaf.get('owned_input_compact')):
+                raise CodegenError('Owned HC reader requires verified packed activation and SoA weight.')
+            if call['family'] == 'decode_hc_low_up_collapse_prepare_batch' and not call.get('metax_soa_weights'):
+                raise CodegenError('Fused HC low/up requires a verified SoA weight.')
+            if call.get('metax_mma_expert_table') and (not call.get('metax_soa_weights')
+                    or not leaf.get('compact_q8k_elements') or module.metadata.get('metax_soa_mma') is not True):
+                raise CodegenError('Grouped MoE requires a closed compact SoA MMA reader.')
+            if (q5_mtile and call.get('metax_soa_weights')
+                    and call['family'] == 'ggml_matvec_batch' and leaf.get('encoding') == 'Q5_K'
+                    and leaf.get('k') == 4096 and leaf.get('n') == 2048
+                    and leaf.get('compact_q8k_elements') and leaf.get('batch') in (4, 8, 12, 16)):
+                call.update(metax_q5_mtile=True, metax_mma_panels=1, metax_register_capped=True)
+                roots = call.get('metax_soa_reader_roots', ())
+                if (module.metadata.get('metax_soa_panel16') is True and leaf['batch'] in (4, 8)
+                        and len(roots) == 1
+                        and roots[0].split('.', 1)[0] == 'w_blk_40_nextn_eh_proj_weight'):
+                    call['metax_nextn_eh_matrix'] = True
+        if module.metadata.get('metax_dense_xpose') is True or module.metadata.get('metax_wide_q5_xpose') is True:
+            for call in calls:
+                if (not call.get('metax_soa_weights') or call.get('metax_q5_mtile')
+                        or call['family'] not in ('ggml_matvec', 'ggml_matvec_batch')):
+                    continue
+                leaf = call['leaf']
+                n, k, batch = leaf['n'], leaf['k'], leaf.get('batch', 1)
+                if batch not in (1, 2, 3, 4):
+                    continue
+                compact_q5 = leaf['encoding'] == 'Q5_K' and leaf.get('compact_q8k_elements')
+                compact_q8 = leaf['encoding'] == 'Q8_0' and leaf.get('compact_q8_integer')
+                if module.metadata.get('metax_wide_q5_xpose') is True and compact_q5 and k == 8192:
+                    # The bounded row-panel reader masks its tail, and keeps
+                    # SoA-v1 storage. HC inject weights have 260 rows.
+                    call['metax_wide_q5_xpose'] = True
+                elif n % 16:
+                    continue
+                elif (module.metadata.get('metax_dense_xpose') is True and (
+                        (compact_q5 and k in (2048, 4096)) or (compact_q8 and k in (512, 2048, 4096)))):
+                    call.update(metax_dense_xpose=True, metax_xpose_split=4)
+                if compact_q5 and (call.get('metax_dense_xpose') or call.get('metax_wide_q5_xpose')):
+                    if module.metadata.get('metax_q5_bounded') is True:
+                        call['metax_q5_bounded'] = True
+        if module.metadata.get('metax_soa_mma') is True:
+            for call in calls:
+                if not call.get('metax_soa_weights'):
+                    continue
+                leaf = call['leaf']
+                encoding, n, k = leaf['encoding'], leaf['n'], leaf['k']
+                weight = next(arg['buffers'][0]['actual'] for arg in call['inputs'] if arg['formal'] == 'weight')
+                if weight.startswith('w_blk_40_') or leaf.get('batch', 1) not in (1, 2, 3, 4):
+                    continue
+                routed = call['family'].startswith('ggml_routed_matvec')
+                panels = None
+                if routed and leaf.get('compact_q8k_elements'):
+                    if encoding == 'IQ4_XS' and not leaf.get('distinct_inputs'):
+                        panels = 1
+                    elif encoding == 'Q4_K' and (n, k) == (2048, 512):
+                        panels = 4
+                elif not routed:
+                    if encoding == 'Q5_K' and leaf.get('compact_q8k_elements') and n >= 4096 and k >= 2048:
+                        panels = 4
+                    elif encoding == 'Q8_0' and leaf.get('compact_q8_integer'):
+                        if n >= 8192 or ('ffn_gate_shexp_weight' in weight or 'ffn_up_shexp_weight' in weight):
+                            panels = 1
+                if panels is not None:
+                    call.update(metax_soa_mma=True, metax_mma_panels=panels)
+                    if (routed and call.get('metax_mma_expert_table')
+                            and module.metadata.get('metax_grouped_xpose') is True
+                            and (encoding, k, bool(leaf.get('distinct_inputs'))) in (
+                                ('IQ4_XS', 2048, False), ('Q4_K', 512, True))):
+                        call['metax_grouped_xpose'] = True
+                    if module.metadata.get('metax_register_capped') is True:
+                        call['metax_register_capped'] = True
+
+    elif readonly_layout_policy is not None:
         from .layout.nvidia_readonly_layout import plan_readonly_layout, finish_layout_data
-        nvidia_readonly_plan = plan_readonly_layout(
-            module, (call for calls in encoded_calls.values() for call in calls), readonly_layout_policy)
+        nvidia_readonly_plan = plan_readonly_layout(module, (call for calls in encoded_calls.values()
+                                                             for call in calls), readonly_layout_policy)
         encoded_calls = {
             name: prepare_kernel_calls(bindings[name]["call_abi"]["kernel_calls"], function_name=name,
                                        readonly_device_views=nvidia_readonly_plan.views,
@@ -140,6 +302,12 @@ def describe_tir_package(
         for call in calls:
             if call["family"] == "greedy_sample" and call["variant"] == "distributed_argmax":
                 _attach_greedy_sample_workspace_slots(call)
+    if metax_ordinary and codegen_backend == 'triton-tle' and module.metadata.get('metax_stream_hnorm') is True:
+        for function_calls in encoded_calls.values():
+            for call in function_calls:
+                leaf = call.get('leaf', {})
+                if call['family'] == 'decode_grouped_rms' and leaf.get('width') == 8192 and not leaf.get('gated_prepare'):
+                    call['metax_stream_hnorm'] = True
     trace_plan = None
     if triton_trace is not None:
         from .programs.trace_config import TracePlan
@@ -320,7 +488,8 @@ def describe_tir_package(
                 call["partial_owner_count"] = 1
                 call["partial_owner_index"] = "0"
 
-    platform, architecture = module_template_target(module)
+    if metax_ordinary and (needs_device_dptr or pipeline_schedule is not None):
+        raise CodegenError('C550 ordinary codegen does not support device contexts or pipelines.')
     readonly_layout = (None if nvidia_readonly_plan is None else
                        dict(nvidia_readonly_plan.data["device_layout"]))
     if platform == "corex" and architecture == "bi_v150" and int(plan_launch["num_warps"]) == 16:
@@ -329,6 +498,10 @@ def describe_tir_package(
         if specialize_readonly_layout:
             from flagmega.codegen.triton.layout.corex_readonly_layout import select_readonly_layouts
             readonly_layout = select_readonly_layouts(module, wrappers)
+    if metax_ordinary:
+        if specialize_readonly_layout:
+            from flagmega.codegen.triton.layout.metax_readonly_layout import select_owner_major
+            readonly_layout = select_owner_major(module, wrappers)
     amd_prefetch = add_next_invocation_qkv_prefetch(
         source_schedule["device_functions"] if source_schedule else (),
         encoded_calls,
@@ -462,8 +635,16 @@ def describe_tir_package(
                 if name not in {"device_dptr", COUNTER_SLOT_ARGUMENT}
             ],
         }),
-        "replicated_block_runtime_pool": replicated_block_runtime_pool,
-        "render_calls": wrappers,
+        "replicated_block_runtime_pool":
+        replicated_block_runtime_pool,
+        "render_calls":
+        wrappers,
+        **({'codegen_backend': codegen_backend, 'emit_logits': module.metadata['emit_logits']}
+           if codegen_backend == 'triton-tle' else {}),
+        **({'metax_decode_leaf_geometry': True} if module.metadata.get('metax_decode_leaf_geometry') is True else {}),
+        **({'metax_readonly_soa': metax_soa} if metax_soa is not None else {}),
+        "enable_metax_soa_byteperm": (codegen_backend == "triton-tle"
+                                     and module.metadata.get("metax_iq4_byteperm") is True),
         "mtp_state_snapshots": bool(module.metadata.get("mtp_state_snapshots", False)),
         **({"triton_readonly_device_layout": readonly_layout} if readonly_layout is not None else {}),
         **({"triton_readonly_layout": finish_layout_data(nvidia_readonly_plan, plain_package_value(descriptor_specs))}
@@ -494,6 +675,129 @@ def describe_tir_package(
     if trace_plan is not None:
         trace_plan.finish(descriptor)
     descriptor.update(describe_kernel_programs(module, package_plan, descriptor))
+    if metax_ordinary:
+        if codegen_backend == 'triton-tle':
+            from flagmega.codegen.triton.renderers.quantized import ggml_decode_renderer
+            ggml_decode_renderer.project_standalone_warps(descriptor, specialized_geometry=module.metadata.get('metax_decode_leaf_geometry') is True)
+            project_lm_head = getattr(ggml_decode_renderer, 'project_q6_lm_head', None)
+            if project_lm_head is not None:
+                project_lm_head(module, descriptor)
+            if module.metadata.get('metax_soa_panel16') is True:
+                from flagmega.codegen.triton.layout.metax_readonly_layout import seal_panel16
+                if metax_soa is None or not descriptor.get('programs'):
+                    raise CodegenError('Panel16 requires outlined C550 SoA programs.')
+                descriptor['metax_readonly_soa'] = seal_panel16(metax_soa, calls, descriptor['programs'])
+            # Apply grid changes only after writer/reader layout closure.
+            leaf_programs = {p['symbol']: p for p in descriptor.get('programs', ())}
+            for launch in descriptor.get('kernels', ()):
+                prog = leaf_programs[launch['entry_symbol']]
+                readers = prog['render_calls']
+                if len(readers) != 1:
+                    continue
+                c = readers[0]
+                a = c.get('leaf', {})
+                if (module.metadata.get('speculative_decode_phase') == 'round'
+                        and module.metadata.get('speculative_draft_steps') == 2
+                        and c.get('metax_persistent_head',{}).get('grid') == 832
+                        and a.get('batch') in (1,3)):
+                    c['metax_head_reduction_hoist'] = True
+                if c.get('metax_hc_up_panel16') and c.get('metax_soa_panel16'):
+                    launch['grid'] = [64,1,1]
+                if (c.get('metax_qsa_hc_panel16_up') or c.get('metax_hc_q5_panel16_up') and c['call'] != 'n822') and c.get('metax_soa_panel16'):
+                    launch.update(grid=[64, 1, 1], num_warps=8)
+                    prog['num_warps'] = 8
+                if module.metadata.get('metax_nextn_router_density') is True and not launch['call_path']:
+                    if (c['call'] in ('n55', 'n126') and c['family'] == 'ggml_matvec_batch'
+                            and (a.get('encoding'), a.get('n'), a.get('k'), a.get('batch')) == ('F32', 256, 2048, 1)
+                            and launch['grid'] == [64, 1, 1]):
+                        c['metax_nextn_dense_router'] = True
+                        launch['grid'] = [256, 1, 1]
+                if (module.metadata.get('metax_catchup_hc_up') is True and not launch['call_path']
+                        and c['call'] == 'n822' and c['family'] == 'decode_hc_low_up_collapse_prepare_batch'
+                        and launch['grid'] == [128, 1, 1] and launch['num_warps'] == 4
+                        and a.get('tile') == 32 and a.get('encoding') == 'Q5_K'
+                        and a.get('streams') == 4 and not a.get('emit_inject')
+                        and set(a.get('modes', ())) == {'none', 'round_bf16'} and (not c.get('metax_soa_panel16') or c.get('metax_hc_q5_panel16_up'))):
+                    c['metax_hc_up_dual'] = True
+                    launch['grid'] = [512, 1, 1]
+                    launch['num_stages'] = 1
+                parts = module.metadata.get('metax_nextn_hc_norm_parts')
+                if (parts in (2, 8) and type(parts) is int and not launch['call_path']
+                        and c['call'] in ('n21', 'n42', 'n66', 'n92', 'n113', 'n137', 'n818')
+                        and c['family'] in ('decode_hc_norm_prepare_batch', 'decode_hc_moe_norm_prepare_batch')
+                        and a.get('rows') in (1, 2, 3)
+                        and (a.get('streams'), a.get('hidden'), a.get('group'), a.get('epsilon')) == (4, 2048, 256, 1e-6)
+                        and a.get('compact_q8k_elements') == 8192
+                        and launch['grid'] == [a['rows'] * 4, 1, 1] and launch['num_warps'] == 4):
+                    c['metax_nextn_hc_norm_parts'] = parts
+                    launch['grid'] = [a['rows'] * 4, parts, 1]
+                    launch['num_stages'] = 1
+                if (c['family'] == 'decode_hc_norm_prepare_batch' and a.get('hc_norm_split_prepare')
+                        and (a.get('rows'),a.get('streams'),a.get('hidden'),a.get('group'),a.get('epsilon')) == (3,4,2048,32,1e-6)):
+                    c['metax_hc_split_norm_ready'] = True
+                    launch['grid'] = [12,2,1]
+                    launch['num_stages'] = 1
+                if (c['family'] == 'decode_hc_moe_norm_prepare_batch'
+                        and (a.get('rows'),a.get('streams'),a.get('hidden'),a.get('group'),a.get('epsilon')) == (3,4,2048,32,1e-6)
+                        and a.get('compact_q8_elements') == 8192 and a.get('compact_q8_cuda_round')):
+                    c['metax_hc_moe_norm_panel'] = True
+                    launch['grid'] = [12,2,1]
+                    launch['num_stages'] = 1
+            if module.metadata.get('metax_independent_launches') is True:
+                from .programs.structured_programs import project_independent_launches
+                project_independent_launches(module, descriptor)
+        if module.metadata.get('metax_nextn_projection_schedule') is True:
+            from flagmega.codegen.triton.programs.metax_qsa_schedule import project_qsa
+            project_qsa(descriptor)
+            defs = {p['symbol']: p for p in descriptor['programs']}
+            expected = {('n64', 'n63'): 1, ('n135', 'n134'): 2}
+            hits = set()
+            for launch in descriptor['kernels']:
+                calls = tuple(launch['calls'])
+                if calls not in expected:
+                    continue
+                p = defs[launch['entry_symbol']]
+                if (launch['call_path'], launch['grid'], launch['num_warps'],
+                    [c.get('metax_nextn_moe_pair') for c in p['render_calls']]) != ([], [640,1,1], 4, ['down','shared']):
+                    raise CodegenError('NextN draft Down requires the reviewed disjoint Q5 pair')
+                for call in p['render_calls']:
+                    call['metax_nextn_projection_schedule_down'] = expected[calls]
+                launch['num_stages'] = 2
+                hits.add(calls)
+            if hits != expected.keys():
+                raise CodegenError('NextN draft Down missed either of its two expected pairs')
+        if module.metadata.get('metax_nextn_projection_schedule_qsa_write') is True:
+            hits = 0
+            for launch in descriptor['kernels']:
+                if launch['calls'] != ['n333']:
+                    continue
+                call, = defs[launch['entry_symbol']]['render_calls']
+                leaf = call['leaf']; expected = {'rows':3,'tasks':22,'heads':16,'kv_heads':2,'index_heads':4,'width':256,'index_width':128,'capacity':512,'page_size':256,'rotary':64,'layers':10}
+                if (launch['grid'],launch['num_warps'],call['family']) != ([67,1,1],4,'decode_qsa_qkv_rope_kv_batch') or not call['operands'].get('layer_scalar') or not leaf.get('qsa_rope_byteperm') or any(leaf.get(k)!=v for k,v in expected.items()):
+                    raise CodegenError('QSA packed cache write requires ascending physical M3 verifier frames, paged KV, and exact packed projection ABI')
+                call['metax_nextn_projection_schedule_qsa_write'] = True
+                launch['grid'] = [123,1,1]
+                launch['num_stages'] = 1
+                hits += 1
+            if hits != 10:
+                raise CodegenError('QSA packed cache write expected ten QSA writer frames')
+        if module.metadata.get('metax_catchup_schedule') is True:
+            from flagmega.codegen.triton.programs.metax_catchup_schedule import project
+            project(module, descriptor)
+        if module.metadata.get('metax_nextn_eh_projection') is True:
+            from flagmega.codegen.triton.programs.metax_nextn_eh_projection import project
+            project(descriptor)
+            if module.metadata.get('metax_nextn_attention') is True:
+                from flagmega.codegen.triton.programs.metax_nextn_attention import project
+                project(descriptor)
+            if module.metadata.get('metax_nextn_hc_header') is True:
+                from flagmega.codegen.triton.programs.metax_nextn_hc_header import project
+                project(descriptor)
+        if module.metadata.get('metax_head_schedule_head') is True:
+            from flagmega.codegen.triton.programs.metax_head_schedule import project_heads
+            project_heads(module, descriptor)
+        from flagmega.codegen.triton.programs.metax_ordinary import validate_ordinary_descriptor
+        validate_ordinary_descriptor(descriptor)
     if "persistent_window_resources" in module.metadata:
         from flagmega.ir.persistent_window import plan_window_resources
 
@@ -501,6 +805,11 @@ def describe_tir_package(
             module.metadata["persistent_window_resources"], root_binding["pools"],
             descriptor.get("kernels"), device_window_storage,
         )
+    if 'metax_no_graph_regions' in module.metadata:
+        from flagmega.codegen.triton.programs.metax_region_plan import FLAG, describe_regions
+        if module.metadata[FLAG] is not True:
+            raise CodegenError('C550 no-Graph region flag must be explicitly true.')
+        descriptor[FLAG] = describe_regions(module, descriptor)
     return descriptor
 
 
@@ -616,10 +925,18 @@ def _attach_greedy_sample_workspace_slots(call):
         call["partial_workspace_slots"] = slots
 
 
+def _validate_metax_task_descriptor(descriptor):
+    if (descriptor.get('platform'), descriptor.get('target_architecture')) == ('metax', 'c550'):
+        from flagmega.codegen.triton.programs.metax_ordinary import validate_wide_task_descriptor
+
+        validate_wide_task_descriptor(descriptor)
+
+
 def prepare_tir_package(
     descriptor: dict[str, object], renderer_version: str
 ) -> dict[str, object]:
     """Render each namespace once for both the complete and split sources."""
+    _validate_metax_task_descriptor(descriptor)
     if not descriptor.get("programs"):
         return descriptor
     context = {
@@ -627,6 +944,9 @@ def prepare_tir_package(
         "renderer_version": renderer_version,
         "entry_template": "entrypoints/call_graph.py.jinja",
     }
+    from flagmega.ir.metax_ticket_layout import GDN_CONV, HC_UP
+
+    context.update(metax_gdn_conv_ticket=GDN_CONV.start, metax_hc_up_ticket=HC_UP.start)
     registry = TritonTemplateRegistry()
     mesh_contexts = any("mesh_context" in program for program in descriptor["programs"])
     programs = []
@@ -648,13 +968,31 @@ def prepare_tir_package(
                      "scoped_entry_arguments": program.get("scoped_entry_arguments", ()),
                      "entry_inline_function": program.get("entry_inline_function"),
                      "tasks_per_owner": program.get("tasks_per_owner", 1)}
-        programs.append({**program, "rendered_source": registry.render("module.py.jinja", local)})
+        if "metax_sparse_owner_projection" in program:
+            local["metax_sparse_owner_projection"] = program["metax_sparse_owner_projection"]
+        if 'metax_catchup_schedule_gate' in program:
+            local['metax_catchup_schedule_gate'] = program['metax_catchup_schedule_gate']
+        if 'metax_head_schedule_head_tail' in program:
+            local['metax_head_schedule_head_tail'] = program['metax_head_schedule_head_tail']
+        compact = program.get('metax_compact_ordinary_region')
+        if compact is not None:
+            local['metax_compact_ordinary_region'] = compact
+        rendered = registry.render("module.py.jinja", local)
+        events = program.get('entry_events', ())
+        if events and 'cta_begin' in events[0]:
+            from flagmega.codegen.triton.programs.cta_rebase import rebase_cta_sources
+            rendered = rebase_cta_sources(rendered, events)
+        if (descriptor.get("platform"), descriptor.get("target_architecture")) == ("metax", "c550"):
+            from flagmega.codegen.triton.programs.metax_ordinary import validate_rendered_kernel_calls
+            validate_rendered_kernel_calls(rendered, program.get("render_calls", ()), program_symbol=program["symbol"])
+        programs.append({**program, "rendered_source": rendered})
     return {**descriptor, "programs": programs}
 
 
 def render_tir_package(
     descriptor: dict[str, object], renderer_version: str
 ) -> str:
+    _validate_metax_task_descriptor(descriptor)
     context = {
         **descriptor,
         "renderer_version": renderer_version,
@@ -670,8 +1008,17 @@ def render_tir_package(
         source = TritonTemplateRegistry().render("programs.py.jinja", context)
     else:
         source = TritonTemplateRegistry().render("module.py.jinja", context)
+        # Non-outlined packages use the module namespace directly, so validate
+        # their selected callables at the same finalized-source boundary.
+        if (descriptor.get("platform"), descriptor.get("target_architecture")) == ("metax", "c550"):
+            from flagmega.codegen.triton.programs.metax_ordinary import validate_rendered_kernel_calls
+            validate_rendered_kernel_calls(source, descriptor.get('render_calls', ()),
+                                           program_symbol=descriptor.get('symbol', '<module>'))
     if descriptor.get("amd_uniform_parameters"):
         source = add_uniform_parameter_prologue(source, skipped_symbols(descriptor.get("render_calls") or ()))
+    if (descriptor.get("platform"), descriptor.get("target_architecture")) == ("metax", "c550"):
+        from flagmega.codegen.triton.programs.metax_ordinary import validate_ordinary_source
+        validate_ordinary_source(source, codegen_backend=descriptor.get('codegen_backend', 'triton'))
     return source
 
 

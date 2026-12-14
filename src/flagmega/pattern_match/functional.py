@@ -2569,6 +2569,30 @@ def _bind_missing_op_patterns(functional):
             setattr(namespace, name, _make_op_pattern(definition, name))
 
 
+def _register_native_ggml_patterns():
+    from flagmega.ir.ops.nn.quantized import ggml_decode
+    from flagmega.ir.ops.core import definitions
+
+    for definition in definitions():
+        if definition.__module__ != ggml_decode.__name__:
+            continue
+
+        def matcher(op):
+            @_op_pattern_function(op)
+            def match(*operands, target_name=None, call_name=None, condition=None, **attributes):
+                return _call_pattern(op, operands, target_name=target_name, call_name=call_name,
+                                     condition=condition, attributes=attributes)
+
+            return match
+
+        name = f"is_{definition.functional_name}"
+        assert not hasattr(_nn, name)
+        setattr(_nn, name, staticmethod(matcher(definition)))
+
+
+_register_native_ggml_patterns()
+
+
 class F:
     """Static PatternMatch namespaces with op and convenience patterns."""
 

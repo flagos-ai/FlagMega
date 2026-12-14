@@ -1,0 +1,28 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_qsa_pool_score_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_qsa_pool_score_batch" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    row = pid // {{ a.blocks }}
+    pool = pid % {{ a.blocks }}
+    pos = tl.load({{ o.positions }} + row)
+    j = pool*{{ a.pool_size }}
+    i = tl.arange(0,{{ a.block }})
+    live = (j+{{ a.pool_size-1 }} <= pos)&(layer>=0)&(layer<{{ a.layers }})
+    dst = tl.load({{ o.pages }}+j//{{ a.page_size }},live,0)*{{ a.page_size }}+j%{{ a.page_size }}
+    at = (layer.to(tl.int64)*{{ a.blocks*a.pool_size }}+dst)*{{ a.width }}+i
+    key = tl.load({{ o.state_1 }}+at,live&(i<{{ a.width }}),0.).to(tl.float32)
+    score = 0.
+    for h in tl.static_range({{ a.heads }}):
+        q = tl.load({{ o.x }}+(row * {{ a.heads }} + h)*{{ a.width }}+i,i<{{ a.width }},0.)
+        score += tl.maximum(tl.sum(q*key,0),0.)*{{ 1/(a.width**0.5) }}
+    tl.store({{ o.result }} + pid,tl.where(live,score,-float('inf')))
+
+{% endfor %}

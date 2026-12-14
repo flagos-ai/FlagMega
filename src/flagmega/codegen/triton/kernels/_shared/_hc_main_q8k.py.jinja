@@ -1,0 +1,129 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+{% if 'nextn-hc-norm-q8k' not in shared_includes %}
+{% do shared_includes.append('nextn-hc-norm-q8k') %}
+@_flagmega_triton_core.extern
+def _nextn_norm_div(a,b,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('flagmega_iq4_byteperm','',[a,b],{(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _nextn_norm_floor(a,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('flagmega_iq4_byteperm','',[a],{(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _nextn_norm_unpack(x,N:tl.constexpr):
+    e,o=tl.split(tl.reshape(x,(N//4,2,2)))
+    a,c=tl.split(e)
+    b,d=tl.split(o)
+    return a,b,c,d
+
+@triton.jit
+def _nextn_norm_pack(a,b,c,d,N:tl.constexpr):
+    return tl.reshape(tl.join(tl.join(a,c),tl.join(b,d)),(N,))
+
+@triton.jit
+def _nextn_norm_load(P,N:tl.constexpr):
+    return tl.load(tl.multiple_of(P,16).to(tl.pointer_type(tl.float32)) + tl.arange(0,N))
+
+@triton.jit
+def _nextn_norm_res(X,R,P,S,G,I,pid,off,N:tl.constexpr,MODE:tl.constexpr):
+    if MODE == 2:
+        token=pid//4
+        u=tl.full((N,),0.,tl.float32)
+        for rb in tl.range(0,8,2,num_stages=1,loop_unroll_factor=1):
+            for rs in tl.static_range(2):
+                r=rb+rs
+                u+=_nextn_norm_load(R+(token*8+r)*2048+off,N)*tl.load(P+token*8+r)
+        gate=tl.sigmoid(tl.load(G+token))
+        u=u+_flagmega_hc_mul(_nextn_norm_load(S+token*2048+off,N),gate)
+    elif MODE == 1:
+        u=_nextn_norm_load(S+(pid//4)*2048+off,N)
+    x=_nextn_norm_load(X+pid*2048+off,N)
+    if MODE != 0:
+        x=x+_flagmega_hc_mul(u,tl.load(I+pid))
+    return x
+
+@triton.jit
+def _nextn_norm_round(q):
+    f=_nextn_norm_floor(q)
+    d=q-f
+    return tl.minimum(f+((d>.5)|((d==.5)&((f.to(tl.int32)&1)!=0))).to(tl.float32),127.).to(tl.int32)
+
+@triton.jit
+def _nextn_norm_emit(x,W,OUT,PREP,Y,pid,first,ratio,N:tl.constexpr,MODE:tl.constexpr):
+    v=tl.arange(0,N)
+    j=tl.arange(0,N//4)
+    lane=j&63
+    if MODE != 0:
+        tl.store(tl.multiple_of(Y+pid*2048+first,16)+v,x)
+    w=_nextn_norm_load(W+(pid%4)*2048+first,N)
+    n=(x*ratio)*w
+    tl.store(tl.multiple_of(OUT+pid*2048+first,16)+v,n)
+    a,b,c,d=_nextn_norm_unpack(n,N)
+    ma,mb,mc,md=tl.abs(a),tl.abs(b),tl.abs(c),tl.abs(d)
+    # Match incumbent max-magnitude then lowest-index signed tie break.
+    am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(ma,mb),tl.maximum(mc,md)),lane,6)
+    ia=2*(4*lane)+((a.to(tl.uint32,bitcast=True)>>31).to(tl.int32))
+    ib=2*(4*lane+1)+((b.to(tl.uint32,bitcast=True)>>31).to(tl.int32))
+    ic=2*(4*lane+2)+((c.to(tl.uint32,bitcast=True)>>31).to(tl.int32))
+    id=2*(4*lane+3)+((d.to(tl.uint32,bitcast=True)>>31).to(tl.int32))
+    best=tl.where(ma==am,ia,tl.where(mb==am,ib,tl.where(mc==am,ic,tl.where(md==am,id,512))))
+    for k in tl.static_range(6):
+        best=tl.minimum(best,_flagmega_hc_bperm((lane^(32>>k))<<2,best))
+    extreme=(am.to(tl.uint32,bitcast=True)|((best&1).to(tl.uint32)<<31)).to(tl.float32,bitcast=True)
+    inv=_nextn_norm_div(-127.,tl.where(am==0.,1.,extreme))
+    scale=tl.where(am==0.,0.,_nextn_norm_div(1.,inv))
+    qa,qb,qc,qd=_nextn_norm_round(a*inv),_nextn_norm_round(b*inv),_nextn_norm_round(c*inv),_nextn_norm_round(d*inv)
+    dst=PREP.to(tl.pointer_type(tl.uint8))+(pid//4)*9216
+    q=(qa&255)|((qb&255)<<8)|((qc&255)<<16)|((qd&255)<<24)
+    col=(pid%4)*2048+first
+    tl.store(dst.to(tl.pointer_type(tl.uint32))+(col>>2)+j,q)
+    tl.store((dst+8192).to(tl.pointer_type(tl.float32))+(col>>8)+(j>>6),scale,lane==0)
+    ss=(qa+qb)+(qc+qd)
+    for k in tl.static_range(3):
+        ss+=_flagmega_hc_bperm((lane^(4>>k))<<2,ss)
+    tl.store((dst+8704).to(tl.pointer_type(tl.int16))+(col>>5)+(j>>3),ss.to(tl.int16),(lane&7)==0)
+
+@triton.jit
+def _nextn_norm_main_norm(X,W,R,P,S,G,I,OUT,PREP,Y,MODE:tl.constexpr,PARTS:tl.constexpr,EPS:tl.constexpr):
+    pid=tl.program_id(0)
+    piece=tl.program_id(1)
+    # Each CTA obtains the exact denominator independently; no inter-CTA
+    # residual read or ticket. Four waves preserve the 256-item FP32 tree.
+    if MODE == 2:
+        # One route loop body and four live residuals, not both halves.
+        idx=tl.arange(0,1024)
+        tile=tle.gpu.alloc((1024,),tl.float32,layout=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0]),nv_mma_shared_layout=False)
+        ptr=tle.gpu.local_ptr(tile,(idx,),(1024,))
+        ev,od,ss=tl.full((256,),0.,tl.float32),tl.full((256,),0.,tl.float32),tl.full((256,),0.,tl.float32)
+        for half in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            x=_nextn_norm_res(X,R,P,S,G,I,pid,half*1024,1024,2)
+            if half==piece//(PARTS//2):
+                tl.store(ptr,x)
+            a,b,c,d=_nextn_norm_unpack(_flagmega_hc_mul(x,x),1024)
+            e,o=a+c,b+d
+            if half==0:
+                ev,od=e,o
+            else:
+                ss=(ev+e)+(od+o)
+        rr=tl.rsqrt(tl.sum(ss,0)*.00048828125+EPS)
+        tl.debug_barrier()
+        tile_n:tl.constexpr=2048//PARTS
+        first=piece*tile_n
+        v=tl.load(tle.gpu.local_ptr(tile,((first%1024)+tl.arange(0,tile_n),),(tile_n,)))
+        _nextn_norm_emit(v,W,OUT,PREP,Y,pid,first,rr,tile_n,MODE)
+    else:
+        lo=_nextn_norm_res(X,R,P,S,G,I,pid,0,1024,MODE)
+        hi=_nextn_norm_res(X,R,P,S,G,I,pid,1024,1024,MODE)
+        a,b,c,d=_nextn_norm_unpack(_flagmega_hc_mul(lo,lo),1024)
+        e,f,g,h=_nextn_norm_unpack(_flagmega_hc_mul(hi,hi),1024)
+        ss=((a+c)+(e+g))+((b+d)+(f+h))
+        rr=tl.rsqrt(tl.sum(ss,0)*.00048828125+EPS)
+        if PARTS == 2:
+            v=tl.where(piece==0,lo,hi)
+            _nextn_norm_emit(v,W,OUT,PREP,Y,pid,piece*1024,rr,1024,MODE)
+        else:
+            v=_nextn_norm_res(X,R,P,S,G,I,pid,piece*256,256,MODE)
+            _nextn_norm_emit(v,W,OUT,PREP,Y,pid,piece*256,rr,256,MODE)
+{% endif %}

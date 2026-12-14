@@ -9,6 +9,7 @@ from pathlib import Path
 
 from flagmega.diagnostics.dump import DumpFlags
 from flagmega.ir import Placement
+from flagmega.targets.metax.compile_options import C550LoweringOptions
 
 
 def parse_placement(value: str) -> Placement:
@@ -50,7 +51,11 @@ class CompileOptions:
     # None preserves existing backend-independent compile/checkpoint APIs.
     # Executable CLI paths bind their actual backend before TIR proposals.
     codegen_backend: str | None = None
+    emit_logits: bool = False
     require_adapter_free: bool = False
+    # Configuration owned and validated by the selected target.
+    target_options: object | None = None
+    c550_lowering: C550LoweringOptions | None = None
 
     # Source planning is opt-in and does not imply executable runtime support.
     heterogeneous_protocol: str | None = None
@@ -63,6 +68,13 @@ class CompileOptions:
     topology: str | None = None
 
     def __post_init__(self) -> None:
+        if self.target_options is not None:
+            from flagmega.targets import get_target
+
+            validate = getattr(get_target(self.target), "validate_target_options", None)
+            if validate is None:
+                raise ValueError(f"Target {self.target!r} does not accept target_options.")
+            validate(self.target_options)
         if self.topology is not None:
             from flagmega.targets.topology import topology_preset_names
 
@@ -71,8 +83,16 @@ class CompileOptions:
                 raise ValueError(f"topology must be 'auto' or a registered preset ({', '.join(presets)}).")
         if self.heterogeneous_protocol is not None and (not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()):
             raise ValueError("heterogeneous_protocol must be a non-empty protocol name.")
-        if self.codegen_backend not in (None, "cpp", "triton"):
-            raise ValueError("codegen_backend must be 'cpp' or 'triton'.")
+        if self.codegen_backend not in (None, "cpp", "triton", "triton-tle"):
+            raise ValueError("codegen_backend must be 'cpp', 'triton' or 'triton-tle'.")
+        if self.codegen_backend == "triton-tle" and self.target != "metax-c550":
+            raise ValueError("The triton-tle backend requires the MetaX C550 target.")
+        if type(self.emit_logits) is not bool or (self.emit_logits and self.codegen_backend != "triton-tle"):
+            raise ValueError("emit_logits requires an explicit boolean and the triton-tle backend.")
+        if self.c550_lowering is not None:
+            if self.target != 'metax-c550' or not isinstance(self.c550_lowering, C550LoweringOptions):
+                raise ValueError('c550_lowering requires C550LoweringOptions on the MetaX C550 target.')
+            self.c550_lowering.validate(self)
         if self.bufferize_opt_level not in (None, "fast", "optimized"):
             raise ValueError("bufferize_opt_level must be 'fast' or 'optimized'.")
         if (self.shape_bucket_segment is not None

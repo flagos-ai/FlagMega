@@ -35,6 +35,7 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _chip_local_owner_group,
     _chip_local_unique_writer_active,
     _distributed_unique_writer_active,
+    _distributed_writer_election,
     _invert_split_axis,
     _invert_split_policy,
     _linear_owner_expression,
@@ -65,6 +66,10 @@ def _gather_reduce_qkv_statistics_call(raw):
         logical = type_from_data(logical)
     if not isinstance(logical, TupleType) or len(logical.fields) != 3:
         raise CodegenError("Fused QKV statistics require three typed logical views.")
+    if raw.get("metax_separate_cache_writers") is True:
+        from .qkv_statistics_renderer import _separate_cache_writer_types
+
+        logical = _separate_cache_writer_types(logical, raw)
     views = tuple({**dict(source), "abi": _logical_view_abi(source["abi"], field)}
                   for source, field in zip(partials, logical.fields, strict=True))
     return _encode_qkv_rope_with_cache(raw, *views, partial_sources=partials)
@@ -1327,7 +1332,15 @@ def _paged_attention_combine_call(raw) -> dict[str, object]:
     max_coordinates, owner = state_access(max_abi, True)
     sum_coordinates, sum_owner = state_access(partial_sum["abi"], True)
     accumulator_coordinates, accumulator_owner = state_access(partial_accumulator["abi"], False)
+    metax_fields = {}
+    placement = (result_abi.get("distributed_type") or {}).get("placement", {})
+    if (raw.get("metax_writer_election") is True
+            and result_abi.get("storage_kind") == "canonical_global"
+            and result_abi.get("memory_sharing_scope") == "chip"
+            and placement.get("hierarchy_levels") == "bb"):
+        metax_fields["canonical_writer_election"] = _distributed_writer_election(result_abi)
     return {
+        **metax_fields,
         "partial_max": emit_storage_pointer(
             max_abi, str(partial_max["runtime_argument"])
         ),
@@ -1366,7 +1379,8 @@ def _paged_attention_combine_call(raw) -> dict[str, object]:
         "context_shards": int(attrs["split_count"]),
         "local_capacity": domain["capacity"],
         "active": domain["active"],
-        "writer_active": _canonical_writer_active(result_abi),
+        "writer_active": (metax_fields["canonical_writer_election"].predicate() if metax_fields
+                          else _canonical_writer_active(result_abi)),
         "head": domain["global_by_kind"]["head"],
         "dimension": domain["global_by_kind"]["dim"],
         "result_offset": domain["offset"],

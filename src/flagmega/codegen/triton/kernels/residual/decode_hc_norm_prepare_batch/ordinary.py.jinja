@@ -1,0 +1,111 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_norm_prepare_batch/ordinary platform=generic
+{% include 'kernels/_shared/_owned_hc.py.jinja' %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_norm_prepare_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{% set split = a.hc_norm_split_prepare | default(false) %}
+{% if split %}
+{% do require_codegen((codegen_backend, platform, target_architecture) == ('triton-tle', 'metax', 'c550'), 'Split HC norm requires C550 TLE.') %}
+{% if call.metax_hc_split_norm_ready | default(false) %}
+{% include 'kernels/_shared/_hc_nonmoe_ready.py.jinja' %}
+{% if call.call == 'n185' %}
+{% include 'kernels/_shared/_hc_norm_q8_dual.py.jinja' %}
+{% endif %}
+{% elif call.metax_decode_leaf_geometry_hc_norm | default(false) %}
+{% include 'kernels/_shared/_hc_split_moe_norm.py.jinja' %}
+{% else %}
+{% include 'kernels/_shared/_hc_split_norm.py.jinja' %}
+{% endif %}
+{% endif %}
+{% set norm_parts = call.metax_nextn_hc_norm_parts | default(0) %}
+{% if norm_parts %}{% include 'kernels/_shared/_hc_main_q8k.py.jinja' %}{% endif %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if norm_parts %}
+{% set add = a.fused_residual_add | default(false) %}
+    _nextn_norm_main_norm(({{ o.x }}), ({{ o.weight }}), ({{ o.x }}), ({{ o.x }}),
+                    ({{ o['update'] if add else o.x }}), ({{ o.x }}), ({{ o.inject if add else o.x }}),
+                    ({{ o.result_0 }}), ({{ o.result_1 }}), ({{ o.residual_result if add else o.x }}),
+                    {{ 1 if add else 0 }}, {{ norm_parts }}, {{ a.epsilon }})
+{% else %}
+    pid = tl.program_id(0)
+{% if split and call.metax_hc_split_norm_ready | default(false) %}
+    {{ '_decode_dual_p10' if call.call == 'n185' else '_hc_ready_hc_norm_nonmoe_ready' }}(({{ o.x }}), ({{ o.weight }}), ({{ o['update'] }}), ({{ o.inject }}),
+                             ({{ o.result_0 }}), ({{ o.result_1 }}), ({{ o.residual_result }}){% if call.call == 'n185' %},2,0{% endif %})
+{% elif split and call.metax_decode_leaf_geometry_hc_norm | default(false) %}
+    _hc_split_hc_norm_g24(({{ o.x }}), ({{ o.weight }}), ({{ o['update'] }}), ({{ o['update'] }}),
+                    ({{ o['update'] }}), ({{ o['update'] }}), ({{ o.inject }}), ({{ o.result_0 }}),
+                    ({{ o.result_1 }}), ({{ o.residual_result }}), {{ a.epsilon }}, False, False, 2, 4, 4, True)
+{% elif split %}
+    _hc2_norm(({{ o.x }}), ({{ o.weight }}), ({{ o['update'] }}), ({{ o['update'] }}),
+              ({{ o['update'] }}), ({{ o['update'] }}), ({{ o.inject }}), ({{ o.result_0 }}),
+              ({{ o.result_1 }}), ({{ o.residual_result }}), {{ a.epsilon }}, False, False, 2, 6, 4)
+{% elif codegen_backend == 'triton-tle' and platform == 'metax' and target_architecture == 'c550' and a.hidden == 2048 and a.block == 2048 and a.group in (32, 256) %}
+{% set fused = a.fused_residual_add | default(false) %}
+{% do require_codegen(not fused or (o.residual_result is defined and o.inject is defined and o['update'] is defined), 'HC add-normalize fusion requires typed update, inject and residual result ports.') %}
+    v = 4 * tl.arange(0, 256)
+    first = ({{ o.x }}) + pid * 2048 + v
+{% if fused %}
+    update = ({{ o['update'] }}) + (pid // {{ a.streams }}) * 2048 + v
+    residual = ({{ o.residual_result }}) + pid * 2048 + v
+    inject = tl.load({{ o.inject }} + pid)
+{% endif %}
+    left_even = tl.full((256,), 0., tl.float32)
+    left_odd = tl.full((256,), 0., tl.float32)
+    local = tl.full((256,), 0., tl.float32)
+    for half in tl.range(2, num_stages=1, loop_unroll_factor=1):
+        off = half * 1024
+{% for j in range(4) %}
+        r{{ j }} = tl.load(first + off + {{ j }})
+{% if fused %}
+        r{{ j }} += _flagmega_hc_mul(tl.load(update + off + {{ j }}), inject)
+        tl.store(residual + off + {{ j }}, r{{ j }})
+{% endif %}
+        sq{{ j }} = _flagmega_hc_mul(r{{ j }}, r{{ j }})
+{% endfor %}
+        # Match the native vec4 reduction, including the order of the +1024 pairs.
+        even = sq0 + sq2
+        odd = sq1 + sq3
+        if half == 0:
+            left_even, left_odd = even, odd
+        else:
+            local = (left_even + even) + (left_odd + odd)
+    ratio = tl.rsqrt(tl.sum(local, 0) / 2048 + {{ a.epsilon }})
+{% if fused %}
+    # The epilogue uses a different lane mapping to read the published residual.
+    tl.debug_barrier()
+{% endif %}
+    _flagmega_hc_norm_epilogue({{ o.residual_result if fused else o.x }}, {{ o.weight }}, {{ o.result_0 }},
+                               {{ o.result_1 }}, pid, ratio, {{ a.streams }}, {{ a.group }},
+                               {{ (a.compact_q8_elements | default(0) or a.compact_q8k_elements | default(0)) > 0 }},
+                               {{ a.compact_q8_cuda_round | default(false) }})
+{% else %}
+    lane = tl.arange(0, {{ a.block }})
+    off = pid * {{ a.hidden }} + lane
+    x = tl.load({{ o.x }} + off, lane < {{ a.hidden }}, other=0.)
+{% if a.fused_residual_add | default(false) %}
+{% do require_codegen(o.residual_result is defined and o.inject is defined and o['update'] is defined, 'HC add-normalize fusion requires typed update, inject and residual result ports.') %}
+    inject = tl.load({{ o.inject }} + pid)
+    update0 = tl.load({{ o['update'] }} + (pid // {{ a.streams }}) * {{ a.hidden }} + lane, lane < {{ a.hidden }}, other=0.)
+    x = x + libdevice.mul_rn(update0, inject)
+{% endif %}
+    gamma = tl.load({{ o.weight }} + (pid % {{ a.streams }}) * {{ a.hidden }} + lane, lane < {{ a.hidden }}, other=0.)
+    square_sum = tl.sum(x*x, 0)
+{% if a.fused_residual_add | default(false) %}
+    tl.store({{ o.residual_result }} + off, x, lane < {{ a.hidden }})
+{% endif %}
+    ratio = tl.rsqrt(square_sum / {{ a.hidden }} + {{ a.epsilon }})
+    normalized = libdevice.mul_rn(libdevice.mul_rn(x, ratio), gamma)
+    tl.store({{ o.result_0 }} + off, normalized, lane < {{ a.hidden }})
+    _flagmega_store_prepared(normalized, {{ o.result_1 }}, pid // {{ a.streams }},
+                              (pid % {{ a.streams }}) * {{ a.hidden }}, {{ a.streams * a.hidden }}, {{ a.block }},
+                              {{ a.group }}, {{ (a.compact_q8_elements | default(0) or a.compact_q8k_elements | default(0)) > 0 }},
+                              {{ a.compact_q8_cuda_round | default(false) }})
+
+{% endif %}
+{% endif %}
+{% endfor %}

@@ -1,0 +1,87 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_grouped_rms/ordinary platform=generic
+{% include 'kernels/_shared/_ggml_native.py.jinja' %}
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% for call in render_calls if call.family == 'decode_grouped_rms' and call.variant == 'ordinary' %}
+{% set a, o = call.leaf, call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+{% if a.width == 8192 and not a.gated_prepare | default(false) and call.metax_stream_hnorm | default(false) %}
+    # Match the C550 reference vec4 reduction: fold every pair of 1024
+    # chunks into even and odd register groups, then transfer across lanes.
+    q = tl.arange(0, 256)
+    lane4 = tl.arange(0, 4)
+    local = tl.full((256,), 0., tl.float32)
+    for slab in tl.range(4, num_stages=1, loop_unroll_factor=1):
+        b = ({{ o.x }}) + pid * 8192 + slab * 2048 + q[:,None] * 4
+        u = tl.load(b + lane4[None,:])
+        v = tl.load(b + 1024 + lane4[None,:])
+        us = u * u
+        vs = v * v
+        ue, uo = tl.split(tl.reshape(us, (256,2,2)))
+        ve, vo = tl.split(tl.reshape(vs, (256,2,2)))
+        u0, u2 = tl.split(ue)
+        u1, u3 = tl.split(uo)
+        v0, v2 = tl.split(ve)
+        v1, v3 = tl.split(vo)
+        even = (u0 + u2) + (v0 + v2)
+        odd = (u1 + u3) + (v1 + v3)
+        if slab == 0:
+            local = even + odd
+        else:
+            local = (local + even) + odd
+    ratio = tl.rsqrt(tl.sum(local, 0) / 8192 + {{ a.epsilon }})
+    lane = tl.arange(0, 1024)
+    for base in tl.range(0, 8192, 1024, num_stages=1, loop_unroll_factor=1):
+        k = base + lane
+        ix = pid * 8192 + k
+        v = tl.load(({{ o.x }}) + ix)
+        g = tl.load(({{ o.weight }}) + {{ 'ix' if a.per_group else 'k' }})
+        norm = (v * ratio) * g
+        tl.store(({{ o.result }}) + ix, norm)
+{% elif (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') and a.width in (2048, 8192) and not a.gated_prepare | default(false) %}
+    i = tl.arange(0, {{ a.width }})
+    x = tl.load(({{ o.x }}) + pid * {{ a.width }} + i)
+    ratio = tl.rsqrt(tl.sum(x*x, 0) / {{ a.width }} + {{ a.epsilon }})
+    lane = tl.arange(0, 512)
+    for base in tl.range(0, {{ a.width }}, 512, num_stages=1, loop_unroll_factor=1):
+        k = base + lane
+        off = pid * {{ a.width }} + k
+        v = tl.load(({{ o.x }}) + off)
+        g = tl.load(({{ o.weight }}) + {{ 'off' if a.per_group else 'k' }})
+        tl.store(({{ o.result }}) + off, (v * ratio) * g)
+{% else %}
+    i = tl.arange(0, {{ a.block }})
+    off = pid * {{ a.width }} + i
+    x = tl.load({{ o.x }} + off, i < {{ a.width }}, other=0.)
+    g = tl.load({{ o.weight }} + {{ 'off' if a.per_group else 'i' }}, i < {{ a.width }}, other=0.)
+    ratio = tl.rsqrt(tl.sum(x*x,0) / {{ a.width }} + {{ a.epsilon }})
+    y = (x * ratio) * g
+{% if a.gated_prepare | default(false) %}
+    gv = tl.load({{ o.gate }} + off, i < {{ a.width }}, other=0.)
+    z = tl.reshape(y.to(tl.float32) * tl.sigmoid(gv).to(tl.float32), ({{ a.width // 32 }}, 32))
+{% if a.compact_q8_cuda_round | default(false) %}
+    d = tl.div_rn(tl.max(tl.abs(z), 1), 127.)
+    zr = tl.div_rn(z, tl.where(d == 0., 1., d)[:,None])
+    mag = tl.abs(zr)
+    lo = tl.floor(mag)
+    rounded = lo + ((mag - lo) >= 0.5).to(tl.float32)
+    q = tl.where(d[:,None] == 0., 0., tl.where(zr < 0., -rounded, rounded))
+    tl.store(({{ o.result }}).to(tl.pointer_type(tl.int8)) + off, tl.reshape(q, ({{ a.width }},)).to(tl.int8))
+    tl.store(({{ o.result }}).to(tl.pointer_type(tl.float16)) + {{ a.compact_q8_elements//2 }} + pid * {{ a.width//32 }} + tl.arange(0,{{ a.width//32 }}), d.to(tl.float16))
+{% else %}
+    amax = tl.max(tl.abs(z), 1)
+    scale = tl.div_rn(amax, 127.).to(tl.float16).to(tl.float32)
+    inv = tl.div_rn(127., tl.where(amax == 0., 1., amax))
+    q = tl.minimum(_flagmega_ggml_round_even(z * inv[:,None]), 127.)
+    y = tl.reshape(q * scale[:,None], ({{ a.width }},))
+    tl.store({{ o.result }} + off, y, i < {{ a.width }})
+{% endif %}
+{% else %}
+    tl.store({{ o.result }} + off, y, i < {{ a.width }})
+{% endif %}
+{% endif %}
+{% endfor %}

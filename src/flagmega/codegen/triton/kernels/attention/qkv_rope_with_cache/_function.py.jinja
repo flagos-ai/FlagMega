@@ -4,7 +4,7 @@
 {% set qkv_rope_family = qkv_rope_family | default("qkv_rope_with_cache") %}
 {% for call in render_calls %}
 {% if call.family == qkv_rope_family and call.variant in ("decode", "decode_local") %}
-@triton.jit(noinline=True)
+@triton.jit(noinline={{ (platform | default(none), target_architecture | default(none)) != ("metax", "c550") }})
 def {{ call.symbol }}__write({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     qkv_cache_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
@@ -202,14 +202,15 @@ def {{ call.symbol }}__write({{ call.signature }}):
         tl.store({{ call.query_start_loc }} + 1, {{ call.num_tokens }})
 
 
-@triton.jit(noinline=True)
+@triton.jit(noinline={{ (platform | default(none), target_architecture | default(none)) != ("metax", "c550") }})
 def {{ call.symbol }}__advance({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-    if shard_index == 0:
+    if shard_index == 0{% if call.kernel_phase is defined %} and {{ call.advance_sequence }}{% endif %}:
         qkv_cache_position = tl.load({{ call.sequence_lengths }}).to(tl.int64)
         tl.store({{ call.sequence_lengths }}, qkv_cache_position + {{ call.num_tokens }})
 
 
+{% if call.kernel_phase is not defined %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     {{ call.symbol }}__write({{ call.signature }})
@@ -225,5 +226,6 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.symbol }}__advance({{ call.signature }})
 
 
+{% endif %}
 {% endif %}
 {% endfor %}

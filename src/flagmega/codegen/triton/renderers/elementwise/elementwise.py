@@ -45,6 +45,16 @@ def _elementwise_call(raw) -> dict[str, object]:
     if rhs is None:
         rhs_offset = None
         rhs_active = "True"
+    elif raw.get('semantic_op') == 'math.compact_rhs_mul':
+        compact, = rhs['abi']['scalar_lane_shape']
+        if (variant != 'mul' or raw['parameters'].get('compact_rhs_axis') != 0
+                or tuple(rhs['abi']['local_capacity_shape']) != (1,)
+                or tuple(rhs['abi']['scalar_storage_strides']) != (compact,)
+                or rhs['abi']['scalar_dtype'] != 'float32'
+                or _static_shape(result_abi, 'local_capacity_shape')[0] != compact
+                or len(domain['local_coordinates']) != 2 or 'view_byte_offset' in rhs['abi']):
+            raise CodegenError('Compact RHS multiplication requires complete FP32 lanes and canonical row coordinates.')
+        rhs_offset, rhs_active = domain['local_coordinates'][0], 'True'
     else:
         rhs_offset, rhs_active = _elementwise_operand_access(
             rhs["abi"], result_abi, domain, raw, operand='rhs'
@@ -72,6 +82,7 @@ def _elementwise_call(raw) -> dict[str, object]:
         recipe = TaskLaunchRecipe(domain['capacity'], int(physical['elements_per_program']),
                                   task_mapping['program_kind'], task_mapping['max_ctas'], task_mapping['ctas_per_sm'])
     return {
+        **({'compact_rhs_lanes': compact} if raw.get('semantic_op') == 'math.compact_rhs_mul' else {}),
         "fusion_lines":
         fusion_lines,
         "fusion_value":

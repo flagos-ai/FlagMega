@@ -1,0 +1,259 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_low_up_collapse_prepare_batch/ordinary platform=generic
+{% include 'kernels/_shared/_owned_hc.py.jinja' %}
+{% import 'kernels/_shared/_owned_hc.py.jinja' as hc with context %}
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% for call in render_calls if call.family == 'decode_hc_low_up_collapse_prepare_batch' and call.variant == 'ordinary' %}
+{% set a, o, w = call.leaf, call.operands, call.metax_soa_weights.weight.planes %}
+{% if call.metax_qsa_hc_panel16_up | default(false) and call.metax_soa_panel16 | default(false) %}
+{% include 'kernels/_shared/_hc_up_dependencies.py.jinja' %}
+{% include 'kernels/_shared/_hc_up_qsa_panel16.py.jinja' %}
+{% elif call.metax_hc_q5_panel16_up | default(false) and call.metax_soa_panel16 | default(false) %}
+{% include 'kernels/_shared/_hc_up_dependencies.py.jinja' %}
+{% include 'kernels/_shared/_hc_up_q5_panel16.py.jinja' %}
+{% endif %}
+{% if call.metax_hc_up_panel16 | default(false) and call.metax_soa_panel16 | default(false) %}
+{% if call.metax_hc_up_nw8 | default(false) %}
+{% include 'kernels/_shared/_hc_up_dependencies.py.jinja' %}
+{% include 'kernels/_shared/_hc_up_nw8.py.jinja' %}
+{% if o.tickets is defined %}
+{% include 'kernels/_shared/_hc_up_q8k.py.jinja' %}
+{% endif %}
+{% else %}
+{% include 'kernels/_shared/_hc_low_up_tile32_ready.py.jinja' %}
+{% if o.tickets is defined %}
+{% include 'kernels/_shared/_hc_dual_projection.py.jinja' %}
+{% endif %}
+{% endif %}
+{% endif %}
+{% if call.decode_dual_head | default(false) %}
+{% include 'kernels/_shared/_head_quantization.py.jinja' %}
+{% endif %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.metax_qsa_hc_panel16_up | default(false) and call.metax_soa_panel16 | default(false) %}
+    _qsa_hc_panel16_up(({{ o.x }}), ({{ o.weight }}), ({{ o.norm }}), ({{ o.result_0 }}), ({{ o.result_1 }}), ({{ o.result_2 }}), {{ a.rows }})
+{% elif call.metax_hc_q5_panel16_up | default(false) and call.metax_soa_panel16 | default(false) %}
+{% set g = call.metax_hc_up_position_guard | default(none) %}
+    _hc_q5_panel16_up(({{ o.x }}), ({{ o.weight }}), ({{ o.norm }}), ({{ o['result_' ~ a.modes.index('none')] }}),
+                {% if 'round_bf16' in a.modes %}({{ o['result_' ~ a.modes.index('round_bf16')] }}){% else %}None{% endif %},
+                {% if a.emit_inject %}({{ o['result_' ~ (a.modes | length)] }}){% else %}None{% endif %},
+                {% if g %}(workspace.to(tl.pointer_type(tl.int32))+{{ g[1] }}){% else %}None{% endif %}, {{ a.rows }}, {{ a.emit_inject }})
+{% elif call.metax_hc_up_panel16 | default(false) and call.metax_soa_panel16 | default(false) %}
+{% if o.tickets is defined %}
+    _hc_dual_hc_up_dual_ready(({{ o.x }}),({{ o.weight }}),({{ o.norm }}),({{ o['result_' ~ a.modes.index('none')] }}),
+                        ({{ o['result_' ~ a.modes.index('q8_0_f16_scale')] }}),({{ o['result_' ~ (a.modes | length)] }}),
+                        ({{ o['result_' ~ a.modes.index('q8_k_signed_max_f32_scale')] }}),({{ o.tickets }}))
+{% else %}
+    _hc_ready_hc_up_vector_ready(({{ o.x }}),({{ o.weight }}),({{ o.norm }}),({{ o['result_' ~ a.modes.index('none')] }}),
+                            ({{ o['result_' ~ a.modes.index('q8_0_f16_scale')] }}),({{ o.result_2 }}))
+{% endif %}
+{% elif call.metax_hc_up_dual | default(false) %}
+    pid = tl.program_id(0)
+    token = pid // 256
+    first = pid % 256 * 8
+    weight = ({{ o.weight }}).to(tl.pointer_type(tl.uint8))
+    enclosing = ({{ o.x }}) + token * {{ 256+a.streams }}
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    activation = tle.gpu.alloc((128,), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+    low = tl.load(enclosing + tid) * .25
+    # Use GGML's signed maximum (lowest-index tie) and round-to-even, then
+    # pack adjacent bytes without changing the 256-lane CTA layout.
+{% if call.decode_dual_head | default(false) %}
+    q, scale = _head_quantization(low * tl.sigmoid(low), tid)
+{% else %}
+    q, scale = _flagmega_ggml_quant_activation_block(low * tl.sigmoid(low), tid, 23, 256)
+{% endif %}
+    b0 = q.to(tl.int8).to(tl.uint8).to(tl.int32)
+    b01 = b0 | (_flagmega_hc_bperm((lane ^ 1) << 2, b0) << 8)
+    word4 = b01 | (_flagmega_hc_bperm((lane ^ 2) << 2, b01) << 16)
+    tl.store(tle.gpu.local_ptr(activation, (tid >> 2,), (256,)), word4.to(tl.uint32), (tid & 3) == 0)
+    tl.store(tle.gpu.local_ptr(activation, (tl.full((256,), 64, tl.int32),), (256,)),
+             scale.to(tl.uint32, bitcast=True), tid == 0)
+    s32 = _flagmega_hc_sum32(q.to(tl.int32), tid)
+    odd = _flagmega_hc_bperm((lane ^ 32) << 2, s32)
+    sums = (s32.to(tl.uint32) & 0xffff) | (odd.to(tl.uint32) << 16)
+    tl.store(tle.gpu.local_ptr(activation, (68 + (tid >> 6),), (256,)), sums, lane == 0)
+{% if a.emit_inject %}
+    if first == 0:
+        row_value = tl.load(enclosing + 256 + tid, tid < 4, other=0.) * .25
+        tl.store(({{ o['result_' ~ (a.modes | length)] }}) + token * 4 + tid,
+                 2. * tl.sigmoid(row_value), tid < 4)
+{% endif %}
+    tl.debug_barrier()
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    cohort = tid & 7
+    out_row = first + (lane >> 3)
+    t4 = cohort * 4
+    raw = tl.multiple_of(weight, 128).to(tl.pointer_type(tl.uint32))
+    if False:
+        quarter = (t4 >> 3) & 1
+        x0off = (t4 >> 4) * 32 + quarter * 8 + (t4 & 7)
+        x1off = x0off + 16
+        highoff = (t4 >> 4) * 8 + (t4 & 7)
+    else:
+        half = cohort & 1
+        group0 = (cohort >> 1) * 2
+        group1 = group0 + 1
+        x0off = group0 * 8 + half * 4
+        x1off = x0off + 8
+        highoff = half * 4
+    stream = tid >> 6
+    wb = stream * 2048 + out_row
+    s0 = tl.full((256,), 0, tl.int32)
+    s1 = tl.full((256,), 0, tl.int32)
+{% if call.decode_dual_head | default(false) %}
+    # A non-unrolled dword loop prevents simultaneous byte expansion of four
+    # independent words. Weight plane offsets stay narrow until base addition.
+    for wi in tl.range(4, num_stages=1, loop_unroll_factor=1, disable_licm=True):
+        lo = tl.load(raw + (wb*32 + cohort*4 + wi))
+        hi = tl.load(raw + (262144 + wb*8 + highoff + wi))
+        x0 = tl.load(tle.gpu.local_ptr(activation, (x0off + wi,), (256,))).to(tl.int32, bitcast=True)
+        w0 = ((lo & 0x0f0f0f0f) | (((hi >> group0) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+        s0 += _flagmega_hc_sdot4(w0, x0)
+        x1 = tl.load(tle.gpu.local_ptr(activation, (x1off + wi,), (256,))).to(tl.int32, bitcast=True)
+        w1 = (((lo >> 4) & 0x0f0f0f0f) | (((hi >> group1) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+        s1 += _flagmega_hc_sdot4(w1, x1)
+{% else %}
+    raw_pair = raw.to(tl.pointer_type(tl.uint64))
+    for pair in tl.range(2, num_stages=1, loop_unroll_factor=1):
+        lo_pair = tl.load(raw_pair + 0 + wb * 16 + cohort * 2 + pair)
+        hi_pair = tl.load(raw_pair + 131072 + wb * 4 + highoff // 2 + pair)
+        for word in tl.static_range(2):
+            wi = pair * 2 + word
+            lo = (lo_pair >> (32 * word)).to(tl.uint32)
+            hi = (hi_pair >> (32 * word)).to(tl.uint32)
+            x0 = tl.load(tle.gpu.local_ptr(activation, (x0off + wi,), (256,))).to(tl.int32, bitcast=True)
+            w0 = ((lo & 0x0f0f0f0f) | (((hi >> group0) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+            s0 += _flagmega_hc_sdot4(w0, x0)
+            x1 = tl.load(tle.gpu.local_ptr(activation, (x1off + wi,), (256,))).to(tl.int32, bitcast=True)
+            w1 = (((lo >> 4) & 0x0f0f0f0f) | (((hi >> group1) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+            s1 += _flagmega_hc_sdot4(w1, x1)
+{% endif %}
+    f = tl.load(tle.gpu.local_ptr(activation, (tl.full((256,), 64, tl.int32),), (256,))).to(tl.float32, bitcast=True)
+    hdr = raw + (327680 + wb * 4)
+    if False:
+        bs = tl.load(hdr.to(tl.pointer_type(tl.uint64)) + (cohort >> 2))
+        shift = (cohort & 3) * 8
+        c0 = (bs.to(tl.uint32) >> shift).to(tl.int8).to(tl.int32)
+        c1 = ((bs >> 32).to(tl.uint32) >> shift).to(tl.int8).to(tl.int32)
+        d = tl.load((weight + 0).to(tl.pointer_type(tl.float16)) + wb).to(tl.float32)
+        value = (s0 * c0 + s1 * c1).to(tl.float32) * (f * d)
+    else:
+        bits = tl.load(hdr)
+        sbits = tl.load(hdr + 1)
+        mbits = tl.load(hdr + 2)
+        hbits = tl.load(hdr + 3)
+        d = bits.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+        dm = (bits >> 16).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+        c0, min0 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group0)
+        c1, min1 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group1)
+        value = (s0 * c0 + s1 * c1).to(tl.float32) * (f * d)
+        sums = tl.load(tle.gpu.local_ptr(activation, (68 + (cohort >> 1),), (256,)))
+        a0 = sums.to(tl.int16).to(tl.int32)
+        a1 = (sums >> 16).to(tl.int16).to(tl.int32)
+        minimum = (a0 * min0 + a1 * min1).to(tl.float32) * (f * dm)
+        value -= tl.where(half == 0, minimum, 0.)
+    # Same descending 8-lane tree as the original tl.sum over each row.
+    value += _flagmega_hc_bperm_f32(lane ^ 4, value)
+    value += _flagmega_hc_bperm_f32(lane ^ 2, value)
+    gate = value + _flagmega_hc_bperm_f32(lane ^ 1, value)
+    norm = tl.load(({{ o.norm }}) + token * 8192 + wb)
+    selected = norm * tl.sigmoid(gate)
+    mix = tle.gpu.alloc((32,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+    mr = lane >> 3
+    tl.store(tle.gpu.local_ptr(mix,(stream*8+mr,),(256,)),selected,cohort==0)
+    tl.debug_barrier()
+    a0 = tl.load(tle.gpu.local_ptr(mix,(mr,),(256,)))
+    a1 = tl.load(tle.gpu.local_ptr(mix,(8+mr,),(256,)))
+    a2 = tl.load(tle.gpu.local_ptr(mix,(16+mr,),(256,)))
+    a3 = tl.load(tle.gpu.local_ptr(mix,(24+mr,),(256,)))
+    mixed = ((a0+a1)+a2)+a3
+    value = mixed * .25
+
+    panel_row = mr
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 and not a.emit_inject else o['result_' ~ loop.index0] %}
+    tl.store(({{ output }}) + token * 2048 + first + panel_row,
+             {{ 'value' if mode == 'none' else 'value.to(tl.bfloat16).to(tl.float32)' }}, (stream == 0) & (cohort == 0))
+{% endfor %}
+{% else %}
+    pid = tl.program_id(0)
+    token = pid // {{ a.tiles }}
+    first = pid % {{ a.tiles }} * {{ a.tile }}
+    weight = ({{ o.weight }}).to(tl.pointer_type(tl.uint8))
+    enclosing = ({{ o.x }}) + token * {{ 256 + a.streams }}
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    activation = tle.gpu.alloc((128,), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+    low = tl.load(enclosing + tid) * .25
+    # Use GGML's signed maximum (lowest-index tie) and round-to-even, then
+    # pack adjacent bytes without changing the 256-lane CTA layout.
+    q, scale = _flagmega_ggml_quant_activation_block(low * tl.sigmoid(low), tid, 23, 256)
+    b0 = q.to(tl.int8).to(tl.uint8).to(tl.int32)
+    b01 = b0 | (_flagmega_hc_bperm((lane ^ 1) << 2, b0) << 8)
+    word4 = b01 | (_flagmega_hc_bperm((lane ^ 2) << 2, b01) << 16)
+    tl.store(tle.gpu.local_ptr(activation, (tid >> 2,), (256,)), word4.to(tl.uint32), (tid & 3) == 0)
+    tl.store(tle.gpu.local_ptr(activation, (tl.full((256,), 64, tl.int32),), (256,)),
+             scale.to(tl.uint32, bitcast=True), tid == 0)
+{% if a.encoding == 'Q5_K' %}
+    s32 = _flagmega_hc_sum32(q.to(tl.int32), tid)
+    odd = _flagmega_hc_bperm((lane ^ 32) << 2, s32)
+    sums = (s32.to(tl.uint32) & 0xffff) | (odd.to(tl.uint32) << 16)
+    tl.store(tle.gpu.local_ptr(activation, (68 + (tid >> 6),), (256,)), sums, lane == 0)
+{% endif %}
+{% if a.emit_inject %}
+    if first == 0:
+        row_value = tl.load(enclosing + 256 + tid, tid < 4, other=0.) * .25
+        tl.store({{ o['result_' ~ (a.modes | length)] }} + token * 4 + tid,
+                 2. * tl.sigmoid(row_value), tid < 4)
+{% endif %}
+    tl.debug_barrier()
+{% set needs_quant = 'q8_0_f16_scale' in a.modes or 'q8_k_signed_max_f32_scale' in a.modes %}
+{% if needs_quant %}
+    tile = tle.gpu.alloc(({{ a.tile }},), tl.float32, layout=layout, nv_mma_shared_layout=False)
+{% endif %}
+{% if a.tile == 256 %}
+    for panel in tl.range(0, 256, 32, num_stages=1, loop_unroll_factor=1):
+{% else %}
+    panel = 0
+{% endif %}
+{% filter indent(4 if a.tile == 256 else 0, true) %}
+{{ hc.up_cached(o.norm, a.encoding == 'Q6_K', w.ql.offset, w.qh.offset,
+                 w.sc.offset if a.encoding == 'Q6_K' else w.hdr.offset,
+                 w.d.offset if a.encoding == 'Q6_K' else 0) }}
+    panel_row = panel + (tid >> 3)
+{% if needs_quant %}
+    tl.store(tle.gpu.local_ptr(tile, (panel_row,), (256,)), value, (tid & 7) == 0)
+{% else %}
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 and not a.emit_inject else o['result_' ~ loop.index0] %}
+    tl.store({{ output }} + token * 2048 + first + panel_row,
+             {{ 'value' if mode == 'none' else 'value.to(tl.bfloat16).to(tl.float32)' }}, (tid & 7) == 0)
+{% endfor %}
+{% endif %}
+{% endfilter %}
+{% if needs_quant %}
+    tl.debug_barrier()
+    collapsed = tl.load(tle.gpu.local_ptr(tile, (tid % {{ a.tile }},), (256,)), tid < {{ a.tile }}, other=0.)
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 and not a.emit_inject else o['result_' ~ loop.index0] %}
+{% set packed = loop.index0 in a.compact_fields | default(()) %}
+{% if mode in ('none', 'round_bf16') %}
+    tl.store({{ output }} + token * 2048 + first + tid,
+             {{ 'collapsed' if mode == 'none' else 'collapsed.to(tl.bfloat16).to(tl.float32)' }}, tid < {{ a.tile }})
+{% elif mode == 'q8_0_f16_scale' %}
+    _flagmega_hc_store_q8_panel(collapsed, {{ output }}, token, first, tid, {{ a.tile }}, {{ packed }},
+                                {{ packed and a.compact_q8_cuda_round | default(false) }})
+{% else %}
+    _flagmega_hc_store_q8k_panel(collapsed, {{ output }}, token, first, 2048, {{ packed }}, False)
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endif %}
+{% endfor %}

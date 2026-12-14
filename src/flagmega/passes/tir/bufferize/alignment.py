@@ -43,6 +43,10 @@ def _declared_requirements(module):
         for parameter, value in zip(function.runtime_parameters, node.inputs, strict=True):
             if parameter.role.value != "metadata" and parameter.alignment_bytes is not None:
                 _add(requirements, value, parameter.alignment_bytes)
+                # Cross-call propagation operates on storage leaf identities.
+                # Seed every leaf of a declared aggregate operand before the fixpoint.
+                for leaf in _leaves(module, value):
+                    _add(requirements, leaf, parameter.alignment_bytes)
         # An output parameter constrains the buffer it writes, not its siblings.
         # A kernel returning (value, statistics) must not raise the statistics
         # buffer to the value's alignment: that pads the per-owner stride of a

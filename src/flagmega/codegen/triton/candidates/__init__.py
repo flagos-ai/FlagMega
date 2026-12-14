@@ -16,6 +16,7 @@ from .core import (
     TritonCandidateProvider,
     TritonCandidateProviderRegistry,
 )
+from flagmega.codegen.triton.candidates.quantized.ggml_decode import GGMLDecodeCandidateProvider
 from .recurrent.delta_rule import DeltaRuleCandidateProvider
 from .moe.fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .matmul.interleaved_projection import InterleavedProjectionCandidateProvider
@@ -89,6 +90,7 @@ def default_triton_candidate_registry(
             HyperInjectCandidateProvider(),
             SwigluBlockScaledMatMulCandidateProvider(),
             GatedResidualInjectCandidateProvider(),
+            GGMLDecodeCandidateProvider(),
             InterleavedProjectionCandidateProvider(),
             MatmulGluCandidateProvider(),
             DenseMatmulGluCandidateProvider(),

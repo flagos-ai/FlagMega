@@ -3,6 +3,7 @@
 """Explicit owner-local broadcasting, preserving outer/vector units."""
 
 from math import prod
+from .concat_renderer import _replicated_copy_mesh_programs
 from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
@@ -50,10 +51,11 @@ def broadcast_to_call(raw):
         post, value = emit_body(next(iter(attrs.get("post_ops", ())), None),
                                f"({value}).to({triton_type(base.type)})", "_fm_broadcast_post")
         program = {"fusion_lines": (*pre, *post), "fusion_result": value}
-    return {
+    writer_active = _canonical_writer_active(result["abi"])
+    rendered = {
         **program,
         "writer_active":
-        _canonical_writer_active(result["abi"]),
+        writer_active,
         "source":
         None if scalar else _pointer(source),
         "scalar_value":
@@ -71,3 +73,9 @@ def broadcast_to_call(raw):
         "tile":
         int(raw["parameters"]["elements_per_program"]),
     }
+    rendered["mesh_programs"] = _replicated_copy_mesh_programs(
+        result["abi"], writer_active,
+        (rendered[key] for key in ("source", "scalar_value", "source_offset", "result", "result_offset",
+                                   "active", "fusion_lines", "fusion_result") if key in rendered),
+    )
+    return rendered

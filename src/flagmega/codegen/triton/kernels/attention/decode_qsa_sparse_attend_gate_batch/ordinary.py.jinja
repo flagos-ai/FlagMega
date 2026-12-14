@@ -1,0 +1,278 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_qsa_sparse_attend_gate_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% set c550 = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% if c550 or render_calls | selectattr('family', 'equalto', 'decode_qsa_sparse_attend_gate_batch') | selectattr('leaf.mode', 'defined') | list %}
+{% include "kernels/_shared/_owned_hc.py.jinja" %}
+{% endif %}
+{% macro attend_four(a, o, complete) %}
+            j = j_base + wave
+            at = base + (slot0 + j) * {{ a.kv_heads * a.width }} + lane
+{% for part in range(a.width // 64) %}
+            k{{ part }} = tl.load({{ o.kv_state_0 }} + at + {{ part * 64 }}{% if not complete %}, j < count, 0.{% endif %}).to(tl.float32)
+            p{{ part }} = q{{ part }} * k{{ part }}
+{% endfor %}
+            # Finish each wave before combining its partials; the native
+            # descending XOR tree fixes the FP32 rounding order.
+            for stage in tl.static_range(6):
+{% for part in range(a.width // 64) %}
+                p{{ part }} += _flagmega_hc_bperm_f32(lane ^ (32 >> stage), p{{ part }})
+{% endfor %}
+            dot = {{ '(p0 + p2) + (p1 + p3)' if a.width == 256 else 'p0 + p1' }}
+            v_index = tl.arange(0, {{ 2 * a.width }})
+            v_token = v_index // {{ a.width // 2 }}
+            v_dim = v_index % {{ a.width // 2 }}
+            v_src = base // 2 + (slot0 + j_base + v_token) * {{ a.kv_heads * a.width // 2 }} + v_dim
+            v_pack = tl.load(v_words + v_src{% if not complete %}, j_base + v_token < count, 0{% endif %})
+            tl.store(tle.gpu.local_ptr(scratch, (v_index,), ({{ 2 * a.width }},)), v_pack)
+            tl.store(tle.gpu.local_ptr(scores, (wave,), (256,)), dot * {{ 1 / (a.width ** 0.5) }}, lane == 0)
+            tl.debug_barrier()
+            # Preserve logical KV order in the online softmax.
+            for wv in tl.static_range(4):
+{% if not complete %}
+                if j_base + wv < count:
+{% endif %}
+{% filter indent(4 if not complete else 0, true) %}
+                s = tl.load(tle.gpu.local_ptr(scores, (wv + tl.arange(0, 1),), (1,))).sum(0)
+                word = tl.load(tle.gpu.local_ptr(scratch, (wv * {{ a.width // 2 }} + i // 2,), ({{ a.width }},)))
+                val = (word >> ((i & 1) * 16)).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+                next_m = tl.maximum(m, s)
+                w = tl.exp(s - next_m)
+                old = tl.exp(m - next_m)
+                out = out * old + w * val
+                z = z * old + w
+                m = next_m
+{% endfilter %}
+{% endmacro %}
+{% if c550 %}
+{% if 'ordered-q8-store' not in shared_includes %}
+{% do shared_includes.append('ordered-q8-store') %}
+@triton.jit
+def _flagmega_hc_split_store_q8(x, R, row, first, WIDTH: tl.constexpr, TILE: tl.constexpr):
+    tid = tl.arange(0, TILE)
+    d = tl.div_rn(_flagmega_hc_wave_max(tl.abs(x), tid & 63, 5), 127.)
+    q = _flagmega_hc_q8_quantize(x, d, 0., True)
+    ptr = R.to(tl.pointer_type(tl.uint8)) + row * (WIDTH + WIDTH // 16)
+    tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + tid, q.to(tl.int8))
+    tl.store((ptr + WIDTH).to(tl.pointer_type(tl.float16)) + first // 32 + tid // 32,
+             d.to(tl.float16), (tid & 31) == 0)
+{% endif %}
+{% endif %}
+{% for call in render_calls if call.family == "decode_qsa_sparse_attend_gate_batch" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    row = pid // {{ a.heads }}
+    head = pid % {{ a.heads }}
+    pos = tl.load({{ o.positions }} + row)
+    kv=head//{{ a.heads//a.kv_heads }}
+    base=(layer.to(tl.int64)*{{ a.capacity*a.kv_heads }}+kv)*{{ a.width }}
+{% set hc_split_exact = c550 and a.qsa_ordered_v4 | default(false) and a.ordered_pool_walk | default(false) and a.all_visible | default(false) and a.capacity == 512 and a.page_size == 256 and a.pool_size == 4 and a.width == 256 and a.block == 256 and a.kv_heads == 2 and a.heads == 16 %}
+{% if hc_split_exact %}
+    tid=tl.arange(0,512)
+    lane=tid&63
+    token_offset=tid//64
+    pack_d=tl.max_contiguous(tl.multiple_of(4*lane,4)[:,None]+tl.arange(0,4)[None,:],(1,4))
+    i=tl.arange(0,256)
+    query=tl.load(({{ o.query }})+pid*256+pack_d)
+    la: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+{% if not (call.metax_nextn_attention_direct | default(false)) %}
+    scratch=tle.gpu.alloc((1024,),tl.uint32,layout=la,nv_mma_shared_layout=False)
+{% endif %}
+    scorebuf=tle.gpu.alloc((8,),tl.float32,layout=la,nv_mma_shared_layout=False)
+    v_words=({{ o.kv_state_1 }}).to(tl.pointer_type(tl.uint32))
+    end=tl.maximum(0,tl.minimum(pos+1,{{ a.capacity }}))
+    out=tl.full((256,),0.,tl.float32)
+    m=-float('inf')
+    z=0.
+    if layer>=0 and layer<{{ a.layers }} and end>0:
+{% if call.metax_qsa_schedule | default(false) %}
+        page0=tl.load(({{ o.pages }}))*256
+        page1=tl.load(({{ o.pages }})+1,(end>256),0)*256-256
+{% endif %}
+        for start in tl.range(0,end,8,num_stages=1,loop_unroll_factor=1):
+{% if call.metax_qsa_schedule | default(false) %}
+            slot=tl.where(start<256,page0,page1)+start
+{% else %}
+            slot=tl.load(({{ o.pages }})+start//{{ a.page_size }})*{{ a.page_size }}+start%{{ a.page_size }}
+{% endif %}
+            at=base+(slot+token_offset)*512
+            keys=tl.load(({{ o.kv_state_0 }})+at[:,None]+pack_d,start+token_offset[:,None]<end,0.).to(tl.float32)
+            left,right=tl.split(tl.reshape(query*keys,(512,2,2)))
+            p0,p2=tl.split(left)
+            p1,p3=tl.split(right)
+            for stage in tl.static_range(4):
+                flip=lane^(8>>stage)
+                p0+=_flagmega_hc_bperm_f32(flip,p0)
+                p1+=_flagmega_hc_bperm_f32(flip,p1)
+                p2+=_flagmega_hc_bperm_f32(flip,p2)
+                p3+=_flagmega_hc_bperm_f32(flip,p3)
+            p=(p0+p2)+(p1+p3)
+{% if call.metax_qsa_schedule | default(false) %}
+            # Only lane 0 publishes the score. Lane 16 retains (p1+p3),
+            # so lane 0 still adds (p0+p2)+(p1+p3) in the ordered pair tree.
+            pair=p+_flagmega_hc_bperm_f32(lane^32,p)
+            dot=pair+_flagmega_hc_bperm_f32(lane^16,pair)
+{% else %}
+            p0=_flagmega_hc_bperm_f32(lane&0,p)
+            p1=_flagmega_hc_bperm_f32((lane&0)+16,p)
+            p2=_flagmega_hc_bperm_f32((lane&0)+32,p)
+            p3=_flagmega_hc_bperm_f32((lane&0)+48,p)
+            dot=(p0+p2)+(p1+p3)
+{% endif %}
+{% if not (call.metax_nextn_attention_direct | default(false)) %}
+            vi=tl.arange(0,1024)
+            words=tl.load(v_words+base//2+(slot+vi//128)*256+vi%128,start+vi//128<end,0)
+            tl.store(tle.gpu.local_ptr(scratch,(vi,),(1024,)),words)
+{% endif %}
+            tl.store(tle.gpu.local_ptr(scorebuf,(token_offset,),(512,)),dot*0.0625,lane==0)
+            tl.debug_barrier()
+            if start+8<=end:
+                for token in tl.static_range(8):
+                    s=tl.load(tle.gpu.local_ptr(scorebuf,(token+tl.arange(0,1),),(1,))).sum(0)
+{% if call.metax_nextn_attention_direct | default(false) %}
+                    word=tl.load(v_words+base//2+(slot+token)*256+i//2)
+{% else %}
+                    word=tl.load(tle.gpu.local_ptr(scratch,(token*128+i//2,),(256,)))
+{% endif %}
+                    val=(word>>((i&1)*16)).to(tl.uint16).to(tl.float16,bitcast=True).to(tl.float32)
+                    next_m=tl.maximum(m,s)
+                    w=tl.exp(s-next_m)
+                    old=tl.exp(m-next_m)
+                    out=out*old+w*val
+                    z=z*old+w
+                    m=next_m
+            else:
+                for token in tl.range(0,tl.minimum(8,end-start),num_stages=1,loop_unroll_factor=1):
+                    s=tl.load(tle.gpu.local_ptr(scorebuf,(token+tl.arange(0,1),),(1,))).sum(0)
+{% if call.metax_nextn_attention_direct | default(false) %}
+                    word=tl.load(v_words+base//2+(slot+token)*256+i//2)
+{% else %}
+                    word=tl.load(tle.gpu.local_ptr(scratch,(token*128+i//2,),(256,)))
+{% endif %}
+                    val=(word>>((i&1)*16)).to(tl.uint16).to(tl.float16,bitcast=True).to(tl.float32)
+                    next_m=tl.maximum(m,s)
+                    w=tl.exp(s-next_m)
+                    old=tl.exp(m-next_m)
+                    out=out*old+w*val
+                    z=z*old+w
+                    m=next_m
+{% elif c550 and a.ordered_pool_walk | default(false) and a.width in (128, 256) and a.block == a.width %}
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    wave = tid >> 6
+{% for part in range(a.width // 64) %}
+    q{{ part }} = tl.load({{ o.query }} + pid * {{ a.width }} + lane + {{ part * 64 }}).to(tl.float32)
+{% endfor %}
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    # Keep scores separate so the packed FP16 values need only one HBM read.
+    scores = tle.gpu.alloc((4,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+    scratch = tle.gpu.alloc(({{ 2 * a.width }},), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+    v_words = ({{ o.kv_state_1 }}).to(tl.pointer_type(tl.uint32))
+    i = tl.arange(0, {{ a.width }})
+    out = tl.full(({{ a.width }},), 0., tl.float32)
+    m = -float('inf')
+    z = 0.
+    end = tl.maximum(0, tl.minimum(pos + 1, {{ a.capacity }}))
+    full = end // {{ a.pool_size }}
+    tail = end % {{ a.pool_size }}
+    for pool in range(full + (tail != 0).to(tl.int32)):
+        use = pool == full
+        count = tail
+        if pool < full:
+{% if a.all_visible | default(false) %}
+            use = True
+{% else %}
+            use = tl.load({{ o.keep }} + row * {{ a.pools }} + pool)
+{% endif %}
+            count = {{ a.pool_size }}
+        if use and layer >= 0 and layer < {{ a.layers }}:
+            t0 = pool * {{ a.pool_size }}
+            slot0 = tl.load({{ o.pages }} + t0 // {{ a.page_size }}) * {{ a.page_size }} + t0 % {{ a.page_size }}
+{% if a.pool_size == 4 %}
+            # Full pools need neither a token loop nor per-token tail checks.
+            j_base = 0
+            if count == 4:
+{{ attend_four(a, o, true) | indent(4, true) }}
+            else:
+{{ attend_four(a, o, false) | indent(4, true) }}
+{% else %}
+            for j_base in tl.range(0, count, 4, num_stages=1, loop_unroll_factor=1):
+{{ attend_four(a, o, false) | indent(4, true) }}
+{% endif %}
+{% else %}
+    i=tl.arange(0,{{ a.block }})
+    q=tl.load({{ o.query }}+pid*{{ a.width }}+i,i<{{ a.width }},0.)
+    # Ordered online reduction over the same sparse set; no intermediate FP16
+    # probability conversion, no cached scores or host-dependent E/position.
+    m = -float('inf')
+    z = 0.
+    out=tl.full(({{ a.block }},),0.,tl.float32)
+{% if a.ordered_pool_walk | default(false) %}
+    end = tl.maximum(0, tl.minimum(pos+1,{{ a.capacity }}))
+    full = end//{{ a.pool_size }}
+    tail = end%{{ a.pool_size }}
+    # Complete pools and the single incomplete tail have separate bounds.
+    # The tail is never read from the mask.
+    for pool in range(full + (tail != 0).to(tl.int32)):
+        use = pool == full
+        count = tail
+        if pool < full:
+{% if a.all_visible | default(false) %}
+            use = True
+{% else %}
+            use = tl.load({{ o.keep }} + row * {{ a.pools }} + pool)
+{% endif %}
+            count = {{ a.pool_size }}
+        if use and layer>=0 and layer<{{ a.layers }}:
+            t0 = pool*{{ a.pool_size }}
+            slot0 = tl.load({{ o.pages }}+t0//{{ a.page_size }})*{{ a.page_size }}+t0%{{ a.page_size }}
+            for j in range(count):
+                dst = slot0+j
+                at=base+dst*{{ a.kv_heads*a.width }}+i
+                key=tl.load({{ o.kv_state_0 }}+at,i<{{ a.width }},0.).to(tl.float32)
+                val=tl.load({{ o.kv_state_1 }}+at,i<{{ a.width }},0.).to(tl.float32)
+                s=tl.sum(q*key,0)*{{ 1/(a.width**0.5) }}
+                next_m=tl.maximum(m,s)
+                w=tl.exp(s-next_m)
+                old=tl.exp(m-next_m)
+                out=out*old+w*val
+                z=z*old+w
+                m=next_m
+{% else %}
+    for t in range(tl.minimum(pos+1,{{ a.capacity }})):
+        active = (t//{{ a.pool_size }}>=(pos+1)//{{ a.pool_size }}) | tl.load({{ o.keep }} + row * {{ a.pools }} + t//{{ a.pool_size }})
+        if active and layer>=0 and layer<{{ a.layers }}:
+            dst=tl.load({{ o.pages }}+t//{{ a.page_size }})*{{ a.page_size }}+t%{{ a.page_size }}
+            at=base+dst*{{ a.kv_heads*a.width }}+i
+            key=tl.load({{ o.kv_state_0 }}+at,i<{{ a.width }},0.).to(tl.float32)
+            val=tl.load({{ o.kv_state_1 }}+at,i<{{ a.width }},0.).to(tl.float32)
+            s=tl.sum(q*key,0)*{{ 1/(a.width**0.5) }}
+            next_m=tl.maximum(m,s)
+            w=tl.exp(s-next_m)
+            old=tl.exp(m-next_m)
+            out=out*old+w*val
+            z=z*old+w
+            m=next_m
+{% endif %}
+{% endif %}
+    gate = tl.sigmoid(tl.load({{ o.query_gate }} + pid * {{ 2*a.width }} + {{ a.width }} + i, i < {{ a.width }}, other=0.))
+    attended = tl.div_rn(out, tl.where(z > 0., z, 1.)) * gate
+{# Keep the production epilogue in both paths; Q8K non-finite behavior differs from the HC helper. #}
+{% if a.mode is defined %}
+{% if c550 and a.block == 256 and a.width == 256 and a.mode == 'q8_0_f16_scale' and a.compact_q8_cuda_round | default(false) %}
+    _decode_compact_store_q8(attended, {{ o.result }}, row, head * {{ a.width }}, {{ a.heads * a.width }}, 256)
+{% else %}
+    _flagmega_store_prepared(attended, {{ o.result }}, row, head * {{ a.width }}, {{ a.heads * a.width }},
+                             {{ a.block }}, {{ 32 if a.mode == 'q8_0_f16_scale' else 256 }}, True,
+                             {{ a.compact_q8_cuda_round }})
+{% endif %}
+{% else %}
+    tl.store({{ o.result }} + pid * {{ a.width }} + i, attended, i < {{ a.width }})
+{% endif %}
+{% endfor %}

@@ -1,0 +1,549 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_router_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% set wave_router = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% if wave_router and render_calls | selectattr('family', 'equalto', 'decode_router_batch') | list and 'metax-wave-router' not in shared_includes %}
+{% do shared_includes.append('metax-wave-router') %}
+from triton.language import core as _flagmega_triton_core
+
+@_flagmega_triton_core.extern
+def _flagmega_router_bperm(src_lane, val, _semantic=None):
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise(
+        'flagmega_iq4_byteperm', '', [src_lane, val],
+        {(i32, i32): ('flagmega_bperm', i32)},
+        is_pure=True, _semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _flagmega_router_wave_sum(value, lane, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise(
+        'flagmega_iq4_byteperm', '', [value, lane],
+        {(f32, i32): ('flagmega_wave64_sum_desc', f32)},
+        is_pure=True, _semantic=_semantic)
+
+@triton.jit
+def _flagmega_router_wave64_max(v, lane):
+    for s in tl.static_range(6):
+        peer = _flagmega_router_bperm(lane ^ (32 >> s), v.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        v = tl.maximum(v, peer)
+    return v
+
+@triton.jit
+def _flagmega_router_popc(x):
+    x = x - ((x >> 1) & 0x55555555)
+    x = (x & 0x33333333) + ((x >> 2) & 0x33333333)
+    return (((x + (x >> 4)) & 0x0f0f0f0f) * 0x01010101) >> 24
+
+@_flagmega_triton_core.extern
+def _flagmega_router_rcp(val, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise(
+        '', '', [val],
+        {(f32,): ('llvm.mxc.rcp.f32', f32)},
+        is_pure=True, _semantic=_semantic)
+
+@triton.jit
+def _flagmega_router_wave64_key_max(hi, lo, lane):
+    for s in tl.static_range(6):
+        src = lane ^ (32 >> s)
+        p_hi = _flagmega_router_bperm(src, hi.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        p_lo = _flagmega_router_bperm(src, lo.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        gt = (p_hi > hi) | ((p_hi == hi) & (p_lo > lo))
+        hi = tl.where(gt, p_hi, hi)
+        lo = tl.where(gt, p_lo, lo)
+    return hi, lo
+
+@triton.jit
+def _flagmega_router_ordered_key(x):
+    bits = tl.where(x == 0., 0., x).to(tl.uint32, bitcast=True)
+    all_ones = tl.full((256,), 0xffffffff, tl.uint32)
+    sign_bit = tl.full((256,), 0x80000000, tl.uint32)
+    mask = tl.where((bits >> 31) != 0, all_ones, sign_bit)
+    return bits ^ mask
+
+@triton.jit
+def _flagmega_router_wave_batch(X, I, W, T, M: tl.constexpr, TABLE: tl.constexpr, MINIMUM: tl.constexpr):
+    tid = tl.arange(0, 256)
+    wave = tid // 64
+    lane = tid % 64
+    active_tok = wave < M
+    token = wave if TABLE else tl.program_id(0)
+
+    if TABLE:
+        layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+        lds = tle.gpu.alloc((64,), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+        init_rec = tid < M * 8
+        tl.store(T + tid * (M + 1), -1, init_rec)
+        for col in tl.static_range(M):
+            tl.store(T + tid * (M + 1) + col + 1, -1, init_rec)
+
+    row_ptr = X + token * 256 + lane
+    x0 = tl.load(row_ptr, active_tok, other=-float('inf'))
+    x1 = tl.load(row_ptr + 64, active_tok, other=-float('inf'))
+    x2 = tl.load(row_ptr + 128, active_tok, other=-float('inf'))
+    x3 = tl.load(row_ptr + 192, active_tok, other=-float('inf'))
+
+    m0 = _flagmega_router_wave64_max(x0, lane)
+    m1 = _flagmega_router_wave64_max(x1, lane)
+    m2 = _flagmega_router_wave64_max(x2, lane)
+    m3 = _flagmega_router_wave64_max(x3, lane)
+    maxv = tl.maximum(tl.maximum(m0, m2), tl.maximum(m1, m3))
+
+    s0 = _flagmega_router_wave_sum(tl.exp(x0 - maxv), lane)
+    s1 = _flagmega_router_wave_sum(tl.exp(x1 - maxv), lane)
+    s2 = _flagmega_router_wave_sum(tl.exp(x2 - maxv), lane)
+    s3 = _flagmega_router_wave_sum(tl.exp(x3 - maxv), lane)
+    total = (s0 + s2) + (s1 + s3)
+
+    # Monotonic float keys with canonical signed zero; ties favor lower IDs.
+    k0 = _flagmega_router_ordered_key(x0)
+    k1 = _flagmega_router_ordered_key(x1)
+    k2 = _flagmega_router_ordered_key(x2)
+    k3 = _flagmega_router_ordered_key(x3)
+    inv_id0 = (255 - lane).to(tl.uint32)
+    inv_id1 = (191 - lane).to(tl.uint32)
+    inv_id2 = (127 - lane).to(tl.uint32)
+    inv_id3 = (63 - lane).to(tl.uint32)
+
+    my_dest = tl.full((256,), 256, tl.int32)
+    my_best = tl.full((256,), -float('inf'), tl.float32)
+    my_bm = tl.full((256,), 0, tl.uint32)
+    one_u32 = tl.full((256,), 1, tl.uint32)
+    zero_u32 = tl.full((256,), 0, tl.uint32)
+
+    for j in tl.static_range(8):
+        # The local candidates are already ordered by ID; a tie stays on the left.
+        l_hi, l_lo, l_val = k0, inv_id0, x0
+        c1 = k1 > l_hi
+        l_hi, l_lo, l_val = tl.where(c1, k1, l_hi), tl.where(c1, inv_id1, l_lo), tl.where(c1, x1, l_val)
+        c2 = k2 > l_hi
+        l_hi, l_lo, l_val = tl.where(c2, k2, l_hi), tl.where(c2, inv_id2, l_lo), tl.where(c2, x2, l_val)
+        c3 = k3 > l_hi
+        l_hi, l_lo, l_val = tl.where(c3, k3, l_hi), tl.where(c3, inv_id3, l_lo), tl.where(c3, x3, l_val)
+
+        w_hi, w_lo = _flagmega_router_wave64_key_max(l_hi, l_lo, lane)
+        target = (255 - w_lo.to(tl.int32))
+        # Recover the winning logit, preserving its original floating-point bits.
+        best = _flagmega_router_bperm(target & 63, l_val.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+
+        is_j = lane == j
+        my_dest = tl.where(is_j, target, my_dest)
+        my_best = tl.where(is_j, best, my_best)
+        my_bm = tl.where(active_tok & (lane == 8 + (target >> 5)), my_bm | (one_u32 << (target & 31).to(tl.uint32)), my_bm)
+        k0 = tl.where(lane == target, zero_u32, k0)
+        k1 = tl.where(lane + 64 == target, zero_u32, k1)
+        k2 = tl.where(lane + 128 == target, zero_u32, k2)
+        k3 = tl.where(lane + 192 == target, zero_u32, k3)
+
+    # Each of lanes 0..7 normalizes one pick. Preserve the ordered mass sum.
+    my_picked = tl.where(lane < 8, tl.exp(my_best - maxv) / total, 0.)
+    picked_sum = tl.full((256,), 0., tl.float32)
+    for j in tl.static_range(8):
+        pj = _flagmega_router_bperm(tl.full((256,), j, tl.int32), my_picked.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        picked_sum += pj
+
+    write_route = active_tok & (lane < 8)
+    if not TABLE:
+        write_route = write_route & (wave == 0)
+    out_off = token * 8 + lane
+    tl.store(I + out_off, my_dest, write_route)
+    inv_mass = _flagmega_router_rcp(tl.maximum(picked_sum, MINIMUM))
+    tl.store(W + out_off, my_picked * inv_mass, write_route)
+
+    if TABLE:
+        is_bm_lane = (lane >= 8) & (lane < 16)
+        lds_write_idx = tl.where(is_bm_lane, 32 + wave * 8 + (lane - 8), out_off)
+        lds_write_val = tl.where(is_bm_lane,
+                                 tl.where(active_tok, my_bm, 0),
+                                 tl.where(active_tok, my_dest, 256).to(tl.uint32))
+        tl.store(tle.gpu.local_ptr(lds, (lds_write_idx,), (256,)), lds_write_val, lane < 16)
+        tl.debug_barrier()
+
+        lds_val = tl.load(tle.gpu.local_ptr(lds, (lane,), (256,)))
+        seen = lds_val.to(tl.int32)
+
+        bm_word = tl.full((256,), 0, tl.uint32)
+        for col in tl.static_range(M):
+            bm_word |= _flagmega_router_bperm(32 + col * 8 + (lane & 7), seen).to(tl.uint32, bitcast=True)
+
+        b0 = _flagmega_router_bperm(tl.full((256,), 0, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b1 = _flagmega_router_bperm(tl.full((256,), 1, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b2 = _flagmega_router_bperm(tl.full((256,), 2, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b3 = _flagmega_router_bperm(tl.full((256,), 3, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b4 = _flagmega_router_bperm(tl.full((256,), 4, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b5 = _flagmega_router_bperm(tl.full((256,), 5, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b6 = _flagmega_router_bperm(tl.full((256,), 6, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b7 = _flagmega_router_bperm(tl.full((256,), 7, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+
+        c0 = _flagmega_router_popc(b0).to(tl.int32)
+        c1 = c0 + _flagmega_router_popc(b1).to(tl.int32)
+        c2 = c1 + _flagmega_router_popc(b2).to(tl.int32)
+        c3 = c2 + _flagmega_router_popc(b3).to(tl.int32)
+        c4 = c3 + _flagmega_router_popc(b4).to(tl.int32)
+        c5 = c4 + _flagmega_router_popc(b5).to(tl.int32)
+        c6 = c5 + _flagmega_router_popc(b6).to(tl.int32)
+
+        eid = tid
+        e_word = eid >> 5
+        e_bit = (eid & 31).to(tl.uint32)
+        my_word_bm = tl.where(e_word == 0, b0, tl.where(e_word == 1, b1, tl.where(e_word == 2, b2, tl.where(e_word == 3, b3, tl.where(e_word == 4, b4, tl.where(e_word == 5, b5, tl.where(e_word == 6, b6, b7)))))))
+        my_word_prefix = tl.where(e_word == 0, 0, tl.where(e_word == 1, c0, tl.where(e_word == 2, c1, tl.where(e_word == 3, c2, tl.where(e_word == 4, c3, tl.where(e_word == 5, c4, tl.where(e_word == 6, c5, c6)))))))
+        present = ((my_word_bm >> e_bit) & 1) != 0
+        rank = my_word_prefix + _flagmega_router_popc(my_word_bm & ((one_u32 << e_bit) - 1)).to(tl.int32)
+
+        rec_ptr = T + rank * (M + 1)
+        tl.store(rec_ptr, eid, present)
+        for col in tl.static_range(M):
+            slot = tl.full((256,), -1, tl.int32)
+            for r_idx in tl.static_range(8):
+                e_val = _flagmega_router_bperm(tl.full((256,), col * 8 + r_idx, tl.int32), seen)
+                slot = tl.where(e_val == eid, r_idx, slot)
+            tl.store(rec_ptr + col + 1, slot, present)
+
+@triton.jit
+def _flagmega_router_wave_batch_topk3(X, I, W, T, M: tl.constexpr, TABLE: tl.constexpr, MINIMUM: tl.constexpr):
+    tid = tl.arange(0, 256)
+    wave = tid // 64
+    lane = tid % 64
+    active_tok = wave < M
+    token = wave if TABLE else tl.program_id(0)
+
+    if TABLE:
+        layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+        lds = tle.gpu.alloc((64,), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+        init_rec = tid < M * 8
+        tl.store(T + tid * (M + 1), -1, init_rec)
+        for col in tl.static_range(M):
+            tl.store(T + tid * (M + 1) + col + 1, -1, init_rec)
+
+    row_ptr = X + token * 256 + lane
+    x0 = tl.load(row_ptr, active_tok, other=-float('inf'))
+    x1 = tl.load(row_ptr + 64, active_tok, other=-float('inf'))
+    x2 = tl.load(row_ptr + 128, active_tok, other=-float('inf'))
+    x3 = tl.load(row_ptr + 192, active_tok, other=-float('inf'))
+
+    local_max = tl.maximum(tl.maximum(x0, x2), tl.maximum(x1, x3))
+    maxv = _flagmega_router_wave64_max(local_max, lane)
+
+    s0 = _flagmega_router_wave_sum(tl.exp(x0 - maxv), lane)
+    s1 = _flagmega_router_wave_sum(tl.exp(x1 - maxv), lane)
+    s2 = _flagmega_router_wave_sum(tl.exp(x2 - maxv), lane)
+    s3 = _flagmega_router_wave_sum(tl.exp(x3 - maxv), lane)
+    total = (s0 + s2) + (s1 + s3)
+
+    # Monotonic float keys with canonical signed zero; ties favor lower IDs.
+    k0 = _flagmega_router_ordered_key(x0)
+    k1 = _flagmega_router_ordered_key(x1)
+    k2 = _flagmega_router_ordered_key(x2)
+    k3 = _flagmega_router_ordered_key(x3)
+    inv_id0 = (255 - lane).to(tl.uint32)
+    inv_id1 = (191 - lane).to(tl.uint32)
+    inv_id2 = (127 - lane).to(tl.uint32)
+    inv_id3 = (63 - lane).to(tl.uint32)
+
+    my_dest = tl.full((256,), 256, tl.int32)
+    my_best = tl.full((256,), -float('inf'), tl.float32)
+    my_bm = tl.full((256,), 0, tl.uint32)
+    one_u32 = tl.full((256,), 1, tl.uint32)
+    zero_u32 = tl.full((256,), 0, tl.uint32)
+
+    # Map four 64-expert strips to a per-wave 256-key row.
+    keys01 = tl.join((k0.to(tl.uint64) << 32) | inv_id0.to(tl.uint64),
+                     (k1.to(tl.uint64) << 32) | inv_id1.to(tl.uint64))
+    keys23 = tl.join((k2.to(tl.uint64) << 32) | inv_id2.to(tl.uint64),
+                     (k3.to(tl.uint64) << 32) | inv_id3.to(tl.uint64))
+    keys = tl.reshape(tl.join(keys01, keys23), (4, 256))
+    top = tl.topk(keys, 8)
+    local_ranks = tl.arange(0, 8)
+    route_lds_layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    route_lds = tle.gpu.alloc((32,), tl.int32, layout=route_lds_layout, nv_mma_shared_layout=False)
+    route_ids = 255 - tl.reshape(top, (32,)).to(tl.uint32).to(tl.int32)
+    ix = tl.arange(0, 32)
+    tl.store(tle.gpu.local_ptr(route_lds, (ix,), (32,)), route_ids)
+    tl.debug_barrier()
+    to_rank = tl.minimum(lane,7)
+    my_dest = tl.load(tle.gpu.local_ptr(route_lds, (wave * 8 + to_rank,), (256,)))
+    my_best = tl.load(X + token * 256 + my_dest, active_tok & (lane < 8), other=-float('inf'))
+    for j in tl.static_range(8):
+        target = _flagmega_router_bperm(tl.full((256,),j,tl.int32),my_dest)
+        my_bm = tl.where(active_tok & (lane == 8 + (target >> 5)), my_bm | (one_u32 << (target & 31).to(tl.uint32)), my_bm)
+
+    # Each of lanes 0..7 normalizes one pick. Preserve the ordered mass sum.
+    my_picked = tl.where(lane < 8, tl.exp(my_best - maxv) / total, 0.)
+    picked_sum = tl.full((256,), 0., tl.float32)
+    for j in tl.static_range(8):
+        pj = _flagmega_router_bperm(tl.full((256,), j, tl.int32), my_picked.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        picked_sum += pj
+
+    write_route = active_tok & (lane < 8)
+    if not TABLE:
+        write_route = write_route & (wave == 0)
+    out_off = token * 8 + lane
+    tl.store(I + out_off, my_dest, write_route)
+    inv_mass = _flagmega_router_rcp(tl.maximum(picked_sum, MINIMUM))
+    tl.store(W + out_off, my_picked * inv_mass, write_route)
+
+    if TABLE:
+        is_bm_lane = (lane >= 8) & (lane < 16)
+        lds_write_idx = tl.where(is_bm_lane, 32 + wave * 8 + (lane - 8), out_off)
+        lds_write_val = tl.where(is_bm_lane,
+                                 tl.where(active_tok, my_bm, 0),
+                                 tl.where(active_tok, my_dest, 256).to(tl.uint32))
+        tl.store(tle.gpu.local_ptr(lds, (lds_write_idx,), (256,)), lds_write_val, lane < 16)
+        tl.debug_barrier()
+
+        lds_val = tl.load(tle.gpu.local_ptr(lds, (lane,), (256,)))
+        seen = lds_val.to(tl.int32)
+
+        bm_word = tl.full((256,), 0, tl.uint32)
+        for col in tl.static_range(M):
+            bm_word |= _flagmega_router_bperm(32 + col * 8 + (lane & 7), seen).to(tl.uint32, bitcast=True)
+
+        b0 = _flagmega_router_bperm(tl.full((256,), 0, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b1 = _flagmega_router_bperm(tl.full((256,), 1, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b2 = _flagmega_router_bperm(tl.full((256,), 2, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b3 = _flagmega_router_bperm(tl.full((256,), 3, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b4 = _flagmega_router_bperm(tl.full((256,), 4, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b5 = _flagmega_router_bperm(tl.full((256,), 5, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b6 = _flagmega_router_bperm(tl.full((256,), 6, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+        b7 = _flagmega_router_bperm(tl.full((256,), 7, tl.int32), bm_word.to(tl.int32, bitcast=True)).to(tl.uint32, bitcast=True)
+
+        c0 = _flagmega_router_popc(b0).to(tl.int32)
+        c1 = c0 + _flagmega_router_popc(b1).to(tl.int32)
+        c2 = c1 + _flagmega_router_popc(b2).to(tl.int32)
+        c3 = c2 + _flagmega_router_popc(b3).to(tl.int32)
+        c4 = c3 + _flagmega_router_popc(b4).to(tl.int32)
+        c5 = c4 + _flagmega_router_popc(b5).to(tl.int32)
+        c6 = c5 + _flagmega_router_popc(b6).to(tl.int32)
+
+        eid = tid
+        e_word = eid >> 5
+        e_bit = (eid & 31).to(tl.uint32)
+        my_word_bm = tl.where(e_word == 0, b0, tl.where(e_word == 1, b1, tl.where(e_word == 2, b2, tl.where(e_word == 3, b3, tl.where(e_word == 4, b4, tl.where(e_word == 5, b5, tl.where(e_word == 6, b6, b7)))))))
+        my_word_prefix = tl.where(e_word == 0, 0, tl.where(e_word == 1, c0, tl.where(e_word == 2, c1, tl.where(e_word == 3, c2, tl.where(e_word == 4, c3, tl.where(e_word == 5, c4, tl.where(e_word == 6, c5, c6)))))))
+        present = ((my_word_bm >> e_bit) & 1) != 0
+        rank = my_word_prefix + _flagmega_router_popc(my_word_bm & ((one_u32 << e_bit) - 1)).to(tl.int32)
+
+        rec_ptr = T + rank * (M + 1)
+        tl.store(rec_ptr, eid, present)
+        for col in tl.static_range(M):
+            slot = tl.full((256,), -1, tl.int32)
+            for r_idx in tl.static_range(8):
+                e_val = _flagmega_router_bperm(tl.full((256,), col * 8 + r_idx, tl.int32), seen)
+                slot = tl.where(e_val == eid, r_idx, slot)
+            tl.store(rec_ptr + col + 1, slot, present)
+
+@triton.jit
+def _hc_dual_router_dense( X, I, W, T, M: tl.constexpr, TABLE: tl.constexpr, MINIMUM: tl.constexpr, VOLATILE: tl.constexpr=False):
+    tid = tl.arange(0, 256)
+    wave = tid // 64
+    lane = tid % 64
+    active_tok = wave < M
+    token = wave if TABLE else tl.program_id(0)
+
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    if TABLE:
+        tab = tle.gpu.alloc((1024,),tl.int32,layout=layout,nv_mma_shared_layout=False)
+        for t in tl.static_range(M):
+            tl.store(tle.gpu.local_ptr(tab,(t*256+tid,),(256,)),-1)
+    row_ptr = X + token * 256 + lane
+    x0 = tl.load(row_ptr, active_tok, other=-float('inf'), volatile=VOLATILE)
+    x1 = tl.load(row_ptr + 64, active_tok, other=-float('inf'), volatile=VOLATILE)
+    x2 = tl.load(row_ptr + 128, active_tok, other=-float('inf'), volatile=VOLATILE)
+    x3 = tl.load(row_ptr + 192, active_tok, other=-float('inf'), volatile=VOLATILE)
+
+    local_max = tl.maximum(tl.maximum(x0, x2), tl.maximum(x1, x3))
+    maxv = _flagmega_router_wave64_max(local_max, lane)
+
+    s0 = _flagmega_router_wave_sum(tl.exp(x0 - maxv), lane)
+    s1 = _flagmega_router_wave_sum(tl.exp(x1 - maxv), lane)
+    s2 = _flagmega_router_wave_sum(tl.exp(x2 - maxv), lane)
+    s3 = _flagmega_router_wave_sum(tl.exp(x3 - maxv), lane)
+    total = (s0 + s2) + (s1 + s3)
+
+    # Monotonic float keys with canonical signed zero; ties favor lower IDs.
+    k0 = _flagmega_router_ordered_key(x0)
+    k1 = _flagmega_router_ordered_key(x1)
+    k2 = _flagmega_router_ordered_key(x2)
+    k3 = _flagmega_router_ordered_key(x3)
+    inv_id0 = (255 - lane).to(tl.uint32)
+    inv_id1 = (191 - lane).to(tl.uint32)
+    inv_id2 = (127 - lane).to(tl.uint32)
+    inv_id3 = (63 - lane).to(tl.uint32)
+
+    my_dest = tl.full((256,), 256, tl.int32)
+    my_best = tl.full((256,), -float('inf'), tl.float32)
+    my_bm = tl.full((256,), 0, tl.uint32)
+    one_u32 = tl.full((256,), 1, tl.uint32)
+    zero_u32 = tl.full((256,), 0, tl.uint32)
+
+    # Map four 64-expert strips to a per-wave 256-key row.
+    keys01 = tl.join((k0.to(tl.uint64) << 32) | inv_id0.to(tl.uint64),
+                     (k1.to(tl.uint64) << 32) | inv_id1.to(tl.uint64))
+    keys23 = tl.join((k2.to(tl.uint64) << 32) | inv_id2.to(tl.uint64),
+                     (k3.to(tl.uint64) << 32) | inv_id3.to(tl.uint64))
+    keys = tl.reshape(tl.join(keys01, keys23), (4, 256))
+    top = tl.topk(keys, 8)
+    local_ranks = tl.arange(0, 8)
+    route_lds_layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    route_lds = tle.gpu.alloc((32,), tl.int32, layout=route_lds_layout, nv_mma_shared_layout=False)
+    route_ids = 255 - tl.reshape(top, (32,)).to(tl.uint32).to(tl.int32)
+    ix = tl.arange(0, 32)
+    tl.store(tle.gpu.local_ptr(route_lds, (ix,), (32,)), route_ids)
+    tl.debug_barrier()
+    to_rank = tl.minimum(lane,7)
+    my_dest = tl.load(tle.gpu.local_ptr(route_lds, (wave * 8 + to_rank,), (256,)))
+    my_best = tl.load(X + token * 256 + my_dest, active_tok & (lane < 8), other=-float('inf'), volatile=VOLATILE)
+
+    # Each of lanes 0..7 normalizes one pick. Preserve the ordered mass sum.
+    my_picked = tl.where(lane < 8, tl.exp(my_best - maxv) / total, 0.)
+    picked_sum = tl.full((256,), 0., tl.float32)
+    for j in tl.static_range(8):
+        pj = _flagmega_router_bperm(tl.full((256,), j, tl.int32), my_picked.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        picked_sum += pj
+
+    write_route = active_tok & (lane < 8)
+    if not TABLE:
+        write_route = write_route & (wave == 0)
+    out_off = token * 8 + lane
+    tl.store(I + out_off, my_dest, write_route)
+    inv_mass = _flagmega_router_rcp(tl.maximum(picked_sum, MINIMUM))
+    tl.store(W + out_off, my_picked * inv_mass, write_route)
+
+    if TABLE:
+        tl.store(tle.gpu.local_ptr(tab,(wave*256+my_dest,),(256,)),lane,write_route)
+        tl.debug_barrier()
+        s0 = tl.load(tle.gpu.local_ptr(tab,(tid,),(256,)))
+        s1 = tl.load(tle.gpu.local_ptr(tab,(256+tid,),(256,)))
+        s2 = tl.load(tle.gpu.local_ptr(tab,(512+tid,),(256,)))
+        present=(s0>=0)|(s1>=0)|(s2>=0)
+        rank=tl.cumsum(present.to(tl.int32),0)-1
+        count=tl.sum(present.to(tl.int32),0)
+        ptr=T+rank*4
+        tl.store(ptr,tid,present)
+        tl.store(ptr+1,s0,present)
+        tl.store(ptr+2,s1,present)
+        tl.store(ptr+3,s2,present)
+        tail=(tid>=count)&(tid<24)
+        for t in tl.static_range(4):
+            tl.store(T+tid*4+t,-1,tail)
+
+{% endif %}
+{% for call in render_calls if call.family == "decode_router_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{% if call.metax_nextn_router_topk | default(false) %}{% include 'kernels/_shared/_nextn_router_topk.py.jinja' %}{% endif %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% set table = a.emit_expert_table | default(false) %}
+{% if call.metax_nextn_router_topk | default(false) %}
+{% do require_codegen(wave_router and a.rows == 1 and not table and a.width == 256 and a.routes == 8 and a.minimum_mass == 6.103515625e-05, 'NextN draft TopK requires the exact M=1 ABI.') %}
+    _decode_dual_draft_topk({{ o.logits }}, {{ o.result_0 }}, {{ o.result_1 }})
+{% elif wave_router and a.rows in (1, 2, 3, 4) and a.width == 256 and a.routes == 8 %}
+{% do require_codegen(not table or o.result_2 is defined, 'Compact expert table requires a typed result port.') %}
+    {{ "_hc_dual_router_dense" if table and a.rows == 3 else "_flagmega_router_wave_batch" }}({{ o.logits }}, {{ o.result_0 }}, {{ o.result_1 }}, {{ o.result_2 if table else o.result_0 }},
+                                {{ a.rows }}, {{ table }}, {{ a.minimum_mass }}{% if table and a.rows == 3 %}, {{ call.metax_grouped_moe_volatile_router | default(false) }}{% endif %})
+{% elif table %}
+{% do require_codegen(a.rows in (1, 2, 3, 4) and a.width == 256 and a.routes == 8 and o.result_2 is defined, 'Unsupported compact expert table geometry.') %}
+{% do require_codegen(codegen_backend | default('triton') == 'triton-tle', 'Expert table dispatch requires MetaX TLE.') %}
+    table_layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    table_ids = tle.gpu.alloc((32,), tl.int32, layout=table_layout, nv_mma_shared_layout=False)
+    # Match the reference's 256-lane normalizer and ordered probability sum.
+    for pid in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+        ids = tl.arange(0, {{ a.block }})
+        logits = tl.load({{ o.logits }} + pid * {{ a.width }} + ids, ids < {{ a.width }}, other=-float('inf'))
+        maxv = tl.max(logits, 0)
+        total = tl.sum(tl.exp(logits - maxv), 0)
+        r = tl.arange(0, {{ a.routes_block }})
+{% if a.fast_topk | default(false) %}
+        # Rank finite logits by value, then by ascending expert ID. Canonicalize
+        # signed zero because the reference compares -0.0 and +0.0 as a tie.
+        bits = tl.where(logits == 0., 0., logits).to(tl.uint32, bitcast=True)
+        ordered = bits ^ tl.where((bits >> 31) != 0, 0xffffffff, 0x80000000).to(tl.uint32)
+        keys = (ordered.to(tl.uint64) << 32) | (0xffffffff - ids.to(tl.uint64))
+        top = tl.topk(tl.where(ids < {{ a.width }}, keys, 0), {{ a.routes_block }})
+        dest = (0xffffffff - top.to(tl.uint32)).to(tl.int32)
+        top_logits = tl.load({{ o.logits }} + pid * {{ a.width }} + dest,
+                             (r < {{ a.routes }}) & (dest >= 0) & (dest < {{ a.width }}), other=-float('inf'))
+        picked = tl.exp(top_logits - maxv) / total
+        # Preserve the reference's left-to-right probability mass summation.
+        picked_sum = 0.
+        for j in tl.static_range({{ a.routes }}):
+            picked_sum += tl.sum(tl.where(r == j, picked, 0.), 0)
+{% else %}
+        picked = tl.full(({{ a.routes_block }},), 0., tl.float32)
+        dest = tl.full(({{ a.routes_block }},), 0, tl.int32)
+        picked_sum = 0.
+        for j in tl.static_range({{ a.routes }}):
+            best = tl.max(logits, 0)
+            target = tl.min(tl.where(logits == best, ids, {{ a.width }}), 0)
+            p = tl.exp(best - maxv) / total
+            picked = tl.where(r == j, p, picked)
+            dest = tl.where(r == j, target, dest)
+            picked_sum += p
+            logits = tl.where(ids == target, -float('inf'), logits)
+{% endif %}
+        tl.store({{ o.result_0 }} + pid * {{ a.routes }} + r, dest, r < {{ a.routes }})
+        tl.store({{ o.result_1 }} + pid * {{ a.routes }} + r, picked / tl.maximum(picked_sum, {{ a.minimum_mass }}), r < {{ a.routes }})
+        tl.store(tle.gpu.local_ptr(table_ids, (pid * 8 + r,), (8,)), dest)
+    tl.debug_barrier()
+    table_index = tl.arange(0, 32)
+    seen = tl.load(tle.gpu.local_ptr(table_ids, (table_index,), (32,)), table_index < {{ a.rows * 8 }}, other=0)
+    seen = tl.where(table_index < {{ a.rows * 8 }}, seen, 256)
+    # Rank the first occurrence of each expert by its expert ID. 32 entries
+    # fit a wave, and each output record has exactly one writer.
+    candidate = tl.arange(0, 32)
+    first = tl.min(tl.where(seen[:, None] == seen[None, :], candidate[None, :], 32), 1)
+    unique = (candidate == first) & (seen < 256)
+    sorted_eids = tl.sort(tl.where(unique, seen, 256), descending=False)
+    valid = sorted_eids < 256
+    record = ({{ o.result_2 }}) + candidate * {{ a.rows + 1 }}
+    tl.store(record, tl.where(valid, sorted_eids, -1), candidate < {{ a.rows * 8 }})
+    for col in tl.static_range({{ a.rows }}):
+        match = (sorted_eids[:, None] == seen[None, :]) & (candidate[None, :] // 8 == col)
+        slot = tl.min(tl.where(match & valid[:, None], candidate[None, :] % 8, 8), 1)
+        tl.store(record + col + 1, tl.where(slot < 8, slot, -1), candidate < {{ a.rows * 8 }})
+{% else %}
+    pid = tl.program_id(0)
+    ids = tl.arange(0, {{ a.block }})
+    logits = tl.load({{ o.logits }} + pid * {{ a.width }} + ids, ids < {{ a.width }}, other=-float('inf'))
+    maxv = tl.max(logits, 0)
+    total = tl.sum(tl.exp(logits - maxv), 0)
+    r = tl.arange(0, {{ a.routes_block }})
+{% if a.fast_topk | default(false) %}
+    # Rank finite logits by value, then by ascending expert ID. Canonicalize
+    # signed zero because the reference compares -0.0 and +0.0 as a tie.
+    bits = tl.where(logits == 0., 0., logits).to(tl.uint32, bitcast=True)
+    ordered = bits ^ tl.where((bits >> 31) != 0, 0xffffffff, 0x80000000).to(tl.uint32)
+    keys = (ordered.to(tl.uint64) << 32) | (0xffffffff - ids.to(tl.uint64))
+    top = tl.topk(tl.where(ids < {{ a.width }}, keys, 0), {{ a.routes_block }})
+    dest = (0xffffffff - top.to(tl.uint32)).to(tl.int32)
+    top_logits = tl.load({{ o.logits }} + pid * {{ a.width }} + dest,
+                         (r < {{ a.routes }}) & (dest >= 0) & (dest < {{ a.width }}), other=-float('inf'))
+    picked = tl.exp(top_logits - maxv) / total
+    # Preserve the reference's left-to-right probability mass summation.
+    picked_sum = 0.
+    for j in tl.static_range({{ a.routes }}):
+        picked_sum += tl.sum(tl.where(r == j, picked, 0.), 0)
+{% else %}
+    picked = tl.full(({{ a.routes_block }},), 0., tl.float32)
+    dest = tl.full(({{ a.routes_block }},), 0, tl.int32)
+    picked_sum = 0.
+    for j in tl.static_range({{ a.routes }}):
+        best = tl.max(logits, 0)
+        target = tl.min(tl.where(logits == best, ids, {{ a.width }}), 0)
+        p = tl.exp(best - maxv) / total
+        picked = tl.where(r == j, p, picked)
+        dest = tl.where(r == j, target, dest)
+        picked_sum += p
+        logits = tl.where(ids == target, -float('inf'), logits)
+{% endif %}
+    tl.store({{ o.result_0 }} + pid * {{ a.routes }} + r, dest, r < {{ a.routes }})
+    tl.store({{ o.result_1 }} + pid * {{ a.routes }} + r, picked / tl.maximum(picked_sum, {{ a.minimum_mass }}), r < {{ a.routes }})
+
+{% endif %}
+{% endfor %}

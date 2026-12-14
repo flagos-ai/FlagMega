@@ -131,6 +131,8 @@ def verify_program_publication(module, host_functions):
     from flagmega.ir.memory_effect import MemoryAccessMode
     from flagmega.ir.bufferization import MemorySharingScope
     from flagmega.passes.tir.bufferize.call_accesses import CallAccessResolver
+    from collections import defaultdict
+    from flagmega.ir.memory_effect import MemoryAccessMode
     from flagmega.passes.tir.bufferize.synchronization import _conflicts, _node_accesses, _requires_device
     plan = verify_buffer_plan(module)
     execution = verify_program_execution(module)
@@ -142,7 +144,7 @@ def verify_program_publication(module, host_functions):
         if function.function not in host_functions:
             continue
         bindings = dict(plan.function_map[function.function].values)
-        history = []
+        history = defaultdict(list)
         order = module.execution_function_map[function.function].body.fields
         positions, last_device_barrier = {}, -1
         for position, statement in enumerate(order):
@@ -154,6 +156,7 @@ def verify_program_publication(module, host_functions):
             if isinstance(statement, For):
                 positions[f'{function.function}.{statement.loop_var.name}'] = position, last_device_barrier
         peer_history = []
+        device_history = []
         for ordinal, step in enumerate(function.steps):
             identities = requests[step.symbol]['calls'] if isinstance(step, ProgramInvocation) else (step.call,)
             accesses = []
@@ -168,7 +171,8 @@ def verify_program_publication(module, host_functions):
                 entry_accesses = resolver.accesses(function.function, node, bindings)
                 position, device_barrier = positions[identity]
                 for access in entry_accesses:
-                    for before, previous_position, previous in peer_history:
+                    previous_accesses = peer_history if _requires_device(access) else device_history
+                    for before, previous_position, previous in previous_accesses:
                         if (before != ordinal and previous_position > device_barrier
                                 and (_requires_device(previous) or _requires_device(access))
                                 and _conflicts(previous, access)):
@@ -177,9 +181,12 @@ def verify_program_publication(module, host_functions):
                                 f'@{function.function} {previous.node}/{previous.buffer} -> '
                                 f'{access.node}/{access.buffer}.')
                 peer_history.extend((ordinal, position, access) for access in entry_accesses)
+                device_history.extend((ordinal, position, access) for access in entry_accesses if _requires_device(access))
                 accesses.extend(entry_accesses)
             _verify_publication_accesses(accesses, history, function.function, ordinal, plan)
-            history.extend((ordinal, access) for access in accesses)
+            for access in accesses:
+                if access.effect.physical_mode & MemoryAccessMode.WRITE:
+                    history[access.physical_id].append((ordinal, access))
 
 
 def _verify_publication_accesses(accesses, history, function, ordinal, plan):
@@ -188,10 +195,11 @@ def _verify_publication_accesses(accesses, history, function, ordinal, plan):
     from flagmega.ir.bufferization import MemorySharingScope
     initialized = []
     for access in accesses:
-        for before, writer in history if access.effect.physical_mode & MemoryAccessMode.READ else ():
-            if (before == ordinal or writer.physical_id != access.physical_id
-                    or not writer.effect.physical_mode & MemoryAccessMode.WRITE
-                    or max(writer.offset, access.offset) >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)):
+        writers = history.get(access.physical_id, ()) if access.effect.physical_mode & MemoryAccessMode.READ else ()
+        for before, writer in writers:
+            if access.sharing_scope is MemorySharingScope.CHIP and writer.sharing_scope is MemorySharingScope.CHIP:
+                continue
+            if max(writer.offset, access.offset) >= min(writer.offset + writer.nbytes, access.offset + access.nbytes):
                 continue
             begin, end = max(writer.offset, access.offset), min(writer.offset + writer.nbytes, access.offset + access.nbytes)
             cursor = begin

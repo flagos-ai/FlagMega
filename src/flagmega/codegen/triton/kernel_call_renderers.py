@@ -198,6 +198,11 @@ def prepare_kernel_calls(
             from flagmega.codegen.triton.renderers.moe.routed import register
             register()
         encoder = _FAMILY_ENCODERS.get(family)
+        if encoder is None:
+            from flagmega.codegen.triton.candidates.quantized.ggml_decode import FAMILIES
+            if family in FAMILIES.values():
+                from flagmega.codegen.triton.renderers.quantized.ggml_decode_renderer import decode_leaf_call
+                encoder = decode_leaf_call
         if encoder is None and family in {
             "iq4_streaming_projection", "iq4_streaming_glu", "iq4_streaming_interleaved"
         }:

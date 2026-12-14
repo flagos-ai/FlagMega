@@ -1544,6 +1544,36 @@ def _distributed_unique_writer_active(
     abi: Mapping[str, object], *, writer_ordinal: int = 0,
     allow_redundant_axes: tuple[int, ...] = (),
 ) -> str:
+    return _distributed_writer_election(
+        abi, writer_ordinal=writer_ordinal, allow_redundant_axes=allow_redundant_axes,
+    ).predicate()
+
+
+from typing import NamedTuple
+
+
+class _WriterElection(NamedTuple):
+    hierarchy: tuple[int, ...]
+    split_axes: tuple[int, ...]
+    redundant: tuple[tuple[int, int, int], ...]
+
+    def predicate(self) -> str:
+        conditions = []
+        for axis, selected, shift in self.redundant:
+            coordinate = _mesh_coordinate(axis, len(self.hierarchy))
+            extent = self.hierarchy[axis]
+            if extent <= 1 or not self.split_axes:
+                conditions.append(f"({coordinate} == {selected})")
+            else:
+                offset = _distributed_split_ordinal(self.hierarchy, self.split_axes)
+                conditions.append(f"({coordinate} == ({shift} + {offset}) % {extent})")
+        return " & ".join(conditions) if conditions else "True"
+
+
+def _distributed_writer_election(
+    abi: Mapping[str, object], *, writer_ordinal: int = 0,
+    allow_redundant_axes: tuple[int, ...] = (),
+) -> _WriterElection:
     """Elect one writer among the axes that hold redundant copies of a value.
 
     ``allow_redundant_axes`` names axes whose owners all publish the same value
@@ -1554,7 +1584,7 @@ def _distributed_unique_writer_active(
         raise CodegenError("Distributed writer ordinal must be non-negative.")
     distributed = abi.get("distributed_type")
     if not isinstance(distributed, Mapping):
-        return "True"
+        return _WriterElection((), (), ())
     placement = distributed.get("placement")
     if not isinstance(placement, Mapping):
         raise CodegenError("Canonical distributed buffer has no placement ABI.")
@@ -1620,19 +1650,10 @@ def _distributed_unique_writer_active(
     # other values in the call and changes no address derivation.
     split_axes = sorted(used)
     orientation_bias = (split_axes[0] + 1) if split_axes else 0
-    conditions = []
-    for axis in unused_axes:
-        coordinate = _mesh_coordinate(axis, len(hierarchy))
-        extent = hierarchy[axis]
-        selected = (selected_coordinates[axis] + orientation_bias) % extent
-        if extent <= 1 or not split_axes:
-            conditions.append(f"({coordinate} == {selected_coordinates[axis]})")
-            continue
-        offset = _distributed_split_ordinal(hierarchy, split_axes)
-        conditions.append(
-            f"({coordinate} == ({selected} + {offset}) % {extent})"
-        )
-    return " & ".join(conditions) if conditions else "True"
+    return _WriterElection(hierarchy, tuple(split_axes), tuple(
+        (axis, selected_coordinates[axis], (selected_coordinates[axis] + orientation_bias) % hierarchy[axis])
+        for axis in unused_axes
+    ))
 
 
 def _distributed_split_ordinal(

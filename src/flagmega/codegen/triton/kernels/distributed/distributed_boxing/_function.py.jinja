@@ -25,6 +25,18 @@ for boxing_partial_start in tl.range(
     boxing_reduced = {{ leaf.reduction_expression }}
     boxing_accumulator = {{ leaf.combine_expression }}
 {%- endmacro %}
+{% for call in render_calls if call.family == "distributed_boxing" and call.variant == distributed_boxing_variant and call.metax_local_scalar is defined %}
+{% set leaf = call.leaves[0] %}
+@triton.jit
+def {{ call.metax_local_scalar }}(workspace):
+{{ entry.mesh_coordinates() }}
+    boxing_offsets = tl.arange(0, 1)
+    boxing_mask = (boxing_offsets < {{ leaf.capacity }}) & ({{ leaf.active }})
+    boxing_accumulator = tl.full(({{ leaf.tile }},), {{ leaf.neutral }}, {{ leaf.accumulator_type }})
+{{ partial_reduction(leaf, leaf.source) | indent(4, true) }}
+    tl.store({{ leaf.result }} + ({{ leaf.result_offset }}), boxing_accumulator.to({{ leaf.output_type }}), mask=boxing_mask & ({{ leaf.writer_active }}))
+    return boxing_accumulator.to({{ leaf.output_type }})
+{% endfor %}
 {% for call in render_calls %}
 {% if call.family == "distributed_boxing" and call.variant == distributed_boxing_variant %}
 {{ entry.kernel_decorator(call) }}

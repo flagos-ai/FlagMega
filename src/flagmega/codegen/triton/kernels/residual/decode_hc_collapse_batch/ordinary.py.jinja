@@ -1,0 +1,26 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_collapse_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_collapse_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    row = pid // {{ a.tiles }}
+    lane = (pid % {{ a.tiles }}) * 256 + tl.arange(0, 256)
+    base = row * {{ a.streams * a.hidden }} + lane
+{% for stream in range(a.streams) %}
+    x{{ stream }} = tl.load({{ o.x }} + base + {{ stream * a.hidden }}, lane < {{ a.hidden }}, other=0.)
+    g{{ stream }} = tl.load({{ o.gate }} + base + {{ stream * a.hidden }}, lane < {{ a.hidden }}, other=0.)
+    z{{ stream }} = libdevice.mul_rn(x{{ stream }}, tl.sigmoid(g{{ stream }}))
+{% endfor %}
+    acc = z0
+{% for stream in range(1, a.streams) %}
+    acc = acc + z{{ stream }}
+{% endfor %}
+    tl.store({{ o.result }} + row * {{ a.hidden }} + lane, acc * {{ 1.0 / a.streams }}, lane < {{ a.hidden }})
+
+{% endfor %}

@@ -1,0 +1,25 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_moe_combine_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_moe_combine_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    row = pid // {{ a.tiles }}
+    lane = (pid % {{ a.tiles }}) * 256 + tl.arange(0, 256)
+    active = lane < {{ a.hidden }}
+    acc = tl.full((256,), 0., tl.float32)
+    for route in tl.static_range({{ a.routes }}):
+        value = tl.load({{ o.x }} + (row * {{ a.routes }} + route) * {{ a.hidden }} + lane, active, other=0.)
+        probability = tl.load({{ o.probability }} + row * {{ a.routes }} + route)
+        acc += value * probability
+    offset = row * {{ a.hidden }} + lane
+    shared = tl.load({{ o.shared }} + offset, active, other=0.)
+    gate = tl.sigmoid(tl.load({{ o.shared_gate }} + row))
+    tl.store({{ o.result }} + offset, acc + libdevice.mul_rn(shared, gate), active)
+
+{% endfor %}
