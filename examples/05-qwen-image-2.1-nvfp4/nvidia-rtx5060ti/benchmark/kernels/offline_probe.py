@@ -1,5 +1,6 @@
 """CPU-only Triton cubin and resource verification."""
-import hashlib
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -26,17 +27,27 @@ def compile_sm120(fn, signature, constants, warps, stages, *, options=None, warp
                           options={"num_warps": warps, "num_stages": stages, **(options or {})})
 
 
+def compile_with_ptxas_log(compile_kernel):
+    output = StringIO()
+    # A cache hit bypasses ptxas and produces no resource report.
+    with triton.knobs.compilation.scope(), triton.knobs.nvidia.scope(), redirect_stdout(output):
+        triton.knobs.compilation.always_compile = True
+        triton.knobs.nvidia.dump_ptxas_log = True
+        kernel = compile_kernel()
+    return kernel, output.getvalue()
+
+
 def compile_case(fn, signature, constants, warps, stages, label, *, options=None, warp_size=64,
                  verbose=True, enable_fp_fusion=True, pointer_alignment=16):
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == "", "Hide CUDA devices for offline compilation"
     root = Path(os.environ["FLAGMEGA_JOB_DIR"]) / "offline"
     root.mkdir(parents=True, exist_ok=True)
-    k = compile_sm120(fn, signature, constants, warps, stages, warp_size=warp_size,
-                      pointer_alignment=pointer_alignment, options={"ptxas_audit_dir": str(root),
-                      "enable_fp_fusion": enable_fp_fusion, **(options or {})})
+    k, log = compile_with_ptxas_log(lambda: compile_sm120(
+        fn, signature, constants, warps, stages, warp_size=warp_size,
+        pointer_alignment=pointer_alignment, options={"enable_fp_fusion": enable_fp_fusion, **(options or {})},
+    ))
     ptx = k.asm["ptx"]
     ttgir = k.asm["ttgir"]
-    log = (root / "ptxas" / (hashlib.sha256(ptx.encode()).hexdigest() + ".log")).read_text()
     directory = root / label
     directory.mkdir(exist_ok=True)
     for suffix in ("ttgir", "ptx", "cubin"):

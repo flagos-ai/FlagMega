@@ -1,7 +1,6 @@
 """Tune and verify two-phase BF16 sequence attention on SM120."""
 import argparse
 from functools import partial
-from hashlib import sha256
 from itertools import product
 import json
 import math
@@ -456,19 +455,18 @@ def double_buffer_loop(ptx):
 
 
 def offline_attention(fn, signature, constants, tuning, directory):
-    from offline_probe import instruction_counts, passes
+    from offline_probe import compile_with_ptxas_log, instruction_counts, passes
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
     attrs = {(index,): [["tt.divisibility", 16]]
              for index, name in enumerate(fn.arg_names) if name in signature}
     src = ASTSource(fn, {**signature, **dict.fromkeys(constants, "constexpr")}, constants, attrs=attrs)
-    audit = directory.parent
-    kernel = triton.compile(src, target=GPUTarget("cuda", 120, 64),
-                            options={**compile_options(tuning), "ptxas_audit_dir": str(audit)})
+    kernel, log = compile_with_ptxas_log(
+        lambda: triton.compile(src, target=GPUTarget("cuda", 120, 64), options=compile_options(tuning))
+    )
     ptx = kernel.asm["ptx"]
     ttgir = kernel.asm["ttgir"]
-    log = (audit / "ptxas" / (sha256(ptx.encode()).hexdigest() + ".log")).read_text()
     directory.mkdir(exist_ok=True)
     for suffix in ("ttgir", "ptx", "cubin"):
         data = kernel.asm[suffix]
