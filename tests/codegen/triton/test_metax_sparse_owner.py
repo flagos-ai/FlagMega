@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.artifacts import write_artifact, load_artifact
-from flagmega.codegen.triton.metax_sparse_owner import KEY, plan_sparse_owner_grid, project_combine, verify_sparse_sources
+from flagmega.codegen.triton.programs.metax_sparse_owner import KEY, plan_sparse_owner_grid, project_combine, verify_sparse_sources
 from flagmega.codegen.triton.tir_package import describe_tir_package, prepare_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError

@@ -11,7 +11,7 @@ import pytest
 from flagmega import Compiler, CompileOptions, ir
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.metax_dense_tasks import COUNT
+from flagmega.codegen.triton.programs.metax_dense_tasks import COUNT
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError, StageError
 from flagmega.options import parse_placement

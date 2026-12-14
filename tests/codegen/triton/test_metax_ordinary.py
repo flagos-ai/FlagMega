@@ -9,8 +9,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.metax_ordinary import validate_ordinary_descriptor, validate_ordinary_source
-from flagmega.codegen.triton.metax_readonly_layout import select_owner_major
+from flagmega.codegen.triton.programs.metax_ordinary import validate_ordinary_descriptor, validate_ordinary_source
+from flagmega.codegen.triton.layout.metax_readonly_layout import select_owner_major
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.options import CompileOptions
@@ -76,7 +76,7 @@ def test_c550_readonly_proven_permutation_and_incompatible_consumer(monkeypatch)
     # isolate the planner input to model an otherwise internal allocation.
     from dataclasses import replace
     proof = replace(fm.verify_buffer_plan(module), entry_outputs=())
-    monkeypatch.setattr('flagmega.codegen.triton.metax_readonly_layout.verify_buffer_plan', lambda _: proof)
+    monkeypatch.setattr('flagmega.codegen.triton.layout.metax_readonly_layout.verify_buffer_plan', lambda _: proof)
     out = select_owner_major(module, [call])
     rec, = out['buffers']
     shape = rec['shape']
@@ -89,6 +89,17 @@ def test_c550_readonly_proven_permutation_and_incompatible_consumer(monkeypatch)
     another['variant'] = 'unproved'
     with pytest.raises(CodegenError, match='incompatible consumer'):
         select_owner_major(module, [call, another])
+
+
+@pytest.mark.parametrize('num_warps', [1, 2, 4, 8])
+def test_c550_admits_standalone_wave_counts(num_warps):
+    validate_ordinary_descriptor({'kernels': [{'num_warps': num_warps}]})
+
+
+@pytest.mark.parametrize('num_warps', [0, 3, 16])
+def test_c550_rejects_unqualified_standalone_wave_counts(num_warps):
+    with pytest.raises(CodegenError, match='wave geometry'):
+        validate_ordinary_descriptor({'kernels': [{'num_warps': num_warps}]})
 
 
 @pytest.mark.parametrize('feature', ['requires_grid_wide_sync', 'launch_recipe', 'depends_on', 'maxnreg'])

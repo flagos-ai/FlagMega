@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""CPU unit tests for the MetaX C550 Qwen3 example CLI (examples/02-qwen3-1.7b-bf16/metax-c550/run.py)."""
+"""CPU unit tests for the MetaX C550 Qwen3 example CLI (examples/02-qwen3-1.7b/metax-c550-bf16/run.py)."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -16,7 +16,7 @@ from flagmega.selection import emit_plan, override_plan
 from flagmega.targets.metax import MetaxC550Options
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_RUN_PY = _REPO_ROOT / "examples" / "02-qwen3-1.7b-bf16" / "metax-c550" / "run.py"
+_RUN_PY = _REPO_ROOT / "examples" / "02-qwen3-1.7b" / "metax-c550-bf16" / "run.py"
 
 
 def _load_example_module():

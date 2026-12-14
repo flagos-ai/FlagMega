@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir
-from flagmega.codegen.triton.qkv_statistics_renderer import _separate_cache_writer_types
+from flagmega.codegen.triton.renderers.attention.qkv_statistics_renderer import _separate_cache_writer_types
 from flagmega.errors import CodegenError
 
 

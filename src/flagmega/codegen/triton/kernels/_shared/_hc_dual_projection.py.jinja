@@ -1,0 +1,41 @@
+{# Include after the vector HC Up template. #}
+# Candidate for schedules with standalone Q8_K prepare. Grid=(64,), num_warps=4.
+# Eight private i32 ticket counters, initially zero; no reset on serial replay.
+@triton.jit
+def _hc_dual_emit_q8k_parallel(FP32,QK,Group):
+    tid=tl.arange(0,256)
+    token=tid>>6
+    lane=tid&63
+    read=FP32+tl.minimum(token,2)*2048+Group*256+lane
+    x0=tl.load(read,volatile=True)
+    x1=tl.load(read+64,volatile=True)
+    x2=tl.load(read+128,volatile=True)
+    x3=tl.load(read+192,volatile=True)
+    a0=tl.abs(x0);a1=tl.abs(x1);a2=tl.abs(x2);a3=tl.abs(x3)
+    am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(a0,a1),tl.maximum(a2,a3)),lane,6)
+    ix=tl.where(a0==am,lane,tl.where(a1==am,lane+64,tl.where(a2==am,lane+128,tl.where(a3==am,lane+192,256))))
+    for k in tl.static_range(6):
+        ix=tl.minimum(ix,_flagmega_hc_bperm((lane^(32>>k))<<2,ix))
+    x=tl.where(ix<64,x0,tl.where(ix<128,x1,tl.where(ix<192,x2,x3)))
+    v=_flagmega_hc_bperm_f32(ix&63,x)
+    inv=_hc_panel_div(-127.,tl.where(am==0.,1.,v),1)
+    scale=tl.where(am==0.,0.,_hc_panel_div(1.,inv,1))
+    packed=QK+token*2304
+    tl.store((packed+2048).to(tl.pointer_type(tl.float32))+Group,scale,(token<3)&(lane==0))
+    for h in tl.static_range(4):
+        z=x0 if h==0 else x1 if h==1 else x2 if h==2 else x3
+        q=tl.minimum(_hc_panel_even(z*inv,1),127.).to(tl.int32)
+        tl.store(packed.to(tl.pointer_type(tl.int8))+Group*256+64*h+lane,q.to(tl.int8),token<3)
+        ss=q
+        for k in tl.static_range(5):
+            ss=ss+_flagmega_hc_bperm((lane^(16>>k))<<2,ss)
+        tl.store((packed+2176).to(tl.pointer_type(tl.int16))+Group*8+h*2+(lane>>5),ss.to(tl.int16),(token<3)&((lane&31)==0))
+
+@triton.jit
+def _hc_dual_hc_up_dual_ready(DOWN, WEIGHT, NORM, FP32, Q8, INJECT, QK, Counters):
+    _hc_ready_hc_up_vector_ready(DOWN,WEIGHT,NORM,FP32,Q8,INJECT)
+    group=tl.program_id(0)//8
+    tl.debug_barrier()
+    ticket=tl.atomic_add(Counters+{{ metax_hc_up_ticket }}+group,1,sem='acq_rel',scope='gpu')
+    if (ticket&7)==7:
+        _hc_dual_emit_q8k_parallel(FP32,QK,group)

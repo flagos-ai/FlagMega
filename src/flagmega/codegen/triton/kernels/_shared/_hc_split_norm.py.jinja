@@ -1,0 +1,211 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+{% if 'hc-split-norm' not in shared_includes %}
+{% do shared_includes.append('hc-split-norm') %}
+@_flagmega_triton_core.extern
+def _hc2_native_rsqrt(x,_semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [x], {(f32,):('llvm.mxc.rsq.f32',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc2_norm_vec(p):
+    a = tl.arange(0,256)
+    j = tl.arange(0,4)
+    x = tl.load(tl.max_contiguous(tl.multiple_of(p+4*a[:,None], (4,4))+j[None,:],(1,4)))
+    e,o = tl.split(tl.reshape(x,(256,2,2)))
+    x0,x2 = tl.split(e)
+    x1,x3 = tl.split(o)
+    return x0,x1,x2,x3
+
+@triton.jit
+def _hc2_norm_store(p,x0,x1,x2,x3):
+    a = tl.arange(0,256)
+    j = tl.arange(0,4)
+    e = tl.join(x0,x2)
+    o = tl.join(x1,x3)
+    x = tl.reshape(tl.join(e,o),(256,4))
+    tl.store(tl.max_contiguous(tl.multiple_of(p+4*a[:,None], (4,4))+j[None,:],(1,4)),x)
+
+@triton.jit
+def _hc2_resids(X,R,P,S,G,I,OFF,MOE:tl.constexpr,VEC:tl.constexpr,ROUTE_UNROLL:tl.constexpr,SPLIT:tl.constexpr=False):
+    pid = tl.program_id(0)%12 if SPLIT else tl.program_id(0)
+    token = pid//4
+    tid = tl.arange(0,256)
+    off = OFF+4*tid
+    acc0 = tl.full((256,),0.,tl.float32)
+    acc1 = tl.full((256,),0.,tl.float32)
+    acc2 = tl.full((256,),0.,tl.float32)
+    acc3 = tl.full((256,),0.,tl.float32)
+    if MOE:
+        for rb in tl.range(0,8,ROUTE_UNROLL,num_stages=1,loop_unroll_factor=1):
+            for rs in tl.static_range(ROUTE_UNROLL):
+                rr = rb+rs
+                pr = tl.load(P+token*8+rr)
+                rp = R+(token*8+rr)*2048
+                if VEC:
+                    a,b,c,d = _hc2_norm_vec(rp+OFF)
+                else:
+                    a,b,c,d = tl.load(rp+off),tl.load(rp+off+1),tl.load(rp+off+2),tl.load(rp+off+3)
+                acc0 += a*pr
+                acc1 += b*pr
+                acc2 += c*pr
+                acc3 += d*pr
+        gt = tl.sigmoid(tl.load(G+token))
+    s = S+token*2048
+    x = X+pid*2048
+    if VEC:
+        x0,x1,x2,x3 = _hc2_norm_vec(x+OFF)
+        s0,s1,s2,s3 = _hc2_norm_vec(s+OFF)
+    else:
+        x0,x1,x2,x3 = tl.load(x+off),tl.load(x+off+1),tl.load(x+off+2),tl.load(x+off+3)
+        s0,s1,s2,s3 = tl.load(s+off),tl.load(s+off+1),tl.load(s+off+2),tl.load(s+off+3)
+    if MOE:
+        s0 = acc0+_flagmega_hc_mul(s0,gt)
+        s1 = acc1+_flagmega_hc_mul(s1,gt)
+        s2 = acc2+_flagmega_hc_mul(s2,gt)
+        s3 = acc3+_flagmega_hc_mul(s3,gt)
+    inject = tl.load(I+pid)
+    return (x0+_flagmega_hc_mul(s0,inject),x1+_flagmega_hc_mul(s1,inject),
+            x2+_flagmega_hc_mul(s2,inject),x3+_flagmega_hc_mul(s3,inject))
+
+@triton.jit
+def _hc2_res_store(R,p,a,b,c,d,VEC:tl.constexpr):
+    if VEC:
+        _hc2_norm_store(R+p,a,b,c,d)
+    else:
+        off = p+tl.arange(0,256)*4
+        tl.store(R+off,a)
+        tl.store(R+off+1,b)
+        tl.store(R+off+2,c)
+        tl.store(R+off+3,d)
+
+@triton.jit
+def _hc2_qbyte(x,d,inv,MODE:tl.constexpr):
+    if MODE == 0:
+        q = _flagmega_hc_q8_quantize(x,d,0.,True)
+    elif MODE == 1:
+        z = tl.div_rn(x,tl.where(d==0.,1.,d))
+        mag = tl.abs(z)
+        lo = mag.to(tl.int32).to(tl.float32)
+        rounded = lo + ((mag-lo)>=.5).to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(z<0.,-rounded,rounded))
+    elif MODE==3:
+        # Fast estimate; one compensated divide step uses the same rounded
+        # division result at ordinary scales without changing the FP mode.
+        y = tl.abs(x)
+        r = y*inv
+        v = tl.fma(tl.fma(-d,r,y),inv,r)
+        f = v.to(tl.int32).to(tl.float32)
+        rnd = f + ((v-f)>=.5).to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(x<0.,-rnd,rnd))
+    elif MODE==4:
+        z = tl.div_rn(x,tl.where(d==0.,1.,d))
+        a = tl.abs(z)
+        n = a.to(tl.int32)
+        k = n + (a >= n.to(tl.float32)+.5).to(tl.int32)
+        q = tl.where(d==0.,0,tl.where(z<0.,-k,k))
+    else:
+        # Round to integer with a fast estimate, then correct both adjacent
+        # thresholds. A half-integer has even FP32 significand: RN quotient
+        # lands on it starting half an ULP below the real threshold.
+        y = tl.abs(x)
+        est = (y*inv+.5).to(tl.int32).to(tl.float32)
+        low = tl.maximum(est-.5,.5)
+        high = est+.5
+        lp = (low.to(tl.int32,bitcast=True)-1).to(tl.float32,bitcast=True)
+        hp = (high.to(tl.int32,bitcast=True)-1).to(tl.float32,bitcast=True)
+        lerr = tl.fma(-d,low,y)
+        herr = tl.fma(-d,high,y)
+        lo = (est>=1.) & (lerr < (-.5*d)*(low-lp))
+        hi = herr >= (-.5*d)*(high-hp)
+        rnd = est-lo.to(tl.float32)+hi.to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(x<0.,-rnd,rnd))
+    return q.to(tl.int8).to(tl.uint8).to(tl.uint32)
+
+@triton.jit
+def _hc2_q4(a,b,c,d,ratio,W,O,Q,D,h,VEC:tl.constexpr,QMODE:tl.constexpr):
+    tid = tl.arange(0,256)
+    p = 4*tid+1024*h
+    if VEC:
+        w0,w1,w2,w3 = _hc2_norm_vec(W+1024*h)
+    else:
+        w0,w1,w2,w3 = tl.load(W+p),tl.load(W+p+1),tl.load(W+p+2),tl.load(W+p+3)
+    n0,n1,n2,n3 = (a*ratio)*w0,(b*ratio)*w1,(c*ratio)*w2,(d*ratio)*w3
+    _hc2_res_store(O,1024*h,n0,n1,n2,n3,VEC)
+    am = _flagmega_hc_wave_max(tl.maximum(tl.maximum(tl.abs(n0),tl.abs(n1)),tl.maximum(tl.abs(n2),tl.abs(n3))),tid&63,3)
+    scale = tl.div_rn(am,127.)
+    inv = (1./tl.where(scale==0.,1.,scale)) if QMODE==3 else tl.div_rn(1.,tl.where(scale==0.,1.,scale)) if QMODE==2 else 0.
+    b0 = _hc2_qbyte(n0,scale,inv,QMODE)
+    b1 = _hc2_qbyte(n1,scale,inv,QMODE)
+    b2 = _hc2_qbyte(n2,scale,inv,QMODE)
+    b3 = _hc2_qbyte(n3,scale,inv,QMODE)
+    tl.store(Q+h*256+tid,b0|(b1<<8)|(b2<<16)|(b3<<24))
+    tl.store(D+h*32+(tid>>3),scale.to(tl.float16),(tid&7)==0)
+
+@triton.jit
+def _hc2_norm(X,W,R,P,S,G,I,OUT,PREP,Y,EPS:tl.constexpr,MOE:tl.constexpr,VEC:tl.constexpr,UNROLL:tl.constexpr,STAGE:tl.constexpr,QMODE:tl.constexpr):
+    tid = tl.arange(0,256)
+    pid = tl.program_id(0) % 12 if 4<=STAGE and STAGE<=9 else tl.program_id(0)
+    token = pid//4
+    stream = pid%4
+    out = OUT+pid*2048
+    wp = W+stream*2048
+    pack = PREP.to(tl.pointer_type(tl.uint8))+token*8704
+    Q = (pack+stream*2048).to(tl.pointer_type(tl.uint32))
+    D = (pack+8192+stream*128).to(tl.pointer_type(tl.float16))
+    if STAGE>=10:
+        layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+        md = tle.gpu.alloc((2048,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+        sm = tle.gpu.local_ptr(md,(tl.full((),0,tl.int32),))
+        ev = tl.full((256,),0.,tl.float32)
+        od = tl.full((256,),0.,tl.float32)
+        ss = tl.full((256,),0.,tl.float32)
+        for h in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            a,b,c,d = _hc2_resids(X,R,P,S,G,I,h*1024,MOE,VEC,UNROLL)
+            p = h*1024+tid
+            tl.store(sm+p,a)
+            tl.store(sm+p+256,b)
+            tl.store(sm+p+512,c)
+            tl.store(sm+p+768,d)
+            _hc2_res_store(Y,pid*2048+h*1024,a,b,c,d,VEC)
+            e = _flagmega_hc_mul(a,a)+_flagmega_hc_mul(c,c)
+            o = _flagmega_hc_mul(b,b)+_flagmega_hc_mul(d,d)
+            if h==0:
+                ev,od = e,o
+            else:
+                ss = (ev+e)+(od+o)
+        red = tl.sum(ss,0)*.00048828125+EPS
+        ratio = _hc2_native_rsqrt(red) if STAGE==10 else tl.rsqrt(red)
+        for half in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            p = sm+tid+1024*half
+            a,b,c,d = tl.load(p),tl.load(p+256),tl.load(p+512),tl.load(p+768)
+            _hc2_q4(a,b,c,d,ratio,wp,out,Q,D,half,VEC,QMODE)
+    else:
+        half = tl.program_id(0)//12
+        # Produce the same eight-way rounding tree, but keep the residuals in LDS
+        # until the split CTA knows its one owned half. The other CTA writes the
+        # other half, so no global store races across the doubled grid.
+        layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+        md = tle.gpu.alloc((1024,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+        sm = tle.gpu.local_ptr(md,(tl.full((),0,tl.int32),))
+        a,b,c,d = _hc2_resids(X,R,P,S,G,I,0,MOE,VEC,UNROLL,True)
+        ev0 = _flagmega_hc_mul(a,a)+_flagmega_hc_mul(c,c)
+        od0 = _flagmega_hc_mul(b,b)+_flagmega_hc_mul(d,d)
+        if half==0:
+            tl.store(sm+tid,a)
+            tl.store(sm+256+tid,b)
+            tl.store(sm+512+tid,c)
+            tl.store(sm+768+tid,d)
+        e,f,g,h = _hc2_resids(X,R,P,S,G,I,1024,MOE,VEC,UNROLL,True)
+        ev1 = _flagmega_hc_mul(e,e)+_flagmega_hc_mul(g,g)
+        od1 = _flagmega_hc_mul(f,f)+_flagmega_hc_mul(h,h)
+        if half!=0:
+            tl.store(sm+tid,e)
+            tl.store(sm+256+tid,f)
+            tl.store(sm+512+tid,g)
+            tl.store(sm+768+tid,h)
+        reduced = tl.sum((ev0+ev1)+(od0+od1),0)*0.00048828125+EPS
+        ratio = _hc2_native_rsqrt(reduced) if STAGE==7 else tl.rsqrt(reduced)
+        a,b,c,d = tl.load(sm+tid),tl.load(sm+256+tid),tl.load(sm+512+tid),tl.load(sm+768+tid)
+        _hc2_res_store(Y,pid*2048+half*1024,a,b,c,d,VEC)
+        _hc2_q4(a,b,c,d,ratio,wp,out,Q,D,half,VEC,QMODE)
+{% endif %}

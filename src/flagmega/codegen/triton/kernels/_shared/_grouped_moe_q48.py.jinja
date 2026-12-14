@@ -1,0 +1,44 @@
+@_flagmega_triton_core.extern
+def _decode_dual_div(a,b,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _decode_dual_floor(a,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a], {(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _decode_dual_qwave(X, Y, member, half, lane, live, LINK:tl.constexpr, VOL:tl.constexpr, LINEAR:tl.constexpr):
+    k = lane[:,None]*4 + tl.arange(0,4)[None,:]
+    off = (member*512 + half*256)[:,None] + k
+    x = tl.load(X + off,live[:,None],other=0.,volatile=VOL)
+    bits=x.to(tl.uint32,bitcast=True)
+    mag=tl.abs(x)
+    amax=tl.max(tl.where((bits & 0x7fffffff)<=0x7f800000,mag,-float('inf')),1)
+    for s in tl.static_range(6):
+        amax=tl.maximum(amax,_flagmega_hc_bperm_f32(lane ^ (32 >> s),amax))
+    best=tl.min(tl.where(mag==amax[:,None],k*2+(bits>>31).to(tl.int32),512),1)
+    for s in tl.static_range(6):
+        best=tl.minimum(best,_flagmega_hc_bperm((lane ^ (32 >> s))*4,best))
+    extreme=(amax.to(tl.uint32,bitcast=True)|((best&1).to(tl.uint32)<<31)).to(tl.float32,bitcast=True)
+    zero=amax==0.
+    den=tl.where(zero,1.,tl.where(amax<0.,0.,extreme))
+    if LINK:
+        inv=_decode_dual_div(tl.full((),-127.,tl.float32),den)
+        d=tl.where(zero,0.,_decode_dual_div(tl.full((),1.,tl.float32),inv))
+        t=x*inv[:,None]
+        f=_decode_dual_floor(t)
+        delta=t-f
+        q=tl.minimum(f+((delta>.5)|((delta==.5)&((f.to(tl.int32)&1)!=0))).to(tl.float32),127.)
+    else:
+        inv=tl.div_rn(-127.,den)
+        d=tl.where(zero,0.,tl.div_rn(1.,inv))
+        q=tl.minimum(_flagmega_ggml_round_even(x * inv[:,None]),127.)
+    ptr=Y.to(tl.pointer_type(tl.uint8))+member*576
+    tl.store(ptr.to(tl.pointer_type(tl.int8))[:,None]+(half*256)[:,None]+k,q.to(tl.int8),live[:,None])
+    tl.store((ptr+512).to(tl.pointer_type(tl.float32))+half,d,live&(lane==0))
+    sums=tl.sum(q.to(tl.int32),1)
+    for s in tl.static_range(3):
+        sums+=_flagmega_hc_bperm((lane^(4>>s))*4,sums)
+    tl.store((ptr+544).to(tl.pointer_type(tl.int16))+half*8+(lane>>3),sums.to(tl.int16),live&((lane&7)==0))

@@ -73,8 +73,9 @@ def render_triton_package(
     from flagmega.errors import CodegenError
     for call in descriptor.get("render_calls", ()):
         required = call.get("facts", {}).get("required_codegen_backend")
-        if required is not None and required != "triton":
-            raise CodegenError(f"Selected implementation {call.get('implementation')!r} requires codegen backend {required!r}.")
+        if required is not None and required != descriptor.get('codegen_backend', 'triton'):
+            raise CodegenError(
+                f"Selected implementation {call.get('implementation')!r} requires codegen backend {required!r}.")
     prepared = spec.prepare(descriptor, RENDERER_VERSION) if spec.prepare is not None else descriptor
     source = spec.render(prepared, RENDERER_VERSION)
     source_path = destination / "generated_kernels.py"
@@ -101,7 +102,31 @@ def render_triton_package(
         },
         **program_sources,
     }
-    if readonly_layout_policy is not None:
+    import re
+
+    external_bitcode = re.compile(r'''(['"])(?:flagmega_iq4_(?:byteperm|byte_select|mma_sub32|lut4)|flagmega_wave64_sum_desc|flagmega_mma_i8x(?:16|32)|flagmega_sdot4|flagmega_hc_(?:div_rn|floor))\1''')
+    byteperm_entries = sorted(
+        record['symbol'] for record in program_sources['program_sources']
+        if external_bitcode.search((destination / record['source']).read_text(encoding='utf-8'))
+    )
+    if byteperm_entries:
+        perm3 = module.metadata.get('metax_iq4_byteperm_coefficients') is True
+        if perm3 and module.metadata.get('metax_grouped_moe_q48') == 'ticket':
+            raise CodegenError('Separate packed BYTEPERM from last-of-eight: the measured composition exceeds 96 mtreg.')
+        library = (Path(__file__).parent / 'formats' / 'metax' / ('metax_iq4_byteperm3.bc' if perm3 else 'metax_iq4_byteperm.bc')).read_bytes()
+        relative = 'codegen/metax_iq4_byteperm.bc'
+        external = destination / relative
+        external.parent.mkdir(parents=True, exist_ok=True)
+        external.write_bytes(library)
+        package['metax_iq4_byteperm'] = {
+            'path': relative, 'sha256': hashlib.sha256(library).hexdigest(), 'entries': byteperm_entries,
+        }
+    if package.get('metax_readonly_soa') is not None:
+        name = 'metax-readonly-layout.json'
+        text = json.dumps(package['metax_readonly_soa'], indent=2, sort_keys=True) + '\n'
+        (destination / name).write_text(text, encoding='utf-8')
+        package['metax_readonly_soa_file'] = name
+    elif readonly_layout_policy is not None:
         from .layout.nvidia_readonly_layout import write_layout_manifest
         write_layout_manifest(destination, package)
     if triton_trace is not None:

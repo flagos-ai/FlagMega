@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton.kernel_phases import physical_kernel_phases, verify_combine_writer
+from flagmega.codegen.triton.programs.kernel_phases import physical_kernel_phases, verify_combine_writer
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.importer import import_qwen3_model

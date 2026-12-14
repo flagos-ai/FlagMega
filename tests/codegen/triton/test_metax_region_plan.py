@@ -10,7 +10,7 @@ import json
 import pytest
 
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton.metax_region_plan import FLAG, verify_regions
+from flagmega.codegen.triton.programs.metax_region_plan import FLAG, verify_regions
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError, RuntimeContractError, StageError

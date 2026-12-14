@@ -211,6 +211,7 @@ def group_block_local_regions(
     *,
     enabled: bool = False,
     return_trace: bool = False,
+    add_mul_only: bool = False,
 ):
     """Conservatively merge adjacent ordinary C550 programs across proven block-local edges.
 
@@ -246,7 +247,8 @@ def group_block_local_regions(
         if required_key not in module.metadata:
             raise ValueError(f"Missing required {required_key} metadata")
 
-    variants = DEFAULT_ORDINARY_VARIANTS
+    variants = (frozenset({("elementwise", "add"), ("elementwise", "mul")})
+                if add_mul_only else DEFAULT_ORDINARY_VARIANTS)
     buffer_plan = BufferPlan.from_data(module.metadata["buffer_plan"])
 
     # Always require full per-invocation physical bindings, grid, warp, and frame proofs.

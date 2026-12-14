@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.metax_dense_tasks import COUNT, FLAG
+from flagmega.codegen.triton.programs.metax_dense_tasks import COUNT, FLAG
 from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError

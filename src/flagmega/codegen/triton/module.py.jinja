@@ -9,7 +9,7 @@ from triton.language.extra import libdevice
 FLAGMEGA_FUNCTION_OFFSET_TABLES = {{ function_offset_tables }}
 {% endif %}
 {% set c550_ordinary = (platform | default(none), target_architecture | default(none)) == ("metax", "c550") %}
-{% if use_tle | default(false) and not c550_ordinary %}
+{% if codegen_backend | default('triton') == 'triton-tle' or (use_tle | default(false) and not c550_ordinary) %}
 import triton.experimental.tle.language as tle
 
 {% endif %}
@@ -50,6 +50,7 @@ def _flagmega_silu(value):
 {% endif %}
 
 
+{% set shared_includes = [] %}
 {% for kernel_template in kernel_templates %}
 {% include kernel_template %}
 {% endfor %}

@@ -74,27 +74,33 @@ class SharedReadonlyPool:
         self.tensor = None
         self._regions = {}
 
-    def _bind_verified(self, root, index, module, *, chip, device, expected_nbytes):
+    def _bind_verified(self, root, index, module, *, chip, device, expected_nbytes, metax_soa=None):
         import torch
         from flagmega.runtime.source_rdata import load_source_rdata
         if (index.get("digest_kind", "sha256") not in (SOURCE_LAYOUT_DIGEST, "sha256")
                 or expected_nbytes != self.nbytes or index["segment_nbytes"] != self.nbytes
                 or torch.device(device) != self.device):
             raise ArtifactError("Shared readonly binding requires a verified matching extent and device.")
+        layouts = {}
+        if metax_soa is not None:
+            from flagmega.codegen.triton.layout.metax_readonly_layout import apply_ggml_soa, validate_ggml_soa
+            validate_ggml_soa(metax_soa, module)
+            layouts = {record['buffer']: {k: v for k, v in record.items() if k != 'buffer'}
+                       for record in metax_soa['buffers']}
         fingerprints = readonly_fingerprints(root, index, module, chip=chip)
         buffers = verify_buffer_plan(module).buffer_map
         claims, fresh = {}, []
         for entry in index["entries"]:
             span = buffers[entry["buffer"]].physical_access_span
             region = (span.offset, span.nbytes)
-            proof = fingerprints[entry["buffer"]]
+            proof = (fingerprints[entry['buffer']], layouts.get(entry['buffer']))
             for (start, size), prior in (*self._regions.items(), *claims.items()):
                 if region[0] < start + size and start < region[0] + region[1]:
                     if region != (start, size) or proof != prior:
                         raise ArtifactError("Shared readonly intervals overlap without identical byte proofs.")
             claims[region] = proof
             if region not in self._regions:
-                fresh.append(entry["buffer"])
+                fresh.append(entry['buffer'])
         if self.tensor is None:
             self.tensor = torch.zeros(self.nbytes, dtype=torch.uint8, device=self.device)
         if index.get('digest_kind') == SOURCE_LAYOUT_DIGEST:
@@ -112,6 +118,8 @@ class SharedReadonlyPool:
                     _copy_source_bytes(self.tensor, host,
                                        chip*index['segment_nbytes']+offset,
                                        offset, prod(shape))
+        if metax_soa is not None:
+            apply_ggml_soa(self.tensor, metax_soa, module, buffer_ids=frozenset(fresh))
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         self._regions.update(claims)

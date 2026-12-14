@@ -39,7 +39,7 @@ _RETIRED_FLAGS = (
 
 def reject_retired_metadata(metadata, *, error=IRVerificationError):
     """Reject unsupported legacy overrides wherever C550 IR is consumed."""
-    from flagmega.codegen.triton.metax_dense_tasks import task_count
+    from flagmega.codegen.triton.programs.metax_dense_tasks import task_count
 
     task_count(metadata, error=error)
     for name in _RETIRED_FLAGS:

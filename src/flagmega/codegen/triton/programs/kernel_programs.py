@@ -283,6 +283,13 @@ def _task_owner_partition(request, descriptor, selected, *, events=()):
         raise CodegenError("Kernel program tasks_per_owner must be a positive integer.")
     grid = list(request.get("grid", descriptor["grid"]))
     logical = descriptor["grid"]
+    native_leaf = [c["decode_leaf_grid"] for c in selected if c.get("decode_leaf_grid") is not None]
+    if native_leaf:
+        if (len(selected) != 1 or tuple(grid) != tuple(native_leaf[0]) or tasks != 1
+                or "execution_mesh" in request or "launch_recipe" in request
+                or selected[0].get("internal_grid_barriers", 0)):
+            raise CodegenError(f"Native decode leaf tasks must cover one ordinary ABI: {request}, {native_leaf}.")
+        return None
     vectorized = [call for call in selected if call.get("q8_schedule") == "vectorized"]
     if vectorized and (len(selected) != 1 or tasks == 1 or "grid" not in request or "launch_recipe" in request):
         raise CodegenError("Vectorized Q8_0 requires one explicit ordinary task-owner launch.")

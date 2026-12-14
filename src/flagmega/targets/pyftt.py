@@ -106,6 +106,7 @@ class PyFttTarget(FttTarget):
                 options.placements,
                 split_candidate_provider,
                 realization_policy(),
+                allow_attention_block_reduce_scatter=getattr(machine, 'allow_attention_block_reduce_scatter', True),
             )),
             reshard_cost_model=machine.distributed_reshard_cost_model(),
             operation_cost_model=machine.distributed_operation_cost_model(),

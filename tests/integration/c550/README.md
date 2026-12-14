@@ -64,7 +64,7 @@ PYTHONPATH=src python -m pytest -q -m gpu tests/integration/c550
 ```
 
 These are small correctness tests, not benchmarks. For the 28-layer model,
-follow the [example](../../../examples/02-qwen3-1.7b-bf16/metax-c550/README.md) and
+follow the [example](../../../examples/02-qwen3-1.7b/metax-c550-bf16/README.md) and
 compare each mode against its corresponding qualified artifact. Check every
 logit byte, true token feedback, state, full KV and the untouched complement,
 including across a page boundary and after resetting the same request buffers.

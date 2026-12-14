@@ -11,9 +11,11 @@ The shared Qwen3 performance gate lives in `02-qwen3-1.7b/benchmark/`.
 | --- | --- | --- | --- | --- |
 | [01](01-llama3.2-1b/nvidia-h800-bf16/README.md) | Llama 3.2 1B Instruct BF16 | NVIDIA H800 (SM90) | safetensors | The end-to-end path: compile, verify, run, read logits and KV state |
 | [02](02-qwen3-1.7b/amd-rdna-bf16/README.md) | Qwen3 1.7B BF16 | AMD RDNA3 / RDNA4 | safetensors | The AMD backend, a scripted run, and decode benchmarking |
+| [02](02-qwen3-1.7b/metax-c550-bf16/README.md) | Qwen3 1.7B BF16 | MetaX C550 | safetensors | The MetaX backend and ordinary decode |
 | [03](03-qwen3.8-27b/nvidia-rtx5060ti-iq4/README.md) | Qwen3.8 27B IQ4_XS | NVIDIA RTX 5060 Ti 16 GB (SM120) | GGUF | Quantized weight streaming, MTP speculation, matched benchmarks, figure provenance |
 | [03](03-qwen3.8-27b/amd-rdna-iq4/README.md) | Qwen3.8 27B IQ4_XS | AMD R9700 (RDNA4) / W7900 (RDNA3) | GGUF | A 64-layer IQ4 megakernel on RDNA, platform templates, and a llama.cpp-matched benchmark |
 | [04](04-qwen4-35b-a3b/nvidia-h800-iq4/README.md) | Qwen4 35B A3B IQ4_XS | NVIDIA H800 (SM90) | GGUF | Tuned MoE decode, CUDA Graph replay, and a perplexity gate |
+| [04](04-qwen4-35b-a3b/metax-c550-iq4/README.md) | Qwen4 35B A3B UD-IQ4_XS | MetaX C550 | Split GGUF | Direct GGUF compilation, MTP speculation, and MACA Graph replay |
 
 ## Before you run
 

@@ -12,12 +12,16 @@ class ReadonlyLayoutPolicy:
     """Select a proved device layout without changing canonical artifact bytes."""
 
     kind: str = "owner_major_k_walk"
-    families: tuple[str, ...] = ("dense_matmul_glu",)
+    families: tuple[str, ...] | None = None
 
     def __post_init__(self):
-        if (self.kind != "owner_major_k_walk" or type(self.families) is not tuple
-                or self.families != ("dense_matmul_glu",)):
-            raise CodegenError("Readonly layout policy requires the supported GLU owner-major K walk.")
+        families = {
+            "owner_major_k_walk": ("dense_matmul_glu",),
+            "metax_ggml_soa_v1": ("ggml_matvec", "ggml_routed_matvec"),
+        }.get(self.kind)
+        if families is None or (self.families is not None and self.families != families):
+            raise CodegenError("Unsupported readonly device layout policy or consumer families.")
+        object.__setattr__(self, "families", families)
 
     def to_data(self):
         return {"schema": "flagmega.readonly-layout-policy/v1", "kind": self.kind,
@@ -25,9 +29,13 @@ class ReadonlyLayoutPolicy:
 
 
 def validate_option(policy, *, target, codegen_backend, emit_executable):
-    if (not isinstance(policy, ReadonlyLayoutPolicy) or target != "nvidia-sm90"
-            or codegen_backend != "triton" or not emit_executable):
-        raise CodegenError("Readonly layout policy requires executable NVIDIA SM90 Triton emission.")
+    required = {
+        "owner_major_k_walk": ("nvidia-sm90", "triton"),
+        "metax_ggml_soa_v1": ("metax-c550", "triton-tle"),
+    }
+    if (not emit_executable or not isinstance(policy, ReadonlyLayoutPolicy)
+            or required[policy.kind] != (target, codegen_backend)):
+        raise CodegenError("Readonly layout policy is incompatible with the executable target or backend.")
 
 
 __all__ = ["ReadonlyLayoutPolicy"]

@@ -1092,10 +1092,13 @@ class GGUFCheckpoint:
 
 
 def checkpoint_from_path(path: str | Path) -> Checkpoint:
-    """Open either a safetensors directory or a single GGUF file."""
+    """Open a safetensors directory, a single GGUF, or split Qwen4 GGUF."""
 
     value = Path(path)
     if value.is_file() and value.suffix.lower() == ".gguf":
+        from flagmega.importer.qwen4_checkpoint import Qwen4GGUFCheckpoint, matches_qwen4_gguf
+        if matches_qwen4_gguf(value):
+            return Qwen4GGUFCheckpoint(value)
         return GGUFCheckpoint(value)
     return DirectoryCheckpoint(value)
 

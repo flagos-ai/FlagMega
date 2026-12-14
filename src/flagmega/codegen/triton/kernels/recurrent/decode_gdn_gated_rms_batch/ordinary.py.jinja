@@ -1,0 +1,22 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_gdn_gated_rms_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_gdn_gated_rms_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    lane = tl.arange(0, {{ a.block }})
+    active = lane < {{ a.width }}
+    off = pid * {{ a.width }} + lane
+    gate_off = (pid // {{ a.heads }}) * {{ a.columns }} + {{ a.gate_offset }} + (pid % {{ a.heads }}) * {{ a.width }} + lane
+    x = tl.load({{ o.x }} + off, active, other=0.)
+    gamma = tl.load({{ o.weight }} + lane, active, other=0.)
+    gate = tl.load({{ o.qkvz }} + gate_off, active, other=0.)
+    rs = tl.rsqrt(tl.sum(x*x, 0) / {{ a.width }} + {{ a.epsilon }})
+    tl.store({{ o.result }} + off, ((x * rs) * gamma) * tl.sigmoid(gate), active)
+
+{% endfor %}

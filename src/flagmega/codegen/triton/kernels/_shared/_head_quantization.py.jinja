@@ -1,0 +1,29 @@
+{% if 'head-quantization' not in shared_includes %}
+{% do shared_includes.append('head-quantization') %}
+from triton.language import core as _flagmega_triton_core
+
+@_flagmega_triton_core.extern
+def _decode_dual_div(a, b, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _decode_dual_floor(a, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a], {(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _head_quantization(x, lane):
+    ax = tl.abs(x)
+    am = tl.max(ax, 0)
+    bits = x.to(tl.uint32, bitcast=True)
+    winner = tl.min(tl.where(ax==am, lane*2+(bits>>31).to(tl.int32), 512), 0)
+    extreme = (am.to(tl.uint32, bitcast=True) | ((winner&1).to(tl.uint32)<<31)).to(tl.float32, bitcast=True)
+    zero = am == 0.
+    inv = _decode_dual_div(-127., tl.where(zero, 1., extreme))
+    scale = tl.where(zero, 0., _decode_dual_div(1.,inv))
+    z = x * inv
+    f = _decode_dual_floor(z)
+    d = z-f
+    return tl.minimum(f+((d>.5)|((d==.5)&((f.to(tl.int32)&1)!=0))).to(tl.float32),127.), scale
+{% endif %}

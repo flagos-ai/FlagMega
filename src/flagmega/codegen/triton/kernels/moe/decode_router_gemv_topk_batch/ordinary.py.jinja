@@ -1,0 +1,66 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_router_gemv_topk_batch/ordinary platform=generic
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% for call in render_calls if call.family == 'decode_router_gemv_topk_batch' and call.variant == 'ordinary' %}
+{% set a, o = call.leaf, call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    lane = tl.arange(0, 256)
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    logits_cache = tle.gpu.alloc((256,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+{% if a.emit_expert_table %}
+    table_ids = tle.gpu.alloc((32,), tl.int32, layout=layout, nv_mma_shared_layout=False)
+    for row in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+{% else %}
+    row = tl.program_id(0)
+{% endif %}
+{% filter indent(4 if a.emit_expert_table else 0, true) %}
+    local_rows = tl.arange(0, 4)
+    for quartet in tl.range(64, num_stages=1, loop_unroll_factor=1):
+        expert = quartet * 4 + local_rows
+        acc = tl.full((4, 256), 0., tl.float32)
+        for chunk in tl.range(8, num_stages=1, loop_unroll_factor=1):
+            k = chunk * 256 + lane
+            x = tl.load({{ o.x }} + row * 2048 + k)
+            w = tl.load({{ o.weight }} + expert[:, None] * 2048 + k[None, :])
+            acc += w * x[None, :]
+        dot = tl.sum(acc, 1)
+        tl.store(tle.gpu.local_ptr(logits_cache, (expert,), (4,)), dot)
+    tl.debug_barrier()
+    logits = tl.load(tle.gpu.local_ptr(logits_cache, (lane,), (256,)))
+    maxv = tl.max(logits, 0)
+    total = tl.sum(tl.exp(logits - maxv), 0)
+    r = tl.arange(0, 8)
+    picked = tl.full((8,), 0., tl.float32)
+    dest = tl.full((8,), 0, tl.int32)
+    picked_sum = 0.
+    for j in tl.range(8, num_stages=1, loop_unroll_factor=1):
+        best = tl.max(logits, 0)
+        target = tl.min(tl.where(logits == best, lane, 256), 0)
+        prob = tl.exp(best - maxv) / total
+        dest = tl.where(r == j, target, dest)
+        picked = tl.where(r == j, prob, picked)
+        picked_sum += prob
+        logits = tl.where(lane == target, -float('inf'), logits)
+    tl.store({{ o.result_0 }} + row * 8 + r, dest)
+    tl.store({{ o.result_1 }} + row * 8 + r, picked / tl.maximum(picked_sum, {{ a.minimum_mass }}))
+{% if a.emit_expert_table %}
+    tl.store(tle.gpu.local_ptr(table_ids, (row * 8 + r,), (8,)), dest)
+    tl.debug_barrier()
+{% endif %}
+{% endfilter %}
+{% if a.emit_expert_table %}
+    route = tl.arange(0, 32)
+    prev = tl.load(tle.gpu.local_ptr(table_ids, (route,), (32,)), route < {{ a.rows * 8 }}, other=256)
+    # Sorted ascending expert IDs; an absent record has no matched columns.
+    for record in tl.range({{ a.rows * 8 }}, num_stages=1, loop_unroll_factor=1):
+        eid = tl.min(prev, 0)
+        tl.store({{ o.result_2 }} + record * {{ a.rows + 1 }}, tl.where(eid < 256, eid, -1))
+        for row in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+            match = (prev == eid) & (eid < 256) & (route // 8 == row)
+            slot = tl.min(tl.where(match, route % 8, 8), 0)
+            tl.store({{ o.result_2 }} + record * {{ a.rows + 1 }} + row + 1, tl.where(slot < 8, slot, -1))
+        prev = tl.where(prev == eid, 256, prev)
+{% endif %}
+{% endfor %}

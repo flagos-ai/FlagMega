@@ -53,7 +53,7 @@ class _FakeFunction:
     def __call__(self, *arguments):
         self._recorder.calls.append((self._name, arguments))
         self._recorder.argtypes[self._name] = self.argtypes
-        if self._name.endswith("GetDevicePointer") and not self._status:
+        if self._name in {"mcHostGetDevicePointer", "hipHostGetDevicePointer", "cuMemHostGetDevicePointer_v2"} and not self._status:
             arguments[0]._obj.value = self._pointer
         return self._status
 

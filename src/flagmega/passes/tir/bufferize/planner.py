@@ -546,6 +546,36 @@ class BufferPlanner:
             for bank, fields in self.bank_group_members.items()
         }
 
+    def _keep_persistent_head_input_live(self, nodes, use_ends, last_use):
+        from flagmega.ir.tir import kernel_dispatch_for_call
+
+        def strip_views(value_id):
+            value = self.module.node_map[value_id]
+            while len(value.inputs) == 1 and (value.op == 'distributed.sharded_view' or (
+                    value.op == 'tir.buffer_view'
+                    and value.attrs.get('alias_kind') in ('reshape', 'sharded_view'))):
+                value = self.module.node_map[value.inputs[0]]
+            return value
+
+        for index, sampler in enumerate(nodes):
+            if sampler.op != 'tir.call':
+                continue
+            dispatch = kernel_dispatch_for_call(self.module, sampler)
+            if dispatch is None or dispatch.semantic_op != 'nn.greedy_sample':
+                continue
+            head = strip_views(sampler.inputs[0])
+            projection = kernel_dispatch_for_call(self.module, head) if head.op == 'tir.call' else None
+            if (projection is None or projection.semantic_op not in ('nn.ggml_matvec', 'nn.ggml_matvec_batch')
+                    or projection.semantic_attrs.get('encoding') != 'Q6_K'
+                    or projection.semantic_attrs.get('k') != 2048
+                    or projection.semantic_attrs.get('n') != 248320):
+                continue
+            # Fused CTAs publish sampler partials while other CTAs may still
+            # stage their activation. Keep that storage live at the sampler.
+            activation = strip_views(head.inputs[0]).id
+            if activation in last_use:
+                last_use[activation] = max(last_use[activation], use_ends.get(sampler.id, index))
+
     def _plan_function(self, function: Function) -> None:
         nodes = function_nodes(self.module, function)
         metadata_only_structural_values = _metadata_only_structural_values(
@@ -561,6 +591,12 @@ class BufferPlanner:
             for input_id in node.inputs:
                 if input_id in local_index:
                     last_use[input_id] = max(last_use[input_id], use_ends.get(node.id, index))
+        if (function.name == self.module.entry and self.module.metadata.get('target') == 'metax-c550'
+                and self.module.metadata.get('codegen_backend') == 'triton-tle'
+                and self.module.metadata.get('metax_readonly_layout')
+                and self.module.metadata.get('native_gguf_decode') is True
+                and self.module.metadata.get('vocab_size') == 248320):
+            self._keep_persistent_head_input_live(nodes, use_ends, last_use)
         if concurrent_entry:
             # Returned aliases remain observable after all programs finish.
             for output_id in function.outputs:
@@ -912,19 +948,49 @@ class BufferPlanner:
                 and self._is_function_pool_storage(descriptor.storage)
             ):
                 physical_descriptors.setdefault(descriptor.mem_span.buffer.id, []).append(descriptor)
+        region_bounds_by_index: dict[int, tuple[int, int]] = {}
+        if self.module.metadata.get("metax_independent_launches") is True:
+            reg_start: int | None = None
+            for idx, node in enumerate(nodes):
+                is_subcall = node.op == "builtin.call" or (
+                    node.op in {"tir.call", "control.for"}
+                    and str(node.attrs.get("callee", "")) in self.module.function_map
+                )
+                if is_subcall:
+                    if reg_start is not None:
+                        for r_idx in range(reg_start, idx):
+                            region_bounds_by_index[r_idx] = (reg_start, idx - 1)
+                        reg_start = None
+                else:
+                    if reg_start is None:
+                        reg_start = idx
+            if reg_start is not None:
+                for r_idx in range(reg_start, len(nodes)):
+                    region_bounds_by_index[r_idx] = (reg_start, len(nodes) - 1)
+
         for physical_id, values in physical_descriptors.items():
             memory_space = values[0].mem_span.buffer.memory_space
-            lifetimes_by_space[memory_space].append(BufferLifetime(
-                physical_id,
-                max(value.mem_span.buffer.nbytes for value in values),
-                max(value.alignment for value in values),
-                min(int(value.live_start) for value in values),
-                max(
-                    max(int(value.live_end) for value in values),
-                    physical_use_end.get(physical_id, 0),
-                    self.completion_ends.get(physical_id, 0),
-                ),
-            ))
+            live_start = min(int(value.live_start) for value in values)
+            live_end = max(
+                max(int(value.live_end) for value in values),
+                physical_use_end.get(physical_id, 0),
+                self.completion_ends.get(physical_id, 0),
+            )
+            if (
+                memory_space == self.workspace_space.name
+                and live_start in region_bounds_by_index
+            ):
+                r_start, r_end = region_bounds_by_index[live_start]
+                live_start = min(live_start, r_start)
+                live_end = max(live_end, r_end)
+            lifetimes_by_space[memory_space].append(
+                BufferLifetime(
+                    physical_id,
+                    max(value.mem_span.buffer.nbytes for value in values),
+                    max(value.alignment for value in values),
+                    live_start,
+                    live_end,
+                ))
 
         if self.completion_ends:
             from .completion_lifetimes import verify_completion_capacity

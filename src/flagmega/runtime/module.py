@@ -421,10 +421,20 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             self._bank_capture = None
             self._bank_external_writes = frozenset()
             self._bank_launch_specs = None
+        if (manifest.get('codegen_backend') == 'triton-tle' and ir_module.metadata.get('native_gguf_decode') is True
+                and ir_module.metadata.get('speculative_decode_phase') is None):
+            outputs = {buffer for _, buffers in self.buffer_plan.entry_outputs for buffer in buffers}
+            arguments = {arg['buffer'] for arg in binding['arguments']}
+            logits = [self.buffer_plan.buffer_map[name] for name in outputs
+                      if self.buffer_plan.buffer_map[name].shape == (ir_module.metadata['vocab_size'],)
+                      and self.buffer_plan.buffer_map[name].dtype.value == 'float32']
+            if ('next_token' not in outputs or not outputs <= arguments
+                    or len(logits) != int(self.codegen['emit_logits'])):
+                raise ArtifactError('Native GGUF TLE runtime output binding does not match its compiled mode.')
         persistent_request = ir_module.metadata.get("persistent_window_resources")
         self._metax_no_graph_regions = None
         if ('metax_no_graph_regions' in self.codegen or 'metax_no_graph_regions' in self.ir_module.metadata):
-            from flagmega.codegen.triton.metax_region_plan import verify_regions
+            from flagmega.codegen.triton.programs.metax_region_plan import verify_regions
             try:
                 if self.manifest.get('target') != 'metax-c550':
                     raise ArtifactError('C550 dual-region artifact has the wrong target.')
@@ -715,6 +725,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                 self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device)
             pools.update({pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
                           if pool.get("expert_bank") is not None})
+        if self._uses_packed_word_loads():
+            if any(not isinstance(value, torch.Tensor) or value.data_ptr() % 4 for value in pools.values()):
+                raise RuntimeContractError('Packed GGML word loads require naturally aligned buffer pools.')
         self._pool_values = pools
         self._counter_values = (
             torch.zeros((self._counter_slots,), dtype=torch.int64, device=device)
@@ -1095,6 +1108,18 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                             break
                 if is_whole_head_gdn:
                     options["enable_fp_fusion"] = False
+                if (target == 'metax-c550'
+                        and self.ir_module.metadata.get('metax_decode_leaf_geometry') is True):
+                    # The Qwen4 recipe is qualified with the MACA basic pipeline.
+                    # Pipeline selection belongs to the artifact, not the host shell.
+                    options['pipeline'] = 'basic'
+                library = self.codegen.get('metax_iq4_byteperm')
+                entry_symbol = spec.get('entry_symbol', spec.get('symbol'))
+                if library is not None and entry_symbol in library['entries']:
+                    options['extern_libs'] = {
+                        **options.get('extern_libs', {}),
+                        'flagmega_iq4_byteperm': str(self.artifact / library['path']),
+                    }
                 if 'maxnreg' in spec:
                     contract = replace(contract, registers_per_thread_limit=min(
                         contract.registers_per_thread_limit, spec['maxnreg']))
@@ -1112,6 +1137,11 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                         and spec.get("compile_options", {}).get("ptx_options") == ""):
                     options.pop("ptx_options", None)
                 legacy_residency.apply_program_compile_options(self, spec, target, options)
+                if 'num_stages' in spec:
+                    stages = spec['num_stages']
+                    if type(stages) is not int or stages < 1:
+                        raise RuntimeContractError('Kernel num_stages must be a positive integer.')
+                    options['num_stages'] = stages
                 from flagmega.runtime.program_arguments import BoundProgram, project_arguments
                 bindings = spec.get("argument_bindings")
                 stream_contract=spec.get('continuous_stream_contract', {})
@@ -1386,6 +1416,14 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             sources,
         )
 
+    def _uses_packed_word_loads(self) -> bool:
+        metadata = self.ir_module.metadata
+        return (metadata.get('packed_header_policy') == 'packed-q5k-header-words/v1'
+                or metadata.get('packed_routed_header_policy') == 'packed-routed-q4k-header-words/v1'
+                or metadata.get('packed_iq4xs_header_policy') == 'packed-routed-iq4xs-header-words/v1'
+                or metadata.get('packed_q8_scale_policy') == 'packed-q8-scale-blocks/v1'
+                or metadata.get('packed_q6_tail_scale_policy') == 'packed-q6-tail-scale/v1')
+
     def _validate_external_arguments(
         self, external_arguments: tuple[object, ...]
     ) -> None:
@@ -1396,6 +1434,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             )
         torch = _torch()
         bank = getattr(self, "_expert_bank", None)
+        check_disjoint = self.ir_module.metadata.get('packed_linear_tile_policy') == 'packed-linear-row-tile/v1'
+        check_word_alignment = self._uses_packed_word_loads()
+        packed_spans = []
         spans = []
         for index, (descriptor, value) in enumerate(zip(self.external_arguments, external_arguments, strict=True)):
             if descriptor.get("runtime_value_kind") == "scalar":
@@ -1410,6 +1451,25 @@ class GeneratedTirCallGraphModule(RuntimeModule):
                     f"TIR external buffer {descriptor['buffer']!r} must be contiguous "
                     f"and on {self._device}."
                 )
+            buffer_id = str(descriptor["buffer"])
+            if self.manifest.get("target") == "metax-c550":
+                alignment = self.buffer_plan.proven_buffer_alignments[buffer_id]
+                if alignment > 1 and value.data_ptr() % alignment:
+                    raise RuntimeContractError(
+                        f"TIR external buffer {buffer_id!r} must be {alignment}-byte aligned.")
+            if check_word_alignment and value.data_ptr() % 4:
+                raise RuntimeContractError('Packed GGML word loads require naturally aligned entry tensors.')
+            if check_disjoint:
+                buf = self.buffer_plan.buffer_map[descriptor['buffer']]
+                dtype = buf.dtype.elem_type if isinstance(buf.dtype, VectorType) else buf.dtype
+                shape = (*buf.shape, *buf.dtype.lanes) if isinstance(buf.dtype, VectorType) else buf.shape
+                if tuple(value.shape) != shape or value.dtype != _torch_dtype(torch, dtype):
+                    raise RuntimeContractError(f'Packed row tiles require exact external tensor ABI: {buf.id}')
+                ptr = value.data_ptr()
+                end = ptr + value.numel()*value.element_size()
+                if any(max(ptr, start) < min(end, stop) for start,stop in packed_spans):
+                    raise RuntimeContractError('Packed row tiles require disjoint external tensor spans')
+                packed_spans.append((ptr,end))
             if bank is not None:
                 buffer = self.buffer_plan.buffer_map[descriptor["buffer"]]
                 dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
@@ -1452,8 +1512,9 @@ class GeneratedTirCallGraphModule(RuntimeModule):
             from flagmega.runtime.shared_readonly import SharedReadonlyPool
             if not isinstance(shared_rdata, SharedReadonlyPool):
                 raise ArtifactError("Shared readonly storage requires a SharedReadonlyPool proof owner.")
-            return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
-                                               device=device, expected_nbytes=expected_nbytes)
+            return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip, device=device,
+                                               expected_nbytes=expected_nbytes,
+                                               metax_soa=self.codegen.get('metax_readonly_soa'))
         if index.get("digest_kind") == "sha256-source-layout/v1":
             from flagmega.runtime.source_rdata import load_source_rdata
             if int(index["segment_nbytes"]) != expected_nbytes:
@@ -2655,6 +2716,10 @@ def _torch():
 
 def _triton_readonly_device_pool(pool, codegen, module):
     """Transform a freshly verified pool once, before preparation or capture."""
+    soa = codegen.get('metax_readonly_soa')
+    if soa is not None:
+        from flagmega.codegen.triton.layout.metax_readonly_layout import apply_ggml_soa
+        pool = apply_ggml_soa(pool, soa, module)
     contract = codegen.get("triton_readonly_device_layout")
     if contract is None:
         return pool
@@ -2882,6 +2947,7 @@ def _torch_dtype(torch, dtype):
     scalar = dtype.elem_type if isinstance(dtype, VectorType) else dtype
     try:
         return {
+            DType.BOOL: torch.bool,
             DType.UINT8: torch.uint8,
             DType.BFLOAT16: torch.bfloat16,
             DType.FLOAT16: torch.float16,

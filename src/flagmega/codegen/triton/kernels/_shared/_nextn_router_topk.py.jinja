@@ -1,0 +1,36 @@
+@triton.jit
+def _decode_dual_draft_topk(X,I,W):
+    tid=tl.arange(0,256)
+    lane=tid&63
+    active=tid<64
+    x0=tl.load(X+lane,active,other=-float('inf'))
+    x1=tl.load(X+lane+64,active,other=-float('inf'))
+    x2=tl.load(X+lane+128,active,other=-float('inf'))
+    x3=tl.load(X+lane+192,active,other=-float('inf'))
+
+    maxv=_flagmega_router_wave64_max(tl.maximum(tl.maximum(x0,x2),tl.maximum(x1,x3)),lane)
+
+    s0=_flagmega_router_wave_sum(tl.exp(x0-maxv),lane)
+    s1=_flagmega_router_wave_sum(tl.exp(x1-maxv),lane)
+    s2=_flagmega_router_wave_sum(tl.exp(x2-maxv),lane)
+    s3=_flagmega_router_wave_sum(tl.exp(x3-maxv),lane)
+    total=(s0+s2)+(s1+s3)
+    k0=(_flagmega_router_ordered_key(x0).to(tl.uint64)<<32)|(255-lane).to(tl.uint64)
+    k1=(_flagmega_router_ordered_key(x1).to(tl.uint64)<<32)|(191-lane).to(tl.uint64)
+    k2=(_flagmega_router_ordered_key(x2).to(tl.uint64)<<32)|(127-lane).to(tl.uint64)
+    k3=(_flagmega_router_ordered_key(x3).to(tl.uint64)<<32)|(63-lane).to(tl.uint64)
+    key=tl.reshape(tl.join(tl.join(k0,k1),tl.join(k2,k3)),(4,256))
+    ids=255-tl.reshape(tl.topk(key,8),(32,)).to(tl.uint32).to(tl.int32)
+    l:tl.constexpr=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    r=tle.gpu.alloc((32,),tl.int32,layout=l,nv_mma_shared_layout=False)
+    rid=tl.arange(0,32)
+    tl.store(tle.gpu.local_ptr(r,(rid,),(32,)),ids)
+    tl.debug_barrier()
+    dst=tl.load(tle.gpu.local_ptr(r,(lane&7,),(256,)))
+    gate=tl.load(X+dst,tid<8,other=-float('inf'))
+    p=tl.where(lane<8,tl.exp(gate-maxv)/total,0.)
+    mass=tl.full((256,),0.,tl.float32)
+    for r in tl.static_range(8):
+        mass+=_flagmega_router_bperm(tl.full((256,),r,tl.int32),p.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+    tl.store(I+lane,dst,tid<8)
+    tl.store(W+lane,p*_flagmega_router_rcp(tl.maximum(mass,6.103515625e-05)),tid<8)

@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from flagmega.codegen.triton.metax_scalar_rematerialization import FLAG, _prove, transformed_instances
+from flagmega.codegen.triton.programs.metax_scalar_rematerialization import FLAG, _prove, transformed_instances
 from flagmega.errors import CodegenError
 from flagmega.ir import MemoryAccessMode as M
 

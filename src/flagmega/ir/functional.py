@@ -3184,6 +3184,29 @@ class _ftt:
             metadata=metadata,
         )
 
+def _register_native_ggml_constructors():
+    from flagmega.ir.ops.nn.quantized import ggml_decode
+    from flagmega.ir.ops.core import definitions
+
+    for definition in definitions():
+        if definition.__module__ != ggml_decode.__name__:
+            continue
+
+        def constructor(op):
+            @_op_function(op)
+            def construct(*operands, **attributes):
+                return op.construct(*operands, **attributes)
+
+            return construct
+
+        name = definition.functional_name
+        assert not hasattr(_nn, name)
+        setattr(_nn, name, staticmethod(constructor(definition)))
+
+
+_register_native_ggml_constructors()
+
+
 class F:
     """Static functional namespaces used by editable Python IR."""
 

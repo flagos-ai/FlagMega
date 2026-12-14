@@ -26,7 +26,7 @@ def test_retired_private_frames_require_complete_writes_before_the_first_read():
     old = access(MemoryAccessMode.WRITE)
     read = access(MemoryAccessMode.READ)
     plan = SimpleNamespace(buffer_map={'value': SimpleNamespace(role='temporary')})
-    check = lambda values: _verify_publication_accesses(values, [(0, old)], 'main', 2, plan)
+    check = lambda values: _verify_publication_accesses(values, {old.physical_id: [(0, old)]}, 'main', 2, plan)
     check([access(MemoryAccessMode.WRITE, 0, 256), access(MemoryAccessMode.WRITE, 256, 256), read])
     for values in ([read, access(MemoryAccessMode.WRITE)], [access(MemoryAccessMode.WRITE, 0, 256), read],
                    [access(MemoryAccessMode.WRITE, 0, 256),
@@ -36,7 +36,7 @@ def test_retired_private_frames_require_complete_writes_before_the_first_read():
             check(values)
     global_write = access(MemoryAccessMode.WRITE, scope=MemorySharingScope.CHIP)
     global_read = access(MemoryAccessMode.READ, scope=MemorySharingScope.CHIP)
-    _verify_publication_accesses([global_read], [(0, global_write)], 'main', 2, plan)
+    _verify_publication_accesses([global_read], {global_write.physical_id: [(0, global_write)]}, 'main', 2, plan)
 
 
 def _region(result):

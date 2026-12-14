@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.codegen.triton.metax_cross_frame_scalar import FLAG, KEY, _apply, fold_envelopes, table_matches
+from flagmega.codegen.triton.programs.metax_cross_frame_scalar import FLAG, KEY, _apply, fold_envelopes, table_matches
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.errors import CodegenError
 from flagmega.ir import load_module

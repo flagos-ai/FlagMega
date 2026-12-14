@@ -1,0 +1,63 @@
+@_flagmega_triton_core.extern
+def _hc_panel_extern_div(a, b, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _hc_panel_extern_floor(a, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a], {(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc_panel_div(a,b,MODE:tl.constexpr):
+    if MODE==3:
+        return a/b
+    elif MODE:
+        return _hc_panel_extern_div(a,b)
+    else:
+        return tl.div_rn(a,b)
+
+@triton.jit
+def _hc_panel_floor(a,MODE:tl.constexpr):
+    if MODE:
+        return _hc_panel_extern_floor(a)
+    else:
+        return tl.floor(a)
+
+@triton.jit
+def _hc_panel_even(v,MODE:tl.constexpr):
+    f=_hc_panel_floor(v,MODE)
+    d=v-f
+    return f+((d>.5)|((d==.5)&((f.to(tl.int32)&1)!=0))).to(tl.float32)
+
+@triton.jit
+def _hc_panel_hc_q6_term(L, H, S0, S1, Q, X, KLANE, LANE, DF, G, PACK:tl.constexpr=False):
+    # Cohort G pairs GGML scale indices G and G+4 within each 128-wide half.
+    if PACK:
+        q = tl.load(tl.multiple_of(Q+(X+KLANE*16+2*G),2).to(tl.pointer_type(tl.uint64,3)))
+        x0=q.to(tl.int32); x1=(q>>32).to(tl.int32)
+    else:
+        x0 = tl.load(Q+X+G*4+KLANE)
+        x1 = tl.load(Q+X+G*4+KLANE+16)
+    a = (L & 0x0f0f0f0f) | (((H >> (G // 2 * 2)) & 0x03030303) << 4)
+    b = ((L >> 4) & 0x0f0f0f0f) | (((H >> (G // 2 * 2 + 4)) & 0x03030303) << 4)
+    a = (((a | 0x80808080) - 0x20202020) ^ 0x80808080).to(tl.int32, bitcast=True)
+    b = (((b | 0x80808080) - 0x20202020) ^ 0x80808080).to(tl.int32, bitcast=True)
+    dot0 = _hc_panel_hc_mma_i8x16(a, x0, LANE)
+    dot1 = _hc_panel_hc_mma_i8x16(b, x1, LANE)
+    c0 = (S0 >> (G*8)).to(tl.int8).to(tl.int32)
+    c1 = (S1 >> (G*8)).to(tl.int8).to(tl.int32)
+    return _flagmega_hc_mul((dot0*c0+dot1*c1).to(tl.float32),DF)
+
+
+@triton.jit
+def _hc_ready_hc_load2(raw, ix, OFF:tl.constexpr):
+    addr=tl.multiple_of(raw+(OFF+ix),2).to(tl.pointer_type(tl.uint64))
+    x=tl.load(addr)
+    return x.to(tl.uint32),(x>>32).to(tl.uint32)
+
+from triton.language import core as _hc_panel_core
+@_hc_panel_core.extern
+def _hc_panel_hc_mma_i8x16(a, b, lane, _semantic=None):
+    i32 = _hc_panel_core.dtype('int32')
+    return _hc_panel_core.extern_elementwise('flagmega_iq4_byteperm', '', [a,b,lane], {(i32,i32,i32): ('flagmega_mma_i8x16',i32)}, is_pure=True, _semantic=_semantic)

@@ -3,7 +3,7 @@
 """C550 single-device profile: native ordinary entries ordered on one stream."""
 from dataclasses import asdict, dataclass, replace
 
-from flagmega.codegen.triton.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.errors import IRSchemaError, IRVerificationError, StageError
 from flagmega.ir import Placement, kernel_dispatch_of
 from flagmega.ir.program_execution import (
@@ -51,13 +51,18 @@ class MetaxC550Capability:
     supports_async_copy = supports_tensor_descriptor = supports_tma = False
     supports_cooperative_grid = supports_grid_sync = supports_warp_specialize = False
     supports_mma_v3 = supports_fp8 = supports_fp8_mma = False
-    features = frozenset()
+    supports_tle_lds: bool = False
     package_profile = 'metax-c550'
+
+    @property
+    def features(self):
+        return frozenset({'metax_tle_lds'}) if self.supports_tle_lds else frozenset()
     supported_program_compile_options = frozenset()
 
     def __post_init__(self):
-        if tuple(asdict(self).values()) != (64, 1024, 2048, 131072, 65536) or any(
-                type(v) is not int for v in asdict(self).values()):
+        values = asdict(self)
+        if type(values.pop('supports_tle_lds')) is not bool or tuple(values.values()) != (64, 1024, 2048, 131072, 65536) or any(
+                type(v) is not int for v in values.values()):
             raise IRSchemaError('C550 capability geometry is fixed for this profile.')
 
     def missing(self, requirements):
@@ -67,13 +72,17 @@ class MetaxC550Capability:
         return not self.missing(requirements)
 
     def to_data(self):
-        return {'schema': 'flagmega.metax-c550-capability/v1', **asdict(self),
-                'grid_synchronization': 'kernel-launch-boundaries'}
+        geometry = asdict(self)
+        geometry.pop('supports_tle_lds')
+        return {'schema': 'flagmega.metax-c550-capability/v1', **geometry,
+                'grid_synchronization': 'kernel-launch-boundaries',
+                **({'supports_tle_lds': True} if self.supports_tle_lds else {})}
 
     @classmethod
     def from_data(cls, data):
-        result = cls()
-        if dict(data) != result.to_data() or any(type(data[k]) is not int for k in asdict(result)):
+        result = cls(supports_tle_lds=data.get('supports_tle_lds', False))
+        geometry = set(asdict(result)) - {'supports_tle_lds'}
+        if dict(data) != result.to_data() or any(type(data[k]) is not int for k in geometry):
             raise IRSchemaError('Invalid ordinary C550 capability snapshot.')
         return result
 
@@ -83,6 +92,7 @@ class MetaxC550Machine:
     policy_version = 'metax-c550-ordinary-machine/v1'
     codegen_platform = 'metax'
     codegen_architecture = 'c550'
+    allow_attention_block_reduce_scatter = False
 
     def __init__(self, capability=None, *, tile_preferences=None):
         if capability is not None and type(capability) is not MetaxC550Capability:
@@ -97,7 +107,9 @@ class MetaxC550Machine:
                                 vector_max_axes=1, packing_vector_bytes=16, packing_k_pack=2)
 
     def triton_implementation_model(self, supplied=None):
+        from flagmega.codegen.triton.candidates.quantized.ggml_decode import ordinary_implementations
         portable = portable_triton_implementation_model()
+        portable = replace(portable, implementations=(*portable.implementations, *ordinary_implementations()))
         model = supplied if supplied is not None else portable
         known = portable.variants
         # Catalog entries are not capability evidence. Use reviewed portable
@@ -150,7 +162,28 @@ class MetaxC550Machine:
         return CapabilitySelectionPolicy()
 
     def annotate_workspaces(self, node, candidates, module, *, mesh_hierarchy):
-        return attach_workspace_requirements(node, candidates, module, mesh_hierarchy=mesh_hierarchy)
+        candidates = attach_workspace_requirements(node, candidates, module, mesh_hierarchy=mesh_hierarchy)
+        if (not self.capability.supports_tle_lds or module.metadata.get('native_gguf_decode') is not True
+                or module.metadata.get('vocab_size') != 248320 or node.op != 'nn.greedy_sample'):
+            return candidates
+        from flagmega.ir import tensor_type
+        from flagmega.ir.distributed_inference import tensor_of
+        logits = tensor_of(module.node_map[node.inputs[0]].type)
+        shape = tuple(dim.fixed_value for dim in logits.shape)
+        if len(shape) != 2:
+            return candidates
+        batch, vocab = shape
+        if vocab != 248320 or (batch != 1 and module.metadata.get('speculative_decode_phase') not in ('target', 'round')):
+            return candidates
+        result = []
+        for candidate in candidates:
+            workspaces = candidate.parameters.get('workspaces', ())
+            if candidate.parameters.get('variant') == 'distributed_argmax':
+                workspaces = tuple({**item, 'type': tensor_type(item['type'].dtype, (batch, module.metadata.get('metax_head_partials', 416)))}
+                                   for item in workspaces)
+                candidate = replace(candidate, parameters={**candidate.parameters, 'workspaces': workspaces})
+            result.append(candidate)
+        return tuple(result)
 
     def plan_launch(self, module, kernel_nodes):
         for node in kernel_nodes:
@@ -183,10 +216,20 @@ class MetaxC550Machine:
             from flagmega.ir.program_execution import verify_program_execution
             partition = md.get('kernel_program_partition')
             if ('kernel_program_execution' not in md or not partition
-                    or any(set(p) != {'symbol', 'calls', 'num_warps', 'function'} or p['num_warps'] != 4
-                           for p in partition)):
+                    or any(set(p) not in ({'symbol', 'calls', 'num_warps', 'function'},
+                                          {'symbol', 'calls', 'num_warps', 'function', 'grid'})
+                           or p['num_warps'] != 4 for p in partition)):
                 raise IRVerificationError('C550 requires the ordered ordinary program ABI.', stage=module.stage)
             verify_program_execution(module)
+            for p in partition:
+                if len(p['calls']) == 1:
+                    node = module.node_map[p['calls'][0]]
+                    dispatch = kernel_dispatch_of(module.kernel_callable_map[node.attrs['callee']])
+                    leaf = (dispatch.microkernel.parameters.get('decode_leaf_grid') if dispatch is not None and dispatch.microkernel is not None else None)
+                    if leaf != p.get('grid'):
+                        raise IRVerificationError('C550 ordinal leaf grid not bound to its selected ABI.', stage=module.stage)
+                elif 'grid' in p:
+                    raise IRVerificationError('Native leaf grid cannot cover a grouped program.', stage=module.stage)
             # A chip-local stream boundary cannot publish peer-device state.
             if any(e.get('scope') == 'device' for e in md['memory_synchronization']['events']):
                 raise IRVerificationError('C550 ordinary scheduling cannot discharge a device-scope dependency.',
@@ -204,6 +247,8 @@ class MetaxC550Target(PyFttTarget):
     fuse_partial_norm_apply = False
 
     verify_terminal_resume = True
+    add_mul_regions = False
+    add_register_edge = False
 
     def __init__(self, capability=None, *, options=None, triton_implementation_model=None,
                  recipe=None, tile_preferences=None):
@@ -228,6 +273,11 @@ class MetaxC550Target(PyFttTarget):
 
     target_options_from_cli = staticmethod(parse_cli_options)
 
+    def with_tle_lds(self):
+        return type(self)(replace(self.capability, supports_tle_lds=True), options=self.options,
+                          recipe=self.recipe, triton_implementation_model=self._supplied_model,
+                          tile_preferences=self._tile_preferences)
+
     def with_target_options(self, options):
         return type(self)(self.capability, options=self.options, recipe=options,
                           triton_implementation_model=self._supplied_model)
@@ -241,6 +291,9 @@ class MetaxC550Target(PyFttTarget):
 
     def verify(self, module):
         md = module.metadata
+        backend = 'triton-tle' if self.capability.supports_tle_lds else 'triton'
+        if md.get('codegen_backend', 'triton') != backend:
+            raise StageError('C550 IR backend differs from the active compiler.', stage=module.stage)
         reject_retired_metadata(md)
         if self.recipe is not None:
             self.recipe.verify_strict(module)
@@ -261,6 +314,12 @@ class MetaxC550Target(PyFttTarget):
                 raise IRVerificationError('C550 ordinary-fast has no proved block-local grouping.', stage=module.stage)
             describe_tir_package(module, specialize_readonly_layout=True)
 
+    def propose_tir(self, module):
+        if self.capability.supports_tle_lds and module.metadata.get('native_gguf_decode') is True:
+            from flagmega.passes.tir.metax_elide_tp1_boxing import elide_layer_input_boxes
+            module = elide_layer_input_boxes(module)
+        return super().propose_tir(module)
+
     def select_microkernels(self, module):
         module = super().select_microkernels(module)
         programs, functions = [], []
@@ -275,15 +334,46 @@ class MetaxC550Target(PyFttTarget):
                         steps.append(CallInvocation(node.id, callee))
                     else:
                         symbol = f'flagmega_metax_program_{len(programs)}'
-                        programs.append(dict(symbol=symbol, calls=(node.id,), num_warps=4, function=function.name))
+                        dispatch = kernel_dispatch_of(module.kernel_callable_map[callee])
+                        grid = (dispatch.microkernel.parameters.get('decode_leaf_grid') if dispatch is not None and dispatch.microkernel is not None else None)
+                        programs.append(dict(symbol=symbol, calls=(node.id,), num_warps=4, function=function.name,
+                                             **({'grid':tuple(grid)} if grid else {})))
                         steps.append(ProgramInvocation(symbol))
             functions.append(FunctionProgramExecution(function.name, tuple(steps)))
         execution = ProgramExecution(module.entry, tuple(functions))
         return replace(module, metadata={**module.metadata, 'kernel_program_partition': tuple(programs),
                                          'kernel_program_execution': execution.to_data()})
 
+    compact_q8 = False
+    compact_q8_integer = False
+    compact_q8_cuda_round = False
+    gated_prepare = False
+    compact_rhs = False
+    compact_rhs_replan = False
+
+    def plan_function_memory(self, module):
+        if self.compact_rhs:
+            from flagmega.passes.tir.metax_compact_rhs import fold_private_compact_rhs
+
+            module = fold_private_compact_rhs(module, self, allow_slot_reuse=self.compact_rhs_replan)
+        if self.compact_q8:
+            from flagmega.passes.tir.metax_compact_q8 import fold
+            module = fold(module, self)
+        if self.gated_prepare:
+            from flagmega.passes.tir.metax_gated_prepare import fold
+            module = fold(module, self)
+        return super().plan_function_memory(module)
+
     def finalize_bufferized_module(self, module):
         reject_retired_metadata(module.metadata)
+        if self.add_mul_regions:
+            from flagmega.passes.tir.metax_local_regions import group_block_local_regions
+
+            grouped = group_block_local_regions(module, enabled=True, add_mul_only=True)
+            if self.add_register_edge:
+                from flagmega.codegen.triton.programs.metax_register_edge import FLAG
+                grouped = replace(grouped, metadata={**grouped.metadata, FLAG: True})
+            return grouped
         if self.recipe is None:
             return module
         self.recipe.verify_strict(module)

@@ -1,0 +1,22 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_add_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_add_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    stream_row = pid // {{ a.tiles }}
+    row = stream_row // {{ a.streams }}
+    lane = (pid % {{ a.tiles }}) * 256 + tl.arange(0, 256)
+    active = lane < {{ a.hidden }}
+    residual = tl.load({{ o.x }} + stream_row * {{ a.hidden }} + lane, active, other=0.)
+    update = tl.load({{ o['update'] }} + row * {{ a.hidden }} + lane, active, other=0.)
+    inject = tl.load({{ o.inject }} + stream_row)
+    result = residual + libdevice.mul_rn(update, inject)
+    tl.store({{ o.result }} + stream_row * {{ a.hidden }} + lane, result, active)
+
+{% endfor %}

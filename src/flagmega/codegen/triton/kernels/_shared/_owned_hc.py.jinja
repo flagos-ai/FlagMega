@@ -1,0 +1,496 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+{# Shared exact arithmetic for the owned-row HC kernels. #}
+{% include 'kernels/_shared/_ggml_native.py.jinja' %}
+{% if 'producer-prepare' not in shared_includes %}
+{% do shared_includes.append('producer-prepare') %}
+@triton.jit
+def _flagmega_producer_prepare(x, group: tl.constexpr, cuda_round: tl.constexpr):
+    amax = tl.max(tl.abs(x), 1)
+    if group == 32:
+        d = tl.div_rn(amax, 127.)
+        scale = d.to(tl.float16).to(tl.float32)
+        if cuda_round:
+            z = tl.div_rn(x, tl.where(d == 0., 1., d)[:, None])
+            mag = tl.abs(z)
+            lo = tl.floor(mag)
+            rounded = lo + ((mag - lo) >= 0.5).to(tl.float32)
+            q = tl.where(d[:, None] == 0., 0., tl.where(z < 0., -rounded, rounded))
+        else:
+            inv = tl.div_rn(127., tl.where(amax == 0., 1., amax))
+            q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    else:
+        lane = tl.arange(0, group)
+        best = tl.min(tl.where(tl.abs(x) == amax[:, None], lane[None, :], group), 1)
+        signed = tl.sum(tl.where(lane[None, :] == best[:, None], x, 0.), 1)
+        inv = tl.div_rn(-127., tl.where(amax == 0., 1., signed))
+        scale = tl.where(amax == 0., 0., tl.div_rn(1., inv))
+        q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    return q, scale
+
+@triton.jit
+def _flagmega_store_prepared(x, result, row, first, width: tl.constexpr, tile: tl.constexpr,
+                             group: tl.constexpr, packed: tl.constexpr, cuda_round: tl.constexpr):
+    q, scale = _flagmega_producer_prepare(tl.reshape(x, (tile // group, group)), group, cuda_round)
+    lane = first + tl.arange(0, tile)
+    if packed:
+        stride: tl.constexpr = width + width // (16 if group == 32 else 8)
+        ptr = result.to(tl.pointer_type(tl.uint8)) + row * stride
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + lane, tl.reshape(q, (tile,)).to(tl.int8), lane < width)
+        indices = first // group + tl.arange(0, tile // group)
+        if group == 32:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float16)) + indices, scale.to(tl.float16), indices < width // 32)
+        else:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float32)) + indices, scale, indices < width // 256)
+            blocks = first // 32 + tl.arange(0, tile // 32)
+            sums = tl.sum(tl.reshape(q.to(tl.int32), (tile // 32, 32)), 1)
+            tl.store((ptr + width + width // 16).to(tl.pointer_type(tl.int16)) + blocks, sums.to(tl.int16), blocks < width // 32)
+    else:
+        tl.store(result + row * width + lane, tl.reshape(q * scale[:, None], (tile,)), lane < width)
+{% endif %}
+{% if 'owned-hc-dot' not in shared_includes %}
+{% do shared_includes.append('owned-hc-dot') %}
+@triton.jit
+def _flagmega_owned_hc_qk(X, W, start, K: tl.constexpr, N: tl.constexpr, ENC: tl.constexpr,
+                           QL: tl.constexpr, QH: tl.constexpr, HDR: tl.constexpr, DS: tl.constexpr):
+    # Identical per-block cohorts and final reduction to the unfused SoA
+    # projection. The CTA, not the grid, owns the complete epilogue tile.
+    BLOCKS: tl.constexpr = min(8, K // 256)
+    ROW_LANES: tl.constexpr = BLOCKS * 8
+    STEP: tl.constexpr = 256 // ROW_LANES
+    linear_id = tl.arange(0, 256)
+    row_indices = start + linear_id // ROW_LANES
+    valid = row_indices < N
+    acc = tl.full((256,), 0., tl.float32)
+    base = tl.full((), 0, tl.int64)
+    raw = tl.multiple_of(W, 128).to(tl.pointer_type(tl.uint32))
+    cohort_lane = linear_id % 8
+    words = tl.arange(0, 4)
+    t4 = cohort_lane[:, None] * 4
+    t = t4 + words[None, :]
+    for step in tl.range(K // (BLOCKS * 256), num_stages=1, loop_unroll_factor=1):
+        block = step * BLOCKS + linear_id % ROW_LANES // 8
+        wb = row_indices.to(tl.int64) * (K // 256) + block
+        lo_base = tl.multiple_of(raw + QL // 4 + wb[:, None] * 32 + t4, (16, 16))
+        lo_ptr = tl.max_contiguous(lo_base + words[None, :], (1, 4))
+        lo = tl.load(lo_ptr, valid[:, None], other=0)
+        w0, w1 = lo & 0x0f0f0f0f, (lo >> 4) & 0x0f0f0f0f
+        if ENC == 14:
+            quarter = t // 8 % 2
+            word0_base = t4 // 16 * 32 + (t4 // 8 % 2) * 8 + t4 % 8
+            word1_base = word0_base + 16
+            word0, word1 = word0_base + words[None, :], word1_base + words[None, :]
+            high_base = tl.multiple_of(raw + QH // 4 + wb[:, None] * 16 + t4 // 16 * 8 + t4 % 8, (16, 16))
+            high = tl.load(tl.max_contiguous(high_base + words[None, :], (1, 4)), valid[:, None], other=0)
+            w0 |= ((high >> (quarter * 2)) & 0x03030303) << 4
+            w1 |= ((high >> (quarter * 2 + 4)) & 0x03030303) << 4
+            bits0 = tl.load(raw + HDR // 4 + wb[:, None] * 4 + word0 // 16, valid[:, None], other=0)
+            bits1 = tl.load(raw + HDR // 4 + wb[:, None] * 4 + word1 // 16, valid[:, None], other=0)
+            coeff0 = (bits0 >> (word0 // 4 % 4 * 8)).to(tl.int8).to(tl.int32)
+            coeff1 = (bits1 >> (word1 // 4 % 4 * 8)).to(tl.int8).to(tl.int32)
+            d = _flagmega_ggml_soa_scale(W, DS, wb, valid)
+        else:
+            tl.static_assert(ENC == 12 or ENC == 13)
+            half = cohort_lane % 2
+            group0 = cohort_lane // 2 * 2
+            group1 = group0 + 1
+            word0_base = group0[:, None] * 8 + half[:, None] * 4
+            word1_base = word0_base + 8
+            if ENC == 13:
+                high_base = tl.multiple_of(raw + QH // 4 + wb[:, None] * 8 + half[:, None] * 4, (16, 16))
+                high = tl.load(tl.max_contiguous(high_base + words[None, :], (1, 4)), valid[:, None], other=0)
+                w0 |= ((high >> group0[:, None]) & 0x01010101) << 4
+                w1 |= ((high >> group1[:, None]) & 0x01010101) << 4
+            hp = raw + HDR // 4 + wb * 4
+            bits = tl.load(hp, valid, other=0)
+            sbits = tl.load(hp + 1, valid, other=0)
+            mbits = tl.load(hp + 2, valid, other=0)
+            hbits = tl.load(hp + 3, valid, other=0)
+            d = bits.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+            dm = (bits >> 16).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+            s0, min0 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group0)
+            s1, min1 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group1)
+            coeff0, coeff1 = s0[:, None], s1[:, None]
+        packed = X.to(tl.pointer_type(tl.uint32))
+        x0 = tl.load(packed + block[:, None] * 64 + word0_base + words[None, :])
+        x1 = tl.load(packed + block[:, None] * 64 + word1_base + words[None, :])
+        f = tl.load((X + K).to(tl.pointer_type(tl.float32)) + block)
+        dot0 = tl.full((256, 4), 0, tl.int32)
+        dot1 = tl.full((256, 4), 0, tl.int32)
+        for byte in tl.static_range(4):
+            shift = byte * 8
+            wa = (w0 >> shift).to(tl.int8).to(tl.int32)
+            wb = (w1 >> shift).to(tl.int8).to(tl.int32)
+            if ENC == 14:
+                wa -= 32
+                wb -= 32
+            dot0 += wa * (x0 >> shift).to(tl.int8).to(tl.int32)
+            dot1 += wb * (x1 >> shift).to(tl.int8).to(tl.int32)
+        value = tl.sum(dot0 * coeff0 + dot1 * coeff1, 1).to(tl.float32) * (f * d)
+        if ENC == 13:
+            sums = (X + K + K // 16).to(tl.pointer_type(tl.int16)) + block * 8 + group0
+            a0 = tl.load(sums).to(tl.int32)
+            a1 = tl.load(sums + 1).to(tl.int32)
+            minimum = (a0 * min0 + a1 * min1).to(tl.float32) * (f * dm)
+            value -= tl.where(half == 0, minimum, 0.)
+        acc += value
+    return tl.sum(tl.reshape(acc, (STEP, ROW_LANES)), 1)
+
+
+@triton.jit
+def _flagmega_owned_hc_q8(X, W, row, K: tl.constexpr, D: tl.constexpr):
+    # Match _flagmega_q8_wide DIRECT: two 4096 chunks accumulate
+    # lane-wise into 128 groups before the final scalar reduction.
+    lane = tl.arange(0, 256)
+    word = lane[:, None] * 4 + tl.arange(0, 4)[None, :]
+    group = tl.arange(0, 128)
+    wp = W.to(tl.pointer_type(tl.uint32))
+    xp = X.to(tl.pointer_type(tl.uint32))
+    acc = tl.full((1, 128), 0., tl.float32)
+    for chunk in tl.static_range(2):
+        wq = tl.load(wp + row.to(tl.int64) * (K // 4) + chunk * 1024 + word)
+        xq = tl.load(xp + chunk * 1024 + word)
+        wb = row.to(tl.int64) * (K // 32) + chunk * 128 + group
+        scale = tl.load((W + D).to(tl.pointer_type(tl.float16)) + wb).to(tl.float32)
+        xs = tl.load((X + K).to(tl.pointer_type(tl.float16)) + chunk * 128 + group).to(tl.float32)
+        dot = tl.full((256, 4), 0, tl.int32)
+        for byte in tl.static_range(4):
+            dot += (wq >> (byte * 8)).to(tl.int8).to(tl.int32) * (xq >> (byte * 8)).to(tl.int8).to(tl.int32)
+        acc += tl.sum(tl.reshape(dot, (1, 128, 8)), 2).to(tl.float32) * (scale * xs)[None, :]
+    return tl.sum(acc, 1)
+{% endif %}
+
+{% macro norm_q8_epilogue(cache=false) %}
+    if packed:
+        base = PREP.to(tl.pointer_type(tl.uint8)) + token * (width + width // 16)
+        quants = (base + stream * 2048).to(tl.pointer_type(tl.uint16))
+        scales = (base + width + stream * 128).to(tl.pointer_type(tl.float16))
+    for step in tl.range(4, num_stages=1, loop_unroll_factor=1):
+        off = step * 512 + 2 * tid
+{% if cache %}
+        x0 = tl.load(tle.gpu.local_ptr(cache, (off,), (256,)))
+        x1 = tl.load(tle.gpu.local_ptr(cache, (off + 1,), (256,)))
+{% else %}
+        x0 = tl.load(xp + off)
+        x1 = tl.load(xp + off + 1)
+{% endif %}
+        n0 = (x0 * ratio) * tl.load(wp + off)
+        n1 = (x1 * ratio) * tl.load(wp + off + 1)
+        tl.store(out + off, n0)
+        tl.store(out + off + 1, n1)
+        amax = _flagmega_hc_wave_max(tl.maximum(tl.abs(n0), tl.abs(n1)), tid & 63, 4)
+        d = tl.div_rn(amax, 127.)
+        inv = tl.div_rn(127., tl.where(amax == 0., 1., amax)) if not cuda_round else 0.
+        q0 = _flagmega_hc_q8_quantize(n0, d, inv, cuda_round)
+        q1 = _flagmega_hc_q8_quantize(n1, d, inv, cuda_round)
+        if packed:
+            bits0 = q0.to(tl.int8).to(tl.uint8).to(tl.uint16)
+            bits1 = q1.to(tl.int8).to(tl.uint8).to(tl.uint16)
+            tl.store(quants + step * 256 + tid, (bits0 | (bits1 << 8)).to(tl.uint16))
+            tl.store(scales + step * 16 + (tid >> 4), d.to(tl.float16), (tid & 15) == 0)
+        else:
+            scale = d.to(tl.float16).to(tl.float32)
+            tl.store(PREP + pid * 2048 + off, q0 * scale)
+            tl.store(PREP + pid * 2048 + off + 1, q1 * scale)
+{% endmacro %}
+
+{% if (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') and 'owned-hc-wave' not in shared_includes %}
+{% do shared_includes.append('owned-hc-wave') %}
+from triton.language import core as _flagmega_triton_core
+
+@_flagmega_triton_core.extern
+def _flagmega_hc_bperm(addr, value, _semantic=None):
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise('', '', [addr, value],
+        {(i32, i32): ('llvm.mxc.bsm.bpermute', i32)}, is_pure=True, _semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _flagmega_hc_mul(a, b, _semantic=None):
+    # C550's default rounding mode is nearest-even. Use the same multiply
+    # intrinsic as libdevice.mul_rn, without switching the wave's FP mode.
+    # Keeping it explicit also prevents Triton's early fmul/fadd contraction.
+    fp32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a, b],
+        {(fp32, fp32): ('llvm.mxc.fmul.f32.f32.f32', fp32)}, is_pure=True, _semantic=_semantic)
+
+
+@triton.jit
+def _flagmega_hc_bperm_f32(lane, value):
+    return _flagmega_hc_bperm(lane << 2, value.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+
+@triton.jit
+def _flagmega_hc_wave_max(value, lane, lanes: tl.constexpr):
+    for i in tl.static_range(lanes):
+        value = tl.maximum(value, _flagmega_hc_bperm_f32(lane ^ (1 << (lanes - i - 1)), value))
+    return value
+
+@triton.jit
+def _flagmega_hc_q8_quantize(x, d, inv, cuda_round: tl.constexpr):
+    if cuda_round:
+        z = tl.div_rn(x, tl.where(d == 0., 1., d))
+        mag = tl.abs(z)
+        lo = tl.floor(mag)
+        rounded = lo + ((mag - lo) >= 0.5).to(tl.float32)
+        return tl.where(d == 0., 0., tl.where(z < 0., -rounded, rounded))
+    else:
+        return tl.minimum(_flagmega_ggml_round_even(x * inv), 127.)
+
+@triton.jit
+def _decode_compact_store_q8(x, result, row, first, width: tl.constexpr, tile: tl.constexpr):
+    i = tl.arange(0, tile)
+    amax = _flagmega_hc_wave_max(tl.abs(x), i & 63, 5)
+    d = tl.div_rn(amax, 127.)
+    q = _flagmega_hc_q8_quantize(x, d, 0., True)
+    ptr = result.to(tl.pointer_type(tl.uint8)) + row * (width + width // 16)
+    tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + i, q.to(tl.int8))
+    tl.store((ptr + width).to(tl.pointer_type(tl.float16)) + first // 32 + (i >> 5), d.to(tl.float16), (i & 31) == 0)
+
+@triton.jit
+def _flagmega_hc_sum32(value, tid):
+    lane = tid & 63
+    for i in tl.static_range(5):
+        value += _flagmega_hc_bperm((lane ^ (16 >> i)) << 2, value)
+    return value
+
+
+@triton.jit
+def _decode_compact_store_q8k_finite_panel(x, output, token, first, WIDTH: tl.constexpr, PACKED: tl.constexpr,
+                                 POSITIVE_ZERO: tl.constexpr = True):
+    lane = tl.arange(0, 256)
+    bits = x.to(tl.uint32, bitcast=True)
+    mag = bits & 0x7fffffff
+    packed_key = (mag.to(tl.uint64) << 9) | ((255 - lane).to(tl.uint64) << 1) | (bits >> 31).to(tl.uint64)
+    winner = tl.max(packed_key, 0)
+    amax = (winner >> 9).to(tl.uint32).to(tl.float32, bitcast=True)
+    extreme = (amax.to(tl.uint32, bitcast=True) | ((winner.to(tl.uint32) & 1) << 31)).to(tl.float32, bitcast=True)
+    zero = amax == 0.
+    inv = tl.div_rn(-127., tl.where(zero, 1., extreme))
+    d = tl.where(zero, 0., tl.div_rn(1., inv))
+    q = tl.minimum(_flagmega_ggml_round_even(x * inv), 127.)
+    if PACKED:
+        ptr = output.to(tl.pointer_type(tl.uint8)) + token * (WIDTH + WIDTH // 8)
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + lane, q.to(tl.int8))
+        tl.store((ptr + WIDTH).to(tl.pointer_type(tl.float32)) + first // 256, d)
+        sums = _flagmega_hc_sum32(q.to(tl.int32), lane)
+        tl.store((ptr + WIDTH + WIDTH // 16).to(tl.pointer_type(tl.int16)) + first // 32 + (lane >> 5),
+                 sums.to(tl.int16), (lane & 31) == 0)
+    else:
+        value = tl.where(q == 0., 0., q * d) if POSITIVE_ZERO else q * d
+        tl.store(output + token * WIDTH + first + lane, value)
+
+
+
+
+@triton.jit
+def _flagmega_hc_store_q8k_panel(x, output, token, first, WIDTH: tl.constexpr, PACKED: tl.constexpr,
+                                 POSITIVE_ZERO: tl.constexpr = True):
+    lane = tl.arange(0, 256)
+    bits = x.to(tl.uint32, bitcast=True)
+    amax = tl.max(tl.abs(x), 0)
+    # The low bit carries the winning value's sign, while comparing only
+    # magnitudes first retains all 23 FP32 mantissa bits in the tie test.
+    winner = tl.min(tl.where(tl.abs(x) == amax, lane * 2 + (bits >> 31).to(tl.int32), 512), 0)
+    extreme = (amax.to(tl.uint32, bitcast=True) | ((winner & 1).to(tl.uint32) << 31)).to(tl.float32, bitcast=True)
+    zero = amax == 0.
+    inv = tl.div_rn(-127., tl.where(zero, 1., extreme))
+    d = tl.where(zero, 0., tl.div_rn(1., inv))
+    q = tl.minimum(_flagmega_ggml_round_even(x * inv), 127.)
+    if PACKED:
+        ptr = output.to(tl.pointer_type(tl.uint8)) + token * (WIDTH + WIDTH // 8)
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + lane, q.to(tl.int8))
+        tl.store((ptr + WIDTH).to(tl.pointer_type(tl.float32)) + first // 256, d)
+        sums = _flagmega_hc_sum32(q.to(tl.int32), lane)
+        tl.store((ptr + WIDTH + WIDTH // 16).to(tl.pointer_type(tl.int16)) + first // 32 + (lane >> 5),
+                 sums.to(tl.int16), (lane & 31) == 0)
+    else:
+        value = tl.where(q == 0., 0., q * d) if POSITIVE_ZERO else q * d
+        tl.store(output + token * WIDTH + first + lane, value)
+
+
+
+@triton.jit
+def _flagmega_hc_norm_epilogue(X, W, OUT, PREP, pid, ratio, streams: tl.constexpr,
+                               group: tl.constexpr, packed: tl.constexpr, cuda_round: tl.constexpr):
+    # Strict package compilation disables FP contraction. Plain f32 products
+    # preserve the two separate roundings without libdevice mode switches.
+    tid = tl.arange(0, 256)
+    stream = pid % streams
+    token = pid // streams
+    xp = X + pid * 2048
+    wp = W + stream * 2048
+    out = OUT + pid * 2048
+    width: tl.constexpr = 2048 * streams
+    if group == 32:
+{% filter indent(4, true) %}{{ norm_q8_epilogue() }}{% endfilter %}
+    else:
+        layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+        normalized = tle.gpu.alloc((2048,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+        for step in tl.range(8, num_stages=1, loop_unroll_factor=1):
+            off = step * 256 + tid
+            n = (tl.load(xp + off) * ratio) * tl.load(wp + off)
+            tl.store(out + off, n)
+            tl.store(tle.gpu.local_ptr(normalized, (off,), (256,)), n)
+        # Isolate exact division from the quantized stores without reloading OUT.
+        scratch = tle.gpu.alloc((16,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+        tl.debug_barrier()
+        # A 64-lane wave reduces one 256-value panel at a time. The
+        # four waves cover all eight panels in two iterations.
+        lane = tid & 63
+        for step in tl.range(2, num_stages=1, loop_unroll_factor=1):
+            panel = step * 4 + (tid >> 6)
+            start = panel * 256 + lane * 4
+{% for j in range(4) %}
+            y{{ j }} = tl.load(tle.gpu.local_ptr(normalized, (start + {{ j }},), (256,)))
+            mag{{ j }} = tl.abs(y{{ j }})
+{% endfor %}
+            amax = _flagmega_hc_wave_max(tl.maximum(tl.maximum(mag0, mag1), tl.maximum(mag2, mag3)), lane, 6)
+            winner = tl.full((256,), 512, tl.int32)
+{% for j in range(3, -1, -1) %}
+            sign = (y{{ j }}.to(tl.uint32, bitcast=True) >> 31).to(tl.int32)
+            winner = tl.where(mag{{ j }} == amax, lane * 8 + {{ 2 * j }} + sign, winner)
+{% endfor %}
+            for shift in tl.static_range(6):
+                winner = tl.minimum(winner, _flagmega_hc_bperm((lane ^ (32 >> shift)) << 2, winner))
+            zero = amax == 0.
+            extreme = (amax.to(tl.uint32, bitcast=True) | ((winner & 1).to(tl.uint32) << 31)).to(tl.float32, bitcast=True)
+            inv = tl.div_rn(-127., tl.where(zero, 1., extreme))
+            scale = tl.where(zero, 0., tl.div_rn(1., inv))
+            tl.store(tle.gpu.local_ptr(scratch, (panel,), (256,)), inv, lane == 0)
+            if packed:
+                ptr = PREP.to(tl.pointer_type(tl.uint8)) + token * (width + width // 8)
+                tl.store((ptr + width).to(tl.pointer_type(tl.float32)) + stream * 8 + panel, scale, lane == 0)
+            else:
+                tl.store(tle.gpu.local_ptr(scratch, (panel + 8,), (256,)), scale, lane == 0)
+        tl.debug_barrier()
+        for step in tl.range(8, num_stages=1, loop_unroll_factor=1):
+            n = tl.load(tle.gpu.local_ptr(normalized, (step * 256 + tid,), (256,)))
+            inv = tl.load(tle.gpu.local_ptr(scratch, (tl.full((), 0, tl.int32) + step,), (1,)))
+            q = tl.minimum(_flagmega_ggml_round_even(n * inv), 127.)
+            first = stream * 2048 + step * 256
+            if packed:
+                ptr = PREP.to(tl.pointer_type(tl.uint8)) + token * (width + width // 8)
+                tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + tid, q.to(tl.int8))
+                sums = _flagmega_hc_sum32(q.to(tl.int32), tid)
+                tl.store((ptr + width + width // 16).to(tl.pointer_type(tl.int16)) + first // 32 + (tid >> 5),
+                         sums.to(tl.int16), (tid & 31) == 0)
+            else:
+                d = tl.load(tle.gpu.local_ptr(scratch, (tl.full((), 8, tl.int32) + step,), (1,)))
+                tl.store(PREP + token * width + first + tid, tl.where(q == 0., 0., q * d))
+
+
+{% if render_calls | selectattr('family', 'in', ('decode_hc_up_collapse_prepare_batch', 'decode_hc_low_up_collapse_prepare_batch')) | list %}
+@_flagmega_triton_core.extern
+def _flagmega_hc_sdot4(a, b, _semantic=None):
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise('flagmega_iq4_byteperm', '', [a, b],
+        {(i32, i32): ('flagmega_sdot4', i32)}, is_pure=True, _semantic=_semantic)
+
+@triton.jit
+def _flagmega_hc_signed_q6(q):
+    toggled = q ^ 0x20202020
+    return (toggled | (((toggled >> 5) & 0x01010101) * 0xc0)).to(tl.int32, bitcast=True)
+
+
+@triton.jit
+def _flagmega_hc_store_q8_panel(x, output, token, first, tid, TILE: tl.constexpr,
+                               PACKED: tl.constexpr, CUDA_ROUND: tl.constexpr):
+    amax = _flagmega_hc_wave_max(tl.abs(x), tid & 63, 5)
+    d = tl.div_rn(amax, 127.)
+    inv = tl.div_rn(127., tl.where(amax == 0., 1., amax)) if not CUDA_ROUND else 0.
+    q = _flagmega_hc_q8_quantize(x, d, inv, CUDA_ROUND)
+    if PACKED:
+        ptr = output.to(tl.pointer_type(tl.uint8)) + token * 2176
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + first + tid, q.to(tl.int8), tid < TILE)
+        tl.store((ptr + 2048).to(tl.pointer_type(tl.float16)) + first // 32 + (tid >> 5),
+                 d.to(tl.float16), (tid < TILE) & ((tid & 31) == 0))
+    else:
+        scale = d.to(tl.float16).to(tl.float32)
+        tl.store(output + token * 2048 + first + tid, q * scale, tid < TILE)
+{% endif %}
+{% endif %}
+
+{% macro up_cached(norm, q6, ql, qh, hdr, ds) %}
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    cohort = tid & 7
+    out_row = first + panel + (tid >> 3)
+    t4 = cohort * 4
+    raw = tl.multiple_of(weight, 128).to(tl.pointer_type(tl.uint32))
+    if {{ q6 }}:
+        quarter = (t4 >> 3) & 1
+        x0off = (t4 >> 4) * 32 + quarter * 8 + (t4 & 7)
+        x1off = x0off + 16
+        highoff = (t4 >> 4) * 8 + (t4 & 7)
+    else:
+        half = cohort & 1
+        group0 = (cohort >> 1) * 2
+        group1 = group0 + 1
+        x0off = group0 * 8 + half * 4
+        x1off = x0off + 8
+        highoff = half * 4
+    mixed = tl.full((256,), 0., tl.float32)
+    s0 = tl.full((256,), 0, tl.int32)
+    s1 = tl.full((256,), 0, tl.int32)
+    raw_pair = raw.to(tl.pointer_type(tl.uint64))
+    for task in tl.range(8, num_stages=1, loop_unroll_factor=1):
+        stream = task >> 1
+        pair = task & 1
+        wb = stream * 2048 + out_row
+        lo_pair = tl.load(raw_pair + {{ ql // 8 }} + wb * 16 + cohort * 2 + pair)
+        hi_pair = tl.load(raw_pair + {{ qh // 8 }} + wb * {{ 8 if q6 else 4 }} + highoff // 2 + pair)
+        for word in tl.static_range(2):
+            wi = pair * 2 + word
+            lo = (lo_pair >> (32 * word)).to(tl.uint32)
+            hi = (hi_pair >> (32 * word)).to(tl.uint32)
+            x0 = tl.load(tle.gpu.local_ptr(activation, (x0off + wi,), (256,))).to(tl.int32, bitcast=True)
+{% if q6 %}
+            w0 = _flagmega_hc_signed_q6((lo & 0x0f0f0f0f) | (((hi >> (quarter * 2)) & 0x03030303) << 4))
+{% else %}
+            w0 = ((lo & 0x0f0f0f0f) | (((hi >> group0) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+{% endif %}
+            s0 += _flagmega_hc_sdot4(w0, x0)
+            x1 = tl.load(tle.gpu.local_ptr(activation, (x1off + wi,), (256,))).to(tl.int32, bitcast=True)
+{% if q6 %}
+            w1 = _flagmega_hc_signed_q6(((lo >> 4) & 0x0f0f0f0f) | (((hi >> (quarter * 2 + 4)) & 0x03030303) << 4))
+{% else %}
+            w1 = (((lo >> 4) & 0x0f0f0f0f) | (((hi >> group1) & 0x01010101) << 4)).to(tl.int32, bitcast=True)
+{% endif %}
+            s1 += _flagmega_hc_sdot4(w1, x1)
+        if pair == 1:
+            f = tl.load(tle.gpu.local_ptr(activation, (tl.full((256,), 64, tl.int32),), (256,))).to(tl.float32, bitcast=True)
+            hdr = raw + {{ hdr // 4 }} + wb * 4
+            if {{ q6 }}:
+                bs = tl.load(hdr.to(tl.pointer_type(tl.uint64)) + (cohort >> 2))
+                shift = (cohort & 3) * 8
+                c0 = (bs.to(tl.uint32) >> shift).to(tl.int8).to(tl.int32)
+                c1 = ((bs >> 32).to(tl.uint32) >> shift).to(tl.int8).to(tl.int32)
+                d = tl.load((weight + {{ ds }}).to(tl.pointer_type(tl.float16)) + wb).to(tl.float32)
+                value = (s0 * c0 + s1 * c1).to(tl.float32) * (f * d)
+            else:
+                bits = tl.load(hdr)
+                sbits = tl.load(hdr + 1)
+                mbits = tl.load(hdr + 2)
+                hbits = tl.load(hdr + 3)
+                d = bits.to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+                dm = (bits >> 16).to(tl.uint16).to(tl.float16, bitcast=True).to(tl.float32)
+                c0, min0 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group0)
+                c1, min1 = _flagmega_ggml_qk_coefficients(sbits, mbits, hbits, group1)
+                value = (s0 * c0 + s1 * c1).to(tl.float32) * (f * d)
+                sums = tl.load(tle.gpu.local_ptr(activation, (68 + (cohort >> 1),), (256,)))
+                a0 = sums.to(tl.int16).to(tl.int32)
+                a1 = (sums >> 16).to(tl.int16).to(tl.int32)
+                minimum = (a0 * min0 + a1 * min1).to(tl.float32) * (f * dm)
+                value -= tl.where(half == 0, minimum, 0.)
+            # Same descending 8-lane tree as the original tl.sum over each row.
+            value += _flagmega_hc_bperm_f32(lane ^ 4, value)
+            value += _flagmega_hc_bperm_f32(lane ^ 2, value)
+            gate = value + _flagmega_hc_bperm_f32(lane ^ 1, value)
+            norm = tl.load(({{ norm }}) + token * 8192 + wb)
+            selected = norm * tl.sigmoid(gate)
+            if stream == 0:
+                mixed = selected
+            else:
+                mixed += selected
+            s0 = tl.full((256,), 0, tl.int32)
+            s1 = tl.full((256,), 0, tl.int32)
+    value = mixed * .25
+{% endmacro %}

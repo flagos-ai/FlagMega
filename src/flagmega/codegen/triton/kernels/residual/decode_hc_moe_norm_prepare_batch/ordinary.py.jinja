@@ -1,0 +1,128 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_moe_norm_prepare_batch/ordinary platform=generic
+{% include 'kernels/_shared/_owned_hc.py.jinja' %}
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% if 'owned-moe-update' not in shared_includes %}
+{% do shared_includes.append('owned-moe-update') %}
+@triton.jit
+def _flagmega_hc_moe_update(R, P, S, G, token, lane):
+    acc = tl.full(lane.shape, 0., tl.float32)
+    for route in tl.static_range(8):
+        value = tl.load(R + (token * 8 + route) * 2048 + lane)
+        probability = tl.load(P + token * 8 + route)
+        acc += value * probability
+    shared = tl.load(S + token * 2048 + lane)
+    gate = tl.sigmoid(tl.load(G + token))
+    return acc + libdevice.mul_rn(shared, gate)
+{% endif %}
+{% for call in render_calls if call.family == 'decode_hc_moe_norm_prepare_batch' and call.variant == 'ordinary' %}
+{% set a, o = call.leaf, call.operands %}
+{% set fused_compact_norm = (codegen_backend, platform, target_architecture) == ('triton-tle', 'metax', 'c550') and a.rows == 3 and a.streams == 4 and a.hidden == 2048 and a.group == 32 and a.compact_q8_elements | default(0) == 8192 and a.compact_q8_cuda_round | default(false) and a.epsilon > 0 %}
+{% if fused_compact_norm %}
+{% include 'kernels/_shared/_hc_split_norm.py.jinja' %}
+{% if call.metax_hc_moe_norm_panel | default(false) %}
+{% include 'kernels/_shared/_hc_moe_norm_streamed.py.jinja' %}
+{% endif %}
+{% endif %}
+{% set norm_parts = call.metax_nextn_hc_norm_parts | default(0) %}
+{% if norm_parts %}{% include 'kernels/_shared/_hc_main_q8k.py.jinja' %}{% endif %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if norm_parts %}
+    _nextn_norm_main_norm(({{ o.x }}), ({{ o.weight }}), ({{ o.routed }}), ({{ o.probability }}),
+                    ({{ o.shared }}), ({{ o.shared_gate }}), ({{ o.inject }}),
+                    ({{ o.result_0 }}), ({{ o.result_1 }}), ({{ o.result_2 }}), 2, {{ norm_parts }}, {{ a.epsilon }})
+{% else %}
+{% if fused_compact_norm and call.metax_hc_moe_norm_panel | default(false) %}
+    _decode_pipeline_moe_norm(({{ o.x }}), ({{ o.weight }}), ({{ o.routed }}), ({{ o.probability }}),
+              ({{ o.shared }}), ({{ o.shared_gate }}), ({{ o.inject }}), ({{ o.result_0 }}),
+              ({{ o.result_1 }}), ({{ o.result_2 }}))
+{% elif fused_compact_norm %}
+    _hc2_norm(({{ o.x }}), ({{ o.weight }}), ({{ o.routed }}), ({{ o.probability }}),
+              ({{ o.shared }}), ({{ o.shared_gate }}), ({{ o.inject }}), ({{ o.result_0 }}),
+              ({{ o.result_1 }}), ({{ o.result_2 }}), {{ a.epsilon }}, True, False, 8, 10, 4)
+{% elif (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+    pid = tl.program_id(0)
+    token = pid // 4
+    v = 4 * tl.arange(0, 256)
+    left_even = tl.full((256,), 0., tl.float32)
+    left_odd = tl.full((256,), 0., tl.float32)
+    local = tl.full((256,), 0., tl.float32)
+    for half in tl.range(2, num_stages=1, loop_unroll_factor=1):
+        off = half * 1024 + v
+{% for j in range(4) %}
+        u{{ j }} = tl.full((256,), 0., tl.float32)
+{% endfor %}
+        for rb in tl.range(0, 8, 2, num_stages=1, loop_unroll_factor=1):
+            for rs in tl.static_range(2):
+                route = rb + rs
+                prob = tl.load({{ o.probability }} + token * 8 + route)
+                rp = ({{ o.routed }}) + (token * 8 + route) * 2048 + off
+{% for j in range(4) %}
+                u{{ j }} += tl.load(rp + {{ j }}) * prob
+{% endfor %}
+        # The routing accumulation does not use these scalars. Load them at
+        # their point of use to avoid keeping them live across the route loop.
+        inject = tl.load({{ o.inject }} + pid)
+        gate = tl.sigmoid(tl.load({{ o.shared_gate }} + token))
+        sp = ({{ o.shared }}) + token * 2048 + off
+        xp = ({{ o.x }}) + pid * 2048 + off
+        residual = ({{ o.result_2 }}) + pid * 2048 + off
+{% for j in range(4) %}
+        r{{ j }} = tl.load(xp + {{ j }}) + _flagmega_hc_mul(u{{ j }} + _flagmega_hc_mul(tl.load(sp + {{ j }}), gate), inject)
+        tl.store(residual + {{ j }}, r{{ j }})
+{% endfor %}
+        even = _flagmega_hc_mul(r0, r0) + _flagmega_hc_mul(r2, r2)
+        odd = _flagmega_hc_mul(r1, r1) + _flagmega_hc_mul(r3, r3)
+        if half == 0:
+            left_even, left_odd = even, odd
+        else:
+            local = (left_even + even) + (left_odd + odd)
+    ratio = tl.rsqrt(tl.sum(local, 0) / 2048 + {{ a.epsilon }})
+    tl.debug_barrier()
+    _flagmega_hc_norm_epilogue({{ o.result_2 }}, {{ o.weight }}, {{ o.result_0 }}, {{ o.result_1 }},
+                               pid, ratio, 4, {{ a.group }}, {{ 1 in a.compact_fields | default(()) }},
+                               {{ a.compact_q8_cuda_round | default(false) }})
+{% else %}
+    pid = tl.program_id(0)
+    token = pid // 4
+    inject = tl.load({{ o.inject }} + pid)
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    cache = tle.gpu.alloc((2048,), tl.float32, layout=layout, nv_mma_shared_layout=False)
+    stride4 = 4 * tl.arange(0, 256)
+    even = tl.full((256,), 0., tl.float32)
+    odd = tl.full((256,), 0., tl.float32)
+    for half in tl.range(2, num_stages=1, loop_unroll_factor=1):
+        even_half = tl.full((256,), 0., tl.float32)
+        odd_half = tl.full((256,), 0., tl.float32)
+        for part in tl.range(2, num_stages=1, loop_unroll_factor=1):
+            lane = stride4 + half * 1024 + part * 2
+            ev = _flagmega_hc_moe_update({{ o.routed }}, {{ o.probability }}, {{ o.shared }}, {{ o.shared_gate }}, token, lane)
+            od = _flagmega_hc_moe_update({{ o.routed }}, {{ o.probability }}, {{ o.shared }}, {{ o.shared_gate }}, token, lane + 1)
+            ev = tl.load({{ o.x }} + pid * 2048 + lane) + libdevice.mul_rn(ev, inject)
+            od = tl.load({{ o.x }} + pid * 2048 + lane + 1) + libdevice.mul_rn(od, inject)
+            tl.store({{ o.result_2 }} + pid * 2048 + lane, ev)
+            tl.store({{ o.result_2 }} + pid * 2048 + lane + 1, od)
+            tl.store(tle.gpu.local_ptr(cache, (lane,), (256,)), ev)
+            tl.store(tle.gpu.local_ptr(cache, (lane + 1,), (256,)), od)
+            ev2 = libdevice.mul_rn(ev, ev)
+            od2 = libdevice.mul_rn(od, od)
+            even_half = tl.where(part == 0, ev2, even_half + ev2)
+            odd_half = tl.where(part == 0, od2, odd_half + od2)
+        even = tl.where(half == 0, even_half, even + even_half)
+        odd = tl.where(half == 0, odd_half, odd + odd_half)
+    local = even + odd
+    ratio = tl.rsqrt(tl.sum(local, 0) / 2048 + {{ a.epsilon }})
+    tl.debug_barrier()
+    for step in tl.range(4, num_stages=1, loop_unroll_factor=1):
+        lane = step * 512 + tl.arange(0, 512)
+        x = tl.load(tle.gpu.local_ptr(cache, (lane,), (512,)))
+        g = tl.load({{ o.weight }} + (pid % 4) * 2048 + lane)
+        normalized = libdevice.mul_rn(libdevice.mul_rn(x, ratio), g)
+        tl.store({{ o.result_0 }} + pid * 2048 + lane, normalized)
+        _flagmega_store_prepared(normalized, {{ o.result_1 }}, token, (pid % 4) * 2048 + step * 512, 8192, 512,
+                                 {{ a.group }}, {{ 1 in a.compact_fields | default(()) }}, {{ a.compact_q8_cuda_round | default(false) }})
+{% endif %}
+{% endif %}
+{% endfor %}

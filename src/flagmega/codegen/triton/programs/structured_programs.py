@@ -176,19 +176,21 @@ class _StructuredPrograms:
                         base = {**program, **{key: descriptor[key] for key in (
                             'signature_arguments', 'typed_signature_arguments', 'signature', 'scalar_arguments')}}
                         if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550'):
-                            from ..kernel_phases import physical_kernel_phases
+                            from flagmega.codegen.triton.programs.kernel_phases import physical_kernel_phases
                             phases = physical_kernel_phases(base, launch, platform='metax')
                         else:
                             phases = ((base, launch),)
                         if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550') and (
                                 self.module.metadata.get('metax_sparse_owner_grid') is True and len(phases) == 1):
-                            from ..metax_sparse_owner import project_combine
+                            from flagmega.codegen.triton.programs.metax_sparse_owner import project_combine
                             sparse = project_combine(self.module, name, *phases[0])
                             if sparse is not None:
                                 phases = (sparse,)
                         if (descriptor['platform'], descriptor['target_architecture']) == ('metax', 'c550') and len(phases) == 1:
-                            from ..metax_dense_tasks import project_wide_dense
+                            from flagmega.codegen.triton.programs.metax_dense_tasks import project_wide_dense
                             phases = (project_wide_dense(self.module, *phases[0]),)
+                            from flagmega.codegen.triton.programs.metax_register_edge import project_register_edge
+                            phases = (project_register_edge(self.module, name, *phases[0]),)
                         self.templates[program['symbol']] = phases
                         self.symbols.update(p['symbol'] for p, _ in phases)
                     else:
@@ -277,7 +279,7 @@ class _StructuredPrograms:
         if scoped and 'metax_compact_ordinary_region' in program:
             raise CodegenError('Compact ordinary regions cannot address CTA-scoped caller arguments.')
         if scoped and 'metax_sparse_owner_projection' in program:
-            from ..metax_sparse_owner import KEY
+            from flagmega.codegen.triton.programs.metax_sparse_owner import KEY
             program = {k: v for k, v in program.items() if k != KEY}
             y, x = launch[KEY]['logical_shape']
             launch = {**launch, 'grid': [x*y, 1, 1]}
@@ -495,9 +497,15 @@ class _StructuredPrograms:
     def execute(self, name, environment, path=()):
         steps = self.functions[name].steps
         skip = False
+        erased, replacements = getattr(self, 'rope_kv', (set(), {}))
         for i, step in enumerate(steps):
             if skip:
                 skip = False
+                continue
+            if isinstance(step, ProgramInvocation) and step.symbol in erased:
+                continue
+            if isinstance(step, ProgramInvocation) and step.symbol in replacements:
+                self.invoke(name, *replacements[step.symbol], environment, path=path)
                 continue
             if isinstance(step, ProgramInvocation) and i+1 < len(steps) and isinstance(steps[i+1], ProgramInvocation):
                 nxt = steps[i+1]
@@ -549,21 +557,696 @@ def describe_structured_programs(module, plan, descriptor):
         raise CodegenError('Structured program plan differs from its typed partition.')
     builder = _StructuredPrograms(module, descriptor)
     builder.prepare_definitions(requests)
-    from .metax_scalar_rematerialization import select
+    from flagmega.codegen.triton.programs.metax_scalar_rematerialization import select
     builder.rematerialized = select(module, requests, builder.templates)
-    from .metax_compact_regions import select_compact
+    from flagmega.codegen.triton.programs.metax_compact_regions import select_compact
     compact = select_compact(module, requests, builder.templates)
+    from flagmega.codegen.triton.programs.metax_routed_pair import select_routed_pairs
+    pairs = select_routed_pairs(module, builder)
+    from flagmega.codegen.triton.programs.metax_prepare_fuse import select_prepare_fusions
+    fusions = select_prepare_fusions(module, builder)
+    if set(pairs) & set(fusions):
+        raise CodegenError("Overlapping routed and prepare projections.")
+    pairs.update(fusions)
+    if set(pairs) & set(compact):
+        raise CodegenError("Overlapping routed and compact projections.")
+    compact.update(pairs)
     used = [symbol for pair in (*builder.rematerialized, *compact) for symbol in pair]
     if len(used) != len(set(used)):
         raise CodegenError('Overlapping C550 host region projections.')
     for pair in compact:
         if any(symbol == sym and events for (_, symbol), events in builder.program_controls.items() for sym in pair):
             raise CodegenError('Compact ordinary region cannot cross external host controls.')
+    from flagmega.codegen.triton.programs.metax_rope_kv import select_rope_writes
+    builder.rope_kv = select_rope_writes(module, builder, set(used))
     builder.rematerialized.update(compact)
     builder.execute(module.entry, builder.root_environment)
     if 'metax_cross_frame_scalar' in module.metadata:
-        from ..metax_cross_frame_scalar import project
+        from flagmega.codegen.triton.programs.metax_cross_frame_scalar import project
         project(builder, descriptor)
     return {'kernel_program_schema': KERNEL_PROGRAM_STRUCTURED_SCHEMA,
             'program_execution': plain_package_value(module.metadata['kernel_program_execution']),
             'kernels': builder.launches, 'programs': builder.programs}
+
+
+
+def project_independent_launches(module, descriptor):
+    """Overlay independent scalar-grid calls via topological ready-set clustering.
+
+    Build a dependency DAG over instantiated caller byte ranges (including
+    private callee arenas). Crossing a direct-call boundary requires an exact
+    physical ABI rebind; unmodelled scopes and multi-phase calls are barriers.
+    """
+    from flagmega.ir import verify_buffer_plan
+    from flagmega.ir.memory_effect import MemoryAccessMode as Mode
+    from flagmega.codegen.triton.programs.metax_routed_pair import _independent, _node_accesses, _overlap, CallAccessResolver
+
+    plan = verify_buffer_plan(module)
+    resolver = CallAccessResolver(module, plan, _node_accesses)
+    table = {p['symbol']: p for p in descriptor['programs']}
+    launches = descriptor['kernels']
+    combined = {}
+    output = []
+    function_values = {name: dict(f.values) for name, f in plan.function_map.items()}
+    cross_frames = module.metadata.get('metax_cross_frame_regions') is True
+    identifiers = re.compile(r'(?<![.\w])[A-Za-z_]\w*')
+    eligible = {
+        'ggml_matvec_batch', 'ggml_matvec', 'ggml_routed_matvec_batch', 'ggml_routed_matvec',
+        'ggml_prepare_activation', 'decode_hc_low_prepare_batch', 'decode_router_batch',
+        'decode_qsa_pool_score_batch', 'decode_qsa_pool_select_batch', 'decode_qsa_all_visible_pools',
+        'concat', 'broadcast_to', 'decode_grouped_rms', 'ggml_gather_rows', 'elementwise',
+        'decode_swiglu_prepare_batch', 'decode_ple_gate', 'decode_hc_add_batch',
+        'decode_moe_combine_batch', 'decode_hc_collapse_prepare_batch',
+        'decode_hc_up_collapse_prepare_batch', 'decode_gdn_gated_rms_prepare_batch',
+    }
+    # Only reviewed small leaves with explicit memory effects. Across a
+    # launch boundary every reference is still checked by the concrete span
+    # DAG; effectful kernels remain in original order relative to each other.
+    small_decode = {'decode_control_read', 'decode_speculative_seed', 'decode_ngram_hash_ring',
+                    'decode_qsa_cache_write_batch', 'decode_qsa_sparse_attend_gate_batch'}
+    bounded_recipe = module.metadata.get('metax_soa_panel16') is True
+    disjoint_ctas = (bounded_recipe and cross_frames
+                     and module.metadata.get('metax_long_ready_window') is True)
+    if disjoint_ctas:
+        small_decode.update({'decode_speculative_commit', 'decode_speculative_feedback'})
+    region_limit = 160 if bounded_recipe and module.metadata.get('metax_q5_dense_siblings') is True else 96
+    if bounded_recipe and module.metadata.get('metax_long_ready_window') is True:
+        # Keep a hard bound on the quadratic span/provenance DAG. For the
+        # decoder this avoids splitting a physical layer at an arbitrary cut.
+        region_limit = 1024
+    LDS_LIMIT = 20_480
+    MAX_GROUP = 6
+
+    def register_compatible(group, extra):
+        if bounded_recipe:
+            grids = [launch['grid'][0] for launch, _ in (*group, extra)]
+            if min(grids) <= 256 and max(grids) >= 2048:
+                return False
+        calls = [c[2] for _, c in (*group, extra)]
+        families = [call['family'] for call in calls]
+        root_cluster = disjoint_ctas and not any(l['call_path'] for l, _ in (*group, extra))
+        if 'decode_router_batch' in families and (root_cluster or any(
+                c['family'] == 'decode_router_batch' and c['leaf'].get('emit_expert_table') for c in calls)):
+            if disjoint_ctas:
+                # Preserve the router-first dispatch and only admit the exact
+                # verified shared-expert readers. The ready set proves freedom
+                # from RAW/WAR/WAW for every CTA interval.
+                router_first = families[0] == 'decode_router_batch' and grids[0] == 1
+                draft_shared = root_cluster and router_first and 2 <= len(calls) <= 3 and all(
+                    c['family'] == 'ggml_matvec_batch' and c.get('metax_dense_xpose')
+                    and c.get('metax_soa_panel16') and not c.get('second_routed')
+                    and (c['leaf']['encoding'], c['leaf']['k'], c['leaf']['n'], c['leaf'].get('batch'))
+                    == ('Q5_K', 2048, 512, 1) and c['leaf'].get('compact_q8k_elements') == 2048
+                    for c in calls[1:]) and all(g == 32 for g in grids[1:])
+                return draft_shared or (router_first and len(calls) == 2 and grids[1] == 64
+                        and calls[1]['family'] == 'ggml_matvec_batch'
+                        and calls[1].get('metax_q8_xpose_pair') is True)
+            if module.metadata.get('metax_router_critical_first') is True:
+                return False
+        if module.metadata.get('metax_soa_panel16') is True:
+            matrix = [call for call in calls if call['family'].startswith(('ggml_matvec', 'ggml_routed_matvec'))]
+            q5 = [call for call in matrix if call['leaf']['encoding'] == 'Q5_K']
+            if len(q5) > 1:
+                # Draft gate/up and down siblings use the bounded wide Q5
+                # reader. Only these specific stage-1 CTA geometries qualify.
+                if root_cluster and len(calls) == len(q5) == 2 and all(
+                        l.get('num_stages') == 1 and c.get('metax_soa_integer')
+                        and c['leaf'].get('batch') == 1 for (l, _), c in zip((*group, extra), calls)):
+                    if (grids == [512, 512] and all(c['family'] == 'ggml_routed_matvec_batch'
+                            and (c['leaf']['k'], c['leaf']['n']) == (2048, 512) for c in calls)
+                            and all(calls[0]['operands'][k] == calls[1]['operands'][k] for k in ('x', 'ids'))):
+                        return True
+                    if (sorted(grids) == [128, 1024] and set(families) == {'ggml_matvec_batch', 'ggml_routed_matvec_batch'}
+                            and all((c['leaf']['k'], c['leaf']['n']) == (512, 2048) for c in calls)):
+                        return True
+                compact_kv_pair = (disjoint_ctas and len(calls) == len(q5) == 2 and all(
+                    c['family'] == 'ggml_matvec_batch' and c.get('metax_dense_xpose')
+                    and not c.get('second_routed') and c['leaf']['k'] == 2048 and c['leaf']['n'] == 512
+                    and c['leaf'].get('batch') == 2 and c['leaf'].get('compact_q8k_elements') == 2048
+                    and c.get('metax_soa_panel16') for c in q5)
+                    and not any(launch['call_path'] for launch, _ in (*group, extra))
+                    and len({c['operands']['x'] for c in q5}) == 1)
+                if compact_kv_pair:
+                    return True
+                # Only the dense NextN siblings on the same compact RHS.
+                # Routed/legacy Q5 pairs previously exceeded 100 registers.
+                if (module.metadata.get('metax_q5_dense_siblings') is not True
+                        or len(calls) > 3 or len(q5) != len(calls)
+                        or any(launch['call_path'] for launch, _ in (*group, extra))
+                        or any(c['family'] != 'ggml_matvec_batch' or not c.get('metax_dense_xpose')
+                               or c.get('second_routed') or c['leaf']['k'] != 2048
+                               or c['leaf']['n'] not in (512, 8192) or c['leaf'].get('batch') not in (1, 2)
+                               or not c['leaf'].get('compact_q8k_elements') for c in q5)
+                        or len({c['operands']['x'] for c in q5}) != 1
+                        # The two-row, 512-output catch-up K/V pair hit 98 regs.
+                        or all(c['leaf'].get('batch') == 2 and c['leaf']['n'] == 512 for c in q5)):
+                    return False
+            if 'decode_swiglu_prepare_batch' in families and matrix:
+                return False
+            if len(matrix) > 1:
+                def fast(c):
+                    return any(c.get(flag) for flag in (
+                        'metax_dense_xpose', 'metax_grouped_xpose', 'metax_q8_xpose_pair', 'metax_wide_q5_xpose'))
+                def single_dense(c, encoding):
+                    return (c['family'] == 'ggml_matvec_batch' and c['leaf']['encoding'] == encoding
+                            and not c.get('second_routed'))
+                ffn_scalar_pair = (len(matrix) == 2 and all(single_dense(c, 'F32') for c in matrix)
+                        and sorted((c['leaf']['n'], c['leaf']['k']) for c in matrix) == [(1, 2048), (256, 2048)])
+                gdn_sibling_pair = (len(matrix) == 2 and any(fast(c) and single_dense(c, 'Q5_K')
+                        and (c['leaf']['n'], c['leaf']['k']) == (12288, 2048) for c in matrix)
+                        and any(single_dense(c, 'Q8_0') and c.get('metax_soa_q8_fast')
+                            and (c['leaf']['n'], c['leaf']['k']) == (64, 2048) for c in matrix))
+                qsa_siblings = (sum(single_dense(c, 'BF16') and (c['leaf']['n'], c['leaf']['k']) == (128, 2048)
+                                    for c in matrix) == 1 and all(
+                    single_dense(c, 'BF16') or single_dense(c, 'Q8_0') and c.get('metax_dense_xpose')
+                    and (c['leaf']['n'], c['leaf']['k']) in ((512, 2048), (8192, 2048)) for c in matrix))
+                if not (ffn_scalar_pair or gdn_sibling_pair or qsa_siblings or all(fast(c) for c in matrix)):
+                    return False
+        if families.count('concat') > 2:
+            return False
+        if not root_cluster and families.count('decode_grouped_rms') > 1:
+            return False
+        # Full-width resident vector reductions and copies already consume
+        # most of a C550 wave's register budget. Keep small sibling leaves only.
+        expensive = {'concat', 'decode_grouped_rms', 'ggml_prepare_activation'}
+        if families.count('decode_grouped_rms') and all(f in expensive for f in families):
+            return len(families) <= 2
+        return True
+
+    def lds_bound(call):
+        family, leaf = call['family'], call.get('leaf', {})
+        if call.get('metax_router_fp32_projection'):
+            return 4096
+        if call.get('metax_nextn_eh_matrix') and call.get('metax_soa_panel16'):
+            return 18_688
+        if family in {'concat', 'broadcast_to', 'elementwise', 'ggml_gather_rows',
+                      'decode_qsa_all_visible_pools', 'decode_hc_add_batch', 'decode_moe_combine_batch'}:
+            return 0
+        if not family.startswith('ggml_matvec') and not family.startswith('ggml_routed_matvec'):
+            return 1024  # includes subgroup reductions and the 32-id router table
+        k, batch = leaf['k'], leaf.get('batch', 1)
+        if call.get('metax_soa_mma') or call.get('metax_q5_mtile'):
+            return 16_384
+        if call.get('metax_soa_q8_fast'):
+            if leaf['n'] <= 512 and k >= 4096 and k % 4096 == 0:
+                return 1024
+            return 1024 + (1 << (batch - 1).bit_length()) * min(2048, k & -k) * 17 // 16
+        if call.get('metax_soa_weights'):
+            return 1024 + (1 << (batch - 1).bit_length()) * k * 9 // 8
+        return 8192  # leave room for a native row tile and compiler reductions
+
+    def launch_spans(launch):
+        p = table[launch['entry_symbol']]
+        path = launch['call_path']
+        name = p['owning_function']
+        if not launch.get('calls'):
+            return None, False
+        spans = []
+        pure = True
+        for cid in launch['calls']:
+            node = module.node_map.get(cid)
+            if node is None:
+                return None, False
+            if not node.effect.is_pure:
+                pure = False
+            s = resolver.accesses(name, node, function_values[name])
+            if name != module.entry:
+                frame = plan.call_map.get(path[0]) if path else None
+                if frame is None or frame.callee != name or frame.caller != module.entry:
+                    return None, False
+                s = resolver.instantiate(frame.caller, module.node_map[frame.call], s)
+            spans.extend(s)
+        return tuple(spans), pure
+
+    def candidate(launch, spans, pure):
+        if spans is None:
+            return None
+        p = table[launch['entry_symbol']]
+        path = launch['call_path']
+        local_pair = (disjoint_ctas and launch.get('metax_cta_local_pair') and len(p['render_calls']) == 2
+                      and tuple(c['family'] for c in p['render_calls']) in (
+                          ('ggml_gather_rows', 'decode_grouped_rms'),
+                          ('decode_ngram_hash_ring', 'decode_history_advance_ring')))
+        if local_pair:
+            # Bind both ordered events of this proven local leaf as a unit.
+            return p, tuple(p['entry_events']), p['render_calls'][0], spans, 1024
+        if (len(path) > 1 or launch['invocation_kind'] != 'program' or launch['requires_grid_wide_sync']
+                or launch['num_warps'] != 4 or launch['grid'][1:] != [1, 1] or launch.get('kernel_phase')
+                or len(p['render_calls']) != 1 or len(p['entry_events']) != 1
+                or p.get('device_functions') or p.get('pipeline_schedule') or p.get('scoped_entry_arguments')
+                or p.get('distributed_entry')):
+            return None
+        event, call = p['entry_events'][0], p['render_calls'][0]
+        small = bounded_recipe and call['family'] in small_decode and launch['grid'][0] <= 64
+        if (not (pure and call['family'] in eligible or small)
+                or event.get('barrier_before') or event.get('trace_site') is not None
+                or event.get('participation_active') != 'True' or event.get('metax_reg_out')
+                or any(call.get(k) for k in ('metax_persistent_head', 'metax_persistent_finalize'))):
+            return None
+        return p, event, call, spans, lds_bound(call)
+
+    def bind_group(group_items):
+        # Namespace each referenced formal with its actual host argument. Two
+        # callee-local names are not interchangeable merely because they have
+        # the same spelling; share only identical physical bindings and types.
+        sources, typed, flags, event_arguments = [], [], [], []
+        by_binding = {}
+        for launch, (prog, event, _, _, _) in group_items:
+            rename = {}
+            events = event if isinstance(event, tuple) else (event,)
+            uses = {tok for e in events if 'arguments' in e for tok in identifiers.findall(e['arguments'])}
+            for idx, (name, type_decl, binding) in enumerate(zip(prog['signature_arguments'],
+                    prog['typed_signature_arguments'], launch['argument_bindings'], strict=True)):
+                if name not in uses:
+                    continue
+                suffix = type_decl.removeprefix(name)
+                key = suffix, json.dumps(binding, sort_keys=True), idx in launch['dynamic_argument_indices']
+                if key not in by_binding:
+                    i = len(sources)
+                    formal = f'_fm_cluster_arg{i}'
+                    by_binding[key] = formal
+                    sources.append(binding)
+                    typed.append(formal + suffix)
+                    flags.append(idx in launch['dynamic_argument_indices'])
+                rename[name] = by_binding[key]
+            def bind(e):
+                return ({**e, 'arguments': identifiers.sub(lambda m: rename.get(m[0], m[0]), e['arguments'])}
+                        if 'arguments' in e else e)
+            event_arguments.append(tuple(bind(e) for e in events) if isinstance(event, tuple)
+                                   else bind(event)['arguments'])
+        names = list(by_binding.values())
+        return names, typed, sources, [i for i, dynamic in enumerate(flags) if dynamic], event_arguments
+
+    def emit_group(group_items):
+        if len(group_items) == 1:
+            output.append(group_items[0][0])
+            return
+        first = group_items[0][0]
+        cands = [item[1] for item in group_items]
+        grids = [item[0]['grid'][0] for item in group_items]
+        same_frame = all(item[0]['call_path'] == first['call_path'] for item in group_items)
+        base = cands[0][0]
+        rebound = not same_frame or any(c[0]['signature_arguments'] != base['signature_arguments']
+                        or l['argument_bindings'] != first['argument_bindings'] for l, c in group_items)
+        multiple_events = any(isinstance(c[1], tuple) for c in cands)
+        if rebound or bounded_recipe:
+            names, typed, bindings, dynamic, args = bind_group(group_items)
+            rebound = rebound or multiple_events or len(names) < len(base['signature_arguments'])
+        if rebound:
+            base = {**base, 'signature_arguments': names, 'typed_signature_arguments': typed,
+                    'signature': ',\n    '.join(typed),
+                    'scalar_arguments': [p for p, t in zip(names, typed, strict=True) if p != t]}
+            first = {**first, 'argument_bindings': bindings, 'dynamic_argument_indices': dynamic}
+        else:
+            typed, args = base['typed_signature_arguments'], [c[1]['arguments'] for c in cands]
+        key = tuple(c[0]['symbol'] for c in cands), tuple(grids), tuple(typed), json.dumps(args, sort_keys=True)
+        one_wave_swiglu = (disjoint_ctas and grids == [48,12] and len(cands) == 2
+            and all(c[2]['family'] == 'decode_swiglu_prepare_batch' and c[2]['leaf'].get('width') == 512 for c in cands)
+            and cands[0][2]['leaf'].get('compact_q8k_elements') == 512
+            and cands[1][2]['leaf'].get('compact_q8_elements') == 512)
+        intervals = []
+        if disjoint_ctas:
+            offset = 0
+            for c, g, arg in zip(cands, grids, args, strict=True):
+                if isinstance(c[1], tuple):
+                    intervals.append({'cta_begin': offset, 'cta_end': offset + g, 'local_events': arg})
+                else:
+                    intervals.append({**c[1], 'arguments': arg, 'cta_begin': offset, 'cta_end': offset + g})
+                offset += g
+        if key not in combined:
+            symbol = f'flagmega_independent_{len(combined)}'
+            assert symbol not in table
+            combined[key] = symbol
+            program = {**base, 'symbol': symbol, 'render_calls': [call for c in cands for call in (c[0]['render_calls'] if isinstance(c[1], tuple) else (c[2],))],
+                       'entry_events': intervals or [
+                           {**c[1], 'arguments': arg, 'participation_active': f'tl.program_id(0) < {g}'}
+                           for c, g, arg in zip(cands, grids, args, strict=True)]}
+            if one_wave_swiglu:
+                ks, ss = program['render_calls']
+                program.update(num_warps=1, render_calls=[
+                    {**ks, 'leaf':{**ks['leaf'],'compact_q8k_ieee':True}},
+                    {**ss, 'leaf':{**ss['leaf'],'q8_tile128_single_wave':True}}])
+            descriptor['programs'].append(program)
+        lds_est = max(c[4] for c in cands)
+        explicit_stage = {'num_stages': 1} if bounded_recipe and any(
+            launch.get('num_stages') == 1 for launch, _ in group_items) else {}
+        output.append({**{k: v for k, v in first.items() if k != 'metax_cta_local_pair'}, **explicit_stage,
+                       'entry_symbol': combined[key],
+                       **({'num_warps':1} if one_wave_swiglu else {}),
+                       'grid': [sum(grids) if intervals else max(grids), 1, 1],
+                       'calls': [cid for item in group_items for cid in item[0]['calls']],
+                       'metax_independent_launch_proof': {
+                           'symbols': [item[0]['entry_symbol'] for item in group_items],
+                           'grids': grids,
+                           **({'cta_intervals': [[e['cta_begin'], e['cta_end']] for e in intervals]}
+                              if intervals else {}),
+                           'lds_estimate_bytes': lds_est,
+                           **({'call_paths': [l['call_path'] for l, _ in group_items]} if not same_frame else {}),
+                       }})
+
+    def emit_local_pair(first, second, *more):
+        # These fixed native templates have identical CTA ownership. The
+        # producer publishes only that CTA's data to the second operation.
+        if (any(l['call_path'] or l['invocation_kind'] != 'program' or l['requires_grid_wide_sync']
+                or l.get('kernel_phase') for l in (first, second, *more))
+                or first['grid'] != second['grid'] or first['num_warps'] != second['num_warps']
+                or first.get('num_stages') != second.get('num_stages')):
+            return False
+        pair = []
+        for l in (first, second, *more):
+            p = table[l['entry_symbol']]
+            if (len(p['render_calls']) != 1 or len(p['entry_events']) != 1 or any(p.get(k) for k in (
+                    'device_functions', 'pipeline_schedule', 'scoped_entry_arguments', 'distributed_entry'))):
+                return False
+            c, = p['render_calls']
+            e, = p['entry_events']
+            if (e.get('participation_active') != 'True' or e.get('barrier_before') or e.get('metax_reg_out')
+                    or e.get('trace_site') is not None):
+                return False
+            pair.append((l, (p, e, c, (), 0)))
+        ca, cb = (item[1][2] for item in pair[:2])
+        a, b = ca.get('operands', {}), cb.get('operands', {})
+        family = ca['family'], cb['family']
+        if family == ('decode_ngram_hash_ring', 'decode_history_advance_ring'):
+            if (first['grid'] != [1, 1, 1] or any(a[k] != b[k] for k in ('token','history_0','committed_slot'))
+                    or any(ca['leaf'][k] != cb['leaf'][k] for k in ('row','slots'))):
+                return False
+            if more:
+                if not disjoint_ctas or len(more) != 2 or any(l['grid'] != [1, 1, 1] or l['num_warps'] != 4 for l in more):
+                    return False
+                ha, ad = (item[1][2] for item in pair[2:])
+                if ((ha['family'], ad['family']) != family
+                        or any(ha['operands'][k] != ad['operands'][k] for k in ('token', 'history_0', 'committed_slot'))
+                        or any(ha['leaf'][k] != ad['leaf'][k] for k in ('row', 'slots'))
+                        or any(c['leaf']['heads'] != 16 or c['leaf']['block'] != 16
+                               or len(c['leaf']['head_sizes']) != 16
+                               or not all(256 <= size <= 1 << 24 for size in c['leaf']['head_sizes'])
+                               for c in (ca, ha))):
+                    return False
+                pair = [(l, (p, e, {**c, 'metax_compact_ring_hash': True}, sp, ld))
+                        if c['family'] == 'decode_ngram_hash_ring' else (l, (p, e, c, sp, ld))
+                        for l, (p, e, c, sp, ld) in pair]
+        elif family == ('ggml_gather_rows', 'decode_grouped_rms'):
+            if first['grid'][0] > 4 or ca['leaf']['k'] != 2048 or cb['leaf']['width'] != 2048 or a['result'] != b['x']:
+                return False
+        elif disjoint_ctas and family == ('decode_dilated_conv_ring', 'decode_dilated_conv_ring'):
+            if first['grid'] != [32, 1, 1] or any(l['grid'] != first['grid'] or l['num_warps'] != first['num_warps']
+                    for l in more) or any(c['family'] != 'decode_dilated_conv_ring' or
+                        (c['leaf']['width'], c['leaf']['taps'], c['leaf']['dilation'], c['leaf']['slots'])
+                        != (8192, 4, 3, 4) for _, (_, _, c, _, _) in pair):
+                return False
+            # All state accesses are [slot][history][pid*256 + lane].
+            # Only that identified state may overlap across these leaves.
+            owner = ca['outputs'][1]['buffers'][0]
+            previous = ca['leaf']['row'] - 1
+            all_spans = []
+            for launch, (_, _, c, _, _) in pair:
+                out = c['outputs'][1]['buffers'][0]
+                if (out['actual'] != owner['actual']
+                        or tuple(out['abi']['logical_shape']) != (4, 9, 8192)
+                        or tuple(out['abi']['scalar_storage_strides']) != (73728, 8192, 1)
+                        or out['abi'].get('view_byte_offset')
+                        or c['operands']['state'] != a['state']
+                        or c['operands']['committed_slot'] != a['committed_slot']
+                        or c['leaf']['row'] != previous + 1):
+                    return False
+                previous += 1
+                spans, _ = launch_spans(launch)
+                for current in all_spans:
+                    conf = [(u, v) for u in current for v in spans if _overlap(u, v)
+                            and (u.effect.physical_mode | v.effect.physical_mode) & Mode.WRITE]
+                    if not conf or any(u.physical_id != owner['abi']['physical_buffer'] or v.physical_id != u.physical_id
+                                       for u, v in conf):
+                        return False
+                all_spans.append(spans)
+        elif disjoint_ctas and family == ('elementwise', 'elementwise'):
+            if any(c.get('fusion_lines') or not c.get('local_capacity') for c in (ca, cb)):
+                return False
+            abi = ca['outputs'][0]['buffers'][0]['abi']
+            reader = next((role for role in ('lhs', 'rhs') if ca['result'] == cb.get(role)
+                           and ca['result_offset'] == cb.get(f'{role}_offset')
+                           and cb.get(f'{role}_read_active') == 'True'), None)
+            if (reader is None or first['grid'] != [abi.get('owner_count'), 1, 1]
+                    or abi['storage_kind'] != 'compact_per_owner'
+                    or abi['component_stride_scalar_elements'] != ca['local_capacity']
+                    or ca['local_capacity'] != cb['local_capacity'] or ca['tile'] != cb['tile']):
+                return False
+            src, dst = (plan.buffer_map[b['actual']] for b in (
+                ca['outputs'][0]['buffers'][0], next(p for p in cb['inputs'] if p['formal'] == reader)['buffers'][0]))
+            if src.id != dst.id or src.alias is not None:
+                return False
+            aa, _ = launch_spans(first)
+            bb, _ = launch_spans(second)
+            conflicts = [(u, v) for u in aa for v in bb if _overlap(u, v)
+                         and (u.effect.physical_mode | v.effect.physical_mode) & Mode.WRITE]
+            if not conflicts or any(u.effect.physical_mode != Mode.WRITE or v.effect.physical_mode != Mode.READ
+                                    for u, v in conflicts):
+                return False
+        else:
+            return False
+        names, typed, bindings, dynamic, args = bind_group(pair)
+        symbols = tuple(item[1][0]['symbol'] for item in pair)
+        key = ('cta_local_pair', symbols, tuple(typed), tuple(args))
+        if key not in combined:
+            symbol = f'flagmega_cta_pair_{len(combined)}'
+            combined[key] = symbol
+            events = []
+            for (_, (_, event, _, _, _)), arg in zip(pair, args, strict=True):
+                if events:
+                    events.append({'kind':'barrier','scope':'block'})
+                events.append({**event, 'arguments': arg})
+            local_program = {**pair[0][1][0], 'symbol': symbol, 'signature_arguments': names,
+                'typed_signature_arguments': typed, 'signature': ',\n    '.join(typed),
+                'scalar_arguments': [name for name,t in zip(names,typed,strict=True) if name != t],
+                'render_calls': [c[2] for _, c in pair], 'entry_events': events}
+            descriptor['programs'].append(local_program)
+            table[symbol] = local_program
+        output.append({**first, 'entry_symbol':combined[key], 'calls':[cid for l, _ in pair for cid in l['calls']],
+                       'argument_bindings':bindings, 'dynamic_argument_indices':dynamic,
+                       'metax_cta_local_pair':list(symbols)})
+        return True
+
+    def schedule_region(region):
+        n = len(region)
+        if n <= 1:
+            output.extend(region)
+            return
+        meta = []
+        for l in region:
+            spans, pure = launch_spans(l)
+            cand = candidate(l, spans, pure)
+            is_barrier = (spans is None or l['invocation_kind'] != 'program'
+                          or l['requires_grid_wide_sync'] or bool(l.get('kernel_phase')))
+            meta.append((l, cand, spans, is_barrier, pure))
+        # Build exact physical dependency DAG (preserving all RAW/WAR/WAW hazards,
+        # ordering impure ops wrt other impure ops, and keeping full barriers strict).
+        succ = [[] for _ in range(n)]
+        indeg = [0] * n
+        for j in range(n):
+            _, _, sp_j, bar_j, pure_j = meta[j]
+            for i in range(j):
+                _, _, sp_i, bar_i, pure_i = meta[i]
+                disjoint_control_reads = (bounded_recipe and meta[i][1] and meta[j][1]
+                    and {meta[i][1][2]['family'], meta[j][1][2]['family']}
+                    == {'decode_control_read', 'decode_speculative_seed'})
+                if bar_i or bar_j or (not pure_i and not pure_j and not disjoint_control_reads) or not _independent(sp_i, sp_j):
+                    succ[i].append(j)
+                    indeg[j] += 1
+        scheduled = [False] * n
+        remaining = n
+        while remaining > 0:
+            ready = [idx for idx in range(n) if not scheduled[idx] and indeg[idx] == 0]
+            assert ready, 'Cycle detected in physical launch dependency DAG'
+            # Emit ready non-candidates first in original program order.
+            non_cands = [idx for idx in ready if meta[idx][1] is None]
+            if module.metadata.get('metax_router_critical_first') is True and not disjoint_ctas:
+                non_cands = [idx for idx in ready if meta[idx][1] and meta[idx][1][2]['family'] == 'decode_router_batch'
+                             and meta[idx][1][2]['leaf'].get('emit_expert_table')] + non_cands
+            if non_cands:
+                idx = non_cands[0]
+                output.append(meta[idx][0])
+                scheduled[idx] = True
+                remaining -= 1
+                for nxt in succ[idx]:
+                    indeg[nxt] -= 1
+                continue
+            # All ready items are candidates and mutually physically independent.
+            # Cluster by identical (signature_arguments, argument_bindings) and LDS <= LDS_LIMIT.
+            first_idx = ready[0]
+            if disjoint_ctas:
+                first_idx = next((i for i in ready if meta[i][1][2]['family'] == 'decode_router_batch'
+                                  and meta[i][1][2]['leaf'].get('emit_expert_table')), first_idx)
+            if disjoint_ctas and meta[first_idx][1][2]['family'] == 'decode_grouped_rms' and not meta[first_idx][0]['call_path']:
+                first_idx = next((i for i in ready if meta[i][1][2]['family'] == 'ggml_matvec_batch'
+                    and meta[i][0]['grid'][0] == 6144 and any(indeg[j] == 1 and meta[j][1]
+                        and meta[j][1][2]['family'] == 'decode_grouped_rms' for j in succ[i])), first_idx)
+            if disjoint_ctas:
+                # Once an atomic ring pair and its independent gather/broadcast
+                # sibling are both ready, prefer that pair to unrelated work.
+                ring = next((i for i in ready if meta[i][0].get('metax_cta_local_pair')
+                             and meta[i][1][2]['family'] == 'decode_ngram_hash_ring'), None)
+                if ring is not None and any(not meta[i][0]['call_path'] and meta[i][1][2]['family'] in (
+                        'ggml_gather_rows', 'broadcast_to') for i in ready):
+                    first_idx = ring
+            first_l, first_c = meta[first_idx][0], meta[first_idx][1]
+            sig0 = first_c[0]['signature_arguments']
+            arg0 = first_l['argument_bindings']
+            group = [first_idx]
+            cur_lds = first_c[4]
+            for idx in ready:
+                if idx == first_idx:
+                    continue
+                if len(group) >= MAX_GROUP:
+                    break
+                l_i, c_i = meta[idx][0], meta[idx][1]
+                if any(meta[k][0].get('metax_cta_local_pair') for k in (*group, idx)):
+                    # Keep local-pair clustering small and limited to these
+                    # lightweight Root siblings; physical and effect edges
+                    # were already checked by the shared ready-set DAG.
+                    if len(group) > 1 or any(meta[k][0]['call_path'] for k in (*group, idx)) or not (
+                            {first_c[2]['family'], c_i[2]['family']} in (
+                                {'ggml_gather_rows', 'decode_speculative_commit'},
+                                {'ggml_gather_rows', 'decode_speculative_feedback'},
+                                {'decode_ngram_hash_ring', 'ggml_gather_rows'},
+                                {'decode_ngram_hash_ring', 'broadcast_to'},
+                                {'decode_ngram_hash_ring', 'concat'})):
+                        continue
+                base_stages = first_l.get('num_stages')
+                other_stages = l_i.get('num_stages')
+                if bounded_recipe:
+                    base_stages, other_stages = base_stages or 1, other_stages or 1
+                if base_stages != other_stages:
+                    continue
+                if bounded_recipe and any(meta[k][1][2]['family'] in small_decode for k in (*group, idx)):
+                    if (len(group) > 1 and not (len(group) == 2 and disjoint_ctas
+                             and first_c[2]['family'] == 'decode_speculative_feedback'
+                             and all(meta[k][1][2]['family'] in {'broadcast_to', 'decode_grouped_rms'}
+                                     for k in (*group[1:], idx)))) or max(first_l['grid'][0], l_i['grid'][0]) > 64 or any(
+                            meta[k][1][2]['family'].startswith(('ggml_matvec', 'ggml_routed_matvec'))
+                            for k in (*group, idx)):
+                        continue
+                if not cross_frames and (c_i[0]['signature_arguments'] != sig0 or l_i['argument_bindings'] != arg0):
+                    continue
+                if max(cur_lds, c_i[4]) > LDS_LIMIT or not register_compatible([(meta[k][0], meta[k][1]) for k in group], (l_i, c_i)):
+                    continue
+                group.append(idx)
+                cur_lds = max(cur_lds, c_i[4])
+            emit_group([(meta[idx][0], meta[idx][1]) for idx in group])
+            for idx in group:
+                scheduled[idx] = True
+                remaining -= 1
+                for nxt in succ[idx]:
+                    indeg[nxt] -= 1
+
+    # Bound quadratic exact-span checks. Preserve control, nested/loop
+    # frames, and persistent sampler phases as hard scheduling boundaries.
+    region = []
+    index = 0
+    while index < len(launches):
+        launch = launches[index]
+        path = launch['call_path']
+        if bounded_recipe and not path and index + 1 < len(launches):
+            p = table[launch['entry_symbol']]
+            if len(p['render_calls']) == 1 and p['render_calls'][0]['family'] in {
+                    'ggml_gather_rows', 'decode_ngram_hash_ring', 'decode_dilated_conv_ring', 'elementwise'}:
+                # Flush the existing region only if we can really project the
+                # dependent pair. emit_local_pair publishes its output last.
+                count = 2
+                if (disjoint_ctas and p['render_calls'][0]['family'] == 'decode_ngram_hash_ring'
+                        and index + 4 <= len(launches) and emit_local_pair(*launches[index:index+4])):
+                    count = 4
+                # A position-update launch between the second and third ring
+                # calls can move before them only across disjoint pure spans.
+                middle = index + 2
+                if (disjoint_ctas and p['render_calls'][0]['family'] == 'decode_dilated_conv_ring'
+                        and index + 4 <= len(launches)):
+                    bypass = launches[middle]
+                    sp, pure = launch_spans(bypass)
+                    prev = launches[index:index+2]
+                    if (pure and sp is not None and not bypass['call_path'] and not bypass.get('kernel_phase')
+                            and bypass['invocation_kind'] == 'program' and not bypass['requires_grid_wide_sync']
+                            and all((dep := launch_spans(l)[0]) is not None and _independent(dep, sp) for l in prev)
+                            and emit_local_pair(*prev, launches[index+3])):
+                        count = 4
+                if count == 4 or emit_local_pair(launch, launches[index+1]):
+                    pair_launch = output.pop()
+                    if disjoint_ctas and p['render_calls'][0]['family'] in {'ggml_gather_rows', 'decode_ngram_hash_ring',
+                                                                          'decode_dilated_conv_ring', 'elementwise'}:
+                        if count == 4 and p['render_calls'][0]['family'] == 'decode_dilated_conv_ring':
+                            region.append(launches[middle])
+                        region.append(pair_launch)
+                    else:
+                        schedule_region(region)
+                        output.append(pair_launch)
+                        region = []
+                    index += count
+                    continue
+        index += 1
+        barrier = (len(path) > 1 or launch['invocation_kind'] != 'program'
+                   or launch['requires_grid_wide_sync'] or bool(launch.get('kernel_phase')))
+        if (barrier or len(region) >= region_limit
+                or (region and not cross_frames and path != region[-1]['call_path'])):
+            schedule_region(region)
+            region = []
+        if barrier:
+            output.append(launch)
+        else:
+            region.append(launch)
+    schedule_region(region)
+
+    if module.metadata.get('metax_main_concat_q8k') is True and disjoint_ctas:
+        from flagmega.codegen.triton.programs.metax_main_concat_q8k import project_concat_q8k
+        project_concat_q8k(module, descriptor, output, table, launch_spans, _overlap, Mode)
+
+    if bounded_recipe:
+        # Specialize only isolated root wrappers. The event's formal call is
+        # the entire body; the nested leaf signature and memory ABI stay intact.
+        trimmed = {}
+        for i, launch in enumerate(output):
+            if launch['call_path'] or launch['invocation_kind'] != 'program' or launch['requires_grid_wide_sync']:
+                continue
+            prog = table.get(launch['entry_symbol'])
+            if (prog is None or prog['owning_function'] != module.entry or len(prog['render_calls']) != 1
+                    or len(prog['entry_events']) != 1 or any(prog.get(key) for key in (
+                        'device_functions', 'pipeline_schedule', 'scoped_entry_arguments', 'distributed_entry',
+                        'device_context_abi', 'unspecialized_pointer_arguments', 'entry_alias', 'entry_inline_function'))):
+                continue
+            call, = prog['render_calls']
+            if launch.get('kernel_phase') or call.get('metax_persistent_head') or call.get('metax_persistent_finalize'):
+                continue
+            event, = prog['entry_events']
+            if (event.get('kind') != 'tir.kernel_call' or event.get('participation_active') != 'True'
+                    or event.get('barrier_before') or event.get('trace_site') is not None or event.get('metax_reg_out')):
+                continue
+            names, typed, bindings, dynamic, args = bind_group([(launch, (prog, event, prog['render_calls'][0], (), 0))])
+            if len(names) >= len(prog['signature_arguments']):
+                continue
+            key = prog['symbol'], tuple(typed), tuple(args)
+            if key not in trimmed:
+                symbol = f'flagmega_trimmed_{len(trimmed)}'
+                assert symbol not in table
+                trimmed[key] = symbol
+                descriptor['programs'].append({**prog, 'symbol': symbol, 'signature_arguments': names,
+                    'typed_signature_arguments': typed, 'signature': ',\n    '.join(typed),
+                    'scalar_arguments': [name for name, t in zip(names, typed, strict=True) if name != t],
+                    'entry_events': [{**event, 'arguments': args[0]}]})
+            output[i] = {**launch, 'entry_symbol': trimmed[key], 'argument_bindings': bindings,
+                         'dynamic_argument_indices': dynamic}
+
+    descriptor['kernels'] = output
+    if module.metadata.get('metax_grouped_moe_prepare_tickets') is True:
+        from flagmega.codegen.triton.programs.metax_ticket_fusion import project_b2
+        project_b2(descriptor, module)
+
+    if module.metadata.get('metax_nextn_schedule'):
+        from flagmega.codegen.triton.programs.metax_nextn_schedule import project
+        table.update({p['symbol']: p for p in descriptor['programs']})
+        project(module, descriptor, descriptor['kernels'], table, launch_spans, bind_group, _overlap, Mode)
+
+    if module.metadata.get('metax_ple_copy_folding') is True:
+        from flagmega.codegen.triton.programs.metax_ple_copy_folding import project
+        table.update({p['symbol']: p for p in descriptor['programs']})
+        project(descriptor, descriptor['kernels'], table, launch_spans, _overlap, Mode)
+
+    selected = {l['entry_symbol'] for l in descriptor['kernels']}
+    descriptor['programs'] = [p for p in descriptor['programs'] if p['symbol'] in selected]

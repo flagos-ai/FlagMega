@@ -1334,7 +1334,7 @@ def _paged_attention_combine_call(raw) -> dict[str, object]:
     accumulator_coordinates, accumulator_owner = state_access(partial_accumulator["abi"], False)
     metax_fields = {}
     placement = (result_abi.get("distributed_type") or {}).get("placement", {})
-    if ((raw.get("platform"), raw.get("target_architecture")) == ("metax", "c550")
+    if (raw.get("metax_writer_election") is True
             and result_abi.get("storage_kind") == "canonical_global"
             and result_abi.get("memory_sharing_scope") == "chip"
             and placement.get("hierarchy_levels") == "bb"):
@@ -1379,7 +1379,8 @@ def _paged_attention_combine_call(raw) -> dict[str, object]:
         "context_shards": int(attrs["split_count"]),
         "local_capacity": domain["capacity"],
         "active": domain["active"],
-        "writer_active": _canonical_writer_active(result_abi),
+        "writer_active": (metax_fields["canonical_writer_election"].predicate() if metax_fields
+                          else _canonical_writer_active(result_abi)),
         "head": domain["global_by_kind"]["head"],
         "dimension": domain["global_by_kind"]["dim"],
         "result_offset": domain["offset"],

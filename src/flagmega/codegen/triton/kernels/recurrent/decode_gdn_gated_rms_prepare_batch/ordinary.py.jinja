@@ -1,0 +1,156 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_gdn_gated_rms_prepare_batch/ordinary platform=generic
+{% include "kernels/_shared/_ggml_native.py.jinja" %}
+{% if 'producer-prepare' not in shared_includes %}
+{% do shared_includes.append('producer-prepare') %}
+@triton.jit
+def _flagmega_producer_prepare(x, group: tl.constexpr, cuda_round: tl.constexpr):
+    amax = tl.max(tl.abs(x), 1)
+    if group == 32:
+        d = tl.div_rn(amax, 127.)
+        scale = d.to(tl.float16).to(tl.float32)
+        if cuda_round:
+            z = tl.div_rn(x, tl.where(d == 0., 1., d)[:, None])
+            mag = tl.abs(z)
+            lo = tl.floor(mag)
+            rounded = lo + ((mag - lo) >= 0.5).to(tl.float32)
+            q = tl.where(d[:, None] == 0., 0., tl.where(z < 0., -rounded, rounded))
+        else:
+            inv = tl.div_rn(127., tl.where(amax == 0., 1., amax))
+            q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    else:
+        lane = tl.arange(0, group)
+        best = tl.min(tl.where(tl.abs(x) == amax[:, None], lane[None, :], group), 1)
+        signed = tl.sum(tl.where(lane[None, :] == best[:, None], x, 0.), 1)
+        inv = tl.div_rn(-127., tl.where(amax == 0., 1., signed))
+        scale = tl.where(amax == 0., 0., tl.div_rn(1., inv))
+        q = tl.minimum(_flagmega_ggml_round_even(x * inv[:, None]), 127.)
+    return q, scale
+
+@triton.jit
+def _flagmega_store_prepared(x, result, row, first, width: tl.constexpr, tile: tl.constexpr,
+                             group: tl.constexpr, packed: tl.constexpr, cuda_round: tl.constexpr):
+    q, scale = _flagmega_producer_prepare(tl.reshape(x, (tile // group, group)), group, cuda_round)
+    lane = first + tl.arange(0, tile)
+    if packed:
+        stride: tl.constexpr = width + width // (16 if group == 32 else 8)
+        ptr = result.to(tl.pointer_type(tl.uint8)) + row * stride
+        tl.store(ptr.to(tl.pointer_type(tl.int8)) + lane, tl.reshape(q, (tile,)).to(tl.int8), lane < width)
+        indices = first // group + tl.arange(0, tile // group)
+        if group == 32:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float16)) + indices, scale.to(tl.float16), indices < width // 32)
+        else:
+            tl.store((ptr + width).to(tl.pointer_type(tl.float32)) + indices, scale, indices < width // 256)
+            blocks = first // 32 + tl.arange(0, tile // 32)
+            sums = tl.sum(tl.reshape(q.to(tl.int32), (tile // 32, 32)), 1)
+            tl.store((ptr + width + width // 16).to(tl.pointer_type(tl.int16)) + blocks, sums.to(tl.int16), blocks < width // 32)
+    else:
+        tl.store(result + row * width + lane, tl.reshape(q * scale[:, None], (tile,)), lane < width)
+{% endif %}
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% set c550 = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% if c550 and render_calls | selectattr('family', 'equalto', 'decode_gdn_gated_rms_prepare_batch') | list %}
+{% include "kernels/_shared/_owned_hc.py.jinja" %}
+{% endif %}
+{% for call in render_calls if call.family == "decode_gdn_gated_rms_prepare_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.metax_grouped_moe_g1_stream | default(false) %}
+    H = tl.program_id(0)
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    even_i = lane * 2
+    w0 = tl.load(({{ o.weight }}) + even_i)
+    w1 = tl.load(({{ o.weight }}) + even_i + 1)
+    Q = ({{ o.result }})
+    for pair in tl.range(1, num_stages=1, loop_unroll_factor=1):
+        m = (tid >> 6) + pair * 4
+        xb = ({{ o.x }}) + (m*32 + H)*128 + even_i
+        gb = ({{ o.qkvz }}) + m*12288 + 8192 + H*128 + even_i
+        x0 = tl.load(xb,m<3,other=0.,cache_modifier='.cg')
+        x1 = tl.load(xb+1,m<3,other=0.,cache_modifier='.cg')
+        g0 = tl.load(gb,m<3,other=0.)
+        g1 = tl.load(gb+1,m<3,other=0.)
+        a = x0*x0
+        b = x1*x1
+        for step in tl.static_range(5):
+            a += _flagmega_delta_bperm(lane^(16>>step),a.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+            b += _flagmega_delta_bperm(lane^(16>>step),b.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+        h = a+b
+        h2 = _flagmega_delta_bperm(lane^32,h.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+        rs = tl.rsqrt((h+h2)*(1.0/128)+1e-6)
+        y0 = ((rs*x0)*w0)*tl.sigmoid(g0)
+        y1 = ((rs*x1)*w1)*tl.sigmoid(g1)
+        mx = _flagmega_hc_wave_max(tl.maximum(tl.abs(y0),tl.abs(y1)),lane,4)
+        d = _decode_pipeline_g1_div(mx,127.)
+        z0 = _decode_pipeline_g1_div(y0,tl.where(d==0.,1.,d))
+        z1 = _decode_pipeline_g1_div(y1,tl.where(d==0.,1.,d))
+        r0 = tl.floor(tl.abs(z0)); r1 = tl.floor(tl.abs(z1))
+        r0 = r0 + ((tl.abs(z0)-r0)>=0.5).to(tl.float32)
+        r1 = r1 + ((tl.abs(z1)-r1)>=0.5).to(tl.float32)
+        q0 = tl.where(d==0.,0.,tl.where(z0<0.,-r0,r0))
+        q1 = tl.where(d==0.,0.,tl.where(z1<0.,-r1,r1))
+        dst = (Q+m*4352+H*128+even_i).to(tl.pointer_type(tl.int8))
+        tl.store(dst,q0.to(tl.int8),m<3)
+        tl.store(dst+1,q1.to(tl.int8),m<3)
+        tl.store((Q+4096).to(tl.pointer_type(tl.float16))+m*2176+H*4+lane//16,d.to(tl.float16),(m<3)&((lane&15)==0))
+{% elif call.metax_grouped_moe_router_tickets | default(false) %}
+    H = tl.program_id(0)
+    i = tl.arange(0,128)
+    m = tl.arange(0,4)
+    x = tl.load(({{ o.x }})+(m[:,None]*32+H)*128+i[None,:],m[:,None]<3,other=0.,cache_modifier=".cg")
+    gate = tl.load(({{ o.qkvz }})+m[:,None]*12288+8192+H*128+i[None,:],m[:,None]<3,other=0.)
+    w = tl.load(({{ o.weight }})+i)
+    lane = tl.arange(0,64)[None,:]
+    pair = tl.reshape(x*x,(4,64,2))
+    for step in tl.static_range(5):
+        peer = ((lane^(16>>step))<<2)[:,:,None] + tl.full((1,1,2),0,tl.int32)
+        pair += _flagmega_hc_bperm(peer,pair.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+    even, odd = tl.split(pair)
+    half = even+odd
+    other = _flagmega_hc_bperm((lane^32)<<2,half.to(tl.int32,bitcast=True)).to(tl.float32,bitcast=True)
+    rs = tl.rsqrt((half+other)*(1.0/128) + 1e-6)
+    y = ((tl.reshape(tl.join(rs,rs),(4,128))*x)*w[None,:])*tl.sigmoid(gate)
+    xx = tl.reshape(y,(16,32))
+{% if call.metax_grouped_moe_g1_fusion | default(false) %}
+    d = _decode_pipeline_g1_div(tl.max(tl.abs(xx),1),127.)
+    z = _decode_pipeline_g1_div(xx,tl.where(d[:,None]==0.,1.,d[:,None]))
+    mag = tl.abs(z)
+    lo = tl.floor(mag)
+    rounded = lo + ((mag-lo)>=0.5).to(tl.float32)
+    vq = tl.where(d[:,None]==0.,0.,tl.where(z<0.,-rounded,rounded))
+{% else %}
+    d = tl.div_rn(tl.max(tl.abs(xx),1),127.)
+    vq = _flagmega_hc_q8_quantize(xx,d[:,None],0.,True)
+{% endif %}
+    rr = tl.arange(0,16)
+    j = tl.arange(0,32)
+    q = ({{ o.result }})
+    tl.store((q+(rr[:,None]//4)*4352+H*128+(rr[:,None]%4)*32+j[None,:]).to(tl.pointer_type(tl.int8)),vq.to(tl.int8),rr[:,None]<12)
+    tl.store((q+4096).to(tl.pointer_type(tl.float16))+rr//4*2176+H*4+rr%4,d.to(tl.float16),rr<12)
+{% else %}
+    pid = tl.program_id(0)
+    lane = tl.arange(0, {{ a.block }})
+    active = lane < {{ a.width }}
+    off = pid * {{ a.width }} + lane
+    gate_off = (pid // {{ a.heads }}) * {{ a.columns }} + {{ a.gate_offset }} + (pid % {{ a.heads }}) * {{ a.width }} + lane
+    x = tl.load({{ o.x }} + off, active, other=0.)
+    gamma = tl.load({{ o.weight }} + lane, active, other=0.)
+    gate = tl.load({{ o.qkvz }} + gate_off, active, other=0.)
+    rs = tl.rsqrt(tl.sum(x*x, 0) / {{ a.width }} + {{ a.epsilon }})
+    gated = ((x * rs) * gamma) * tl.sigmoid(gate)
+{% if c550 and a.group == 32 and a.block == 128 and a.width == 128 and a.compact_q8_elements | default(0) and a.compact_q8_cuda_round | default(false) %}
+    _decode_compact_store_q8(gated, {{ o.result }}, pid // {{ a.heads }}, (pid % {{ a.heads }}) * {{ a.width }}, {{ a.heads * a.width }}, 128)
+{% else %}
+    _flagmega_store_prepared(gated, {{ o.result }}, pid // {{ a.heads }}, (pid % {{ a.heads }}) * {{ a.width }},
+                             {{ a.heads * a.width }}, {{ a.block }}, {{ a.group }},
+                             {{ (a.compact_q8_elements | default(0) or a.compact_q8k_elements | default(0)) > 0 }},
+                             {{ a.compact_q8_cuda_round | default(false) }})
+
+{% endif %}
+{% endif %}
+{% endfor %}

@@ -1,0 +1,18 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_gdn_normalize_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "decode_gdn_normalize_batch" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    i = tl.arange(0, {{ a.block }})
+    row = pid // {{ a.heads }}
+    head = pid % {{ a.heads }}
+    x = tl.load({{ o.x }} + row * {{ a.columns }} + head * {{ a.width }} + i, i < {{ a.width }}, other=0.)
+    ratio = tl.rsqrt(tl.sum(x*x,0) / {{ a.width }} + ({{ a.epsilon }} / {{ a.width }}))
+    tl.store({{ o.result }} + pid * {{ a.width }} + i, (x * ratio) * {{ 1 / (a.width ** 0.5) }}, i < {{ a.width }})
+{% endfor %}

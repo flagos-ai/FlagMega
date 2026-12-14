@@ -1,4 +1,4 @@
-{% macro mesh_coordinates() -%}
+{% macro mesh_coordinates(pid='tl.program_id(0)') -%}
 {% if single_owner_cta_tasks | default(false) %}
     _flagmega_task_index = tl.program_id(0).to(tl.int64)
     shard_coord0 = tl.full((), 0, tl.int64)
@@ -13,7 +13,7 @@
 {% do require_codegen(effective_mesh_levels | join("") == "b" * effective_mesh_rank and not (mesh_requires_device_dptr | default(false)), "MetaX program-id coordinates require a single-device block-only mesh.") %}
 {% set task_count = tasks_per_owner | default(1) %}
 {% if task_count > 1 %}
-    _flagmega_task_index = tl.program_id(0).to(tl.int64) % {{ task_count }}
+    _flagmega_task_index = {{ pid }}.to(tl.int64) % {{ task_count }}
 {% endif %}
 {% for axis in range(effective_mesh_rank) %}
 {% set suffix = namespace(stride=task_count) %}
@@ -22,22 +22,22 @@
 {% endfor %}
 {% if metax_sparse_owner_projection | default(none) %}
 {% if axis == 0 %}
-    shard_coord0 = ({{ metax_sparse_owner_projection.shift }} + tl.program_id(0).to(tl.int64)) % {{ mesh_hierarchy[0] }}
+    shard_coord0 = ({{ metax_sparse_owner_projection.shift }} + {{ pid }}.to(tl.int64)) % {{ mesh_hierarchy[0] }}
 {% else %}
-    shard_coord1 = tl.program_id(0).to(tl.int64)
+    shard_coord1 = {{ pid }}.to(tl.int64)
 {% endif %}
 {% elif metax_compact_ordinary_region | default(none) %}
 {% if axis == 0 %}
-    shard_coord0 = ({{ metax_compact_ordinary_region.shift }} + tl.program_id(0).to(tl.int64)) % {{ mesh_hierarchy[0] }}
+    shard_coord0 = ({{ metax_compact_ordinary_region.shift }} + {{ pid }}.to(tl.int64)) % {{ mesh_hierarchy[0] }}
 {% else %}
-    shard_coord1 = tl.program_id(0).to(tl.int64)
+    shard_coord1 = {{ pid }}.to(tl.int64)
 {% endif %}
 {% elif logical_owner_formal | default(none) %}
     shard_coord{{ axis }} = ({{ logical_owner_formal }}.to(tl.int64) // {{ suffix.stride }}) % {{ mesh_hierarchy[axis] }}
 {% elif dynamic_execution | default(false) %}
     shard_coord{{ axis }} = tl.full((), 0, tl.int64)
 {% else %}
-    shard_coord{{ axis }} = (tl.program_id(0).to(tl.int64) // {{ suffix.stride }}) % {{ mesh_hierarchy[axis] }}
+    shard_coord{{ axis }} = ({{ pid }}.to(tl.int64) // {{ suffix.stride }}) % {{ mesh_hierarchy[axis] }}
 {% endif %}
 {% endfor %}
 {% if effective_mesh_rank == 2 %}

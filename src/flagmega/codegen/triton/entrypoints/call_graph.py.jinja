@@ -152,7 +152,7 @@ def {{ call.symbol }}__prefetch({{ call.signature }}):
 {% endif %}
 {% if event.participation_active | default("True") != "True" %}    if {{ event.participation_active }}:
         {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
-{% else %}    {{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
+{% else %}    {% if event.metax_reg_out | default(false) %}_fm_live_value = {% endif %}{{ event.symbol }}{% if producer_bank is not none %}_{{ producer_bank }}{% endif %}({{ event.arguments }}{% if bounded_prefetch %}, _prefetch_progress{% endif %})
 {% endif %}
 {% if event.trace_site is defined %}
     tle.gpu.trace_event(273, {{ event.trace_site }}, {{ event.trace_layer }})
@@ -452,6 +452,55 @@ def {{ symbol }}(
 {% for argument in scoped_entry_arguments | default(()) %}
     {{ argument.name }} = _flagmega_block_scope_base({{ argument.name }}.to(tl.pointer_type(tl.uint8)), {{ argument.stride }}).to(tl.pointer_type({{ argument.dtype }}))
 {% endfor %}
+{% set g = metax_catchup_schedule_gate | default(none) %}
+{% if entry_events and entry_events[0].cta_begin is defined %}
+    _fm_raw_pid = tl.program_id(0)
+{% for event in entry_events %}
+{% set branch = loop.index0 %}
+    {{ 'if' if loop.first else 'elif' }} _fm_raw_pid < {{ event.cta_end }}:
+        _fm_pid = _fm_raw_pid - {{ event.cta_begin }}
+{{ entry.mesh_coordinates('_fm_pid') | indent(4, true) }}
+{% for leaf in event.local_events | default((event,)) %}
+{% if leaf.kind == 'barrier' %}
+        tl.debug_barrier()
+{% else %}
+{% if g %}
+        if tl.load({{ g.base }}.to(tl.pointer_type(tl.int32)) + {{ g.word }}{% if g.branches is defined %} + _fm_pid // {{ g.branches[branch] }}{% endif %}) >= 0:
+            {{ leaf.symbol }}(_fm_pid, {{ event.cta_end - event.cta_begin }}{% if leaf.arguments %}, {{ leaf.arguments }}{% endif %})
+{% else %}
+        {{ leaf.symbol }}(_fm_pid, {{ event.cta_end - event.cta_begin }}{% if leaf.arguments %}, {{ leaf.arguments }}{% endif %})
+{% endif %}
+{% if leaf.last_arrival is defined %}
+        tl.debug_barrier()
+        _fm_ticket = tl.atomic_add({{ leaf.last_arrival.counter }} + {{ leaf.last_arrival.offset }}{% if leaf.last_arrival.head_shards is defined %} + _fm_pid // {{ leaf.last_arrival.head_shards }}{% elif leaf.last_arrival.counter_pid is defined %} + ({{ leaf.last_arrival.counter_pid }}){% endif %}, 1, sem='acq_rel', scope='gpu')
+        if (_fm_ticket & {{ leaf.last_arrival.mask }}) == {{ leaf.last_arrival.mask }}:
+            tl.debug_barrier()
+            {{ leaf.last_arrival.consumer.symbol }}({{ '_fm_pid // ' ~ leaf.last_arrival.head_shards if leaf.last_arrival.head_shards is defined else leaf.last_arrival.counter_pid | default('_fm_pid - _fm_pid') }}, {{ 32 if leaf.last_arrival.head_shards is defined else leaf.last_arrival.consumer_grid | default(1) }}{% if leaf.last_arrival.consumer.arguments %}, {{ leaf.last_arrival.consumer.arguments }}{% endif %})
+{% endif %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% else %}
 {{ entry.mesh_coordinates() }}
+{% if g %}
+{% if g.divisor is not none %}
+    if tl.load({{ g.base }}.to(tl.pointer_type(tl.int32)) + {{ g.word }} + tl.program_id(0) // {{ g.divisor }}) >= 0:
+{% else %}
+    if tl.load({{ g.base }}.to(tl.pointer_type(tl.int32)) + {{ g.word }}) >= 0:
+{% endif %}
+{{ pipeline_role_events(entry_events) | indent(4, true) }}
+{% else %}
 {{ pipeline_role_events(entry_events) }}
+{% endif %}
+{% if metax_head_schedule_head_tail is defined %}
+    tl.debug_barrier()
+    # 192 of 832 CTAs publish two credits; exactly 1024 arrive per round.
+    # Monotonic uint32 wrap is therefore equivalent to crossing an epoch.
+    _head_credits = 1 + (tl.program_id(0) < {{ metax_head_schedule_head_tail.extra_credits }}).to(tl.int32)
+    _head_old = tl.atomic_add({{ metax_head_schedule_head_tail.counter }} + {{ metax_head_schedule_head_tail.word }}, _head_credits, sem='acq_rel', scope='gpu')
+    if ((_head_old.to(tl.uint32) + _head_credits.to(tl.uint32)) & {{ metax_head_schedule_head_tail.epoch_mask }}) == 0:
+        tl.debug_barrier()
+        {{ metax_head_schedule_head_tail.consumer.symbol }}({{ metax_head_schedule_head_tail.consumer.arguments }})
+{% endif %}
+{% endif %}
 {% endif %}

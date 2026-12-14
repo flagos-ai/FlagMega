@@ -1,0 +1,503 @@
+{% if 'hc_low_up_tile32_ready' not in shared_includes %}
+{% do shared_includes.append('hc_low_up_tile32_ready') %}
+# Validated p12/p27 specialization: TILE=32, HUNROLL=2, CORE=2, PREP=1, DIV=1, TAIL=1; MAP=0, OUTLINE=False, STAGE=0.
+{# Requires generic HC shared helpers and metax-soa-mma extern/panel loader. #}
+@_flagmega_triton_core.extern
+def _hc_panel_extern_div(a, b, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _hc_panel_extern_floor(a, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a], {(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+# Validated p12/p27 specialization: TILE=32, HUNROLL=2, CORE=2, PREP=1, DIV=1, TAIL=1; MAP=0, OUTLINE=False, STAGE=0.
+{# Requires generic HC shared helpers and metax-soa-mma extern/panel loader. #}
+@_flagmega_triton_core.extern
+def _hc_panel_extern_div(a, b, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _hc_panel_extern_floor(a, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a], {(f32,):('flagmega_hc_floor',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc_panel_div(a,b,MODE:tl.constexpr):
+    if MODE==3:
+        return a/b
+    elif MODE:
+        return _hc_panel_extern_div(a,b)
+    else:
+        return tl.div_rn(a,b)
+
+@triton.jit
+def _hc_panel_floor(a,MODE:tl.constexpr):
+    if MODE:
+        return _hc_panel_extern_floor(a)
+    else:
+        return tl.floor(a)
+
+@triton.jit
+def _hc_panel_even(v,MODE:tl.constexpr):
+    f=_hc_panel_floor(v,MODE)
+    d=v-f
+    return f+((d>.5)|((d==.5)&((f.to(tl.int32)&1)!=0))).to(tl.float32)
+
+@triton.jit
+def _hc_panel_hc_q6_term(L, H, S0, S1, Q, X, KLANE, LANE, DF, G, PACK:tl.constexpr=False):
+    # Cohort G pairs GGML scale indices G and G+4 within each 128-wide half.
+    if PACK:
+        q = tl.load(tl.multiple_of(Q+(X+KLANE*16+2*G),2).to(tl.pointer_type(tl.uint64,3)))
+        x0=q.to(tl.int32); x1=(q>>32).to(tl.int32)
+    else:
+        x0 = tl.load(Q+X+G*4+KLANE)
+        x1 = tl.load(Q+X+G*4+KLANE+16)
+    a = (L & 0x0f0f0f0f) | (((H >> (G // 2 * 2)) & 0x03030303) << 4)
+    b = ((L >> 4) & 0x0f0f0f0f) | (((H >> (G // 2 * 2 + 4)) & 0x03030303) << 4)
+    a = (((a | 0x80808080) - 0x20202020) ^ 0x80808080).to(tl.int32, bitcast=True)
+    b = (((b | 0x80808080) - 0x20202020) ^ 0x80808080).to(tl.int32, bitcast=True)
+    dot0 = _hc_panel_hc_mma_i8x16(a, x0, LANE)
+    dot1 = _hc_panel_hc_mma_i8x16(b, x1, LANE)
+    c0 = (S0 >> (G*8)).to(tl.int8).to(tl.int32)
+    c1 = (S1 >> (G*8)).to(tl.int8).to(tl.int32)
+    return _flagmega_hc_mul((dot0*c0+dot1*c1).to(tl.float32),DF)
+
+
+@triton.jit
+def _hc_ready_hc_load2(raw, ix, OFF:tl.constexpr):
+    addr=tl.multiple_of(raw+(OFF+ix),2).to(tl.pointer_type(tl.uint64))
+    x=tl.load(addr)
+    return x.to(tl.uint32),(x>>32).to(tl.uint32)
+
+@triton.jit
+def _hc_panel_hc_mma_phase(WEIGHT,NORM,act,stream_ptr,scratch_ptr,first,TILE:tl.constexpr,HUNROLL:tl.constexpr,CORE:tl.constexpr,MAP:tl.constexpr,QL:tl.constexpr,QH:tl.constexpr,SC:tl.constexpr,D:tl.constexpr):
+    tid=tl.arange(0,256)
+    lane=tid&63
+    wave = tid >> 6
+    if MAP:
+        tl.static_assert(TILE==32)
+        p_panel=wave >> 1
+    else:
+        p_panel=0
+    kin = lane >> 4
+    m = (lane >> 2) & 3
+    mt = tl.minimum(m, 2)
+    r = (kin << 2) | (lane & 3)
+    raw = tl.multiple_of(WEIGHT,128).to(tl.pointer_type(tl.uint32))
+    f = tl.load(act+192+mt).to(tl.float32,bitcast=True)
+    for p in tl.range(TILE//16,num_stages=1,loop_unroll_factor=1):
+        if MAP:
+            stream=(wave&1)+2*p
+            panel=p_panel
+        else:
+            stream=wave
+            panel=p
+        row = stream*2048+first+panel*16
+        wb = row+r
+        d = tl.load((WEIGHT+D).to(tl.pointer_type(tl.float16))+wb).to(tl.float32)
+        df = f*d
+        if CORE==0:
+            h00,h01,h10,h11 = _hc_panel_hc_panel16_load(raw+QH//4,row,0,lane,lane<64,1,4)
+            a0=tl.full((256,),0.,tl.float32)
+            a1=tl.full((256,),0.,tl.float32)
+            a2=tl.full((256,),0.,tl.float32)
+            a3=tl.full((256,),0.,tl.float32)
+            for h in tl.range(2,num_stages=1,loop_unroll_factor=HUNROLL):
+                l0,l1,l2,l3 = _hc_panel_hc_panel16_load(raw+QL//4,row,h,lane,lane<64,2,4)
+                h0 = tl.where(h==0,h00,h10)
+                h1 = tl.where(h==0,h01,h11)
+                s0 = tl.load(raw+SC//4+wb*4+h*2)
+                s1 = tl.load(raw+SC//4+wb*4+h*2+1)
+                x = mt*64+h*32
+                g0 = _hc_panel_hc_q6_term(l0,h0,s0,s1,act,x,kin,lane,df,0)
+                g1 = _hc_panel_hc_q6_term(l1,h1,s0,s1,act,x,kin,lane,df,1)
+                g2 = _hc_panel_hc_q6_term(l2,h0,s0,s1,act,x,kin,lane,df,2)
+                g3 = _hc_panel_hc_q6_term(l3,h1,s0,s1,act,x,kin,lane,df,3)
+                a0 = tl.where(h==0,g0,a0+g0)
+                a1 = tl.where(h==0,g1,a1+g1)
+                a2 = tl.where(h==0,g2,a2+g2)
+                a3 = tl.where(h==0,g3,a3+g3)
+            gate = (a0+a2)+(a1+a3)
+        elif CORE==13 or CORE==14 or CORE==15:
+            l00,l01,l02,l03=_hc_panel_hc_panel16_load(raw+(QL//4),row,0,lane,lane<64,2,4)
+            l10,l11,l12,l13=_hc_panel_hc_panel16_load(raw+(QL//4),row,1,lane,lane<64,2,4)
+            h00,h01,h10,h11=_hc_panel_hc_panel16_load(raw+(QH//4),row,0,lane,lane<64,1,4)
+            s00,s01=_hc_ready_hc_load2(raw,wb*4,SC//4)
+            s10,s11=_hc_ready_hc_load2(raw,wb*4+2,SC//4)
+            if CORE==13:
+                scratch=scratch_ptr+tid
+                tl.store(scratch+0*256,l00)
+                tl.store(scratch+1*256,l01)
+                tl.store(scratch+2*256,l02)
+                tl.store(scratch+3*256,l03)
+                tl.store(scratch+4*256,l10)
+                tl.store(scratch+5*256,l11)
+                tl.store(scratch+6*256,l12)
+                tl.store(scratch+7*256,l13)
+                tl.store(scratch+8*256,h00)
+                tl.store(scratch+9*256,h01)
+                tl.store(scratch+10*256,h10)
+                tl.store(scratch+11*256,h11)
+                tl.store(scratch+12*256,s00)
+                tl.store(scratch+13*256,s01)
+                tl.store(scratch+14*256,s10)
+                tl.store(scratch+15*256,s11)
+            pair=tl.full((256,),0.,tl.float32)
+            low=tl.full((256,),0.,tl.float32)
+            for i in tl.range(4,num_stages=1,loop_unroll_factor=HUNROLL):
+                g=(i>>1)+(i&1)*2
+                if CORE==13:
+                    lo0=tl.load(scratch+g*256)
+                    lo1=tl.load(scratch+(4+g)*256)
+                    hi0=tl.load(scratch+(8+(g&1))*256)
+                    hi1=tl.load(scratch+(10+(g&1))*256)
+                    sa,sb=tl.load(scratch+12*256),tl.load(scratch+13*256)
+                    sc,sd=tl.load(scratch+14*256),tl.load(scratch+15*256)
+                else:
+                    lo0=tl.where(g<2,tl.where((g&1)==0,l00,l01),tl.where((g&1)==0,l02,l03))
+                    lo1=tl.where(g<2,tl.where((g&1)==0,l10,l11),tl.where((g&1)==0,l12,l13))
+                    hi0=tl.where((g&1)==0,h00,h01)
+                    hi1=tl.where((g&1)==0,h10,h11)
+                    sa,sb=s00,s01
+                    sc,sd=s10,s11
+                a=_hc_panel_hc_q6_term(lo0,hi0,sa,sb,act,mt*64,kin,lane,df,g,True)
+                b=_hc_panel_hc_q6_term(lo1,hi1,sc,sd,act,mt*64+8,kin,lane,df,g,True)
+                prev=a+b
+                pair=tl.where((i&1)==0,prev,pair+prev)
+                low=tl.where(i==1,pair,low)
+            gate=low+pair
+        elif CORE==8 or CORE==9 or CORE==10 or CORE==11:
+            h00,h01,h10,h11 = _hc_panel_hc_panel16_load(raw+(QH//4),row,0,lane,lane<64,1,4)
+            a0=tl.full((256,),0.,tl.float32)
+            a1=tl.full((256,),0.,tl.float32)
+            a2=tl.full((256,),0.,tl.float32)
+            a3=tl.full((256,),0.,tl.float32)
+            for h in tl.range(2,num_stages=1,loop_unroll_factor=HUNROLL):
+                l0,l1,l2,l3 = _hc_panel_hc_panel16_load(raw+(QL//4),row,h,lane,lane<64,2,4)
+                if CORE==8 or CORE==11:
+                    h0=tl.where(h==0,h00,h10);h1=tl.where(h==0,h01,h11)
+                else:
+                    h0,h1=_hc_ready_hc_load2(raw,row*16+lane*4+h*2,QH//4)
+                s0,s1=_hc_ready_hc_load2(raw,wb*4+h*2,SC//4)
+                x=mt*64+h*(8 if CORE>=10 else 32)
+                g0=_hc_panel_hc_q6_term(l0,h0,s0,s1,act,x,kin,lane,df,0,CORE>=10)
+                g2=_hc_panel_hc_q6_term(l2,h0,s0,s1,act,x,kin,lane,df,2,CORE>=10)
+                g1=_hc_panel_hc_q6_term(l1,h1,s0,s1,act,x,kin,lane,df,1,CORE>=10)
+                g3=_hc_panel_hc_q6_term(l3,h1,s0,s1,act,x,kin,lane,df,3,CORE>=10)
+                a0=tl.where(h==0,g0,a0+g0)
+                a2=tl.where(h==0,g2,a2+g2)
+                a1=tl.where(h==0,g1,a1+g1)
+                a3=tl.where(h==0,g3,a3+g3)
+            gate=(a0+a2)+(a1+a3)
+        elif CORE>=5 and CORE<=7:
+            l0,l1,l2,l3 = _hc_panel_hc_panel16_load(raw+(QL//4),row,panel_k=0,lane=lane,active=lane<64,CHUNKS=2,V=4)
+            if CORE==5:
+                hi0,hi1 = _hc_ready_hc_load2(raw,row*16+lane*4+0,QH//4)
+            else:
+                hi0,hi1,_,_ = _hc_panel_hc_panel16_load(raw+(QH//4),row,0,lane,lane<64,1,4)
+            s0,s1 = _hc_ready_hc_load2(raw,wb*4+0,SC//4)
+            t0_0 = _hc_panel_hc_q6_term(l0,hi0,s0,s1,act,mt*64+0,kin,lane,df,0)
+            t2_0 = _hc_panel_hc_q6_term(l2,hi0,s0,s1,act,mt*64+0,kin,lane,df,2)
+            t1_0 = _hc_panel_hc_q6_term(l1,hi1,s0,s1,act,mt*64+0,kin,lane,df,1)
+            t3_0 = _hc_panel_hc_q6_term(l3,hi1,s0,s1,act,mt*64+0,kin,lane,df,3)
+            if CORE==7:
+                tl.store(stream_ptr+(16*TILE+0*256+tid),t0_0)
+                tl.store(stream_ptr+(16*TILE+1*256+tid),t1_0)
+                tl.store(stream_ptr+(16*TILE+2*256+tid),t2_0)
+                tl.store(stream_ptr+(16*TILE+3*256+tid),t3_0)
+            l0,l1,l2,l3 = _hc_panel_hc_panel16_load(raw+(QL//4),row,panel_k=1,lane=lane,active=lane<64,CHUNKS=2,V=4)
+            hi0,hi1 = _hc_ready_hc_load2(raw,row*16+lane*4+2,QH//4)
+            s0,s1 = _hc_ready_hc_load2(raw,wb*4+2,SC//4)
+            t0_1 = _hc_panel_hc_q6_term(l0,hi0,s0,s1,act,mt*64+32,kin,lane,df,0)
+            t2_1 = _hc_panel_hc_q6_term(l2,hi0,s0,s1,act,mt*64+32,kin,lane,df,2)
+            t1_1 = _hc_panel_hc_q6_term(l1,hi1,s0,s1,act,mt*64+32,kin,lane,df,1)
+            t3_1 = _hc_panel_hc_q6_term(l3,hi1,s0,s1,act,mt*64+32,kin,lane,df,3)
+            if CORE==7:
+                t0_0=tl.load(stream_ptr+(16*TILE+0*256+tid))
+                t1_0=tl.load(stream_ptr+(16*TILE+1*256+tid))
+                t2_0=tl.load(stream_ptr+(16*TILE+2*256+tid))
+                t3_0=tl.load(stream_ptr+(16*TILE+3*256+tid))
+            gate=((t0_0+t0_1)+(t2_0+t2_1))+((t1_0+t1_1)+(t3_0+t3_1))
+        elif CORE==3 or CORE==4:
+            # Spill only cohort values to LDS, never to per-lane local memory.
+            # This replaces pointer/accumulator phis with a single dynamic cohort.
+            for i in tl.range(4,num_stages=1,loop_unroll_factor=1):
+                g=(i>>1)+(i&1)*2
+                base_l=row*32+lane*4+g
+                base_h=row*16+lane*4+(g&1)
+                base_s=wb*4
+                x=mt*64
+                l=tl.load(raw+(QL//4+base_l))
+                hi=tl.load(raw+(QH//4+base_h))
+                s0=tl.load(raw+(SC//4+base_s))
+                s1=tl.load(raw+(SC//4+base_s+1))
+                a=_hc_panel_hc_q6_term(l,hi,s0,s1,act,x,kin,lane,df,g)
+                l=tl.load(raw+(QL//4+base_l+256))
+                hi=tl.load(raw+(QH//4+base_h+2))
+                s0=tl.load(raw+(SC//4+base_s+2))
+                s1=tl.load(raw+(SC//4+base_s+3))
+                b=_hc_panel_hc_q6_term(l,hi,s0,s1,act,x+32,kin,lane,df,g)
+                tl.store(stream_ptr+(16*TILE+i*256+tid),a+b)
+            g0=tl.load(stream_ptr+(16*TILE+tid))
+            g2=tl.load(stream_ptr+(16*TILE+256+tid))
+            g1=tl.load(stream_ptr+(16*TILE+512+tid))
+            g3=tl.load(stream_ptr+(16*TILE+768+tid))
+            gate=(g0+g2)+(g1+g3)
+        elif CORE>=2:
+            pair=tl.full((256,),0.,tl.float32)
+            low=tl.full((256,),0.,tl.float32)
+            for i in tl.range(4,num_stages=1,loop_unroll_factor=1):
+                g=(i>>1)+(i&1)*2
+                prev=tl.full((256,),0.,tl.float32)
+                for h in tl.range(2,num_stages=1,loop_unroll_factor=HUNROLL):
+                    l=tl.load(raw+(QL//4+row*32+h*256+lane*4+g))
+                    hi=tl.load(raw+(QH//4+row*16+lane*4+h*2+(g&1)))
+                    s0=tl.load(raw+(SC//4+wb*4+h*2))
+                    s1=tl.load(raw+(SC//4+wb*4+h*2+1))
+                    a=_hc_panel_hc_q6_term(l,hi,s0,s1,act,mt*64+h*(8 if CORE==12 else 32),kin,lane,df,g,CORE==12)
+                    prev=tl.where(h==0,a,prev+a)
+                pair=tl.where((i&1)==0,prev,pair+prev)
+                low=tl.where(i==1,pair,low)
+            gate=low+pair
+        else:
+            # Visit cohorts 0, 2, 1, 3, evaluating both halves before
+            # proceeding. Only two float intermediates survive each pair.
+            p02=tl.full((256,),0.,tl.float32)
+            p13=tl.full((256,),0.,tl.float32)
+            prev=tl.full((256,),0.,tl.float32)
+            gate=tl.full((256,),0.,tl.float32)
+            for step in tl.range(8,num_stages=1,loop_unroll_factor=HUNROLL):
+                h=step&1
+                i=step>>1
+                g=(i>>1)+(i&1)*2
+                lh=(row*32+h*256+lane*4+g)
+                hh=(row*16+lane*4+h*2+(g&1))
+                l=tl.load(raw+QL//4+lh)
+                hi=tl.load(raw+QH//4+hh)
+                s0=tl.load(raw+(SC//4+wb*4+h*2))
+                s1=tl.load(raw+(SC//4+wb*4+h*2+1))
+                a=_hc_panel_hc_q6_term(l,hi,s0,s1,act,mt*64+h*(8 if CORE==12 else 32),kin,lane,df,g,CORE==12)
+                if h==0:
+                    prev=a
+                else:
+                    z=prev+a
+                    if i==0:
+                        p02=z
+                    elif i==1:
+                        p02=p02+z
+                    elif i==2:
+                        p13=z
+                    else:
+                        gate=p02+(p13+z)
+        selected = tl.load(NORM+(mt*8192+wb))*tl.sigmoid(gate)
+        tl.store(stream_ptr+(stream*4+m)*TILE+panel*16+r, selected, m<3)
+
+@triton.jit(noinline=True)
+def _hc_panel_hc_mma_phase_outline(WEIGHT,NORM,act,stream_ptr,scratch_ptr,first,TILE:tl.constexpr,HUNROLL:tl.constexpr,CORE:tl.constexpr,MAP:tl.constexpr,QL:tl.constexpr,QH:tl.constexpr,SC:tl.constexpr,D:tl.constexpr):
+    _hc_panel_hc_mma_phase(WEIGHT,NORM,act,stream_ptr,scratch_ptr,first,TILE,HUNROLL,CORE,MAP,QL,QH,SC,D)
+
+@triton.jit
+def _hc_panel_hc_low_up_panel16(DOWN, WEIGHT, NORM, FP32, Q8, INJECT, QK, TILE:tl.constexpr=32,
+                          EMIT_Q8:tl.constexpr=True, EMIT_QK:tl.constexpr=False, HUNROLL:tl.constexpr=1, CORE:tl.constexpr=0, QFAST:tl.constexpr=False, OUTLINE:tl.constexpr=False, DIV:tl.constexpr=0, PREP:tl.constexpr=0, MAP:tl.constexpr=0, TAIL:tl.constexpr=0, STAGE:tl.constexpr=0,
+                          QL:tl.constexpr=0, QH:tl.constexpr=1048576, SC:tl.constexpr=1572864, D:tl.constexpr=1703936):
+    layout:tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    activation = tle.gpu.alloc((256,), tl.int32, layout=layout, nv_mma_shared_layout=False)
+    streams = tle.gpu.alloc((4*4*TILE+ (1024 if CORE==3 or CORE==4 or CORE==7 else 0),), tl.float32, layout=layout, nv_mma_shared_layout=False)
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    first = tl.program_id(0)*TILE
+    if PREP:
+        m=tid>>6
+        dp=DOWN+tl.minimum(m,2)*260
+        abs_v=tl.full((256,),-1.,tl.float32)
+        win_v=tl.full((256,),0.,tl.float32)
+        win_i=tl.full((256,),256,tl.int32)
+        for s in tl.range(4,num_stages=1,loop_unroll_factor=1):
+            i=lane+64*s
+            x=tl.load(dp+i)*.25
+            v=x*tl.sigmoid(x)
+            av=tl.abs(v)
+            better=av>abs_v
+            abs_v=tl.maximum(abs_v,av)
+            win_v=tl.where(better,v,win_v)
+            win_i=tl.where(better,i,win_i)
+        am=_flagmega_hc_wave_max(abs_v,lane,6)
+        ix=tl.where(abs_v==am,win_i,256)
+        for k in tl.static_range(6):
+            ix=tl.minimum(ix,_flagmega_hc_bperm((lane^(32>>k))<<2,ix))
+        mx=_flagmega_hc_bperm_f32(ix&63,win_v)
+        inv=_hc_panel_div(-127.,tl.where(am==0.,1.,mx),DIV)
+        f=tl.where(am==0.,0.,_hc_panel_div(1.,inv,DIV))
+        for s in tl.range(4,num_stages=1,loop_unroll_factor=1):
+            x=tl.load(dp+lane+64*s)*.25
+            v=x*tl.sigmoid(x)
+            q=tl.minimum(_hc_panel_even(v*inv,DIV),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+            q|=_flagmega_hc_bperm((lane^1)<<2,q)<<8
+            q|=_flagmega_hc_bperm((lane^2)<<2,q)<<16
+            j=s*16+(lane>>2)
+            if CORE>=10:
+                j=(j&3)*16+(j>>5)*8+((j>>2)&3)*2+((j>>4)&1)
+            tl.store(tle.gpu.local_ptr(activation,(m*64+j,),(256,)),q,(m<3)&((lane&3)==0))
+        tl.store(tle.gpu.local_ptr(activation,(192+m,),(256,)),f.to(tl.int32,bitcast=True),(m<3)&(lane==0))
+        if first==0:
+            a=tl.load(dp+256+lane,lane<4,other=0.)*.25
+            tl.store(INJECT+m*4+lane,2.*tl.sigmoid(a),(m<3)&(lane<4))
+    elif QFAST:
+        # Four elements per lane; each token is confined to one wave.
+        m=tid>>6
+        dp=DOWN+tl.minimum(m,2)*260
+        x0=tl.load(dp+lane)*.25
+        x1=tl.load(dp+lane+64)*.25
+        x2=tl.load(dp+lane+128)*.25
+        x3=tl.load(dp+lane+192)*.25
+        v0=x0*tl.sigmoid(x0);v1=x1*tl.sigmoid(x1);v2=x2*tl.sigmoid(x2);v3=x3*tl.sigmoid(x3)
+        a0=tl.abs(v0);a1=tl.abs(v1);a2=tl.abs(v2);a3=tl.abs(v3)
+        am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(a0,a1),tl.maximum(a2,a3)),lane,6)
+        ix=tl.where(a0==am,lane,tl.where(a1==am,lane+64,tl.where(a2==am,lane+128,tl.where(a3==am,lane+192,256))))
+        for k in tl.static_range(6):
+            ix=tl.minimum(ix,_flagmega_hc_bperm((lane^(32>>k))<<2,ix))
+        mx=tl.where(ix<64,v0,tl.where(ix<128,v1,tl.where(ix<192,v2,v3)))
+        mx=_flagmega_hc_bperm_f32(ix&63,mx)
+        inv=_hc_panel_div(-127.,tl.where(am==0.,1.,mx),DIV)
+        f=tl.where(am==0.,0.,_hc_panel_div(1.,inv,DIV))
+        for s in tl.static_range(4):
+            v=v0 if s==0 else v1 if s==1 else v2 if s==2 else v3
+            q=tl.minimum(_hc_panel_even(v*inv,DIV),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+            q|=_flagmega_hc_bperm((lane^1)<<2,q)<<8
+            q|=_flagmega_hc_bperm((lane^2)<<2,q)<<16
+            j=s*16+(lane>>2)
+            if CORE>=10:
+                j=(j&3)*16+(j>>5)*8+((j>>2)&3)*2+((j>>4)&1)
+            tl.store(tle.gpu.local_ptr(activation,(m*64+j,),(256,)),q,(m<3)&((lane&3)==0))
+        tl.store(tle.gpu.local_ptr(activation,(192+m,),(256,)),f.to(tl.int32,bitcast=True),(m<3)&(lane==0))
+        if first==0:
+            a=tl.load(dp+256+lane,lane<4,other=0.)*.25
+            tl.store(INJECT+m*4+lane,2.*tl.sigmoid(a),(m<3)&(lane<4))
+    else:
+        for m in tl.range(3, num_stages=1, loop_unroll_factor=1):
+            x = tl.load(DOWN+m*260+tid)*.25
+            v = x*tl.sigmoid(x)
+            q, f = _flagmega_ggml_quant_activation_block(v, tid, 23, 256)
+            b = q.to(tl.int8).to(tl.uint8).to(tl.int32)
+            b |= _flagmega_hc_bperm((lane^1)<<2, b)<<8
+            b |= _flagmega_hc_bperm((lane^2)<<2, b)<<16
+            tl.store(tle.gpu.local_ptr(activation, (m*64+(tid>>2),), (256,)), b, (tid&3)==0)
+            tl.store(tle.gpu.local_ptr(activation, (192+m+tl.full((256,),0,tl.int32),), (256,)), f.to(tl.int32,bitcast=True), tid==0)
+            if first == 0:
+                a = tl.load(DOWN+m*260+256+tid, tid<4, other=0.)*.25
+                tl.store(INJECT+m*4+tid, 2.*tl.sigmoid(a), tid<4)
+    tl.debug_barrier()
+
+    act=tle.gpu.local_ptr(activation,(tl.full((),0,tl.int32),))
+    stream_ptr=tle.gpu.local_ptr(streams,(tl.full((),0,tl.int32),))
+    if CORE==13:
+        prefetch=tle.gpu.alloc((4096,),tl.uint32,layout=layout,nv_mma_shared_layout=False)
+        scratch_ptr=tle.gpu.local_ptr(prefetch,(tl.full((),0,tl.int32),))
+    else:
+        scratch_ptr=act.to(tl.pointer_type(tl.uint32,3))
+    if OUTLINE:
+        _hc_panel_hc_mma_phase_outline(WEIGHT,NORM,act,stream_ptr,scratch_ptr,first,TILE,HUNROLL,CORE,MAP,QL,QH,SC,D)
+    else:
+        _hc_panel_hc_mma_phase(WEIGHT,NORM,act,stream_ptr,scratch_ptr,first,TILE,HUNROLL,CORE,MAP,QL,QH,SC,D)
+    tl.debug_barrier()
+    if STAGE:
+        # Workspace planes store selected activations, not partial sums.
+        # Contiguous CTA-local slots permit coalesced loads in stage two.
+        for b in tl.static_range(2):
+            idx=tid+b*256
+            # Fourth token slot of each stream is intentionally uninitialized.
+            active=((idx//TILE)&3)<3
+            z=tl.load(stream_ptr+idx,active,other=0.)
+            tl.store(FP32+tl.program_id(0)*(16*TILE)+idx,z)
+    else:
+        _hc_panel_hc_emit(stream_ptr,FP32,Q8,QK,TILE,EMIT_Q8,EMIT_QK,DIV,TAIL)
+
+@triton.jit
+def _hc_panel_hc_emit(stream_ptr,FP32,Q8,QK,TILE:tl.constexpr,EMIT_Q8:tl.constexpr,EMIT_QK:tl.constexpr,DIV:tl.constexpr,TAIL:tl.constexpr):
+    tid=tl.arange(0,256)
+    lane=tid&63
+    first=tl.program_id(0)*TILE
+    for it in tl.range((3*TILE+255)//256,num_stages=1,loop_unroll_factor=1):
+        o=tid+it*256
+        token=o//TILE
+        pos=o%TILE
+        live=token<3
+        if TAIL:
+            ix=tl.minimum(token,2)*TILE+pos
+            x0=tl.load(stream_ptr+ix)
+            x1=tl.load(stream_ptr+ix+4*TILE)
+            x2=tl.load(stream_ptr+ix+8*TILE)
+            x3=tl.load(stream_ptr+ix+12*TILE)
+        else:
+            ix=token*TILE+pos
+            x0=tl.load(stream_ptr+ix,live,other=0.)
+            x1=tl.load(stream_ptr+ix+4*TILE,live,other=0.)
+            x2=tl.load(stream_ptr+ix+8*TILE,live,other=0.)
+            x3=tl.load(stream_ptr+ix+12*TILE,live,other=0.)
+        y=(((x0+x1)+x2)+x3)*.25
+        tl.store(FP32+token*2048+first+pos,y,live)
+        if EMIT_Q8:
+            tl.static_assert(TILE>=32)
+            amax = _flagmega_hc_wave_max(tl.abs(y),lane,5)
+            dmode:tl.constexpr = 3 if DIV==2 else DIV
+            d8 = _hc_panel_div(amax,127.,dmode)
+            if dmode:
+                z=_hc_panel_div(y,tl.where(d8==0.,1.,d8),dmode)
+                mag=tl.abs(z)
+                lo=_hc_panel_floor(mag,dmode)
+                rounded=lo+((mag-lo)>=.5).to(tl.float32)
+                q8=tl.where(d8==0.,0.,tl.where(z<0.,-rounded,rounded))
+            else:
+                q8 = _flagmega_hc_q8_quantize(y,d8,0.,True)
+            dst8=Q8+token*2176
+            tl.store(dst8.to(tl.pointer_type(tl.int8))+first+pos,q8.to(tl.int8),live)
+            tl.store((dst8+2048).to(tl.pointer_type(tl.float16))+(first+pos)//32,d8.to(tl.float16),live&((tid&31)==0))
+        if EMIT_QK:
+            tl.static_assert(TILE==256)
+            qk,scale=_flagmega_ggml_quant_activation_block(y,tid,23,256)
+            dst=QK+token*2304
+            tl.store(dst.to(tl.pointer_type(tl.int8))+first+tid,qk.to(tl.int8),live)
+            tl.store((dst+2048).to(tl.pointer_type(tl.float32))+first//256,scale,live&(tid==0))
+            sums=tl.sum(tl.reshape(qk.to(tl.int32),(8,32)),1)
+            tl.store((QK+it*2304+2176).to(tl.pointer_type(tl.int16))+(first//256)*8+tl.arange(0,8),sums.to(tl.int16))
+
+
+@triton.jit
+def _hc_panel_hc_up_tile32_ready(DOWN,WEIGHT,NORM,FP32,Q8,INJECT):
+    _hc_panel_hc_low_up_panel16(DOWN,WEIGHT,NORM,FP32,Q8,INJECT,FP32,
+                         TILE=32,EMIT_Q8=True,EMIT_QK=False,HUNROLL=2,CORE=2,
+                         QFAST=True,OUTLINE=False,DIV=1,PREP=1,MAP=0,TAIL=1,STAGE=0)
+
+
+@triton.jit
+def _hc_ready_hc_up_vector_ready(DOWN,WEIGHT,NORM,FP32,Q8,INJECT):
+    _hc_panel_hc_low_up_panel16(DOWN,WEIGHT,NORM,FP32,Q8,INJECT,FP32,
+                         TILE=32,EMIT_Q8=True,EMIT_QK=False,HUNROLL=1,CORE=14,
+                         QFAST=True,OUTLINE=False,DIV=1,PREP=0,MAP=0,TAIL=1,STAGE=0)
+
+from triton.language import core as _hc_panel_core
+@_hc_panel_core.extern
+def _hc_panel_hc_mma_i8x16(a, b, lane, _semantic=None):
+    i32 = _hc_panel_core.dtype('int32')
+    return _hc_panel_core.extern_elementwise('flagmega_iq4_byteperm', '', [a,b,lane], {(i32,i32,i32): ('flagmega_mma_i8x16',i32)}, is_pure=True, _semantic=_semantic)
+@triton.jit
+def _hc_panel_hc_panel16_load(W, row_first, panel_k, lane, active, CHUNKS:tl.constexpr, V:tl.constexpr):
+    # The packer writes [panel, k_subpanel, lane=kword*16+row, fragment].
+    # The plane-relative offset fits i32; W already carries the i64 expert base.
+    ix = ((row_first // 16) * CHUNKS + panel_k) * (64 * V) + lane * V
+    sub = tl.arange(0,V)
+    payload = tl.load(tl.max_contiguous(tl.multiple_of(W + ix[:,None], (4*V,4*V)) + sub[None,:], (1,V)),
+                      active[:,None], other=0)
+    if V == 2:
+        return tl.split(payload)
+    else:
+        e,o = tl.split(tl.reshape(payload,(256,2,2)))
+        a,c = tl.split(e)
+        b,d = tl.split(o)
+        return a,b,c,d
+
+
+{% endif %}

@@ -1,0 +1,405 @@
+{% if 'hc-nonmoe-ready-norm' not in shared_includes %}
+{% do shared_includes.append('hc-nonmoe-ready-norm') %}
+# Requires production HC bperm/mul/wave-max helpers and hc_panel_inline_arithmetic.bc.
+# Launch grid=(12,2): pid is stream/token, axis 1 owns the 1024-element half.
+# Requires production HC bperm, mul, wave_max and q8_quantize helpers.
+@_flagmega_triton_core.extern
+def _hc_ready_native_rsqrt(x,_semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [x], {(f32,):('llvm.mxc.rsq.f32',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc_ready_norm_vec(p):
+    a = tl.arange(0,256)
+    j = tl.arange(0,4)
+    p=tl.multiple_of(p,16)
+    x=tl.load(tl.max_contiguous(p+tl.multiple_of(4*a[:,None],(4,4))+j[None,:],(1,4)))
+    e,o = tl.split(tl.reshape(x,(256,2,2)))
+    x0,x2 = tl.split(e)
+    x1,x3 = tl.split(o)
+    return x0,x1,x2,x3
+
+@triton.jit
+def _hc_ready_norm_store(p,x0,x1,x2,x3):
+    a = tl.arange(0,256)
+    j = tl.arange(0,4)
+    e = tl.join(x0,x2)
+    o = tl.join(x1,x3)
+    x = tl.reshape(tl.join(e,o),(256,4))
+    p=tl.multiple_of(p,16)
+    tl.store(tl.max_contiguous(p+tl.multiple_of(4*a[:,None],(4,4))+j[None,:],(1,4)),x)
+
+@triton.jit
+def _hc_ready_resids(X,R,P,S,G,I,OFF,MOE:tl.constexpr,VEC:tl.constexpr,ROUTE_UNROLL:tl.constexpr,SPLIT:tl.constexpr=False):
+    pid = tl.program_id(0)%12 if SPLIT else tl.program_id(0)
+    token = pid//4
+    tid = tl.arange(0,256)
+    off = OFF+4*tid
+    acc0 = tl.full((256,),0.,tl.float32)
+    acc1 = tl.full((256,),0.,tl.float32)
+    acc2 = tl.full((256,),0.,tl.float32)
+    acc3 = tl.full((256,),0.,tl.float32)
+    if MOE:
+        for rb in tl.range(0,8,ROUTE_UNROLL,num_stages=1,loop_unroll_factor=1):
+            for rs in tl.static_range(ROUTE_UNROLL):
+                rr = rb+rs
+                pr = tl.load(P+token*8+rr)
+                rp = R+(token*8+rr)*2048
+                if VEC:
+                    a,b,c,d = _hc_ready_norm_vec(rp+OFF)
+                else:
+                    a,b,c,d = tl.load(rp+off),tl.load(rp+off+1),tl.load(rp+off+2),tl.load(rp+off+3)
+                acc0 += a*pr
+                acc1 += b*pr
+                acc2 += c*pr
+                acc3 += d*pr
+        gt = tl.sigmoid(tl.load(G+token))
+    s = S+token*2048
+    x = X+pid*2048
+    if VEC:
+        x0,x1,x2,x3 = _hc_ready_norm_vec(x+OFF)
+        s0,s1,s2,s3 = _hc_ready_norm_vec(s+OFF)
+    else:
+        x0,x1,x2,x3 = tl.load(x+off),tl.load(x+off+1),tl.load(x+off+2),tl.load(x+off+3)
+        s0,s1,s2,s3 = tl.load(s+off),tl.load(s+off+1),tl.load(s+off+2),tl.load(s+off+3)
+    if MOE:
+        s0 = acc0+_flagmega_hc_mul(s0,gt)
+        s1 = acc1+_flagmega_hc_mul(s1,gt)
+        s2 = acc2+_flagmega_hc_mul(s2,gt)
+        s3 = acc3+_flagmega_hc_mul(s3,gt)
+    inject = tl.load(I+pid)
+    return (x0+_flagmega_hc_mul(s0,inject),x1+_flagmega_hc_mul(s1,inject),
+            x2+_flagmega_hc_mul(s2,inject),x3+_flagmega_hc_mul(s3,inject))
+
+@triton.jit
+def _hc_ready_res_store(R,p,a,b,c,d,VEC:tl.constexpr):
+    if VEC:
+        _hc_ready_norm_store(R+p,a,b,c,d)
+    else:
+        off = p+tl.arange(0,256)*4
+        tl.store(R+off,a)
+        tl.store(R+off+1,b)
+        tl.store(R+off+2,c)
+        tl.store(R+off+3,d)
+
+@_flagmega_triton_core.extern
+def _hc_ready_own_norm_rn(a,b,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn',f32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc_ready_own_norm_div(a,b,DIV:tl.constexpr):
+    if DIV==2:
+        return a/b
+    elif DIV==1:
+        return _hc_ready_own_norm_rn(a,b)
+    else:
+        return tl.div_rn(a,b)
+
+@triton.jit
+def _hc_ready_qbyte(x,d,inv,MODE:tl.constexpr,DIV:tl.constexpr=0):
+    if MODE == 0:
+        q = _flagmega_hc_q8_quantize(x,d,0.,True)
+    elif MODE == 1:
+        z = tl.div_rn(x,tl.where(d==0.,1.,d))
+        mag = tl.abs(z)
+        lo = mag.to(tl.int32).to(tl.float32)
+        rounded = lo + ((mag-lo)>=.5).to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(z<0.,-rounded,rounded))
+    elif MODE==3:
+        # Fast estimate; one compensated divide step uses the same rounded
+        # division result at ordinary scales without changing the FP mode.
+        y = tl.abs(x)
+        r = y*inv
+        v = tl.fma(tl.fma(-d,r,y),inv,r)
+        f = v.to(tl.int32).to(tl.float32)
+        rnd = f + ((v-f)>=.5).to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(x<0.,-rnd,rnd))
+    elif MODE==4:
+        z = _hc_ready_own_norm_div(x,tl.where(d==0.,1.,d),DIV)
+        a = tl.abs(z)
+        n = a.to(tl.int32)
+        k = n + (a >= n.to(tl.float32)+.5).to(tl.int32)
+        q = tl.where(d==0.,0,tl.where(z<0.,-k,k))
+    else:
+        # Round to integer with a fast estimate, then correct both adjacent
+        # thresholds. A half-integer has even FP32 significand: RN quotient
+        # lands on it starting half an ULP below the real threshold.
+        y = tl.abs(x)
+        est = (y*inv+.5).to(tl.int32).to(tl.float32)
+        low = tl.maximum(est-.5,.5)
+        high = est+.5
+        lp = (low.to(tl.int32,bitcast=True)-1).to(tl.float32,bitcast=True)
+        hp = (high.to(tl.int32,bitcast=True)-1).to(tl.float32,bitcast=True)
+        lerr = tl.fma(-d,low,y)
+        herr = tl.fma(-d,high,y)
+        lo = (est>=1.) & (lerr < (-.5*d)*(low-lp))
+        hi = herr >= (-.5*d)*(high-hp)
+        rnd = est-lo.to(tl.float32)+hi.to(tl.float32)
+        q = tl.where(d==0.,0.,tl.where(x<0.,-rnd,rnd))
+    return q.to(tl.int8).to(tl.uint8).to(tl.uint32)
+
+@triton.jit
+def _hc_ready_moe_subpair(X,R,P,S,G,I,pid,base,UNROLL:tl.constexpr, VEC:tl.constexpr=False):
+    token=pid//4
+    t=tl.arange(0,256)
+    ix=base+4*t
+    a=tl.full((256,),0.,tl.float32)
+    b=tl.full((256,),0.,tl.float32)
+    for rb in tl.range(0,8,UNROLL,num_stages=1,loop_unroll_factor=1):
+        for rr in tl.static_range(UNROLL):
+            route=rb+rr
+            pr=tl.load(P+token*8+route)
+            rp=R+((token*8+route)*2048+ix)
+            if VEC:
+                va,vb,vc,vd=_hc_ready_norm_vec(R+(token*8+route)*2048+base)
+                a+=va*pr
+                b+=vc*pr
+            else:
+                a+=tl.load(rp)*pr
+                b+=tl.load(rp+2)*pr
+    gt=tl.sigmoid(tl.load(G+token))
+    sv=S+(token*2048+ix)
+    x=X+(pid*2048+ix)
+    inj=tl.load(I+pid)
+    a=tl.load(x)+_flagmega_hc_mul(a+_flagmega_hc_mul(tl.load(sv),gt),inj)
+    b=tl.load(x+2)+_flagmega_hc_mul(b+_flagmega_hc_mul(tl.load(sv+2),gt),inj)
+    return a,b
+
+
+@triton.jit
+def _hc_ready_moe_sub_stage(X,R,P,S,G,I,sm,piece,UNROLL:tl.constexpr):
+    tid=tl.arange(0,256)
+    partial=tl.full((256,),0.,tl.float32)
+    for parity in tl.range(2,num_stages=1,loop_unroll_factor=1):
+        sq0=tl.full((256,),0.,tl.float32)
+        for h in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            a,b=_hc_ready_moe_subpair(X,R,P,S,G,I,tl.program_id(0)%12,h*1024+parity,UNROLL)
+            if h==piece:
+                tl.store(sm+tid+parity*256,a)
+                tl.store(sm+tid+(parity+2)*256,b)
+            sq=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(b,b)
+            if h==0:
+                sq0=sq
+            else:
+                if parity==0:
+                    partial=sq0+sq
+                else:
+                    partial=partial+(sq0+sq)
+    return partial
+
+
+@triton.jit
+def _hc_ready_own_scalar_residual(X,R,P,S,G,I,pid,j):
+    token=pid//4
+    acc=tl.full((256,),0.,tl.float32)
+    for q in tl.range(8,num_stages=1,loop_unroll_factor=1):
+        index=token*8+q
+        pr=tl.load(P+index)
+        route=tl.load(R+(index*2048+j))
+        acc+=route*pr
+    gt=tl.sigmoid(tl.load(G+token))
+    xt=tl.load(X+(pid*2048+j))
+    incoming=tl.load(S+(token*2048+j))
+    inject=tl.load(I+pid)
+    return xt+_flagmega_hc_mul(acc+_flagmega_hc_mul(incoming,gt),inject)
+
+@triton.jit
+def _hc_ready_own_hc_norm(X,W,R,P,S,G,I,OUT,PREP,Y,EPS:tl.constexpr,MOE:tl.constexpr,SPLITS:tl.constexpr,PAIR:tl.constexpr,HALF_UNROLL:tl.constexpr=1,ROUTE_U:tl.constexpr=1, EP:tl.constexpr=0,DIV:tl.constexpr=0,PAR:tl.constexpr=0,VEC:tl.constexpr=False):
+    tid=tl.arange(0,256)
+    if PAR>=4:
+        pid=tl.program_id(0)
+        piece=tl.program_id(1)
+    else:
+        pid=tl.program_id(0)%12
+        piece=tl.program_id(0)//12
+    token=pid//4
+    stream=pid%4
+    layout:tl.constexpr=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    LENGTH:tl.constexpr=2048//SPLITS
+    tile=tle.gpu.alloc((LENGTH,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+    sm=tle.gpu.local_ptr(tile,(tl.full((),0,tl.int32),))
+    part=piece*LENGTH
+    ss=tl.full((256,),0.,tl.float32)
+    if PAR==3 or PAR==4:
+        ev=tl.full((256,),0.,tl.float32)
+        od=tl.full((256,),0.,tl.float32)
+        for owned in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            h=piece^owned
+            a,b,c,d=_hc2_resids(X,R,P,S,G,I,h*1024,True,False,8,True)
+            if owned==0:
+                tl.store(sm+tid,a)
+                tl.store(sm+(256+tid),b)
+                tl.store(sm+(512+tid),c)
+                tl.store(sm+(768+tid),d)
+            e=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(c,c)
+            o=_flagmega_hc_mul(b,b)+_flagmega_hc_mul(d,d)
+            if owned==0:
+                ev=e
+                od=o
+            else:
+                ev=ev+e
+                od=od+o
+        ratio=_hc_ready_native_rsqrt(tl.sum(ev+od,0)*.00048828125+EPS)
+        tl.debug_barrier()
+        a=tl.load(sm+tid)
+        b=tl.load(sm+(256+tid))
+        c=tl.load(sm+(512+tid))
+        d=tl.load(sm+(768+tid))
+        _hc2_res_store(Y,pid*2048+piece*1024,a,b,c,d,False)
+        pack=PREP+token*8704
+        _hc2_q4(a,b,c,d,ratio,W+stream*2048,OUT+pid*2048,(pack+stream*2048).to(tl.pointer_type(tl.uint32)),(pack+8192+stream*128).to(tl.pointer_type(tl.float16)),piece,False,4)
+        return
+    elif PAR==2:
+        sd=tle.gpu.alloc((2048,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+        sqptr=tle.gpu.local_ptr(sd,(tl.full((),0,tl.int32),))
+        for c in tl.range(8,num_stages=1,loop_unroll_factor=HALF_UNROLL):
+            j=(c>>2)*1024+4*tid+(c&3)
+            x=_hc_ready_own_scalar_residual(X,R,P,S,G,I,pid,j)
+            off=j-part
+            tl.store(sm+off,x,(off>=0)&(off<LENGTH))
+            tl.store(sqptr+(c*256+tid),_flagmega_hc_mul(x,x))
+        e0=tl.load(sqptr+tid)+tl.load(sqptr+tid+512)
+        o0=tl.load(sqptr+tid+256)+tl.load(sqptr+tid+768)
+        e1=tl.load(sqptr+tid+1024)+tl.load(sqptr+tid+1536)
+        o1=tl.load(sqptr+tid+1280)+tl.load(sqptr+tid+1792)
+        ss=(e0+e1)+(o0+o1)
+    elif PAR==1 or PAR==5:
+        ss=tl.full((256,),0.,tl.float32)
+        pair0=tl.full((256,),0.,tl.float32)
+        for it in tl.range(4,num_stages=1,loop_unroll_factor=HALF_UNROLL):
+            parity=it>>1
+            h=it&1
+            a,b=_hc_ready_moe_subpair(X,R,P,S,G,I,pid,h*1024+parity,ROUTE_U)
+            if h==piece//(SPLITS//2):
+                j=(tid%(LENGTH//4))*4+parity
+                if SPLITS==2:
+                    tl.store(sm+j,a)
+                    tl.store(sm+j+2,b)
+                else:
+                    mask=(tid>>7)==(piece&1)
+                    tl.store(sm+j,a,mask)
+                    tl.store(sm+j+2,b,mask)
+            sq=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(b,b)
+            r=pair0+sq
+            ss=tl.where(h!=0,tl.where(parity==0,r,ss+r),ss)
+            pair0=sq
+    elif PAIR:
+        ss=tl.full((256,),0.,tl.float32)
+        for parity in tl.range(2,num_stages=1,loop_unroll_factor=1):
+            sq0=tl.full((256,),0.,tl.float32)
+            for h in tl.range(2,num_stages=1,loop_unroll_factor=HALF_UNROLL):
+                a,b=_hc_ready_moe_subpair(X,R,P,S,G,I,pid,h*1024+parity,ROUTE_U)
+                if h==piece//(SPLITS//2):
+                    j=(tid%(LENGTH//4))*4+parity
+                    mask=tl.full((256,),True,tl.int1) if SPLITS==2 else (tid>>7)==(piece&1)
+                    tl.store(sm+j,a,mask)
+                    tl.store(sm+j+2,b,mask)
+                sq=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(b,b)
+                if h==0:
+                    sq0=sq
+                else:
+                    if parity==0:
+                        ss=sq0+sq
+                    else:
+                        ss=ss+(sq0+sq)
+    else:
+        ev=tl.full((256,),0.,tl.float32)
+        od=tl.full((256,),0.,tl.float32)
+        ss=tl.full((256,),0.,tl.float32)
+        for h in tl.range(2,num_stages=1,loop_unroll_factor=HALF_UNROLL):
+            a,b,c,d=_hc_ready_resids(X,R,P,S,G,I,h*1024,MOE,VEC,ROUTE_U,False)
+            j=h*1024+tid*4-part
+            mask=(j>=0)&(j<LENGTH)
+            if SPLITS==1:
+                tl.store(sm+j,a);tl.store(sm+j+1,b)
+                tl.store(sm+j+2,c);tl.store(sm+j+3,d)
+            else:
+                tl.store(sm+j,a,mask);tl.store(sm+j+1,b,mask)
+                tl.store(sm+j+2,c,mask);tl.store(sm+j+3,d,mask)
+            ve=_flagmega_hc_mul(a,a)+_flagmega_hc_mul(c,c)
+            vo=_flagmega_hc_mul(b,b)+_flagmega_hc_mul(d,d)
+            if h==0:
+                ev,od=ve,vo
+            else:
+                ss=(ev+ve)+(od+vo)
+    ratio=_hc_ready_native_rsqrt(tl.sum(ss,0)*.00048828125+EPS)
+    tl.debug_barrier()
+    if EP==3:
+        ii=tl.arange(0,256)
+        for h in tl.range(LENGTH//1024,num_stages=1,loop_unroll_factor=1):
+            j=part+1024*h
+            i=1024*h+ii*4
+            a,b,c,d=tl.load(sm+i),tl.load(sm+i+1),tl.load(sm+i+2),tl.load(sm+i+3)
+            _hc_ready_norm_store(Y+pid*2048+j,a,b,c,d)
+            w0,w1,w2,w3=_hc_ready_norm_vec(W+stream*2048+j)
+            a=(a*ratio)*w0;b=(b*ratio)*w1;c=(c*ratio)*w2;d=(d*ratio)*w3
+            _hc_ready_norm_store(OUT+pid*2048+j,a,b,c,d)
+            am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(tl.abs(a),tl.abs(b)),tl.maximum(tl.abs(c),tl.abs(d))),ii&63,3)
+            d8=_hc_ready_own_norm_div(am,127.,DIV)
+            q0=_hc_ready_qbyte(a,d8,0.,4,DIV);q1=_hc_ready_qbyte(b,d8,0.,4,DIV);q2=_hc_ready_qbyte(c,d8,0.,4,DIV);q3=_hc_ready_qbyte(d,d8,0.,4,DIV)
+            dst=PREP+token*8704
+            tl.store((dst+stream*2048).to(tl.pointer_type(tl.uint32))+(j>>2)+ii,q0|(q1<<8)|(q2<<16)|(q3<<24))
+            tl.store((dst+8192+stream*128).to(tl.pointer_type(tl.float16))+(j>>5)+(ii>>3),d8.to(tl.float16),(ii&7)==0)
+    elif EP==1:
+        ii=tl.arange(0,LENGTH//4)
+        j=part+4*ii
+        n0=tl.load(sm+ii*4);n1=tl.load(sm+ii*4+1);n2=tl.load(sm+ii*4+2);n3=tl.load(sm+ii*4+3)
+        yp=Y+(pid*2048+j)
+        tl.store(yp,n0);tl.store(yp+1,n1);tl.store(yp+2,n2);tl.store(yp+3,n3)
+        wp=W+(stream*2048+j)
+        n0=(n0*ratio)*tl.load(wp);n1=(n1*ratio)*tl.load(wp+1);n2=(n2*ratio)*tl.load(wp+2);n3=(n3*ratio)*tl.load(wp+3)
+        oo=OUT+(pid*2048+j)
+        tl.store(oo,n0);tl.store(oo+1,n1);tl.store(oo+2,n2);tl.store(oo+3,n3)
+        am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(tl.abs(n0),tl.abs(n1)),tl.maximum(tl.abs(n2),tl.abs(n3))),ii&63,3)
+        d=_hc_ready_own_norm_div(am,127.,DIV)
+        c0=_hc_ready_qbyte(n0,d,0.,4,DIV);c1=_hc_ready_qbyte(n1,d,0.,4,DIV);c2=_hc_ready_qbyte(n2,d,0.,4,DIV);c3=_hc_ready_qbyte(n3,d,0.,4,DIV)
+        dst=PREP+token*8704
+        tl.store((dst+stream*2048).to(tl.pointer_type(tl.uint32))+(j>>2),c0|(c1<<8)|(c2<<16)|(c3<<24))
+        tl.store((dst+8192+stream*128).to(tl.pointer_type(tl.float16))+(j>>5),d.to(tl.float16),(ii&7)==0)
+    elif EP==2:
+        ii=tl.arange(0,LENGTH//4)
+        j=part+4*ii
+        nmax=tl.full((LENGTH//4,),0.,tl.float32)
+        for c in tl.range(4,num_stages=1,loop_unroll_factor=1):
+            x=tl.load(sm+4*ii+c)
+            tl.store(Y+(pid*2048+j)+c,x)
+            n=(x*ratio)*tl.load(W+(stream*2048+j)+c)
+            tl.store(OUT+(pid*2048+j)+c,n)
+            tl.store(sm+4*ii+c,n)
+            nmax=tl.maximum(nmax,tl.abs(n))
+        d=_hc_ready_own_norm_div(_flagmega_hc_wave_max(nmax,ii&63,3),127.,DIV)
+        dst=PREP+token*8704
+        packed=tl.full((LENGTH//4,),0,tl.uint32)
+        for c in tl.range(4,num_stages=1,loop_unroll_factor=1):
+            n=tl.load(sm+4*ii+c)
+            packed|=_hc_ready_qbyte(n,d,0.,4,DIV)<<(8*c)
+        tl.store((dst+stream*2048).to(tl.pointer_type(tl.uint32))+(j>>2),packed)
+        tl.store((dst+8192+stream*128).to(tl.pointer_type(tl.float16))+(j>>5),d.to(tl.float16),(ii&7)==0)
+    else:
+        for step in tl.range(LENGTH//256,num_stages=1,loop_unroll_factor=1):
+            i=step*256+tid
+            j=part+i
+            x=tl.load(sm+i)
+            w=tl.load(W+(stream*2048+j))
+            tl.store(Y+(pid*2048+j),x)
+            n=(x*ratio)*w
+            tl.store(OUT+(pid*2048+j),n)
+            amax=_flagmega_hc_wave_max(tl.abs(n),tid&63,5)
+            d=_hc_ready_own_norm_div(amax,127.,DIV)
+            q=_hc_ready_qbyte(n,d,0.,4,DIV)
+            dest=PREP.to(tl.pointer_type(tl.uint8))+token*8704
+            tl.store(dest+(stream*2048+j),q.to(tl.uint8))
+            tl.store((dest+8192+stream*128).to(tl.pointer_type(tl.float16))+(j>>5),d.to(tl.float16),(tid&31)==0)
+
+
+@triton.jit
+def _hc_ready_own_hc_moe_norm_ready(X,W,R,P,S,G,I,OUT,PREP,Y):
+    _hc_ready_own_hc_norm(X,W,R,P,S,G,I,OUT,PREP,Y,1e-6,True,2,True,2,1,1,1,5)
+
+
+@triton.jit
+def _hc_ready_hc_norm_nonmoe_ready(X,W,S,I,OUT,PREP,Y):
+    _hc_ready_own_hc_norm(X,W,S,S,S,S,I,OUT,PREP,Y,1e-6,False,2,False,2,1,3,1,8,True)
+
+{% endif %}

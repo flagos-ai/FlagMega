@@ -1,0 +1,114 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_up_collapse_prepare_batch/ordinary platform=generic
+{% include 'kernels/_shared/_owned_hc.py.jinja' %}
+{% import 'kernels/_shared/_owned_hc.py.jinja' as hc with context %}
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_up_collapse_prepare_batch" and call.variant == 'ordinary' %}
+{% set a, o, w = call.leaf, call.operands, call.metax_soa_weights.weight.planes %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    weight = ({{ o.weight }}).to(tl.pointer_type(tl.uint8))
+    token = pid // {{ a.tiles }}
+    first = pid % {{ a.tiles }} * {{ a.tile }}
+    x = ({{ o.x }}).to(tl.pointer_type(tl.uint8)) + token * 288
+{% if (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% set needs_quant = 'q8_0_f16_scale' in a.modes or 'q8_k_signed_max_f32_scale' in a.modes %}
+    tid = tl.arange(0, 256)
+    layout: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    # Q8_K: load 64 quant words, an fp32 scale and (for Q5_K) four
+    # packed sum pairs once per CTA, before iterating panels and streams.
+    activation = tle.gpu.alloc((128,), tl.uint32, layout=layout, nv_mma_shared_layout=False)
+{% if a.encoding == 'Q5_K' %}
+    live_word = (tid < 65) | ((tid >= 68) & (tid < 72))
+{% else %}
+    live_word = tid < 65
+{% endif %}
+    xwords = tl.load(x.to(tl.pointer_type(tl.uint32)) + tid, live_word, other=0)
+    tl.store(tle.gpu.local_ptr(activation, (tid & 127,), (256,)), xwords, live_word)
+    tl.debug_barrier()
+{% if needs_quant %}
+    tile = tle.gpu.alloc(({{ a.tile }},), tl.float32, layout=layout, nv_mma_shared_layout=False)
+{% endif %}
+{% if a.tile == 256 %}
+    for panel in tl.range(0, 256, 32, num_stages=1, loop_unroll_factor=1):
+{% else %}
+    panel = 0
+{% endif %}
+{% filter indent(4 if a.tile == 256 else 0, true) %}
+    panel_row = panel + (tid >> 3)
+{{ hc.up_cached(o.norm, a.encoding == 'Q6_K', w.ql.offset, w.qh.offset,
+                w.sc.offset if a.encoding == 'Q6_K' else w.hdr.offset,
+                w.d.offset if a.encoding == 'Q6_K' else 0) }}
+{% if needs_quant %}
+    tl.store(tle.gpu.local_ptr(tile, (panel_row,), (256,)), value, (tid & 7) == 0)
+{% else %}
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 else o['result_' ~ loop.index0] %}
+    tl.store({{ output }} + token * 2048 + first + panel_row,
+             {{ 'value' if mode == 'none' else 'value.to(tl.bfloat16).to(tl.float32)' }}, (tid & 7) == 0)
+{% endfor %}
+{% endif %}
+{% endfilter %}
+{% if needs_quant %}
+    tl.debug_barrier()
+    collapsed = tl.load(tle.gpu.local_ptr(tile, (tid % {{ a.tile }},), (256,)), tid < {{ a.tile }}, other=0.)
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 else o['result_' ~ loop.index0] %}
+{% set packed = loop.index0 in a.compact_fields | default(()) %}
+{% if mode in ('none', 'round_bf16') %}
+    tl.store({{ output }} + token * 2048 + first + tid,
+             {{ 'collapsed' if mode == 'none' else 'collapsed.to(tl.bfloat16).to(tl.float32)' }}, tid < {{ a.tile }})
+{% elif mode == 'q8_0_f16_scale' %}
+    _flagmega_hc_store_q8_panel(collapsed, {{ output }}, token, first, tid, {{ a.tile }}, {{ packed }},
+                                {{ packed and a.compact_q8_cuda_round | default(false) }})
+{% else %}
+    _flagmega_hc_store_q8k_panel(collapsed, {{ output }}, token, first, 2048, {{ packed }}, False)
+{% endif %}
+{% endfor %}
+{% endif %}
+{% else %}
+    i = tl.arange(0, 32)
+{% if a.tile == 256 %}
+    linear: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    tile = tle.gpu.alloc((256,), tl.float32, layout=linear, nv_mma_shared_layout=False)
+    for panel in tl.range(0, 256, 32, num_stages=1, loop_unroll_factor=1):
+{% else %}
+    panel = 0
+{% endif %}
+{% filter indent(4 if a.tile == 256 else 0, true) %}
+    start = first + panel
+    mixed = tl.full((32,), 0., tl.float32)
+    for stream in tl.range(4, num_stages=1, loop_unroll_factor=1):
+        row = stream * 2048 + start
+        gate = _flagmega_owned_hc_qk(x, weight, row, 256, 8192, {{ 14 if a.encoding == 'Q6_K' else 13 }},
+                                     {{ w.ql.offset }}, {{ w.qh.offset }}, {{ w.sc.offset if a.encoding == 'Q6_K' else w.hdr.offset }},
+                                     {{ w.d.offset if a.encoding == 'Q6_K' else 0 }})
+        norm = tl.load({{ o.norm }} + token * 8192 + row + i)
+        selected = libdevice.mul_rn(norm, tl.sigmoid(gate))
+        mixed = tl.where(stream == 0, selected, mixed + selected)
+{% endfilter %}
+{% if a.tile == 256 %}
+        tl.store(tle.gpu.local_ptr(tile, (panel + i,), (32,)), mixed * .25)
+    tl.debug_barrier()
+    lane = tl.arange(0, 256)
+    collapsed = tl.load(tle.gpu.local_ptr(tile, (lane,), (256,)))
+{% else %}
+    lane = i
+    collapsed = mixed * .25
+{% endif %}
+{% for mode in a.modes %}
+{% set output = o.result if a.modes | length == 1 else o['result_' ~ loop.index0] %}
+{% if mode in ('none', 'round_bf16') %}
+    value = {{ 'collapsed' if mode == 'none' else 'collapsed.to(tl.bfloat16).to(tl.float32)' }}
+    tl.store({{ output }} + token * 2048 + first + lane, value)
+{% else %}
+{% set group = 32 if mode == 'q8_0_f16_scale' else 256 %}
+{% set packed = loop.index0 in a.compact_fields | default(()) %}
+    _flagmega_store_prepared(collapsed, {{ output }}, token, first, 2048, {{ a.tile }}, {{ group }}, {{ packed }},
+                              {{ packed and group == 32 and a.compact_q8_cuda_round | default(false) }})
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endfor %}

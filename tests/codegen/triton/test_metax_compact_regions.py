@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from flagmega.codegen.triton.metax_compact_regions import FLAG, KEY, _only_edge
-from flagmega.codegen.triton.metax_sparse_owner import verify_sparse_sources
+from flagmega.codegen.triton.programs.metax_compact_regions import FLAG, KEY, _only_edge
+from flagmega.codegen.triton.programs.metax_sparse_owner import verify_sparse_sources
 from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.ir import load_module, verify_buffer_plan

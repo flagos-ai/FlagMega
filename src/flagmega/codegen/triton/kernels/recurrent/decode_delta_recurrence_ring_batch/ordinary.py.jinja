@@ -1,0 +1,234 @@
+{# Copyright 2026 FlagOS Contributors
+   SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_delta_recurrence_ring_batch/ordinary platform=generic
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% set wave_delta = (codegen_backend | default('triton'), platform | default(none), target_architecture | default(none)) == ('triton-tle', 'metax', 'c550') %}
+{% if wave_delta and render_calls | selectattr('family', 'equalto', 'decode_delta_recurrence_ring_batch') | list and 'metax-delta-wave' not in shared_includes %}
+{% do shared_includes.append('metax-delta-wave') %}
+from triton.language import core as _flagmega_triton_core
+
+@_flagmega_triton_core.extern
+def _flagmega_delta_wave_sum(x, lane, _semantic=None):
+    f32 = _flagmega_triton_core.dtype('fp32')
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise('flagmega_iq4_byteperm', '', [x, lane],
+        {(f32, i32): ('flagmega_wave64_sum_desc', f32)}, is_pure=True, _semantic=_semantic)
+
+@_flagmega_triton_core.extern
+def _flagmega_delta_bperm(src_lane, bits, _semantic=None):
+    i32 = _flagmega_triton_core.dtype('int32')
+    return _flagmega_triton_core.extern_elementwise('flagmega_iq4_byteperm', '', [src_lane, bits],
+        {(i32, i32): ('flagmega_bperm', i32)}, is_pure=True, _semantic=_semantic)
+@_flagmega_triton_core.extern
+def _decode_pipeline_g1_div(a,b,_semantic=None):
+    f32=_flagmega_triton_core.dtype('fp32')
+    return _flagmega_triton_core.extern_elementwise('', '', [a,b], {(f32,f32):('flagmega_hc_div_rn', f32)}, is_pure=True, _semantic=_semantic)
+
+@triton.jit
+def _decode_compact_delta_exact_4(prod, lane, lanes:tl.constexpr=256):
+    inner = tl.sum(tl.reshape(prod, (lanes, 2, 2)), 2)
+    even, odd = tl.split(inner)
+    for shift in tl.static_range(5):
+        peer = lane ^ (16 >> shift)
+        even += _flagmega_delta_bperm(peer, even.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        odd += _flagmega_delta_bperm(peer, odd.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+    return even + odd
+
+{% endif %}
+{% for call in render_calls if call.family == "decode_delta_recurrence_ring_batch" and call.variant == "ordinary" %}
+{% set a = call.leaf %}
+{% set o = call.operands %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    layer = {{ o.layer if o.layer_scalar is defined else 'tl.load(' ~ o.layer ~ ')' }}
+    base_slot = tl.load({{ o.committed_slot }})
+{% if wave_delta and a.head_half_rows | default(false) and a.block == 128 and a.width == 128 and a.rows == 3 %}
+{% if call.metax_grouped_moe_g1_stream | default(false) %}
+    tiles: tl.constexpr = {{ a.tiles // 4 }}
+    head = pid // tiles
+{% set nw = 4 %}
+    # Each half-wave owns adjacent 4-float fragments from complete V rows.
+    tid = tl.arange(0, {{ nw * 64 }})
+    lane = tid & 63
+    j = (pid % tiles) * 16 + tid // 32
+    i = tl.multiple_of(4 * (lane & 31), 4)
+    col = tl.max_contiguous(i[:, None] + tl.arange(0, 4)[None, :], (1, 4))
+    hk = head % {{ a.heads_qk }}
+{% set index_type = 'int32' if a.slots * a.layers * a.heads_v * a.width * a.width <= 2147483648 else 'int64' %}
+    base = ((layer.to(tl.{{ index_type }}) * {{ a.heads_v }} + head) * 128 + j) * 128
+    active = (layer >= 0) & (layer < {{ a.layers }})
+    stride: tl.constexpr = {{ a.layers * a.heads_v * a.width * a.width }}
+    local = base[:, None] + col
+    start_slot = (base_slot & {{ a.slots - 1 }}).to(tl.{{ index_type }})
+    src = ({{ o.state }}) + (local + start_slot * stride)
+{% for r in range(16 // (nw*2)) %}
+    s{{ r }} = tl.load(src{% if r %} + {{r*nw*256}}{% endif %}, active, other=0., cache_modifier='.cg')
+{% endfor %}
+    dt_bias = tl.load({{ o.dt }} + head)
+    decay_weight = tl.load({{ o.a }} + head)
+    slot = (base_slot + 1) & {{ a.slots - 1 }}
+    # Each wave computes four reusable gate values in its lanes. The linked
+    # bperm helper takes a lane index (not a byte address), so no LDS is needed.
+    g = lane & 3
+    ba = ({{ o.beta_alpha }}) + g * {{ 2 * a.heads_v }} + head
+    beta_rows = {{ '_decode_pipeline_g1_div' if call.metax_grouped_moe_g1_fusion | default(false) else 'tl.div_rn' }}(1., 1. + tl.exp(-tl.load(ba, g < {{ a.rows }}, other=0.)))
+    dt = tl.load(ba + {{ a.heads_v }}, g < {{ a.rows }}, other=0.) + dt_bias
+    decay_rows = tl.exp(decay_weight * tl.where(dt > 20., dt, tl.log(1. + tl.exp(dt))))
+    for row in tl.static_range(3):
+        beta = _flagmega_delta_bperm(tl.full(({{ nw * 64 }},), 1, tl.int32) * row, beta_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        decay = _flagmega_delta_bperm(tl.full(({{ nw * 64 }},), 1, tl.int32) * row, decay_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        qbase = ({{ o.qk }}) + (row * {{ 2 * a.heads_qk }} + hk) * 128 + col
+        k = tl.load(qbase + {{ a.heads_qk * 128 }})
+        q = tl.load(qbase)
+        vbase = (row * {{ 2 * a.heads_qk + a.heads_v }} + {{ 2 * a.heads_qk }} + head) * 128
+        dst = ({{ o.state }}) + (local + slot.to(tl.{{ index_type }}) * stride)
+        dest = (row * {{ a.heads_v }} + head) * 128 + j
+{% for r in range(16 // (nw*2)) %}
+        v{{ r }} = tl.load({{ o['values'] }} + vbase + j{% if r %} + {{r*nw*2}}{% endif %})
+        s{{ r }} = s{{ r }} * decay[:, None]
+        rec{{ r }} = _decode_compact_delta_exact_4(s{{ r }} * k, lane, {{ nw*64 }})
+        update{{ r }} = (v{{ r }} - rec{{ r }}) * beta
+        s{{ r }} = tl.fma(update{{ r }}[:, None], k, s{{ r }})
+        tl.store(dst{% if r %} + {{r*nw*256}}{% endif %}, s{{ r }}, active, cache_modifier='.cs')
+        out{{ r }} = _decode_compact_delta_exact_4(s{{ r }} * q, lane, {{ nw*64 }})
+        tl.store({{ o.result_0 }} + dest{% if r %} + {{r*nw*2}}{% endif %}, out{{ r }} * {{ 1.0 / (128 ** 0.5) }}, (lane & 31) == 0)
+{% endfor %}
+        slot = (slot + 1) & 3
+{% else %}
+    tiles: tl.constexpr = {{ a.tiles // 4 }}
+    head = pid // tiles
+    # Eight half-waves own two state rows each and share q/k between them.
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    j = (pid % tiles) * 16 + tid // 32
+    i = tl.multiple_of(4 * (lane & 31), 4)
+    col = tl.max_contiguous(i[:, None] + tl.arange(0, 4)[None, :], (1, 4))
+    hk = head % {{ a.heads_qk }}
+{% set index_type = 'int32' if a.slots * a.layers * a.heads_v * a.width * a.width <= 2147483648 else 'int64' %}
+    base = ((layer.to(tl.{{ index_type }}) * {{ a.heads_v }} + head) * 128 + j) * 128
+    active = (layer >= 0) & (layer < {{ a.layers }})
+    stride: tl.constexpr = {{ a.layers * a.heads_v * a.width * a.width }}
+    local = base[:, None] + col
+    start_slot = (base_slot % {{ a.slots }}).to(tl.{{ index_type }})
+    src = ({{ o.state }}) + (local + start_slot * stride)
+    s = tl.load(src, active, other=0.)
+    s1 = tl.load(src + 1024, active, other=0.)
+    dt_bias = tl.load({{ o.dt }} + head)
+    decay_weight = tl.load({{ o.a }} + head)
+    slot = (base_slot + 1) % {{ a.slots }}
+    # Each wave computes four reusable gate values in its lanes. The linked
+    # bperm helper takes a lane index (not a byte address), so no LDS is needed.
+    g = lane & 3
+    ba = ({{ o.beta_alpha }}) + g * {{ 2 * a.heads_v }} + head
+    beta_rows = {{ '_decode_pipeline_g1_div' if call.metax_grouped_moe_g1_fusion | default(false) else 'tl.div_rn' }}(1., 1. + tl.exp(-tl.load(ba, g < {{ a.rows }}, other=0.)))
+    dt = tl.load(ba + {{ a.heads_v }}, g < {{ a.rows }}, other=0.) + dt_bias
+    decay_rows = tl.exp(decay_weight * tl.where(dt > 20., dt, tl.log(1. + tl.exp(dt))))
+    for row in {% if call.metax_grouped_moe_g1_fusion | default(false) %}tl.static_range(3){% else %}tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1){% endif %}:
+        beta = _flagmega_delta_bperm(tl.full((256,), 1, tl.int32) * row, beta_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        decay = _flagmega_delta_bperm(tl.full((256,), 1, tl.int32) * row, decay_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        qbase = ({{ o.qk }}) + (row * {{ 2 * a.heads_qk }} + hk) * 128 + col
+        k = tl.load(qbase + {{ a.heads_qk * 128 }})
+        q = tl.load(qbase)
+        vbase = (row * {{ 2 * a.heads_qk + a.heads_v }} + {{ 2 * a.heads_qk }} + head) * 128
+        dst = ({{ o.state }}) + (local + slot.to(tl.{{ index_type }}) * stride)
+        dest = (row * {{ a.heads_v }} + head) * 128 + j
+        v = tl.load({{ o['values'] }} + vbase + j)
+        s = s * decay[:, None]
+        rec = _decode_compact_delta_exact_4(s * k, lane)
+        update = (v - rec) * beta
+        s = tl.fma(update[:, None], k, s)
+        tl.store(dst, s, active)
+        out = _decode_compact_delta_exact_4(s * q, lane)
+        tl.store({{ o.result_0 }} + dest, out * {{ 1.0 / (128 ** 0.5) }}, (lane & 31) == 0)
+        v1 = tl.load({{ o['values'] }} + vbase + j + 8)
+        s1 = s1 * decay[:, None]
+        rec1 = _decode_compact_delta_exact_4(s1 * k, lane)
+        update1 = (v1 - rec1) * beta
+        s1 = tl.fma(update1[:, None], k, s1)
+        tl.store(dst + 1024, s1, active)
+        out1 = _decode_compact_delta_exact_4(s1 * q, lane)
+        tl.store({{ o.result_0 }} + dest + 8, out1 * {{ 1.0 / (128 ** 0.5) }}, (lane & 31) == 0)
+        slot = tl.where(slot == {{ a.slots - 1 }}, 0, slot + 1)
+{% endif %}
+{% elif wave_delta and a.block == 128 and a.width == 128 and a.rows in (1, 2, 3, 4) %}
+    head = pid // {{ a.tiles }}
+    # Keep one state row per wave: adjacent FP32 pair first, then wave64.
+    tid = tl.arange(0, 256)
+    lane = tid & 63
+    j = (pid % {{ a.tiles }}) * 4 + tid // 64
+    i = tl.multiple_of(2 * lane, 2)
+    col = tl.max_contiguous(i[:, None] + tl.arange(0, 2)[None, :], (1, 2))
+    hk = head % {{ a.heads_qk }}
+{% set index_type = 'int32' if a.slots * a.layers * a.heads_v * a.width * a.width <= 2147483648 else 'int64' %}
+    base = ((layer.to(tl.{{ index_type }}) * {{ a.heads_v }} + head) * 128 + j) * 128
+    active = (layer >= 0) & (layer < {{ a.layers }})
+    stride: tl.constexpr = {{ a.layers * a.heads_v * a.width * a.width }}
+    local = base[:, None] + col
+    start_slot = (base_slot % {{ a.slots }}).to(tl.{{ index_type }})
+    src = ({{ o.state }}) + (local + start_slot * stride)
+    s = tl.load(src, active, other=0.)
+    dt_bias = tl.load({{ o.dt }} + head)
+    decay_weight = tl.load({{ o.a }} + head)
+    slot = (base_slot + 1) % {{ a.slots }}
+    # Each wave computes four reusable gate values in its lanes. The linked
+    # bperm helper takes a lane index (not a byte address), so no LDS is needed.
+    g = lane & 3
+    ba = ({{ o.beta_alpha }}) + g * {{ 2 * a.heads_v }} + head
+    beta_rows = {{ '_decode_pipeline_g1_div' if call.metax_grouped_moe_g1_fusion | default(false) else 'tl.div_rn' }}(1., 1. + tl.exp(-tl.load(ba, g < {{ a.rows }}, other=0.)))
+    dt = tl.load(ba + {{ a.heads_v }}, g < {{ a.rows }}, other=0.) + dt_bias
+    decay_rows = tl.exp(decay_weight * tl.where(dt > 20., dt, tl.log(1. + tl.exp(dt))))
+    for row in {% if call.metax_grouped_moe_g1_fusion | default(false) %}tl.static_range(3){% else %}tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1){% endif %}:
+        beta = _flagmega_delta_bperm(tl.full((256,), 1, tl.int32) * row, beta_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        decay = _flagmega_delta_bperm(tl.full((256,), 1, tl.int32) * row, decay_rows.to(tl.int32, bitcast=True)).to(tl.float32, bitcast=True)
+        qbase = ({{ o.qk }}) + (row * {{ 2 * a.heads_qk }} + hk) * 128 + col
+        k = tl.load(qbase + {{ a.heads_qk * 128 }})
+        q = tl.load(qbase)
+        vbase = (row * {{ 2 * a.heads_qk + a.heads_v }} + {{ 2 * a.heads_qk }} + head) * 128
+        dst = ({{ o.state }}) + (local + slot.to(tl.{{ index_type }}) * stride)
+        dest = (row * {{ a.heads_v }} + head) * 128 + j
+        v = tl.load({{ o['values'] }} + vbase + j)
+        s = s * decay[:, None]
+        rec = _flagmega_delta_wave_sum(tl.sum(s * k, 1), lane)
+        update = (v - rec) * beta
+        s = tl.fma(update[:, None], k, s)
+        tl.store(dst, s, active)
+        out = _flagmega_delta_wave_sum(tl.sum(s * q, 1), lane)
+        tl.store({{ o.result_0 }} + dest, out * {{ 1.0 / (128 ** 0.5) }}, lane == 0)
+        slot = tl.where(slot == {{ a.slots - 1 }}, 0, slot + 1)
+{% else %}
+    head = pid // {{ a.tiles }}
+    j = (pid % {{ a.tiles }}) * 4 + tl.arange(0, 4)
+    i = tl.arange(0, {{ a.block }})
+    hk = head % {{ a.heads_qk }}
+    base = ((layer.to(tl.int64) * {{ a.heads_v }} + head) * {{ a.width }} + j[:, None]) * {{ a.width }} + i[None, :]
+    mask = (layer >= 0) & (layer < {{ a.layers }}) & (j[:, None] < {{ a.width }}) & (i[None, :] < {{ a.width }})
+    stride: tl.constexpr = {{ a.layers * a.heads_v * a.width * a.width }}
+    src = base + (base_slot % {{ a.slots }}).to(tl.int64) * stride
+    s = tl.load({{ o.state }} + src, mask, other=0.)
+    dt_bias = tl.load({{ o.dt }} + head)
+    decay_weight = tl.load({{ o.a }} + head)
+    for row in tl.range({{ a.rows }}, num_stages=1, loop_unroll_factor=1):
+        next_slot = (base_slot + row + 1) % {{ a.slots }}
+        dst = base + next_slot.to(tl.int64) * stride
+        ba = row * {{ 2 * a.heads_v }} + head
+        beta = tl.div_rn(1., 1. + tl.exp(-tl.load({{ o.beta_alpha }} + ba)))
+        dt = tl.load({{ o.beta_alpha }} + ba + {{ a.heads_v }}) + dt_bias
+        decay = tl.exp(decay_weight * tl.where(dt > 20., dt, tl.log(1. + tl.exp(dt))))
+        qbase = (row * {{ 2 * a.heads_qk }} + hk) * {{ a.width }} + i
+        q = tl.load({{ o.qk }} + qbase, i < {{ a.width }}, other=0.)
+        k = tl.load({{ o.qk }} + qbase + {{ a.heads_qk * a.width }}, i < {{ a.width }}, other=0.)
+        vbase = (row * {{ 2 * a.heads_qk + a.heads_v }} + {{ 2 * a.heads_qk }} + head) * {{ a.width }}
+        v = tl.load({{ o['values'] }} + vbase + j, j < {{ a.width }}, other=0.)
+        s = s * decay
+        rec = tl.sum(s * k[None, :], 1)
+        s = s + ((v - rec) * beta)[:, None] * k[None, :]
+        # Any prefix length may be committed by the later global verifier;
+        # publish each candidate slot, but carry the matrix in registers.
+        tl.store({{ o.state }} + dst, s, mask)
+        dest = (row * {{ a.heads_v }} + head) * {{ a.width }} + j
+        tl.store({{ o.result_0 }} + dest, tl.sum(s * q[None, :], 1) * {{ 1.0 / (a.width ** 0.5) }}, j < {{ a.width }})
+
+{% endif %}
+{% endfor %}

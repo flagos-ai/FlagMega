@@ -1,0 +1,40 @@
+{# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
+# flagmega-kernel: decode_hc_down_low_prepare_batch/ordinary platform=generic
+{% include 'kernels/_shared/_owned_hc.py.jinja' %}
+{% import 'entrypoints/_common.py.jinja' as entry with context %}
+{% for call in render_calls if call.family == "decode_hc_down_low_prepare_batch" and call.variant == 'ordinary' %}
+{% set a, o, w = call.leaf, call.operands, call.metax_soa_weights.weight.planes %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    pid = tl.program_id(0)
+    linear: tl.constexpr = tle.gpu.swizzled_shared_layout(1, 1, 1, [0], 1, [1], [1], [0])
+    tile = tle.gpu.alloc((256,), tl.float32, layout=linear, nv_mma_shared_layout=False)
+    weight = ({{ o.weight }}).to(tl.pointer_type(tl.uint8))
+    token = pid
+    x = ({{ o.x }}).to(tl.pointer_type(tl.uint8)) + token * {{ a.k + a.k // (16 if a.encoding == 'Q8_0' else 8) }}
+{% set step = 1 if a.encoding == 'Q8_0' else 4 %}
+    i = tl.arange(0, {{ step }})
+    for row in tl.range(0, 256, {{ step }}, num_stages=1, loop_unroll_factor=1):
+{% if a.encoding == 'Q8_0' %}
+        value = _flagmega_owned_hc_q8(x, weight, row, 8192, {{ w.d.offset }})
+{% else %}
+        value = _flagmega_owned_hc_qk(x, weight, row, 8192, {{ a.n }}, 13, {{ w.ql.offset }}, {{ w.qh.offset }}, {{ w.hdr.offset }}, 0)
+{% endif %}
+        tl.store(tle.gpu.local_ptr(tile, (row + i,), ({{ step }},)), value)
+    tl.debug_barrier()
+    lane = tl.arange(0, 256)
+    low = tl.load(tle.gpu.local_ptr(tile, (lane,), (256,))) * .25
+    _flagmega_store_prepared(low * tl.sigmoid(low), {{ o.result_0 if a.streams else o.result }}, token, 0, 256, 256,
+                             {{ a.group }}, {{ 0 in a.compact_fields | default(()) }},
+                             {{ a.compact_q8_cuda_round | default(false) }})
+{% if a.streams %}
+    for row in tl.range(256, {{ a.n }}, {{ step }}, num_stages=1, loop_unroll_factor=1):
+{% if a.encoding == 'Q8_0' %}
+        inject = _flagmega_owned_hc_q8(x, weight, row, 8192, {{ w.d.offset }})
+{% else %}
+        inject = _flagmega_owned_hc_qk(x, weight, row, 8192, {{ a.n }}, 13, {{ w.ql.offset }}, {{ w.qh.offset }}, {{ w.hdr.offset }}, 0)
+{% endif %}
+        tl.store({{ o.result_1 }} + token * 4 + row - 256 + i, 2. * tl.sigmoid(.25 * inject), row + i < {{ a.n }})
+{% endif %}
+{% endfor %}

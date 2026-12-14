@@ -11,8 +11,10 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import (
     IRType,
     Node,
+    DistributedType,
     get_definition,
 )
+from flagmega.ir.ops.ftt._paged_attention_split import hierarchy_axis_policies
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
@@ -42,6 +44,9 @@ class PagedAttentionCombineCandidateProvider(DistributedCandidateProviderBase):
     allows_partial_inputs = True
     is_exhaustive = True
 
+    def __init__(self, *, allow_block_reduce_scatter: bool = True) -> None:
+        self.allow_block_reduce_scatter = allow_block_reduce_scatter
+
     def _enumerate_candidates(
         self,
         context: DistributedCandidateContext,
@@ -56,6 +61,15 @@ class PagedAttentionCombineCandidateProvider(DistributedCandidateProviderBase):
         expected_tensor = tensor_of(expected)
         definition = get_definition(node.op)
         outputs = () if gated else context.leaf_candidate_types(expected_tensor)
+        # Ordinary C550 combines materialize a canonical result for one
+        # writer per surviving shard. Keep block reduction separate from any
+        # consumer-requested repartitioning, which remains an explicit reshard.
+        reduction_axis = int(node.attrs.get('split_hierarchy_axis', 0))
+        if (not gated and not self.allow_block_reduce_scatter
+                and context.placement.hierarchy_levels[reduction_axis:reduction_axis + 1] == 'b'):
+            outputs = tuple(output for output in outputs if isinstance(output, DistributedType)
+                            and (axes := hierarchy_axis_policies(output.axis_policies, output.placement.rank)) is not None
+                            and axes[reduction_axis] is None)
         candidates: list[DistributedCandidate] = []
         seen: set[tuple[IRType, tuple[IRType, ...]]] = set()
         for input_types in product(*context.available_input_types):

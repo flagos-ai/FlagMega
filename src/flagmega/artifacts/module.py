@@ -56,13 +56,14 @@ ARTIFACT_VERSION = 2
 # Codegen backends an executable artifact can be emitted through. Both consume
 # the same selected, bufferized TIR; they differ only in what they emit and how
 # the runtime launches it.
-CODEGEN_BACKENDS = ("triton", "cpp")
+CODEGEN_BACKENDS = ("triton", "cpp", "triton-tle")
 
 # Section kind per backend, so a manifest states which one produced it and
 # `load_artifact` can require the right sections.
 _CODEGEN_SECTION_KINDS = {
     "triton": "codegen.triton-python/v1",
     "cpp": "codegen.cpp-source/v1",
+    "triton-tle": "triton-tle.source/v1",
 }
 
 
@@ -83,6 +84,15 @@ def _verify_metax_executable_target(module: IRModule, target: str) -> None:
         from flagmega.targets.metax.options import reject_retired_metadata
 
         reject_retired_metadata(module.metadata, error=ArtifactError)
+
+
+def _verify_codegen_backend(module: IRModule, target: str, backend: str) -> None:
+    selected = module.metadata.get('codegen_backend', 'triton')
+    if selected != backend:
+        raise ArtifactError(f'Artifact backend {backend!r} differs from compiled IR backend {selected!r}.')
+    if backend == 'triton-tle' and (target != 'metax-c550' or type(module.metadata.get('emit_logits')) is not bool
+                                    or type(module.metadata.get('metax_readonly_layout')) is not bool):
+        raise ArtifactError('The triton-tle artifact requires compiled C550 output and readonly layout modes.')
 
 
 def write_artifact(
@@ -136,6 +146,9 @@ def write_artifact(
             f"Unknown codegen backend {codegen_backend!r}; "
             f"expected one of {list(CODEGEN_BACKENDS)}."
         )
+    _verify_codegen_backend(module, target, codegen_backend)
+    if getattr(readonly_layout_policy, 'kind', None) == 'metax_ggml_soa_v1' and not module.metadata.get('metax_readonly_layout'):
+        raise ArtifactError('C550 SoA must be selected by C550LoweringOptions.metax_readonly_layout before emission.')
     plan = None
     if module.stage == "bufferized_tir":
         from flagmega.ir import verify_buffer_plan
@@ -231,13 +244,20 @@ def write_artifact(
             kind=_CODEGEN_SECTION_KINDS[codegen_backend],
         ))
         for record in program_source_records(codegen):
-            sections.append(record_section(
-                destination, resolve_artifact_path(destination, record["source"]),
-                name=program_source_section_name(record), kind=PROGRAM_SOURCE_KIND))
-        if codegen.get("triton_readonly_layout") is not None:
-            sections.append(record_section(
-                destination, destination / codegen["triton_readonly_layout"]["file"],
-                name="codegen.readonly_layout", kind="flagmega.triton-readonly-layout/v1"))
+            sections.append(
+                record_section(destination, resolve_artifact_path(destination, record["source"]),
+                               name=program_source_section_name(record), kind=PROGRAM_SOURCE_KIND))
+        if codegen.get('metax_iq4_byteperm') is not None:
+            sections.append(record_section(destination, destination / codegen['metax_iq4_byteperm']['path'],
+                                           name='codegen.metax_iq4_byteperm', kind='triton.llvm-bitcode/v1'))
+        if codegen.get('metax_readonly_soa') is not None:
+            from flagmega.codegen.triton.layout.metax_readonly_layout import SOA_SCHEMA
+            sections.append(record_section(destination, destination / codegen['metax_readonly_soa_file'],
+                                           name='codegen.readonly_layout', kind=SOA_SCHEMA))
+        elif codegen.get("triton_readonly_layout") is not None:
+            sections.append(
+                record_section(destination, destination / codegen["triton_readonly_layout"]["file"],
+                               name="codegen.readonly_layout", kind="flagmega.triton-readonly-layout/v1"))
         if codegen.get("triton_trace") is not None:
             for field in ("config", "dictionary"):
                 sections.append(record_section(
@@ -299,7 +319,7 @@ def _render_codegen_package(
     readonly_layout_policy=None,
     dumper: Dumper | None,
 ) -> dict[str, object]:
-    if codegen_backend == "triton":
+    if codegen_backend in ("triton", "triton-tle"):
         return render_triton_package(module, destination, dumper=dumper, triton_trace=triton_trace,
                                      readonly_layout_policy=readonly_layout_policy)
     from flagmega.codegen.cpp import render_cpp_package_artifact
@@ -376,6 +396,16 @@ def refresh_artifact_codegen(
         os.replace(source, destination)
         replacement_sections["codegen.source"] = record_section(
             artifact, destination, name="codegen.source", kind=_CODEGEN_SECTION_KINDS["triton"]).to_data()
+        if codegen.get('metax_iq4_byteperm') is not None:
+            library = codegen['metax_iq4_byteperm']
+            staged = resolve_artifact_path(staging, library['path'])
+            library['path'] = f"codegen/libraries/{library['sha256']}.bc"
+            final_library = resolve_artifact_path(artifact, library['path'])
+            final_library.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(staged, final_library)
+            name = 'codegen.metax_iq4_byteperm'
+            replacement_sections[name] = record_section(artifact, final_library, name=name,
+                                                        kind='triton.llvm-bitcode/v1').to_data()
         program_records = []
         for record in program_source_records(codegen):
             staged_source = resolve_artifact_path(staging, record["source"])
@@ -391,14 +421,17 @@ def refresh_artifact_codegen(
                 raise ArtifactError("Existing program source differs from the rendered source identity.")
             replacement_sections[program_source_section_name(record)] = section.to_data()
             program_records.append({**record, "source": program_relative})
-        codegen = {**codegen, "source": relative,
-                   **({"program_sources": program_records} if program_records else {})}
-        sections = [replacement_sections.get(value["name"], value) for value in manifest["sections"]
-                    if not value["name"].startswith("codegen.program.")]
-        sections.extend(value for name, value in replacement_sections.items()
-                        if name.startswith("codegen.program."))
+        codegen = {**codegen, "source": relative, **({"program_sources": program_records} if program_records else {})}
+        sections = [
+            replacement_sections.get(value["name"], value)
+            for value in manifest["sections"]
+            if not value["name"].startswith("codegen.program.") and value["name"] != "codegen.metax_iq4_byteperm"
+        ]
+        sections.extend(value for name, value in replacement_sections.items() if name.startswith("codegen.program."))
         if manifest_path.read_bytes() != before:
             raise ArtifactError("Artifact manifest changed during codegen refresh; refusing to overwrite it.")
+        if "codegen.metax_iq4_byteperm" in replacement_sections:
+            sections.append(replacement_sections["codegen.metax_iq4_byteperm"])
         write_json_atomic(manifest_path, {**manifest, "codegen": codegen, "sections": sections})
     return artifact
 
@@ -494,6 +527,7 @@ def load_artifact(
                                   pins=expert_bank_pins)
     elif bank_descriptor is not None or bank_section_names or expert_bank_pins is not None:
         raise ArtifactError("Artifact has expert bank assets without an executable expert bank binding.")
+    _verify_codegen_backend(module, manifest['target'], codegen_backend)
     final_text = resolve_artifact_path(artifact, by_name["ir.text"].path)
     if final_text.read_text(encoding="utf-8") != text_source(module):
         raise ArtifactError("FlagMega artifact compact IL/script dump is stale.")
@@ -544,23 +578,47 @@ def load_artifact(
             raise ArtifactError("Artifact codegen descriptor does not match its source section.")
         if not str(codegen.get("kind", "")) or not str(codegen.get("symbol", "")):
             raise ArtifactError("Artifact codegen descriptor requires non-empty kind and symbol.")
-        if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in by_name:
+        soa = codegen.get('metax_readonly_soa')
+        if codegen_backend == 'triton-tle':
+            if (codegen.get('codegen_backend') != codegen_backend
+                    or codegen.get('emit_logits') is not module.metadata['emit_logits']
+                    or (soa is not None) != module.metadata['metax_readonly_layout']):
+                raise ArtifactError('C550 TLE codegen descriptor disagrees with the compiled modes.')
+        if soa is not None:
+            from flagmega.codegen.triton.layout.metax_readonly_layout import SOA_SCHEMA, validate_ggml_soa
+            section = by_name.get('codegen.readonly_layout')
+            if (codegen_backend != 'triton-tle' or section is None or section.kind != SOA_SCHEMA
+                    or section.path != codegen.get('metax_readonly_soa_file')
+                    or codegen.get('triton_readonly_layout') is not None
+                    or json.loads(resolve_artifact_path(artifact, section.path).read_text(encoding='utf-8')) != soa):
+                raise ArtifactError('Invalid C550 SoA layout section.')
+            validate_ggml_soa(soa, module)
+        elif codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in by_name:
             from flagmega.codegen.triton.layout.nvidia_readonly_layout import validate_layout_section
             validate_layout_section(artifact, codegen, by_name, module.semantic_hash)
         if (module.metadata.get('metax_sparse_owner_grid') is True
                 or module.metadata.get('metax_compact_ordinary_regions') is True
                 or any('metax_sparse_owner_projection' in row or 'metax_compact_ordinary_region' in row
                        for row in codegen.get('kernels', ()))):
-            from flagmega.codegen.triton.metax_sparse_owner import verify_sparse_sources
+            from flagmega.codegen.triton.programs.metax_sparse_owner import verify_sparse_sources
             verify_sparse_sources(artifact, module, codegen)
+        library = codegen.get('metax_iq4_byteperm')
+        section = by_name.get('codegen.metax_iq4_byteperm')
+        if library is not None or section is not None:
+            entries = {row.get('entry_symbol', row['symbol']) for row in codegen.get('kernels', ())}
+            if (manifest.get('target') != 'metax-c550' or module.metadata.get('metax_iq4_byteperm') is not True
+                    or not isinstance(library, Mapping) or section is None
+                    or section.kind != 'triton.llvm-bitcode/v1' or library.get('path') != section.path
+                    or library.get('sha256') != section.sha256 or not isinstance(library.get('entries'), list)
+                    or not library['entries'] or any(not isinstance(entry, str) or entry not in entries
+                                                      for entry in library['entries'])):
+                raise ArtifactError('Invalid C550 IQ4_XS bitcode descriptor.')
         records = program_source_records(codegen)
         expected_programs = {program_source_section_name(record): record for record in records}
         actual_programs = {name: section for name, section in by_name.items()
                            if name.startswith("codegen.program.") or section.kind == PROGRAM_SOURCE_KIND}
         if set(actual_programs) != set(expected_programs):
             raise ArtifactError("Artifact program source sections do not match its declared source files.")
-        if codegen_backend != "triton" and records:
-            raise ArtifactError("Program source layout requires the Triton codegen backend.")
         for name, record in expected_programs.items():
             section = actual_programs[name]
             if (section.kind != PROGRAM_SOURCE_KIND or section.path != record["source"]

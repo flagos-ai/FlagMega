@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Variadic local-shard Concat, with explicit offsets for each input."""
 
+from collections.abc import Mapping
 from math import prod
 
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
@@ -11,6 +12,29 @@ from flagmega.ir import Node
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.concat import Concat
+
+
+def _replicated_copy_mesh_programs(result_abi, writer_active, expressions):
+    """Return the static chip-local mesh size for an owner-invariant copy."""
+    if (writer_active == "True" or result_abi.get("memory_sharing_scope") != "chip"
+            or result_abi.get("storage_kind") != "canonical_global"
+            or result_abi.get("pool_scope_stride_bytes")):
+        return 1
+    distributed = result_abi.get("distributed_type")
+    if not isinstance(distributed, Mapping) or distributed.get("partial") or distributed.get("exclusive"):
+        return 1
+    placement = distributed.get("placement", {})
+    hierarchy = tuple(placement.get("hierarchy", ()))
+    if not hierarchy or placement.get("hierarchy_levels") != "b" * len(hierarchy):
+        return 1
+    if any(policy.get("kind") != "broadcast" for policy in distributed.get("axis_policies", ())):
+        return 1
+    # Check pointer expressions too: a pool may hide owner dependence outside
+    # the scalar index. Keep the election for any owner-specific computation.
+    if any(marker in str(expr) for expr in expressions
+           for marker in ("shard_", "shard_coord", "block_index", "program_id", "shard_id")):
+        return 1
+    return prod(hierarchy)
 
 
 def concat_call(raw):
@@ -47,7 +71,13 @@ def concat_call(raw):
                 emit_local_scalar_offset(result["abi"], output_coordinates, lane_coordinate=domain["lane_coordinate"]),
             })
         output_start += extent
+    result_pointer = _pointer(result)
+    writer_active = _canonical_writer_active(result["abi"])
+    expressions = (value for entry in entries for value in entry.values())
     return {
-        "entries": entries, "result": _pointer(result), "tile": int(raw["parameters"]["elements_per_program"]),
-        "writer_active": _canonical_writer_active(result["abi"])
+        "entries": entries,
+        "result": result_pointer,
+        "tile": int(raw["parameters"]["elements_per_program"]),
+        "writer_active": writer_active,
+        "mesh_programs": _replicated_copy_mesh_programs(result["abi"], writer_active, (result_pointer, *expressions)),
     }

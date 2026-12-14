@@ -27,6 +27,7 @@ from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import GdnFusedQ8
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
 from flagmega.ir.ops.nn.recurrent.gdn_state_slice import GatedDeltaNetStateSlice
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
+from flagmega.ir.ops.nn.quantized import ggml_decode as _ggml_decode  # Register native GGML operations.
 from flagmega.ir.ops.nn.recurrent.kda import KdaConvolution, KdaRecurrentCore
 from flagmega.ir.ops.nn.recurrent.kda_gated_recurrent_core import KdaGatedRecurrentCore
 from flagmega.ir.ops.nn.recurrent.kda_gated_step import KdaGatedStep

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.codegen.triton.metax_dense_tasks import FLAG, project_wide_dense
+from flagmega.codegen.triton.programs.metax_dense_tasks import FLAG, project_wide_dense
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, Placement, SBP, tensor_type
 
@@ -32,7 +32,7 @@ def test_two_tasks_keep_tail_and_original_k_partitions():
 
 
 def test_real_vocab_tail_tile_partition():
-    from flagmega.codegen.triton.metax_dense_tasks import COUNT, task_count
+    from flagmega.codegen.triton.programs.metax_dense_tasks import COUNT, task_count
 
     assert task_count({}) == task_count({FLAG: False}) == 1
     tasks = task_count({FLAG: True})
@@ -47,7 +47,7 @@ def test_real_vocab_tail_tile_partition():
 
 @pytest.mark.parametrize('count', [1, 3, 4, 8, 16, False, 2.0, '2', None])
 def test_unqualified_count_rejected(count):
-    from flagmega.codegen.triton.metax_dense_tasks import COUNT, task_count
+    from flagmega.codegen.triton.programs.metax_dense_tasks import COUNT, task_count
 
     with pytest.raises(CodegenError, match=COUNT):
         task_count({FLAG: True, COUNT: count})
@@ -60,7 +60,7 @@ def test_unqualified_count_rejected(count):
     (2, 2, {'tasks_per_owner': 8}),
 ])
 def test_ordinary_renderer_rejects_unqualified_task_descriptors(tasks, tile_stride, mesh):
-    from flagmega.codegen.triton.metax_ordinary import validate_ordinary_descriptor
+    from flagmega.codegen.triton.programs.metax_ordinary import validate_ordinary_descriptor
     from flagmega.codegen.triton.tir_package import prepare_tir_package, render_tir_package
 
     _, program, _ = _parts()

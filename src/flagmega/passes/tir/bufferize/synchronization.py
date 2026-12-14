@@ -116,6 +116,7 @@ def _plan_memory_synchronization(
     *,
     reuse_preferences=None,
     semantic_dependencies_only=False,
+    observed_conflicts=None,
 ) -> MemorySynchronizationPlan:
     """Insert the weakest sufficient barrier before every unresolved hazard.
 
@@ -197,6 +198,8 @@ def _plan_memory_synchronization(
                 and not coverage.covers(_hazard_requirement(previous.access, access))
             ]
             if conflicts:
+                if observed_conflicts is not None:
+                    observed_conflicts[(function.name, node.id)] = tuple(conflicts)
                 after = max(
                     (previous.node for previous, _ in conflicts),
                     key=node_ordinals.__getitem__,

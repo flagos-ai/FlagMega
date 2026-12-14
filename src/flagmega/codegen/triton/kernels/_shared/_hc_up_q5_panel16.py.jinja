@@ -1,0 +1,156 @@
+@triton.jit
+def _hc_panel_hc_panel16_load(W, row_first, panel_k, lane, active, CHUNKS:tl.constexpr, V:tl.constexpr):
+    # The packer writes [panel, k_subpanel, lane=kword*16+row, fragment].
+    # The plane-relative offset fits i32; W already carries the i64 expert base.
+    ix = ((row_first // 16) * CHUNKS + panel_k) * (64 * V) + lane * V
+    sub = tl.arange(0,V)
+    payload = tl.load(tl.max_contiguous(tl.multiple_of(W + ix[:,None], (4*V,4*V)) + sub[None,:], (1,V)),
+                      active[:,None], other=0)
+    if V == 2:
+        return tl.split(payload)
+    else:
+        e,o = tl.split(tl.reshape(payload,(512,2,2)))
+        a,c = tl.split(e)
+        b,d = tl.split(o)
+        return a,b,c,d
+
+@triton.jit
+def _hc_panel16_q5_prep(DOWN,INJECT,activation,first,tid,tok,N:tl.constexpr,M:tl.constexpr, I:tl.constexpr):
+    lane=tid&63
+    dp=DOWN+tl.minimum(tok,M-1)*260
+    base=tl.multiple_of(dp,16).to(tl.pointer_type(tl.uint32))
+    v=tl.load(base[:,None]+tl.multiple_of(lane[:,None]*4,(4,4))+tl.arange(0,4)[None,:]).to(tl.float32,bitcast=True)*.25
+    v=v*tl.sigmoid(v)
+    e,o=tl.split(tl.reshape(v,(N,2,2)))
+    v0,v2=tl.split(e)
+    v1,v3=tl.split(o)
+    a0=tl.abs(v0);a1=tl.abs(v1);a2=tl.abs(v2);a3=tl.abs(v3)
+    am=_flagmega_hc_wave_max(tl.maximum(tl.maximum(a0,a1),tl.maximum(a2,a3)),lane,6)
+    ix=4*lane+tl.where(a0==am,0,tl.where(a1==am,1,tl.where(a2==am,2,tl.where(a3==am,3,256))))
+    for k in tl.static_range(6):
+        ix=tl.minimum(ix,_flagmega_hc_bperm((lane^(32>>k))<<2,ix))
+    vwin=tl.where((ix&3)==0,v0,tl.where((ix&3)==1,v1,tl.where((ix&3)==2,v2,v3)))
+    mx=_flagmega_hc_bperm_f32(ix>>2,vwin)
+    inv=_hc_panel_div(-127.,tl.where(am==0.,1.,mx),1)
+    f=tl.where(am==0.,0.,_hc_panel_div(1.,inv,1))
+    z0=tl.minimum(_hc_panel_even(v0*inv,1),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+    z1=tl.minimum(_hc_panel_even(v1*inv,1),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+    z2=tl.minimum(_hc_panel_even(v2*inv,1),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+    z3=tl.minimum(_hc_panel_even(v3*inv,1),127.).to(tl.int8).to(tl.uint8).to(tl.int32)
+    q=z0|(z1<<8)|(z2<<16)|(z3<<24)
+    j=lane
+    tl.store(activation+tok*64+j,q,tok<M)
+    tl.store(activation+192+tok,f.to(tl.int32,bitcast=True),(tok<M)&(lane==0))
+    sq=z0.to(tl.int8).to(tl.int32)+z1.to(tl.int8).to(tl.int32)+z2.to(tl.int8).to(tl.int32)+z3.to(tl.int8).to(tl.int32)
+    for k in tl.static_range(3):
+        sq += _flagmega_hc_bperm((lane^(4>>k))<<2,sq)
+    tl.store(activation+196+tok*8+(lane>>3),sq,(tok<M)&((lane&7)==0))
+    if I and first==0:
+        a=tl.load(dp+256+lane,lane<4,other=0.)*.25
+        tl.store(INJECT+tok*4+lane,2.*tl.sigmoid(a),(tok<M)&(lane<4))
+
+@_hc_panel_core.extern
+def _hc_panel16_q5_byte_select(a,b,sel,_semantic=None):
+    i32=_hc_panel_core.dtype('int32')
+    return _hc_panel_core.extern_elementwise('flagmega_iq4_byteperm','',[a,b,sel],{(i32,i32,i32):('flagmega_iq4_byte_select',i32)},is_pure=True,_semantic=_semantic)
+
+@triton.jit
+def _hc_panel16_q5_coefficients(sbits, mbits, hbits, group):
+    byte = (group & 3).to(tl.int32)
+    packed = _hc_panel16_q5_byte_select(sbits.to(tl.int32), mbits.to(tl.int32), byte * 257 + 1024).to(tl.uint32)
+    hi = (hbits >> (byte * 8)) & 255
+    lo_coeffs = packed & 0x3f3f
+    hi_coeffs = ((packed >> 2) & 0x3030) | (hi & 15) | ((hi & 240) << 4)
+    coeffs = tl.where(group < 4, lo_coeffs, hi_coeffs)
+    return (coeffs & 255).to(tl.int32), (coeffs >> 8).to(tl.int32)
+
+
+@triton.jit
+def _hc_panel16_q5_term(L,H,U,V,J,act,mt,kin,lane,df,dm,G:tl.constexpr,FIRST:tl.constexpr):
+    G0:tl.constexpr=G*2
+    G1:tl.constexpr=G*2+1
+    O:tl.constexpr=0 if FIRST else 4
+    w0=((L&0x0f0f0f0f)|(((H>>G0)&0x01010101)<<4)).to(tl.int32,bitcast=True)
+    w1=(((L>>4)&0x0f0f0f0f)|(((H>>G1)&0x01010101)<<4)).to(tl.int32,bitcast=True)
+    x0=tl.load(act+mt*64+8*G0+O+kin)
+    x1=tl.load(act+mt*64+8*G1+O+kin)
+    dot0=_hc_panel_hc_mma_i8x16(w0,x0,lane)
+    dot1=_hc_panel_hc_mma_i8x16(w1,x1,lane)
+    c0,m0=_hc_panel16_q5_coefficients(U,V,J,tl.full((),G0,tl.int32))
+    c1,m1=_hc_panel16_q5_coefficients(U,V,J,tl.full((),G1,tl.int32))
+    iv=(dot0*c0+dot1*c1).to(tl.float32)
+    if FIRST:
+        a0=tl.load(act+196+mt*8+G0)
+        a1=tl.load(act+196+mt*8+G1)
+        correction=_flagmega_hc_mul((a0*m0+a1*m1).to(tl.float32),dm)
+        # The certified row-major leaf contracts only this subtract.
+        return tl.fma(iv,df,-correction)
+    else:
+        # Do not fuse the second half's multiply into the cohort addition.
+        return _flagmega_hc_mul(iv,df)
+
+@triton.jit
+def _hc_panel16_q5_mma(WEIGHT,NORM,act,stream_ptr,first,M:tl.constexpr):
+    tid=tl.arange(0,512); lane=tid&63; wave=tid>>6
+    kin=lane>>4; m=(lane>>2)&3; mt=tl.minimum(m,M-1); r=(kin<<2)|(lane&3)
+    raw=tl.multiple_of(WEIGHT,128).to(tl.pointer_type(tl.uint32))
+    f=tl.load(act+192+mt).to(tl.float32,bitcast=True)
+    stream=wave&3; panel=wave>>2
+    row=stream*2048+first+panel*16
+    wb=row+r
+    bits,U=_hc_ready_hc_load2(raw,wb*4,327680)
+    V,J=_hc_ready_hc_load2(raw,wb*4+2,327680)
+    df=f*bits.to(tl.uint16).to(tl.float16,bitcast=True).to(tl.float32)
+    dm=f*(bits>>16).to(tl.uint16).to(tl.float16,bitcast=True).to(tl.float32)
+    l00,l01,l02,l03=_hc_panel_hc_panel16_load(raw,row,0,lane,lane<64,2,4)
+    l10,l11,l12,l13=_hc_panel_hc_panel16_load(raw,row,1,lane,lane<64,2,4)
+    h0,h1=_hc_panel_hc_panel16_load(raw+262144,row,0,lane,lane<64,1,2)
+    l00=tl.inline_asm_elementwise("", "=r,0,r", [l00,df.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a00=_hc_panel16_q5_term(l00,h0,U,V,J,act,mt,kin,lane,df,dm,0,True)
+    l10=tl.inline_asm_elementwise("", "=r,0,r", [l10,a00.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a20=_hc_panel16_q5_term(l10,h0,U,V,J,act,mt,kin,lane,df,dm,2,True)
+    low0=a00+a20
+    l02=tl.inline_asm_elementwise("", "=r,0,r", [l02,low0.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a10=_hc_panel16_q5_term(l02,h0,U,V,J,act,mt,kin,lane,df,dm,1,True)
+    l12=tl.inline_asm_elementwise("", "=r,0,r", [l12,a10.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a30=_hc_panel16_q5_term(l12,h0,U,V,J,act,mt,kin,lane,df,dm,3,True)
+    g0=low0+(a10+a30)
+    l01=tl.inline_asm_elementwise("", "=r,0,r", [l01,g0.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a01=_hc_panel16_q5_term(l01,h1,U,V,J,act,mt,kin,lane,df,dm,0,False)
+    l11=tl.inline_asm_elementwise("", "=r,0,r", [l11,a01.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a21=_hc_panel16_q5_term(l11,h1,U,V,J,act,mt,kin,lane,df,dm,2,False)
+    low1=a01+a21
+    l03=tl.inline_asm_elementwise("", "=r,0,r", [l03,low1.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a11=_hc_panel16_q5_term(l03,h1,U,V,J,act,mt,kin,lane,df,dm,1,False)
+    l13=tl.inline_asm_elementwise("", "=r,0,r", [l13,a11.to(tl.int32,bitcast=True)],dtype=tl.uint32,is_pure=False,pack=1)
+    a31=_hc_panel16_q5_term(l13,h1,U,V,J,act,mt,kin,lane,df,dm,3,False)
+    g1=low1+(a11+a31)
+    # XOR 4, then XOR 2, then XOR 1; pair the even and odd cohorts last.
+    gate=g0+g1
+    selected=tl.load(NORM+mt*8192+wb)*tl.sigmoid(gate)
+    tl.store(stream_ptr+(stream*4+m)*32+panel*16+r,selected,m<M)
+
+@triton.jit
+def _hc_q5_panel16_up(DOWN,WEIGHT,NORM,FP32,BF16,INJECT,POSITION,M:tl.constexpr,I:tl.constexpr):
+    layout:tl.constexpr=tle.gpu.swizzled_shared_layout(1,1,1,[0],1,[1],[1],[0])
+    activation=tle.gpu.alloc((256,),tl.int32,layout=layout,nv_mma_shared_layout=False)
+    streams=tle.gpu.alloc((512,),tl.float32,layout=layout,nv_mma_shared_layout=False)
+    tid=tl.arange(0,512)
+    first=tl.program_id(0)*32
+    act=tle.gpu.local_ptr(activation,(tl.full((),0,tl.int32),))
+    _hc_panel16_q5_prep(DOWN,INJECT,act,first,tid,tid>>6,512,M,I)
+    tl.debug_barrier()
+    st=tle.gpu.local_ptr(streams,(tl.full((),0,tl.int32),))
+    _hc_panel16_q5_mma(WEIGHT,NORM,act,st,first,M)
+    tl.debug_barrier()
+    tid=tl.arange(0,32*M)
+    token=tid//32
+    pos=tid%32
+    y=(((tl.load(st+tid)+tl.load(st+tid+128))+tl.load(st+tid+256))+tl.load(st+tid+384))*.25
+    if POSITION is None:
+        active=tl.full((32*M,),True,tl.int1)
+    else:
+        active=tl.load(POSITION+token)>=0
+    tl.store(FP32+token*2048+first+pos,y,active)
+    if BF16 is not None:
+        tl.store(BF16+token*2048+first+pos,y.to(tl.bfloat16).to(tl.float32),active)

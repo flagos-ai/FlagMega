@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Static descriptor bindings live with preparation; external ones follow calls."""
 
+from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -22,7 +23,7 @@ def test_prepared_pool_descriptors_do_not_rematerialize_per_launch(monkeypatch, 
         prepared_arguments.append(arguments)
         return SimpleNamespace(launch=lambda *args, stream=None: launches.append((args, stream)))
 
-    monkeypatch.setattr(runtime_module, "verify_buffer_plan", lambda module: object())
+    monkeypatch.setattr(runtime_module, "verify_buffer_plan", lambda module: SimpleNamespace(proven_buffer_alignments=defaultdict(lambda: 1)))
     monkeypatch.setattr(runtime_module, "prepare_jit_kernel", prepare)
     specs = [single_spec(name=f"pool_{i}", source="weights") for i in range(pool_count)]
     if has_external_descriptor:
