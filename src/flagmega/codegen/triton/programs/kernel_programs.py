@@ -77,7 +77,7 @@ def target_kernel_programs(module, capability):
     programs = []
     symbols = set()
     for request in raw:
-        if not isinstance(request, Mapping) or set(request) - {"symbol", "calls", "num_warps", "grid", "depends_on", "tasks_per_owner", "execution_mesh", "program_kind", "data_placement", "launch_recipe", "maxnreg", "function", "enable_static_shared", "requires_grid_wide_sync"}:
+        if not isinstance(request, Mapping) or set(request) - {"symbol", "calls", "num_warps", "grid", "depends_on", "tasks_per_owner", "execution_mesh", "program_kind", "data_placement", "launch_recipe", "maxnreg", "function", "enable_static_shared", "launch_pdl", "requires_grid_wide_sync"}:
             raise IRVerificationError("Kernel program request has unknown fields.", stage=module.stage)
         symbol = request.get("symbol")
         calls = request.get("calls")
@@ -112,6 +112,11 @@ def target_kernel_programs(module, capability):
         ):
             raise IRVerificationError("Kernel program grid must contain three positive integers.", stage=module.stage)
         symbols.add(symbol)
+        if 'launch_pdl' in request and (
+                type(request['launch_pdl']) is not bool
+                or 'launch_pdl' not in getattr(capability, 'supported_program_compile_options', ())
+                or (request['launch_pdl'] and not getattr(capability, 'supports_pdl', False))):
+            raise IRVerificationError("launch_pdl requires a strict bool and a PDL-capable target.", stage=module.stage)
         maxnreg = request.get('maxnreg')
         if maxnreg is not None:
             if (not is_register_budget(maxnreg)
@@ -120,6 +125,8 @@ def target_kernel_programs(module, capability):
         if 'enable_static_shared' in request:
             if type(request['enable_static_shared']) is not bool or not _supports_static_shared(capability):
                 raise IRVerificationError('Program enable_static_shared must be a supported strict bool.', stage=module.stage)
+        if request.get('launch_pdl') and request.get('requires_grid_wide_sync') is True:
+            raise IRVerificationError('PDL programs cannot require grid-wide synchronization.', stage=module.stage)
         if 'requires_grid_wide_sync' in request and type(request['requires_grid_wide_sync']) is not bool:
             raise IRVerificationError('Program requires_grid_wide_sync must be a strict bool.', stage=module.stage)
         mesh_fields = {"execution_mesh", "program_kind", "data_placement"}
@@ -142,6 +149,7 @@ def target_kernel_programs(module, capability):
                 **({'function': request['function']} if execution is not None else {}),
                 **({key: request[key] for key in mesh_fields} if present else {}),
                 **({'launch_recipe': request['launch_recipe']} if 'launch_recipe' in request else {}),
+                **({'launch_pdl': request['launch_pdl']} if 'launch_pdl' in request else {}),
                 **({'maxnreg': maxnreg} if maxnreg is not None else {}),
                 **({key: request[key] for key in ('enable_static_shared', 'requires_grid_wide_sync') if key in request}),
                 **({"grid": tuple(request["grid"])} if "grid" in request else {}),
@@ -1182,6 +1190,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         synchronized |= completes_device
         if ('launch_recipe' in request or task_owner and any(c['family'] == 'block_fp8' for c in selected.values())) and synchronized:
             raise CodegenError('Independent dynamic tiles cannot contain grid/device waits.')
+        if request.get('launch_pdl') and synchronized:
+            raise CodegenError('PDL programs cannot require grid-wide synchronization.')
         if 'requires_grid_wide_sync' in request and request['requires_grid_wide_sync'] != bool(synchronized):
             raise CodegenError('Program requires_grid_wide_sync differs from its internal barriers.')
         if descriptor.get("platform") == "ascend" and synchronized:
@@ -1196,6 +1206,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             **({key: plain_package_value(request[key]) for key in ('execution_mesh', 'program_kind', 'data_placement')}
                if 'execution_mesh' in request else {}),
             **({'launch_recipe': plain_package_value(request['launch_recipe'])} if 'launch_recipe' in request else {}),
+            **({'launch_pdl': request['launch_pdl']} if 'launch_pdl' in request else {}),
             **({'maxnreg': request['maxnreg']} if 'maxnreg' in request else {}),
             **({'enable_static_shared': request['enable_static_shared']} if 'enable_static_shared' in request else {}),
             **({"task_owner_partition": task_owner} if task_owner else {}),
@@ -1255,7 +1266,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 "symbol": symbol,
                 "num_warps": warps,
                 "entry_events": segment,
-                **({key: request[key] for key in ("grid", "maxnreg", "enable_static_shared", "requires_grid_wide_sync", "depends_on", "program_kind") if key in request}),
+                **({key: request[key] for key in ("grid", "maxnreg", "enable_static_shared", "launch_pdl", "requires_grid_wide_sync", "depends_on", "program_kind") if key in request}),
                 "render_calls": list(selected.values()),
                 "device_functions": list(used_functions.values()),
                 "pipeline_schedule": pipeline,
@@ -1277,11 +1288,14 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
                 raise CodegenError("Unordered device rendezvous require distinct distributed synchronization channels.")
     if tuple(seen_vectorized) != vectorized:
         raise CodegenError("Vectorized Q8_0 schedule differs from its ordered launch bindings.")
+    from flagmega.codegen.triton.renderers.matmul.sm90_pdl_gemv import expand_rms_lm_head_argmax_phases
+
     if any(_is_phased_greedy_sample(program) or any(
             call.get("phased_whole_head") or call.get("phased_qsa") or call.get("ascend_split_k_vocab")
             or call.get("routed_partials")
             or call.get("swiglu_split_k")
             or call.get("gdn_split_v")
+            or call.get("family") == "sm90_pdl_gemv"
             for call in program["render_calls"])
            for program in programs):
         if streams is not None or "kernel_program_execution" not in module.metadata:
@@ -1294,7 +1308,8 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             for vocab_program, vocab_launch in _expand_ascend_vocab_phases(greedy_program, greedy_launch)
             for routed_program, routed_launch in _expand_routed_bank_phases(vocab_program, vocab_launch)
             for swiglu_program, swiglu_launch in _expand_swiglu_phases(routed_program, routed_launch)
-            for phase in _expand_gdn_recurrent_phases(swiglu_program, swiglu_launch)
+            for gdn_program, gdn_launch in _expand_gdn_recurrent_phases(swiglu_program, swiglu_launch)
+            for phase in expand_rms_lm_head_argmax_phases(gdn_program, gdn_launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     from flagmega.codegen.triton.programs.function_programs import project_function_programs, KERNEL_PROGRAM_FUNCTION_SCHEMA
