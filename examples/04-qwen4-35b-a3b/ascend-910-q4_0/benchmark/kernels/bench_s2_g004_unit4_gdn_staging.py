@@ -278,7 +278,9 @@ def host_worker(directory):
     try:
         warm = runtime.create_state()
         logits, token = runtime.create_outputs()
-        runtime.run_into(logits, token, inputs[0], warm)
+        # Warm both history bindings and capture the first when it recurs.
+        for input_ids in inputs[:3]:
+            runtime.run_into(logits, token, input_ids, warm)
         state = runtime.create_state()
         logits, token = runtime.create_outputs()
         for input_ids in inputs:
