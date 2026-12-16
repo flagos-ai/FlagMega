@@ -233,6 +233,7 @@ def host_workload(directory):
     runtime._tables = ((table, descriptor),)
     runtime._graph_compatible = runtime._staging_device = True
     runtime._cuda_graphs = OrderedDict()
+    runtime._seen_cuda_graph_keys = OrderedDict()
     runtime._graph_stream = runtime._program_dag = runtime._io_guard = None
     runtime._needs_device_dptr = False
     runtime._require_loaded = runtime._require_prepared = lambda: None
@@ -254,7 +255,7 @@ def host_workload(directory):
         next_history.copy_(logits)
         torch.remainder(logits, 257, out=out)
 
-    runtime._launch_bound = launch
+    runtime._launch_bound_eager = launch
     return runtime, table, values
 
 
