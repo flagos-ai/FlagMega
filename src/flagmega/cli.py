@@ -32,8 +32,7 @@ from flagmega.errors import (
 )
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module
 from flagmega.importer.registry import EXECUTION_MODES
-from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
-from flagmega.importer.checkpoint import DirectoryCheckpoint
+from flagmega.importer import Checkpoint, DirectoryCheckpoint, checkpoint_from_path, import_model, import_model_layer
 from flagmega.optimize import cli as _optimize_cli
 from flagmega.optimize import stage_ir
 from flagmega.options import CompileOptions

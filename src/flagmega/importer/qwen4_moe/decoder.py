@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Qwen4 decoder dataflow, including HC, PLE, GDN, QSA and MoE."""
 
 from flagmega.importer.qwen3_5_moe.decoder import linear as dense_linear, rms_norm
@@ -16,7 +16,7 @@ def int8_block_k(codes, scales):
     return width // groups if width % groups == 0 and width // groups in (32, 128) else INT8_BLOCK_K
 
 
-def linear(value, weight, *, name=None, output_dtype=None):
+def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False):
     if isinstance(weight, tuple):
         codes, scales = weight
         nvfp4 = scales.type.dtype == DType.UINT8
@@ -27,7 +27,7 @@ def linear(value, weight, *, name=None, output_dtype=None):
     encoding = weight.metadata.get("gguf_encoding")
     if encoding is None:
         if weight.metadata.get("bf16_weight_fp32_gemv"):
-            return F.nn.fp32_router_logits(F.tensors.cast(value, DType.FLOAT32), weight, name=name)
+            return F.nn.fp32_router_logits(value, weight, name=name)
         if value.type.dtype != weight.type.dtype:
             weight = F.tensors.cast(weight, value.type.dtype)
         if value.type.dtype == DType.FLOAT32:
@@ -49,7 +49,7 @@ def linear(value, weight, *, name=None, output_dtype=None):
         quantization = "ggml_q8_1"
     return F.math.block_scaled_matmul(value, weight, scale, weight_block_n=1, weight_block_k=block,
                                       weight_encoding=encoding, name=name, output_data_type=output_dtype,
-                                      activation_quantization=quantization)
+                                      activation_quantization=quantization, paired_swiglu=paired_swiglu)
 
 
 def feature_slice(value, start, stop, *, name=None):
@@ -133,6 +133,8 @@ def dense_shared_expert(value, weights, shared_gate, *, prefix):
             activated = F.math.block_scaled_matmul(
                 value, *weight, weight_block_n=1, weight_block_k=int8_block_k(*weight),
                 activation_quantization="none", paired_swiglu=True, name=name)
+        elif not isinstance(weight, tuple) and weight.metadata.get("gguf_encoding") == "Q6_K":
+            activated = linear(value, weight, name=name, paired_swiglu=True)
         else:
             gate_up = linear(value, weight, name=name)
             width = gate_up.type.shape[-1].fixed_value // 2
@@ -245,7 +247,12 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
         accumulation_order="chronological" if packed_projection_q8_1 else "current_first")
     convolved, view = F.tensors.get_items(convolution, 0, 1, name_prefix=f"{prefix}_conv")
     preprojected = fused_gates
-    if not fused_gates:
+    if "linear_attn.in_proj_ba.weight" in weights:
+        ba = linear(value, w("in_proj_ba.weight"), name=f"{prefix}_gate_projection")
+        b_gate = feature_slice(ba, 0, config.num_value_heads)
+        a_gate = feature_slice(ba, config.num_value_heads, None)
+        preprojected = True
+    elif not fused_gates:
         b_weight, a_weight = w("in_proj_b.weight"), w("in_proj_a.weight")
         preprojected = isinstance(b_weight, tuple) or b_weight.metadata.get("bf16_weight_fp32_gemv", False)
         if preprojected:

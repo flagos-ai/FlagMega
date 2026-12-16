@@ -195,7 +195,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
         raise CodegenError("TIR block-FP8 q8_1_rne activations require scalar BF16 activations and IQ4_XS weights.")
     int8_weight_only = (encoding is None and weight["abi"]["scalar_dtype"] in {"int8", "uint8"}
                         and precision == {"activation_quantization": "none"})
-    if paired_swiglu and (not int8_weight_only or local_m != 1
+    if paired_swiglu and not (encoding == "Q6_K" and prequantized) and (not int8_weight_only or local_m != 1
                          or output_domain["capacity"] != global_n_size
                          or _static_shape(weight["abi"], "local_capacity_shape") != (weight_n_size, global_k_size)
                          or _contiguous_vector_strides(weight) != (global_k_size, 1)
@@ -231,7 +231,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
         weight_abi = weight["abi"]
         row_bytes = global_k_size // block_elements_k * BLOCK_BYTES[encoding]
         if (global_k_size % block_elements_k or weight_abi["scalar_dtype"] != "uint8"
-                or _static_shape(weight_abi, "logical_shape") != (global_n_size, row_bytes)
+                or _static_shape(weight_abi, "logical_shape") != (weight_n_size, row_bytes)
                 or tuple(weight_abi["scalar_storage_strides"])[-1] != 1):
             raise CodegenError(f"{encoding} GEMV requires complete K{block_elements_k} blocks in contiguous "
                                "UINT8 rows.")
@@ -379,6 +379,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
                 k=global_k_size,
                 active_n=f"({context['active_n']}) * {prod(lanes)}",
                 weight_base_offset=emit_local_scalar_offset(weight["abi"], ("0", "0")),
+                q6_k_swiglu_up_offset=global_n_size * row_bytes if paired_swiglu else 0,
                 destination_base_offset=output_domain["owner_base_offset"],
             )
         else:

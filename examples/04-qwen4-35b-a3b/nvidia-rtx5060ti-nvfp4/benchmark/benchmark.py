@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Batch-one host-visible greedy decode over shared prompt token IDs."""
 
 import argparse
@@ -13,7 +15,7 @@ from time import perf_counter_ns
 PROMPT_LENGTHS = (128, 32, 1024, 2048)
 PROMPTS = Path(__file__).with_name("prompts.json")
 OUTPUT_TOKENS = 64
-BASALT_SOTA_TOK_PER_S = 109.68938482110109
+SOTA_REF_TOK_PER_S = 109.68938482110109
 
 
 def read_prompts(path):
@@ -201,8 +203,8 @@ def main():
         run_document = {
             "command": document["command"],
             "unit": "%",
-            "sota_ref_tok_per_s": BASALT_SOTA_TOK_PER_S,
-            "runs": [100.0 * rate / BASALT_SOTA_TOK_PER_S for rate in rates],
+            "sota_ref_tok_per_s": SOTA_REF_TOK_PER_S,
+            "runs": [100.0 * rate / SOTA_REF_TOK_PER_S for rate in rates],
             "runs_tok_per_s": rates,
             "runs_ms": [run["decode_interval_ms"] for run in runs],
             "environment": environment,

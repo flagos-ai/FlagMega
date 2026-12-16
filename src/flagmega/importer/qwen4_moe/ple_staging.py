@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Read checkpoint-native n-gram rows into the Qwen4 decode input."""
 
 from bisect import bisect_right

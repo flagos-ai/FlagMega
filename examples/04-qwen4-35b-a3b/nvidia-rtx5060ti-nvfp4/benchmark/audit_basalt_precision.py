@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Audit the executable's projection and host-table formats against a Basalt pack."""
 
 import argparse
@@ -114,8 +116,12 @@ def audit(artifact, basalt):
         if kind == "linear_attention":
             q6(base + "linear_attn.in_proj_qkvz.weight", [blk + name for name in ("attn_qkv.weight", "attn_gate.weight")])
             q6(base + "linear_attn.out_proj.weight", [blk + "ssm_out.weight"])
-            bf16(base + "linear_attn.in_proj_a.weight", [blk + "ssm_alpha.weight"])
-            bf16(base + "linear_attn.in_proj_b.weight", [blk + "ssm_beta.weight"])
+            combined = base + "linear_attn.in_proj_ba.weight"
+            if weight(combined):
+                bf16(combined, [blk + "ssm_beta.weight", blk + "ssm_alpha.weight"])
+            else:
+                bf16(base + "linear_attn.in_proj_a.weight", [blk + "ssm_alpha.weight"])
+                bf16(base + "linear_attn.in_proj_b.weight", [blk + "ssm_beta.weight"])
         else:
             q6(base + "self_attn.qkv_proj.weight", [blk + f"attn_{part}.weight" for part in "qkv"])
             q6(base + "self_attn.o_proj.weight", [blk + "attn_output.weight"])

@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Configuration and BF16 checkpoint ABI for Qwen4 text decode."""
 
 from dataclasses import asdict, dataclass

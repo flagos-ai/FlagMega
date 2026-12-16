@@ -130,12 +130,12 @@ def _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, 
         return {"source": index, "offset": 0, "nbytes": nbytes}, row_bytes
 
     if embedding is None:
-        raise ArtifactError("Basalt base-q8ple requires a host token embedding.")
+        raise ArtifactError("Q8_0 host table staging requires a host token embedding.")
     span, row_bytes = snapshot([embedding], embedding["host_shape"][1], config["vocab_size"], "token_embd_q8_0.bin")
     embedding.update(span, encoding="q8_0", block_size=32, row_bytes=row_bytes)
     for index, table in enumerate(tables):
         if table.get("source_dtype") != "float8_e4m3fn":
-            raise ArtifactError("Basalt base-q8ple requires FP8 checkpoint PLE tables.")
+            raise ArtifactError("Q8_0 host table staging requires FP8 checkpoint PLE tables.")
         rows = table["shards"][-1]["row_end"]
         suffix = f"_{index}" if index else ""
         span, row_bytes = snapshot(table["shards"], table["row_bytes"], rows, f"ple_ngram_q8_0{suffix}.bin", fp8=True)
@@ -160,7 +160,7 @@ def pack_host_staging(module, checkpoint, destination, *, require_reflink=False)
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
     directory.mkdir(parents=True, exist_ok=True)
-    if module.metadata.get("basalt_base_q8ple"):
+    if module.metadata.get("host_table_storage") == "q8_0":
         return _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding)
     from flagmega.artifacts.rdata import _clone_file
 
@@ -253,7 +253,8 @@ def _validate_descriptor(descriptor):
                 or source >= len(sources) or not _integers(shape, 2, minimum=1) or shape[0] != 1
                 or encoding not in (None, "q8_0")
                 or (q8_0 and (type(row_bytes) is not int or width % 32 or row_bytes != width // 32 * 34
-                              or embedding.get("block_size") != 32 or offset != 0 or nbytes != sources[source]["nbytes"]))
+                              or type(embedding.get("block_size")) is not int
+                              or embedding["block_size"] != 32 or offset != 0 or nbytes != sources[source]["nbytes"]))
                 or nbytes != vocab * row_bytes
                 or offset + nbytes > sources[source]["nbytes"] or parameter != 4 + 2 * len(tables)
                 or (padding is not None and (type(padding) is not int or not 0 <= padding < vocab))):
@@ -272,8 +273,8 @@ def _validate_descriptor(descriptor):
                 or not isinstance(dtype, str) or dtype not in _HOST_DTYPES
                 or (fp8 and (dtype == "uint8" or tuple(shape) != (1, heads * row_bytes)))
                 or encoding not in (None, "q8_0")
-                or (q8_0 and (source_dtype != "q8_0" or dtype == "uint8" or table.get("block_size") != 32
-                              or row_bytes % 34 or tuple(shape) != (1, heads * (row_bytes // 34) * 32)))
+                or (q8_0 and (source_dtype != "q8_0" or dtype == "uint8" or type(table.get("block_size")) is not int
+                              or table["block_size"] != 32 or row_bytes % 34 or tuple(shape) != (1, heads * (row_bytes // 34) * 32)))
                 or (not fp8 and not q8_0 and (source_dtype != dtype or dtype == "float32"
                                  or prod(shape) * _HOST_DTYPES[dtype].itemsize != heads * row_bytes))
                 or (dtype == "uint8" and tuple(shape) != (heads, row_bytes))
@@ -328,11 +329,11 @@ def verify_host_staging_abi(module, descriptor):
     metadata = module.metadata.get("host_token_embedding")
     if (embedding is None) != (metadata is None):
         raise ArtifactError("Host token embedding descriptor does not match the entry ABI.")
-    if module.metadata.get("basalt_base_q8ple") and (
+    if module.metadata.get("host_table_storage") == "q8_0" and (
             embedding is None or embedding.get("encoding") != "q8_0"
             or any(table.get("encoding") != "q8_0" for table in tables)
     ):
-        raise ArtifactError("Basalt base-q8ple host tables must use Q8_0 storage.")
+        raise ArtifactError("Q8_0 host table staging requires Q8_0 storage descriptors.")
     if len(parameters) != 4 + 2 * len(tables) + (embedding is not None) or len(entry.outputs) != 5 + len(tables):
         raise ArtifactError("Host staging table count does not match the entry ABI.")
     logits = logical_type(module.node_map[entry.outputs[0]].type)

@@ -208,7 +208,7 @@ def _encode(raw):
 
 
 def expert_cache_phases(program, launch, layout, full_k_down, overlap_gather=False, overlap_hits=False,
-                        dynamic_slots=None, ranked_victims=False, strata_tuning=False):
+                        dynamic_slots=None, ranked_victims=False, decode_tuning=False):
     calls = program["render_calls"]
     if full_k_down and len(calls) == 1 and calls[0]["family"] == "routed_experts_nvfp4_down":
         call, = calls
@@ -230,11 +230,11 @@ def expert_cache_phases(program, launch, layout, full_k_down, overlap_gather=Fal
             constants = dict(call["constexprs"], CACHE_LAYERS=layout["num_layers"], CACHE_PHASE=value)
             if phase == "miss":
                 geometry["grid"] = [launch["grid"][0], 1, launch["grid"][2]]
-            elif (strata_tuning and constants.get("PREACTIVATED")
+            elif (decode_tuning and constants.get("PREACTIVATED")
                   and constants["WIDTH"] == 512 and constants["TILE_ROWS"] == 16):
                 constants["TILE_ROWS"] = 8
                 geometry.update(grid=[2 * launch["grid"][0], *launch["grid"][1:]], maxnreg=64)
-            elif (strata_tuning and constants.get("PREACTIVATED")
+            elif (decode_tuning and constants.get("PREACTIVATED")
                   and constants["GATE_UP"] and constants["BLOCK_K"] == 512):
                 geometry["maxnreg"] = 80
             yield ({**program, **geometry, "phased_parent": parent,

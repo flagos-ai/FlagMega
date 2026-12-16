@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Compile and verify the batch-one ModelOpt artifact for RTX 5060 Ti."""
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Compile and verify Qwen4-35B-A3B NVFP4 batch-one decode for NVIDIA SM120."""
+
+from __future__ import annotations
 
 import argparse
 import json
@@ -12,33 +16,33 @@ import sys
 from tempfile import TemporaryDirectory
 
 EXAMPLE = Path(__file__).resolve().parent
-CHECKPOINT = Path("/mnt/home-nas/resource/ml/models/RadixArk-Qwen4-35B-A3B-NVFP4")
-EXPERT_PROFILE = Path("/mnt/home-nas/disks/sota/basalt/data/profiles/qwen4exp-40x256.prof")
-STRATA_PACKED_EXPERT_COUNT = 7217
-STRATA_PACKED_EXPERT_LAYOUT = "ab00c63ba3a858f934a5ad82a99b0afddf274b77bcac63ca5d42aad83a75d1ae"
 
 
-def run(command, root, env):
+def run(command: list[str], root: str, env: dict[str, str]) -> int:
     print(shlex.join(command), flush=True)
     return subprocess.run(command, cwd=root, env=env, check=False).returncode
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", type=Path, default=CHECKPOINT)
-    parser.add_argument("--output", type=Path, default=EXAMPLE / ".local/artifacts/baseline")
+    parser.add_argument("--checkpoint", type=Path, required=True,
+                        help="Path to the ModelOpt Qwen4-35B-A3B NVFP4 checkpoint directory.")
+    parser.add_argument("--output", type=Path, required=True,
+                        help="Output executable artifact directory.")
     parser.add_argument("--placement", help="Override the nvidia-sm120 target's default placement.")
     parser.add_argument("--expert-profile", type=Path,
-                        help="Basalt v1 expert ranking used for the GPU resident tier.")
+                        help="Frequency-ranked expert profile used for GPU resident tier assignment.")
     parser.add_argument("--weight-budget-mib", type=int,
-                        help="Budget for GPU weights and expert staging in MiB. Defaults to 13100 for fresh compiles.")
+                        help="Budget for GPU weights and expert staging in MiB.")
     dense = parser.add_mutually_exclusive_group()
+    dense.add_argument("--hybrid-q6k-q8", action="store_true",
+                       help="Pack dense projections in Q6_K, HC in block-32 hc8, and head/PLE/embedding in Q8_0 (default).")
+    dense.add_argument("--baseline", action="store_true",
+                       help="Compile the unquantized BF16-dense / FP8-PLE reference baseline.")
     dense.add_argument("--pack-dense-int8", action="store_true",
                        help="Pack dense projections in INT8 and stage BF16 token embeddings from host memory.")
     dense.add_argument("--pack-dense-nvfp4", action="store_true",
                        help="Pack attention output and shared-expert projections in NVFP4.")
-    dense.add_argument("--basalt-base-q8ple", action="store_true",
-                       help="Match Basalt Q6_K, hc8, Q8_0 and BF16 storage with native NVFP4 experts.")
     parser.add_argument("--checkpoint-integrity-report", type=Path,
                         help="Reuse a completed checkpoint SHA-256 audit.")
     parser.add_argument("--dense-q6-k", action="store_true",
@@ -47,8 +51,8 @@ def main():
                         help="Use FP32 streams and fused FP16-scale INT8 projections with x=1/b.")
     parser.add_argument("--dynamic-expert-slots", type=int, choices=(0, 8, 16, 24, 32),
                         help="Use this many evictable resident slots per layer in the INT8 FP32 profile (default 16).")
-    parser.add_argument("--strata-decode-tuning", action="store_true",
-                        help="Enable SM120 cascade screening and Strata kernel schedules.")
+    parser.add_argument("--sm120-decode-tuning", action="store_true",
+                        help="Enable SM120 cascade head screening and fused residual/routed schedules.")
     parser.add_argument("--nvfp4-dense-policy",
                         choices=("outputs", "attention", "attention_hc", "attention_hc_all", "all"), default="outputs",
                         help="Choose the dense projections to pack in NVFP4.")
@@ -57,19 +61,26 @@ def main():
                       help="Pack the language-model head in NVFP4 with --pack-dense-nvfp4.")
     head.add_argument("--pack-lm-head-q6-k", action="store_true",
                       help="Pack the language-model head in Q6_K with --pack-dense-nvfp4.")
+    parser.add_argument("--dump-stages",
+                        help="Stage dump selector forwarded to flagmega compile (e.g. 'distribution_candidates,distributed').")
     parser.add_argument("--no-rdata-cache", action="store_true",
                         help="Write freshly packed weights directly to the artifact.")
     parser.add_argument("--reuse-weights-from", type=Path,
                         help="Reuse verified packed weights from an artifact on the same filesystem.")
     parser.add_argument("--reuse-expert-bank-from", type=Path,
-                        help="Reuse verified expert and checkpoint snapshots during a fresh INT8 build.")
+                        help="Reuse verified expert and checkpoint snapshots during a fresh build.")
     parser.add_argument("--input-ir", type=Path,
                         help="Replacement bufferized IR for --reuse-weights-from.")
     args = parser.parse_args()
-    if args.basalt_base_q8ple:
+
+    if not (args.hybrid_q6k_q8 or args.baseline or args.pack_dense_int8 or args.pack_dense_nvfp4
+            or (args.reuse_weights_from is not None and not args.int8_fp32_streams)):
+        args.hybrid_q6k_q8 = True
+
+    if args.hybrid_q6k_q8:
         if args.placement not in (None, "x=1/b") or args.dynamic_expert_slots not in (None, 24):
-            parser.error("--basalt-base-q8ple requires x=1/b and 24 dynamic expert slots.")
-        args.pack_dense_int8 = args.int8_fp32_streams = args.strata_decode_tuning = True
+            parser.error("--hybrid-q6k-q8 requires x=1/b and 24 dynamic expert slots.")
+        args.pack_dense_int8 = args.int8_fp32_streams = args.sm120_decode_tuning = True
         args.placement = "x=1/b"
         args.dynamic_expert_slots = 24
         if args.weight_budget_mib is None:
@@ -82,34 +93,34 @@ def main():
         parser.error("--dense-q6-k requires --int8-fp32-streams.")
     if args.dynamic_expert_slots is not None and not args.int8_fp32_streams:
         parser.error("--dynamic-expert-slots requires --int8-fp32-streams.")
-    if args.strata_decode_tuning and not args.int8_fp32_streams:
-        parser.error("--strata-decode-tuning requires --int8-fp32-streams.")
+    if args.sm120_decode_tuning and not args.int8_fp32_streams:
+        parser.error("--sm120-decode-tuning requires --int8-fp32-streams.")
     if args.expert_profile is not None and not args.expert_profile.is_file():
         parser.error(f"Expert profile does not exist: {args.expert_profile}")
     if args.input_ir is not None and args.reuse_weights_from is None:
         parser.error("--input-ir requires --reuse-weights-from.")
     if args.reuse_expert_bank_from is not None and (args.reuse_weights_from is not None or not args.pack_dense_int8):
-        parser.error("--reuse-expert-bank-from requires a fresh --pack-dense-int8 build.")
+        parser.error("--reuse-expert-bank-from requires a fresh --pack-dense-int8 or --hybrid-q6k-q8 build.")
     if (args.pack_lm_head_nvfp4 or args.pack_lm_head_q6_k) and not args.pack_dense_nvfp4:
         parser.error("Language-model head packing requires --pack-dense-nvfp4.")
 
-    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=EXAMPLE, text=True).strip()
+    root = str(EXAMPLE.parents[2])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(Path(root) / "src"), env.get("PYTHONPATH"))))
     output = args.output.resolve()
-    expert_profile = args.expert_profile or (EXPERT_PROFILE if EXPERT_PROFILE.is_file() else None)
+    expert_profile = args.expert_profile.resolve() if args.expert_profile is not None else None
     if expert_profile is not None:
-        env["FLAGMEGA_QWEN4_EXPERT_PROFILE"] = str(expert_profile.resolve())
+        env["FLAGMEGA_QWEN4_EXPERT_PROFILE"] = str(expert_profile)
     env["FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB"] = str(args.weight_budget_mib or 13100)
     if args.pack_dense_int8:
         env["FLAGMEGA_QWEN4_PACK_DENSE_INT8"] = "1"
         env.pop("FLAGMEGA_QWEN4_PACK_DENSE_NVFP4", None)
-    if args.basalt_base_q8ple:
-        env["FLAGMEGA_QWEN4_BASALT_BASE_Q8PLE"] = "1"
-        env.setdefault("FLAGMEGA_QWEN4_Q8_HOST_CACHE_DIR", str(output.parent / "basalt-q8-host-tables"))
+    if args.hybrid_q6k_q8:
+        env["FLAGMEGA_QWEN4_HYBRID_Q6K_Q8"] = "1"
+        env.setdefault("FLAGMEGA_HOST_Q8_CACHE_DIR", str(output.parent / "host-q8-tables"))
     if args.dense_q6_k:
         env["FLAGMEGA_QWEN4_PACK_DENSE_Q6_K"] = "1"
-    repack_dense = args.basalt_base_q8ple or env.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
+    repack_dense = args.hybrid_q6k_q8 or env.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
     if repack_dense and args.reuse_weights_from is not None:
         if args.reuse_expert_bank_from is not None:
             parser.error("Specify only one source for the reused expert bank.")
@@ -120,18 +131,15 @@ def main():
         for feature in ("INT8_FP32_STREAMS", "FUSE_INT8_PROJECTIONS", "PREACTIVATE_NVFP4", "QSA_BF16_NORMS",
                         "OVERLAP_GATHER", "SCREEN_INT8_HEAD", "BF16_RESIDUALS", "INT8_REUSE_ROWS"):
             env[f"FLAGMEGA_QWEN4_{feature}"] = "1"
-        if args.strata_decode_tuning:
-            env["FLAGMEGA_QWEN4_STRATA_DECODE_TUNING"] = "1"
+        if args.sm120_decode_tuning:
+            env["FLAGMEGA_QWEN4_SM120_DECODE_TUNING"] = "1"
         slots = 16 if args.dynamic_expert_slots is None else args.dynamic_expert_slots
         env["FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS"] = str(slots)
-        if (args.checkpoint.resolve() == CHECKPOINT.resolve() and expert_profile == EXPERT_PROFILE
-                and (args.weight_budget_mib or 13100) >= 14600):
-            env["FLAGMEGA_QWEN4_PACKED_EXPERT_COUNT"] = str(STRATA_PACKED_EXPERT_COUNT)
-            env["FLAGMEGA_QWEN4_PACKED_EXPERT_LAYOUT_SHA256"] = STRATA_PACKED_EXPERT_LAYOUT
     placement = ["--placement", args.placement] if args.placement is not None else []
+    dump_stages = ["--dump-stages", args.dump_stages] if args.dump_stages is not None else []
     compile_model = [sys.executable, "-m", "flagmega", "compile", "--model", str(args.checkpoint.resolve()),
                      "--full-model", "--mode", "decode-1", "--target", "nvidia-sm120", "--topology",
-                     "nvidia-rtx5060ti", *placement, "--codegen-backend", "triton", "--json"]
+                     "nvidia-rtx5060ti", *placement, *dump_stages, "--codegen-backend", "triton", "--json"]
     if args.checkpoint_integrity_report is not None:
         compile_model += ["--checkpoint-integrity-report", str(args.checkpoint_integrity_report.resolve())]
     if args.reuse_weights_from is not None:
@@ -167,7 +175,7 @@ def main():
         build = [sys.executable, "-m", "flagmega", "artifact", "refresh-codegen", str(output),
                  "--target", "nvidia-sm120", "--codegen-backend", "triton", "--json"]
         if args.int8_fp32_streams:
-            with TemporaryDirectory(prefix=".wave-ir-", dir=output.parent) as scratch:
+            with TemporaryDirectory(prefix=".compile-ir-", dir=output.parent) as scratch:
                 module = str(Path(scratch) / "imported.py")
                 status = run([sys.executable, "-m", "flagmega", "import", "--model", str(args.checkpoint.resolve()),
                               "--full-model", "--mode", "decode-1", "--output", module, "--json"], root, env)
@@ -217,11 +225,11 @@ def main():
                 parser.error("--reuse-expert-bank-from requires a ranked NVFP4 expert bank.")
             env["FLAGMEGA_QWEN4_PACKED_EXPERT_COUNT"] = str(sum(map(len, experts)))
             env["FLAGMEGA_QWEN4_PACKED_EXPERT_LAYOUT_SHA256"] = bank["manifest_sha256"]
-            snapshots = ("expert-bank", "sources") if args.basalt_base_q8ple else ("expert-bank", "host_tables", "sources")
+            snapshots = ("expert-bank", "sources") if args.hybrid_q6k_q8 else ("expert-bank", "host_tables", "sources")
             for name in snapshots:
                 shutil.copytree(source / "assets" / name, output / "assets" / name, copy_function=os.link)
         cache = ["--no-rdata-cache"] if args.no_rdata_cache or (
-            args.reuse_expert_bank_from and not args.basalt_base_q8ple
+            args.reuse_expert_bank_from and not args.hybrid_q6k_q8
         ) else []
         status = run([*compile_model, *cache, "--emit-executable", "--output", str(output)], root, env)
     if status:

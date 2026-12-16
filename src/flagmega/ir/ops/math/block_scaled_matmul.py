@@ -117,12 +117,18 @@ class BlockScaledMatMul(OpDefinition):
         if output_n is None:
             raise IRSchemaError("BlockScaledMatMul N must be divisible by output_lanes.")
         scalar_dtype = DType(attrs["output_data_type"]) if attrs.get("output_data_type") else value.dtype
+        encoding = attrs.get("weight_encoding")
+        q6_swiglu = paired and encoding == "Q6_K"
         if (paired or screen) and (
             value.dtype != DType.FLOAT32 or scalar_dtype != DType.FLOAT32 or weight.dtype != DType.UINT8
-            or attrs.get("weight_encoding") is not None or attrs.get("activation_quantization") != "none"
-            or attrs["weight_block_n"] != 1 or attrs["weight_block_k"] not in ((32, 128) if screen else (128,))
+            or attrs["weight_block_n"] != 1
+            or (q6_swiglu and (attrs["weight_block_k"] != 256
+                              or attrs.get("activation_quantization") != "ggml_q8_1"
+                              or not value.shape[1].is_fixed or value.shape[1].fixed_value % 512))
+            or (not q6_swiglu and (encoding is not None or attrs.get("activation_quantization") != "none"
+                or attrs["weight_block_k"] not in ((32, 128) if screen else (128,))))
         ):
-            raise IRSchemaError("The INT8 epilogue requires FP32 activations and output with supported INT8 weight blocks.")
+            raise IRSchemaError("The projection epilogue requires FP32 activations and output with supported weights.")
         if screen and (lanes or tensor_of(scale_type).dtype != DType.FLOAT16
                        or tuple(dim.value for dim in weight.shape) != (248320, 2048)
                        or value.shape[0].value != 1):

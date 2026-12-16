@@ -37,6 +37,7 @@ def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.co
         else:
             x = tl.load(activation + start + lane_k)
             w = tl.load(weights_row + start + lane_k)
+        x = x.to(tl.float32)
         w = w.to(tl.float32)
         # An explicit non-FTZ, non-contractible round-to-nearest multiply
         # preserves the old store/reload boundary, including subnormals.
@@ -62,7 +63,7 @@ def router_four_rows_k256(activation, weights, result, K: tl.constexpr):
     weights = tl.multiple_of(weights, _INPUT_ALIGNMENT)
     accumulator = gpu.set_layout(tl.full((4,), 0.0, tl.float32), row_layout)
     for start in tl.range(0, K, 256, loop_unroll_factor=2):
-        x = tl.load(activation + start + k)
+        x = tl.load(activation + start + k).to(tl.float32)
         w = tl.load(weights + start + address).to(tl.float32)
         products = tl.inline_asm_elementwise(
             "mul.rn.f32 $0, $1, $2;", "=f,f,f", [x[None, :, :, :, :], w],
@@ -90,7 +91,7 @@ def _bind_group(values, specs):
                 or tuple(abi["scalar_storage_strides"]) != (shape[1], 1)
                 or tuple(abi["storage_coordinate_expressions"]) != ("local_coord_0", "local_coord_1")
                 or (abi["scalar_dtype"], abi["scalar_itemsize"]) not in
-                   ((("float32", 4), ("bfloat16", 2)) if name == "weights" else (("float32", 4),))
+                   ((("float32", 4), ("bfloat16", 2)) if name in ("weights", "activation") else (("float32", 4),))
                 or abi["scalar_lane_count"] != 1 or abi["scalar_lane_shape"]
                 or abi["owner_count"] != 1 or abi.get("placement_owner_count", 1) != 1
                 or abi["component_stride_scalar_elements"] or abi.get("pool_scope_stride_bytes", 0)

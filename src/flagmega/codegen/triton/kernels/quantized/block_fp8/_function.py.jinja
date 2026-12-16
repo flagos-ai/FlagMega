@@ -71,7 +71,7 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.value }}, {{ call.weight }} + ({{ call.weight_base_offset }}),
         {{ call.result }} + ({{ call.destination_base_offset }}),
         {{ names.local_n_start }}, {{ call.active_n }}, {{ call.k }}, {{ tile_n }}, {{ num_warps }},
-        ALIGNED_WORDS={{ call.q6_k_aligned_words }},
+        ALIGNED_WORDS={{ call.q6_k_aligned_words }}, SWIGLU_UP_OFFSET={{ call.q6_k_swiglu_up_offset }},
     )
 {% elif call.q5_k_dp4a_v4 | default(false) %}
 {% do require_codegen(tiled and tile_n == call.dp4a_tile_n, "Swizzled Q5_K DP4A requires its selected native GEMV tile.") %}
@@ -304,7 +304,11 @@ def {{ call.symbol }}({{ call.signature }}):
         )
         normalized = tl.load({{ collapse.norm }} + {{ names.local_n_offsets }})
         collapsed += normalized * (1.0 / (1.0 + tl.exp(-dot)))
-    tl.store({{ collapse.result }} + columns, collapsed * {{ collapse.stream_scale }})
+    mixed = collapsed * {{ collapse.stream_scale }}
+    tl.store({{ collapse.result }} + columns, mixed)
+{% if collapse.q8_result is defined %}
+    _flagmega_store_q8_1_group({{ collapse.q8_result }}, columns, mixed, {{ collapse.width }})
+{% endif %}
 {% else %}
 {% set tile = call.local_n_capacity // tasks_per_owner if tiled else call.int8_tile_n %}
 {% if gate is not none %}

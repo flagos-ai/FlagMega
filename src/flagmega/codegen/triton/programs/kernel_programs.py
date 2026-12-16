@@ -737,10 +737,10 @@ def _fuse_structured_hc_epilogues(module, projected):
                     if module.metadata.get("dense_projection_encoding") == "Q6_K":
                         metadata["k_unroll"] = 2
                         geometry["maxnreg"] = 80
-                    elif module.metadata.get("sm120_strata_decode_tuning") == "seeded":
+                    elif module.metadata.get("sm120_decode_tuning") == "seeded":
                         metadata["k_unroll"] = 2
                         geometry["maxnreg"] = 72
-                    elif module.metadata.get("sm120_strata_decode_tuning") is True:
+                    elif module.metadata.get("sm120_decode_tuning") is True:
                         metadata["k_unroll"] = 2
                         geometry["num_warps"] = 8
                     pa = {**pa, **geometry}
@@ -749,12 +749,17 @@ def _fuse_structured_hc_epilogues(module, projected):
             else:
                 count, width = cb["hc_count"], cb["width"]
                 tile_c = max(1, tile // count)
+                quantized = "q8_result" in cb
                 if (ca["k"] != 256 or n != count * width or tile % count or width % tile_c
-                        or width == tile_c):
+                        or width == tile_c or quantized and (not int8 or width % 32)):
                     continue
-                result, = outputs
+                if quantized:
+                    tile_c = 32
+                result, *packed = outputs
                 norm = _hc_static_view(_buffer(cb, "inputs", "norm_x"), buffers.buffer_map)
-                if norm is None or _hc_overlaps(norm, result):
+                if norm is None or any(_hc_overlaps(norm, v) for v in outputs):
+                    continue
+                if any(_hc_overlaps(source, v) for v in packed):
                     continue
                 if _hc_overlaps(source, result):
                     # The immediately preceding gate may write a replacement
@@ -766,7 +771,7 @@ def _fuse_structured_hc_epilogues(module, projected):
                     if (not _hc_same_value(source, up_act) or readers[source.mem_span.buffer.id] != 1
                             or intermediate.mem_span.nbytes < up_act.mem_span.nbytes
                             or result_binding["abi"]["alignment_bytes"] < source_binding["abi"]["alignment_bytes"]
-                            or any(_hc_overlaps(intermediate, v) for v in (down_norm, *inject, norm, result))
+                            or any(_hc_overlaps(intermediate, v) for v in (down_norm, *inject, norm, *outputs))
                             or not _hc_available_earlier(
                                 intermediate, down.mem_span.buffer.live_start,
                                 {intermediate.mem_span.buffer.id, down.mem_span.buffer.id}, allocations)):
@@ -781,7 +786,7 @@ def _fuse_structured_hc_epilogues(module, projected):
                     redirect = _pointer(result_binding)
                 else:
                     redirect = None
-                if not _hc_available_earlier(result, start, elided, allocations):
+                if not all(_hc_available_earlier(v, start, elided, allocations) for v in outputs):
                     continue
                 if redirect is not None:
                     gate_fields = {**down_call["fused_down_gate"], "up_result": redirect}
@@ -791,10 +796,14 @@ def _fuse_structured_hc_epilogues(module, projected):
                         ca["value_row"] = redirect
                 tasks = width // tile_c
                 geometry = {"grid": [tasks, 1, 1]}
+                if quantized:
+                    geometry["num_warps"] = 4
                 pa = {**pa, **geometry, "tasks_per_owner": tasks}
+                collapse_fields = ("norm", "result", "width", "hc_count", "stream_scale")
+                if quantized:
+                    collapse_fields += ("q8_result",)
                 programs[a] = _hc_epilogue_program(
-                    pa, ca, pb, cb, fused_collapse={**{key: cb[key] for key in
-                        ("norm", "result", "width", "hc_count", "stream_scale")}, "tile_c": tile_c})
+                    pa, ca, pb, cb, fused_collapse={**{key: cb[key] for key in collapse_fields}, "tile_c": tile_c})
                 geometry["task_owner_partition"] = {**launches[indices[a][0]]["task_owner_partition"],
                                                     "tasks_per_owner": tasks}
             for i, j in zip(indices[a], indices[b], strict=True):
@@ -1205,16 +1214,19 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             for qsa_program, qsa_launch in _expand_qsa_phases(head_program, head_launch)
             for greedy_program, greedy_launch in _expand_greedy_sample_phases(qsa_program, qsa_launch)
             for screen_program, screen_launch in _expand_int8_head_phases(
-                greedy_program, greedy_launch, module.metadata.get("sm120_strata_decode_tuning"))
+                greedy_program, greedy_launch, module.metadata.get("sm120_decode_tuning"))
             for phase in expert_cache_phases(
                 screen_program, screen_launch, cache_layout, full_k_down,
                 module.metadata.get("sm120_nvfp4_overlap_gather") is True,
                 overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
-                module.metadata.get("sm120_strata_decode_tuning"))
+                module.metadata.get("sm120_decode_tuning"))
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if module.metadata.get("sm120_ordinary_decode"):
-        tiled = [_tile_decode_elementwise(program, launch)
+        from flagmega.ir._legacy_launch_recipes import UNTILED_GDN_NUMERICAL_CONTRACTS
+
+        tile_gdn_convolution = module.metadata.get("numerical_contract") not in UNTILED_GDN_NUMERICAL_CONTRACTS
+        tiled = [_tile_decode_elementwise(program, launch, tile_gdn_convolution=tile_gdn_convolution)
                  for program, launch in zip(programs, launches, strict=True)]
         programs, launches = (list(values) for values in zip(*tiled, strict=True))
     from flagmega.codegen.triton.programs.function_programs import project_function_programs, KERNEL_PROGRAM_FUNCTION_SCHEMA
@@ -1277,7 +1289,7 @@ def _reuse_screened_candidates(programs, launches):
         launches[index] = {**launches[index], "num_warps": 1}
 
 
-def _tile_decode_elementwise(program, launch):
+def _tile_decode_elementwise(program, launch, *, tile_gdn_convolution):
     calls = program["render_calls"]
     if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
             or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
@@ -1299,7 +1311,7 @@ def _tile_decode_elementwise(program, launch):
                 {**launch, **geometry, "task_owner_partition": {**partition, "tasks_per_owner": tasks}})
     if launch["grid"] != [1, 1, 1]:
         return program, launch
-    if call["family"] == "gdn_convolution" and call["variant"] == "persistent":
+    if tile_gdn_convolution and call["family"] == "gdn_convolution" and call["variant"] == "persistent":
         width = call["local_capacity"]
         flag = "channel_tile_cta"
     elif call["family"] == "hyper_inject" and call["variant"] == "local":

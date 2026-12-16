@@ -611,13 +611,36 @@ def _sm90_sigmoid_v5(value):
 
 
 @triton.jit
+def _store_norm_q8(result, task, lane, r0, r1, r2, r3, WIDTH: tl.constexpr):
+    maximum = tl.maximum(tl.maximum(tl.abs(r0), tl.abs(r1)), tl.maximum(tl.abs(r2), tl.abs(r3)))
+    # Eight lanes hold the 32 consecutive values of one quantization group.
+    for offset in tl.static_range(3):
+        peer = tl.inline_asm_elementwise(
+            "shfl.sync.bfly.b32 $0, $1, $2, 31, -1;",
+            "=f,f,r", [maximum, 1 << offset], tl.float32, is_pure=True, pack=1,
+        )
+        maximum = tl.maximum(maximum, peer)
+    scale = maximum * (1.0 / 127.0)
+    divisor = tl.where(scale > 0.0, scale, 1.0)
+    q0 = libdevice.round(r0 / divisor).to(tl.int8).to(tl.uint8).to(tl.uint32)
+    q1 = libdevice.round(r1 / divisor).to(tl.int8).to(tl.uint8).to(tl.uint32)
+    q2 = libdevice.round(r2 / divisor).to(tl.int8).to(tl.uint8).to(tl.uint32)
+    q3 = libdevice.round(r3 / divisor).to(tl.int8).to(tl.uint8).to(tl.uint32)
+    codes = q0 | (q1 << 8) | (q2 << 16) | (q3 << 24)
+    tl.store(result.to(tl.pointer_type(tl.uint32)) + task * 32 + lane // 4, codes)
+    scales = (result + WIDTH).to(tl.pointer_type(tl.float32))
+    tl.store(scales + task * 4 + lane // 32, scale.to(tl.float16).to(tl.float32), lane % 32 == 0)
+
+
+@triton.jit
 def whole_head_sm90_norm_v5(core_scratch, z, norm_weight, result, task, EPS: tl.constexpr,
                            GRID: tl.constexpr, WARPS: tl.constexpr,
                            CORE_MODIFIER: tl.constexpr = "", Z_MODIFIER: tl.constexpr = "",
                               KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
                               KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
-                              PROJ_K: tl.constexpr = 2048):
+                              PROJ_K: tl.constexpr = 2048, Q8_1: tl.constexpr = False):
     if VALUE_DIM != 128:
+        tl.static_assert(not Q8_1)
         whole_head_sm90_norm_v4(core_scratch, z, norm_weight, result, task, EPS, GRID, WARPS,
                                 KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
     else:
@@ -633,11 +656,14 @@ def whole_head_sm90_norm_v5(core_scratch, z, norm_weight, result, task, EPS: tl.
         r1 = c1 * rms * w1 * _sm90_sigmoid_v5(z1)
         r2 = c2 * rms * w2 * _sm90_sigmoid_v5(z2)
         r3 = c3 * rms * w3 * _sm90_sigmoid_v5(z3)
-        tl.inline_asm_elementwise(
-            "st.global.v4.f32 [$1], {$2, $3, $4, $5}; mov.u32 $0, 0;",
-            "=r,l,f,f,f,f", [(result + idx).to(tl.uint64), r0, r1, r2, r3],
-            dtype=tl.int32, is_pure=False, pack=1,
-        )
+        if Q8_1:
+            _store_norm_q8(result, task, lane, r0, r1, r2, r3, VALUE_HEADS * VALUE_DIM)
+        else:
+            tl.inline_asm_elementwise(
+                "st.global.v4.f32 [$1], {$2, $3, $4, $5}; mov.u32 $0, 0;",
+                "=r,l,f,f,f,f", [(result + idx).to(tl.uint64), r0, r1, r2, r3],
+                dtype=tl.int32, is_pure=False, pack=1,
+            )
 
 
 @triton.jit

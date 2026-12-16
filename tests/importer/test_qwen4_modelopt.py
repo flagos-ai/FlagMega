@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """ModelOpt Qwen4 checkpoint contracts."""
 
 import json

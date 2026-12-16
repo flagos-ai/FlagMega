@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Standalone NVFP4 bank parity on one SM120 device."""
 
 import re

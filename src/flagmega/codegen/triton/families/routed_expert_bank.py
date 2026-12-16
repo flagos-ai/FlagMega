@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Packed routed-expert geometry derived from tensor extents and formats."""
 
 from dataclasses import dataclass

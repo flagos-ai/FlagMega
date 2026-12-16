@@ -512,6 +512,11 @@ def choose_best_launch_geometry(module, node, target, base_candidate, candidates
                 ))):
             cost = score_implementation(context, impl, geometry=geometry, workload=workload)
             if isfinite(cost):
+                if (module.metadata.get("dense_projection_encoding") == "Q6_K"
+                        and base_candidate.parameters.get("prequantize_q8_1")
+                        and (geometry.num_warps, geometry.maxnreg) == (4, 64)):
+                    # Two-warps at 64 registers spills in the QSA call frame.
+                    return candidate.id
                 alternatives.append((cost, candidate.id))
     if alternatives:
         cost, winner = min(alternatives)

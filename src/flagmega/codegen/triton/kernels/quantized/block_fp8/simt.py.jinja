@@ -18,6 +18,9 @@ from flagmega.codegen.triton.renderers.quantized.iq4_xs_dp4a import _flagmega_iq
 {% endif %}
 {% endif %}
 {% set native_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | list %}
+{% if native_calls | selectattr("fused_collapse", "defined") | selectattr("fused_collapse.q8_result", "defined") | list %}
+from flagmega.codegen.triton.renderers.quantized.ggml_quantization import store_q8_1_group as _flagmega_store_q8_1_group
+{% endif %}
 {% if native_calls | selectattr("int8_plane_screen", "defined") | list %}
 from flagmega.codegen.triton.microkernels.quantized.sm120_int8_head import (
     compact as _flagmega_head_compact, max_blocks as _flagmega_head_max, project as _flagmega_head_project,

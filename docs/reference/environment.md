@@ -91,13 +91,15 @@ the following optional settings select SM120 Triton schedules.
 
 | Variable (set to `1`) | Effect |
 | --- | --- |
+| `FLAGMEGA_QWEN4_HYBRID_Q6K_Q8` | Packs dense attention and shared-expert projections in Q6_K, hyper-connections in block-32 FP16-scaled INT8 (`hc8`), and the language-model head, token embeddings, and PLE host tables in block-32 `Q8_0` alongside native ModelOpt NVFP4 routed experts. |
+| `FLAGMEGA_HOST_Q8_CACHE_DIR` | Directory path (non-boolean) used to cache and reuse content-verified `Q8_0` host lookup and embedding snapshots across builds. |
 | `FLAGMEGA_QWEN4_PACK_DENSE_Q6_K` | Packs the GDN and QSA input and output projections in Q6_K within the packed INT8 FP32 streams profile. |
 | `FLAGMEGA_QWEN4_INT8_REUSE_ROWS` | Selects INT8 GEMV tiles that reuse FP32 activations across four rows per warp. |
 | `FLAGMEGA_QWEN4_PREACTIVATE_NVFP4` | Applies routed SwiGLU in the gate/up kernel and reads activated FP32 rows in the down kernel. |
 | `FLAGMEGA_QWEN4_OVERLAP_GATHER` | Overlaps mapped expert copies on a second CUDA stream with the shared expert and resident routed projections. |
 | `FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS` | Sets the maximum number of evictable NVFP4 slots per layer during overlapped decode. A value of `0` pins the entire resident bank and lets the routing kernel plan copies into the staging pool. |
 | `FLAGMEGA_QWEN4_SCREEN_INT8_HEAD` | Stores the signed INT8 codes as contiguous 4/2/2-bit planes with the original FP16 block scales. The first pass publishes midpoint logits and bounds. Refinement recomputes every possible greedy winner with all eight bits. |
-| `FLAGMEGA_QWEN4_STRATA_DECODE_TUNING` | With INT8 head screening enabled, starts with the high four bits, sets a cutoff using exact seed logits, and loads the middle and low planes for progressively smaller candidate lists. Enables the SM120 routed and HC schedules and fuses routed accumulation into residual injection. The example exposes this setting as `--strata-decode-tuning`. |
+| `FLAGMEGA_QWEN4_SM120_DECODE_TUNING` | With INT8 head screening enabled, starts with the high four bits, sets a cutoff using exact seed logits, and loads the middle and low planes for progressively smaller candidate lists. Enables the SM120 routed and HC schedules and fuses routed accumulation into residual injection. The example exposes this setting as `--sm120-decode-tuning`. |
 | `FLAGMEGA_QWEN4_QSA_BF16_NORMS` | Rounds the QSA RMS normalization inputs and intermediate RoPE outputs to BF16 inside the fused kernels. |
 | `FLAGMEGA_QWEN4_BF16_RESIDUALS` | Rounds HC residual updates to BF16 at their original boundary while using FP32 for stream storage. |
 

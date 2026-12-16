@@ -6,7 +6,7 @@ from flagmega.ir.ops.nn.quantized.pack_int8_weight import quantize_int8_blocks
 
 
 @pytest.mark.parametrize("rounding, expected", [("hc8", 0), ("ggml_q8_0", 1)])
-def test_basalt_block_32_rounding(rounding, expected):
+def test_subblock_32_rounding(rounding, expected):
     torch = pytest.importorskip("torch")
     values = torch.zeros((2, 1, 32))
     values[0, 0, :3] = torch.tensor([127.0, 0.5, -0.5])
@@ -24,13 +24,13 @@ def test_hc8_rounds_using_stored_scale():
     assert codes.flatten()[:2].tolist() == [127, 64]
 
 
-def test_basalt_projection_formats_and_lowering():
+def test_hybrid_q6k_q8_projection_formats_and_lowering():
     from flagmega.importer.qwen4_moe.decoder import linear
     from flagmega.importer.qwen4_moe.importer import Qwen4MoeImporter
     from flagmega.ir import Module, tensor_type
 
     importer = Qwen4MoeImporter.__new__(Qwen4MoeImporter)
-    importer.basalt_base_q8ple = importer.pack_dense = importer.int8_fp32_streams = True
+    importer.hybrid_q6k_q8 = importer.pack_dense = importer.int8_fp32_streams = True
     importer.pack_nvfp4 = False
     importer.int8_scale_dtype = "float16"
     small = tensor_type("bfloat16", (32, 2048))
@@ -84,7 +84,7 @@ def test_q8_0_host_cache_and_runtime(tmp_path, monkeypatch):
         def source_file_digest(self, path):
             return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    monkeypatch.setenv("FLAGMEGA_QWEN4_Q8_HOST_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("FLAGMEGA_HOST_Q8_CACHE_DIR", str(tmp_path / "cache"))
     inputs = [{"source": 0, "offset": 0, "nbytes": source.stat().st_size}]
     snapshot_q8_0_table(Checkpoint(), [source], inputs, 32, 68, "tokens.bin", target)
     assert target.samefile(tmp_path / "cache/tokens.bin")

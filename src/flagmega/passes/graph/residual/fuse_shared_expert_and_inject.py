@@ -92,6 +92,9 @@ def _scalar_logit(node, nodes):
             d.is_fixed and d.fixed_value == 1 for d in sigmoid.type.shape):
         return None
     logit = _unary_input(sigmoid, "tensors.reshape", nodes) or sigmoid
+    router = _operands(logit, "nn.fp32_router_logits", nodes)
+    if router and router[0].type.dtype == DType.FLOAT32:
+        return router, "sum"
     matmul = _operands(logit, "math.matmul", nodes)
     if matmul and (not logit.attrs["transpose_a"] and logit.attrs["transpose_b"]
                    and logit.attrs.get("reduction_order", "relaxed") == "relaxed"):
@@ -162,7 +165,7 @@ def _epilogue(node, nodes, fuse_routes):
 def fuse_shared_expert_and_inject(module):
     nodes = dict(module.node_map)
     changed = False
-    fuse_routes = bool(module.metadata.get("sm120_strata_decode_tuning"))
+    fuse_routes = bool(module.metadata.get("sm120_decode_tuning"))
     for node in module.nodes:
         replacement = _swiglu(node, nodes) if node.op == "math.mul" else _epilogue(node, nodes, fuse_routes)
         if replacement is not None:

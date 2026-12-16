@@ -25,7 +25,7 @@ from flagmega.ir.ops.nn.attention._paged_attention_state import (
     create_paged_attention_state,
     paged_attention_state_config_from_type,
 )
-from flagmega.runtime.host_fp8 import dequantize_q8_0_row, dequantize_row
+from flagmega.runtime.host_fp8 import dequantize_q8_0_rows, dequantize_row
 from flagmega.runtime.lifecycle import RuntimeState
 from flagmega.runtime.module import (
     GeneratedTirCallGraphModule, GatedDeltaNetState, _allocate_tensor,
@@ -56,6 +56,8 @@ def ngram_rows(token, context, *, eos, multipliers, sizes, offsets, heads_per_ng
 class ArtifactHostLookupTable:
     """Gather packed rows into a reusable CPU tensor."""
 
+    _CACHE_ROWS = 65536
+
     def __init__(self, sources, descriptor, *, eos, heads_per_ngram):
         torch = _torch()
         self._sources = sources
@@ -71,7 +73,11 @@ class ArtifactHostLookupTable:
         self._host = torch.empty(descriptor["host_shape"], dtype=getattr(torch, descriptor["host_dtype"]), device="cpu")
         self._host_bytes = memoryview(self._host.view(torch.uint8).numpy()).cast("B")
         self._files = {}
-        self._cached_row = lru_cache(maxsize=65536)(self._read_row)
+        self._q8_0 = descriptor.get("encoding") == "q8_0"
+        # The staging ABI can flatten all heads into a single activation row.
+        self._out_row_bytes = self._host_bytes.nbytes // len(self._sizes) if self._q8_0 else 0
+        self._cache = OrderedDict()
+        self._cached_row = lru_cache(maxsize=self._CACHE_ROWS)(self._read_row)
 
     def gather(self, token, context):
         self.gather_into(token, context, self._host_bytes)
@@ -83,18 +89,46 @@ class ArtifactHostLookupTable:
             token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
             offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
         )
+        if self._q8_0:
+            self._gather_q8_rows(rows, out_bytes)
+            return
         for head, row in enumerate(rows):
             payload = self._cached_row(row)
             start = head * len(payload)
             out_bytes[start:start + len(payload)] = payload
 
-    def _read_row(self, row):
+    def _row_location(self, row):
         index = bisect_right(self._shard_ends, row)
         shard = self._shards[index]
         local_row = row - (self._shard_ends[index - 1] if index else 0)
+        return shard, local_row
+
+    def _gather_q8_rows(self, rows, out_bytes):
+        cached = self._cache
+        payloads = [cached.get(row) for row in rows]
+        missing = dict.fromkeys(row for row, payload in zip(rows, payloads) if payload is None)
+        stride = self._out_row_bytes
+        if missing:
+            packed = bytearray(len(missing) * self._row_bytes)
+            for i, row in enumerate(missing):
+                shard, local = self._row_location(row)
+                start = i * self._row_bytes
+                with self._read(shard, local * self._row_bytes, self._row_bytes) as payload:
+                    packed[start:start + self._row_bytes] = payload
+            decoded = dequantize_q8_0_rows(packed, len(missing), self._descriptor["host_dtype"])
+            for i, row in enumerate(missing):
+                start = i * stride
+                missing[row] = decoded[start:start + stride]
+            cached.update(missing)
+            while len(cached) > self._CACHE_ROWS:
+                cached.popitem(last=False)
+        for head, (row, payload) in enumerate(zip(rows, payloads)):
+            start = head * stride
+            out_bytes[start:start + stride] = missing[row] if payload is None else payload
+
+    def _read_row(self, row):
+        shard, local_row = self._row_location(row)
         with self._read(shard, local_row * self._row_bytes, self._row_bytes) as payload:
-            if self._descriptor.get("encoding") == "q8_0":
-                return dequantize_q8_0_row(payload, self._descriptor["host_dtype"])
             scale = shard.get("weight_scale")
             if scale is None:
                 return bytes(payload)
@@ -121,6 +155,7 @@ class ArtifactHostLookupTable:
         return source[start:start + nbytes]
 
     def close(self):
+        self._cache.clear()
         self._cached_row.cache_clear()
         self._host_bytes.release()
         for _, _, view in self._files.values():
@@ -138,20 +173,30 @@ class ArtifactHostTokenEmbedding:
     def __init__(self, path, descriptor, vocab_size, *, pin_memory):
         torch = _torch()
         width = descriptor["host_shape"][1]
-        self._q8_0 = descriptor.get("encoding") == "q8_0"
-        self._dtype = descriptor.get("host_dtype", "bfloat16")
-        dtype = getattr(torch, self._dtype)
-        self._row_bytes = descriptor["row_bytes"] if self._q8_0 else width * dtype.itemsize
-        size = (vocab_size, self._row_bytes if self._q8_0 else width)
-        self._weight = torch.empty(size, dtype=torch.uint8 if self._q8_0 else dtype,
-                                   device="cpu", pin_memory=pin_memory)
+        q8_0 = descriptor.get("encoding") == "q8_0"
+        host_dtype = descriptor.get("host_dtype", "bfloat16")
+        dtype = getattr(torch, host_dtype)
+        self._row_bytes = width * dtype.itemsize
+        self._weight = torch.empty((vocab_size, width), dtype=dtype, device="cpu",
+                                   pin_memory=pin_memory and not q8_0)
         self._bytes = memoryview(self._weight.view(torch.uint8).numpy()).cast("B")
         self._padding_idx = descriptor["padding_idx"]
         self._zeros = bytes(width * dtype.itemsize)
         try:
             with open(path, "rb") as source:
                 source.seek(descriptor["offset"])
-                if source.readinto(self._bytes) != descriptor["nbytes"]:
+                if q8_0:
+                    packed_stride = descriptor["row_bytes"]
+                    for row in range(0, vocab_size, 2048):
+                        count = min(2048, vocab_size - row)
+                        payload = source.read(count * packed_stride)
+                        if len(payload) != count * packed_stride:
+                            raise RuntimeContractError(f"Short host token embedding read from {path}.")
+                        start = row * self._row_bytes
+                        self._bytes[start:start + count * self._row_bytes] = dequantize_q8_0_rows(
+                            payload, count, host_dtype,
+                        )
+                elif source.readinto(self._bytes) != descriptor["nbytes"]:
                     raise RuntimeContractError(f"Short host token embedding read from {path}.")
         except BaseException:
             self.close()
@@ -162,8 +207,7 @@ class ArtifactHostTokenEmbedding:
         if token == self._padding_idx:
             out_bytes[:] = self._zeros
         else:
-            with self._bytes[start:start + self._row_bytes] as payload:
-                out_bytes[:] = dequantize_q8_0_row(payload, self._dtype) if self._q8_0 else payload
+            out_bytes[:] = self._bytes[start:start + self._row_bytes]
 
     def close(self):
         self._bytes.release()

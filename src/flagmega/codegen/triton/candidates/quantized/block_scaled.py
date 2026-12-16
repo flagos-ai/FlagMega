@@ -54,6 +54,7 @@ class BlockFp8CandidateProvider:
         weight = tensor_of(context.module.node_map[node.inputs[1]].type)
         int8 = weight.dtype == DType.UINT8 and node.attrs.get("activation_quantization") == "none"
         paired_swiglu = node.attrs.get("paired_swiglu", False)
+        q6_swiglu = paired_swiglu and node.attrs.get("weight_encoding") == "Q6_K"
         screen = node.attrs.get("int8_plane_screen", False)
         mma_legal = block_scaled_mma_supports_precision(node.attrs, value_dtype,
                                                        block_k=int(node.attrs["weight_block_k"]))
@@ -66,7 +67,8 @@ class BlockFp8CandidateProvider:
             if _matches_block_scaled_storage(implementation, gguf, context.target)
             and (implementation.contract.get("weight_storage") == "nvfp4") == nvfp4
             and (implementation.contract.get("weight_storage") != "int8" or int8)
-            and (not paired_swiglu or implementation.parameters.get("int8_chunk_k"))
+            and (not paired_swiglu or implementation.parameters.get(
+                "prequantize_q8_1" if q6_swiglu else "int8_chunk_k"))
             and (not screen or implementation.parameters.get("int8_reuse_rows"))
             and (implementation.variant != "mma" or mma_legal)
             and (not implementation.parameters.get("iq4_xs_dp4a")

@@ -158,7 +158,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("screen_threshold", DType.FLOAT32, (1,))
         workspace("screen_candidates", DType.INT32, (n,))
         workspace("screen_count", DType.INT32, (1,))
-        if module.metadata.get("sm120_strata_decode_tuning") == "seeded":
+        if module.metadata.get("sm120_decode_tuning") == "seeded":
             workspace("screen_final_candidates", DType.INT32, (n,))
             workspace("screen_final_count", DType.INT32, (1,))
 

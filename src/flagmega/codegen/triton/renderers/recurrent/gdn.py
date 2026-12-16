@@ -21,7 +21,7 @@ from flagmega.codegen.triton.renderers.common import (
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _distributed_unique_writer_active
 from flagmega.errors import CodegenError
-from flagmega.ir import type_from_data
+from flagmega.ir import DType, type_from_data
 from math import prod
 
 
@@ -309,13 +309,19 @@ def _bind_gdn_whole_head_sm90(raw, views, implementation):
 
     phased = implementation in SM90_PHASED_IMPLEMENTATIONS
     core_v5 = implementation is SM90_PHASED_V5
+    q8 = params.get("q8_1_epilogue", False)
+    result_spec = {}
+    if q8:
+        if not core_v5 or value_dim != 128:
+            raise CodegenError("GDN Q8_1 output requires the 128-channel phased norm.")
+        result_spec["result"] = (DType.UINT8, (1, value_heads * value_dim // 32 * 36))
     if phased and (params["prep_grid"] != prep_grid or any(
             params[key] != expected for key, expected in implementation.parameters.items()
     )):
         raise CodegenError("Invalid SM90 phased recurrence launch parameters.")
     ranges = {}
     for name, binding in views.items():
-        dtype, shape = (phased_scratch | direct_views)[name]
+        dtype, shape = (phased_scratch | direct_views | result_spec)[name]
         lanes = dtype.lanes if isinstance(dtype, VectorType) else ()
         scalar = dtype.elem_type if lanes else dtype
         strides = tuple(prod((*shape[axis + 1:], *lanes)) for axis in range(len(shape)))
@@ -370,6 +376,7 @@ def _bind_gdn_whole_head_sm90(raw, views, implementation):
     return {
         **{name: _pointer(binding) for name, binding in views.items()},
         "whole_head_cta": True,
+        "q8_1_epilogue": q8,
         "preprojected_gates": preprojected,
         "grouped_value_heads": attrs.get("value_head_order", "grouped") == "grouped",
         "direct_grid": tasks,

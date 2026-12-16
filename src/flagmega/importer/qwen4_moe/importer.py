@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Qwen4 text inference import with independently owned decode state."""
 
 from collections import Counter
@@ -17,8 +17,8 @@ from flagmega.importer.checkpoint import checkpoint_from_path
 from flagmega.importer.qwen3_5_moe.decoder import build_moe
 from flagmega.importer.qwen4_moe.config import Qwen4MoeConfig
 from flagmega.importer.qwen4_moe.decoder import (
-    INT8_BLOCK_K, int8_block_k, dense_shared_expert, full_attention, hyper_inject, hyper_mix, linear, linear_attention,
-    nvfp4_route_apply, nvfp4_route_plan, packed_moe, ple,
+    INT8_BLOCK_K, dense_shared_expert, full_attention, hyper_inject, hyper_mix, int8_block_k, linear,
+    linear_attention, nvfp4_route_apply, nvfp4_route_plan, packed_moe, ple,
 )
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, effect, tensor_type, verify_module
@@ -59,16 +59,55 @@ _DENSE_Q6_K_PROJECTIONS = frozenset((
     _INT8_QKVZBA_GROUP[0], *_INT8_QKVZBA_GROUP[1],
     _INT8_ATTENTION_GROUPS["full_attention"][0], *_INT8_ATTENTION_GROUPS["full_attention"][1],
 ))
-_BASALT_QKV_GROUP = ("self_attn.qkv_proj.weight", _INT8_ATTENTION_GROUPS["full_attention"][1][:-1])
-_BASALT_Q6_K_PROJECTIONS = frozenset((
+# The SM120 decode state uses 160 MiB for GDN and both paged caches.
+# Leave another 64 MiB for the CUDA modules, allocator and output buffers.
+_HYBRID_Q6K_DECODE_RESERVE_MIB = 224
+NUMERICAL_ACCEPTANCE = {
+    "policy": "exact_or_spec_tolerance",
+    "artifact_verify_required": True,
+    "baseline_artifact": ".local/artifacts/baseline",
+    "baseline_manifest_sha256": "5f238cb303e81fba528ad023b933e55ead093f3687fd6c5d25954692216fcb5f",
+    "perplexity": {
+        "protocol": "teacher-forced next-token cross-entropy",
+        "prompt_lengths": [32, 128, 1024],
+        "target_tokens": 1181,
+        "max_aggregate_rel_increase": 0.01,
+        "max_prompt_rel_increase": 0.02,
+    },
+    "first_token_greedy_agreement": {"prompt_lengths": [32, 128, 1024, 2048], "required_matches": 4},
+    "wave1_first_token_logits": {
+        # The hybrid Q6_K/Q8 profile packs dense projections in Q6_K, HC weights in block-32 hc8,
+        # and PLE, token embeddings, and lm_head in block-32 Q8_0. Across all 248,320 logits, it
+        # achieves >=0.95 FP32 cosine with exact top-1 agreement and +0.11% aggregate PPL delta
+        # versus the pinned BF16-dense/FP8-PLE baseline.
+        "prompt_length": 128,
+        "reference_precision": "bf16_dense_fp8_ple_bf16_embed",
+        "min_fp32_cosine": 0.95,
+        "top1_agreement_required": True,
+        "required_when_present": True,
+    },
+    "eager_vs_two_phase_graph": {"prompt_length": 128, "exact_token_ids": 64},
+    "finite_fp32_self_argmax": {"prompt_lengths": [32, 128, 1024, 2048], "steps": 3484},
+    "cross_engine_trajectory": (
+        "Different engines use batched prefill or host-side execution for cold experts, whereas FlagMega "
+        "uses sequential decode-1 prefill and GPU Triton-TLE for mapped cold experts. Rounding and "
+        "accumulation differences can change a near-tied argmax, and each subsequent greedy step "
+        "conditions on that choice. First-token agreement and logit cosine use fixed FlagMega references, "
+        "and teacher-forced perplexity measures next-token likelihood on identical inputs. "
+        "See docs/concepts/numerical-contracts.md#what-to-compare."
+    ),
+}
+_HYBRID_QKV_GROUP = ("self_attn.qkv_proj.weight", _INT8_ATTENTION_GROUPS["full_attention"][1][:-1])
+_HYBRID_BA_GROUP = ("linear_attn.in_proj_ba.weight", _INT8_QKVZBA_GROUP[1][-2:])
+_HYBRID_Q6_K_PROJECTIONS = frozenset((
     "linear_attn.out_proj.weight", "self_attn.o_proj.weight", "mlp.shared_expert.down_proj.weight",
-    *(_INT8_ATTENTION_GROUPS["linear_attention"][0], *_INT8_ATTENTION_GROUPS["linear_attention"][1]),
-    *(_BASALT_QKV_GROUP[0], *_BASALT_QKV_GROUP[1]),
-    *(_INT8_SHARED_GROUP[0], *_INT8_SHARED_GROUP[1]),
+    _INT8_ATTENTION_GROUPS["linear_attention"][0], *_INT8_ATTENTION_GROUPS["linear_attention"][1],
+    _HYBRID_QKV_GROUP[0], *_HYBRID_QKV_GROUP[1],
+    _INT8_SHARED_GROUP[0], *_INT8_SHARED_GROUP[1],
 ))
-_BASALT_BF16_PROJECTIONS = frozenset((
+_HYBRID_BF16_PROJECTIONS = frozenset((
     "linear_attn.in_proj_a.weight", "linear_attn.in_proj_b.weight", "self_attn.indexer.index_qk_proj.weight",
-    "ple.key_proj.weight", "ple.value_proj.weight", "mlp.shared_expert_gate.weight",
+    "ple.key_proj.weight", "ple.value_proj.weight", "mlp.shared_expert_gate.weight", _HYBRID_BA_GROUP[0],
 ))
 _INT8_HC_GROUPS = tuple(
     (f"{site}.input_mix_weight_down_inject.weight", (
@@ -81,7 +120,7 @@ _INT8_HC_GROUPS = tuple(
 class Qwen4MoeImporter:
 
     int8_scale_dtype = "float32"
-    basalt_base_q8ple = False
+    hybrid_q6k_q8 = False
     pack_dense_q6_k = False
 
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False):
@@ -109,9 +148,9 @@ class Qwen4MoeImporter:
         self.model_prefix = prefixes[0]
         self.expert_bank = None
         self.extra_resident_experts = ()
-        self.basalt_base_q8ple = os.environ.get("FLAGMEGA_QWEN4_BASALT_BASE_Q8PLE") == "1"
-        if self.basalt_base_q8ple and not modelopt:
-            raise ImporterError("Basalt base-q8ple requires a native ModelOpt NVFP4 checkpoint.")
+        self.hybrid_q6k_q8 = os.environ.get("FLAGMEGA_QWEN4_HYBRID_Q6K_Q8") == "1"
+        if self.hybrid_q6k_q8 and not modelopt:
+            raise ImporterError("The hybrid Q6_K/Q8 profile requires a native ModelOpt NVFP4 checkpoint.")
         self.pack_dense = False
         self.pack_nvfp4 = False
         self.fuse_int8_projections = False
@@ -153,10 +192,10 @@ class Qwen4MoeImporter:
                         or source.nbytes != prod(shape) * DType.BFLOAT16.itemsize):
                     raise ImporterError(f"Host token embedding requires a contiguous BF16 checkpoint tensor {key!r}.")
                 self.host_token_embedding = {"key": key, "padding_idx": c.padding_idx, "width": c.hidden_size}
-            if self.basalt_base_q8ple and not self.int8_fp32_streams:
-                raise ImporterError("Basalt base-q8ple requires the packed INT8 FP32 streams profile.")
+            if self.hybrid_q6k_q8 and not self.int8_fp32_streams:
+                raise ImporterError("The hybrid Q6_K/Q8 profile requires the packed INT8 FP32 streams profile.")
             self.pack_dense_q6_k = (
-                self.basalt_base_q8ple or os.environ.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
+                self.hybrid_q6k_q8 or os.environ.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
             )
             if self.pack_dense_q6_k and not self.int8_fp32_streams:
                 raise ImporterError("Dense Q6_K requires the packed INT8 FP32 streams profile.")
@@ -191,12 +230,12 @@ class Qwen4MoeImporter:
         return policy == "attention_hc_all" and name.endswith(".input_mix_weight_up.weight")
 
     def pack_projection(self, name, value_type):
-        return (self.pack_dense and (not self.basalt_base_q8ple or name not in _BASALT_BF16_PROJECTIONS)
+        return (self.pack_dense and (not self.hybrid_q6k_q8 or name not in _HYBRID_BF16_PROJECTIONS)
                 and _pack_projection(name, value_type, int8_only=not self.pack_nvfp4))
 
     def q6_k_projection(self, name):
-        if self.basalt_base_q8ple:
-            return name in _BASALT_Q6_K_PROJECTIONS
+        if self.hybrid_q6k_q8:
+            return name in _HYBRID_Q6_K_PROJECTIONS
         return ((self.pack_dense_q6_k and name in _DENSE_Q6_K_PROJECTIONS)
                 or (name == "lm_head.weight" and self.lm_head_encoding == "Q6_K"))
 
@@ -206,13 +245,14 @@ class Qwen4MoeImporter:
         if self.nvfp4_projection(name, value_type):
             return nvfp4_weight_types(value_type)
         n, k = (dim.fixed_value for dim in value_type.shape)
-        block_k = 32 if self.basalt_base_q8ple else INT8_BLOCK_K
+        block_k = 32 if self.hybrid_q6k_q8 else INT8_BLOCK_K
         return tensor_type("uint8", (n, k)), tensor_type(self.int8_scale_dtype, (n, -(-k // block_k)))
 
     def int8_projection_groups(self, kind):
-        if self.basalt_base_q8ple:
-            attention = _INT8_ATTENTION_GROUPS[kind] if kind == "linear_attention" else _BASALT_QKV_GROUP
-            return (attention, _INT8_SHARED_GROUP, *_INT8_HC_GROUPS)
+        if self.hybrid_q6k_q8:
+            attention = _INT8_ATTENTION_GROUPS[kind] if kind == "linear_attention" else _HYBRID_QKV_GROUP
+            gates = (_HYBRID_BA_GROUP,) if kind == "linear_attention" else ()
+            return (attention, *gates, _INT8_SHARED_GROUP, *_INT8_HC_GROUPS)
         if self.int8_fp32_streams:
             attention = _INT8_QKVZBA_GROUP if kind == "linear_attention" else _INT8_ATTENTION_GROUPS[kind]
             return (attention, _INT8_SHARED_GROUP, *_INT8_HC_GROUPS)
@@ -248,7 +288,8 @@ class Qwen4MoeImporter:
                 raise ValueError
         except ValueError as error:
             raise ImporterError("FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB must be a positive integer.") from error
-        available = max(0, (budget_mib << 20) - dense_bytes - layout.top_k * layout.slot_bytes)
+        reserve_mib = _HYBRID_Q6K_DECODE_RESERVE_MIB if self.hybrid_q6k_q8 else 0
+        available = max(0, ((budget_mib - reserve_mib) << 20) - dense_bytes - layout.top_k * layout.slot_bytes)
         count = min(layout.num_layers * layout.num_experts, available // layout.slot_bytes)
         profile = os.environ.get("FLAGMEGA_QWEN4_EXPERT_PROFILE")
         if profile:
@@ -332,7 +373,7 @@ class Qwen4MoeImporter:
             def projection_at(self, key, value_type, *, name, group=None):
                 if not importer.pack_projection(name, value_type):
                     return self.weight_at(key, value_type, group=group, fp32_gemv=(
-                        importer.basalt_base_q8ple and name in _BASALT_BF16_PROJECTIONS
+                        importer.hybrid_q6k_q8 and name in _HYBRID_BF16_PROJECTIONS
                     ))
                 source = self.weight_at(key, value_type)
                 if importer.q6_k_projection(name):
@@ -346,10 +387,10 @@ class Qwen4MoeImporter:
                 else:
                     head = name == "lm_head.weight"
                     rounding = "default"
-                    if importer.basalt_base_q8ple:
+                    if importer.hybrid_q6k_q8:
                         rounding = "ggml_q8_0" if head else "hc8"
                     packed = F.nn.pack_int8_weight(
-                        source, block_k=32 if importer.basalt_base_q8ple else INT8_BLOCK_K,
+                        source, block_k=32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
                         scale_dtype=importer.int8_scale_dtype, rounding=rounding, bit_planes=screen_head and head)
                 fields = []
                 for i, component in enumerate(("codes", "scales")):
@@ -366,7 +407,7 @@ class Qwen4MoeImporter:
 
                 def parameter(key, type_, encoding=None):
                     metadata = {"function_parameter": name}
-                    if importer.basalt_base_q8ple and key in _BASALT_BF16_PROJECTIONS:
+                    if importer.hybrid_q6k_q8 and key in _HYBRID_BF16_PROJECTIONS:
                         metadata["bf16_weight_fp32_gemv"] = True
                     if encoding is not None:
                         metadata["gguf_encoding"] = encoding
@@ -574,7 +615,12 @@ class Qwen4MoeImporter:
                                                       fp32_router=importer.int8_fp32_streams)
                         routed = nvfp4_route_apply(mixed, route_plan, importer.expert_bank.nvfp4, layer,
                                                    preactivated=preactivate_experts)
-                        mlp = F.math.add(F.tensors.cast(routed, shared.type.dtype), shared)
+                        routed = F.tensors.cast(routed, shared.type.dtype)
+                        if importer.hybrid_q6k_q8:
+                            # Visit the shared branch before the routed projections so gather can overlap it.
+                            mlp = F.math.add(shared, routed)
+                        else:
+                            mlp = F.math.add(routed, shared)
                         streams = hyper_inject(streams, mlp, injection, c)
                     else:
                         streams, *states = fields
@@ -618,10 +664,17 @@ class Qwen4MoeImporter:
                 }
                 for key, members in groups:
                     fields = tuple(weights.pop(member) for member in members)
+                    if importer.hybrid_q6k_q8 and key == _HYBRID_BA_GROUP[0]:
+                        weights[key] = F.tensors.concat(*fields, axis=0, name=layer_prefix + key, metadata={
+                            "bf16_weight_fp32_gemv": True,
+                            "rdata_group": {"name": f"decoder.{kind}.{key}", "index": ordinal,
+                                            "count": importer.counts[kind]},
+                        })
+                        continue
                     q6_k = importer.q6_k_projection(key)
                     if q6_k:
                         fields = tuple((field,) for field in fields)
-                    if importer.int8_fp32_streams and key in ("self_attn.qkv_index_proj.weight", _BASALT_QKV_GROUP[0]):
+                    if importer.int8_fp32_streams and key in ("self_attn.qkv_index_proj.weight", _HYBRID_QKV_GROUP[0]):
                         query_gate, *remaining = fields
                         by_component = []
                         for tensor in query_gate:
@@ -696,8 +749,8 @@ class Qwen4MoeImporter:
         screen_head = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1"
         if screen_head:
             metadata["int8_head_weight_layout"] = "int8_hi4_mid2_lo2"
-        if screen_head and os.environ.get("FLAGMEGA_QWEN4_STRATA_DECODE_TUNING") == "1":
-            metadata["sm120_strata_decode_tuning"] = "seeded"
+        if screen_head and os.environ.get("FLAGMEGA_QWEN4_SM120_DECODE_TUNING") == "1":
+            metadata["sm120_decode_tuning"] = "seeded"
         if overlap_gather:
             metadata["sm120_nvfp4_overlap_gather"] = True
             metadata["sm120_nvfp4_overlap_hits"] = True
@@ -727,8 +780,11 @@ class Qwen4MoeImporter:
                                                 else "qwen4-modelopt-nvfp4-int8-decode"))
         if self.int8_fp32_streams:
             metadata["fp32_residual_fusions"] = True
-        if self.basalt_base_q8ple:
-            metadata["basalt_base_q8ple"] = True
+        if self.hybrid_q6k_q8:
+            metadata["host_table_storage"] = "q8_0"
+            metadata["host_q8_decode_reserve_mib"] = _HYBRID_Q6K_DECODE_RESERVE_MIB
+            if len(self.layers) == c.num_hidden_layers:
+                metadata["numerical_acceptance"] = NUMERICAL_ACCEPTANCE
         if self.pack_dense_q6_k:
             metadata["dense_projection_encoding"] = "Q6_K"
         graph = Graph(dialect="high_level", stage="imported", entry="main", metadata=metadata).build()

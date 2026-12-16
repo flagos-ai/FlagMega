@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Validate NVFP4 cache shadows, eviction and graph replay on the original bank ABI."""
 
 import struct

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Compare tuned INT8 GEMV against lossless 6+2-bit greedy screening."""
 
 import argparse

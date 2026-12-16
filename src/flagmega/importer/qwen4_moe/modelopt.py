@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """ModelOpt Qwen4 quantization declarations and raw expert tensor ranges."""
 
 from collections.abc import Mapping
@@ -15,7 +15,7 @@ EXPERT_FORMAT = {"quant_algo": "NVFP4", "group_size": 16}
 
 
 def ranked_resident_experts(path, num_layers, num_experts, count, *, preserve_rank=False):
-    """Select the global top slots from a Basalt v1 expert profile."""
+    """Select the global top slots from a binary v1 expert frequency profile."""
     header = struct.Struct("<5I")
     record = struct.Struct("<HH")
     try:

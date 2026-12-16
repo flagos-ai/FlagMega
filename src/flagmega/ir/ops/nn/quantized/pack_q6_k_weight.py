@@ -1,5 +1,5 @@
 # Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: Apache-2.0
 """Offline Q6_K storage for BF16 projection weights."""
 
 from flagmega.errors import EvaluationError, IRSchemaError, IRVerificationError

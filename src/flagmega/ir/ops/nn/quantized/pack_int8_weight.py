@@ -63,7 +63,7 @@ class PackInt8Weight(OpDefinition):
         if rounding == "default":
             del attrs["rounding"]
         elif rounding not in ("hc8", "ggml_q8_0") or block != 32 or attrs.get("scale_dtype") != "float16":
-            raise IRSchemaError("Basalt INT8 rounding requires a supported mode and FP16 K32 scales.")
+            raise IRSchemaError("Sub-block INT8 rounding ('hc8' or 'ggml_q8_0') requires FP16 K32 scales.")
         return attrs
 
     @classmethod

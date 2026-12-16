@@ -51,7 +51,7 @@ def _convert(target, paths, records, width, *, fp8):
 
 def snapshot_q8_0_table(checkpoint, paths, records, width, nbytes, name, target, *, fp8=False):
     """Publish a hard link to a verified, checkpoint-keyed Q8_0 conversion."""
-    cache = Path(os.environ.get("FLAGMEGA_QWEN4_Q8_HOST_CACHE_DIR") or target.parent)
+    cache = Path(os.environ.get("FLAGMEGA_HOST_Q8_CACHE_DIR") or target.parent)
     cache.mkdir(parents=True, exist_ok=True)
     cached = cache / name
     receipt = cached.with_suffix(".json")
@@ -67,6 +67,8 @@ def snapshot_q8_0_table(checkpoint, paths, records, width, nbytes, name, target,
         try:
             proof = json.loads(receipt.read_text())
         except (OSError, ValueError):
+            proof = {}
+        if not isinstance(proof, dict):
             proof = {}
         digest = proof.get("sha256")
         if (proof.get("key") != key or not isinstance(digest, str) or not cached.is_file()

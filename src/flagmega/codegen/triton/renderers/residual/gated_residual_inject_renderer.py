@@ -28,8 +28,13 @@ def gated_residual_inject_call(raw):
     else:
         dense_row_abi(routed_abi, "float32")
     result = _buffer(raw, "outputs", "result")
-    full, k, kw, d, gates, output = (dense_row_abi(binding["abi"], "float32")[1]
-                                   for binding in (*inputs[:4], inputs[5], result))
+    full, k, d, gates, output = (dense_row_abi(binding["abi"], "float32")[1]
+                                 for binding in (inputs[0], inputs[1], inputs[3], inputs[5], result))
+    weight_abi = inputs[2]["abi"]
+    weight_dtype = weight_abi["scalar_dtype"]
+    if weight_dtype not in ("float32", "bfloat16"):
+        raise CodegenError("Gated residual injection requires FP32 or BF16 gate weights.")
+    _, kw = dense_row_abi(weight_abi, weight_dtype)
     params, attrs = raw["parameters"], raw["semantic_attrs"]
     if k != kw or d != rw or output != full or full % d or attrs["inject_offset"] + full // d > gates:
         raise CodegenError("Invalid gated residual injection buffer dimensions.")

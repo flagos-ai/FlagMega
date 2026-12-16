@@ -57,9 +57,10 @@ class GatedResidualInject(OpDefinition):
             raise IRSchemaError("GatedResidualInject requires replicated operands.")
         tensors = tuple(map(tensor_of, types))
         if len(tensors) not in (6, 7) or any(
-                t.dtype != DType.FLOAT32 or not all(d.is_fixed and d.fixed_value >= 1 for d in t.shape)
+                (t.dtype != DType.FLOAT32 and (i != 2 or t.dtype != DType.BFLOAT16))
+                or not all(d.is_fixed and d.fixed_value >= 1 for d in t.shape)
                 or i != 4 and t.shape[0].fixed_value != 1 for i, t in enumerate(tensors)):
-            raise IRSchemaError("GatedResidualInject requires nonempty, static FP32 rows.")
+            raise IRSchemaError("GatedResidualInject requires static FP32 rows with FP32 or BF16 gate weights.")
         streams, activation, weight, shared, routed, injection = (t.shape[1].fixed_value for t in tensors[:6])
         routes = tensors[4].shape[0].fixed_value
         if routes != (tensors[6].shape[1].fixed_value if len(tensors) == 7 else 1):
@@ -91,6 +92,7 @@ class GatedResidualInject(OpDefinition):
     @classmethod
     def evaluate(cls, node, arguments, context):
         streams, activation, weight, shared, routed, injection, *scores = arguments
+        weight = weight.float()
         if scores:
             routed = _reduce_routes(routed, scores[0])
         if node.attrs["gate_reduction"] == "matmul":
@@ -112,6 +114,7 @@ class GatedResidualInject(OpDefinition):
             raise NumpyMaterializationUnsupported("BF16 residual rounding uses the PyTorch evaluator.")
         np = context.numpy
         streams, activation, weight, shared, routed, injection, *scores = arguments
+        weight = weight.astype(np.float32, copy=False)
         if scores:
             routed = _reduce_routes(routed, scores[0])
         logit = (activation @ weight.T if node.attrs["gate_reduction"] == "matmul"
