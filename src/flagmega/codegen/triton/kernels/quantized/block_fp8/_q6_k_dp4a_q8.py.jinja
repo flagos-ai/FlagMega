@@ -73,26 +73,28 @@ def _flagmega_q6_k_dp4a_q8_tile(
     for pair in tl.range(0, K // 512):
         x0 = tl.load(codes + pair * 128 + lane)
         x1 = tl.load(codes + pair * 128 + 32 + lane)
-        x2 = tl.load(codes + pair * 128 + 64 + lane)
-        x3 = tl.load(codes + pair * 128 + 96 + lane)
         d0 = tl.load(scales + pair * 16 + (lane >> 3))
         d1 = tl.load(scales + pair * 16 + 4 + (lane >> 3))
-        d2 = tl.load(scales + pair * 16 + 8 + (lane >> 3))
-        d3 = tl.load(scales + pair * 16 + 12 + (lane >> 3))
         bias = tl.full((32,), -522133280, tl.int32)  # Four signed -32 bytes (0xe0e0e0e0).
         zero = tl.full((32,), 0, tl.int32)
         b0 = _flagmega_dp4a(bias, x0, zero)
         b1 = _flagmega_dp4a(bias, x1, zero)
-        b2 = _flagmega_dp4a(bias, x2, zero)
-        b3 = _flagmega_dp4a(bias, x3, zero)
         offset = base + pair * 420
         w0 = _flagmega_q6_k_pair_word(weight, offset, active[:, None], ALIGNED_WORDS)
         w1 = _flagmega_q6_k_pair_word(weight, offset + 128, active[:, None], ALIGNED_WORDS)
-        w2 = _flagmega_q6_k_pair_word(weight, offset + 256, active[:, None], ALIGNED_WORDS)
-        w3 = _flagmega_q6_k_pair_word(weight, offset + 384, active[:, None] & (lane[None, :] < 9), ALIGNED_WORDS)
         acc = _flagmega_q6_k_q8_block_dot(
             w0, w1, lanes, x0[None, :], x1[None, :], b0[None, :], b1[None, :], d0[None, :], d1[None, :], acc,
         )
+
+        # Keep only the common weight word live across the two block dots.
+        x2 = tl.load(codes + pair * 128 + 64 + lane)
+        x3 = tl.load(codes + pair * 128 + 96 + lane)
+        d2 = tl.load(scales + pair * 16 + 8 + (lane >> 3))
+        d3 = tl.load(scales + pair * 16 + 12 + (lane >> 3))
+        b2 = _flagmega_dp4a(bias, x2, zero)
+        b3 = _flagmega_dp4a(bias, x3, zero)
+        w2 = _flagmega_q6_k_pair_word(weight, offset + 256, active[:, None], ALIGNED_WORDS)
+        w3 = _flagmega_q6_k_pair_word(weight, offset + 384, active[:, None] & (lane[None, :] < 9), ALIGNED_WORDS)
         second_low = _flagmega_q6_k_second_block_words(w1, w2, lanes)
         second_header = _flagmega_q6_k_second_block_words(w2, w3, lanes)
         acc = _flagmega_q6_k_q8_block_dot(

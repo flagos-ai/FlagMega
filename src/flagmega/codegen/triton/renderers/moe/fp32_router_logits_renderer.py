@@ -5,6 +5,7 @@
 import triton
 import triton.language as tl
 from triton.language.extra.cuda import num_warps
+from triton.experimental.tle.language import gpu
 
 from flagmega.codegen.triton.layout.physical_access import emit_buffer_pointer
 from flagmega.errors import CodegenError
@@ -12,6 +13,9 @@ from flagmega.ir.ops.nn.moe.fp32_router_logits import INPUT_ALIGNMENT, Fp32Route
 
 
 _INPUT_ALIGNMENT = tl.constexpr(INPUT_ALIGNMENT)
+_ROUTER_ROWS = tl.constexpr(
+    gpu.BlockEncoding([1, 1, 1, 1, 2], [1, 1, 1, 32, 1], [4, 1, 1, 1, 1], [4, 3, 2, 1, 0])
+)
 
 
 @triton.jit
@@ -33,6 +37,7 @@ def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.co
         else:
             x = tl.load(activation + start + lane_k)
             w = tl.load(weights_row + start + lane_k)
+        w = w.to(tl.float32)
         # An explicit non-FTZ, non-contractible round-to-nearest multiply
         # preserves the old store/reload boundary, including subnormals.
         products = tl.inline_asm_elementwise(
@@ -40,6 +45,34 @@ def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.co
         )
         accumulator += tl.sum(products, axis=0)
     tl.store(result + expert, accumulator)
+
+
+@triton.jit
+def router_four_rows_k256(activation, weights, result, K: tl.constexpr):
+    tl.static_assert(num_warps() == 4 and K % 256 == 0)
+    row_layout: tl.constexpr = gpu.SlicedEncoding(1, gpu.SlicedEncoding(1, gpu.SlicedEncoding(
+        3, gpu.SlicedEncoding(4, _ROUTER_ROWS)
+    )))
+    expert = 4 * tl.program_id(0) + tl.arange(0, 4)
+    k = (128 * tl.arange(0, 2)[:, None, None, None] + 64 * tl.arange(0, 2)[None, :, None, None]
+         + 2 * tl.arange(0, 32)[None, None, :, None] + tl.arange(0, 2)[None, None, None, :])
+    address = gpu.set_layout(expert[:, None, None, None, None].to(tl.int64) * K + k[None, :, :, :, :],
+                             _ROUTER_ROWS)
+    activation = tl.multiple_of(activation, _INPUT_ALIGNMENT)
+    weights = tl.multiple_of(weights, _INPUT_ALIGNMENT)
+    accumulator = gpu.set_layout(tl.full((4,), 0.0, tl.float32), row_layout)
+    for start in tl.range(0, K, 256, loop_unroll_factor=2):
+        x = tl.load(activation + start + k)
+        w = tl.load(weights + start + address).to(tl.float32)
+        products = tl.inline_asm_elementwise(
+            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [x[None, :, :, :, :], w],
+            dtype=tl.float32, is_pure=True, pack=1,
+        )
+        # Reduce pairs and lanes first. The two chunk axes then preserve
+        # the legacy cross-warp order (c0 + c2) + (c1 + c3).
+        chunks = tl.sum(tl.sum(products, 4), 3)
+        accumulator += tl.sum(tl.sum(chunks, 1), 1)
+    tl.store(result + gpu.set_layout(expert, row_layout), accumulator)
 
 
 def _bind_group(values, specs):
@@ -56,7 +89,8 @@ def _bind_group(values, specs):
                 or tuple(map(str, abi["active_shape_expressions"])) != tuple(map(str, shape))
                 or tuple(abi["scalar_storage_strides"]) != (shape[1], 1)
                 or tuple(abi["storage_coordinate_expressions"]) != ("local_coord_0", "local_coord_1")
-                or abi["scalar_dtype"] != "float32" or abi["scalar_itemsize"] != 4
+                or (abi["scalar_dtype"], abi["scalar_itemsize"]) not in
+                   ((("float32", 4), ("bfloat16", 2)) if name == "weights" else (("float32", 4),))
                 or abi["scalar_lane_count"] != 1 or abi["scalar_lane_shape"]
                 or abi["owner_count"] != 1 or abi.get("placement_owner_count", 1) != 1
                 or abi["component_stride_scalar_elements"] or abi.get("pool_scope_stride_bytes", 0)
@@ -65,7 +99,7 @@ def _bind_group(values, specs):
                 or proven_alignment < alignment or proven_alignment % alignment
                 or offset < 0 or offset % alignment):
             raise CodegenError(f"Invalid FP32 router physical ABI for {name!r}.")
-        yield binding, offset, offset + shape[0] * shape[1] * 4
+        yield binding, offset, offset + shape[0] * shape[1] * abi["scalar_itemsize"]
 
 
 def fp32_router_logits_call(raw):
@@ -104,16 +138,19 @@ def fp32_router_logits_call(raw):
             raise CodegenError("FP32 router logits overlap an input buffer.")
     bindings = (inputs[0][0], inputs[1][0], result)
     pointers = [emit_buffer_pointer(binding["abi"], binding["runtime_argument"]) for binding in bindings]
+    rows_per_cta = (4 if bindings[1]["abi"]["scalar_dtype"] == "bfloat16" and hidden % 256 == 0
+                    and tile_k == 256 and experts % 4 == 0 else 1)
     return {
         "schema": "flagmega.fp32-router-logits/v1",
         "pointers": pointers,
         "hidden_size": hidden,
         "tile_k": tile_k,
         "masked_k": hidden % tile_k != 0 or hidden % INPUT_ALIGNMENT != 0,
+        "rows_per_cta": rows_per_cta,
         "task_partition": {
-            "tasks_per_owner": experts,
+            "tasks_per_owner": experts // rows_per_cta,
             "owner_extent": experts,
-            "task_extent": parameters["tile_n"],
+            "task_extent": rows_per_cta,
             "disjoint_writes": True,
         },
     }

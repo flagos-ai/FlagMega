@@ -22,6 +22,8 @@ def gated_residual_inject(
     WARPS: tl.constexpr, BLOCK_K: tl.constexpr, BLOCK_D: tl.constexpr, OFFSET: tl.constexpr,
     APPLY_SCALE: tl.constexpr, PRE_SCALE: tl.constexpr, POST_SCALE: tl.constexpr,
     VECTOR_DOT: tl.constexpr = False, VECTOR_OUTPUT: tl.constexpr = False,
+    ROUND_OUTPUT_BF16: tl.constexpr = False,
+    route_scores=None, ROUTES: tl.constexpr = 0,
 ):
     DOT_WIDTH: tl.constexpr = 4 if VECTOR_DOT else 1
     OUTPUT_WIDTH: tl.constexpr = 4 if VECTOR_OUTPUT else 1
@@ -46,9 +48,17 @@ def gated_residual_inject(
             d = tl.max_contiguous(tl.multiple_of(d, 4), 4)
         down = tl.load(shared_down + d, active, 0.0)
         routed = tl.load(routed_out + d, active, 0.0)
+        if ROUTES:
+            routed = mul_rn(routed, tl.load(route_scores))
+            for rank in tl.static_range(1, ROUTES):
+                part = tl.load(routed_out + rank * D + d, active, 0.0)
+                routed = _add_rn(routed, mul_rn(part, tl.load(route_scores + rank)))
         gate = tl.load(inject_gate + OFFSET + index // D, active, 0.0)
         if APPLY_SCALE:
             gate = mul_rn(tl.sigmoid(mul_rn(gate, PRE_SCALE)), POST_SCALE)
         stream = tl.load(streams + index, active, 0.0)
         merged = _add_rn(routed, mul_rn(down, shared_scale))
-        tl.store(result + index, _add_rn(stream, mul_rn(merged, gate)), active)
+        out = _add_rn(stream, mul_rn(merged, gate))
+        if ROUND_OUTPUT_BF16:
+            out = out.to(tl.bfloat16).to(tl.float32)
+        tl.store(result + index, out, active)

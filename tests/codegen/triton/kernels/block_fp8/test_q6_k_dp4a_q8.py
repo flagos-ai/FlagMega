@@ -9,8 +9,9 @@ from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.options import CompileOptions
 from flagmega.selection import apply_plan, override_plan
-from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _artifact, _require_sm90, _run
+from tests.codegen.triton.kernels.block_fp8.test_dequantized_runtime import _artifact, _run
 
 CANDIDATE = "tir.block_fp8.q6_k_dp4a_q8"
 
@@ -55,7 +56,9 @@ def test_prepared_q6_k_geometry(tmp_path, warps, cap):
 @pytest.mark.parametrize("k,n", [(512, 32), (2048, 256)])
 @pytest.mark.parametrize("offset", [0, 1])
 def test_prepared_q6_k_parity(tmp_path, k, n, offset):
-    _require_sm90()
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() not in ((9, 0), (12, 0)):
+        pytest.skip("CUDA SM90 or SM120 is required")
+    target = "nvidia-sm120" if torch.cuda.get_device_capability() == (12, 0) else "nvidia-sm90"
     module = projection(k, n)
     generator = torch.Generator().manual_seed(621)
     value = torch.randn((1, k), generator=generator)
@@ -69,5 +72,7 @@ def test_prepared_q6_k_parity(tmp_path, k, n, offset):
     packed = storage[offset:].reshape(n, -1)
     packed.copy_(values["weight"])
     values["weight"] = packed
-    actual = _run(_artifact(tmp_path, module, CANDIDATE), values, (1, n), "float32")
+    options = CompileOptions(target=target, codegen_backend="triton")
+    actual = _run(_artifact(tmp_path, module, CANDIDATE, options=options, target=target),
+                  values, (1, n), "float32")
     torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-4)

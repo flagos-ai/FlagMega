@@ -36,7 +36,13 @@ class GdnCandidateProvider:
         )
         if not candidates:
             return None
-        return _proposal(candidates, context.choose_default(family, candidates, node=node))
+        default = context.choose_default(family, candidates, node=node)
+        if node.attrs.get("preprojected_gates"):
+            from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_PHASED_V5
+
+            if any(candidate.id == SM90_PHASED_V5.id for candidate in candidates):
+                default = SM90_PHASED_V5.id
+        return _proposal(candidates, default)
 
 
 def _configure_gdn(implementation, node, context):
@@ -49,7 +55,7 @@ def _configure_gdn(implementation, node, context):
     tile = sm90_value_tile(implementation, value_dim)
     params = {"tile_state": (attrs["key_head_dim"], tile)}
     if implementation.facts.get("phased_whole_head"):
-        params["prep_grid"] = 2 * value_heads + 2 * attrs["num_key_heads"]
+        params["prep_grid"] = (1 if attrs.get("preprojected_gates") else 2) * value_heads + 2 * attrs["num_key_heads"]
     return context.configure_implementation(
         implementation, semantic_parameters=params, facts={"tasks_per_owner": value_heads * (value_dim // tile)},
     )
@@ -57,10 +63,16 @@ def _configure_gdn(implementation, node, context):
 
 def _gdn_applicable(node, context, implementation):
     from . import gdn_sm120
+    from flagmega.targets.nvidia.ops.recurrent.gdn import (
+        SM90_PHASED_V5, SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel,
+    )
+
+    if (node.attrs.get("preprojected_gates")
+            and implementation.id != SM90_PHASED_V5.id
+            and (implementation.variant != "persistent" or implementation.contract.get("scalar_head_gates"))):
+        return False
     if implementation.variant in gdn_sm120.VARIANTS:
         return gdn_sm120.applicable(node, context, implementation.variant)
-
-    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
 
     if implementation in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
         if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module, implementation):

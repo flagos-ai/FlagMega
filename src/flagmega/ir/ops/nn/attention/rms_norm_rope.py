@@ -36,6 +36,8 @@ class RMSNormRoPE(OpDefinition):
     weight_bias = attribute_parameter(default=0.0)
     compute_profile = attribute_parameter(default="default")
     output_dtype = attribute_parameter(default=None)
+    norm_dtype = attribute_parameter(default=None)
+    input_round_dtype = attribute_parameter(default=None)
     output_lanes = attribute_parameter(default=())
     round_before_scale = attribute_parameter(default=False)
     math_mode = attribute_parameter(default="fast")
@@ -54,10 +56,12 @@ class RMSNormRoPE(OpDefinition):
             raise IRSchemaError("Unsupported RMSNormRoPE compute profile.")
         if attrs["compute_profile"] == "ggml_f32_v1" and attrs["weight_bias"]:
             raise IRSchemaError("RMSNormRoPE ggml_f32_v1 requires weight_bias=0.")
-        if attrs["output_dtype"] is not None:
-            attrs["output_dtype"] = DType(attrs["output_dtype"]).value
-            if not is_float_dtype(DType(attrs["output_dtype"])):
-                raise IRSchemaError("RMSNormRoPE output must be floating point.")
+        for field in ("output_dtype", "norm_dtype", "input_round_dtype"):
+            if attrs[field] is not None:
+                dtype = DType(attrs[field])
+                if not is_float_dtype(dtype):
+                    raise IRSchemaError(f"RMSNormRoPE {field} must be floating point.")
+                attrs[field] = dtype.value
         return attrs
 
     @classmethod
@@ -105,6 +109,8 @@ class RMSNormRoPE(OpDefinition):
             for arg, source in zip(arguments, node.inputs, strict=True)
         )
         attrs = node.attrs
+        if "input_round_dtype" in attrs:
+            value = value.to(getattr(context.torch, attrs["input_round_dtype"]))
         squares = value.float().square()
         if attrs.get("compute_profile") == "ggml_f32_v1":
             variance = squares.double().mean(-1, keepdim=True).float()
@@ -119,7 +125,8 @@ class RMSNormRoPE(OpDefinition):
             norm = norm + bias[0].float()
         result_type = tensor_of(node.type)
         dtype = getattr(context.torch, scalar_dtype(result_type.dtype).value)
-        result = RoPE.apply_rotary(norm.to(dtype), cos, sin, attrs.get("rotary_dim"), context.torch)
+        norm_dtype = getattr(context.torch, attrs.get("norm_dtype", scalar_dtype(result_type.dtype).value))
+        result = RoPE.apply_rotary(norm.to(norm_dtype), cos, sin, attrs.get("rotary_dim"), context.torch).to(dtype)
         return repack_default_vector(result, result_type)
 
     @classmethod
@@ -127,7 +134,8 @@ class RMSNormRoPE(OpDefinition):
         np = context.numpy
         types = [tensor_of(context.types[source]) for source in node.inputs]
         result = tensor_of(node.type)
-        if any(scalar_dtype(value.dtype) != DType.FLOAT32 for value in (*types, result)):
+        if (any(scalar_dtype(value.dtype) != DType.FLOAT32 for value in (*types, result))
+                or any(node.attrs.get(field, "float32") != "float32" for field in ("norm_dtype", "input_round_dtype"))):
             raise NumpyMaterializationUnsupported("RMSNormRoPE NumPy materialization requires FP32 storage.")
         value, weight, cos, sin, *bias = (
             arg.reshape(tuple(dim.fixed_value for dim in scalar_tensor(ty).shape))

@@ -1521,6 +1521,8 @@ def _rms_norm_rope_call(raw) -> dict[str, object]:
         "result_strides": _contiguous_vector_strides(result),
         "bias_stride": _contiguous_vector_strides(bias)[-1] if bias else 0,
         "epsilon": repr(attrs["epsilon"]), "weight_bias": repr(attrs.get("weight_bias", 0.0)),
+        "norm_dtype": _triton_dtype(attrs["norm_dtype"]) if "norm_dtype" in attrs else None,
+        "input_round_dtype": _triton_dtype(attrs["input_round_dtype"]) if "input_round_dtype" in attrs else None,
         "round_before_scale": attrs.get("round_before_scale", False),
         "compute_profile": attrs.get("compute_profile", "default"),
     }

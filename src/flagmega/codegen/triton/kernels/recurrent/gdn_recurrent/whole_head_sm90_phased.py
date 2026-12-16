@@ -476,8 +476,18 @@ def whole_head_sm90_prep_v5(qkv, projection_input, b_weight, a_weight, a_log, dt
                            GRID: tl.constexpr, WARPS: tl.constexpr,
                               KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
                               KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
-                              PROJ_K: tl.constexpr = 2048):
-    if KEY_HEADS != 16 or VALUE_HEADS != 32 or KEY_DIM != 128 or PROJ_K != 2048:
+                              PROJ_K: tl.constexpr = 2048, PREPROJECTED: tl.constexpr = False):
+    if PREPROJECTED:
+        if task < VALUE_HEADS:
+            beta = tl.sigmoid(tl.load(b_weight + task))
+            exponent = tl.load(a_weight + task) + tl.load(dt_bias + task)
+            softplus = tl.where(exponent > 20.0, exponent, libdevice.log1p(libdevice.exp(exponent)))
+            decay = libdevice.exp(-libdevice.exp(tl.load(a_log + task)) * softplus)
+            tl.store(gate_scratch + task, beta)
+            tl.store(gate_scratch + VALUE_HEADS + task, decay)
+        elif task < VALUE_HEADS + 2 * KEY_HEADS:
+            _prepare_qk_v5(qkv, qk_norm_scratch, task - VALUE_HEADS, QK_EPS, WARPS)
+    elif KEY_HEADS != 16 or VALUE_HEADS != 32 or KEY_DIM != 128 or PROJ_K != 2048:
         whole_head_sm90_prep_v4(qkv, projection_input, b_weight, a_weight, a_log, dt_bias,
                                qk_norm_scratch, gate_scratch, task, QK_EPS, GRID, WARPS,
                                KEY_HEADS, VALUE_HEADS, KEY_DIM, VALUE_DIM, PROJ_K)
@@ -539,7 +549,7 @@ def whole_head_sm90_core_v5(qkv, qk_norm_scratch, gate_scratch, core_scratch, st
                            STORE_MODIFIER: tl.constexpr,
                               KEY_HEADS: tl.constexpr = 16, VALUE_HEADS: tl.constexpr = 32,
                               KEY_DIM: tl.constexpr = 128, VALUE_DIM: tl.constexpr = 128,
-                              PROJ_K: tl.constexpr = 2048):
+                              PROJ_K: tl.constexpr = 2048, GROUPED: tl.constexpr = False):
     if KEY_DIM != 128:
         whole_head_sm90_core_v4(qkv, qk_norm_scratch, gate_scratch, state_ptr,
                                 core_scratch, task, GRID, WARPS, "",
@@ -547,7 +557,8 @@ def whole_head_sm90_core_v5(qkv, qk_norm_scratch, gate_scratch, core_scratch, st
     else:
         rows, lane = _sm90_row_layout(task, GRID, WARPS, VALUE_HEADS, VALUE_DIM)
         head = task.to(tl.int32) // (GRID // VALUE_HEADS)
-        query_ptr = qk_norm_scratch + head % KEY_HEADS * KEY_DIM + lane * 4
+        key_head = head // (VALUE_HEADS // KEY_HEADS) if GROUPED else head % KEY_HEADS
+        query_ptr = qk_norm_scratch + key_head * KEY_DIM + lane * 4
         q0, q1, q2, q3 = _sm90_load4(query_ptr, ".nc")
         k0, k1, k2, k3 = _sm90_load4(query_ptr + KEY_HEADS * KEY_DIM, ".nc")
         beta = _sm90_load_nc(gate_scratch + head)

@@ -5,9 +5,9 @@
 from math import isfinite
 
 from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
-from flagmega.errors import IRSchemaError
+from flagmega.errors import IRSchemaError, NumpyMaterializationUnsupported
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, variadic_input_parameter
 from flagmega.ir.ops.math.matmul import matmul_value
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
@@ -22,11 +22,13 @@ class GatedResidualInject(OpDefinition):
     shared_down = input_parameter(is_tensor() & has_rank(2))
     routed_out = input_parameter(is_tensor() & has_rank(2))
     inject_gate = input_parameter(is_tensor() & has_rank(2))
+    route_scores = variadic_input_parameter(is_tensor() & has_rank(2))
     inject_offset = attribute_parameter(default=0)
     apply_inject_scale = attribute_parameter(default=False)
     inject_pre_scale = attribute_parameter(default=0.25)
     inject_post_scale = attribute_parameter(default=2.0)
     gate_reduction = attribute_parameter(default="sum")
+    round_output_bf16 = attribute_parameter(default=False)
     supports_broadcast_lifting = False
     const_evaluable = False
     numpy_materializable = True
@@ -42,6 +44,10 @@ class GatedResidualInject(OpDefinition):
             if type(value) not in (float, int) or not isfinite(value):
                 raise IRSchemaError(f"GatedResidualInject {name} must be finite.")
             attrs[name] = float(value)
+        if type(attrs["round_output_bf16"]) is not bool:
+            raise IRSchemaError("GatedResidualInject round_output_bf16 must be boolean.")
+        if not attrs["round_output_bf16"]:
+            del attrs["round_output_bf16"]
         return attrs
 
     @classmethod
@@ -50,10 +56,14 @@ class GatedResidualInject(OpDefinition):
         if placement_of(*types) is not None and not all(map(all_broadcast, types)):
             raise IRSchemaError("GatedResidualInject requires replicated operands.")
         tensors = tuple(map(tensor_of, types))
-        if any(t.dtype != DType.FLOAT32 or not all(dim.is_fixed for dim in t.shape)
-               or t.shape[0].fixed_value != 1 or t.shape[1].fixed_value < 1 for t in tensors):
+        if len(tensors) not in (6, 7) or any(
+                t.dtype != DType.FLOAT32 or not all(d.is_fixed and d.fixed_value >= 1 for d in t.shape)
+                or i != 4 and t.shape[0].fixed_value != 1 for i, t in enumerate(tensors)):
             raise IRSchemaError("GatedResidualInject requires nonempty, static FP32 rows.")
-        streams, activation, weight, shared, routed, injection = (t.shape[1].fixed_value for t in tensors)
+        streams, activation, weight, shared, routed, injection = (t.shape[1].fixed_value for t in tensors[:6])
+        routes = tensors[4].shape[0].fixed_value
+        if routes != (tensors[6].shape[1].fixed_value if len(tensors) == 7 else 1):
+            raise IRSchemaError("GatedResidualInject requires one score per routed expert.")
         gates, leftover = divmod(streams, shared)
         if activation != weight or shared != routed or leftover or attrs["inject_offset"] + gates > injection:
             raise IRSchemaError("GatedResidualInject requires matching projection widths and one gate per stream.")
@@ -70,16 +80,19 @@ class GatedResidualInject(OpDefinition):
             return None
         gates = elements // width
         gate_ops = 5 * gates if attrs.get("apply_inject_scale", False) else 0
+        route_ops = (2 * tensors[4].shape[0].fixed_value - 1) * elements if len(tensors) == 7 else 0
         return OpCostFactors(
             simt_fma_operations=projection,
-            elementwise_operations=2 * elements + 2 * width + gate_ops + 4,
+            elementwise_operations=2 * elements + 2 * width + gate_ops + route_ops + 4,
             chip_global_memory_load_bytes=sum(reads),
             chip_global_memory_store_bytes=written,
         )
 
     @classmethod
     def evaluate(cls, node, arguments, context):
-        streams, activation, weight, shared, routed, injection = arguments
+        streams, activation, weight, shared, routed, injection, *scores = arguments
+        if scores:
+            routed = _reduce_routes(routed, scores[0])
         if node.attrs["gate_reduction"] == "matmul":
             logit = matmul_value(activation, weight.transpose(-2, -1), None, context)
         else:
@@ -90,12 +103,17 @@ class GatedResidualInject(OpDefinition):
         if node.attrs["apply_inject_scale"]:
             gate = (gate * node.attrs["inject_pre_scale"]).sigmoid() * node.attrs["inject_post_scale"]
         merged = routed + shared * logit.sigmoid()
-        return streams + (merged[:, None, :] * gate[:, :, None]).reshape(streams.shape)
+        result = streams + (merged[:, None, :] * gate[:, :, None]).reshape(streams.shape)
+        return result.bfloat16().float() if node.attrs.get("round_output_bf16") else result
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
+        if node.attrs.get("round_output_bf16"):
+            raise NumpyMaterializationUnsupported("BF16 residual rounding uses the PyTorch evaluator.")
         np = context.numpy
-        streams, activation, weight, shared, routed, injection = arguments
+        streams, activation, weight, shared, routed, injection, *scores = arguments
+        if scores:
+            routed = _reduce_routes(routed, scores[0])
         logit = (activation @ weight.T if node.attrs["gate_reduction"] == "matmul"
                  else np.sum(activation * weight, axis=-1, keepdims=True))
         count = streams.shape[1] // shared.shape[1]
@@ -105,3 +123,10 @@ class GatedResidualInject(OpDefinition):
             gate = node.attrs["inject_post_scale"] / (1.0 + np.exp(-gate * node.attrs["inject_pre_scale"]))
         merged = routed + shared * (1.0 / (1.0 + np.exp(-logit)))
         return streams + (merged[:, None, :] * gate[:, :, None]).reshape(streams.shape)
+
+
+def _reduce_routes(parts, scores):
+    routed = parts[0:1] * scores[0, 0]
+    for i in range(1, parts.shape[0]):
+        routed = routed + parts[i:i + 1] * scores[0, i]
+    return routed

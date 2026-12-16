@@ -134,7 +134,7 @@ def _injection_gate(gate, nodes):
     return gate, {}
 
 
-def _epilogue(node, nodes):
+def _epilogue(node, nodes, fuse_routes):
     operands = _operands(node, "nn.hyper_inject", nodes)
     if not operands:
         return None
@@ -152,7 +152,9 @@ def _epilogue(node, nodes):
                 if projection.op == SwigluBlockScaledMatMul.op_name and projection.inputs[0] == weight.id:
                     activation, weight = weight, activation
             gate, attrs = _injection_gate(injection, nodes)
-            return _replacement(GatedResidualInject.op_name, node, (streams, activation, weight, down, routed, gate),
+            parts = _operands(routed, "nn.routed_experts_combine", nodes) if fuse_routes else ()
+            routed_inputs = (parts[0], gate, parts[1]) if parts else (routed, gate)
+            return _replacement(GatedResidualInject.op_name, node, (streams, activation, weight, down, *routed_inputs),
                                 {**attrs, "gate_reduction": reduction}, ExecutionMesh.fixed((1,)))
     return None
 
@@ -160,8 +162,9 @@ def _epilogue(node, nodes):
 def fuse_shared_expert_and_inject(module):
     nodes = dict(module.node_map)
     changed = False
+    fuse_routes = bool(module.metadata.get("sm120_strata_decode_tuning"))
     for node in module.nodes:
-        replacement = _swiglu(node, nodes) if node.op == "math.mul" else _epilogue(node, nodes)
+        replacement = _swiglu(node, nodes) if node.op == "math.mul" else _epilogue(node, nodes, fuse_routes)
         if replacement is not None:
             nodes[node.id] = replacement
             changed = True
