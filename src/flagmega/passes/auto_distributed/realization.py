@@ -13,6 +13,7 @@ from flagmega.ir import (
     IRType,
     TensorType,
     TupleType,
+    block_owner_count,
     boxing_crossing_chip_axes,
     is_local_shard_subview,
     sharded_view_error,
@@ -176,6 +177,14 @@ class PyFttDistributedReshardRealizationPolicy(FttDistributedReshardRealizationP
         ):
             return DistributedReshardRealization.SHARDED_VIEW
         if context.source_kind != DistributedReshardSourceKind.INTERNAL:
+            # A one-owner parameter already points to the complete chip
+            # component. Unit block axes can be regrouped without a copy.
+            if (context.source_kind == DistributedReshardSourceKind.FUNCTION_PARAMETER
+                    and source_type.partial is None and source_type.exclusive is None
+                    and target_type.partial is None and target_type.exclusive is None
+                    and block_owner_count(source_type) == block_owner_count(target_type) == 1
+                    and _can_materialize_canonical_chip_view(source_type, target_type)):
+                return DistributedReshardRealization.SHARDED_VIEW
             return DistributedReshardRealization.BOXING
         return (
             DistributedReshardRealization.SHARDED_VIEW
