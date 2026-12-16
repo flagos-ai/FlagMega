@@ -11,6 +11,7 @@ from flagmega.codegen.triton.implementation import (
 from flagmega.errors import IRVerificationError
 from flagmega.ir import tensor_type
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.passes.auto_distributed.realization import SameChipParameterViewReshardRealizationPolicy
 from flagmega.passes.auto_distributed.reshard_cost import DistributedReshardCostModel
 from flagmega.targets.ascend.capability import Ascend910Capability
 from flagmega.targets.ftt_options import FttTargetOptions
@@ -394,6 +395,9 @@ class Ascend910Machine:
 
     def distributed_operation_cost_model(self):
         return cost_model_from_topology(self.topology)
+
+    def distributed_reshard_realization_policy(self) -> SameChipParameterViewReshardRealizationPolicy:
+        return SameChipParameterViewReshardRealizationPolicy()
 
     def distributed_reshard_cost_model(self):
         operation_cost = self.distributed_operation_cost_model()

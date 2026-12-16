@@ -56,19 +56,22 @@ def test_ascend_forms_hyper_inject(tmp_path):
     }
 
 
-def test_stream_parameter_can_view_regrouped_unit_block_axes():
+@pytest.mark.parametrize(("target_name", "expected"), [(TARGET, "sharded_view"), ("nvidia-sm90", "boxing")])
+def test_stream_parameter_reshard_regroups_unit_block_axes(target_name, expected):
     from flagmega.passes.auto_distributed.realization import (
         DistributedReshardRealization, DistributedReshardRealizationContext,
-        DistributedReshardSourceKind, DistributedReshardUsageKind, PyFttDistributedReshardRealizationPolicy,
+        DistributedReshardSourceKind, DistributedReshardUsageKind,
     )
+    from flagmega.targets import get_target
 
     tensor = ir.tensor_type("float32", (1, 8192))
     policies = (ir.SBP.broadcast(),) * 2
     source = ir.DistributedType(tensor, policies, ir.Placement((1, 1), "yx", "bb"))
-    target = ir.DistributedType(tensor, policies, ir.Placement((1,), "a", "b"))
-    context = DistributedReshardRealizationContext(source, target, DistributedReshardSourceKind.FUNCTION_PARAMETER,
+    destination = ir.DistributedType(tensor, policies, ir.Placement((1,), "a", "b"))
+    context = DistributedReshardRealizationContext(source, destination, DistributedReshardSourceKind.FUNCTION_PARAMETER,
                                                    DistributedReshardUsageKind.INTERNAL)
-    assert PyFttDistributedReshardRealizationPolicy().classify(context) == DistributedReshardRealization.SHARDED_VIEW
+    policy = get_target(target_name).distributed_reshard_realization_policy()
+    assert policy.classify(context) is DistributedReshardRealization(expected)
 
 
 @pytest.mark.gpu
