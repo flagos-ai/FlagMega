@@ -35,6 +35,9 @@ from flagmega.targets.iluvatar_bi_v150 import (
 from flagmega.targets.nvidia_sm89 import NvidiaSm89Target
 from flagmega.targets.amd_gfx1100 import AmdGfx1100Target
 from flagmega.targets.amd_gfx1201 import AmdGfx1201Target
+from flagmega.targets.hcu_target import HcuTarget
+from flagmega.targets.hcu.capability import HcuCapability
+from flagmega.targets.hcu.machine import HcuMachine, hcu_portable_triton_implementation_model
 
 register_target(NvidiaSm90Target())
 register_target(NvidiaSm120Target())
@@ -42,6 +45,7 @@ register_target(IluvatarBiV150Target())
 register_target(NvidiaSm89Target())
 register_target(AmdGfx1100Target())
 register_target(AmdGfx1201Target())
+register_target(HcuTarget())
 
 __all__ = [
     "DEVICE_TOPOLOGY_SCHEMA",
@@ -78,4 +82,8 @@ __all__ = [
     "get_target",
     "register_target",
     "target_names",
+    "HcuTarget",
+    "HcuCapability",
+    "HcuMachine",
+    "hcu_portable_triton_implementation_model",
 ]

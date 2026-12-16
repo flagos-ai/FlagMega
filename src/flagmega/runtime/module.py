@@ -151,6 +151,18 @@ def _resource_contract(codegen, target, *, requires_grid_wide_sync: bool = False
             # is ptxas' NVIDIA limit, not RDNA's.
             registers_per_thread_limit=256,
         )
+    if target == "hcu":
+        # HCU FlagTree reports aggregate n_spills like RDNA/COREX, not ptxas
+        # per-function stack/spill fields. Wave64 like AMD CDNA-class parts.
+        return ResourceContract(
+            compute_num_warps=int(codegen["num_warps"]), resident_blocks_per_sm=1,
+            requires_grid_wide_sync=requires_grid_wide_sync,
+            shared_memory_capacity_bytes=shared_memory_capacity_bytes,
+            forbid_spills=False,
+            reports_ptxas_resource_fields=False,
+            registers_per_thread_limit=256,
+            warp_size=64,
+        )
     return ResourceContract(
         compute_num_warps=int(codegen["num_warps"]), resident_blocks_per_sm=1,
         requires_grid_wide_sync=requires_grid_wide_sync,
@@ -2874,6 +2886,12 @@ def _validate_artifact_device(torch, device: str, target: object) -> None:
                 f"Artifact target {target!r} requires a {expected_arch} GPU, "
                 f"got {actual_arch or 'unknown'!r}."
             )
+        return
+    # HCU POC target: HIP torch is enough. Arch pinning stays soft until the
+    # capability model records a concrete gfx id (e.g. gfx938 / BW1101).
+    if target == "hcu":
+        if getattr(torch.version, "hip", None) is None:
+            raise RuntimeContractError(f"Artifact target {target!r} requires a ROCm/HIP torch build.")
         return
     capability = tuple(torch.cuda.get_device_capability(torch.device(device)))
     # Each target pins an exact compute capability. nvidia-sm89 is Ada (8, 9)

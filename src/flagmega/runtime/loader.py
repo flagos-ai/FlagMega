@@ -42,6 +42,8 @@ def _register_builtin_packages() -> None:
     # differs only in device validation (HIP vs CUDA capability).
     package_registry.register("tir_call_graph/v1", "amd-gfx1100", create_tir_runtime)
     package_registry.register("tir_call_graph/v1", "amd-gfx1201", create_tir_runtime)
+    # HCU POC: same portable TIR call-graph runtime; device check is HIP-only.
+    package_registry.register("tir_call_graph/v1", "hcu", create_tir_runtime)
 
 
 _register_builtin_packages()
