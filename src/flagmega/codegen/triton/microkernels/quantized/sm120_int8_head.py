@@ -62,13 +62,15 @@ def _project_rows(x, codes, middle, low, scales, logits, upper, row,
         cols = tl.arange(0, 128)
         acc = gpu.set_layout(tl.zeros((TILE, 2, 128), tl.float32), layout)
         radius = tl.zeros((TILE, 2), tl.float32)
+        if SCALE_BLOCK_K == 32:
+            scale_mask = gpu.set_layout(tl.broadcast_to(valid[:, None, None], (TILE, 2, 4)), scale_layout)
         for base in tl.range(0, K // 128, 2):
             block = base + tl.arange(0, 2)
             a = tl.load(x + block[:, None] * 128 + cols[None, :])
             if SCALE_BLOCK_K == 32:
                 offsets = (row[:, None, None] * (K // 32) + block[None, :, None] * 4
                            + tl.arange(0, 4)[None, None, :])
-                scale = tl.load(scales + gpu.set_layout(offsets, scale_layout), valid[:, None, None], 0)
+                scale = tl.load(scales + gpu.set_layout(offsets, scale_layout), scale_mask, 0)
                 lane_scale = tl.reshape(tl.broadcast_to(scale[:, :, :, None], (TILE, 2, 4, 32)), (TILE, 2, 128))
             else:
                 scale = tl.load(scales + row[:, None] * (K // 128) + block[None, :], valid[:, None], 0)
@@ -108,8 +110,8 @@ def _project_rows(x, codes, middle, low, scales, logits, upper, row,
             if MODE == "screen" or MODE == "screen4" or MODE == "tighten":
                 abs_rows = gpu.set_layout(tl.broadcast_to(tl.abs(a)[None, :, :], (TILE, 2, 128)), layout)
                 if SCALE_BLOCK_K == 32:
-                    subblock_sum = tl.sum(tl.reshape(abs_rows, (TILE, 2, 4, 32)), 3)
-                    radius += tl.sum(subblock_sum * tl.abs(scale.to(tl.float32)), 2)
+                    # Apply each sub-block's scale before summing its L1 contributions.
+                    radius += tl.sum(abs_rows * tl.abs(lane_scale.to(tl.float32)), 2)
                 else:
                     radius += tl.sum(abs_rows, 2) * tl.abs(scale.to(tl.float32))
             acc = tl.fma(gpu.set_layout(w * a[None, :, :], layout), lane_scale, acc)
