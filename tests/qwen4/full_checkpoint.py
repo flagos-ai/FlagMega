@@ -66,7 +66,7 @@ PACKED_SCALES = {
 
 def model_tensors(quant):
     mixed_k = quant == "IQ4_XS"
-    down = "Q5_K" if mixed_k else quant
+    projection = "Q5_K" if mixed_k else quant
     yield "token_embd.weight", (VOCAB, HIDDEN), quant if mixed_k else "Q8_0"
     yield "output.weight", (VOCAB, HIDDEN), "Q6_K" if mixed_k else quant
     yield "output_hc_norm.weight", (HC_WIDTH,), "F32"
@@ -75,7 +75,9 @@ def model_tensors(quant):
     for layer, ratio in enumerate(QSA_RATIOS):
         prefix = f"blk.{layer}."
         yield prefix + "ffn_gate_inp.weight", (EXPERTS, HIDDEN), "F32"
-        yield prefix + "ffn_gate_inp_shexp.weight", (HIDDEN,), "F32"
+        gate_shape = (1, HIDDEN) if mixed_k else (HIDDEN,)
+        yield prefix + "ffn_gate_inp_shexp.weight", gate_shape, "F32"
+        down = projection if layer < 5 else quant
         for part, shape, encoding in (
             ("gate", (EXPERT_WIDTH, HIDDEN), quant),
             ("up", (EXPERT_WIDTH, HIDDEN), quant),
@@ -85,13 +87,13 @@ def model_tensors(quant):
             yield prefix + f"ffn_{part}_shexp.weight", shape, encoding
         for part in ("attn", "ffn"):
             yield prefix + f"hc_{part}_norm.weight", (HC_WIDTH,), "F32"
-            yield prefix + f"hc_{part}_down_inject.weight", (HC_RANK + 4, HC_WIDTH), down
+            yield prefix + f"hc_{part}_down_inject.weight", (HC_RANK + 4, HC_WIDTH), down if part == "ffn" else quant
             yield prefix + f"hc_{part}_up.weight", (HC_WIDTH, HC_RANK), quant
         if ratio:
             attention = (
                 ("attn_q.weight", (8192, HIDDEN), quant),
                 ("attn_k.weight", (512, HIDDEN), quant),
-                ("attn_v.weight", (512, HIDDEN), down),
+                ("attn_v.weight", (512, HIDDEN), projection),
                 ("attn_output.weight", (HIDDEN, 4096), quant),
                 ("attn_q_norm.weight", (256,), "F32"),
                 ("attn_k_norm.weight", (256,), "F32"),
@@ -102,7 +104,7 @@ def model_tensors(quant):
             )
         else:
             attention = (
-                ("attn_qkv_gate.weight", (12288, HIDDEN), down),
+                ("attn_qkv_gate.weight", (12288, HIDDEN), projection),
                 ("ssm_beta_alpha.weight", (64, HIDDEN), quant),
                 ("ssm_a", (32,), "F32"),
                 ("ssm_conv1d.weight", (8192, 4), "F32"),

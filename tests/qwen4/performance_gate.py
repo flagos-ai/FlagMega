@@ -13,6 +13,7 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
+from shutil import rmtree
 import time
 
 DEVICES = {"nvidia-sm90": "cuda:0", "ascend-910": "npu:0"}
@@ -70,6 +71,7 @@ def build_artifact(work, target):
     manifest = json.loads(result.stdout)["artifact"]
     if (manifest["target"], manifest["status"]) != (target, "executable"):
         raise RuntimeError(f"Expected an executable artifact for {target}.")
+    rmtree(checkpoint.parent)
     return manifest
 
 
