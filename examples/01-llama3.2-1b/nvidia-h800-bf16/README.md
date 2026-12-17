@@ -106,6 +106,20 @@ Consistent with prior cooperative-megakernel profiling (~`193–295 us/tok` of 1
 
 ---
 
+### CI decode gate with random weights
+
+The NVIDIA FlagMega test workflow generates a seeded BF16 safetensors checkpoint for the full
+16-layer model. It compiles batch-one decode for `nvidia-sm90`, verifies the executable and
+its PDL launches, then checks finite logits, greedy token selection, and KV cache lengths over
+128 prompt tokens and 100 greedy decode steps.
+
+Run the gate from the repository root with FlagTree, FlagMega, PyTorch, and `safetensors` installed:
+
+```sh
+CUDA_VISIBLE_DEVICES=0 FLAGTREE_TLE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python examples/01-llama3.2-1b/nvidia-h800-bf16/benchmark/random_weights_gate.py
+```
+
 ## 5. Reproduction
 
 Install FlagTree with TLE for NVIDIA, then FlagMega — [Installation](../../../docs/start/installation.md). Run these commands from the **repository root** with an idle NVIDIA H800 selected via `CUDA_VISIBLE_DEVICES`:

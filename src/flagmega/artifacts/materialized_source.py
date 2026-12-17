@@ -39,6 +39,22 @@ _NUMERIC_FILES = ('evaluator/numpy_backend.py', 'evaluator/recipe_scope.py', 'ev
                   'ir/ops/distributed/sharded_view.py', 'ir/ops/distributed/boxing.py',
                   'ir/ops/math/vectorized_binary.py', 'ir/ops/tensors/bitcast.py',
                   'ir/ops/tensors/pack.py')
+# These writer changes added UINT8 array support and made the byte view accept
+# scalars. They leave the bytes of tensors supported by the older writer intact.
+_COMPATIBLE_WRITER_HASHES = {
+    '_as_numpy_array': (
+        'cefe0707075875b4423be8aba3b44e5a59b51c5f799d25c6f88bb7045ea3765a',
+        '8ea8e96b709eee6d6380c4946bb2cf4e01c09ac24dffd6fa81cc4b9b4c9bdbef',
+    ),
+    '_range_numpy_array': (
+        '023a9c410c0caa35454bb512a26fde05f4fa8b677dc6f50ed87cbe7ee60c6a28',
+        '7ebc98074261c5246b461de8e493c119d75463629a976e34807cbf32b199e411',
+    ),
+    '_tensor_buffer': (
+        'ef4e0d3c153cc48e75822a200b48814e728ded07cb63c87e0f042e6db2157e18',
+        'fea8294434314a92471c7738a0e473622991a11368e9f60dee4c1b593cfda5b6',
+    ),
+}
 _TOKEN = object()
 
 
@@ -94,6 +110,19 @@ def numerical_contract(root=None):
     functions = {n.name: hashlib.sha256(ast.get_source_segment(text, n).encode()).hexdigest() for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in writers}
     require(set(functions) == writers, 'numerical writer definitions missing')
     return {'byteorder': sys.byteorder, 'files': {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in _NUMERIC_FILES}, 'writer_functions': functions}
+
+
+def compatible_numerical_contract(historical, current):
+    """Accept identical semantic files and audited backward-compatible writers."""
+    if (not isinstance(historical, Mapping) or historical.keys() != current.keys()
+            or historical['byteorder'] != current['byteorder']
+            or historical['files'] != current['files']):
+        return False
+    old, new = historical['writer_functions'], current['writer_functions']
+    return isinstance(old, Mapping) and old.keys() == new.keys() and all(
+        old[name] == new[name] or (old[name], new[name]) == _COMPATIBLE_WRITER_HASHES.get(name)
+        for name in old
+    )
 
 
 def _literal(node):
@@ -269,7 +298,8 @@ def verify_materialized_source(prior_module, checkpoint, *, lineage_pin, prior_m
     source_candidates = (source_tree / 'python/triton/flagmega', source_tree / 'python/flagtree/flagmega', source_tree / 'src/flagmega')
     historical_source = next((path for path in source_candidates if path.is_dir()), None)
     require(historical_source is not None, 'historical numerical source package is missing')
-    require(numerical_contract(historical_source) == contract, 'historical numerical definitions differ')
+    require(compatible_numerical_contract(numerical_contract(historical_source), contract),
+            'historical numerical definitions differ')
     plan, owners = module_owners(prior_module); graph = RecipeGraph(prior_module.constant_recipes)
     table = {'schema': SCHEMA, 'source': 0, 'index': index, 'key_data': key,
              'recipes': graph.data, 'numerical_contract': contract,
@@ -369,7 +399,8 @@ def validate_materialized_source_table(index, module):
     require(isinstance(tables, list) and len(tables) == 1, 'one materialized source required')
     table = tables[0]
     require(table.get('schema') == SCHEMA and table.get('source') == 0 and len(index['sources']) == 1, 'invalid table/source identity')
-    require(table['numerical_contract'] == numerical_contract(), 'numerical implementation contract changed')
+    require(compatible_numerical_contract(table['numerical_contract'], numerical_contract()),
+            'numerical implementation contract changed')
     _validate_embedded_lineage(table)
     old_index = table['index']; key = table['key_data']; lineage = table['lineage']
     require(old_index['schema'] == 'flagmega.rdata-index/v3' and not old_index.get('sources') and old_index['digest_kind'] == 'sha256', 'recursive or nonmaterialized image')
