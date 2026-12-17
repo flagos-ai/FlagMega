@@ -9,21 +9,11 @@ from typing import Any
 
 from flagmega.abi.states.tensor_pack import pack_physical, unpack_physical
 from flagmega.errors import EvaluationError
-from flagmega.ir.state_schemas.gdn import (
-    GatedDeltaNetStateConfig as GatedDeltaNetStateConfig,
-)
-from flagmega.ir.state_schemas.gdn import (
-    GatedDeltaNetStateDimKind as GatedDeltaNetStateDimKind,
-)
-from flagmega.ir.state_schemas.gdn import (
-    GatedDeltaNetStateKind as GatedDeltaNetStateKind,
-)
-from flagmega.ir.state_schemas.gdn import (
-    _product as _product,
-)
-from flagmega.ir.state_schemas.gdn import (
-    gdn_state_config as gdn_state_config,
-)
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig as GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateDimKind as GatedDeltaNetStateDimKind
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateKind as GatedDeltaNetStateKind
+from flagmega.ir.schemas.states.gdn import _product as _product
+from flagmega.ir.schemas.states.gdn import gdn_state_config as gdn_state_config
 
 
 @dataclass

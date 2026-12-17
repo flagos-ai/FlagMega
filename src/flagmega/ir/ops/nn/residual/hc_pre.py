@@ -5,12 +5,12 @@
 from math import isfinite, prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
+from flagmega.ir.core.model import DistributedType, NoneType, TupleType, logical_type, tensor_type
 from flagmega.ir.formats.quantized import BLOCK_BYTES, decode_native_rows
-from flagmega.ir.model import DistributedType, NoneType, TupleType, logical_type, tensor_type
 from flagmega.ir.ops.core import OpDefinition, PythonCall, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_none, is_tensor
 
 
 def _broadcast_result(inputs, result):

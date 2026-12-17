@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 from flagmega.ir.bufferization import MemorySynchronizationPlan, SynchronizationEvent
 from flagmega.passes.tir.bufferize import BufferPlanner, synchronization
-from flagmega.passes.tir.bufferize.reuse_preferences import dominates_memory_schedule
+from flagmega.passes.tir.bufferize.allocators.reuse_preferences import dominates_memory_schedule
 from .test_barrier_aware_placement import _case
 
 

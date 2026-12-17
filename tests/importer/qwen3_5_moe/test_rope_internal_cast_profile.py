@@ -11,7 +11,7 @@ from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3
 from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.passes import DataflowPass
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.importer.qwen3_5_moe.helpers import checkpoint
 
 

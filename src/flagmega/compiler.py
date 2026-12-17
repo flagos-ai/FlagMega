@@ -18,13 +18,13 @@ from flagmega.passes import (
     FunctionalPass,
     PassManager,
 )
-from flagmega.passes.auto_distributed.proposal_analysis import PROPOSAL_ANALYSIS
-from flagmega.passes.shape_bucket import (
+from flagmega.passes.core.shape_bucket import (
     bind_shape_buckets,
     module_dimension_symbols,
     shape_bucket_declaration,
     shape_bucket_segments,
 )
+from flagmega.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.selection import SelectionPlan, apply_plan
 
 

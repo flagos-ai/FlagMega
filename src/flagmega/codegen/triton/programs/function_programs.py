@@ -4,25 +4,18 @@
 
 from copy import deepcopy
 
-from flagmega.abi.function_pool_abi import (
-    constant_binding_value as _constant,  # noqa: F401
-)
-from flagmega.abi.function_pool_abi import (
-    typed_call_bindings,
-)
-from flagmega.abi.program_contracts import (
-    KERNEL_PROGRAM_FUNCTION_SCHEMA as KERNEL_PROGRAM_FUNCTION_SCHEMA,
-)
-from flagmega.abi.runtime_binding import (
+from flagmega.abi.memory.function_pool_abi import typed_call_bindings
+from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_ARGUMENTS,
     DEVICE_CONTEXT_HANDLES,
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
+from flagmega.abi.programs.contracts import KERNEL_PROGRAM_FUNCTION_SCHEMA as KERNEL_PROGRAM_FUNCTION_SCHEMA
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
 from flagmega.errors import CodegenError
-from flagmega.ir.distributed_type import placement_from_data
-from flagmega.ir.execution_mesh import ExecutionMesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh
+from flagmega.ir.types.distributed_type import placement_from_data
 
 
 def pipeline_entry_identity(pipeline):

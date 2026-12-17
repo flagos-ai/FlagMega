@@ -23,16 +23,38 @@ from flagmega.lint.safety import SAFETY, check_safety
 from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, changed_paths, find_repo_root, source_cache
 from flagmega.lint.static import JINJA_AST, STUBS_AND_TYPES, check_jinja, check_stubs_and_types
 from flagmega.lint.style import STYLE, check_style
+from flagmega.lint.taxonomy import (
+    DTYPE_VOCAB,
+    FILE_EXTENSION_AND_PARTIALS,
+    MAX_FLAT_FILES,
+    NO_REDUNDANT_AFFIX,
+    PLATFORM_PLACEMENT,
+    PLATFORM_VOCAB,
+    TRANSFORM_VERB_PREFIX,
+    check_dtype_vocab,
+    check_file_extension_and_partials,
+    check_max_flat_files,
+    check_no_redundant_affix,
+    check_platform_placement,
+    check_platform_vocab,
+    check_transform_verb_prefix,
+    taxonomy_paths,
+)
 
 __all__ = ["LINT_SCHEMA", "PACKS", "RULES", "evaluate_lint_gate", "find_repo_root"]
 
 LINT_SCHEMA = "flagmega.lint/v1"
+TAXONOMY_RULES = (
+    PLATFORM_VOCAB, PLATFORM_PLACEMENT, NO_REDUNDANT_AFFIX, DTYPE_VOCAB,
+    MAX_FLAT_FILES, FILE_EXTENSION_AND_PARTIALS, TRANSFORM_VERB_PREFIX,
+)
 RULES = (
     LAYER_DAG, CORE_PURITY, PLUGIN_ISOLATION, RUNTIME_ISOLATION, MODULE_HYGIENE,
+    *TAXONOMY_RULES,
     JINJA_AST, STUBS_AND_TYPES, SAFETY, STYLE,
 )
-PACKS = ("arch", "static", "style")
-_PYTHON_RULES = set(RULES) - {JINJA_AST, STYLE}
+PACKS = ("arch", "taxonomy", "static", "style")
+_PYTHON_RULES = set(RULES) - {JINJA_AST, STYLE, *TAXONOMY_RULES}
 
 
 def _selected_rules(packs: Iterable[str], rules: Iterable[str]) -> tuple[str, ...]:
@@ -65,12 +87,20 @@ def _check(root: Path, rules: tuple[str, ...], changed: set[Path]) -> Iterator[F
     source_root = root / SOURCE_DIRECTORY
     sources, failures = _read_sources(source_root) if _PYTHON_RULES.intersection(rules) else ({}, [])
     yield from failures
+    paths = taxonomy_paths(source_root) if set(TAXONOMY_RULES).intersection(rules) else ()
     checks = {
         LAYER_DAG: lambda: check_layers(sources),
         CORE_PURITY: lambda: check_purity(sources, source_root),
         PLUGIN_ISOLATION: lambda: check_plugins(sources),
         RUNTIME_ISOLATION: lambda: check_runtime(sources),
         MODULE_HYGIENE: lambda: check_hygiene(sources, source_root, changed),
+        PLATFORM_VOCAB: lambda: check_platform_vocab(paths),
+        PLATFORM_PLACEMENT: lambda: check_platform_placement(paths),
+        NO_REDUNDANT_AFFIX: lambda: check_no_redundant_affix(paths),
+        DTYPE_VOCAB: lambda: check_dtype_vocab(paths),
+        MAX_FLAT_FILES: lambda: check_max_flat_files(paths),
+        FILE_EXTENSION_AND_PARTIALS: lambda: check_file_extension_and_partials(source_root, paths),
+        TRANSFORM_VERB_PREFIX: lambda: check_transform_verb_prefix(paths),
         JINJA_AST: lambda: check_jinja(root),
         STUBS_AND_TYPES: lambda: check_stubs_and_types(sources, root, changed),
         SAFETY: lambda: check_safety(sources, root, changed),

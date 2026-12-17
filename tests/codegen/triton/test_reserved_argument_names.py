@@ -134,7 +134,7 @@ def _sample(template_name):
 
 
 def test_every_prologue_local_is_reserved():
-    from flagmega.abi.runtime_binding import _reserved_argument_name
+    from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
     codegen = Path(__file__).parents[3] / "src" / "flagmega" / "codegen"
     triton_prologue = _macro(codegen / "triton" / "entrypoints" / "_common.py.jinja", "mesh_coordinates")
@@ -149,7 +149,7 @@ def test_every_prologue_local_is_reserved():
 
 
 def test_every_imported_module_name_is_reserved():
-    from flagmega.abi.runtime_binding import _reserved_argument_name
+    from flagmega.abi.package.runtime_binding import _reserved_argument_name
 
     root = Path(__file__).parents[3] / "src" / "flagmega" / "codegen" / "triton"
     names = set()
@@ -205,7 +205,7 @@ def test_a_reserved_input_name_runs_and_matches_the_evaluator(tmp_path, name):
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:
@@ -488,7 +488,7 @@ def test_cpp_native_program_argument_names_keep_one_type(tmp_path, seed, monkeyp
 
 
 def _pool_names_by_function(lowered):
-    from flagmega.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 
     return {function: [(pool["name"], pool["storage"])
                        for pool in describe_function_runtime_binding(lowered, function_name=function)["pools"]]
@@ -520,7 +520,7 @@ def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     target = _executable_target(torch)
     if target is None:
@@ -545,7 +545,7 @@ def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_
 @pytest.fixture
 def renamed_pools(monkeypatch):
     """Give every runtime pool a name other than its storage's, to find code that reads the literal spelling."""
-    from flagmega.abi import runtime_binding
+    from flagmega.abi.package import runtime_binding
 
     allocate = runtime_binding._package_argument_names
 

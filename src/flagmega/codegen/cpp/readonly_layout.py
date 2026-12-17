@@ -10,18 +10,10 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.abi.readonly_layout import (
-    CPP_READONLY_LAYOUT_SCHEMA as READONLY_LAYOUT_SCHEMA,
-)
-from flagmega.abi.readonly_layout import (
-    apply_cpp_readonly_layout as _compat_apply_cpp_readonly_layout,
-)
-from flagmega.abi.readonly_layout import (
-    apply_readonly_layout as _compat_apply_readonly_layout,
-)
-from flagmega.abi.readonly_layout import (
-    readonly_roots as _readonly_roots,
-)
+from flagmega.abi.memory.readonly_layout import CPP_READONLY_LAYOUT_SCHEMA as READONLY_LAYOUT_SCHEMA
+from flagmega.abi.memory.readonly_layout import apply_cpp_readonly_layout as _compat_apply_cpp_readonly_layout
+from flagmega.abi.memory.readonly_layout import apply_readonly_layout as _compat_apply_readonly_layout
+from flagmega.abi.memory.readonly_layout import readonly_roots as _readonly_roots
 
 apply_readonly_layout = _compat_apply_cpp_readonly_layout
 _apply_readonly_layout = _compat_apply_readonly_layout

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _proposal
 from flagmega.ir import Node
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class GreedySampleCandidateProvider:
@@ -15,7 +15,7 @@ class GreedySampleCandidateProvider:
         from flagmega.codegen.triton.renderers.sampling.platforms.nvidia.sm120 import (
             greedy_sample as greedy_sample_sm120,
         )
-        from flagmega.ir.execution_mesh import effective_execution_mesh
+        from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
         mesh = effective_execution_mesh(context.module, node)
         local = mesh is not None and mesh.fixed_size == 1 and mesh.mapping == "row_major"

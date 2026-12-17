@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.runtime._device_backend import device_namespace
+from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceProperties
 
 
@@ -61,7 +61,7 @@ class AscendDeviceHal(BaseDeviceHal):
 
     def triton_program_options(self, module, target, device, spec, grid, contract, context):
         from flagmega.abi.platforms.ascend.geometry import ascend_npu_options
-        from flagmega.abi.program_contracts import ascend_launch_options
+        from flagmega.abi.programs.contracts import ascend_launch_options
 
         contract, options = super().triton_program_options(module, target, device, spec, grid, contract, context)
         partition = spec.get("task_owner_partition", {})
@@ -87,7 +87,7 @@ class AscendDeviceHal(BaseDeviceHal):
 def verify_ascend_compile_options(declared, options):
     from collections.abc import Mapping
 
-    from flagmega.abi.program_contracts import ascend_launch_options
+    from flagmega.abi.programs.contracts import ascend_launch_options
 
     if not isinstance(declared, Mapping) or set(declared) != {"num_stages"}:
         raise ArtifactError("Invalid checked Ascend program compile options.")

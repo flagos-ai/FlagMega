@@ -5,11 +5,8 @@
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, tensor_type
 from flagmega.ir.formats.block_scaled import normalize_output_lanes
-from flagmega.ir.local_shard import max_chip_active_elements
-from flagmega.ir.model import SBP, DistributedType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -19,7 +16,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     EXPERT_SCALE,
     ROUTER_IDS,
     check_routes,
@@ -34,8 +31,11 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     scale_policy,
     static_elements,
 )
-from flagmega.ir.type_pattern import TypePattern, has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import local_tensor_type
+from flagmega.ir.types.local_shard import max_chip_active_elements
+from flagmega.ir.types.type_pattern import TypePattern, has_rank, is_tensor
 
 
 @op_definition("nn.partitioned_sparse_experts_down", namespace="nn",

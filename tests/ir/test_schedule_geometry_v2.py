@@ -60,7 +60,7 @@ def test_v2_rejects_experiment_task_recipes():
 
 
 def test_retired_prefetch_recipe_is_rejected():
-    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
     with pytest.raises(IRSchemaError, match="unsupported independent-task launch recipe"):
         TaskLaunchRecipe.from_data({"schema": "flagmega.r038-global-prefetch-row/v1"})

@@ -18,10 +18,10 @@ from flagmega.ir import (
     local_tensor_type,
     logical_type,
 )
-from flagmega.ir.execution_mesh import effective_execution_mesh
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_of
-from flagmega.ir.tir.microkernel_registry import MicroKernelCostContext
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_of
+from flagmega.ir.tir.kernels.microkernel_registry import MicroKernelCostContext
 
 
 @dataclass(frozen=True)

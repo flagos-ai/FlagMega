@@ -27,10 +27,8 @@ from collections.abc import Mapping, Sequence
 from math import isfinite, prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
-from flagmega.ir.model import SBP, DistributedType, Node, TensorType, TupleType, tensor_type
-from flagmega.ir.model import effect as ir_effect
+from flagmega.ir.core.model import SBP, DistributedType, Node, TensorType, TupleType, tensor_type
+from flagmega.ir.core.model import effect as ir_effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -39,8 +37,10 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit
+from flagmega.ir.types.type_pattern import is_tensor
 
 #: Every KDA operand and result carries the head count on this tensor axis.
 HEAD_AXIS = 1

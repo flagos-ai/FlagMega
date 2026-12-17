@@ -6,15 +6,8 @@ from itertools import combinations
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import (
-    SBP,
-    SBPSplit,
-    local_tensor_type,
-    scale_split_units,
-)
+from flagmega.ir.core.model import DistributedType, TensorType, tensor_type
 from flagmega.ir.formats.block_scaled import normalize_output_lanes, reciprocal_fp8_quantization_modes
-from flagmega.ir.model import DistributedType, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -25,8 +18,10 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.matmul.partitioned_linear import _chip_policy
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBP, SBPSplit, local_tensor_type, scale_split_units
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("nn.partitioned_block_scaled_linear", namespace="nn",

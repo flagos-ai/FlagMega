@@ -5,10 +5,8 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast
-from flagmega.ir.model import DistributedType, IRType, Node
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
+from flagmega.ir.core.model import DistributedType, IRType, Node
+from flagmega.ir.ops.compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,7 +16,9 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition(

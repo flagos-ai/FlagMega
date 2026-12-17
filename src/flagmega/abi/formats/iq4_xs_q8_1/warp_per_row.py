@@ -3,7 +3,7 @@
 """SM120 warp-per-row launch geometry and compile options."""
 
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 VARIANT = "iq4_q8_glu_wpr_v1"
 MULTIROW_VARIANT = "iq4_q8_glu_wpr_m_v1"

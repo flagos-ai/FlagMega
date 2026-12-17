@@ -14,17 +14,14 @@ from flagmega.ir.bufferization.memory import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, effect, tensor_type
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DType, effect, tensor_type
 from flagmega.ir.ops.core import OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.nn.attention.rope import RoPE
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.tir.workspace_requirement import (
-    WorkspaceRequirement,
-    register_auxiliary_workspace_memory_space,
-)
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.tir.memory.workspace_requirement import WorkspaceRequirement, register_auxiliary_workspace_memory_space
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 QSA_RANK_MEMORY_SPACE = "qsa_rank_workspace"
 # Rank keys use a chip-global arena with independent merge and reuse epochs.

@@ -9,7 +9,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from flagmega.abi.formats.q8_0.schedule import verify_q8_schedule
-from flagmega.abi.launch_attestation import (
+from flagmega.abi.memory.readonly_layout import validate_layout_section
+from flagmega.abi.native.program_validation import verify_native_programs
+from flagmega.abi.package.launch_attestation import (
     DIGEST_FIELD,
     SECTION_KIND,
     SECTION_NAME,
@@ -17,11 +19,9 @@ from flagmega.abi.launch_attestation import (
     launch_facts,
     verify_launch_identity,
 )
-from flagmega.abi.native_program_validation import verify_native_programs
-from flagmega.abi.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
-from flagmega.abi.package_plan import plain_package_value
-from flagmega.abi.program_validation import verify_launch_resources, verify_triton_programs
-from flagmega.abi.readonly_layout import validate_layout_section
+from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
+from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.programs.validation import verify_launch_resources, verify_triton_programs
 from flagmega.artifacts.host_staging import (
     HOST_STAGING_SOURCE_KIND,
     verify_host_staging,

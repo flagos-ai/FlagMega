@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.ir.execution_mesh import effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
 
 class GatedResidualInjectCandidateProvider:

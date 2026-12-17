@@ -57,7 +57,7 @@ def _module():
 
 
 def test_evaluator_preserves_bf16_normalized_and_projection_boundaries():
-    from flagmega.ir.ops.tensors._k_major import unpack_k_major_weight
+    from flagmega.ir.ops.tensors.k_major import unpack_k_major_weight
     torch.manual_seed(42)
     module = _module()
     values = {

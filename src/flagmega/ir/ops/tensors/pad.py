@@ -7,8 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -17,9 +16,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_tensor
-
-from ._shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
+from flagmega.ir.ops.tensors.shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("tensors.pad", namespace="tensors", functional_name="pad", display_name="Tensors.Pad")

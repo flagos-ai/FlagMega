@@ -8,8 +8,8 @@ from dataclasses import replace
 import pytest
 from flagmega import ir as fm
 from flagmega.codegen.triton.layout.fusion import fusion_rules
-from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -146,7 +146,7 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
 
     if not is_nvidia_sm90():

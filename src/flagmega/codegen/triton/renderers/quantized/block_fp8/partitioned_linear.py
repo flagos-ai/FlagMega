@@ -60,7 +60,7 @@ def partitioned_block_scaled_linear_call(raw):
     mapping = raw['parameters'].get('task_mapping')
     recipe = None
     if mapping is not None:
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
         recipe = TaskLaunchRecipe.from_data(mapping)
         if recipe.work_size != tasks or recipe.tile_size != 1:
             raise CodegenError('PartitionedBlockScaledLinear task domain must cover exactly its complete P/T/N tiles.')

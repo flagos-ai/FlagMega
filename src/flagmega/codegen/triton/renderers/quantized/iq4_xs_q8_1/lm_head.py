@@ -8,7 +8,7 @@ from pathlib import Path
 
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 VARIANT = "lm_head_warp_row_v1"
 FAMILY = "iq4_q8_projection"

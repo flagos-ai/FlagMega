@@ -8,10 +8,10 @@ from dataclasses import replace
 from heapq import heapify, heappop, heappush
 
 from flagmega.ir import DType, TensorLayout, TensorType, verify_module
-from flagmega.ir.execution_mesh import effective_execution_mesh
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _matches(node, op):

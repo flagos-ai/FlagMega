@@ -12,17 +12,10 @@ import hashlib
 import json
 from pathlib import Path
 
-from flagmega.abi.trace_schema import (
-    MODE,
-    MODE_V2,
-)
-from flagmega.abi.trace_schema import (
-    MODE_V3 as MODE_V3,
-)
-from flagmega.abi.trace_schema import (
-    MODES as MODES,
-)
-from flagmega.abi.trace_schema import (
+from flagmega.abi.diagnostics.trace_schema import MODE, MODE_V2
+from flagmega.abi.diagnostics.trace_schema import MODE_V3 as MODE_V3
+from flagmega.abi.diagnostics.trace_schema import MODES as MODES
+from flagmega.abi.diagnostics.trace_schema import (
     validate_cpp_operator_profile_option as _compat_validate_cpp_operator_profile_option,
 )
 

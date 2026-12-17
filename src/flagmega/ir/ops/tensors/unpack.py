@@ -8,9 +8,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, scale_split_units
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -20,9 +18,11 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.ir.tensor_geometry import unpack_physical as unpack_physical
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.types.tensor_geometry import unpack_physical as unpack_physical
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("tensors.unpack", namespace="tensors", functional_name="unpack", display_name="Tensors.Unpack")

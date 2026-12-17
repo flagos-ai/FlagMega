@@ -21,9 +21,9 @@ from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
 from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.runtime.states.gdn import GatedDeltaNetState
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig, GatedDeltaNetStateKind
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig, GatedDeltaNetStateKind
 from flagmega.runtime.states.paged_attention import PagedAttentionState
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
 from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits

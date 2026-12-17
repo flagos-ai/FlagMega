@@ -4,7 +4,7 @@
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir import DistributedType, DType, RefType, TensorType, TupleType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 OPT_IN = "gdn_recurrent_head_cta"
 SM120_IMPLEMENTATION = TritonImplementation(

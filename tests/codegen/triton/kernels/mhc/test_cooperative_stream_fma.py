@@ -196,7 +196,7 @@ def test_cooperative_complete_stage_matches_the_original_bitwise(tmp_path, token
 
 @pytest.fixture(scope="module", params=("stream_fma_128", "contiguous_tf32"))
 def cooperative_raw(request):
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
     if request.param == "stream_fma_128":
         compiled = compile_cooperative(module(hc=4, hidden=4096, splits=8, output_lanes=(8, )))
     else:
@@ -222,7 +222,7 @@ def cooperative_raw(request):
     ("inputs", {"distributed_type": {"exclusive": {"axes": [0]}, "axis_policies": []}}),
 ])
 def test_cooperative_rejects_unshared_outputs_and_unproved_read_aliases(cooperative_raw, group, changes):
-    from flagmega.codegen.triton.renderers.residual.mhc_renderer import mhc_pre_call
+    from flagmega.codegen.triton.renderers.residual.mhc import mhc_pre_call
     raw = deepcopy(cooperative_raw)
     abi = raw[group][0]["buffers"][0]["abi"]
     if "distributed_type" in changes:
@@ -233,7 +233,7 @@ def test_cooperative_rejects_unshared_outputs_and_unproved_read_aliases(cooperat
 
 
 def test_cooperative_renderer_requires_explicit_barrier_facts(cooperative_raw):
-    from flagmega.codegen.triton.renderers.residual.mhc_renderer import mhc_pre_call
+    from flagmega.codegen.triton.renderers.residual.mhc import mhc_pre_call
     raw = deepcopy(cooperative_raw)
     raw["facts"]["internal_grid_barriers"] = 0
     with pytest.raises(CodegenError, match="two declared internal grid barriers"):
@@ -241,7 +241,7 @@ def test_cooperative_renderer_requires_explicit_barrier_facts(cooperative_raw):
 
 
 def test_cooperative_renderer_rejects_a_different_projection_arithmetic(cooperative_raw):
-    from flagmega.codegen.triton.renderers.residual.mhc_renderer import mhc_pre_call
+    from flagmega.codegen.triton.renderers.residual.mhc import mhc_pre_call
     raw = deepcopy(cooperative_raw)
     raw["variant"] = ("cooperative_contiguous_tf32"
                       if raw["variant"] == "cooperative_stream_fma" else "cooperative_stream_fma")

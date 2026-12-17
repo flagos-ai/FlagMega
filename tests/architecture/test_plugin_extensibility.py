@@ -15,11 +15,11 @@ from flagmega.dialects import DialectSpec
 from flagmega.errors import ArtifactError
 from flagmega.evaluator.providers import EvaluateProviderRegistry
 from flagmega.hosting import CompilerHost, RuntimeHost
-from flagmega.runtime.lifecycle import RuntimeModule
+from flagmega.runtime.core.lifecycle import RuntimeModule
 from flagmega.io.file_integrity import hash_file
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_tensor
-from flagmega.passes.pipeline import PipelineGroup, PipelinePass
+from flagmega.ir.types.type_pattern import is_tensor
+from flagmega.passes.core.pipeline import PipelineGroup, PipelinePass
 from flagmega.stages import Stage
 
 

@@ -5,7 +5,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import tensor_type
+from flagmega.ir.core.model import tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, op_definition
 
 

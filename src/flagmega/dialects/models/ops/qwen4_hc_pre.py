@@ -7,7 +7,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DType, NoneType, TensorType, TupleType, tensor_type
+from flagmega.ir.core.model import DType, NoneType, TensorType, TupleType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -16,7 +16,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_none, is_tensor
+from flagmega.ir.types.type_pattern import is_none, is_tensor
 
 
 @op_definition("nn.qwen4_hc_pre", namespace="nn", functional_name="qwen4_hc_pre", display_name="NN.Qwen4HcPre")

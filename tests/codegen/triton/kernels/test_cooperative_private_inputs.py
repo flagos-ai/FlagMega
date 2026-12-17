@@ -94,7 +94,7 @@ def test_private_activation_matches_shared_bits_guards_and_successor(tmp_path, f
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 
     graph, private = private_input_stage(family)
     _, shared = private_input_stage(family, private=False)

@@ -10,7 +10,7 @@ from types import MappingProxyType
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, verify_module
-from flagmega.ir.model import remove_unused_nodes as _remove_unused
+from flagmega.ir.core.model import remove_unused_nodes as _remove_unused
 from flagmega.pattern_match.call_pattern import CallPattern
 from flagmega.pattern_match.op_pattern import OpPattern
 from flagmega.pattern_match.or_pattern import OrPattern
@@ -47,7 +47,7 @@ class DataflowRewriter:
         self.rewrite_constants = rewrite_constants
 
     def rewrite(self, module: IRModule) -> IRModule:
-        from flagmega.ir.constant_recipe import require_constants_open
+        from flagmega.ir.schemas.constant_recipe import require_constants_open
 
         if self.rewrite_constants:
             require_constants_open(module, context="DataflowRewriter")

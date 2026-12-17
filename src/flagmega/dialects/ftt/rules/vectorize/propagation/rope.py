@@ -12,8 +12,8 @@ from flagmega.dialects.ftt.rules.vectorize.utility import (
 )
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule, Node, TensorType, get_definition
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.rules import RewriteResult, RewriteRule
 
 

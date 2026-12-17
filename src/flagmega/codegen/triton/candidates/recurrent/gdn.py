@@ -8,8 +8,8 @@ from math import prod
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _proposal
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, is_fully_sharded_across_placement
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, is_fully_sharded_across_placement
 
 
 class GdnCandidateProvider:

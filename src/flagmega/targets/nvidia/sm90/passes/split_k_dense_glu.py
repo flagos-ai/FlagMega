@@ -5,11 +5,11 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, ExecutionMesh, Node, TupleType, get_definition, tensor_type, verify_module
-from flagmega.ir.distributed_inference import broadcast_ir_type
+from flagmega.ir.types.distributed_inference import broadcast_ir_type
 
 SplitKDenseGluProjection = get_definition("ftt.split_k_dense_glu_projection")
 SplitKDenseGluEpilogue = get_definition("ftt.split_k_dense_glu_epilogue")
-from flagmega.passes.auto_distributed.candidates import DistributedCandidate, DistributedCandidateProviderBase
+from flagmega.passes.distributed.search.candidates import DistributedCandidate, DistributedCandidateProviderBase
 
 
 class _SplitGluDistributionProvider(DistributedCandidateProviderBase):
@@ -167,13 +167,13 @@ def rewrite_split_k_dense_glu(module, *, node_id='decode_layer_mlp_gate_up'):
         functions=tuple(updated if f.name == function.name else f for f in module.functions),
         selection_points=tuple(p for p in module.selection_points if p.id not in removed_points),
         selections=tuple(s for s in module.selections if s.point_id not in removed_points))
-    from flagmega.passes.constants import freeze_constant_islands
-    from flagmega.passes.functions.remove_unused import remove_unused_functions
+    from flagmega.passes.core.constants import freeze_constant_islands
+    from flagmega.passes.functions.eliminate_unused_functions import remove_unused_functions
     result = verify_module(freeze_constant_islands(remove_unused_functions(result)))
     # Each ordinary GU program publishes a real function result. Keep the
     # retained cooperative work in complete reusable stages, so allocation
     # and transfer lifetime planning can see the actual global boundaries.
-    from flagmega.ir.graph_walk import function_nodes
+    from flagmega.ir.core.graph_walk import function_nodes
     from flagmega.passes.functions.outline_stages import FunctionStage, outline_function_stages
     body = function_nodes(result, result.function_map[function.name])
     parameters = set(parameters)

@@ -6,9 +6,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError, NumpyMaterializationUnsupported
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast
-from flagmega.ir.model import DistributedType, tensor_type
+from flagmega.ir.core.model import DistributedType, tensor_type
 from flagmega.ir.ops.core import (
     OpDefinition,
     attribute_parameter,
@@ -16,11 +14,13 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.ops.nn.attention._head_window import head_window_type, head_window_view, normalize_head_window
+from flagmega.ir.ops.nn.attention.head_window import head_window_type, head_window_view, normalize_head_window
 from flagmega.ir.ops.nn.attention.rope import RoPE
-from flagmega.ir.ops.nn.norm._norm import is_float_dtype, scalar_dtype
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.ops.nn.norm.norm_common import is_float_dtype, scalar_dtype
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def scalar_tensor(value_type):

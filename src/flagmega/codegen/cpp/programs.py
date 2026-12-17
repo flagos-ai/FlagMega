@@ -5,7 +5,7 @@ import hashlib
 from copy import deepcopy
 from dataclasses import replace
 
-from flagmega.abi.cpp_program_abi import C_TYPES, PROGRAM_SCHEMA, SCALAR_TAGS, ArgTag, canonical_json, identity
+from flagmega.abi.native.program_abi import C_TYPES, PROGRAM_SCHEMA, SCALAR_TAGS, ArgTag, canonical_json, identity
 from flagmega.errors import CodegenError
 
 
@@ -48,7 +48,7 @@ def _type_from_binding(binding, root_types, root_names):
 
 
 def describe_cpp_programs(module, descriptor, describe_entry):
-    from flagmega.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
     from flagmega.ir import verify_buffer_plan
 
     from .renderer import _argument_types
@@ -155,7 +155,7 @@ def _project_native_program_entry(
         raise CodegenError('Dynamic native task entries cannot contain grid waits.')
     recipe = launch.get('launch_recipe')
     if recipe:
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
         typed = TaskLaunchRecipe.from_data(recipe)
         if typed.program_kind.value != "ordinary":
             raise CodegenError(
@@ -302,7 +302,7 @@ def device_source_identity(descriptor):
 
 def configure_counter_epoch_descriptor(descriptor, plan_data):
     from flagmega.errors import IRSchemaError, IRVerificationError
-    from flagmega.ir.counter_epoch_plan import CounterEpochPlan, verify_counter_epoch_plan
+    from flagmega.ir.schemas.counter_epoch_plan import CounterEpochPlan, verify_counter_epoch_plan
     if descriptor.get('program_profile') or descriptor.get('platform') != 'nvidia':
         raise CodegenError('Counter epoch plans require a normal NVIDIA descriptor.')
     try:

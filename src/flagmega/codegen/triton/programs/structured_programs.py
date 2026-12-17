@@ -11,17 +11,21 @@ import re
 from itertools import pairwise, takewhile
 from math import prod
 
-from flagmega.abi.function_pool_abi import CALL_RECORD, OFFSET_TABLE, ROW_INDEX, constant_binding_value, pool_parameter
-from flagmega.abi.package_plan import plain_package_value
-from flagmega.abi.program_contracts import (
-    KERNEL_PROGRAM_STRUCTURED_SCHEMA,
+from flagmega.abi.memory.function_pool_abi import (
+    CALL_RECORD,
+    OFFSET_TABLE,
+    ROW_INDEX,
+    constant_binding_value,
+    pool_parameter,
 )
-from flagmega.abi.runtime_binding import (
+from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_ARGUMENTS,
     DEVICE_CONTEXT_HANDLES,
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
+from flagmega.abi.programs.contracts import KERNEL_PROGRAM_STRUCTURED_SCHEMA
 from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import native_norm_entry
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
 from flagmega.codegen.triton.programs.kernel_programs import (
@@ -32,9 +36,14 @@ from flagmega.codegen.triton.programs.kernel_programs import (
 from flagmega.codegen.triton.programs.loop_carry import loop_copy
 from flagmega.errors import CodegenError
 from flagmega.ir import For, synchronization_scope_name
-from flagmega.ir.program_execution import CallInvocation, LoopInvocation, ProgramInvocation, verify_program_execution
+from flagmega.ir.schemas.program_execution import (
+    CallInvocation,
+    LoopInvocation,
+    ProgramInvocation,
+    verify_program_execution,
+)
 from flagmega.ir.tir import KernelInvoke, PrimFunctionCall
-from flagmega.ir.tir.visitor import iter_tir_children
+from flagmega.ir.tir.serde_verify.visitor import iter_tir_children
 
 
 def _split_call_args(text: str) -> list[str]:

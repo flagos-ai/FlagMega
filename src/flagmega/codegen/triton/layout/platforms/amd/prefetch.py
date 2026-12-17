@@ -23,12 +23,8 @@ from math import prod
 
 import numpy as np
 
-from flagmega.abi.function_pool_abi import (
-    CALL_RECORD,
-    OFFSET_TABLE,
-    pool_parameter,
-)
-from flagmega.abi.safe_expr import parse_arithmetic_expr
+from flagmega.abi.memory.function_pool_abi import CALL_RECORD, OFFSET_TABLE, pool_parameter
+from flagmega.abi.package.safe_expr import parse_arithmetic_expr
 
 PREFETCH_CHUNK_BYTES = 4096  # one `s_prefetch_data ..., 31` request (32 x 128 B)
 MAX_PREFETCH_BYTES = 128 * 1024

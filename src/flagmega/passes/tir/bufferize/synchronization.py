@@ -75,12 +75,10 @@ from flagmega.ir.bufferization.synchronization import (
     MemorySynchronizationPlan,
     SynchronizationEvent,
 )
-from flagmega.ir.memory_effect import (
-    MemoryAccessScope,
-)
-from flagmega.ir.model import IRModule
-from flagmega.ir.region import is_region
-from flagmega.passes.tir.bufferize.graph import callee_first_functions, function_nodes
+from flagmega.ir.core.memory_effect import MemoryAccessScope
+from flagmega.ir.core.model import IRModule
+from flagmega.ir.core.region import is_region
+from flagmega.passes.tir.bufferize.analysis.graph import callee_first_functions, function_nodes
 
 
 @dataclass
@@ -261,7 +259,7 @@ def _plan_function_memory_accesses(
                 "grid",
                 "device",
             }:
-                from .reuse_preferences import record_reuse_preferences
+                from flagmega.passes.tir.bufferize.allocators.reuse_preferences import record_reuse_preferences
 
                 record_reuse_preferences(plan, function.name, conflicts, reuse_preferences)
             events.append(SynchronizationEvent(

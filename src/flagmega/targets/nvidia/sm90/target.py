@@ -171,7 +171,7 @@ class NvidiaSm90Target(PyFttTarget):
         return tuple(annotate_gqa(candidate) for candidate in candidates)
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
+        from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
         from flagmega.targets.nvidia.distributed_providers import (
             RmsQkvProjDistribution,
             RopeKvCacheGqaDecodeDistribution,

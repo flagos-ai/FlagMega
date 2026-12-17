@@ -21,14 +21,14 @@ from flagmega.ir import (
     sharded_view_error,
     verify_module,
 )
-from flagmega.ir.entry_abi import redirect_entry_abi
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.passes.auto_distributed.realization import (
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.schemas.entry_abi import redirect_entry_abi
+from flagmega.passes.core.constants import ConstnessAnalysis
+from flagmega.passes.distributed.materialize.realization import (
     DistributedReshardRealization,
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,
 )
-from flagmega.passes.constants import ConstnessAnalysis
 from flagmega.passes.functions.boundary_layout.analysis import (
     _collect_candidate_layouts as _collect_candidate_layouts,
 )

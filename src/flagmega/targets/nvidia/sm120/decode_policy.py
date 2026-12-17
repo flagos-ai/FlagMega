@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.ir.decode_geometry import has_ordinary_decode_geometry
+from flagmega.ir.schemas.decode_geometry import has_ordinary_decode_geometry
 
 
 def supports_sm120_ordinary_decode(metadata: Mapping[str, object]) -> bool:

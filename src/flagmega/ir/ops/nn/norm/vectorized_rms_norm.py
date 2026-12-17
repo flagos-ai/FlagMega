@@ -7,8 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
-from flagmega.ir.model import SBP, DistributedType, IRType, Node, TensorType
+from flagmega.ir.core.model import SBP, DistributedType, IRType, Node, TensorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -20,8 +19,9 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(

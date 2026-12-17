@@ -12,12 +12,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from flagmega.abi.runtime_binding import (
-    describe_function_runtime_binding,
-)
-from flagmega.abi.schedule import (
-    describe_function_schedule,
-)
+from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
+from flagmega.abi.programs.schedule import describe_function_schedule
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.compiler import Compiler
 from flagmega.diagnostics import DumpFlags, dump_flags_text, parse_dump_flags
@@ -673,7 +669,7 @@ def _artifact_run_rank() -> int | None:
 
 
 def _run_raw_tir_artifact(runtime, inputs, torch):
-    from flagmega.runtime.module import _torch_dtype
+    from flagmega.runtime.core.module import _torch_dtype
 
     arguments = runtime.external_arguments
     if len(inputs) != len(arguments):
@@ -699,7 +695,7 @@ def _artifact_run_device(requested: str, torch) -> str:
     """Resolve the default accelerator device to each torchrun worker's local rank."""
     import os
 
-    from flagmega.runtime._device_backend import device_namespace
+    from flagmega.runtime.core.device_backend import device_namespace
 
     kind = requested.partition(":")[0]
     if kind == "npu":

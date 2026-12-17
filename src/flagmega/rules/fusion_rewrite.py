@@ -4,7 +4,7 @@
 
 from collections.abc import Sequence
 
-from flagmega.ir.fusion import Fusion
+from flagmega.ir.fusion.model import Fusion
 from flagmega.rules.core import RewriteRule
 from flagmega.rules.rewriter import DataflowRewriter
 

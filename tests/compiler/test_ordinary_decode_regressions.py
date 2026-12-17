@@ -177,7 +177,7 @@ def test_reusable_decode_charges_hopper_for_losing_bf16_tma(target_type, dtype, 
 def test_sm90_paged_attention_keeps_explicit_domain(tmp_path, domain, resume):
     from dataclasses import replace
 
-    from flagmega.ir.execution_mesh import node_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import node_execution_mesh
     from tests.compiler.test_unseen_bf16_fp16_generalization import _decode
 
     source = _decode(ir.DType.BFLOAT16, 896)

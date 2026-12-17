@@ -11,7 +11,7 @@ from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.cpp import renderer
 from flagmega.codegen.cpp.package import cpp_runtime_metadata
-from flagmega.abi.cpp_program_abi import identity
+from flagmega.abi.native.program_abi import identity
 from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import (
     continuous_stream as continuous_iq4_stream,
@@ -22,7 +22,7 @@ from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import (
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.options import CompileOptions
-from flagmega.runtime.cpp_programs import verified_cpp_programs
+from flagmega.runtime.programs.cpp_programs import verified_cpp_programs
 from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 from tests.codegen.test_iq4_xs_q8_1_mlp_down_renderer import binding
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
@@ -84,7 +84,7 @@ def test_serial_cpp_verifies_with_recorded_config(monkeypatch, tmp_path, profile
     programs = codegen["cpp_programs"]
     assert {entry["block_threads"] for entry in programs["entries"]} == {256}
     assert verified_cpp_programs(codegen, module) == programs
-    from flagmega.abi.launch_attestation import DIGEST_FIELD, launch_identity
+    from flagmega.abi.package.launch_attestation import DIGEST_FIELD, launch_identity
 
     defaults = {"cpp_programs": default["cpp_programs"]}
     with pytest.raises(ArtifactError, match="manifest differs from authoritative typed TIR"):

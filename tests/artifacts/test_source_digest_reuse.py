@@ -255,8 +255,8 @@ verify_rdata(root, reuse_source_proofs=True)
 
 def test_runtime_maps_a_proven_source_and_still_audits_its_physical_chunks(tmp_path, monkeypatch):
     import torch
-    from flagmega.runtime import call_graph_runtime
-    from flagmega.runtime.backends.triton_runtime import TritonCallGraphRuntime
+    from flagmega.runtime.programs import call_graph_runtime
+    from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
     from flagmega.artifacts import rdata
 
     module, assets, index = snapshot(tmp_path, monkeypatch)

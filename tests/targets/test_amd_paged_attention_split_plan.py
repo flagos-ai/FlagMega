@@ -11,7 +11,7 @@ from flagmega.dialects.ftt.rules.decompose_paged_attention import PagedAttention
 
 pytest.importorskip("torch")
 
-from tests.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
+from tests.integration.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
 
 MESH = (fm.Placement((8, 16), "yx", "bb"),)
 

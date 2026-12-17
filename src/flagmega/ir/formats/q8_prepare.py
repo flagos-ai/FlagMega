@@ -3,11 +3,11 @@
 """Owner maps and local costs for quantizing complete Q8 groups."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.core.model import SBP, DistributedType
 from flagmega.ir.formats.quantized import aligned_quantized_split
-from flagmega.ir.model import SBP, DistributedType
 from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, scale_split_units
 
 
 def q8_prepare_output(source, output, numerator, denominator, alignment):

@@ -13,14 +13,14 @@ from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_front
 from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.targets.nvidia.sm90.pdl_policy import supports_sm90_pdl_ordinary_decode
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from flagmega.dialects.hardware.nvidia.sm90.ops.pdl_frontend import RmsQkvProj, RopeKvCacheGqaDecode
 from flagmega.targets.nvidia.sm90.passes.form_pdl_frontend import form_sm90_pdl_frontend
 from flagmega.rules import DataflowRewriter
-from flagmega.rules.neutral.decompose_rms_norm import decompose_rms_norm_rule
+from flagmega.rules.neutral.fusion.decompose_rms_norm import decompose_rms_norm_rule
 from flagmega.runtime.hal.nvidia.launch import compilation_options
-from flagmega.runtime.prepared import ResourceContract
+from flagmega.runtime.core.prepared import ResourceContract
 from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
 from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
 

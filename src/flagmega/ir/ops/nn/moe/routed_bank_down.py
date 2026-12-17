@@ -3,11 +3,9 @@
 """Selected native expert down projections followed by ordered weighted reduction."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPSplit
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import SBP, DistributedType, DType, tensor_type
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import SBP, DistributedType, DType, tensor_type
 from flagmega.ir.ops.core import (
     OpCostFactors,
     OpDefinition,
@@ -17,7 +15,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.distributed_inference import placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 ACTIVATION_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q5_K": "ggml_q8_1_ds4", "Q4_0": "none"}
 

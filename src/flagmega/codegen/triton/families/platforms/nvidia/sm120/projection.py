@@ -7,7 +7,7 @@ from math import prod
 from flagmega.codegen.triton.families.static_tensor import NVFP4_FAMILIES, _ceil
 from flagmega.dialects.quantized.nvfp4.ops.layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
 from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def mma_warps(bm, bn, warps):

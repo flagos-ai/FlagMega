@@ -11,7 +11,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.dialects.ftt.ops.paged_attention_gated_combine import PagedAttentionGatedCombine
 from tests.passes.tir.test_attention_gate_fusion import graph
-from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
+from flagmega.passes.tir.fusion.fuse_attention_gate import fuse_attention_gate
 
 
 @pytest.mark.parametrize("dtype", ["bfloat16", "float16", "float32"])

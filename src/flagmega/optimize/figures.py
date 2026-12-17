@@ -1167,7 +1167,7 @@ def _graph_trace(state: Mapping[str, Any], snapshot: Path, sources: Path) -> dic
     rendered tick marks are reproducible from the bundle alone.
     """
 
-    from flagmega.runtime.graph_trace import normalize_trace
+    from flagmega.runtime.profiling.graph_trace import normalize_trace
 
     profile = state.get("profile")
     if not isinstance(profile, Mapping):

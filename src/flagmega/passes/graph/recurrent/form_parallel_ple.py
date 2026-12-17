@@ -6,9 +6,9 @@ from collections import defaultdict
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, TensorType, verify_module
-from flagmega.ir.distributed_inference import all_broadcast
-from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
+from flagmega.ir.types.distributed_inference import all_broadcast
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _shape(node):

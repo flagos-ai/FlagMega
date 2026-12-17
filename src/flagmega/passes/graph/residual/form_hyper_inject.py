@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from flagmega.ir import DimConst, DType, TensorType, tensor_type, verify_module
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 _GATE_CONSTANTS = {"builtin.const_asset", "builtin.scalar_const", "builtin.splat_const"}
 _GATE_PRODUCERS = _GATE_CONSTANTS | {

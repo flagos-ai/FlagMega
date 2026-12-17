@@ -6,9 +6,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import ReduceOp, local_tensor_type
-from flagmega.ir.model import SBP, DistributedType, DType, VectorType, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, DType, VectorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -18,7 +16,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     element_type,
     floating_tensor,
     lanes,
@@ -31,6 +29,8 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     unpack_value,
 )
 from flagmega.ir.types import data_type
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import ReduceOp, local_tensor_type
 
 
 def combine_type(inputs, attrs, *, local=False):
@@ -41,7 +41,7 @@ def combine_type(inputs, attrs, *, local=False):
     if local:
         dtype = VectorType(DType.FLOAT32, dtype.lanes) if isinstance(dtype, VectorType) else DType.FLOAT32
     hidden = value.shape[2] * lanes(value.dtype)
-    from flagmega.ir.dim_expr import try_div_exactly
+    from flagmega.ir.types.dim_expr import try_div_exactly
     extent = try_div_exactly(hidden, lanes(dtype))
     if extent is None:
         raise IRSchemaError("SparseExpertsCombine output lanes must divide hidden size")
@@ -60,7 +60,7 @@ def combine_type(inputs, attrs, *, local=False):
         raise IRSchemaError("SparseExpertsCombine needs materialized input before per-route rounding")
     token, route, hidden_policy = values.axis_policies
     _, route_axes, _ = role_axes(token, route, hidden_policy)
-    from flagmega.ir.ops.nn.moe._sparse_experts import scale_policy
+    from flagmega.ir.ops.nn.moe.sparse_experts_common import scale_policy
     hidden_policy = scale_policy(hidden_policy, lanes(value.dtype), lanes(dtype))
     axes = tuple(sorted(set(route_axes) | set(values.partial.axes if values.partial else ())))
     return DistributedType(output, (token, hidden_policy), values.placement,

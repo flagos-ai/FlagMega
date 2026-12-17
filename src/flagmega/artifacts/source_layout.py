@@ -31,11 +31,11 @@ from flagmega.errors import ArtifactError, IRVerificationError
 from flagmega.ir import DistributedBufferStorageKind, VectorType
 from flagmega.ir.bufferization.contracts import expert_pack_layer_encodings as expert_pack_layer_encodings
 from flagmega.ir.bufferization.memory_pool import EXPERT_BANK_SCHEMA, I64_MAX, IQ3S_GRID_SHA256, ExpertBank
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import BlockCyclicSplit, block_owner_axes, chip_owner_axes
-from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition, tensor_nbytes
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import BlockCyclicSplit, block_owner_axes, chip_owner_axes
+from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
 
 SOURCE_LAYOUT_SCHEMA = "flagmega.rdata-index/v5"
 SOURCE_LAYOUT_DIGEST = "sha256-source-layout/v1"

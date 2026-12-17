@@ -10,13 +10,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.passes.auto_distributed import (
-    DistributedCandidateProviderRegistry,
-    build_search_graph,
-    solve_search_graph,
-)
-from flagmega.passes.auto_distributed.materializer import (
-    distribution_selection_state, )
+from flagmega.passes.distributed import DistributedCandidateProviderRegistry, build_search_graph, solve_search_graph
+from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
 from flagmega.selection import override_plan
 
 
@@ -143,7 +138,7 @@ def _packed_descriptor_pipeline_module(
     compiler = compiler or Compiler()
     source = DenseProjection().build()
     if output_policy is not None:
-        from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
+        from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 
         distribution = compiler.compile(source, stop_after="propose-distribution").module
         graph = AutoDistributedPass._build_graph(distribution, compiler.target)
@@ -317,7 +312,7 @@ def _packed_norm_stats_pipeline_module(
         # output vector groups over the default 8 x 16 block mesh.
         output_policy = fm.SBP.split_contiguous((0, 1), granularity=2)
     if output_policy is not None:
-        from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
+        from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 
         distribution = compiler.compile(source, stop_after="propose-distribution").module
         graph = AutoDistributedPass._build_graph(distribution, compiler.target)

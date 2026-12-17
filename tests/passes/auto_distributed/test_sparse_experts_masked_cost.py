@@ -9,9 +9,9 @@ import pytest
 from flagmega import ir as fm
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
-from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
+from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 
-from tests.sparse_experts.helpers import operand_types, operands
+from tests.codegen.triton.kernels.sparse_experts.helpers import operand_types, operands
 
 
 @pytest.mark.parametrize("definition", [SparseExpertsGateUp, SparseExpertsDown])

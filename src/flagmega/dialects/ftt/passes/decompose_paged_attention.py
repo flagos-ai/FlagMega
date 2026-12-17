@@ -11,13 +11,13 @@ from flagmega.dialects.ftt.rules.decompose_paged_attention import (
     paged_attention_work,
 )
 from flagmega.ir import IRModule
-from flagmega.ir.execution_mesh import (
+from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     effective_execution_mesh,
     placement_for_execution_mesh,
     with_execution_mesh,
 )
-from flagmega.ir.paged_attention_layout import ordinary_paged_attention_supported
+from flagmega.ir.schemas.paged_attention_layout import ordinary_paged_attention_supported
 from flagmega.rules import DataflowRewriter
 
 

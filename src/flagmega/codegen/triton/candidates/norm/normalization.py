@@ -6,13 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.abi.vectorization import (
-    configured_vector_schedule,
-    vectorization_contract,
-)
+from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.ir import Node
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class NormStatsCandidateProvider:

@@ -27,7 +27,7 @@ from bench_gqa_decode_attn import loop_barriers, time_replays
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gqa_decode import DEFAULT_CONFIG, MULTIROW_DEFAULT_CONFIGS, MultiRowDecodeConfig, launch_decode_layer, launch_decode_layer_m
 from flagmega.ir import tensor_type
 from flagmega.runtime.states.paged_attention import PagedAttentionState
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.ir.ops.nn.attention.paged_attention import paged_attention_scalar_value
 from flagmega.ir.ops.nn.attention.rope import RoPE
 

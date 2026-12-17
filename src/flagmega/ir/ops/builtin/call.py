@@ -10,7 +10,7 @@ being rediscovered from a flattened graph by code generation.
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import PURE, Effect, IRModule, IRType, Node, TupleType
+from flagmega.ir.core.model import PURE, Effect, IRModule, IRType, Node, TupleType
 from flagmega.ir.ops.core import (
     NodeRef,
     OpCost,
@@ -20,7 +20,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition(

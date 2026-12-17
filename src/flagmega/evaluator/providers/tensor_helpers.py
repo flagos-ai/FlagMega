@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from flagmega.errors import EvaluationError
 from flagmega.ir.formats.quantized import decode_native_rows
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 
 
 def reference_torch(error_message=None):

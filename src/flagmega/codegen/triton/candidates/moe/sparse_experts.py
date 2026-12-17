@@ -11,9 +11,9 @@ from flagmega.codegen.triton.renderers.moe.mma import supports_block_fp8_wgmma
 from flagmega.codegen.triton.renderers.moe.routed import encoding_for
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, VectorType, local_shard_descriptor, local_tensor_type, logical_type
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class SparseExpertsCandidateProvider:
@@ -44,7 +44,7 @@ class SparseExpertsCandidateProvider:
         }.get(node.op, node.op.removeprefix("nn."))
         facts = {}
         if family == "partitioned_sparse_experts_down":
-            from flagmega.ir.ops.nn.moe._sparse_experts import element_type
+            from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type
 
             parameters = get_definition(node.op).input_parameters
             weight = next(parameter for parameter in parameters if parameter.name == "down_weight")
@@ -85,7 +85,7 @@ def _supports_bf16(implementation, node, context):
     if not implementation.contract.get("requires_bf16", False):
         return True
     from flagmega.ir import DType
-    from flagmega.ir.ops.nn.moe._sparse_experts import element_type
+    from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type
     definition = get_definition(node.op)
     parameters = tuple(p for p in definition.input_parameters
                        if p.name in {"q", "dispatched", "activations", "gate_weight", "up_weight", "down_weight"})

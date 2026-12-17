@@ -14,14 +14,10 @@ from flagmega.codegen.triton.implementation import (
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import Candidate, IRModule, Node
-from flagmega.ir.norm_consumer import NormConsumerMatch
-from flagmega.ir.projection_logits_argmax import (
-    ProjectionLogitsArgmaxMatch,
-)
-from flagmega.ir.projection_residual_norm import (
-    ProjectionResidualNormMatch,
-)
-from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
+from flagmega.ir.fusion.norm_consumer import NormConsumerMatch
+from flagmega.ir.fusion.projection_logits_argmax import ProjectionLogitsArgmaxMatch
+from flagmega.ir.fusion.projection_residual_norm import ProjectionResidualNormMatch
+from flagmega.ir.tir.pipeline.transfer_pipeline_validation import transfer_dtype_mismatch
 
 
 @dataclass(frozen=True)

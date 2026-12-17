@@ -6,12 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.runtime import loader
-from flagmega.runtime.module import (
-    GeneratedTirCallGraphModule,
-    GeneratedTirCompositeModelModule,
-)
-from flagmega.runtime.shared_readonly import SharedReadonlyPool
+from flagmega.runtime.core import loader
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule, GeneratedTirCompositeModelModule
+from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
 
 
 @pytest.mark.parametrize("share", [False, True])

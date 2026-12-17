@@ -6,12 +6,12 @@ from functools import lru_cache
 from pathlib import Path
 
 from flagmega.errors import ArtifactError
-from flagmega.runtime.backends.cpp_runtime import create_cpp_tir_runtime
-from flagmega.runtime.backends.triton_runtime import create_triton_tir_runtime
+from flagmega.runtime.backends.cpp.runtime import create_cpp_tir_runtime
+from flagmega.runtime.backends.triton.runtime import create_triton_tir_runtime
+from flagmega.runtime.core.loader import load_with_registry
+from flagmega.runtime.core.registry import RuntimePackageRegistry, package_registry
 from flagmega.runtime.hal import builtin_device_hals
 from flagmega.runtime.hal.base import DeviceHal
-from flagmega.runtime.loader import load_with_registry
-from flagmega.runtime.registry import RuntimePackageRegistry, package_registry
 
 
 class RuntimeHost:

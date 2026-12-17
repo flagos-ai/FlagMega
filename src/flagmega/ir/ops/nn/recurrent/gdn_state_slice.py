@@ -10,12 +10,12 @@ not allocate or copy new state. This op itself does not read/write field data.
 
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, RefType, TensorType, tensor_type
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
-from flagmega.ir.state_schemas.gdn import GDN_STATE_REF_KIND
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.schemas.states.gdn import GDN_STATE_REF_KIND
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition("nn.gdn_state_slice", namespace="nn", functional_name="gated_delta_net_state_slice",

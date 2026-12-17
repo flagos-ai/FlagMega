@@ -5,10 +5,10 @@
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DistributedType, Node
+from flagmega.ir.core.model import DistributedType, Node
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.ops.nn.moe._sparse_experts import EXPERT_SCALE, ROUTER_IDS, floating_tensor, python_dtype_call
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum, combine_type
+from flagmega.ir.ops.nn.moe.sparse_experts_common import EXPERT_SCALE, ROUTER_IDS, floating_tensor, python_dtype_call
 from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown, evaluate_down
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp, evaluate_gate_up
@@ -159,8 +159,8 @@ class SparseExpertsDownCombine(OpDefinition):
         combine = SparseExpertsWeightedSum.cost_factors((down, inputs[5]), attrs, return_type)
         if factors is None or combine is None:
             return None
-        from flagmega.ir.distributed_type import local_tensor_type
         from flagmega.ir.ops.core import tensor_nbytes
+        from flagmega.ir.types.distributed_type import local_tensor_type
         coeff = local_tensor_type(inputs[5].type) if isinstance(inputs[5].type, DistributedType) else inputs[5].type
         return replace(factors, elementwise_operations=factors.elementwise_operations + combine.elementwise_operations,
                        block_local_memory_load_bytes=factors.block_local_memory_load_bytes + tensor_nbytes(coeff),

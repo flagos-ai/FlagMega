@@ -22,8 +22,8 @@ class PartitionedBlockScaledLinearCandidateProvider:
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
         from flagmega.errors import CodegenError
         from flagmega.ir import DistributedType, local_tensor_type
-        from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         if (getattr(context.target, "codegen_platform", None) != "nvidia"
                 or getattr(context.target, "codegen_architecture", None) != "sm90"

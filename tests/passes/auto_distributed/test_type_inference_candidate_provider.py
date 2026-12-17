@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.auto_distributed import DistributedCandidateContext
-from flagmega.passes.auto_distributed.inference_providers import (
-    TypeInferenceCandidateProvider, )
+from flagmega.passes.distributed import DistributedCandidateContext
+from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
 
 PLACEMENT = fm.Placement((8, 16), "yx", "bb")
 

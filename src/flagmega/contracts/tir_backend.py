@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from flagmega.contracts.target import ImplementationCatalog, Target
-from flagmega.ir.model import Candidate, IRModule, Node
+from flagmega.ir.core.model import Candidate, IRModule, Node
 
 
 class TirSelectionPolicy(Protocol):

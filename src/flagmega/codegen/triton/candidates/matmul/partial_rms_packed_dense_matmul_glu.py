@@ -9,8 +9,8 @@ from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import composition_no
 from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     supports_rms_partial_placement,
 )
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.norm_consumer import _constant_splat_value
+from flagmega.ir.fusion.norm_consumer import _constant_splat_value
+from flagmega.ir.types.distributed_inference import tensor_of
 
 from .dense_matmul_glu import dense_glu_implementation_applicable
 

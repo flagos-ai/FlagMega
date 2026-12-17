@@ -38,7 +38,7 @@ TARGET_LATENCY_MS = 0.6386
 SOTA_LATENCY_MS = 0.606681
 FILES = [
     "docs/reference/stages.md",
-    "src/flagmega/passes/tir/canonicalize_planar_q4_weights.py",
+    "src/flagmega/passes/tir/lowering/canonicalize_planar_q4_weights.py",
     "src/flagmega/targets/ascend/machine.py",
     "src/flagmega/codegen/triton/candidates/quantized/block_scaled.py",
     "src/flagmega/codegen/triton/implementation.py",

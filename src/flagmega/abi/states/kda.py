@@ -13,9 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.state_schemas.kda import (
-    KdaStateConfig as KdaStateConfig,
-)
+from flagmega.ir.schemas.states.kda import KdaStateConfig as KdaStateConfig
 from flagmega.ir.types import DType
 
 

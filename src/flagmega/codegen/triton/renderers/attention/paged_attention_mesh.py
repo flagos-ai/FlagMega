@@ -4,9 +4,9 @@
 
 from itertools import combinations
 
-from flagmega.abi.attention_mesh import ATTENTION_HEADS, CONTEXT_SHARDS, HEAD_DIM
-from flagmega.abi.attention_mesh import ATTENTION_MESH as ATTENTION_MESH
-from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.package.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.programs.attention_mesh import ATTENTION_HEADS, CONTEXT_SHARDS, HEAD_DIM
+from flagmega.abi.programs.attention_mesh import ATTENTION_MESH as ATTENTION_MESH
 from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.errors import CodegenError
 

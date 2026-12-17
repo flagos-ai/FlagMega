@@ -7,8 +7,8 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from flagmega.abi.package_descriptor import describe_execution_package
-from flagmega.abi.program_contracts import PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name
+from flagmega.abi.package.package_descriptor import describe_execution_package
+from flagmega.abi.programs.contracts import PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name
 from flagmega.codegen.artifact_sections import program_source_sections, verify_program_source_sections
 from flagmega.codegen.backend_options import validate_builtin_options
 from flagmega.codegen.package_diagnostics import dump_schedules

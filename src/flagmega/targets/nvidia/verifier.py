@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.abi.kernel_dispatch import selected_kernel_nodes
+from flagmega.abi.programs.kernel_dispatch import selected_kernel_nodes
 from flagmega.contracts.target import ImplementationCatalog
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import (
@@ -351,7 +351,9 @@ def _verify_sm90_bufferized_runtime(module):
 
 def _pipeline_execution_functions(module: IRModule) -> frozenset[str]:
     if module.metadata.get('kernel_program_execution') is not None:
-        from flagmega.passes.tir.transfer_pipeline_regions import _pipeline_execution_functions as native_domains
+        from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import (
+            _pipeline_execution_functions as native_domains,
+        )
         return native_domains(module)
     result = {
         function.name

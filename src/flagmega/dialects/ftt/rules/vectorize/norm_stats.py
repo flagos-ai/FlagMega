@@ -7,7 +7,7 @@ from __future__ import annotations
 from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
 from flagmega.dialects.ftt.rules.vectorize.utility import padding_for, prepare_packed_input, root_metadata
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.rules import RewriteResult
 

@@ -6,10 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.abi.pool_abi import emit_pool_scope_base
-from flagmega.abi.runtime_binding import (
-    describe_function_runtime_binding,
-)
+from flagmega.abi.memory.pool_abi import emit_pool_scope_base
+from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.codegen.triton.layout.physical_access import (
     emit_scalar_immediate,
     emit_storage_pointer,

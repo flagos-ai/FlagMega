@@ -17,19 +17,16 @@ MODULE_HYGIENE = "arch/module-hygiene"
 _FACADE_LIMITS = {
     "ir/functional.py": 200,
     "pattern_match/functional.py": 200,
-    "runtime/module.py": 150,
-    "runtime/cpp_module.py": 100,
+    "runtime/core/module.py": 150,
+    "runtime/backends/cpp/module.py": 100,
     "passes/tir/bufferize/planner.py": 300,
-    "passes/functions/distributed_boundary_layout.py": 150,
+    "passes/functions/propagate_distributed_boundary_layout.py": 150,
     "codegen/triton/programs/pipeline_source.py": 150,
     "codegen/triton/kernel_call_renderers.py": 250,
 }
 _MAX_MODULE_LINES = 2500
 _CALLABLE_EXPORTS = {
-    "flagmega.ir.dim_expr",
-    "flagmega.ir.execution_mesh",
     "flagmega.ir.fusion",
-    "flagmega.ir.memory_effect",
     "flagmega.ir.types.data_type",
 }
 _TEMPLATE_IMPORT = re.compile(

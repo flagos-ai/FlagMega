@@ -99,7 +99,7 @@ def test_manifest_descriptor_and_layout_digest_agree(readonly_glu_module, tmp_pa
 
 
 def test_incompatible_shared_readonly_pool_fails_before_mapping():
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
     instance = GeneratedTirCallGraphModule.__new__(GeneratedTirCallGraphModule)
     instance.codegen = {"triton_readonly_device_layout": {"schema": "test"}}
     instance.manifest = {"rdata": {}}
@@ -124,7 +124,7 @@ def test_artifact_roundtrip_and_runtime_fresh_pool_preserve_canonical_bits(reado
     import torch
     from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.artifacts.module import refresh_artifact_codegen
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     class Checkpoint:
 

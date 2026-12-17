@@ -8,10 +8,10 @@ from math import copysign
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_q8_types import activation_geometry, complete_operands, stats_type
 from flagmega.errors import IRSchemaError
 from flagmega.ir import verify_module
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.rules.neutral._utility import _SPLAT_PRESERVING_VIEWS, _is_zero_splat, _users, make_node
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.rules.neutral.helpers.utility import _SPLAT_PRESERVING_VIEWS, _is_zero_splat, _users, make_node
 from flagmega.rules.rewriter import _remove_unused
 
 ADD_NORM_STATS = frozenset({"ftt.add_norm_stats"})

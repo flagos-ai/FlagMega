@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import supports_projection_shape
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 VARIANT = "warp_row_v1"
 MULTIROW_VARIANT = "warp_row_m_v1"

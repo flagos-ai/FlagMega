@@ -9,7 +9,7 @@ from tests.runtime.test_self_contained_host_staging_and_dag import _artifact_cli
 
 
 def test_host_lookup_gathers_into_caller_memory(tmp_path):
-    from flagmega.runtime.host_staging import ArtifactHostLookupTable
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
 
     source = tmp_path / "rows"
     source.write_bytes(bytes(range(16)))
@@ -37,7 +37,7 @@ def test_host_graph_replays_one_step_and_profiles_kernels(monkeypatch):
         pytest.skip("Set FLAGMEGA_TEST_GRAPH_ARTIFACT to a host-staged artifact with capture-safe kernels")
     _artifact_cli("artifact", "verify", artifact)
     from flagmega.runtime import load
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     def snapshot(state, logits, token):
         return tuple(t.cpu().clone() for t in (

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.ir.model import tensor_type
+from flagmega.ir.core.model import tensor_type
 from flagmega.ir.ops.nn.moe.routed_experts import (
     DOWN_ENCODINGS,
     ENCODING_IDS,

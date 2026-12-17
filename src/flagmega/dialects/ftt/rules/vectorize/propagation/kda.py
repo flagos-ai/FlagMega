@@ -3,9 +3,9 @@
 """Pack KDA's activation producer once without changing its state write order."""
 
 from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.rules import RewriteEffectPolicy, RewriteResult, RewriteRule
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def kda_recurrent_producer_rule():

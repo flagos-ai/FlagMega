@@ -3,10 +3,7 @@
 """Selected expert down projections, retaining every route in FP32."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.local_shard import max_chip_active_elements
-from flagmega.ir.model import SBP, DistributedType, DType, SBPPartial, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, DType, SBPPartial, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -16,7 +13,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     EXPERT_SCALE,
     ROUTER_IDS,
     check_routes,
@@ -40,6 +37,9 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     verify_quantization_group_shards,
     verify_sparse_quantization,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import local_tensor_type
+from flagmega.ir.types.local_shard import max_chip_active_elements
 
 
 @op_definition("nn.sparse_experts_down", namespace="nn", functional_name="sparse_experts_down",

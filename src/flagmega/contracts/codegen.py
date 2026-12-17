@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from flagmega.ir.model import IRModule
-from flagmega.ir.tir.kernel_definition import KernelDefinition
+from flagmega.ir.core.model import IRModule
+from flagmega.ir.tir.kernels.kernel_definition import KernelDefinition
 
 
 @dataclass(frozen=True)

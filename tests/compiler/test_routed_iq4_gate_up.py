@@ -6,7 +6,7 @@ import torch
 
 from flagmega import ir
 from flagmega.compiler import Compiler
-from flagmega.importer.qwen4_moe.decoder import feature_slice, linear
+from flagmega.importer.models.qwen4_moe.decoder import feature_slice, linear
 from flagmega.ir.ops.core import construction_scope
 from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
 from tests.devices import is_nvidia_sm90

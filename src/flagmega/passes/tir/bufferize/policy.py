@@ -18,9 +18,9 @@ from flagmega.passes.tir import (
 from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
 from flagmega.passes.tir.bufferize.planner import BufferizationOptions, plan_buffers
 from flagmega.passes.tir.bufferize.synchronization import plan_memory_synchronization
-from flagmega.passes.tir.function_memory import plan_function_memory
-from flagmega.passes.tir.memory_synchronization import materialize_memory_synchronization
-from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
+from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.passes.tir.lowering.materialize_memory_synchronization import materialize_memory_synchronization
+from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 
 
 class FttBufferizationPolicy:

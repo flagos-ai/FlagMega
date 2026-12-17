@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from flagmega.abi.vectorization import configured_vector_schedule, vectorization_contract
+from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.candidates.norm.add_norm_stats import AddNormStatsCandidateProvider
 from flagmega.codegen.triton.candidates.norm.normalization import NormApplyCandidateProvider, NormStatsCandidateProvider
@@ -16,9 +16,9 @@ from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import 
     complete_operands,
     stats_type,
 )
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import TupleType
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.core.model import TupleType
+from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.types.distributed_inference import tensor_of
 
 SM120_TUNED_WIDTH = 5120
 WIDTH = SM120_TUNED_WIDTH

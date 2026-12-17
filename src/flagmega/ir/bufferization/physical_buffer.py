@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import Dimension, DimensionLike, dim
+from flagmega.ir.types.dim_expr import Dimension, DimensionLike, dim
 
 
 @dataclass(frozen=True)

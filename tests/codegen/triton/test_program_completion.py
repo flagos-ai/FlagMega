@@ -14,7 +14,7 @@ from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError
 from flagmega.options import CompileOptions
-from flagmega.runtime.kernel_programs import verified_kernel_programs
+from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
 from flagmega.targets import NvidiaSm90Target
 from tests.codegen.triton.test_kernel_programs import import_source
 
@@ -86,7 +86,7 @@ def test_peer_completion_cannot_claim_noncooperative_residency(tmp_path):
 @pytest.mark.parametrize("case,removed", [("completed", True), ("new_writer", False), ("unknown_range", False),
                                           ("explicit", False)])
 def test_completion_elision_requires_global_coverage_of_every_range(case, removed):
-    from flagmega.abi.program_dependencies import elide_completed_device_barriers
+    from flagmega.abi.programs.dependencies import elide_completed_device_barriers
 
     programs = (dict(symbol="producer", depends_on=()), dict(symbol="peer", depends_on=("producer", )),
                 dict(symbol="new", depends_on=("peer", )), dict(symbol="reader", depends_on=("new", )))

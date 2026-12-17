@@ -24,7 +24,7 @@ import pytest
 
 import flagmega as fm
 from flagmega.contracts.target import ModuleProfile
-from flagmega.ir.printer import text_source
+from flagmega.ir.serde.printer import text_source
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "03-qwen3.8-27b" / "nvidia-rtx5060ti-iq4"

@@ -14,7 +14,7 @@ from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.codegen.triton import describe_tir_package, render_tir_package
 from flagmega.codegen.triton.kernel_call_renderers import _dense_matmul_call
-from flagmega.abi.runtime_binding import describe_function_runtime_binding
+from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.errors import CodegenError
 from flagmega.selection import override_plan
 from flagmega.targets import NvidiaSm90Target
@@ -63,9 +63,9 @@ def make_module(implementation=STAGED, *, k=6144):
     compiler = compiler_for_target(NvidiaSm90Target())
     # Exercise the same complete local row and output ownership as the down
     # kernel. Automatic distribution may otherwise choose a split-K fixture.
-    from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
-    from flagmega.passes.auto_distributed import solve_search_graph
-    from flagmega.passes.auto_distributed.materializer import distribution_selection_state
+    from flagmega.passes.distributed.pass_driver import AutoDistributedPass
+    from flagmega.passes.distributed import solve_search_graph
+    from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
 
     distribution = compiler.compile(ProducedRow().build(), stop_after="propose-distribution").module
     graph = AutoDistributedPass._build_graph(distribution, compiler.target)

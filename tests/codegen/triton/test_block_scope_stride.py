@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.abi.pool_abi import AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES, block_scope_stride
+from flagmega.abi.memory.pool_abi import AMD_BLOCK_SCOPE_STRIDE_PAD_BYTES, block_scope_stride
 from flagmega.ir import MemorySharingScope
 
 

@@ -6,7 +6,7 @@ from collections import defaultdict
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.tensor_geometry import normalize_axes
+from flagmega.ir.types.tensor_geometry import normalize_axes
 
 
 def pack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[int, ...], old_lanes=()):

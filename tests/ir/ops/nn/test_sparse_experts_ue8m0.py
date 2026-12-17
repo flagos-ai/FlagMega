@@ -107,7 +107,7 @@ def test_original_attributes_do_not_gain_a_default_quantization_mode(definition)
 
 @pytest.mark.parametrize("egraph", (False, True))
 def test_composite_decomposition_preserves_the_quantizer(tmp_path, egraph):
-    from flagmega.passes.rewriter import DataflowPass, EGraphRulesPass
+    from flagmega.passes.core.rewriter import DataflowPass, EGraphRulesPass
     from flagmega.rules.neutral import decompose_sparse_experts_rule
 
     module = stage_module(SparseExperts, dtype="bfloat16", weight_dtype="float8_e4m3fn", block_scaled=True,

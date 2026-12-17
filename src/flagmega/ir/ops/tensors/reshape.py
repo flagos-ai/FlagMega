@@ -8,18 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import dim_mul, equivalent_dim, try_div_exactly
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import (
-    SBP,
-    BlockCyclicSplit,
-    SBPBroadCast,
-    SBPSplit,
-    SplitStage,
-    is_distributable,
-    scale_split_units,
-)
-from flagmega.ir.model import DistributedType, IRType, Node, TensorLayout, TensorType, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorLayout, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -30,7 +19,18 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.dim_expr import dim_mul, equivalent_dim, try_div_exactly
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import (
+    SBP,
+    BlockCyclicSplit,
+    SBPBroadCast,
+    SBPSplit,
+    SplitStage,
+    is_distributable,
+    scale_split_units,
+)
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("tensors.reshape", namespace="tensors", functional_name="reshape", display_name="Tensors.Reshape")

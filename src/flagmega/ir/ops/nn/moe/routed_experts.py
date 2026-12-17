@@ -4,11 +4,11 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, DType, logical_type, tensor_type
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, logical_type, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type
+from flagmega.ir.types.type_pattern import is_tensor
 
 PACKET_PROFILE = "ggml-cuda-q8_1-input-sum/v1"
 ENCODING_IDS = {"IQ3_S": 21, "IQ4_XS": 23, "Q6_K": 14}

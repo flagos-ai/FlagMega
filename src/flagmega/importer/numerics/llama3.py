@@ -14,8 +14,8 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, TupleType, tensor_type, verify_module
-from flagmega.ir.builder import make_node
-from flagmega.ir.region import is_region
+from flagmega.ir.core.builder import make_node
+from flagmega.ir.core.region import is_region
 
 NUMERICAL_CONTRACT = "vllm-493bd8323-inductor-level3"
 

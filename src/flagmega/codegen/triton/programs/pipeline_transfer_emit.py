@@ -10,8 +10,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 
-from flagmega.abi.function_pool_abi import function_pool_signature
-from flagmega.abi.pool_abi import emit_pool_scope_base
+from flagmega.abi.memory.function_pool_abi import function_pool_signature
+from flagmega.abi.memory.pool_abi import emit_pool_scope_base
 from flagmega.errors import CodegenError
 from flagmega.ir import (
     Buffer,
@@ -1031,7 +1031,7 @@ def _induction_formal(module, function_name):
     that body does not, but it receives the per-iteration layer index, which
     advances identically and is already a scalar in its signature.
     """
-    from flagmega.ir.region import is_region
+    from flagmega.ir.core.region import is_region
 
     function = module.function_map.get(function_name)
     if function is None or not function.parameters:

@@ -4,7 +4,7 @@
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir import logical_type
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
 
 def _implementation(family, **parameters):

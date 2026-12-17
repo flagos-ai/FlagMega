@@ -9,9 +9,9 @@ from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_result_metadata,
 )
 from flagmega.ir import IRModule, Node, VectorType
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
 from flagmega.ir.ops.tensors.pack import Pack
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.rules import RewriteResult, RewriteRule
 
 

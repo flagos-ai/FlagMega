@@ -8,17 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import placement_of, tensor_of
-from flagmega.ir.distributed_type import SBP, SBPPartial, SBPSplit, scale_split_units
-from flagmega.ir.model import (
-    DistributedType,
-    DType,
-    IRType,
-    Node,
-    NoneType,
-    TensorType,
-    tensor_type,
-)
+from flagmega.ir.core.model import DistributedType, DType, IRType, Node, NoneType, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -30,9 +20,11 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.distributed.boxing import chip_local_bytes
 from flagmega.ir.ops.math.matmul import matmul_value, normalize_reduction_order, validate_reduction_order
-from flagmega.ir.type_pattern import is_none, is_tensor
 from flagmega.ir.types import VectorType
-from flagmega.ir.vector_layout import split_vector_lanes
+from flagmega.ir.types.distributed_inference import placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBP, SBPPartial, SBPSplit, scale_split_units
+from flagmega.ir.types.type_pattern import is_none, is_tensor
+from flagmega.ir.types.vector_layout import split_vector_lanes
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 
@@ -300,7 +292,7 @@ def _verify_packed_matmul_epilogue(cls, inputs, result):
 
 
 def _local_cost_tensor(value: IRType) -> TensorType:
-    from flagmega.ir.distributed_type import local_tensor_type
+    from flagmega.ir.types.distributed_type import local_tensor_type
 
     return local_tensor_type(value) if isinstance(value, DistributedType) else tensor_of(value)
 

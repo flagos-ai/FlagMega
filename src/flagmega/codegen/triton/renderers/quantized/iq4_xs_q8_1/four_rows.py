@@ -14,28 +14,16 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-from flagmega.abi.residency_contracts import (
-    V2 as V2,
-)
-from flagmega.abi.residency_contracts import (
-    V2_MAXNREG as V2_MAXNREG,
-)
-from flagmega.abi.residency_contracts import (
-    V2_MIN_CTAS_PER_SM as V2_MIN_CTAS_PER_SM,
-)
-from flagmega.abi.residency_contracts import (
-    V2_PTX_OPTIONS as V2_PTX_OPTIONS,
-)
-from flagmega.abi.residency_contracts import (
-    V2_STATIC_SHARED_BYTES as V2_STATIC_SHARED_BYTES,
-)
-from flagmega.abi.residency_contracts import (
-    four_row_v2_compile_options,
-)
+from flagmega.abi.memory.residency_contracts import V2 as V2
+from flagmega.abi.memory.residency_contracts import V2_MAXNREG as V2_MAXNREG
+from flagmega.abi.memory.residency_contracts import V2_MIN_CTAS_PER_SM as V2_MIN_CTAS_PER_SM
+from flagmega.abi.memory.residency_contracts import V2_PTX_OPTIONS as V2_PTX_OPTIONS
+from flagmega.abi.memory.residency_contracts import V2_STATIC_SHARED_BYTES as V2_STATIC_SHARED_BYTES
+from flagmega.abi.memory.residency_contracts import four_row_v2_compile_options
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 VARIANT = 'four_rows_native_v1'
 SCHEMA = 'flagmega.iq4-q8-four-rows/v1'

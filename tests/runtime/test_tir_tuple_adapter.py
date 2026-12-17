@@ -5,8 +5,8 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.runtime import entry_adapters
-from flagmega.runtime import module as runtime_module
+from flagmega.runtime.entries import entry_adapters
+from flagmega.runtime.core import module as runtime_module
 
 
 @pytest.mark.parametrize("nested_input,nested_output", [(False, True), (True, False), (True, True)])

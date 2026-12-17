@@ -19,8 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import SBP, DistributedType, IRType, Node, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -29,8 +28,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("nn.mhc_post", namespace="nn", functional_name="mhc_post",

@@ -10,10 +10,10 @@ from itertools import combinations
 
 from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
 from flagmega.ir import DType, Node, TensorType, VectorType
-from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.pad import Pad
 from flagmega.ir.ops.tensors.unpack import Unpack
+from flagmega.ir.types.dim_expr import try_div_exactly
 from flagmega.rules import RewriteResult
 
 

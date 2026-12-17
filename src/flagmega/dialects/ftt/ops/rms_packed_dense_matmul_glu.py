@@ -4,9 +4,8 @@
 from math import isfinite, prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, Node
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -19,8 +18,9 @@ from flagmega.ir.ops.core import (
 from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition('ftt.rms_packed_dense_matmul_glu', namespace='ftt', functional_name='rms_packed_dense_matmul_glu',
@@ -113,7 +113,7 @@ class RmsPackedDenseMatMulGlu(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        from flagmega.ir.distributed_type import local_tensor_type
+        from flagmega.ir.types.distributed_type import local_tensor_type
         def local(t):
             return local_tensor_type(t) if isinstance(t, DistributedType) else tensor_of(t)
         tensors = tuple(local(value.type) for value in inputs)

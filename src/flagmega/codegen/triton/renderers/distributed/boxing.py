@@ -40,7 +40,7 @@ from flagmega.ir import (
 
 def _boxing_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
 
     sources = _flattened_buffers(raw, "inputs")
     results = _flattened_buffers(raw, "outputs")

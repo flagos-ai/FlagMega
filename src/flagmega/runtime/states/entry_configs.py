@@ -8,12 +8,9 @@ from math import prod
 
 from flagmega.errors import ArtifactError
 from flagmega.ir import RefType, TensorType, VectorType
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime.tensor_abi import (
-    _fixed_shape,
-    _single_tensor_output,
-)
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.entries.tensor_abi import _fixed_shape, _single_tensor_output
 
 
 def _gdn_state_config_from_entry(ir_module) -> GatedDeltaNetStateConfig:

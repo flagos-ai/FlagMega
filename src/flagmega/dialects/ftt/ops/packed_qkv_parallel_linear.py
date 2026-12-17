@@ -9,27 +9,8 @@ from dataclasses import fields, replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import (
-    SBP,
-    ReduceOp,
-    SBPBroadCast,
-    SBPPartial,
-    SBPSplit,
-    local_tensor_type,
-    scale_split_units,
-)
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import (
-    DistributedType,
-    DType,
-    IRType,
-    Node,
-    NoneType,
-    TensorType,
-    TupleType,
-    tensor_type,
-)
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, IRType, Node, NoneType, TensorType, TupleType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -42,8 +23,18 @@ from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_redu
 from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import _check_heads, _project
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.tensors.bitcast import Bitcast
-from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import (
+    SBP,
+    ReduceOp,
+    SBPBroadCast,
+    SBPPartial,
+    SBPSplit,
+    local_tensor_type,
+    scale_split_units,
+)
+from flagmega.ir.types.type_pattern import has_rank, is_none, is_tensor
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 

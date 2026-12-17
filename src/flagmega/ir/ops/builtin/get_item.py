@@ -5,7 +5,7 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import IRType, Node
+from flagmega.ir.core.model import IRType, Node
 from flagmega.ir.ops.core import (
     NodeRef,
     OpCost,
@@ -15,7 +15,7 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import is_tuple
+from flagmega.ir.types.type_pattern import is_tuple
 
 
 @op_definition(

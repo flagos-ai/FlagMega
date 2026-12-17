@@ -7,21 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import (
-    all_broadcast,
-    placement_of,
-    split_policy,
-    tensor_of,
-)
-from flagmega.ir.distributed_type import SBPSplit, SplitStage, scale_split_units
-from flagmega.ir.model import (
-    SBP,
-    DistributedType,
-    IRType,
-    Node,
-    SBPPartial,
-    tensor_type,
-)
+from flagmega.ir.core.model import SBP, DistributedType, IRType, Node, SBPPartial, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -30,18 +16,18 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.ops.math.matmul import (
     SPLIT_K4_REDUCTION_ORDER,
     normalize_output_data_type,
     normalize_reduction_order,
     validate_reduction_order,
 )
-from flagmega.ir.ops.tensors._k_major import (
-    parse_k_major_layout,
-)
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
+from flagmega.ir.ops.tensors.k_major import parse_k_major_layout
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, SplitStage, scale_split_units
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition(

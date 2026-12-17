@@ -14,7 +14,7 @@ RDNA_TARGETS = [AmdGfx1100Target, AmdGfx1201Target]
 
 pytest.importorskip("torch")
 
-from tests.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
+from tests.integration.qwen3.helpers import full_checkpoint_wmma  # noqa: E402
 
 DEFAULT = fm.Placement((8, 16), "yx", "bb")
 WIDE = fm.Placement((8, 24), "yx", "bb")

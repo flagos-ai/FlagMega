@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """C++ implementation of the artifact code generation contract."""
 
-from flagmega.abi.package_descriptor import describe_execution_package
+from flagmega.abi.package.package_descriptor import describe_execution_package
 from flagmega.codegen.artifact_sections import verify_program_source_sections
 from flagmega.codegen.backend_options import validate_builtin_options
 from flagmega.codegen.cpp.package import render_cpp_package_artifact

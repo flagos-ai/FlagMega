@@ -113,7 +113,7 @@ def _placeholder(raw, formal, shape):
     # MemoryEffect.NONE is represented by a typed metadata binding, not an
     # allocated device argument. Retain identity/type without inventing a read.
     from flagmega.ir import type_from_data
-    from flagmega.ir.distributed_inference import tensor_of
+    from flagmega.ir.types.distributed_inference import tensor_of
     _require(a.get("role") == "metadata" and isinstance(a.get("actual_value"), str)
              and bool(a["actual_value"]) and isinstance(a.get("type"), Mapping),
              "missing scale placeholder identity/type")

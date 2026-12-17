@@ -1,6 +1,10 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+# Preserve module attributes alongside the registered op classes.
+from flagmega.ir.ops.nn.attention import attention_layout as attention_layout
+from flagmega.ir.ops.nn.attention import mla_head_distribution as mla_head_distribution
+from flagmega.ir.ops.nn.attention import rotary_distribution as rotary_distribution
 from flagmega.ir.ops.nn.attention.dsa_indexer import DsaIndexer
 from flagmega.ir.ops.nn.attention.dsa_paged_attention import DsaPagedAttention
 from flagmega.ir.ops.nn.attention.dsa_paged_attention_gated import DsaPagedAttentionGated as DsaPagedAttentionGated
@@ -26,6 +30,7 @@ from flagmega.ir.ops.nn.matmul.partitioned_linear import PartitionedLinear
 from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import QKVParallelLinear
 from flagmega.ir.ops.nn.moe import fp32_router_logits as fp32_router_logits
 from flagmega.ir.ops.nn.moe import routed_experts as routed_experts
+from flagmega.ir.ops.nn.moe import sparse_experts_common as sparse_experts_common
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown as RoutedBankDown
 from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp as RoutedBankGateUp
@@ -36,6 +41,7 @@ from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.ir.ops.nn.moe.staged_routing import StagedRouting
+from flagmega.ir.ops.nn.norm import norm_common as norm_common
 from flagmega.ir.ops.nn.norm.bind_norm_stats import BindNormStats
 from flagmega.ir.ops.nn.norm.gated_norm_apply import GatedNormApply
 from flagmega.ir.ops.nn.norm.l2_normalization import L2Normalization
@@ -50,6 +56,7 @@ from flagmega.ir.ops.nn.quantized.packed_matmul_glu import PackedMatMulGlu
 from flagmega.ir.ops.nn.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
 from flagmega.ir.ops.nn.quantized.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
+from flagmega.ir.ops.nn.recurrent import gdn_attrs as gdn_attrs
 from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import DeltaRuleBlockUpdate
 from flagmega.ir.ops.nn.recurrent.delta_rule_chunk_transfer import (
     DeltaRuleChunkedBlockUpdate as DeltaRuleChunkedBlockUpdate,
@@ -70,6 +77,8 @@ from flagmega.ir.ops.nn.recurrent.kda_input_projection import KdaInputProjection
 from flagmega.ir.ops.nn.recurrent.ple import PleGate as PleGate
 from flagmega.ir.ops.nn.recurrent.ple import PleGatedNorm, PleGroupedGate
 from flagmega.ir.ops.nn.recurrent.ple import PleShortConv as PleShortConv
+from flagmega.ir.ops.nn.residual import mhc_contiguous_projection as mhc_contiguous_projection
+from flagmega.ir.ops.nn.residual import mhc_ordered_projection as mhc_ordered_projection
 from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.ops.nn.residual.hc_pre import HcPreCollapse as HcPreCollapse
 from flagmega.ir.ops.nn.residual.hc_pre import HcPreDownGate as HcPreDownGate
@@ -78,18 +87,8 @@ from flagmega.ir.ops.nn.residual.hyper_inject import HyperInject
 from flagmega.ir.ops.nn.residual.mhc_post import MhcPost
 from flagmega.ir.ops.nn.residual.mhc_pre import MhcPre
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
-from flagmega.ir.state_schemas.dsa_indexer import DsaIndexerStateConfig
+from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
 
-# Preserve module attributes alongside the registered op classes.
-from .attention import (
-    _attention_layout as _attention_layout,
-)
-from .attention import (
-    _mla_head_distribution as _mla_head_distribution,
-)
-from .attention import (
-    _rotary_distribution as _rotary_distribution,
-)
 from .attention import (
     dsa_indexer as dsa_indexer,
 )
@@ -151,9 +150,6 @@ from .matmul import (
     qkv_parallel_linear as qkv_parallel_linear,
 )
 from .moe import (
-    _sparse_experts as _sparse_experts,
-)
-from .moe import (
     partitioned_sparse_experts_down as partitioned_sparse_experts_down,
 )
 from .moe import (
@@ -179,9 +175,6 @@ from .moe import (
 )
 from .moe import (
     staged_routing as staged_routing,
-)
-from .norm import (
-    _norm as _norm,
 )
 from .norm import (
     bind_norm_stats as bind_norm_stats,
@@ -226,9 +219,6 @@ from .quantized import (
     swiglu_block_scaled_matmul as swiglu_block_scaled_matmul,
 )
 from .recurrent import (
-    _gdn_attrs as _gdn_attrs,
-)
-from .recurrent import (
     delta_rule_block_update as delta_rule_block_update,
 )
 from .recurrent import (
@@ -269,12 +259,6 @@ from .recurrent import (
 )
 from .recurrent import (
     ple as ple,
-)
-from .residual import (
-    _mhc_contiguous_projection as _mhc_contiguous_projection,
-)
-from .residual import (
-    _mhc_ordered_projection as _mhc_ordered_projection,
 )
 from .residual import (
     gated_residual_inject as gated_residual_inject,

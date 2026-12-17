@@ -6,9 +6,18 @@ from dataclasses import replace
 from math import isfinite
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import PURE, DistributedType, DType, Node, NoneType, TupleType, effect, logical_type, tensor_type
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import (
+    PURE,
+    DistributedType,
+    DType,
+    Node,
+    NoneType,
+    TupleType,
+    effect,
+    logical_type,
+    tensor_type,
+)
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -18,8 +27,9 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_none, is_ref, is_tensor
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_none, is_ref, is_tensor
 
 
 def _shape(value, dtype):

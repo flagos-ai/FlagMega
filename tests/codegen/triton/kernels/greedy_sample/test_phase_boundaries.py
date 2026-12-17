@@ -10,7 +10,7 @@ from flagmega.codegen.triton import render_triton_package
 from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.codegen.triton.tir_package import _mesh_context
 from flagmega.compiler import CompileOptions, Compiler
-from flagmega.ir.execution_mesh import ExecutionMesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh
 from flagmega.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM
 from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
 

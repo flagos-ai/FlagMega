@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-import flagmega.runtime.module as runtime_module
-from flagmega.runtime import call_graph_runtime
-from flagmega.runtime.backends import triton_runtime
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+import flagmega.runtime.core.module as runtime_module
+from flagmega.runtime.programs import call_graph_runtime
+from flagmega.runtime.backends.triton import runtime as triton_runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
 

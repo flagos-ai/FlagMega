@@ -7,9 +7,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import prod
 
-from flagmega.abi.distributed_abi import kernel_execution_kind
-from flagmega.abi.package_plan import PACKAGE_PLAN_SCHEMA
-from flagmega.abi.program_launch import target_kernel_programs
+from flagmega.abi.package.distributed_abi import kernel_execution_kind
+from flagmega.abi.package.package_plan import PACKAGE_PLAN_SCHEMA
+from flagmega.abi.programs.launch import target_kernel_programs
 from flagmega.errors import IRVerificationError
 
 

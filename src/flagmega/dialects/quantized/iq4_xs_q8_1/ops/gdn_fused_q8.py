@@ -6,10 +6,9 @@ import math
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DType, TupleType, effect, tensor_type
 from flagmega.ir.formats.block_formats import require_block_format_trait
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, TupleType, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpDefinition,
     attribute_parameter,
@@ -17,8 +16,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.type_pattern import is_ref, is_tensor
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import is_ref, is_tensor
 
 BF16_F32 = (DType.BFLOAT16, DType.FLOAT32)
 STATE_VIEWS = {

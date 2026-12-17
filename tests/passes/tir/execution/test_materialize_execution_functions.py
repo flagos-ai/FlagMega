@@ -9,8 +9,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.passes.tir import materialize_kernel_prim_functions
-from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
-from flagmega.passes.tir.execution_functions import materialize_execution_functions
+from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 
 from .helpers import kernel_attrs, scheduled_nested_module
 
@@ -83,7 +83,7 @@ def test_verifier_rejects_execution_call_to_missing_target():
 
 
 def test_codegen_call_abi_does_not_recover_order_from_graph(monkeypatch):
-    import flagmega.abi.call_abi as call_abi
+    import flagmega.abi.package.call_abi as call_abi
 
     result = scheduled_nested_module()
     monkeypatch.setattr(

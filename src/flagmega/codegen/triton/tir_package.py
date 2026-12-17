@@ -6,13 +6,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.abi.package_descriptor import (
-    TIR_PACKAGE_DESCRIPTOR_SCHEMA,
-    describe_execution_package,
-)
-from flagmega.abi.package_descriptor import (
-    _verify_package_call_closure as _verify_package_call_closure,
-)
+from flagmega.abi.package.package_descriptor import TIR_PACKAGE_DESCRIPTOR_SCHEMA, describe_execution_package
+from flagmega.abi.package.package_descriptor import _verify_package_call_closure as _verify_package_call_closure
 from flagmega.codegen.source_package import (
     _attach_greedy_sample_workspace_slots as _attach_greedy_sample_workspace_slots,
 )

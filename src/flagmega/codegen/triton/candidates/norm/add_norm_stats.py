@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.abi.vectorization import (
+from flagmega.abi.package.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,

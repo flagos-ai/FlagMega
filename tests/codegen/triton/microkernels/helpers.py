@@ -129,7 +129,7 @@ class StubTarget:
         return self.microkernel_selection_policy.propose(module, self)
 
     def plan_storage_alignments(self, module):
-        from flagmega.passes.tir.plan_storage_alignments import plan_storage_alignments
+        from flagmega.passes.tir.lowering.plan_storage_alignments import plan_storage_alignments
         return plan_storage_alignments(module, self.microkernel_selection_policy.registry,
                                        self.triton_implementation_model, capability=self.capability)
 

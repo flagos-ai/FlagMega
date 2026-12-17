@@ -9,7 +9,7 @@ from flagmega.dialects.ftt.ops.gather_reduce_qkv_rope_with_cache import GatherRe
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_norm_apply import _users
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules.core import RewriteResult, RewriteRule
 

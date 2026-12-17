@@ -350,7 +350,7 @@ def _bind_gdn_whole_head_sm90(raw, views, implementation):
         sm90_value_tile,
     )
     from flagmega.ir import VectorType
-    from flagmega.ir.dim_expr import Dimension, try_div_exactly
+    from flagmega.ir.types.dim_expr import Dimension, try_div_exactly
 
     params = raw["parameters"]
     attrs = raw["semantic_attrs"]

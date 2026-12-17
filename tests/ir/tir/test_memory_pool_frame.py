@@ -5,7 +5,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRSchemaError
-from flagmega.ir.tir.serialization import tir_from_data, tir_to_data
+from flagmega.ir.tir.serde_verify.serialization import tir_from_data, tir_to_data
 
 
 def test_prim_function_call_memory_pool_frames_round_trip_as_typed_tir():

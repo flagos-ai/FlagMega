@@ -17,10 +17,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.state_schemas.paged_attention import (
-    PagedAttentionStateConfig as PagedAttentionStateConfig,
-)
-from flagmega.ir.state_schemas.paged_attention import (
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig as PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import (
     paged_attention_state_config_from_type as paged_attention_state_config_from_type,
 )
 

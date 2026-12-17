@@ -13,11 +13,11 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.importer import DirectoryCheckpoint
-from flagmega.passes.auto_distributed import AutoDistributedPass, solve_search_graph
-from flagmega.passes.auto_distributed.materializer import distribution_selection_state
-from flagmega.passes.auto_distributed.proposal_analysis import remember_proposal
+from flagmega.passes.distributed import AutoDistributedPass, solve_search_graph
+from flagmega.passes.distributed.materialize.materializer import distribution_selection_state
+from flagmega.passes.distributed.search.proposal_analysis import remember_proposal
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90

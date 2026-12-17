@@ -106,8 +106,8 @@ def test_qwen4_registry_supports_full_model_decode(model_type):
 
 def test_execution_modes_extend_registry_and_cli(monkeypatch):
     from flagmega import cli
-    from flagmega.importer.model import register_builtin_importers
-    from flagmega.importer.registry import EXECUTION_MODES
+    from flagmega.importer.core.model import register_builtin_importers
+    from flagmega.importer.core.registry import EXECUTION_MODES
 
     registry = ModelImporterRegistry()
     register_builtin_importers(registry)

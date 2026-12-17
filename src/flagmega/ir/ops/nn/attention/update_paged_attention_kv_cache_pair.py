@@ -5,10 +5,8 @@
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, local_shape
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, DType, effect, tensor_type
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -19,10 +17,12 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_layout
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, local_shape
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition(

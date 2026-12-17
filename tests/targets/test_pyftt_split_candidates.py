@@ -4,9 +4,8 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.ir.distributed_type import BlockCyclicSplit, ContiguousSplit
-from flagmega.passes.auto_distributed.split_candidates import (
-    DistributedSplitCandidateContext, )
+from flagmega.ir.types.distributed_type import BlockCyclicSplit, ContiguousSplit
+from flagmega.passes.distributed.search.split_candidates import DistributedSplitCandidateContext
 from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
 
 

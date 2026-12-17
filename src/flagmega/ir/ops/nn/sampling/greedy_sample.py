@@ -8,9 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPPartial, local_tensor_type
-from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -20,8 +18,10 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPPartial, local_tensor_type
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition(

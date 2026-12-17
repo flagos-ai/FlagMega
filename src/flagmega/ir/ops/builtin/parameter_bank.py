@@ -3,7 +3,7 @@
 """Checkpoint-backed parameter bank and dynamic row projection."""
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import DType, IRType, Node, RefType, TensorType, logical_type
+from flagmega.ir.core.model import DType, IRType, Node, RefType, TensorType, logical_type
 from flagmega.ir.ops.core import (
     OpDefinition,
     PythonCall,
@@ -11,8 +11,8 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.parameter_bank import ParameterBankSchema
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.schemas.parameter_bank import ParameterBankSchema
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition("builtin.parameter_bank", namespace="builtin", functional_name="parameter_bank",

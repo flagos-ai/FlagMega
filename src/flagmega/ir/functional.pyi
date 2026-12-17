@@ -5,7 +5,7 @@
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
-from flagmega.ir.model import Effect, IRType, Node
+from flagmega.ir.core.model import Effect, IRType, Node
 from flagmega.ir.ops.core import construction_scope as construction_scope
 
 Metadata = Mapping[str, Any] | None

@@ -4,8 +4,8 @@
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.execution_mesh import KernelProgramKind
-from flagmega.ir.launch_recipe import TaskLaunchRecipe, register_launch_recipe_schema
+from flagmega.ir.schemas.execution_mesh import KernelProgramKind
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe, register_launch_recipe_schema
 
 PERSISTENT_ROW_SCHEMA = "flagmega.r006-glu-persistent-row/v1"
 TRANSPORT_ROW_SCHEMA = "flagmega.r006-glu-transport-row/v1"

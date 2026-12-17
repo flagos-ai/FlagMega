@@ -3,10 +3,10 @@
 """Explicit FP32 split projection and BF16-rounded complete GLU boundary."""
 from flagmega.errors import IRSchemaError
 from flagmega.ir import SBP, DistributedType, tensor_type
-from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.ops.core import OpCost, OpDefinition, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def _shape(value, dtype, shape, label):

@@ -17,7 +17,7 @@ from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     multirow_config as multirow_config,
 )
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 SM120_GQA_DECODE_IMPLEMENTATION = TritonImplementation(
     "tir.gqa_decode_attn.sm120_fused",
@@ -40,7 +40,7 @@ class GqaDecodeCandidateProvider:
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
         from flagmega.ir.ops.nn.attention.gqa_decode_attn import valid_geometry
-        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
         args = [context.module.node_map[key].type for key in node.inputs]
         rows, query_heads, head_dim = (dim.fixed_value for dim in tensor_of(args[0]).shape)

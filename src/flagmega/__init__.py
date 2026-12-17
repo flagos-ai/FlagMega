@@ -50,7 +50,9 @@ def _bootstrap_builtin_launch_recipes() -> None:
     register_iq4_q8_launch_recipes()
 
 
-from flagmega.ir.launch_recipe import register_launch_recipe_bootstrapper as _register_launch_recipe_bootstrapper
+from flagmega.ir.schemas.launch_recipe import (
+    register_launch_recipe_bootstrapper as _register_launch_recipe_bootstrapper,
+)
 
 _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
@@ -190,7 +192,7 @@ __all__ = [
 
 
 def _lower_native_program(module, function, request):
-    from flagmega.passes.tir.transfer_pipeline_regions import native_program_function
+    from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import native_program_function
 
     return native_program_function(module, function, request)
 

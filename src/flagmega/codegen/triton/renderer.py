@@ -116,7 +116,7 @@ def render_triton_package(
             trace[field + "_file_sha256"] = hashlib.sha256(text.encode()).hexdigest()
     dump_schedules(module, dumper)
     dump_codegen(module, package, source, dumper)
-    from flagmega.abi.launch_attestation import DIGEST_FIELD, launch_identity
+    from flagmega.abi.package.launch_attestation import DIGEST_FIELD, launch_identity
 
     package[DIGEST_FIELD] = launch_identity(package, module.semantic_hash)
     return package

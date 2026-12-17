@@ -29,10 +29,10 @@ if TYPE_CHECKING:
 
 def method():
     from . import rules
-    import flagmega.passes.rewriter
+    import flagmega.passes.core.rewriter
 """, encoding="utf-8")
     source = PythonSource.read(path, source_root)
     modules = {"flagmega.importer", "flagmega.rules"}
     assert {edge.resolve(modules) for edge in source.imports} == {
-        "flagmega.importer", "flagmega.rules", "flagmega.passes.rewriter",
+        "flagmega.importer", "flagmega.rules", "flagmega.passes.core.rewriter",
     }

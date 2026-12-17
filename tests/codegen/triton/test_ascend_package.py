@@ -207,7 +207,7 @@ def test_ascend_gdn_recurrence_matches_reference(tmp_path):
     from flagmega import ir
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.runtime.states.gdn import create_gdn_state
-    from tests.gdn.recurrent_helpers import recurrent_case
+    from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case
 
     config, attrs, _, fixture = recurrent_case(tokens=1, dimension=64, qk_norm_mode="add", round_beta=False)
     config = replace(config, activation_dtype=ir.DType.FLOAT32)
@@ -241,7 +241,7 @@ def test_ascend_dsa_attention_matches_reference(tmp_path, head_dim, width, round
 
     from flagmega import ir
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
-    from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     query_dtype = "bfloat16" if rounding == "online_bf16" else "float32"
     config = PagedAttentionStateConfig(1, 1, head_dim, block_size=32, num_blocks=2,
@@ -280,7 +280,7 @@ def test_ascend_qsa_ranking_matches_reference(tmp_path):
 
     from flagmega import ir
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator, create_paged_attention_state
-    from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 
     config = PagedAttentionStateConfig(1, 1, 32, block_size=32, num_blocks=2, cache_dtype=ir.DType.BFLOAT16)
 

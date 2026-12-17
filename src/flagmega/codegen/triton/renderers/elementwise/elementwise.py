@@ -63,12 +63,12 @@ def _elementwise_call(raw) -> dict[str, object]:
         f"({value})" for value in (domain["active"], *read_predicates, _canonical_writer_active(result_abi))
     ), bounded_vars=domain["bounded_vars"], _truncating=True)
     from flagmega.codegen.triton.layout.fusion import elementwise_program
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     fusion_lines, fusion_value = elementwise_program(raw) if has_ops(raw.get("semantic_attrs", {})) else ((), "")
     task_mapping = raw['parameters'].get('task_mapping')
     recipe = None
     if task_mapping is not None:
-        from flagmega.ir.launch_recipe import TASK_LAUNCH_SCHEMA, TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TASK_LAUNCH_SCHEMA, TaskLaunchRecipe
 
         if (
             not isinstance(task_mapping, Mapping)
@@ -245,7 +245,7 @@ def _elementwise_operand_access(
     variant = str(raw.get("variant", raw.get("parameters", {}).get("variant", "")))
     attrs = raw.get("semantic_attrs", {})
     from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, vector_axes
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     if (variant != "cast" and not has_ops(attrs)) or not isinstance(attrs, Mapping):
         raise CodegenError(
             "Elementwise operands with different VectorType lanes require an "

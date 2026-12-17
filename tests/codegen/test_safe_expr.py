@@ -8,7 +8,7 @@ from flagmega.codegen.cpp.renderer import (
     _weight_group_stride,
     _weight_k_lane,
 )
-from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.package.safe_expr import SafeExpressionError, parse_arithmetic_expr
 
 
 def test_integer_arithmetic_and_broadcast():

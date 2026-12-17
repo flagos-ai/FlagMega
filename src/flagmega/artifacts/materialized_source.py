@@ -19,7 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from flagmega.abi.materialization_contract import (
+from flagmega.abi.package.materialization_contract import (
     MATERIALIZATION_CONTRACT_SCHEMA,
     MATERIALIZATION_OP_VERSIONS,
     MaterializationContract,
@@ -28,11 +28,11 @@ from flagmega.abi.materialization_contract import (
 from flagmega.artifacts.source_verification import file_identity
 from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError
 from flagmega.ir import ConstantRecipe, DistributedType, VectorType, verify_buffer_plan, verify_module
-from flagmega.ir.constant_recipe import _plain
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import sharded_view_error
 from flagmega.ir.ops.core import get_definition
+from flagmega.ir.schemas.constant_recipe import _plain
 from flagmega.ir.types import data_type_from_data
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import sharded_view_error
 
 SCHEMA = 'flagmega.materialized-output-source/v1'
 # These annotations are not consumed by the pinned materializer/evaluator.
@@ -128,7 +128,9 @@ def numerical_contract(root=None) -> dict[str, object]:
         return current_materialization_contract().to_data()
 
     root = Path(root)
-    declaration = root / "evaluator/materialization_contract.py"
+    declarations = tuple((root / "evaluator").rglob("materialization_contract.py"))
+    require(len(declarations) == 1, "historical numerical definitions differ")
+    (declaration,) = declarations
     fields = {
         "MATERIALIZATION_CONTRACT_SCHEMA",
         "MATERIALIZATION_WRITER_VERSION",

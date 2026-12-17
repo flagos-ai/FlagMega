@@ -10,7 +10,7 @@ from typing import Any
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.physical_buffer import PhysicalBuffer
-from flagmega.ir.dim_expr import Dimension, DimensionLike, dim, equivalent_dim
+from flagmega.ir.types.dim_expr import Dimension, DimensionLike, dim, equivalent_dim
 
 
 @dataclass(frozen=True)

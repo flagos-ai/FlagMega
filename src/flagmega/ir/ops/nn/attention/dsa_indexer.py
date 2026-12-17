@@ -7,10 +7,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, RefType, TensorType, effect
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, Effect, IRType, Node, RefType, TensorType, effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -19,7 +17,9 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 def _dsa_broadcast_choices(choices, tensor_indices):

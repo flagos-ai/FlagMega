@@ -131,7 +131,7 @@ def test_a_k_sharded_canonical_glu_weight_row_still_starts_at_k0(tmp_path, monke
 
 def _compact_raw():
     """A native IQ4_XS MatMulGlu whose readonly gate/up weights are stored compact per chip."""
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
 
     placement = fm.Placement((2, 2, 4), "cyx", "cbb")
     row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
@@ -198,7 +198,7 @@ def test_compact_glu_weight_without_complete_k_rows_is_rejected():
 
 def _compact_local_raw():
     """A native IQ4_XS MatMulGlu on a 2x2 block mesh whose in-graph gate/up weights are compact_local."""
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
 
     placement = fm.Placement((2, 2), "yx", "bb")
     row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
@@ -238,7 +238,7 @@ def _compact_local_raw():
 
 def _local_weight_distribution(placement, k_policy):
     """ABI fields of an (N, K-bytes) weight with rows split over y and ``k_policy`` on the byte axis."""
-    from flagmega.abi.dim_format import emit_dimension
+    from flagmega.abi.package.dim_format import emit_dimension
     from flagmega.ir import local_shard_descriptor
 
     row_bytes = K // 256 * BLOCK_BYTES["IQ4_XS"]
@@ -411,7 +411,7 @@ def test_native_glu_matches_the_dequantized_reference(tmp_path, encoding, gate_n
         pytest.skip("requires a GPU whose FlagMega target offers the native GGUF MatMulGlu kernel")
     from tests.codegen.triton.test_gguf_native_quant import _packed_fixture
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     packed, dequantized = _packed_fixture(encoding, rows=N, k=K)
     gate_packed, gate = torch.from_numpy(packed), torch.from_numpy(dequantized)

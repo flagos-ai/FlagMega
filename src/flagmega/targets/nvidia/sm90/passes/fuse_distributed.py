@@ -6,12 +6,14 @@ from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     dense_glu_implementation_applicable,
     supports_rms_partial_placement,
 )
-from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.tir.fuse_rms_packed_qkv import fuse_rms_packed_qkv
+from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
+from flagmega.passes.tir.fusion.fuse_rms_packed_qkv import fuse_rms_packed_qkv
 
 
 def fuse_sm90_distributed_ops(module, target):
-    from flagmega.passes.tir.partial_rms_packed_dense_matmul_glu import fuse_partial_rms_packed_dense_matmul_glu
+    from flagmega.passes.tir.fusion.fuse_partial_rms_packed_dense_matmul_glu import (
+        fuse_partial_rms_packed_dense_matmul_glu,
+    )
 
     model = target.implementation_catalog()
 

@@ -7,8 +7,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from inspect import Parameter, Signature
 
+from flagmega.ir.core.model import Node
 from flagmega.ir.functional import _FunctionalNamespace
-from flagmega.ir.model import Node
 from flagmega.ir.ops.core import definitions, register_op_listener
 from flagmega.pattern_match.call_pattern import CallPattern
 from flagmega.pattern_match.op_pattern import OpPattern

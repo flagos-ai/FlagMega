@@ -10,9 +10,9 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.contracts.target import ModuleProfile
-from flagmega.ir.distributed_inference import broadcast_type
+from flagmega.ir.types.distributed_inference import broadcast_type
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.targets import NvidiaSm120Target
 
 
@@ -147,7 +147,7 @@ def test_gdn_multirow_prep_geometry():
 
 def test_gdn_fusion_retains_separate_state_bank():
     from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
-    from flagmega.ir.memory_effect import MemoryEffect
+    from flagmega.ir.core.memory_effect import MemoryEffect
 
     original = _graph(rows=6, slice_state=True, out_of_place=True)
     fused = fm.verify_module(fuse_sm120_gdn_q8(original))

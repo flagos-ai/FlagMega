@@ -5,11 +5,11 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
-from tests.gdn.recurrent_helpers import recurrent_module
+from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_module
 
 CONFIG = GatedDeltaNetStateConfig(1, 16, 32, 128, 128, 4, 2048, activation_dtype=fm.DType.FLOAT32)
 ATTRS = dict(num_key_heads=16, num_value_heads=32, key_head_dim=128, value_head_dim=128,
@@ -29,7 +29,7 @@ SPECS = {
 def test_qwen4_one_owner_distribution():
     from dataclasses import replace
 
-    from flagmega.ir.execution_mesh import node_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import node_execution_mesh
     from flagmega.stages import _prepare_distribution
     from flagmega.targets import NvidiaSm90Target
 

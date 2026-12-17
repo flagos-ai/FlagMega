@@ -14,7 +14,7 @@ from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.kernels.sparse_experts import helpers
-from tests.sparse_experts.helpers import operand_types
+from tests.codegen.triton.kernels.sparse_experts.helpers import operand_types
 from tests.devices import require_nvidia_sm90
 
 
@@ -173,7 +173,7 @@ def test_pipeline_reads_router_ids_written_in_the_same_invocation(definition, vi
                   metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()
     compiler = compiler_for_target(pipeline_target())
     compiled = compiler.compile(graph).module
-    from flagmega.ir.tir.visitor import TIRVisitor
+    from flagmega.ir.tir.serde_verify.visitor import TIRVisitor
 
     class CheckProducerReads(TIRVisitor):
 

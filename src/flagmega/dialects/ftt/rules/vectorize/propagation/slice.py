@@ -7,12 +7,12 @@ from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_result_metadata,
 )
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _scaled_ranges(source, attrs, axes, lanes):

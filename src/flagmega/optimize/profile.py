@@ -35,7 +35,7 @@ from typing import Any
 
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.task import atomic_write_text
-from flagmega.runtime._device_backend import device_namespace, torch_stream
+from flagmega.runtime.core.device_backend import device_namespace, torch_stream
 
 PROFILE_SCHEMA = "flagmega.profile/v1"
 PROFILE_FILENAME = "profile.json"
@@ -366,7 +366,7 @@ def verify_graph_trace(
     for the evidence the graph plan reasons about.
     """
 
-    from flagmega.runtime.graph_trace import normalize_trace
+    from flagmega.runtime.profiling.graph_trace import normalize_trace
 
     path = Path(str(pin["path"]))
     _require(path.is_absolute(), "profile.graph.path must be absolute")
@@ -435,7 +435,7 @@ def _runs(value: Any, name: str, steps: int) -> dict[str, Any]:
 def _step_with_compiled_kernels(runner: Any) -> dict[str, Any]:
     """Observe prepared specializations during one untimed step."""
 
-    from flagmega.runtime.prepared import PreparedKernel
+    from flagmega.runtime.core.prepared import PreparedKernel
 
     kernels: dict[str, Any] = {}
     original = PreparedKernel.launch
@@ -630,7 +630,7 @@ def capture(
         if graph:
             # One untimed step on a fresh state: the same work the measured
             # windows run, timed at every program boundary instead of summed.
-            from flagmega.runtime import graph_trace as graph_trace_mod
+            from flagmega.runtime.profiling import graph_trace as graph_trace_mod
 
             graph_trace = graph_trace_mod
             recorder = graph_trace_mod.GraphTrace(backend.graph_clock())
@@ -934,7 +934,7 @@ class _TorchBackend:
         return _EventProfiler(self.torch, self.device)
 
     def graph_clock(self) -> Any:
-        from flagmega.runtime import graph_trace
+        from flagmega.runtime.profiling import graph_trace
 
         return graph_trace.TorchEventClock(self.torch, self.device)
 
@@ -1017,7 +1017,7 @@ class _EventProfiler:
         self._original: Any = None
 
     def __enter__(self) -> _EventProfiler:
-        from flagmega.runtime.prepared import PreparedKernel
+        from flagmega.runtime.core.prepared import PreparedKernel
 
         self._original = PreparedKernel.launch
         profiler = self
@@ -1037,7 +1037,7 @@ class _EventProfiler:
         return self
 
     def __exit__(self, *exc: Any) -> bool:
-        from flagmega.runtime.prepared import PreparedKernel
+        from flagmega.runtime.core.prepared import PreparedKernel
 
         if self._original is not None:
             PreparedKernel.launch = self._original

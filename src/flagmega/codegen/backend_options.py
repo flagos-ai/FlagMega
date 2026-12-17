@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validate the built-in backend options shared by the compiler and artifact writer."""
 
-from flagmega.abi.cpp_config import validate_cpp_max_registers
-from flagmega.abi.trace_schema import validate_cpp_operator_profile_option, validate_triton_trace_option
+from flagmega.abi.diagnostics.trace_schema import validate_cpp_operator_profile_option, validate_triton_trace_option
+from flagmega.abi.native.config import validate_cpp_max_registers
 from flagmega.codegen.readonly_layout_policy import validate_option as validate_readonly_layout_option
 
 

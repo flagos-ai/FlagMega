@@ -11,17 +11,8 @@ from types import SimpleNamespace
 
 from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import ReduceOp, SBPBroadCast, SBPPartial, is_local_shard_subview
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import (
-    DistributedType,
-    DType,
-    Effect,
-    IRType,
-    Node,
-    TupleType,
-)
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, Effect, IRType, Node, TupleType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -36,18 +27,14 @@ from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import (
     QKVRoPEWithCache,
     _logical_attention_value,
 )
-from flagmega.ir.ops.nn.norm._norm import norm_stats_value, normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import norm_stats_value, normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.ops.tensors.reshape import Reshape
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.type_pattern import (
-    has_dtype,
-    has_rank,
-    is_ref,
-    is_tensor,
-    is_tuple,
-)
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import ReduceOp, SBPBroadCast, SBPPartial, is_local_shard_subview
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
 
 
 @op_definition(

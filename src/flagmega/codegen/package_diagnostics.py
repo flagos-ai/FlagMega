@@ -6,13 +6,9 @@ from __future__ import annotations
 
 import json
 
-from flagmega.abi.package_plan import plain_package_value
-from flagmega.abi.runtime_binding import (
-    describe_function_runtime_binding,
-)
-from flagmega.abi.schedule import (
-    describe_function_schedule,
-)
+from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
+from flagmega.abi.programs.schedule import describe_function_schedule
 from flagmega.diagnostics import Dumper, DumpFlags
 from flagmega.ir import IRModule, kernel_dispatch_of
 

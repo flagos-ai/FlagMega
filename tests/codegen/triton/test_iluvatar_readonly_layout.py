@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.constants import freeze_constant_islands
+from flagmega.passes.core.constants import freeze_constant_islands
 from flagmega.passes.tir.bufferize.planner import BufferizationOptions
 from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
@@ -42,7 +42,7 @@ def _record(module):
 
 
 def _selection_case(*, typed=False, owners=16, **geometry):
-    from flagmega.abi.call_abi import describe_local_buffer_abi
+    from flagmega.abi.package.call_abi import describe_local_buffer_abi
     n, k = 128, 512
     shape = (k // 16, n * owners // 8) + (() if typed else (2, 64))
     module = _module(shape, owners, typed=typed, **geometry)
@@ -60,7 +60,7 @@ def _selection_case(*, typed=False, owners=16, **geometry):
 
 
 def _glu_selection_case(*, typed=False, owners=16, external_up=False):
-    from flagmega.abi.call_abi import describe_local_buffer_abi
+    from flagmega.abi.package.call_abi import describe_local_buffer_abi
     n, k = 384, 2048
     shape = (k // 16, n * owners // 8) + (() if typed else (2, 64))
     dtype = fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)) if typed else "bfloat16"
@@ -259,8 +259,8 @@ def test_runtime_applies_layout_once_after_loading_canonical_source(tmp_path):
     from safetensors.torch import save_file
     from flagmega.artifacts import pack_rdata, verify_rdata
     from flagmega.importer import DirectoryCheckpoint
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
-    from flagmega.runtime.source_rdata import load_source_rdata
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.memory.source_rdata import load_source_rdata
 
     root = tmp_path / "checkpoint"
     root.mkdir()

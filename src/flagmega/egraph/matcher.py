@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from flagmega.egraph.graph import EGraph, ENode
-from flagmega.ir.model import IRModule, Node
+from flagmega.ir.core.model import IRModule, Node
 from flagmega.ir.ops.core import get_definition
 from flagmega.pattern_match.call_pattern import CallPattern
 from flagmega.pattern_match.or_pattern import OrPattern

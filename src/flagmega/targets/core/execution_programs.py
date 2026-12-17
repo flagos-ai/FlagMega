@@ -5,20 +5,15 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
-from flagmega.abi.package_plan import (
-    selected_task_recipe,
-    verify_program_mesh,
-)
-from flagmega.abi.package_plan import (
-    task_recipe as task_recipe,
-)
-from flagmega.abi.program_composition import ascend_sibling_tasks
+from flagmega.abi.package.package_plan import selected_task_recipe, verify_program_mesh
+from flagmega.abi.package.package_plan import task_recipe as task_recipe
+from flagmega.abi.programs.composition import ascend_sibling_tasks
 from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import VARIANTS
 from flagmega.dialects.hardware.nvidia.sm120.ops.norm_q8_symbols import native_norm_entry
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, TupleType
-from flagmega.ir.distributed_type import placement_from_data
-from flagmega.ir.execution_mesh import (
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     ExecutionMeshKind,
     KernelProgramKind,
@@ -26,14 +21,14 @@ from flagmega.ir.execution_mesh import (
     node_execution_mesh,
     placement_for_execution_mesh,
 )
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.launch_geometry import is_register_budget
+from flagmega.ir.schemas.launch_geometry import is_register_budget
+from flagmega.ir.types.distributed_type import placement_from_data
 
 
 def _tile_one_owner_programs(module, target, kernels):
     """Cut independent task programs before memory planning."""
-    from flagmega.ir.program_execution import FunctionProgramExecution, ProgramExecution, ProgramInvocation
-    from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+    from flagmega.ir.schemas.program_execution import FunctionProgramExecution, ProgramExecution, ProgramInvocation
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
     requests = module.metadata['kernel_program_partition']
     structured = 'kernel_program_execution' in module.metadata
@@ -231,7 +226,7 @@ def _execution_policy(module, node, default):
                 mesh = ExecutionMesh.fixed(shape)
     kind = KernelProgramKind(node.metadata.get('kernel_program_kind', module.metadata.get('kernel_program_kind',
         'ordinary' if mesh.kind is ExecutionMeshKind.DYNAMIC else 'persistent')))
-    from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
     dispatch = kernel_dispatch_for_call(module, node)
     parameters = dispatch.parameters if dispatch is not None else node.attrs.get('parameters', {})
     standalone_geometry = parameters.get('family') in (
@@ -307,7 +302,7 @@ def _root_unit(module, node, kernels, default, function_name=None, *, structured
                                   stage=module.stage, node_id=node.id)
     if (structured or first[0].fusion_key is None or any(policy != first for policy in policies[1:])
             or any(_isolated_native(member) for member in members)):
-        from flagmega.ir.program_execution import CallInvocation, loop_invocation
+        from flagmega.ir.schemas.program_execution import CallInvocation, loop_invocation
         return (loop_invocation(module, node) if node.op == 'control.for'
                 else CallInvocation(node.id, str(node.attrs['callee'])))
     # Match the typed For identity used by describe_function_schedule. Preserve
@@ -321,7 +316,7 @@ def _root_unit(module, node, kernels, default, function_name=None, *, structured
 
 def _merge_ascend_siblings(module):
     """Pair adjacent independent calls before the buffer planner assigns storage."""
-    from flagmega.ir.program_execution import ProgramExecution, ProgramInvocation
+    from flagmega.ir.schemas.program_execution import ProgramExecution, ProgramInvocation
 
     requests = {request["symbol"]: request for request in module.metadata["kernel_program_partition"]}
     execution = ProgramExecution.from_data(module.metadata["kernel_program_execution"])
@@ -410,7 +405,7 @@ def plan_execution_programs(module, target, kernels):
     default = ExecutionMesh.fixed(tuple(size for size, level in zip(
         placement.hierarchy, placement.hierarchy_levels, strict=True) if level == 'b') or (1,))
     by_id = {node.id: node for node in kernels}
-    from flagmega.ir.program_execution import (
+    from flagmega.ir.schemas.program_execution import (
         CallInvocation,
         FunctionProgramExecution,
         LoopInvocation,
@@ -490,7 +485,7 @@ def _finish_program_plan_metadata(
     structured,
 ):
     if not structured and len(programs) > 1:
-        from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+        from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
         # Each launch needs its own transfer arena and the host publication
         # checks when selected pipeline calls span a partitioned entry.
@@ -529,7 +524,7 @@ def _group_program_emitter(placement, isolated, target, module, programs, sm90_p
             if nodes[0].op == 'tir.kernel':
                 maxnreg = nodes[0].attrs.get('parameters', {}).get('maxnreg')
             else:
-                from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+                from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
                 dispatch = kernel_dispatch_for_call(module, nodes[0])
                 if dispatch is not None:
                     maxnreg = dispatch.resolved_parameters.get('maxnreg')

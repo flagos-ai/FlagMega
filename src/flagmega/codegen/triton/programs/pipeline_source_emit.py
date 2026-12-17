@@ -7,8 +7,8 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Mapping
 
-from flagmega.abi.descriptor_resources import DescriptorResources
-from flagmega.abi.function_pool_abi import (
+from flagmega.abi.memory.descriptor_resources import DescriptorResources
+from flagmega.abi.memory.function_pool_abi import (
     OFFSET_TABLE,
     ROW_INDEX,
     bank_row_strides,
@@ -88,7 +88,7 @@ def build_pipeline_source_schedule(
         if pool_function_arguments else ({}, [])
     )
     from flagmega.contracts.codegen import lower_native_program
-    from flagmega.ir.tir.transfer_pipeline_regions import program_host_functions
+    from flagmega.ir.tir.pipeline.transfer_pipeline_regions import program_host_functions
     host_functions = program_host_functions(module)
 
     def build_function(name, in_loop=False, incoming_readiness=None):

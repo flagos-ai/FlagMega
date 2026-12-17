@@ -5,7 +5,6 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.ops.core import (
     OpCostFactors,
     OpDefinition,
@@ -19,8 +18,9 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import PROJECTION_MODES, project_q4_0_numpy
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def _down_attrs(mode):

@@ -216,8 +216,8 @@ def _unify(requirements, left, right):
 
 def validate_storage_alignments(module: IRModule) -> None:
     """An edited view must still satisfy its already-declared consumer ABI."""
-    from flagmega.ir.distributed_type import local_shape
     from flagmega.ir.ops.tir.buffer_subspan import dense_subspan_offset
+    from flagmega.ir.types.distributed_type import local_shape
 
     requirements = storage_alignment_requirements(module)
     for node in module.nodes:

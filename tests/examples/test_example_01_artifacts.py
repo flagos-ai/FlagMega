@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 import flagmega as fm
-from flagmega.ir.printer import text_source
+from flagmega.ir.serde.printer import text_source
 from flagmega.optimize.artifacts import verify_published
 
 REPO = Path(__file__).resolve().parents[2]

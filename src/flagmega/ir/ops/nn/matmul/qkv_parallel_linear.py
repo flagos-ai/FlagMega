@@ -7,10 +7,19 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.core.model import (
+    SBP,
+    DistributedType,
+    DType,
+    IRType,
+    Node,
+    NoneType,
+    TensorType,
+    TupleType,
+    tensor_type,
+)
 from flagmega.ir.formats.quantized import matrix_width
-from flagmega.ir.model import SBP, DistributedType, DType, IRType, Node, NoneType, TensorType, TupleType, tensor_type
-from flagmega.ir.ops._compute_profile import normalize_compute_profile
+from flagmega.ir.ops.compute_profile import normalize_compute_profile
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -19,7 +28,8 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
-from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_none, is_tensor
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 

@@ -21,13 +21,13 @@ from flagmega.importer.numerics.partitioned_projection import (
 )
 from flagmega.importer.numerics.rotary_cache import native_rope_inverse_frequencies
 from flagmega.ir import DType, TupleType, tensor_type, verify_module
-from flagmega.ir.builder import make_node
-from flagmega.ir.constant_recipe import require_constants_open
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import remove_unused_nodes
+from flagmega.ir.core.builder import make_node
+from flagmega.ir.core.model import remove_unused_nodes
 from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.constant_recipe import require_constants_open
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def apply_qwen35_moe_vllm_profile(module):

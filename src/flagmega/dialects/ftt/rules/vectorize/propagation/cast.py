@@ -12,7 +12,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType, get_definition
 from flagmega.ir.ops.tensors.cast import rounding_attrs
 from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.ir.vector_layout import split_vector_lanes
+from flagmega.ir.types.vector_layout import split_vector_lanes
 from flagmega.rules import RewriteResult, RewriteRule
 
 

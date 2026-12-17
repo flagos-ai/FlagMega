@@ -4,7 +4,7 @@
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir import DistributedType, DType
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
 VARIANT = "sm120_two_pass"
 IMPLEMENTATION = TritonImplementation(

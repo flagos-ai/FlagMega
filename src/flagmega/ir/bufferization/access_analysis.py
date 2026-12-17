@@ -9,14 +9,7 @@ from dataclasses import dataclass, replace
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemorySharingScope
 from flagmega.ir.bufferization.call_accesses import CallAccessResolver, physical_identity
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import (
-    SBP,
-    ContiguousSplit,
-    SBPSplit,
-    exclusive_transition_axes,
-)
-from flagmega.ir.memory_effect import (
+from flagmega.ir.core.memory_effect import (
     MemoryAccessDomain,
     MemoryAccessMode,
     MemoryAccessPartitionKind,
@@ -25,12 +18,11 @@ from flagmega.ir.memory_effect import (
     MemoryOwnerAccess,
     expand_memory_effect,
 )
-from flagmega.ir.model import DistributedType, IRModule, RefType, TupleType, logical_type
-from flagmega.ir.tir.execution_kind import (
-    KernelExecutionKind,
-    kernel_execution_kind_for_call,
-)
-from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.ir.core.model import DistributedType, IRModule, RefType, TupleType, logical_type
+from flagmega.ir.tir.execution.execution_kind import KernelExecutionKind, kernel_execution_kind_for_call
+from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import SBP, ContiguousSplit, SBPSplit, exclusive_transition_axes
 
 
 @dataclass(frozen=True)

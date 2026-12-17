@@ -3,10 +3,10 @@
 """Static byte representations for block-scaled FP4 projections."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import TensorType, tensor_type
+from flagmega.ir.core.model import TensorType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 def swap_nibbles(value):

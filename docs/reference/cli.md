@@ -277,25 +277,24 @@ for the selected function.
 ## lint
 
 ```sh
-flagmega lint [--changed-only] [--pack arch|static|style] [--rule RULE] [--json]
+flagmega lint [--changed-only] [--pack arch|taxonomy|static|style] [--rule RULE] [--json]
 ```
 
 Run from a FlagMega source checkout with the `test` extra installed. By default,
-the command runs all nine rules. Repeat `--pack` or `--rule` to select multiple
+the command runs all 16 rules. Repeat `--pack` or `--rule` to select multiple
 checks. `--changed-only` reports findings on staged, unstaged, and untracked
 paths. Cross-file checks still read the full tree.
 
 | Pack | Rules |
 | --- | --- |
 | `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene` |
+| `taxonomy` | `taxonomy/platform-vocab`, `taxonomy/platform-placement`, `taxonomy/no-redundant-affix`, `taxonomy/dtype-vocab`, `taxonomy/max-flat-files`, `taxonomy/file-extension-and-partials`, `taxonomy/transform-verb-prefix` |
 | `static` | `static/jinja-ast`, `static/stubs-and-types`, `static/safety` |
 | `style` | `style/ruff` |
 
-The baseline Ruff profile covers all of `src/flagmega/`. The extended profile
-covers `io/`, `contracts/`, `abi/`, `hosting/`, `lint/`, and git-changed
-Python files under `src/flagmega/`. Pre-existing extended-profile diagnostics
-outside the core packages are pinned by path, diagnostic, and source line text.
-New occurrences fail the gate.
+Ruff checks all of `src/flagmega/` using the profile in `pyproject.toml`.
+The taxonomy pack checks platform and dtype vocabulary, naming and placement,
+package size, source extensions, and Jinja partial references.
 
 The `flagmega.cli/v1` JSON envelope includes the selected rules and findings.
 Each finding has a repository-relative path, line, rule ID, and message.

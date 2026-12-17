@@ -57,14 +57,10 @@ from flagmega.io.file_integrity import (
     write_json_atomic as _write_json_atomic,
 )
 from flagmega.ir import DistributedBufferStorageKind, IRModule, VectorType, verify_buffer_plan, verify_module
-from flagmega.ir.distributed_type import (
-    block_owner_axes,
-    chip_owner_axes,
-    launch_chip_count,
-)
-from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import data_type_to_data
+from flagmega.ir.types.distributed_type import block_owner_axes, chip_owner_axes, launch_chip_count
+from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
 
 RDATA_INDEX_SCHEMA = "flagmega.rdata-index/v4"
 RDATA_INDEX_SCHEMA_V3 = "flagmega.rdata-index/v3"
@@ -96,7 +92,7 @@ def iter_numpy_materialized_constant_assets(*args, **kwargs):
 
 
 def materialize_numpy_recipe(*args, **kwargs):
-    from flagmega.evaluator.numpy_backend import materialize_numpy_recipe as materialize
+    from flagmega.evaluator.backends.numpy_backend import materialize_numpy_recipe as materialize
 
     return materialize(*args, **kwargs)
 
@@ -150,8 +146,8 @@ def _replay_bank_field(checkpoint, buffer, module):
     different permutation of the same elements -- indistinguishable to a check
     that only compares element multisets.
     """
-    from flagmega.evaluator.context import EvaluationContext
-    from flagmega.evaluator.torch_backend import CheckpointWeightResolver
+    from flagmega.evaluator.backends.torch_backend import CheckpointWeightResolver
+    from flagmega.evaluator.core.context import EvaluationContext
     from flagmega.ir.ops.builtin.parameter_bank import ParameterBankValue
 
     group = str(buffer.rdata_group or buffer.source_node or "")
@@ -432,7 +428,7 @@ def _pack_chip_segments(
     coordinates. Other buffers are replicated in each segment; this keeps the
     image ABI valid for mixed replicated and sharded constants.
     """
-    from flagmega.evaluator.numpy_backend import NumpyStorageReader
+    from flagmega.evaluator.backends.numpy_backend import NumpyStorageReader
 
     entries_by_key = {}
     buffer_by_key = {buffer.weight_key: buffer for buffer in buffers}
@@ -617,9 +613,9 @@ class _MaterializationBudget:
 
 
 def _recipe_storage_budget(recipe, buffers, chip_count):
-    from flagmega.ir.distributed_inference import tensor_of
-    from flagmega.ir.model import DistributedType, TensorType, TupleType
+    from flagmega.ir.core.model import DistributedType, TensorType, TupleType
     from flagmega.ir.ops.core import tensor_nbytes
+    from flagmega.ir.types.distributed_inference import tensor_of
     def size(value_type):
         if isinstance(value_type, (TensorType, DistributedType)):
             return tensor_nbytes(tensor_of(value_type)) or 0
@@ -1250,7 +1246,7 @@ def _checkpoint_storage_key(module: IRModule, output: str) -> str | None:
     visited: set[str] = set()
     while current.id not in visited:
         visited.add(current.id)
-        from flagmega.ir.op_fusion import has_ops
+        from flagmega.ir.fusion.op_fusion import has_ops
         if has_ops(current.attrs):
             return None
         if current.op == "builtin.weight":

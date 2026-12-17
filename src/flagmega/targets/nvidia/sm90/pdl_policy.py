@@ -4,15 +4,15 @@
 
 from dataclasses import replace
 
-from flagmega.passes.auto_distributed.independent_task_domain import lower_ordinary_decode
+from flagmega.passes.distributed.search.independent_task_domain import lower_ordinary_decode
 from flagmega.targets.ftt.triton_policies import FttExecutionDomainPolicy
 
 
 def supports_sm90_pdl_ordinary_decode(module, target) -> bool:
     """Select single-device, batch-one BF16 decode for Hopper PDL."""
-    from flagmega.ir.model import DType, TensorType, logical_type
-    from flagmega.ir.paged_attention_layout import ordinary_paged_attention_supported
-    from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+    from flagmega.ir.core.model import DType, TensorType, logical_type
+    from flagmega.ir.schemas.paged_attention_layout import ordinary_paged_attention_supported
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
     metadata = module.metadata
     placements = getattr(getattr(target, "options", None), "placements", ())

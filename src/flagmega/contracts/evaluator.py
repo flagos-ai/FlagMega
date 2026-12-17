@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from flagmega.ir.model import Node
+    from flagmega.ir.core.model import Node
 
 OpEvalFn = Callable[["Node", Sequence[Any], Any], Any]
 

@@ -9,9 +9,7 @@ A credit means that the prefetch was issued; it does not promise L2 residency.
 from dataclasses import replace
 
 from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import PersistentRowLaunchRecipe
-from flagmega.abi.residency_contracts import (
-    MULTIROW_ABI as MULTIROW_ABI,
-)
+from flagmega.abi.memory.residency_contracts import MULTIROW_ABI as MULTIROW_ABI
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import pipeline as prior
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.errors import CodegenError

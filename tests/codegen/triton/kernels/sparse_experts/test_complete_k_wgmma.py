@@ -47,7 +47,7 @@ def compile_complete(graph, mesh, task_n, stages=1, warps=8):
 
 @pytest.fixture(scope="module")
 def complete_raw():
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
 
     mesh = fm.Placement((4, 8, 16), "cyx", "cbb")
     module = compile_complete(stage_graph(placement=mesh, packed=True, readonly=True, rows=2048, reduction=512), mesh,
@@ -98,7 +98,7 @@ def test_complete_k_peer_output_retains_chip_route_row_and_lanes(complete_raw, c
 @pytest.mark.parametrize("chip", [0, 3])
 def test_complete_k_internal_output_substitutes_full_owner_coordinates(chip):
     import torch
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
     from flagmega.codegen.triton.renderers.moe.gate_up import sparse_experts_gate_up_call
 
     mesh = fm.Placement((4, 8, 16), "cyx", "cbb")
@@ -185,7 +185,7 @@ def test_complete_k_retains_mma_accumulator_through_k_loop(tmp_path, task_n, war
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 
     mesh = fm.Placement((8, 16), "yx", "bb")
     graph = stage_graph(placement=mesh, readonly=True, rows=512, reduction=4096)
@@ -250,7 +250,7 @@ def test_complete_k_matches_ordered_cooperative_bytes(tmp_path, task_n, stages, 
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 
     # Both implementations execute on an explicit physical mesh. The small
     # tail case retains one CTA and all 72 rows.

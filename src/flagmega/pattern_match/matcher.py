@@ -8,7 +8,7 @@ import weakref
 from dataclasses import dataclass, field
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import IRModule, Node
+from flagmega.ir.core.model import IRModule, Node
 from flagmega.pattern_match.call_pattern import CallPattern
 from flagmega.pattern_match.op_pattern import OpPattern
 from flagmega.pattern_match.options import MatchOptions

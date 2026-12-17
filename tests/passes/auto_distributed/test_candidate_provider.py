@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.auto_distributed import DistributedCandidateContext
-from flagmega.passes.auto_distributed.providers import (
+from flagmega.passes.distributed import DistributedCandidateContext
+from flagmega.passes.distributed.providers.registry import (
     GdnConvolutionCandidateProvider,
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,

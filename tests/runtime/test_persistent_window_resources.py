@@ -9,9 +9,9 @@ import torch
 import pytest
 
 import triton.experimental.tle.language as tle
-import flagmega.runtime.module as runtime_module
-from flagmega.runtime.module import GeneratedTirCallGraphModule
-from flagmega.ir.persistent_window import plan_window_resources, validate_window_resources
+import flagmega.runtime.core.module as runtime_module
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
+from flagmega.ir.schemas.persistent_window import plan_window_resources, validate_window_resources
 from flagmega.errors import IRVerificationError
 
 

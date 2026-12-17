@@ -8,8 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType, TupleType
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType, TupleType
 from flagmega.ir.ops.core import (
     CostKind,
     OpCost,
@@ -21,14 +20,11 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.norm._norm import (
-    norm_stats_value,
-    normalize_axis,
-    unpack_default_vector,
-)
+from flagmega.ir.ops.nn.norm.norm_common import norm_stats_value, normalize_axis, unpack_default_vector
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.partial_materialization import can_materialize_sum_partial as can_materialize_sum_partial
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.schemas.partial_materialization import can_materialize_sum_partial as can_materialize_sum_partial
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(
@@ -162,7 +158,7 @@ def _typed_node(node_id: str, value_type: IRType) -> Node:
 
 
 def _local_cost_tensor(value: IRType) -> TensorType:
-    from flagmega.ir.distributed_type import local_tensor_type
+    from flagmega.ir.types.distributed_type import local_tensor_type
 
     return local_tensor_type(value) if isinstance(value, DistributedType) else tensor_of(value)
 

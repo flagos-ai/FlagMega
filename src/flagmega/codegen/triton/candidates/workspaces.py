@@ -15,8 +15,8 @@ from flagmega.ir import (
     local_tensor_type,
     tensor_type,
 )
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def attach_workspace_requirements(
@@ -200,7 +200,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
 
 def _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace):
     if family == "paged_attention_split" and variant == "ordinary_split_kv":
-        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 
         query = tensor_of(module.node_map[node.inputs[0]].type)
         config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)

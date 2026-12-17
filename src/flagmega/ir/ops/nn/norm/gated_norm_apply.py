@@ -17,9 +17,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -30,13 +28,11 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.norm._norm import (
-    is_float_dtype,
-    normalize_axis,
-    stats_tensor_type,
-)
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.ops.nn.norm.norm_common import is_float_dtype, normalize_axis, stats_tensor_type
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast, SBPPartial
+from flagmega.ir.types.type_pattern import is_tensor
 
 _ACTIVATIONS = frozenset({"sigmoid", "silu", "swish"})
 
@@ -230,7 +226,7 @@ def _require_suffix_parameter(value: TensorType, parameter: TensorType, axis: in
 
 
 def _local_cost_tensor(value: IRType) -> TensorType:
-    from flagmega.ir.distributed_type import local_tensor_type
+    from flagmega.ir.types.distributed_type import local_tensor_type
 
     return local_tensor_type(value) if isinstance(value, DistributedType) else tensor_of(value)
 

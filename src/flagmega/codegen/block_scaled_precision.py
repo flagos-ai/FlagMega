@@ -3,7 +3,7 @@
 """Target support for block-scaled numerical profiles."""
 
 from flagmega.ir.formats.block_scaled import Q8_1_RNE, is_reciprocal_fp8_quantization
-from flagmega.ir.ops._compute_profile import compute_profile_supports_target
+from flagmega.ir.ops.compute_profile import compute_profile_supports_target
 
 
 def block_scaled_precision_supports_target(attrs, platform, architecture):

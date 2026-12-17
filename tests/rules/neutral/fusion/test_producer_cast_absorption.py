@@ -9,8 +9,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.codegen.triton.layout.fusion import fusion_rules
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator, PagedAttentionStateConfig, create_paged_attention_state
-from flagmega.passes.rewriter import DataflowPass
-from flagmega.passes.functions.post_boundary_pack import post_function_boundary_pack_propagation
+from flagmega.passes.core.rewriter import DataflowPass
+from flagmega.passes.functions.propagate_post_boundary_pack import post_function_boundary_pack_propagation
 from flagmega.targets import NvidiaSm90Target
 
 

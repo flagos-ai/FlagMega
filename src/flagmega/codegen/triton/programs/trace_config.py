@@ -9,17 +9,9 @@ from collections.abc import Mapping
 from copy import deepcopy
 from math import prod
 
-from flagmega.abi.trace_schema import (
-    CENSUS_LAYER_ARGUMENT,
-    CENSUS_SCHEMA,
-    LAYER_ARGUMENT,
-)
-from flagmega.abi.trace_schema import (
-    TRITON_TRACE_SCHEMA as SCHEMA,
-)
-from flagmega.abi.trace_schema import (
-    validate_triton_trace_option as validate_option,
-)
+from flagmega.abi.diagnostics.trace_schema import CENSUS_LAYER_ARGUMENT, CENSUS_SCHEMA, LAYER_ARGUMENT
+from flagmega.abi.diagnostics.trace_schema import TRITON_TRACE_SCHEMA as SCHEMA
+from flagmega.abi.diagnostics.trace_schema import validate_triton_trace_option as validate_option
 from flagmega.errors import CodegenError
 
 
@@ -41,9 +33,9 @@ class _ExecutionDomains:
         self.entries = {}
 
     def _invocation_context(self, function, role, descriptor, coordinates):
+        from flagmega.abi.memory.function_pool_abi import constant_binding_value as _constant
         from flagmega.codegen.triton.layout.physical_access import emit_scalar_immediate
-        from flagmega.codegen.triton.programs.function_programs import _constant
-        from flagmega.ir.tir.execution import execution_calls_of
+        from flagmega.ir.tir.execution.execution import execution_calls_of
 
         context = {'root': self.module.entry, 'function': function,
                    'chip_node_coordinates': coordinates, 'invocations': []}
@@ -198,7 +190,7 @@ class _ExecutionDomains:
         actuals = {name: name for name in signature}
         definitions = [d for d in descriptor['device_functions'] if d['function'] == function]
         if definitions and definitions[0].get('function_pool_abi') is not None:
-            from flagmega.abi.function_pool_abi import (
+            from flagmega.abi.memory.function_pool_abi import (
                 OFFSET_TABLE,
                 bank_row_strides,
                 function_pool_aliases,
@@ -524,8 +516,8 @@ class CensusPlan:
             self.calls[(function, identity)] = call
 
     def _prove_invocations(self, module):
-        from flagmega.codegen.triton.programs.function_programs import _constant
-        from flagmega.ir.tir.execution import execution_calls_of
+        from flagmega.abi.memory.function_pool_abi import constant_binding_value as _constant
+        from flagmega.ir.tir.execution.execution import execution_calls_of
 
         invocations = {}
         for function in self.layers:

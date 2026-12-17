@@ -12,16 +12,16 @@ from typing import Any
 from flagmega.ir.bufferization.alias import AliasInfo, AliasKind
 from flagmega.ir.bufferization.mem_span import MemSpan
 from flagmega.ir.bufferization.physical_buffer import PhysicalAllocation, PhysicalBuffer
-from flagmega.ir.dim_expr import DimensionLike
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import (
+from flagmega.ir.core.model import DistributedType, type_from_data
+from flagmega.ir.types import DataType, data_type_from_data, data_type_to_data
+from flagmega.ir.types.dim_expr import DimensionLike
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import (
     block_owner_count,
     is_component_shard_subview,
     local_shape,
     placement_owner_count,
 )
-from flagmega.ir.model import DistributedType, type_from_data
-from flagmega.ir.types import DataType, data_type_from_data, data_type_to_data
 
 
 @dataclass(frozen=True)

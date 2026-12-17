@@ -5,11 +5,11 @@
 from types import SimpleNamespace
 
 import pytest
-from flagmega.runtime import call_graph_runtime
-from flagmega.runtime.backends import triton_runtime
-from flagmega.runtime import module as runtime_module
-from flagmega.runtime import tensor_descriptor
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.programs import call_graph_runtime
+from flagmega.runtime.backends.triton import runtime as triton_runtime
+from flagmega.runtime.core import module as runtime_module
+from flagmega.runtime.entries import tensor_descriptor
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
 

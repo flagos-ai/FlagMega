@@ -113,7 +113,7 @@ def classify_module(module_name: str) -> tuple[str, str]:
     if top == "runtime":
         return "L5", top
     if top in {"hosting", "serving", "analyze", "optimize", "lint"} or rel in {
-        "__init__", "__main__", "compiler", "cli", "options", "model_metadata",
+        "__init__", "__main__", "compiler", "cli", "options",
     }:
         return "L6", top
     raise AssertionError(f"Unclassified flagmega module: {module_name!r}")
@@ -190,7 +190,7 @@ def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str
             and _dialect_root(source.split(".")[1:])[0] == _dialect_root(target.split(".")[1:])[0]):
         return None
     # FTT packing is a dialect integration using the function-pass API.
-    if (source == "flagmega.dialects.ftt.rules.packing"
+    if (source == "flagmega.dialects.ftt.rules.promote_packing"
             and (target == "flagmega.passes.functions" or target.startswith("flagmega.passes.functions."))):
         return None
 

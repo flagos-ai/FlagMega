@@ -4,27 +4,13 @@
 from hashlib import sha256
 from pathlib import Path
 
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN as _MLP_DOWN,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW,
-)
-from flagmega.abi.residency_contracts import (
-    MLP_DOWN_VARIANTS as VARIANTS,
-)
+from flagmega.abi.memory.residency_contracts import MLP_DOWN as _MLP_DOWN
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW
+from flagmega.abi.memory.residency_contracts import MLP_DOWN_VARIANTS as VARIANTS
 from flagmega.codegen.triton.implementation import TritonImplementation
 
 DOWN = _MLP_DOWN
@@ -33,7 +19,7 @@ DOWN_MULTIROW = _MLP_DOWN_MULTIROW
 PREPARE = _MLP_DOWN_PREPARE
 PREPARE_MULTIROW = _MLP_DOWN_PREPARE_MULTIROW
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 SUPPORTED_MULTIROW = (2, 3, 4, 5, 6)
 N, K = 5120, 17408

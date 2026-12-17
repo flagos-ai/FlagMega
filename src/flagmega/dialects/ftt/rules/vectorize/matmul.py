@@ -13,7 +13,7 @@ from flagmega.dialects.ftt.rules.vectorize.utility import (
 )
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
 from flagmega.ir.ops.math.vectorized_matmul import VectorizedMatMul
-from flagmega.ir.vector_layout import split_vector_lanes
+from flagmega.ir.types.vector_layout import split_vector_lanes
 from flagmega.rules import RewriteResult
 
 

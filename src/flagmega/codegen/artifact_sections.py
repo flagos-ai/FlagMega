@@ -2,14 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Section identities shared by packaged code generators."""
 
-from flagmega.abi.program_contracts import (
-    PROGRAM_SOURCE_KIND,
-    program_source_records,
-    program_source_section_name,
-)
-from flagmega.abi.program_contracts import (
-    verify_program_source_sections as verify_program_source_sections,
-)
+from flagmega.abi.programs.contracts import PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name
+from flagmega.abi.programs.contracts import verify_program_source_sections as verify_program_source_sections
 from flagmega.contracts.codegen import ArtifactSectionSpec
 
 

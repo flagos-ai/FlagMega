@@ -193,7 +193,7 @@ def _verify_warp_row_program_options(options, launch, calls, call):
             raise CodegenError("warp_row_m_v1 ordinary launch recipe mismatch.")
     if calls[0].get("variant") == "warp_row_v1":
         from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import JIT_MODULE, PTX_OPTIONS
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         call = calls[0]
         c = call["constexprs"]
@@ -246,7 +246,7 @@ def _verify_warp_row_program_options(options, launch, calls, call):
             MULTIROW_CONFIG,
             task_mapping,
         )
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         call = calls[0]
         c = call["constexprs"]
@@ -293,7 +293,7 @@ def _verify_native_row_program_options(calls, launch, expected_keys, call, optio
             V2_STATIC_SHARED_BYTES,
             v2_parameters,
         )
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         params = v2_parameters(calls[0]["family"])
         mapping = TaskLaunchRecipe(5120, 1, "ordinary")

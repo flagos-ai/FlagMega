@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from flagmega.ir.model import Node
-from flagmega.ir.type_pattern import TypePattern
+from flagmega.ir.core.model import Node
+from flagmega.ir.types.type_pattern import TypePattern
 
 
 class Pattern:

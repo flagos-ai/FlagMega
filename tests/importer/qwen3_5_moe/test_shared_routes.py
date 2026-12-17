@@ -5,7 +5,7 @@ import pytest
 
 from flagmega.importer import import_model
 from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
-from flagmega.passes.target_independent import decompose_complex_ops
+from flagmega.passes.core.target_independent import decompose_complex_ops
 from tests.importer.qwen3_5_moe.helpers import checkpoint, configuration
 
 

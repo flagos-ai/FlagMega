@@ -53,7 +53,7 @@ class EGraphSession:
         self.last_extraction: ExtractionResult | None = None
 
     def construct(self, module: IRModule) -> None:
-        from flagmega.ir.constant_recipe import require_constants_open
+        from flagmega.ir.schemas.constant_recipe import require_constants_open
 
         require_constants_open(module, context="EGraphConstructPass")
         self.module = verify_module(module)

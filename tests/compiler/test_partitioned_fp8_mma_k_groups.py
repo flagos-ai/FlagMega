@@ -9,7 +9,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
 from flagmega.codegen.triton.tir_package import describe_tir_package, render_tir_package
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.targets import NvidiaSm90Target
 from tests.compiler.test_dynamic_partitioned_fp8_linear import (
     dynamic_fp8_projection_graph,

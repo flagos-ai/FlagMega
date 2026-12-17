@@ -5,9 +5,9 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.abi.residency_contracts import SM120_MAX_SHARED_MEMORY_BYTES
+from flagmega.abi.memory.residency_contracts import SM120_MAX_SHARED_MEMORY_BYTES
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 from flagmega.runtime.hal.base import BaseDeviceHal
 from flagmega.runtime.hal.nvidia import residency as nvidia_residency
 
@@ -79,7 +79,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
         from flagmega.abi.formats.iq4_xs_q8_1 import warp_row
         warp_row_calls = {call["call"]: call for call in planned_calls
                           if call.get("variant") in warp_row.VARIANTS}
-        from flagmega.abi.residency_contracts import MLP_DOWN_ALL_VARIANTS
+        from flagmega.abi.memory.residency_contracts import MLP_DOWN_ALL_VARIANTS
         down_calls = {call["call"] for call in planned_calls if call.get("variant") in MLP_DOWN_ALL_VARIANTS}
         return v2_calls, wpr_calls, warp_row_calls, down_calls
 
@@ -109,8 +109,8 @@ class NvidiaDeviceHal(BaseDeviceHal):
             call = warp_row_calls[name]
             if dispatch is None or dispatch.microkernel.variant != call["variant"]:
                 raise ArtifactError("Missing typed warp-row Q8 call.")
-            from flagmega.ir.distributed_inference import tensor_of
-            from flagmega.ir.launch_recipe import TaskLaunchRecipe
+            from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+            from flagmega.ir.types.distributed_inference import tensor_of
 
             node = module.node_map[name]
             rows = tensor_of(module.node_map[node.inputs[0]].type).shape[0].fixed_value
@@ -130,7 +130,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
                 expected["ptx_options"].removeprefix("--minnctapersm=")))
         wpr_entries = wpr_calls.keys() & set(spec.get("calls", ()))
         if wpr_entries:
-            from flagmega.ir.distributed_inference import tensor_of
+            from flagmega.ir.types.distributed_inference import tensor_of
 
             name = next(iter(wpr_entries))
             call = wpr_calls[name]

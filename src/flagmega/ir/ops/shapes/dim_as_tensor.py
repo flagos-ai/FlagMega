@@ -14,9 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.dim_expr import Dimension
-from flagmega.ir.logical_expr import LogicalExpr
-from flagmega.ir.model import DType, IRModule, IRType, Node, TensorType
+from flagmega.ir.core.model import DType, IRModule, IRType, Node, TensorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -24,6 +22,8 @@ from flagmega.ir.ops.core import (
     attribute_parameter,
     op_definition,
 )
+from flagmega.ir.types.dim_expr import Dimension
+from flagmega.ir.types.logical_expr import LogicalExpr
 
 
 @op_definition(

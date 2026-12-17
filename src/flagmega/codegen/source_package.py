@@ -9,23 +9,23 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from math import prod
 
-from flagmega.abi.counter_lifetime import (
-    call_writes_published_before_next_statement,
-    counter_call_is_grid_fenced,
-)
-from flagmega.abi.descriptor_resources import DescriptorResources
-from flagmega.abi.dim_format import emit_triton_scalar_type
-from flagmega.abi.package_descriptor import ExecutionPackageDescriptor
-from flagmega.abi.package_plan import plain_package_value
-from flagmega.abi.prefetch import PREFETCH_PROGRESS_SLOTS
-from flagmega.abi.runtime_binding import (
+from flagmega.abi.diagnostics.trace_schema import LAYER_ARGUMENT
+from flagmega.abi.memory.descriptor_resources import DescriptorResources
+from flagmega.abi.package.dim_format import emit_triton_scalar_type
+from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor
+from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.package.runtime_binding import (
     DEVICE_CONTEXT_ABI,
     DEVICE_CONTEXT_ARGUMENTS,
     DEVICE_CONTEXT_HANDLES,
     DEVICE_CONTEXT_MODE,
 )
-from flagmega.abi.schedule import memory_barriers_for_function
-from flagmega.abi.trace_schema import LAYER_ARGUMENT
+from flagmega.abi.programs.counter_lifetime import (
+    call_writes_published_before_next_statement,
+    counter_call_is_grid_fenced,
+)
+from flagmega.abi.programs.prefetch import PREFETCH_PROGRESS_SLOTS
+from flagmega.abi.programs.schedule import memory_barriers_for_function
 from flagmega.codegen.block_scaled_precision import block_scaled_precision_supports_target
 from flagmega.contracts.codegen import load_source_package_services
 from flagmega.errors import CodegenError
@@ -260,7 +260,7 @@ def project_source_package(
         trace_plan.finish(descriptor)
     descriptor.update(services.describe_kernel_programs(module, package_plan, descriptor))
     if "persistent_window_resources" in module.metadata:
-        from flagmega.ir.persistent_window import plan_window_resources
+        from flagmega.ir.schemas.persistent_window import plan_window_resources
 
         descriptor["persistent_window_resources"] = plan_window_resources(
             module.metadata["persistent_window_resources"],

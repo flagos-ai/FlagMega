@@ -4,7 +4,7 @@
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, tensor_of
+from flagmega.ir.core.model import DistributedType, DType, TupleType, tensor_type
 from flagmega.ir.formats.iq4_xs_q8_1 import ABI as ABI
 from flagmega.ir.formats.iq4_xs_q8_1 import INTERFACE as INTERFACE
 from flagmega.ir.formats.iq4_xs_q8_1 import NUM as NUM
@@ -12,9 +12,9 @@ from flagmega.ir.formats.iq4_xs_q8_1 import NUMERICAL_PROFILE
 from flagmega.ir.formats.iq4_xs_q8_1 import OPS as OPS
 from flagmega.ir.formats.iq4_xs_q8_1 import PLAN as PLAN
 from flagmega.ir.formats.iq4_xs_q8_1 import SCHEMA as SCHEMA
-from flagmega.ir.model import DistributedType, DType, TupleType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, tensor_of
 
 
 class Q8Contract(OpDefinition):

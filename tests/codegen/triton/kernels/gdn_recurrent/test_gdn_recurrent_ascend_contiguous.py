@@ -7,7 +7,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.cli import main
-from tests.gdn.recurrent_helpers import recurrent_case
+from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case
 
 
 @pytest.mark.parametrize("tokens", [1, 3])

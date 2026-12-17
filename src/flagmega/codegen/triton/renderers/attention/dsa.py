@@ -57,8 +57,8 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
     cache_dim = cache_shape[-1] * cache_lanes
     if query_dim != cache_dim:
         raise CodegenError("DSA paged attention query/cache scalar dimensions disagree.")
-    from flagmega.ir.distributed_type import SBPSplit
     from flagmega.ir.ops.nn.attention.dsa_paged_attention import _validate_head_distribution
+    from flagmega.ir.types.distributed_type import SBPSplit
     query_type, result_type = _tensor_type(query["abi"]), _tensor_type(result["abi"])
     try:
         _validate_head_distribution(query_type, _tensor_type(topk["abi"]), attrs)

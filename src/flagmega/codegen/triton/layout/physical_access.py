@@ -15,7 +15,7 @@ import operator
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from flagmega.abi.dim_format import _TRITON_SCALAR_TYPES, emit_triton_scalar_type
+from flagmega.abi.package.dim_format import _TRITON_SCALAR_TYPES, emit_triton_scalar_type
 from flagmega.errors import CodegenError
 
 _INTEGER_OPERATORS = {

@@ -3,15 +3,15 @@
 """Two packed projections sharing one activation row."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.model import SBP, DistributedType
+from flagmega.ir.core.model import SBP, DistributedType
 from flagmega.ir.ops.core import OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import project_iq4_xs_q8_1_numpy
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 PROJECTION_MODES = {
     "IQ4_XS": (256, ("ggml_q8_1_fp32",)),

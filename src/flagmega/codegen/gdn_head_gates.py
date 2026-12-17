@@ -5,7 +5,7 @@ import ast
 from itertools import product
 from math import prod
 
-from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.package.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, SBPBroadCast, SBPSplit, type_from_data
 

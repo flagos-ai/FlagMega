@@ -11,7 +11,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.codegen.triton.tir_package import describe_tir_package
 from flagmega.compiler import Compiler
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from tests.ir.ops.nn.test_partitioned_block_scaled_linear import Graph
 from tests.devices import is_nvidia_sm90
 
@@ -165,7 +165,7 @@ def test_gpu_dynamic_fp8_preserves_original_mma_parts_tails_and_graph(tmp_path, 
     import torch
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
     from flagmega.targets import NvidiaSm90Target
     if not is_nvidia_sm90():
         pytest.skip('requires SM90')

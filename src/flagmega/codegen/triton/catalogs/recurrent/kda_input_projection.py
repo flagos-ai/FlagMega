@@ -7,9 +7,9 @@ from dataclasses import replace
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import align_shared_workspaces
 from flagmega.ir import tensor_type
-from flagmega.ir.tir.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
-from flagmega.ir.tir.transfer_pipeline_channel import TIRTransferPipelineChannel
-from flagmega.ir.tir.transfer_pipeline_contract import TIRTransferPipelineContract
+from flagmega.ir.tir.memory.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
+from flagmega.ir.tir.pipeline.transfer_pipeline_channel import TIRTransferPipelineChannel
+from flagmega.ir.tir.pipeline.transfer_pipeline_contract import TIRTransferPipelineContract
 
 
 def kda_input_projection_implementations():
@@ -54,7 +54,7 @@ class KdaInputProjectionCandidateProvider:
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
         from flagmega.errors import CodegenError
-        from flagmega.ir.distributed_inference import tensor_of
+        from flagmega.ir.types.distributed_inference import tensor_of
 
         if (getattr(context.target, "codegen_platform", None) != "nvidia"
                 or getattr(context.target, "codegen_architecture", None) != "sm90"):

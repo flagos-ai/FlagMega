@@ -20,9 +20,9 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
-from flagmega.ir.region import is_region
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.core.region import is_region
+from flagmega.ir.schemas.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
 
 
 def absorb_bank_parameter_transforms(module: IRModule) -> IRModule:

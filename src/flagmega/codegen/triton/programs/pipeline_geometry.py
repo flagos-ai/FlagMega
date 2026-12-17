@@ -4,8 +4,8 @@
 
 from math import gcd
 
-from flagmega.abi.prefetch import PREFETCH_PROGRESS_SLOTS as PREFETCH_PROGRESS_SLOTS
-from flagmega.abi.prefetch import PrefetchSlot as PrefetchSlot
+from flagmega.abi.programs.prefetch import PREFETCH_PROGRESS_SLOTS as PREFETCH_PROGRESS_SLOTS
+from flagmega.abi.programs.prefetch import PrefetchSlot as PrefetchSlot
 
 
 def phase_alignment(row_stride_bytes: int) -> dict[str, int]:

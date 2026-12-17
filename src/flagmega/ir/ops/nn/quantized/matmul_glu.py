@@ -5,13 +5,12 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.core.model import SBP, DistributedType, IRType, Node, tensor_type
 from flagmega.ir.formats.block_scaled import (
     normalize_glu_activation_quantization,
     verify_block_scaled_precision_inputs,
 )
 from flagmega.ir.formats.quantized import matrix_width, verify_native_scale_type
-from flagmega.ir.model import SBP, DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -20,9 +19,10 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition(
@@ -77,7 +77,7 @@ class MatMulGlu(OpDefinition):
                 result[name] is not None for name in ("gate_clamp_max", "up_clamp")):
             raise IRSchemaError("Native MatMulGlu does not support clamp attributes.")
         result.update(normalize_glu_activation_quantization(attributes, "MatMulGlu"))
-        from flagmega.ir.ops._compute_profile import normalize_compute_profile
+        from flagmega.ir.ops.compute_profile import normalize_compute_profile
         profile = normalize_compute_profile(attributes, "MatMulGlu", key="native_compute_profile",
                                             default="f32", supported=())
         result.update(profile)

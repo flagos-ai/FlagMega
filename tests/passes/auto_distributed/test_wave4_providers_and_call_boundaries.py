@@ -8,14 +8,17 @@ import pytest
 from flagmega import ir as fm
 from flagmega.contracts.target import ModuleProfile
 from flagmega.errors import IRVerificationError
-from flagmega.passes.auto_distributed import (
-    AutoDistributedPass, DistributedCandidateContext, DistributedCandidateProviderRegistry, build_search_graph,
+from flagmega.passes.distributed import (
+    AutoDistributedPass,
+    DistributedCandidateContext,
+    DistributedCandidateProviderRegistry,
+    build_search_graph,
     solve_search_graph,
 )
-from flagmega.passes.auto_distributed.call_boundaries import call_output_boundary_id
-from flagmega.passes.auto_distributed.inference_providers import TypeInferenceCandidateProvider
-from flagmega.passes.auto_distributed.materializer import DistributedMaterializer
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.distributed.materialize.call_boundaries import call_output_boundary_id
+from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
+from flagmega.passes.distributed.materialize.materializer import DistributedMaterializer
+from flagmega.rules.neutral.helpers.utility import make_node
 from flagmega.targets import NvidiaSm90Target, NvidiaSm120Target
 
 

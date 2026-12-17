@@ -8,11 +8,7 @@ from collections.abc import Mapping, Sequence
 from itertools import product
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_type import (
-    local_shape,
-)
-from flagmega.ir.local_shard import local_shard_descriptor
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -20,7 +16,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import is_distributed
+from flagmega.ir.types.distributed_type import local_shape
+from flagmega.ir.types.local_shard import local_shard_descriptor
+from flagmega.ir.types.type_pattern import is_distributed
 
 
 @op_definition(

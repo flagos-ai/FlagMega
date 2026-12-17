@@ -14,8 +14,8 @@ from flagmega.ir import (
     IRModule,
     Node,
 )
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.passes.auto_distributed.realization import (
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.passes.distributed.materialize.realization import (
     DistributedReshardRealization,
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,

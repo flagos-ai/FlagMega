@@ -20,8 +20,8 @@ from flagmega.optimize.generalization_gate import (
     FROZEN_WIRE_SCHEMA_LITERALS,
     scan_source_hygiene,
 )
-from flagmega.runtime.prepared import ResourceContract
-from flagmega.runtime.program_dag import ProgramDAG
+from flagmega.runtime.core.prepared import ResourceContract
+from flagmega.runtime.programs.program_dag import ProgramDAG
 
 
 def _artifact_cli(*args):
@@ -35,7 +35,7 @@ def _artifact_cli(*args):
 @pytest.fixture
 def host_staged_artifact(tmp_path):
     pytest.importorskip("gguf")
-    from tests.qwen4.gguf_fixture import build_split_checkpoint
+    from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 
     source = tmp_path / "source_ckpt"
     source.mkdir()
@@ -67,9 +67,9 @@ def test_generic_host_staging_packages_sharded_bfloat16_rows(tmp_path):
     safetensors = pytest.importorskip("safetensors.torch")
     from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
     from flagmega.artifacts.manifest import section_map
-    from flagmega.importer.checkpoint import DirectoryCheckpoint
+    from flagmega.importer.core.checkpoint import DirectoryCheckpoint
     from flagmega.ir import tensor_type
-    from flagmega.runtime.host_staging import ArtifactHostLookupTable
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
 
     source = tmp_path / "source_ckpt"
     source.mkdir()
@@ -230,8 +230,8 @@ def test_p2_source_hygiene_and_zero_runtime_importer_imports():
     repo = Path(__file__).resolve().parents[2]
     runtime = repo / "src/flagmega/runtime"
     regression_paths = {
-        "src/flagmega/ir/verify.py", "src/flagmega/runtime/module.py", "src/flagmega/runtime/qwen4.py",
-        "src/flagmega/runtime/host_staging.py", "src/flagmega/runtime/program_dag.py",
+        "src/flagmega/ir/core/verify.py", "src/flagmega/runtime/core/module.py", "src/flagmega/runtime/qwen4.py",
+        "src/flagmega/runtime/memory/host_staging.py", "src/flagmega/runtime/programs/program_dag.py",
     }
     assert not regression_paths & (FROZEN_WIRE_SCHEMA_LITERALS.keys() | FROZEN_VARIANT_TEMPLATE_PATHS)
     assert not (runtime / "qwen4.py").exists()
@@ -249,8 +249,8 @@ def test_p2_source_hygiene_and_zero_runtime_importer_imports():
 
 def test_host_staged_decode_rejects_missing_descriptor():
     from flagmega.errors import ArtifactError
-    from flagmega.runtime.host_staging import HostStagedDecodeEntry
-    from flagmega.runtime.lifecycle import RuntimeState
+    from flagmega.runtime.memory.host_staging import HostStagedDecodeEntry
+    from flagmega.runtime.core.lifecycle import RuntimeState
 
     runtime = SimpleNamespace(runtime_state=RuntimeState.CREATED, manifest={})
     with pytest.raises(ArtifactError, match="requires a host staging descriptor"):

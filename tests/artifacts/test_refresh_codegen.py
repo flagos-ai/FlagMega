@@ -152,7 +152,7 @@ def test_kernel_refresh_rejects_an_edit_to_the_buffer_signature(tmp_path):
 
 
 def test_package_abi_is_required_and_verified(tmp_path):
-    from flagmega.abi.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
+    from flagmega.abi.package.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
 
     root = artifact(tmp_path)
     manifest, module = load_artifact(root)

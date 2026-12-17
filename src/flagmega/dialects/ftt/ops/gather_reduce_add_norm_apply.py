@@ -8,10 +8,8 @@ from collections.abc import Mapping, Sequence
 
 from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import ReduceOp, SBPBroadCast
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, IRType, Node, TupleType
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, IRType, Node, TupleType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -21,7 +19,8 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.norm._norm import (
+from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.norm_common import (
     norm_apply_value,
     norm_stats_value,
     normalize_axis,
@@ -29,8 +28,9 @@ from flagmega.ir.ops.nn.norm._norm import (
     stats_tensor_type,
     unpack_default_vector,
 )
-from flagmega.ir.ops.nn.norm.norm_apply import NormApply
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import ReduceOp, SBPBroadCast
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(

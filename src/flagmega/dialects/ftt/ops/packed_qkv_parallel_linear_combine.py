@@ -9,8 +9,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.model import DistributedType, IRType, Node, TupleType
+from flagmega.ir.core.model import DistributedType, IRType, Node, TupleType
 from flagmega.ir.ops.core import (
     CostKind,
     OpCost,
@@ -21,13 +20,10 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.partial_materialization import (
-    can_materialize_packed_qkv as can_materialize_packed_qkv,
-)
-from flagmega.ir.partial_materialization import (
-    can_materialize_qkv_field as can_materialize_qkv_field,
-)
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.schemas.partial_materialization import can_materialize_packed_qkv as can_materialize_packed_qkv
+from flagmega.ir.schemas.partial_materialization import can_materialize_qkv_field as can_materialize_qkv_field
+from flagmega.ir.types.distributed_type import local_tensor_type
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition(

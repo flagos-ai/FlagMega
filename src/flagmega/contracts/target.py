@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from flagmega.contracts.pass_api import PipelinePassRegistryProtocol
-from flagmega.ir.distributed_type import Placement
-from flagmega.ir.model import IRModule, Node, SelectionPoint, canonical_attributes
+from flagmega.ir.core.model import IRModule, Node, SelectionPoint, canonical_attributes
+from flagmega.ir.types.distributed_type import Placement
 
 
 class TargetCapability(Protocol):

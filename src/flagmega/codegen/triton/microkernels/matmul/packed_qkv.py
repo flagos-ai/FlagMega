@@ -16,11 +16,7 @@ from flagmega.ir import (
     VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_type import (
-    is_fully_sharded_across_placement,
-    local_shape,
-    placement_owner_count,
-)
+from flagmega.ir.types.distributed_type import is_fully_sharded_across_placement, local_shape, placement_owner_count
 
 
 class PackedQKVMicroKernelProvider:

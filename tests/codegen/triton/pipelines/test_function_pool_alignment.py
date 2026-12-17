@@ -5,7 +5,12 @@ import ast
 from types import SimpleNamespace
 
 import pytest
-from flagmega.abi.function_pool_abi import bank_row_strides, function_pool_aliases, function_pool_actuals, plan_function_pool_abis
+from flagmega.abi.memory.function_pool_abi import (
+    bank_row_strides,
+    function_pool_aliases,
+    function_pool_actuals,
+    plan_function_pool_abis,
+)
 from tests.devices import is_nvidia_sm90
 
 
@@ -192,7 +197,7 @@ def test_function_frames_keep_the_weakest_proven_call_alignment():
 def test_call_event_serializes_the_physical_frame_alignment(scope_count, expected):
     from types import SimpleNamespace
 
-    from flagmega.abi.call_abi import _nested_event
+    from flagmega.abi.package.call_abi import _nested_event
     from flagmega.ir.bufferization.memory_pool import CallMemoryPoolBinding
 
     plan = SimpleNamespace(physical_buffer_map={"frame": SimpleNamespace(alignment=64)})

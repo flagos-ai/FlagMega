@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from flagmega.errors import ArtifactError
 from flagmega.ir import DistributedType, RefType, TensorType
-from flagmega.ir.state_schemas.dsa_indexer import DsaIndexerStateConfig
+from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
 from flagmega.runtime.states.dsa_indexer import DsaIndexerState
 from flagmega.runtime.states.kda import KdaState
 from flagmega.runtime.states.paged_attention import PagedAttentionState
@@ -45,7 +45,7 @@ class CompositeModelState:
 
 def _materialized_state_type(kind):
     if isinstance(kind, DistributedType):
-        from flagmega.ir.distributed_inference import all_broadcast
+        from flagmega.ir.types.distributed_inference import all_broadcast
         if kind.partial is not None or kind.exclusive is not None:
             raise ArtifactError("Composite persistent tensor state must be materialized and non-exclusive.")
         if all_broadcast(kind):

@@ -5,7 +5,7 @@
 from math import prod
 
 from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES, _result_shapes, conv_tile
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class StaticTensorCandidateProvider:

@@ -19,7 +19,7 @@ import torch
 from safetensors import safe_open
 
 from flagmega import ir
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from flagmega.runtime import load
 

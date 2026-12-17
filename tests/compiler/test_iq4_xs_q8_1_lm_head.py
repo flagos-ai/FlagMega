@@ -21,8 +21,8 @@ from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplate
 from flagmega.errors import CodegenError
 from flagmega import ir
 from flagmega.ir import LaunchGeometry, tensor_type
-from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-from flagmega.passes.tir.kernel_definitions import _native_formal_alignment
+from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.passes.tir.lowering.materialize_kernel_definitions import _native_formal_alignment
 from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
 
 

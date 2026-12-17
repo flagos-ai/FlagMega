@@ -5,10 +5,10 @@
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 
 def execute_convolution(tmp_path, torch, inputs, weight, history, *, tokens_per_call=1, **attrs):

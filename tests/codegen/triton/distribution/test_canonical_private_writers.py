@@ -53,7 +53,7 @@ def test_canonical_private_copies_are_read_by_each_physical_owner(tmp_path):
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.targets import NvidiaSm90Target
 
     if not is_nvidia_sm90():

@@ -25,7 +25,7 @@ from flagmega.artifacts.materialized_source import (
 from flagmega.artifacts.source_layout import content_digest
 from flagmega.artifacts.source_verification import file_identity
 from flagmega.errors import ArtifactError
-from flagmega.passes.constants import freeze_constant_islands
+from flagmega.passes.core.constants import freeze_constant_islands
 from flagmega.passes.tir.bufferize.planner import BufferizationOptions
 from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 
@@ -89,7 +89,7 @@ def module(*, current=False, weight='w', literal=1.0, zero=0.0):
     outputs = [w, affine, z1]
     if current:
         outputs.append(b.call('tensors.pack', (z, ), v8, attrs={'axes': (0, ), 'lanes': (8, )}, id=prefix + 'z2'))
-    from flagmega.ir.distributed_inference import tensor_of
+    from flagmega.ir.types.distributed_inference import tensor_of
     owned = []
     for out in outputs:
         dt = fm.DistributedType(tensor_of(out.type), (fm.SBP.broadcast(), ), fm.Placement((2, ), 'x', 'b'))
@@ -161,7 +161,7 @@ def create_example(tmp_path, *, dtype="float32", source_root=None):
 
 @pytest.mark.requires_reflink
 def test_writer_loader_cache_and_move(example, tmp_path):
-    from flagmega.runtime.source_rdata import load_source_rdata
+    from flagmega.runtime.memory.source_rdata import load_source_rdata
     cp, old, current, source, _, _ = example
     proof = prove_output_reuse(current, source)
     assert len(proof['bindings']) == 4
@@ -265,8 +265,8 @@ def test_unknown_snapshot_proof_does_not_hash(tmp_path):
 
 
 def test_v2_contract_survives_source_formatting(tmp_path):
-    from flagmega.evaluator import materialization_contract
-    from flagmega.evaluator.materialization_contract import current_materialization_contract
+    from flagmega.evaluator.core import materialization_contract
+    from flagmega.evaluator.core.materialization_contract import current_materialization_contract
 
     tree = tmp_path / "historical"
     package = tree / "src" / "flagmega"

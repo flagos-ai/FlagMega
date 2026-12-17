@@ -8,9 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.state_schemas.dsa_indexer import (
-    DsaIndexerStateConfig as DsaIndexerStateConfig,
-)
+from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig as DsaIndexerStateConfig
 
 
 @dataclass

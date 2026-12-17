@@ -7,10 +7,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.abi.distribution import requires_distributed_grid
-from flagmega.abi.kernel_dispatch import selected_kernel_nodes
-from flagmega.abi.kernel_materialization import materialize_kernel_definitions
-from flagmega.abi.vectorization import require_vector_schedule
+from flagmega.abi.package.distribution import requires_distributed_grid
+from flagmega.abi.package.vectorization import require_vector_schedule
+from flagmega.abi.programs.kernel_dispatch import selected_kernel_nodes
+from flagmega.abi.programs.kernel_materialization import materialize_kernel_definitions
 from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
@@ -20,13 +20,13 @@ from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionA
 from flagmega.dialects.quantized.q6_k_q8_1.ops.prepare import Q6KQ8_1Prepare
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, TupleType, kernel_dispatch_of
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.entry_abi import redirect_entry_abi
-from flagmega.ir.launch_geometry import LaunchGeometry
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.unpack import Unpack
-from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
+from flagmega.ir.schemas.entry_abi import redirect_entry_abi
+from flagmega.ir.schemas.launch_geometry import LaunchGeometry
+from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
 
 _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "math.add",
@@ -110,8 +110,8 @@ class TritonTirLoweringPolicy:
             if semantic_op in _VECTORIZABLE_SEMANTIC_OPS:
                 require_vector_schedule(parameters, node.id)
             if placement_data is not None:
-                from flagmega.ir.distributed_type import placement_from_data
-                from flagmega.ir.execution_mesh import effective_execution_mesh, placement_for_execution_mesh
+                from flagmega.ir.schemas.execution_mesh import effective_execution_mesh, placement_for_execution_mesh
+                from flagmega.ir.types.distributed_type import placement_from_data
                 node_placement = placement_for_execution_mesh(
                     placement_from_data(placement_data), effective_execution_mesh(module, node))
                 parameters["distribution"] = {
@@ -143,7 +143,7 @@ class TritonTirLoweringPolicy:
                 apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
             from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
             if parameters.get("variant") in ORDINARY_VARIANTS:
-                from flagmega.ir.execution_mesh import ExecutionMesh
+                from flagmega.ir.schemas.execution_mesh import ExecutionMesh
                 launch_metadata.update(
                     execution_mesh=ExecutionMesh.dynamic().to_data(),
                     kernel_program_kind="ordinary",
@@ -735,8 +735,8 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
 
 def _apply_task_mapping_contract(geometry, module, node, parameters, record):
     if geometry.task_mapping is not None:
-        from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         mesh = effective_execution_mesh(module, node)
         if mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC:

@@ -31,7 +31,7 @@ from flagmega.ir import (
     module_source,
     text_source,
 )
-from flagmega.ir.print_weights import WeightPrintAnalysis
+from flagmega.ir.serde.print_weights import WeightPrintAnalysis
 
 
 class DumpFlags(IntFlag):

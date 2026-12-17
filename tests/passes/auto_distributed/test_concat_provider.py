@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.auto_distributed import DistributedCandidateContext, TypeInferenceCandidateProvider
+from flagmega.passes.distributed import DistributedCandidateContext, TypeInferenceCandidateProvider
 from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
 from tests.ir.ops.tensors.test_concat_local_contract import concat_module
 

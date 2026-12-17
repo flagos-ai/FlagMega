@@ -8,18 +8,10 @@ import keyword
 import re
 from collections.abc import Mapping
 
-from flagmega.abi.call_encoding import (
-    call_metadata as _compat_call_metadata,
-)
-from flagmega.abi.call_encoding import (
-    call_runtime_arguments as _compat_call_runtime_arguments,
-)
-from flagmega.abi.call_encoding import (
-    call_symbol as _compat_call_symbol,
-)
-from flagmega.abi.call_encoding import (
-    encoder_arguments as _compat_encoder_arguments,
-)
+from flagmega.abi.package.call_encoding import call_metadata as _compat_call_metadata
+from flagmega.abi.package.call_encoding import call_runtime_arguments as _compat_call_runtime_arguments
+from flagmega.abi.package.call_encoding import call_symbol as _compat_call_symbol
+from flagmega.abi.package.call_encoding import encoder_arguments as _compat_encoder_arguments
 from flagmega.codegen.triton.descriptors.descriptor_abi import device_descriptor_request
 
 _call_metadata = _compat_call_metadata
@@ -28,7 +20,7 @@ _call_symbol = _compat_call_symbol
 _encoder_arguments = _compat_encoder_arguments
 from math import prod
 
-from flagmega.abi.dim_format import emit_dimension
+from flagmega.abi.package.dim_format import emit_dimension
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_buffer_pointer,
@@ -60,7 +52,7 @@ def _bind_explicit_task_recipe(call, raw):
     mapping = raw.get("parameters", {}).get("task_mapping")
     if not isinstance(mapping, Mapping) or "work_size" not in mapping:
         return
-    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
     recipe = TaskLaunchRecipe.from_data(mapping).to_data()
     encoded = call.get("task_launch_recipe")
     if encoded is not None and dict(encoded) != recipe:
@@ -1014,7 +1006,7 @@ def _checked_native_views(raw, specs, *, writable, label, alignment, layer_slice
                           state_aliases=True, state_alias_input="state"):
     """Prove the complete, single-owner physical views used by the native grids."""
     from flagmega.ir import VectorType
-    from flagmega.ir.dim_expr import Dimension, DimVar
+    from flagmega.ir.types.dim_expr import Dimension, DimVar
 
     ranges = {}
     pointers = {}
@@ -1143,7 +1135,7 @@ def _ascend_encoder_arguments(raw):
 
 def _bind_rendered_operands(call, raw, family):
     from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, require_fusion
-    from flagmega.ir.op_fusion import has_ops
+    from flagmega.ir.fusion.op_fusion import has_ops
     if has_ops(raw.get("semantic_attrs", {})):
         from flagmega.ir import Node, NoneType, get_definition
         attrs = decode_fusion_attrs(raw["semantic_attrs"])

@@ -13,10 +13,10 @@ from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import 
 )
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import Q8Contract, bind_q8_attributes
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import TupleType
+from flagmega.ir.core.model import TupleType
 from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("nn.norm_apply_q8_prepare", namespace="nn", functional_name="norm_apply_q8_prepare",

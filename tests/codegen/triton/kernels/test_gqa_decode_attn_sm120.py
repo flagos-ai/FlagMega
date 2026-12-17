@@ -34,7 +34,7 @@ def test_gqa_type_and_causal_evaluation(rows):
     torch = pytest.importorskip("torch")
     from flagmega.ir import tensor_type
     from flagmega.runtime.states.paged_attention import PagedAttentionState
-    from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
     from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
 
     config = PagedAttentionStateConfig(1, 4, 256, block_size=256, num_blocks=2)
@@ -66,7 +66,7 @@ def test_gqa_type_and_causal_evaluation(rows):
 
 
 def _attention_graph(rows, *, q=24, kv=4, d=256, rotary=64, block_size=256, probability_rounding="normalized"):
-    from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+    from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
     from flagmega.ir.ops.nn.attention.gqa_decode_attn import operands_for_rows
 
     class Graph(fm.Module):

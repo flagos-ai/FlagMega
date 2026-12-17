@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
 from flagmega.errors import CodegenError
-from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
+from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
 
 
 class RopeKvCacheGqaDecodeDistribution(BroadcastCandidateProvider):
@@ -34,11 +34,8 @@ class GqaDecodeDistribution(BroadcastCandidateProvider):
 
 def register_warp_row_distribution(registry):
     """Use the existing complete, single-chip ownership for the opt-in nodes."""
-    from flagmega.ir.distributed_inference import broadcast_ir_type
-    from flagmega.passes.auto_distributed.candidates import (
-        DistributedCandidate,
-        DistributedCandidateProviderBase,
-    )
+    from flagmega.ir.types.distributed_inference import broadcast_ir_type
+    from flagmega.passes.distributed.search.candidates import DistributedCandidate, DistributedCandidateProviderBase
 
     class WarpRowProvider(DistributedCandidateProviderBase):
         allows_partial_inputs = False

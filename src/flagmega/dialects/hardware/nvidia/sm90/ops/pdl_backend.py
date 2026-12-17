@@ -5,8 +5,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
-from flagmega.ir.model import SBP, DistributedType, TupleType, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, TupleType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -15,10 +14,11 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.ops.nn.matmul.dense_matmul_glu import DenseMatMulGlu
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def _check_projection(inputs, weight_indices, *, norm_index=None, residual_index=None, logits=False):

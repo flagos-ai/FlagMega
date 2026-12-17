@@ -7,8 +7,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
-from flagmega.ir.model import DType, TupleType, tensor_type
+from flagmega.ir.core.model import DType, TupleType, tensor_type
 from flagmega.ir.ops.core import (
     OpDefinition,
     attribute_parameter,
@@ -16,7 +15,8 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition("nn.ple_gate", namespace="nn", functional_name="ple_gate", display_name="NN.PLEGate")

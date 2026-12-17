@@ -6,8 +6,8 @@ from collections import defaultdict
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.core import get_definition
+from flagmega.ir.types.distributed_inference import tensor_of
 
 CONV_ATTRS = get_definition("nn.gdn_fused_q8").convolution_attributes
 RECURRENT_ATTRS = get_definition("nn.gdn_fused_q8").recurrent_attributes
@@ -15,7 +15,7 @@ GDN_ROWS = get_definition("nn.gdn_fused_q8").supported_rows
 GdnFusedQ8 = get_definition("nn.gdn_fused_q8")
 geometry_from_types = get_definition("nn.gdn_fused_q8").geometry_from_types
 native_geometry_supported = get_definition("nn.gdn_fused_q8").native_geometry_supported
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _item(node, index):

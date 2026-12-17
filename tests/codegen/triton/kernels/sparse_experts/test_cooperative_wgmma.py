@@ -229,7 +229,7 @@ def test_cooperative_complete_stage_bitwise(tmp_path, tokens, routes, rows, redu
     if not is_nvidia_sm90():
         pytest.skip("SM90 CUDA required")
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     placement = fm.Placement((8, 16), "yx", "bb") if distributed else None
     graph = stage_graph(
@@ -289,7 +289,7 @@ def test_cooperative_complete_stage_bitwise(tmp_path, tokens, routes, rows, redu
 
 @pytest.fixture(scope="module")
 def cooperative_raw():
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
 
     placement = fm.Placement((4, 8, 16), "cyx", "cbb")
     graph = stage_graph(placement=placement, rows=2048, readonly=True)

@@ -15,7 +15,7 @@ from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 
 FAMILY = 'iq4_q8_glu'
@@ -428,7 +428,7 @@ def test_r047_fixed_column_epoch_arrival_arithmetic(transport, iterations):
 
 def test_r047_affine_tensor_map_resolves_both_packed_projections():
     from flagmega.codegen.triton.tir_package import _instantiate_descriptor_requests
-    from flagmega.runtime.tensor_descriptor import TensorDescriptorCache
+    from flagmega.runtime.entries.tensor_descriptor import TensorDescriptorCache
 
     call = r047.materialize(_raw(('cp_async', 12, 2, 170, 36, 8, 4, 'tma')))
     specs = []

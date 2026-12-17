@@ -4,7 +4,7 @@
 
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DType, RefType, TensorType, tensor_type
+from flagmega.ir.core.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -13,7 +13,7 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition("tir.ref_slice", namespace="tir", functional_name="ref_slice", display_name="T.RefSlice")

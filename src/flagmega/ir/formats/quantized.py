@@ -3,7 +3,7 @@
 """Logical matrix width for native GGUF byte tensors."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import tensor_type
+from flagmega.ir.core.model import tensor_type
 from flagmega.ir.types import DType
 
 BLOCK_BYTES = {"IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_K": 144, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34}
@@ -117,8 +117,8 @@ def native_linear(value, weight, encoding, *, output_dtype=None):
 
 
 def aligned_quantized_split(source, axis, alignment):
-    from flagmega.ir.distributed_type import BlockCyclicSplit, SBPSplit
-    from flagmega.ir.local_shard import local_shard_descriptor
+    from flagmega.ir.types.distributed_type import BlockCyclicSplit, SBPSplit
+    from flagmega.ir.types.local_shard import local_shard_descriptor
 
     policy = source.axis_policies[axis]
     if not isinstance(policy, SBPSplit):

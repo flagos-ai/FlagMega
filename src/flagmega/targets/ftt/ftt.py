@@ -16,10 +16,10 @@ from flagmega.contracts.target import ImplementationCatalog
 from flagmega.dialects.ftt.rules.vectorize import VectorizeRuleRegistry
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, LaunchGeometry, Placement, SelectionPoint, TaskLaunchRecipe
-from flagmega.passes.auto_distributed import DistributedCandidateProviderRegistry
-from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
-from flagmega.passes.auto_distributed.realization import DistributedReshardRealizationPolicy
-from flagmega.passes.auto_vectorize import AutoVectorizePass
+from flagmega.passes.distributed import DistributedCandidateProviderRegistry
+from flagmega.passes.distributed.materialize.realization import DistributedReshardRealizationPolicy
+from flagmega.passes.distributed.pass_driver import AutoDistributedPass
+from flagmega.passes.vectorize.auto_vectorize import AutoVectorizePass
 from flagmega.targets.ftt.options import FttTargetOptions
 
 
@@ -141,7 +141,7 @@ class FttTarget(ABC):
     def run_extension_stage(self, name, module):
         from flagmega.dialects.ftt.passes.decompose_paged_attention import decompose_paged_attention
         from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
-        from flagmega.passes.graph.matmul.interleaved_projection import form_interleaved_projection
+        from flagmega.passes.graph.matmul.form_interleaved_projection import form_interleaved_projection
         from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
         from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject
         from flagmega.targets.ftt.triton_policies import fuse_routed_expert_banks
@@ -183,7 +183,7 @@ class FttTarget(ABC):
         return module
 
     def fuse_target_distributed_ops(self, module):
-        from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
+        from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
 
         return fuse_distributed_ops(module, fusion_rules=self.pre_post_ops_rules(), fuse_qkv_cache_front=False)
 
@@ -303,11 +303,7 @@ class FttTarget(ABC):
         hook never changes data ownership; the TIR lowering applies the
         selected geometry after the distribution is frozen.
         """
-        from flagmega.ir.execution_mesh import (
-            ExecutionMeshKind,
-            KernelProgramKind,
-            effective_execution_mesh,
-        )
+        from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, KernelProgramKind, effective_execution_mesh
 
         base = next((candidate for candidate in candidates if candidate.id == default_candidate), None)
         if base is None:
@@ -334,7 +330,7 @@ class FttTarget(ABC):
                     variants.append(geometry)
         mesh = effective_execution_mesh(module, node)
         if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
-            from flagmega.abi.package_plan import task_recipe
+            from flagmega.abi.package.package_plan import task_recipe
             try:
                 recipe = task_recipe(base.parameters, node.type, node_id=node.id)
             except (IRSchemaError, IRVerificationError, KeyError, TypeError, ValueError):
@@ -363,7 +359,7 @@ class FttTarget(ABC):
         return self.microkernel_selection_policy.propose(module, self)
 
     def plan_storage_alignments(self, module: IRModule) -> IRModule:
-        from flagmega.passes.tir.plan_storage_alignments import plan_storage_alignments
+        from flagmega.passes.tir.lowering.plan_storage_alignments import plan_storage_alignments
 
         return plan_storage_alignments(module, self.microkernel_selection_policy.registry,
                                        self.triton_implementation_model, capability=self.capability)

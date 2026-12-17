@@ -5,45 +5,29 @@
 from flagmega.errors import CodegenError
 from flagmega.ir import Node, NoneType
 from flagmega.ir import type_from_data as type_from_data
-from flagmega.ir.fusion_contracts import (
-    _EXPRESSIONS as _EXPRESSIONS,
-)
-from flagmega.ir.fusion_contracts import (
+from flagmega.ir.fusion.contracts import _EXPRESSIONS as _EXPRESSIONS
+from flagmega.ir.fusion.contracts import (
     FUSION_FAMILIES,
     _can_fuse_producer_widening,
     can_fuse,
     decode_fusion_attrs,
     scalar_type,
 )
-from flagmega.ir.fusion_contracts import (
-    POINTWISE_OPS as POINTWISE_OPS,
-)
-from flagmega.ir.fusion_contracts import (
-    _coordinate_geometry as _coordinate_geometry,
-)
-from flagmega.ir.fusion_contracts import (
-    _coordinate_preserving_casts as _coordinate_preserving_casts,
-)
-from flagmega.ir.fusion_contracts import (
-    _packed_accumulator_cast as _packed_accumulator_cast,
-)
-from flagmega.ir.fusion_contracts import (
-    _producer_widening_cast as _producer_widening_cast,
-)
-from flagmega.ir.fusion_contracts import (
-    require_fusion as require_fusion,
-)
-from flagmega.ir.fusion_contracts import (
-    vector_axes as vector_axes,
-)
-from flagmega.ir.op_fusion import has_ops, semantic_inputs, split_ops
+from flagmega.ir.fusion.contracts import POINTWISE_OPS as POINTWISE_OPS
+from flagmega.ir.fusion.contracts import _coordinate_geometry as _coordinate_geometry
+from flagmega.ir.fusion.contracts import _coordinate_preserving_casts as _coordinate_preserving_casts
+from flagmega.ir.fusion.contracts import _packed_accumulator_cast as _packed_accumulator_cast
+from flagmega.ir.fusion.contracts import _producer_widening_cast as _producer_widening_cast
+from flagmega.ir.fusion.contracts import require_fusion as require_fusion
+from flagmega.ir.fusion.contracts import vector_axes as vector_axes
+from flagmega.ir.fusion.op_fusion import has_ops, semantic_inputs, split_ops
 from flagmega.ir.ops.core import get_definition
 
 
 def fusion_rules():
-    from flagmega.rules.neutral.commute_cast_view import commute_cast_view_rules
-    from flagmega.rules.neutral.post_ops_view import post_ops_through_view_rules
-    from flagmega.rules.neutral.pre_post_ops import pre_post_ops_rules
+    from flagmega.rules.neutral.algebraic.commute_cast_view import commute_cast_view_rules
+    from flagmega.rules.neutral.algebraic.commute_post_ops_view import post_ops_through_view_rules
+    from flagmega.rules.neutral.algebraic.fuse_pre_post_ops import pre_post_ops_rules
     producers = ("nn.embedding", 'ftt.packed_matmul')
     return (*commute_cast_view_rules(), *pre_post_ops_rules(FUSION_FAMILIES, can_fuse),
             *post_ops_through_view_rules(("distributed.boxing", "distributed.force_boxing"), can_fuse),
@@ -97,7 +81,7 @@ def emit_body(body, source, prefix):
 
 def raw_semantics(raw):
     from flagmega.codegen.triton.renderers.common import _buffer, _parameter
-    from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
+    from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
     attrs = decode_fusion_attrs(raw["semantic_attrs"])
     definition = get_definition(raw["semantic_op"])
     inputs = []

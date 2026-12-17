@@ -9,7 +9,7 @@ from math import prod
 import pytest
 
 from flagmega import ir as fm
-from flagmega.abi.call_abi import describe_local_buffer_abi
+from flagmega.abi.package.call_abi import describe_local_buffer_abi
 from flagmega.codegen.triton.layout.platforms.iluvatar.sme_abi import attach_flat_sme_calls
 from flagmega.codegen.triton.layout.physical_access import (
     emit_buffer_pointer,

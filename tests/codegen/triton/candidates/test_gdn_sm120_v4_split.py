@@ -11,7 +11,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.targets import NvidiaSm120Target
 
 

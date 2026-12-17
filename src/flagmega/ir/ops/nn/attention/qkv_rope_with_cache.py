@@ -8,19 +8,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import (
-    DistributedType,
-    DType,
-    Effect,
-    IRType,
-    Node,
-    TensorType,
-    TupleType,
-    effect,
-)
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, DType, Effect, IRType, Node, TensorType, TupleType, effect
+from flagmega.ir.ops.compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -32,30 +22,20 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention._attention_layout import (
-    normalize_attention_layout,
-)
+from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
-from flagmega.ir.ops.nn.norm._norm import (
-    norm_apply_value,
-    normalize_axis,
-)
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.norm_common import norm_apply_value, normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
 from flagmega.ir.ops.tensors.pack import Pack, pack_physical
 from flagmega.ir.ops.tensors.unpack import Unpack, unpack_physical
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.type_pattern import (
-    has_dtype,
-    has_rank,
-    is_ref,
-    is_tensor,
-    is_tuple,
-)
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
 
 
 @op_definition(

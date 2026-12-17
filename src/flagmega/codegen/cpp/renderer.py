@@ -16,10 +16,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flagmega.abi.cpp_config import CppCodegenConfig
-from flagmega.abi.cpp_program_abi import CPP_PACKAGE_DESCRIPTOR_SCHEMA, CPP_RENDERER_VERSION
-from flagmega.abi.package_descriptor import describe_execution_package
-from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.native.config import CppCodegenConfig
+from flagmega.abi.native.program_abi import CPP_PACKAGE_DESCRIPTOR_SCHEMA, CPP_RENDERER_VERSION
+from flagmega.abi.package.package_descriptor import describe_execution_package
+from flagmega.abi.package.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.codegen.cpp.templates import (
     CppKernelTemplateSpec,
     CppTemplateRegistry,
@@ -839,8 +839,8 @@ def _argument_types(
     default here, so there is none.
     """
 
-    from flagmega.abi.call_abi import describe_local_buffer_abi
-    from flagmega.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.package.call_abi import describe_local_buffer_abi
+    from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
     from flagmega.codegen.cpp.expressions import cpp_scalar_type
     from flagmega.ir import verify_buffer_plan
 
@@ -1076,7 +1076,7 @@ def render_cpp_source_package(
 
         dump_schedules(module, dumper)
         dump_codegen(module, package, source, dumper)
-    from flagmega.abi.launch_attestation import DIGEST_FIELD, launch_identity
+    from flagmega.abi.package.launch_attestation import DIGEST_FIELD, launch_identity
 
     package[DIGEST_FIELD] = launch_identity(package, module.semantic_hash)
     return package

@@ -5,7 +5,7 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import IRModule, IRType, Node
+from flagmega.ir.core.model import IRModule, IRType, Node
 from flagmega.ir.ops.core import OpCost, OpDefinition, PythonCall, attribute_parameter, op_definition, tensor_nbytes
 
 

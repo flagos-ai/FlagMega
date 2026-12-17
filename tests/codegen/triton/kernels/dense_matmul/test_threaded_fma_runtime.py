@@ -12,7 +12,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.importer import DirectoryCheckpoint
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.kernels.dense_matmul.test_packed_mma_runtime import CanonicalTarget, compile_packed_projection

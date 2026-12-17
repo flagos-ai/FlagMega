@@ -11,8 +11,7 @@ not a bitwise oracle for a target's approximate log2 instruction.
 import math
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -21,8 +20,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition("nn.delta_rule_log_prefix", namespace="nn", functional_name="delta_rule_log_prefix",

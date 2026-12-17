@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass, field
 
-from flagmega.ir.model import DistributedType, Placement
+from flagmega.ir.core.model import DistributedType, Placement
 
 SynchronizationRequirement = tuple[str, tuple[int, ...], Placement | None]
 

@@ -8,10 +8,10 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_triton_scalar_type,
 )
 from flagmega.codegen.triton.renderers.moe.sparse_common import last_axis_offset
-from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
+from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import Node, type_from_data
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import Node, type_from_data
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import VectorType, data_type
 

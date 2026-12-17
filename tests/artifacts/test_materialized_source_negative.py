@@ -13,7 +13,7 @@ import importlib.util
 from pathlib import Path
 
 from flagmega import ir as fm
-from flagmega.passes.constants import freeze_constant_islands
+from flagmega.passes.core.constants import freeze_constant_islands
 from flagmega.artifacts import pack_rdata, verify_rdata, write_artifact
 from flagmega.artifacts.materialized_source import RecipeGraph, physical, prove_output_reuse, verify_materialized_source
 from flagmega.errors import ArtifactError, IRVerificationError, IRSchemaError
@@ -203,7 +203,7 @@ def _verify_cli(artifact, *, error=None):
 @pytest.mark.requires_reflink
 @pytest.mark.parametrize("field", [None, "files", "writer_functions"])
 def test_legacy_v1_numerical_contract_is_rejected_even_with_original_hashes(example, tmp_path, monkeypatch, field):
-    from tests.test_architecture_boundaries import _PRE_RELOCATION_NUMERICAL_CONTRACT
+    from tests.architecture.test_architecture_boundaries import _PRE_RELOCATION_NUMERICAL_CONTRACT
 
     recorded = copy.deepcopy(_PRE_RELOCATION_NUMERICAL_CONTRACT)
     if field is not None:
@@ -216,7 +216,7 @@ def test_legacy_v1_numerical_contract_is_rejected_even_with_original_hashes(exam
 
 @pytest.mark.requires_reflink
 def test_legacy_v1_numerical_contract_rejects_uint8_recipe(tmp_path, monkeypatch):
-    from tests.test_architecture_boundaries import _PRE_RELOCATION_NUMERICAL_CONTRACT
+    from tests.architecture.test_architecture_boundaries import _PRE_RELOCATION_NUMERICAL_CONTRACT
 
     example = _fixture.create_example(tmp_path, dtype="uint8")
     checkpoint, _, current, source, _, _ = example

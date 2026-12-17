@@ -204,9 +204,11 @@ def check_runtime(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
 
 
 def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
-    backend = {"triton_runtime.py": "TritonCallGraphRuntime", "cpp_runtime.py": "CppCallGraphRuntime"}
-    if source.path.parts[:2] == ("runtime", "backends") and source.path.name in backend:
-        name = backend[source.path.name]
+    backend = {
+        Path("runtime/backends/triton/runtime.py"): "TritonCallGraphRuntime",
+        Path("runtime/backends/cpp/runtime.py"): "CppCallGraphRuntime",
+    }
+    if name := backend.get(source.path):
         bases = [tuple(name_of(base) for base in node.bases) for node in source.tree.body
                  if isinstance(node, ast.ClassDef) and node.name == name]
         if bases != [("BaseCallGraphRuntime",)]:
@@ -219,7 +221,7 @@ def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
             value = node.value if isinstance(node, ast.Constant) else name_of(node)
             if isinstance(value, str) and _OTHER_HAL.search(value):
                 yield source.finding(RUNTIME_ISOLATION, node.lineno, f"Non-NVIDIA logic in NVIDIA HAL: {value!r}")
-    if source.path == Path("runtime/loader.py"):
+    if source.path == Path("runtime/core/loader.py"):
         from flagmega.lint.safety import environment_mutations
 
         for line in environment_mutations(source.tree):

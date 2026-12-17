@@ -4,8 +4,8 @@
 
 from collections import Counter
 
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def final_axis_pack_demand(module, source_ids):

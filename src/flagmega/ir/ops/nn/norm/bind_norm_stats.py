@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DistributedType, IRType, Node
+from flagmega.ir.core.model import DistributedType, IRType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -17,7 +17,7 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(

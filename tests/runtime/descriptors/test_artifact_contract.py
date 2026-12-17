@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-import flagmega.runtime.module as runtime_module
+import flagmega.runtime.core.module as runtime_module
 from flagmega.errors import ArtifactError
-from flagmega.runtime import call_graph_runtime
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.programs import call_graph_runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
 

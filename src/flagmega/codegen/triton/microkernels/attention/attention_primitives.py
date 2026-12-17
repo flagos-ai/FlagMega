@@ -79,7 +79,7 @@ class AttentionPrimitiveMicroKernelProvider:
             )
         local = tuple(value for value in implementations if value.contract.get("single_owner_ordinary"))
         if local:
-            from flagmega.ir.execution_mesh import effective_execution_mesh
+            from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
             callers = tuple(node for node in context.module.nodes
                             if node.op == "tir.call" and node.attrs.get("callee") == context.function.name)

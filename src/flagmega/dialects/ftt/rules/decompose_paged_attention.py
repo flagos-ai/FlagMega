@@ -9,18 +9,15 @@ from dataclasses import dataclass
 
 from flagmega.dialects.ftt.ops.paged_attention_partial import PagedAttentionPartial
 from flagmega.ir import IRModule, Node
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import (
     RewriteEffectPolicy,
     RewriteResult,
     RewriteRule,
 )
-from flagmega.rules.neutral._utility import (
-    decomposition_metadata,
-    make_node,
-)
+from flagmega.rules.neutral.helpers.utility import decomposition_metadata, make_node
 
 
 @dataclass(frozen=True)

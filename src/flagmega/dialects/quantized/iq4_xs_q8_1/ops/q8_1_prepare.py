@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import Q8Contract, bind_q8_attributes
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DType, Effect, EffectKind, tensor_type
 from flagmega.ir.formats.q8_prepare import q8_prepare_cost, q8_prepare_inputs, q8_prepare_output
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, Effect, EffectKind, tensor_type
 from flagmega.ir.ops.core import input_parameter, op_definition
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition('math.q8_1_prepare', namespace='math', functional_name='q8_1_prepare', display_name='Math.Q8_1Prepare')

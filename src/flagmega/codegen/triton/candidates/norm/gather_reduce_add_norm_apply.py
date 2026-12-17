@@ -10,7 +10,7 @@ from math import prod
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
 from flagmega.ir import DistributedType, ReduceOp, TupleType
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class GatherReduceAddNormApplyCandidateProvider:

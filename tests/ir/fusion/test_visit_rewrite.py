@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.ir.visitor import IRVisitor
+from flagmega.ir.core.visitor import IRVisitor
 from flagmega.egraph import EGraphRewriter
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import DataflowRewriter, RewriteRule, RewriteRedirect

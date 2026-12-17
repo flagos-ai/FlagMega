@@ -6,10 +6,10 @@ from collections import Counter
 from dataclasses import replace
 
 from flagmega.ir import verify_module
-from flagmega.ir.execution_mesh import effective_execution_mesh
-from flagmega.ir.op_fusion import has_ops
-from flagmega.passes.constants import ConstnessAnalysis
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+from flagmega.passes.core.constants import ConstnessAnalysis
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def prepare_image_primitives(module):

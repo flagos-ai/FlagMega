@@ -3,10 +3,10 @@
 """Operand and result signature for the selected packed projection epilogue."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import TupleType
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import TupleType
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_none, is_tensor
+from flagmega.ir.types.type_pattern import is_none, is_tensor
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 

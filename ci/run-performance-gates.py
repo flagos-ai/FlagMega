@@ -14,7 +14,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[1]
 MODELS = {
     "qwen3": ("Qwen3-1.7B BF16", ["examples/02-qwen3-1.7b/benchmark/performance_gate.py"]),
-    "qwen4": ("Qwen4 IQ4_XS", ["-m", "tests.qwen4.performance_gate"]),
+    "qwen4": ("Qwen4 IQ4_XS", ["-m", "tests.integration.qwen4.performance_gate"]),
 }
 
 

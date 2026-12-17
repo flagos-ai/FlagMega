@@ -11,7 +11,7 @@ from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import Target
 from flagmega.diagnostics import DiagnosticSession
 from flagmega.options import CompileOptions
-from flagmega.passes.pipeline import PipelineGroup, PipelinePass, expand_pipeline_passes
+from flagmega.passes.core.pipeline import PipelineGroup, PipelinePass, expand_pipeline_passes
 from flagmega.stages import Stage
 
 if TYPE_CHECKING:

@@ -68,7 +68,7 @@ from flagmega.abi.formats.iq4_xs_q8_1.warp_row import (
 )
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe as TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe as TaskLaunchRecipe
 
 
 def propose(node, context):
@@ -79,7 +79,7 @@ def propose(node, context):
     if (family not in FAMILIES or node.metadata.get("iq4_q8_sharing") != "same-source"
             or context.codegen_backend not in (None, "triton") or context.target.codegen_architecture != "sm120"):
         return None
-    from flagmega.ir.distributed_inference import tensor_of
+    from flagmega.ir.types.distributed_inference import tensor_of
 
     rows = tensor_of(context.module.node_map[node.inputs[0]].type).shape[0].fixed_value
     variant = variant_for(family, rows)

@@ -20,6 +20,13 @@ def test_cli_clean(monkeypatch, capsys):
     assert report["command"] == "lint"
     assert report["ok"] is True
     assert report["findings"] == []
+    assert len(report["rules"]) == 16
+
+    assert main(["lint", "--pack", "taxonomy", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    assert report["findings"] == []
+    assert len(report["rules"]) == 7
 
 
 @pytest.mark.parametrize(
@@ -124,3 +131,75 @@ def test_layer_dag_reports_core_subpackage_cycle(tmp_path):
     result = evaluate_lint_gate(tmp_path, rules=("arch/layer-dag",))
     assert any("Layer import cycle" in finding["message"] and "L1.ir" in finding["message"]
                and "L1.contracts" in finding["message"] for finding in result["findings"])
+
+
+@pytest.mark.parametrize(
+    ("rel_path", "content", "rule", "expected_fragment"),
+    [
+        ("codegen/triton/kernels/matmul/dense_matmul/platforms/corex/bi_v150/probe.py.jinja",
+         "", "platform-vocab", "corex"),
+        ("targets/unknown_vendor/x1/target.py", "", "platform-vocab", "unknown_vendor"),
+        ("codegen/triton/renderers/norm/norm_sm120.py", "", "platform-placement", "sm120"),
+        ("runtime/core/nvidia_helper.py", "", "platform-placement", "nvidia"),
+        ("codegen/triton/renderers/norm/probe_renderer.py", "", "no-redundant-affix", "redundant"),
+        ("evaluator/providers/nn/probe_providers.py", "", "no-redundant-affix", "redundant"),
+        ("codegen/triton/catalogs/norm/probe_implementations.py", "", "no-redundant-affix", "redundant"),
+        ("targets/nvidia/sm120/sm120_policy.py", "", "no-redundant-affix", "redundant"),
+        ("abi/formats/iq4_q8_extra.py", "", "dtype-vocab", "iq4_q8"),
+        ("codegen/triton/kernels/quantized/block_fp8/_iq4_xs_probe.py.jinja", "", "dtype-vocab", "block_fp8"),
+        ("abi/package", None, "max-flat-files", "21"),
+        ("abi/package", None, "max-flat-files", "20"),
+        ("codegen/triton/renderers/quantized/bad.cu", "", "file-extension-and-partials", ".cu"),
+        ("ir/core/_private_helper.py", "", "file-extension-and-partials", "leading underscore"),
+        ("codegen/triton/kernels/matmul/dense_matmul/README-extra.md", "", "file-extension-and-partials", "README.md"),
+        ("codegen/triton/kernels/norm/norm_apply/_orphan_partial.py.jinja", "", "file-extension-and-partials",
+         "unreferenced"),
+        ("passes/graph/matmul/routed_widget.py", "", "transform-verb-prefix", "verb"),
+        ("rules/neutral/algebraic/widget_rule.py", "", "transform-verb-prefix", "verb"),
+    ],
+)
+def test_taxonomy_rules_reject_violations(tmp_path, rel_path, content, rule, expected_fragment):
+    rule = f"taxonomy/{rule}"
+    path = tmp_path / "src" / "flagmega" / rel_path
+    if content is None:
+        path.mkdir(parents=True)
+        for index in range(21):
+            (path / f"m{index:02}.py").write_text("")
+    else:
+        path.parent.mkdir(parents=True)
+        path.write_text(content)
+
+    report = evaluate_lint_gate(tmp_path, rules=(rule,))
+    assert report["rules"] == [rule]
+    assert report["ok"] is False
+    finding_path = "targets/unknown_vendor" if rel_path.startswith("targets/unknown_vendor/") else rel_path
+    assert any(
+        item["rule"] == rule
+        and item["path"] == f"src/flagmega/{finding_path}"
+        and item["line"] == 1
+        and expected_fragment in item["message"]
+        for item in report["findings"]
+    )
+
+
+def test_taxonomy_partial_references_are_scoped_to_the_template_root(tmp_path):
+    root = tmp_path / "src/flagmega/codegen"
+    triton = root / "triton"
+    cpp = root / "cpp/templates"
+    triton.mkdir(parents=True)
+    cpp.mkdir(parents=True)
+    (triton / "_fragment.py.jinja").write_text("body")
+    (triton / "wrapper.py.jinja").write_text(
+        '{% set fragment = "_fragment.py.jinja" %}{%- include fragment %}'
+    )
+    (cpp / "_fragment.cpp.jinja").write_text(
+        '{% include "_fragment.cpp.jinja" %}'
+    )
+    (triton / "cross_root.py.jinja").write_text(
+        '{% include "../cpp/templates/_fragment.cpp.jinja" %}'
+    )
+    rule = "taxonomy/file-extension-and-partials"
+    report = evaluate_lint_gate(tmp_path, rules=(rule,))
+    assert [(item["path"], item["message"]) for item in report["findings"]] == [
+        ("src/flagmega/codegen/cpp/templates/_fragment.cpp.jinja", "Template partial is unreferenced"),
+    ]

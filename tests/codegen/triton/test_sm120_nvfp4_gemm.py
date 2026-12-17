@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from flagmega import ir
-from flagmega.evaluator.torch_backend import DictWeightResolver, TorchEvaluator
+from flagmega.evaluator.backends.torch_backend import DictWeightResolver, TorchEvaluator
 from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands, quantize_activation
 from flagmega.dialects.quantized.nvfp4.ops.packing import SwapNibbles, UnswizzleBlockScale
 

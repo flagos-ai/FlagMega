@@ -17,7 +17,7 @@ from flagmega.errors import CodegenError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.options import CompileOptions
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90

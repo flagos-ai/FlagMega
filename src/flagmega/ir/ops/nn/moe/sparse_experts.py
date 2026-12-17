@@ -5,8 +5,7 @@
 from math import isfinite
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import Node
+from flagmega.ir.core.model import Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -16,7 +15,8 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.moe._sparse_experts import (
+from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
+from flagmega.ir.ops.nn.moe.sparse_experts_common import (
     EXPERT_SCALE,
     ROUTER_IDS,
     expert_weight_tensor,
@@ -26,10 +26,10 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     normalize_sparse_quantization,
     python_dtype_call,
 )
-from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
 from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @op_definition("nn.sparse_experts", namespace="nn", functional_name="sparse_experts", display_name="NN.SparseExperts")

@@ -31,82 +31,39 @@ from flagmega.ir.bufferization import (
 )
 from flagmega.ir.bufferization.loop_carry import LoopCarryBinding
 from flagmega.ir.bufferization.memory_pool import ExpertBank
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import launch_chip_count
-from flagmega.ir.model import (
-    DistributedType,
-    Function,
-    IRModule,
-    RefType,
-    TupleType,
-    VectorType,
-    logical_type,
-)
-from flagmega.passes.tir.bufferize.alias_analysis import AliasAnalysis
-from flagmega.passes.tir.bufferize.alias_solver import (
-    AliasSolver as AliasSolver,
-)
-from flagmega.passes.tir.bufferize.alignment import transfer_source_alignment_requirements
+from flagmega.ir.core.model import DistributedType, Function, IRModule, RefType, TupleType, VectorType, logical_type
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import launch_chip_count
 from flagmega.passes.tir.bufferize.allocation import BufferLifetime
 from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    ArenaAllocator as ArenaAllocator,
-)
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    _component_nbytes as _component_nbytes,
-)
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    _component_shape as _component_shape,
-)
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    _dense_strides as _dense_strides,
-)
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    _is_scalar_constant as _is_scalar_constant,
-)
-from flagmega.passes.tir.bufferize.arena_allocator import (
-    _physical_nbytes as _physical_nbytes,
-)
-from flagmega.passes.tir.bufferize.call_input_ownership import non_consumable_parameters
-from flagmega.passes.tir.bufferize.call_storage import canonical_call_storage_values
-from flagmega.passes.tir.bufferize.graph import (
-    callee_first_functions,
-    function_nodes,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    BufferLiveness as BufferLiveness,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _canonical_global_values as _canonical_global_values,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _descriptor_matches_type as _descriptor_matches_type,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _distributed_storage_kind as _distributed_storage_kind,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _field_binding as _field_binding,
-)
-from flagmega.passes.tir.bufferize.liveness import (
+from flagmega.passes.tir.bufferize.allocators.arena import ArenaAllocator as ArenaAllocator
+from flagmega.passes.tir.bufferize.allocators.arena import _component_nbytes as _component_nbytes
+from flagmega.passes.tir.bufferize.allocators.arena import _component_shape as _component_shape
+from flagmega.passes.tir.bufferize.allocators.arena import _dense_strides as _dense_strides
+from flagmega.passes.tir.bufferize.allocators.arena import _is_scalar_constant as _is_scalar_constant
+from flagmega.passes.tir.bufferize.allocators.arena import _physical_nbytes as _physical_nbytes
+from flagmega.passes.tir.bufferize.analysis.alias_analysis import AliasAnalysis
+from flagmega.passes.tir.bufferize.analysis.alias_solver import AliasSolver as AliasSolver
+from flagmega.passes.tir.bufferize.analysis.alignment import transfer_source_alignment_requirements
+from flagmega.passes.tir.bufferize.analysis.call_input_ownership import non_consumable_parameters
+from flagmega.passes.tir.bufferize.analysis.call_storage import canonical_call_storage_values
+from flagmega.passes.tir.bufferize.analysis.graph import callee_first_functions, function_nodes
+from flagmega.passes.tir.bufferize.analysis.liveness import BufferLiveness as BufferLiveness
+from flagmega.passes.tir.bufferize.analysis.liveness import _canonical_global_values as _canonical_global_values
+from flagmega.passes.tir.bufferize.analysis.liveness import _descriptor_matches_type as _descriptor_matches_type
+from flagmega.passes.tir.bufferize.analysis.liveness import _distributed_storage_kind as _distributed_storage_kind
+from flagmega.passes.tir.bufferize.analysis.liveness import _field_binding as _field_binding
+from flagmega.passes.tir.bufferize.analysis.liveness import (
     _function_argument_leaf_requirements as _function_argument_leaf_requirements,
 )
-from flagmega.passes.tir.bufferize.liveness import (
-    _leaf_types as _leaf_types,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _maximum_shape as _maximum_shape,
-)
-from flagmega.passes.tir.bufferize.liveness import (
+from flagmega.passes.tir.bufferize.analysis.liveness import _leaf_types as _leaf_types
+from flagmega.passes.tir.bufferize.analysis.liveness import _maximum_shape as _maximum_shape
+from flagmega.passes.tir.bufferize.analysis.liveness import (
     _metadata_only_structural_values as _metadata_only_structural_values,
 )
-from flagmega.passes.tir.bufferize.liveness import (
-    _tensor_type as _tensor_type,
-)
-from flagmega.passes.tir.bufferize.liveness import (
-    _top_level_leaf_indices as _top_level_leaf_indices,
-)
-from flagmega.passes.tir.bufferize.readonly_groups import ReadonlyGroupResolver
+from flagmega.passes.tir.bufferize.analysis.liveness import _tensor_type as _tensor_type
+from flagmega.passes.tir.bufferize.analysis.liveness import _top_level_leaf_indices as _top_level_leaf_indices
+from flagmega.passes.tir.bufferize.analysis.readonly_groups import ReadonlyGroupResolver
 
 
 @dataclass(frozen=True)
@@ -251,7 +208,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
         self.shared_space = spaces.get("shared")
         self.alias_analysis = AliasAnalysis()
         self.non_consumable_parameters = non_consumable_parameters(module)
-        from flagmega.ir.program_order import program_ancestors
+        from flagmega.ir.schemas.program_order import program_ancestors
 
         self.concurrent_programs = program_ancestors(module.metadata.get("kernel_program_partition")) is not None
         self.non_consumable_physical_buffers: set[str] = set()
@@ -348,13 +305,13 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             expert_bank=self.expert_bank,
         )
         if self.expert_bank is not None:
-            from .completion_lifetimes import expert_bank_epochs
+            from flagmega.passes.tir.bufferize.analysis.completion_lifetimes import expert_bank_epochs
 
             plan = replace(plan, expert_bank_epochs=expert_bank_epochs(self.module, plan))
         return plan
 
     def _bind_expert_bank_root(self, function, buffer_id, value_type, name):
-        from flagmega.ir.model import tensor_type
+        from flagmega.ir.core.model import tensor_type
 
         root = self.bank_roots[name]
         if logical_type(value_type) != tensor_type(root.dtype, root.shape):
@@ -744,7 +701,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
         )
 
     def _compute_value_lifetimes(self, function, nodes, local_index):
-        from .program_lifetimes import program_use_ends
+        from flagmega.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
         use_ends = program_use_ends(self.module, function, nodes)
         function_end = len(nodes)
@@ -1025,7 +982,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             )
 
         if self.completion_ends:
-            from .completion_lifetimes import verify_completion_capacity
+            from flagmega.passes.tir.bufferize.analysis.completion_lifetimes import verify_completion_capacity
 
             verify_completion_capacity(lifetimes_by_space, self.function_pool_spaces)
 
@@ -1347,7 +1304,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             )
         bank_gather = False
         if self.expert_bank is not None and function.name == self.module.entry and not is_loop:
-            from .call_accesses import outlined_routed_stage
+            from flagmega.passes.tir.bufferize.analysis.call_accesses import outlined_routed_stage
 
             stage = outlined_routed_stage(self.module, callee_plan)
             bank_gather = stage is not None and stage[0] == "gather"
@@ -1755,7 +1712,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             )
         members = self.bank_group_members.get(bank_id, {})
         schema = self.module.node_map[bank_id].attrs["schema"]
-        from .bank_indexing import bank_row_index
+        from flagmega.passes.tir.bufferize.analysis.bank_indexing import bank_row_index
 
         selected_row = bank_row_index(self.module, function, node, bank_id)
         row_types = {
@@ -1826,7 +1783,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
 
     def _parameter_bank_rdata_nodes(self):
         """Synthesize one readonly member per bank row and field."""
-        from flagmega.ir.model import Node
+        from flagmega.ir.core.model import Node
 
         result = []
         for node in self.module.nodes:
@@ -1979,14 +1936,20 @@ def plan_buffers(
     options: BufferizationOptions | None = None,
     allocation_session: AllocationSession | None = None,
 ) -> BufferPlan:
-    from .reuse_preferences import collect_reuse_preferences, dominates_memory_schedule
+    from flagmega.passes.tir.bufferize.allocators.reuse_preferences import (
+        collect_reuse_preferences,
+        dominates_memory_schedule,
+    )
 
     resolved_options = options or BufferizationOptions.generic(alignment=alignment)
     session = allocation_session or AllocationSession(resolved_options)
     baseline = BufferPlanner(module, resolved_options, allocation_session=session).run()
     if resolved_options.optimization_level == "fast":
         return baseline
-    from .completion_lifetimes import CompletionCapacityUnavailableError, completion_lifetime_ends
+    from flagmega.passes.tir.bufferize.analysis.completion_lifetimes import (
+        CompletionCapacityUnavailableError,
+        completion_lifetime_ends,
+    )
 
     best = baseline
     completion_ends = {}

@@ -8,16 +8,14 @@ from functools import lru_cache
 from itertools import product
 from math import prod
 
-from flagmega.abi.distribution import (
-    dense_matmul_distribution_contract,
-)
-from flagmega.abi.vectorization import (
+from flagmega.abi.package.distribution import dense_matmul_distribution_contract
+from flagmega.abi.package.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
+from flagmega.dialects.ftt.ops.matmul_promotion import promoted_projection_type
 from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
 from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _supports_local_rows,
@@ -35,20 +33,15 @@ from flagmega.ir import (
     VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_inference import all_broadcast
-from flagmega.ir.distributed_type import (
-    ReduceOp,
-    SBPBroadCast,
-    SBPSplit,
-    local_shape,
-)
-from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.local_shard import local_shard_descriptor
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.fusion.op_fusion import has_ops
+from flagmega.ir.fusion.projection_logits_argmax import is_projection_view, scalar_row
 from flagmega.ir.ops.math.matmul import MatMul
-from flagmega.ir.ops.tensors._k_major import k_major_layout_name
-from flagmega.ir.projection_logits_argmax import is_projection_view, scalar_row
+from flagmega.ir.ops.tensors.k_major import k_major_layout_name
+from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.distributed_inference import all_broadcast
+from flagmega.ir.types.distributed_type import ReduceOp, SBPBroadCast, SBPSplit, local_shape
+from flagmega.ir.types.local_shard import local_shard_descriptor
 
 
 class DenseMatmulCandidateProvider:

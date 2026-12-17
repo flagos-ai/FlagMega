@@ -8,8 +8,8 @@ from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, ExecutionMesh, NoneType, TensorType, TupleType, verify_module
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.nn.residual.hc_pre import (
     _HC_COUNT,
     _HC_DOWN_TILE,
@@ -22,12 +22,12 @@ from flagmega.ir.ops.nn.residual.hc_pre import (
 )
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.passes.functions.lift_constant_expressions import lift_constant_parameter_expressions
-from flagmega.passes.tir.canonicalize_planar_q4_weights import (
+from flagmega.passes.tir.lowering.canonicalize_planar_q4_weights import (
     _claim_id,
     _make_planar_weights,
     planar_q4_0_weight_layout,
 )
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _shape(node):

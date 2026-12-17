@@ -88,7 +88,7 @@ class BlockCompilerImportsFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockCompilerImportsFinder())
 import flagmega.runtime
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 recipe = TaskLaunchRecipe.from_data({
     "schema": "flagmega.r006-glu-transport-row/v1",
     "work_size": 17408,
@@ -101,9 +101,9 @@ recipe = TaskLaunchRecipe.from_data({
 })
 assert recipe.resolve(sm_count=36) == (36, 1, 1)
 
-from flagmega.runtime.call_graph_runtime import BaseCallGraphRuntime
-from flagmega.runtime.backends.cpp_runtime import CppCallGraphRuntime
-from flagmega.runtime.backends.triton_runtime import TritonCallGraphRuntime
+from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
+from flagmega.runtime.backends.cpp.runtime import CppCallGraphRuntime
+from flagmega.runtime.backends.triton.runtime import TritonCallGraphRuntime
 from flagmega.errors import RuntimeContractError
 
 from flagmega.artifacts import load_artifact

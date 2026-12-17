@@ -4,7 +4,7 @@
 from dataclasses import replace
 from math import prod
 
-from flagmega.abi.vectorization import configured_vector_schedule, vectorization_contract
+from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.layout.fusion import require_fusion
 from flagmega.dialects.ftt.ops.vectorized_add_norm_stats import (
@@ -13,9 +13,9 @@ from flagmega.dialects.ftt.ops.vectorized_add_norm_stats import (
     binary_attrs,
 )
 from flagmega.ir import DistributedType, DType, TupleType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.op_fusion import has_partial_type
+from flagmega.ir.fusion.op_fusion import has_partial_type
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import local_tensor_type
 
 
 class VectorizedAddNormStatsCandidateProvider:

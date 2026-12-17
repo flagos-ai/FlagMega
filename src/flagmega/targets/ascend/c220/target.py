@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega.ir import ExecutionMesh, Placement
-from flagmega.ir.execution_mesh import node_execution_mesh
+from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 from flagmega.targets.ascend import Ascend910Capability, Ascend910Machine
 from flagmega.targets.core.topology import DeviceTopologyProfile, _reconfigure_topology_target
 from flagmega.targets.ftt.options import FttTargetOptions
@@ -90,7 +90,7 @@ class Ascend910Target(PyFttTarget):
 
     def fuse_shared_expert_and_inject(self, module):
         from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
-        from flagmega.passes.tir.canonicalize_planar_q4_weights import is_planar_q4_weight_candidate
+        from flagmega.passes.tir.lowering.canonicalize_planar_q4_weights import is_planar_q4_weight_candidate
 
         if self.implementation_catalog() is None:
             return module
@@ -99,8 +99,10 @@ class Ascend910Target(PyFttTarget):
         )
 
     def canonicalize_tir_weights(self, module, *, final=False):
-        from flagmega.passes.tir.canonicalize_planar_q4_weights import canonicalize_planar_q4_weights
-        from flagmega.passes.tir.canonicalize_planar_routed_q4_weights import canonicalize_planar_routed_q4_weights
+        from flagmega.passes.tir.lowering.canonicalize_planar_q4_weights import canonicalize_planar_q4_weights
+        from flagmega.passes.tir.lowering.canonicalize_planar_routed_q4_weights import (
+            canonicalize_planar_routed_q4_weights,
+        )
 
         if not final:
             module = canonicalize_planar_routed_q4_weights(module)

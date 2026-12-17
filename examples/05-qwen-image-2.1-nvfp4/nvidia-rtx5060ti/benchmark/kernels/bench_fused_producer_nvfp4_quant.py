@@ -185,8 +185,8 @@ def audit_artifact_offline(artifact, stages=(1, 3)):
 
 def build_dit_artifact(root, checkpoint):
     from flagmega import ir
-    from flagmega.importer.checkpoint import checkpoint_from_path
-    from flagmega.importer.nvfp4 import nvfp4_layout
+    from flagmega.importer.core.checkpoint import checkpoint_from_path
+    from flagmega.importer.formats.nvfp4 import nvfp4_layout
 
     from dit_nvfp4_step import CHECKPOINT, SPANS, weight_key
     from projection_artifact import ProjectionArtifact, compile_artifact

@@ -4,9 +4,7 @@
 from math import prod
 
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.model import DistributedType, Node, TupleType
+from flagmega.ir.core.model import DistributedType, Node, TupleType
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -18,10 +16,12 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import local_tensor_type
+from flagmega.ir.types.type_pattern import is_tensor
 
 LOCAL16_ORDER = "square_rn_xor8_fma_xor4_2_1_lane0"
 _BINARY_KEYS = ("binary_op", "lhs_pack", "rhs_pack", "result_unpack")

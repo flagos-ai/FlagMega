@@ -18,7 +18,7 @@ from tests.devices import is_nvidia_sm90
 
 
 def compile_projection_handoff(local_k, *, kind='ordinary'):
-    from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
+    from flagmega.passes.distributed.pass_driver import AutoDistributedPass
 
     class Graph(fm.Module):
 
@@ -105,7 +105,7 @@ def test_GPU_dynamic_FP8_part_to_fixed_collective_graph(tmp_path, local_k, kind,
     import torch.distributed as dist
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 
     device, k, n = device_group, local_k * 4, 4096
     module = compile_projection_handoff(local_k, kind=kind)

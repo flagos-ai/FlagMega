@@ -21,17 +21,11 @@ from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.dialects.ftt.rules.decompose_paged_attention import head_divisible_paged_attention_split_plan
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Placement
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.passes.auto_distributed.operation_cost import (
-    DistributedOperationCostModel,
-)
-from flagmega.passes.auto_distributed.realization import (
-    SameChipParameterViewReshardRealizationPolicy,
-)
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
-)
-from flagmega.passes.graph.norm.norm_stats import fold_widening_norm_stats_casts
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
+from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
+from flagmega.passes.graph.norm.form_norm_stats import fold_widening_norm_stats_casts
 from flagmega.targets.amd.capability import (
     AmdCapability,
     gfx1100_capability,

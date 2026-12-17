@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.abi.vectorization import consumed_vector_contracts
+from flagmega.abi.package.vectorization import consumed_vector_contracts
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _axis_has_contiguous_local_order as _axis_has_contiguous_local_order,
@@ -33,12 +33,12 @@ from flagmega.ir import (
 from flagmega.ir import (
     VectorType as VectorType,
 )
-from flagmega.ir.distributed_type import SBPBroadCast as SBPBroadCast
-from flagmega.ir.distributed_type import SBPSplit as SBPSplit
-from flagmega.ir.distributed_type import local_shape as local_shape
-from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.ops.tensors._k_major import parse_k_major_layout as parse_k_major_layout
+from flagmega.ir.ops.tensors.k_major import parse_k_major_layout as parse_k_major_layout
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.distributed_type import SBPBroadCast as SBPBroadCast
+from flagmega.ir.types.distributed_type import SBPSplit as SBPSplit
+from flagmega.ir.types.distributed_type import local_shape as local_shape
 
 
 class DenseMatmulGluCandidateProvider:

@@ -7,9 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
-from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.model import SBP, DistributedType, IRType, Node, SBPPartial, TensorType, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, IRType, Node, SBPPartial, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,9 +16,11 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.ops.math.matmul_cost import projection_cost_factors
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit
+from flagmega.ir.types.type_pattern import is_tensor
 
 SPLIT_K4_REDUCTION_ORDER = "split_k4_k32_mma_k16_pairtree"
 

@@ -26,7 +26,7 @@ from bench_s2_g003_unit4_48aiv import (
 )
 from flagmega import ir
 from flagmega.runtime.states.gdn import create_gdn_state
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 
@@ -221,7 +221,7 @@ def table_fixture(directory):
 
 def host_workload(directory):
     """Use the production state allocation and host-staging graph with a tiny bound program."""
-    from flagmega.runtime.host_staging import ArtifactHostLookupTable, GeneratedHostStagedDecodeModule
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, GeneratedHostStagedDecodeModule
 
     paths, descriptor, values = table_fixture(directory)
     table = ArtifactHostLookupTable(paths, descriptor, eos=0, heads_per_ngram=8)
@@ -260,7 +260,7 @@ def host_workload(directory):
 
 def host_worker(directory):
     import torch_npu  # Registers the device backend.
-    from flagmega.runtime.host_staging import ArtifactHostLookupTable
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
 
     runtime, table, _ = host_workload(directory)
     gather_samples = []

@@ -12,7 +12,7 @@ from flagmega.codegen.triton import render_triton_package
 from flagmega.artifacts import write_artifact
 from flagmega.errors import ArtifactError
 from flagmega.runtime import load
-from flagmega.runtime.kernel_programs import verified_kernel_programs
+from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
 
 
 def _program_metadata(path):

@@ -6,11 +6,9 @@ import math
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect, tensor_type
 from flagmega.ir.formats.quantized import matrix_width
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -23,7 +21,9 @@ from flagmega.ir.ops.core import (
     variadic_input_parameter,
 )
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
-from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit
+from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
 
 
 @op_definition(

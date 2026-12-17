@@ -5,7 +5,7 @@
 from math import inf
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.graph_walk import callee_first_functions, function_nodes
+from flagmega.ir.core.graph_walk import callee_first_functions, function_nodes
 from flagmega.ir.ops.control.for_loop import static_trip_count
 
 

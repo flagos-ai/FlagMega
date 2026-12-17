@@ -6,9 +6,9 @@ from collections import Counter
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.rules.neutral.helpers.utility import make_node
 
 _LAYOUT = ("seq", "head", "dim")
 

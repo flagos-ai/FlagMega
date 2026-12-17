@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Local, stateless FlagMega rewrite rules."""
 
-from flagmega.ir.fusion import register_fusion_rewriter
+from flagmega.ir.fusion.model import register_fusion_rewriter
 from flagmega.rules.core import (
     RewriteEffectPolicy,
     RewriteRedirect,

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from flagmega.abi.vectorization import configured_vector_schedule, vectorization_contract
+from flagmega.abi.package.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _default_proposal
 from flagmega.ir import Node
 

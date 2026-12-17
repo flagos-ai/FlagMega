@@ -16,10 +16,10 @@ from flagmega.codegen.triton.candidates.core import (
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.formats.block_scaled import (
     block_scaled_mma_supports_precision,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _is_gguf_block_scaled(attrs):
@@ -178,7 +178,7 @@ def _supports_ascend_vocab_gemv(node, context):
 
 
 def _supports_iq4_xs_dp4a(node, context, parameters):
-    from flagmega.ir.execution_mesh import effective_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
     if (node.attrs.get("weight_encoding") != "IQ4_XS"
             or node.attrs.get("activation_quantization") != "ggml_q8_1_fp32"
@@ -213,7 +213,7 @@ def _supports_iq4_xs_dp4a(node, context, parameters):
 
 
 def _supports_q6_k_dp4a(node, context):
-    from flagmega.ir.execution_mesh import effective_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
     if (node.attrs.get("weight_encoding") != "Q6_K"
             or node.attrs.get("activation_quantization") != "ggml_q8_1"
@@ -233,8 +233,8 @@ def _supports_q6_k_dp4a(node, context):
 
 
 def _supports_prepared_q6_k(node, context):
-    from flagmega.ir.distributed_inference import all_broadcast
-    from flagmega.ir.model import DistributedType
+    from flagmega.ir.core.model import DistributedType
+    from flagmega.ir.types.distributed_inference import all_broadcast
 
     source = context.module.node_map[node.inputs[0]].type
     value = tensor_of(source)
@@ -244,7 +244,7 @@ def _supports_prepared_q6_k(node, context):
 
 
 def _supports_q5_k_dp4a(node, context, tile, *, allow_packed=False):
-    from flagmega.ir.execution_mesh import effective_execution_mesh
+    from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
     if (node.attrs.get("weight_encoding") != "Q5_K"
             or node.attrs.get("activation_quantization") != "ggml_q8_1_ds4"

@@ -6,11 +6,11 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import VectorType
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.formats.block_formats import get_block_format_trait
 from flagmega.ir.formats.iq4_xs_q8_1 import ABI, INTERFACE, NUM, NUMERICAL_PROFILE, PLAN, SCHEMA
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 class InsertIQ4Q8Preparation:

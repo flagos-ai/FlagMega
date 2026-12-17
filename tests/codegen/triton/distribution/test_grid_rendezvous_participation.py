@@ -55,7 +55,7 @@ def _run_cache_pipeline(directory, schedule):
     from flagmega.compiler import Compiler
     from flagmega.evaluator import PagedAttentionStateConfig, create_paged_attention_state
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     torch.set_num_threads(4)
     mesh = fm.Placement((8, 16), "yx", "bb")

@@ -7,7 +7,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Mapping
 
-from flagmega.abi.safe_expr import parse_arithmetic_expr
+from flagmega.abi.package.safe_expr import parse_arithmetic_expr
 from flagmega.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
     emit_local_scalar_offset,

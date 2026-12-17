@@ -11,8 +11,8 @@ from dataclasses import replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemoryAllocationScope
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
 
 
 def physical_identity(plan, function_name, descriptor):
@@ -59,7 +59,7 @@ class CallAccessResolver:
     def _loop_copy_accesses(self, function_name, node, call):
         if not call.loop_carries:
             return ()
-        from flagmega.ir.memory_effect import MemoryAccessScope, MemoryEffect
+        from flagmega.ir.core.memory_effect import MemoryAccessScope, MemoryEffect
 
         from .access_analysis import _Access
         result = []

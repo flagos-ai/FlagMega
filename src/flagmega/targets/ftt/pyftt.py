@@ -12,12 +12,10 @@ from flagmega.dialects.ftt.rules.decompose_paged_attention import (
     paged_attention_split_plan,
     paged_attention_work,
 )
-from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
 from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
-from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
-from flagmega.passes.auto_distributed.realization import (
-    PyFttDistributedReshardRealizationPolicy,
-)
+from flagmega.passes.distributed.materialize.realization import PyFttDistributedReshardRealizationPolicy
+from flagmega.passes.distributed.policy import FttDistributionPolicy
 from flagmega.passes.tir.bufferize import FttBufferizationPolicy
 from flagmega.targets.core.machine import FttTargetMachine
 from flagmega.targets.ftt.ftt import FttTarget

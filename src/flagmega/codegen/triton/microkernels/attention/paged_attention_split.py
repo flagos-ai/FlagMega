@@ -19,7 +19,7 @@ from flagmega.ir import (
     VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_type import local_shape
+from flagmega.ir.types.distributed_type import local_shape
 
 _FAMILY_BY_OP = {
     "ftt.paged_attention_partial": "paged_attention_partial",

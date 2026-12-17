@@ -13,11 +13,11 @@ from flagmega import cli
 from flagmega.artifacts import load_artifact
 from flagmega.errors import ImporterError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer.checkpoint import GGUFCheckpoint
-from flagmega.importer.model import import_model
-from flagmega.importer.qwen4_moe.config import Qwen4MoeConfig
-from flagmega.importer.qwen4_moe.importer import Qwen4MoeImporter
-from flagmega.importer.qwen4_moe.ple_staging import PleHostTable
+from flagmega.importer.core.checkpoint import GGUFCheckpoint
+from flagmega.importer.core.model import import_model
+from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
+from flagmega.importer.models.qwen4_moe.importer import Qwen4MoeImporter
+from flagmega.importer.models.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import DType, load_module
 from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.runtime.states.gdn import create_gdn_state
@@ -25,7 +25,7 @@ from flagmega.runtime.states.paged_attention import create_paged_attention_state
 
 gguf = pytest.importorskip("gguf")
 
-from tests.qwen4.gguf_fixture import build_split_checkpoint, write_shard
+from tests.integration.qwen4.gguf_fixture import build_split_checkpoint, write_shard
 
 PREFIX = "model.language_model."
 

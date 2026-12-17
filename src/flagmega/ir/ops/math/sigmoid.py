@@ -3,12 +3,12 @@
 """Sigmoid with FP32 computation and a declared output dtype boundary."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType
+from flagmega.ir.core.model import DistributedType
 from flagmega.ir.ops.core import OpCost, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("math.sigmoid", namespace="math", functional_name="sigmoid", display_name="Math.Sigmoid")

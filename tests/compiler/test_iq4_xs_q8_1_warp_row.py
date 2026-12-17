@@ -8,7 +8,7 @@ from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import dispatch as iq4_q8_dispatch
 from flagmega.passes.graph.quantized.insert_iq4_xs_q8_1_preparation import InsertIQ4Q8Preparation
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def projection_layer(*, second_function=False, smoke=False, rows=1, k=5120, n=1024,

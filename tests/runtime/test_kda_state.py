@@ -3,7 +3,7 @@
 import torch
 
 from flagmega.ir import DType, tensor_type
-from flagmega.ir.state_schemas.kda import KdaStateConfig
+from flagmega.ir.schemas.states.kda import KdaStateConfig
 from flagmega.runtime.states.kda import create_kda_state
 
 

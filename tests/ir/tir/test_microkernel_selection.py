@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from flagmega import ir as fm
-from flagmega.abi.kernel_dispatch import selected_kernel_node
+from flagmega.abi.programs.kernel_dispatch import selected_kernel_node
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.ir.tir.serialization import tir_from_data, tir_to_data
+from flagmega.ir.tir.serde_verify.serialization import tir_from_data, tir_to_data
 
 
 def _dispatch(*, microkernel: fm.TIRMicroKernelSelection | None = None) -> fm.KernelDispatch:

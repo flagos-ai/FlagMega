@@ -107,7 +107,7 @@ def _dense_matmul_mma_call(raw) -> dict[str, object]:
 
 
 def _split_n_gemv_call(raw):
-    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
     glu = raw["family"] == "dense_matmul_glu"
     lhs = _buffer(raw, "inputs", "value" if glu else "lhs")

@@ -16,9 +16,8 @@ from dataclasses import dataclass, replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import Function, IRModule, Node, PointerType, RefType, TensorType, TupleType, logical_type
-from flagmega.ir.model import PURE
-
-from .graph import callee_first_functions, function_nodes
+from flagmega.ir.core.model import PURE
+from flagmega.passes.functions.analysis.graph import callee_first_functions, function_nodes
 
 
 @dataclass(frozen=True)
@@ -98,7 +97,7 @@ def outline_function_stages(
     # identity result ABI. Construct declared non-owning views at the caller
     # instead: each stage receives the complete view as a parameter, so its
     # state aliases are ordinary identity returns. No data is read or copied.
-    from flagmega.ir.memory_effect import MemoryEffect
+    from flagmega.ir.core.memory_effect import MemoryEffect
     from flagmega.ir.ops.core import get_definition
     # A single stateful stage can also return an opaque tuple containing a
     # view to a pure consumer stage. The number of effect stages does not

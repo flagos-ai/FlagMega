@@ -12,7 +12,7 @@ from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplate
 from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
 
 def _binding(name, dtype, shape, storage='workspace'):

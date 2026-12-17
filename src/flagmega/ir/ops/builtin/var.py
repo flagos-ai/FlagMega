@@ -3,7 +3,7 @@
 """builtin.var definition and its local behaviors."""
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.model import IRModule, Node
+from flagmega.ir.core.model import IRModule, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,

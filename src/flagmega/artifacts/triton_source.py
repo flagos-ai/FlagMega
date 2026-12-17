@@ -4,7 +4,7 @@
 
 import ast
 
-from flagmega.abi.shared_program_validation import SharedProgramBindings
+from flagmega.abi.programs.shared_validation import SharedProgramBindings
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError
 

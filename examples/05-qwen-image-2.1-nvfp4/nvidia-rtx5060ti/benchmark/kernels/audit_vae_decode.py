@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 from flagmega.runtime.hal.nvidia.launch import compilation_options
-from flagmega.runtime.prepared import ResourceContract
+from flagmega.runtime.core.prepared import ResourceContract
 from offline_probe import compile_case, passes
 
 BF16_MMA = "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32"

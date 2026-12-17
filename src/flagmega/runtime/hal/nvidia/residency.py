@@ -12,7 +12,7 @@ from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import (
     TRANSPORT_ROW_SCHEMA,
     OccupancyStagingRowLaunchRecipe,
 )
-from flagmega.abi.residency_contracts import (
+from flagmega.abi.memory.residency_contracts import (
     MULTIROW_ABI,
     OCCUPANCY_PTX_OPTIONS,
     SM120_MAX_SHARED_MEMORY_BYTES,

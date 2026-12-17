@@ -11,15 +11,9 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules.core import RewriteResult, RewriteRule
-from flagmega.rules.neutral._utility import (
-    _SPLAT_PRESERVING_VIEWS as _SPLAT_PRESERVING_VIEWS,
-)
-from flagmega.rules.neutral._utility import (
-    _is_zero_splat as _is_zero_splat,
-)
-from flagmega.rules.neutral._utility import (
-    _users as _users,
-)
+from flagmega.rules.neutral.helpers.utility import _SPLAT_PRESERVING_VIEWS as _SPLAT_PRESERVING_VIEWS
+from flagmega.rules.neutral.helpers.utility import _is_zero_splat as _is_zero_splat
+from flagmega.rules.neutral.helpers.utility import _users as _users
 
 
 def fuse_gather_reduce_norm_apply_rule() -> RewriteRule:

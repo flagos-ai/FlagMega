@@ -78,7 +78,7 @@ def test_unordered_programs_cannot_share_private_frames():
 
 
 def projection(parents):
-    from flagmega.passes.tir.bufferize.program_lifetimes import program_use_ends
+    from flagmega.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = tuple(
         dict(symbol=f"p{i}", calls=(f"call{i}", ), depends_on=tuple(f"p{p}"
@@ -137,7 +137,7 @@ def test_forty_five_layer_fork_join_scratch_stops_before_the_next_layer():
 @pytest.mark.parametrize("case", ["missing", "duplicate", "foreign", "reordered"])
 def test_incomplete_or_invalid_legalized_entry_partitions_are_rejected_before_allocation(case):
     from flagmega.errors import IRVerificationError
-    from flagmega.passes.tir.bufferize.program_lifetimes import program_use_ends
+    from flagmega.passes.tir.bufferize.analysis.program_lifetimes import program_use_ends
 
     programs = [dict(symbol="p0", calls=("a", ), depends_on=()), dict(symbol="p1", calls=("b", ), depends_on=("p0", ))]
     if case == "missing":
@@ -162,7 +162,7 @@ def test_device_private_frame_reuse_preserves_distinct_outputs_and_graph(tmp_pat
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 
     module = compile_private_frames(ordered=ordered)
     runtime = load(write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True),

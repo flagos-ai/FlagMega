@@ -154,7 +154,7 @@ def build_document(
     timeline is the kernel's own share of the step.
     """
 
-    from flagmega.runtime.graph_trace import normalize_trace
+    from flagmega.runtime.profiling.graph_trace import normalize_trace
 
     trace = normalize_trace(trace, error_cls=StateError)
     kernel = _nonempty(kernel, "kernel")
@@ -534,7 +534,7 @@ def capture(
             runner.step()
         backend.synchronize()
 
-        from flagmega.runtime import graph_trace as graph_trace_mod
+        from flagmega.runtime.profiling import graph_trace as graph_trace_mod
 
         recorder = graph_trace_mod.GraphTrace(backend.graph_clock())
         with recorder:

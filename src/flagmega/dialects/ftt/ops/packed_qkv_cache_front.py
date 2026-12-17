@@ -12,8 +12,7 @@ from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_mat
 from flagmega.dialects.ftt.ops.vectorized_rope import VectorizedRoPE
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, Node, TupleType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.ops.core import (
     OpDefinition,
     ParameterKind,
@@ -22,9 +21,10 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import UpdatePagedAttentionKVCache
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
 
 
 @op_definition("ftt.packed_qkv_cache_front", namespace="ftt",

@@ -7,7 +7,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import num_warps
 
-from flagmega.ir.router_layout import INPUT_ALIGNMENT
+from flagmega.ir.schemas.router_layout import INPUT_ALIGNMENT
 
 _INPUT_ALIGNMENT = tl.constexpr(INPUT_ALIGNMENT)
 

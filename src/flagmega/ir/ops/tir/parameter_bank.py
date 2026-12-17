@@ -5,7 +5,7 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import DType, IRModule, IRType, Node, RefType, TensorType, logical_type
+from flagmega.ir.core.model import DType, IRModule, IRType, Node, RefType, TensorType, logical_type
 from flagmega.ir.ops.core import (
     NodeRef,
     OpCost,
@@ -15,8 +15,8 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.parameter_bank import ParameterBankSchema
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.schemas.parameter_bank import ParameterBankSchema
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition(

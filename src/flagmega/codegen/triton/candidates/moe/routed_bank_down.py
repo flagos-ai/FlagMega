@@ -3,8 +3,8 @@
 """Direct-bank down-projection task coverage."""
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.types.distributed_inference import tensor_of
 
 from .routed_bank_gate_up import routed_bank_parameters, supports_routed_bank_layout
 

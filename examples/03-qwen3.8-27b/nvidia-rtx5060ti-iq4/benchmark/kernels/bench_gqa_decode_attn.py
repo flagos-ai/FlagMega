@@ -21,9 +21,9 @@ from triton.runtime.errors import OutOfResources
 
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gqa_decode import DEFAULT_CONFIG, DecodeConfig, launch_decode_layer
 from flagmega.ir import tensor_type
-from flagmega.ir.ops.nn.norm._norm import norm_apply_value, norm_stats_value
+from flagmega.ir.ops.nn.norm.norm_common import norm_apply_value, norm_stats_value
 from flagmega.runtime.states.paged_attention import PagedAttentionState
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
 from flagmega.ir.ops.nn.attention.paged_attention import paged_attention_scalar_value
 from flagmega.ir.ops.nn.attention.rope import RoPE
 

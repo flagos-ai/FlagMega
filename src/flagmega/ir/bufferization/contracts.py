@@ -11,9 +11,9 @@ from flagmega.ir.bufferization.access_analysis import _node_accesses
 from flagmega.ir.bufferization.call_accesses import CallAccessResolver, outlined_routed_stage
 from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
 from flagmega.ir.bufferization.plan import BufferPlan
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.model import IRModule
-from flagmega.ir.program_order import program_ancestors
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.core.model import IRModule
+from flagmega.ir.schemas.program_order import program_ancestors
 
 
 def shared_workspace_buffer_id(function_name: str, workspace_name: str) -> str:

@@ -32,7 +32,7 @@ SCRIPT = Path(__file__).resolve()
 
 def build_graph(*, residual=False, injection=True, cofusion=None, callee=False):
     from flagmega import ir
-    from flagmega.importer.qwen4_moe.decoder import hyper_mix_primitives
+    from flagmega.importer.models.qwen4_moe.decoder import hyper_mix_primitives
 
     class HcPrologue(ir.Module):
         def forward(self):

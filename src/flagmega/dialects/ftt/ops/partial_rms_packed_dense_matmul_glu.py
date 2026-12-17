@@ -10,10 +10,8 @@ from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import (
     evaluate_rms,
 )
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.distributed_type import ReduceOp, chip_data_type, local_tensor_type
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, Node
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -24,8 +22,10 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
-from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.types.distributed_type import ReduceOp, chip_data_type, local_tensor_type
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def _compatible_statistics_domain(partial, statistics):

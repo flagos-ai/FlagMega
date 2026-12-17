@@ -4,7 +4,7 @@
 
 from functools import partial
 
-from flagmega.abi.call_encoding import call_metadata, encoder_arguments
+from flagmega.abi.package.call_encoding import call_metadata, encoder_arguments
 from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES
 from flagmega.codegen.triton.renderers.attention.attention import (
     _cache_update_call,
@@ -26,7 +26,7 @@ from flagmega.codegen.triton.renderers.attention.attention import (
 from flagmega.codegen.triton.renderers.attention.attention import (
     _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
 )
-from flagmega.codegen.triton.renderers.attention.mla_renderer import mla_projection_call
+from flagmega.codegen.triton.renderers.attention.mla import mla_projection_call
 from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_frontend import (
     rms_qkv_proj_call,
     rope_kv_cache_gqa_decode_call,
@@ -130,11 +130,11 @@ from flagmega.codegen.triton.renderers.elementwise.elementwise import (
 from flagmega.codegen.triton.renderers.elementwise.elementwise import (
     _repack_vector_coordinates as _repack_vector_coordinates,
 )
-from flagmega.codegen.triton.renderers.elementwise.reduce_sum_renderer import reduce_sum_call
-from flagmega.codegen.triton.renderers.elementwise.softmax_renderer import softmax_call
-from flagmega.codegen.triton.renderers.elementwise.top_k_renderer import top_k_call
+from flagmega.codegen.triton.renderers.elementwise.reduce_sum import reduce_sum_call
+from flagmega.codegen.triton.renderers.elementwise.softmax import softmax_call
+from flagmega.codegen.triton.renderers.elementwise.top_k import top_k_call
 from flagmega.codegen.triton.renderers.embedding import _embedding_call
-from flagmega.codegen.triton.renderers.matmul.interleaved_projection_renderer import interleaved_projection_call
+from flagmega.codegen.triton.renderers.matmul.interleaved_projection import interleaved_projection_call
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _dense_matmul_call,
     _dense_matmul_glu_call,
@@ -146,7 +146,7 @@ from flagmega.codegen.triton.renderers.matmul.matmul import (
 from flagmega.codegen.triton.renderers.matmul.matmul import (
     _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
 )
-from flagmega.codegen.triton.renderers.matmul.partitioned_linear_renderer import partitioned_linear_call
+from flagmega.codegen.triton.renderers.matmul.partitioned_linear import partitioned_linear_call
 from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_call
 from flagmega.codegen.triton.renderers.matmul.split_k_dense_glu import split_k_dense_glu_call
 from flagmega.codegen.triton.renderers.moe import (
@@ -158,7 +158,7 @@ from flagmega.codegen.triton.renderers.moe import (
     sparse_experts_gate_up_call,
     sparse_experts_routes_call,
 )
-from flagmega.codegen.triton.renderers.norm.l2_normalization_renderer import l2_normalization_call
+from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
     _add_norm_stats_call,
     _canonical_norm_stats_execution_active,
@@ -171,7 +171,7 @@ from flagmega.codegen.triton.renderers.norm.norm import (
     _rms_norm_call,
     _sm120_norm_q8_call,
 )
-from flagmega.codegen.triton.renderers.norm.vectorized_add_norm_stats_renderer import vectorized_add_norm_stats_call
+from flagmega.codegen.triton.renderers.norm.vectorized_add_norm_stats import vectorized_add_norm_stats_call
 from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _block_fp8_call,
     _gated_block_fp8_call,

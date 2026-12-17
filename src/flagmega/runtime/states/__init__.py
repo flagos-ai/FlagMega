@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tensor state exports for runtime callers."""
 
-from flagmega.ir.state_schemas.dsa_indexer import DsaIndexerStateConfig as DsaIndexerStateConfig
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig as PagedAttentionStateConfig
+from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig as DsaIndexerStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig as PagedAttentionStateConfig
 from flagmega.runtime.states.composite import CompositeModelState as CompositeModelState
 from flagmega.runtime.states.dsa_indexer import DsaIndexerState as DsaIndexerState
 from flagmega.runtime.states.dsa_indexer import create_dsa_indexer_state as create_dsa_indexer_state

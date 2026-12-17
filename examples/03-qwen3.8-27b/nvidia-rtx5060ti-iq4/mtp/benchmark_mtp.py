@@ -101,8 +101,8 @@ def run(args):
     if baseline:
         files.extend(str(repo / name) for name in (
             "src/flagmega/codegen/triton/kernel_call_renderers.py",
-            "src/flagmega/codegen/triton/renderers/matmul/interleaved_projection_renderer.py",
-            "src/flagmega/runtime/speculative.py",
+            "src/flagmega/codegen/triton/renderers/matmul/interleaved_projection.py",
+            "src/flagmega/runtime/programs/speculative.py",
             "tests/codegen/triton/test_owner_local_rows_t6.py",
         ))
     else:

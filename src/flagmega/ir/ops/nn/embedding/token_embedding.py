@@ -8,12 +8,9 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import try_div_exactly
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.formats.block_scaled import normalize_output_lanes
 from flagmega.ir.formats.quantized import matrix_width
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -26,8 +23,11 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.dim_expr import try_div_exactly
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPBroadCast, SBPPartial
+from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_tensor
 
 
 @op_definition("nn.embedding", namespace="nn", functional_name="embedding", display_name="NN.Embedding")

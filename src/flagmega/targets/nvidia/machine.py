@@ -13,9 +13,7 @@ from dataclasses import replace
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
-)
+from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.core.topology import (
     H800_SXM_132SM,

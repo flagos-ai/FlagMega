@@ -14,7 +14,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.kernels.block_fp8.test_block_fp8_cooperative_wgmma import projection_target

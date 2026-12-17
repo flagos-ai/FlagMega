@@ -9,8 +9,7 @@ from dataclasses import replace
 from itertools import product
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -25,8 +24,9 @@ from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axe
 from flagmega.ir.ops.tensors.pad import Pad
 from flagmega.ir.ops.tensors.slice_to_shape import SliceToShape
 from flagmega.ir.ops.tensors.unpack import Unpack
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(
@@ -234,7 +234,7 @@ class VectorizedBinary(SameTypePointwiseOp):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        from flagmega.ir.distributed_type import local_tensor_type
+        from flagmega.ir.types.distributed_type import local_tensor_type
         def local(value):
             return local_tensor_type(value) if isinstance(value, DistributedType) else tensor_of(value)
         # Invert lane mappings on the global typed operands before measuring

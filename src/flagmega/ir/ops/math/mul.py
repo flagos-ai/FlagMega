@@ -5,7 +5,7 @@
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import IRType, Node
+from flagmega.ir.core.model import IRType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     input_parameter,
@@ -14,7 +14,7 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("math.mul", namespace="math", functional_name="mul", display_name="Math.Mul")

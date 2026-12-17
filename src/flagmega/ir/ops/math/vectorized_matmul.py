@@ -8,8 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, split_policy, tensor_of
-from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -19,10 +18,11 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
 from flagmega.ir.ops.math.matmul import normalize_output_data_type, normalize_reduction_order, validate_reduction_order
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.ops.math.matmul_cost import matmul_cost_factors
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.distributed_inference import all_broadcast, split_policy, tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(
@@ -82,7 +82,7 @@ class VectorizedMatMul(OpDefinition):
             result = tensor_type(VectorType(scalar_result.dtype, lanes), shape, layout=scalar_result.layout)
         if not isinstance(lhs_type, DistributedType) and not isinstance(rhs_type, DistributedType):
             return result
-        from flagmega.ir.distributed_type import SBP
+        from flagmega.ir.types.distributed_type import SBP
 
         n_axis = 0 if attrs["transpose_b"] else 1
         if (not isinstance(lhs_type, DistributedType) or not isinstance(rhs_type, DistributedType)

@@ -7,9 +7,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from flagmega.abi.program_contracts import (
-    PROGRAM_SOURCE_LAYOUT,
-)
+from flagmega.abi.programs.contracts import PROGRAM_SOURCE_LAYOUT
 from flagmega.errors import CodegenError
 
 

@@ -16,17 +16,10 @@ from flagmega.ir.bufferization.plan import (
     BUFFER_PLAN_SCHEMA,
     BufferPlan,
 )
-from flagmega.ir.dim_expr import DimExpr, DimVar
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.model import (
-    DistributedType,
-    IRModule,
-    NoneType,
-    RefType,
-    TensorType,
-    TupleType,
-)
+from flagmega.ir.core.model import DistributedType, IRModule, NoneType, RefType, TensorType, TupleType
 from flagmega.ir.types import DType
+from flagmega.ir.types.dim_expr import DimExpr, DimVar
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 
 _MEMORY_SPACE_METADATA = "bufferization.memory_space"
 _VERIFIED_BUFFER_PLANS: dict[int, tuple[ReferenceType[IRModule], BufferPlan]] = {}
@@ -843,8 +836,8 @@ def _buffer_leaf_types(value_type):
 
 
 def _verify_prim_function_abis(module: IRModule, plan: BufferPlan) -> None:
-    from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-    from flagmega.ir.tir.prim_function import PrimParameterRole
+    from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+    from flagmega.ir.tir.kernels.prim_function import PrimParameterRole
 
     descriptors = plan.buffer_map
     for graph_function in module.functions:
@@ -983,7 +976,7 @@ __all__ = ["verify_buffer_plan"]
 
 def _is_parameter_bank_value(module: IRModule, value_id: str) -> bool:
     """Return whether a value denotes readonly parameter-bank storage."""
-    from flagmega.ir.model import RefType, logical_type
+    from flagmega.ir.core.model import RefType, logical_type
 
     node = module.node_map.get(value_id)
     if node is None:

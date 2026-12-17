@@ -310,7 +310,7 @@ def main():
             "src/flagmega/passes/graph/moe/form_router_staged_topk.py",
             "src/flagmega/passes/graph/matmul/pack_sibling_projections.py",
             "src/flagmega/codegen/triton/candidates/moe/staged_routing.py",
-            "src/flagmega/codegen/triton/renderers/moe/routing_renderer.py",
+            "src/flagmega/codegen/triton/renderers/moe/routing.py",
             "src/flagmega/codegen/triton/kernels/moe/staged_routing/platforms/ascend/c220/router_topk.py.jinja",
             "src/flagmega/codegen/triton/kernels/moe/staged_routing/platforms/ascend/c220/vector_topk.py.jinja",
             "src/flagmega/targets/ascend/machine.py",

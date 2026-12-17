@@ -10,7 +10,7 @@ from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import mlp_down as 
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as baseline
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp_row
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def variant(family, k, n=None, dtype=None, *, rows=1, head_dim=256):

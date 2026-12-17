@@ -14,9 +14,9 @@ from flagmega.abi.platforms.ascend.geometry import (
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
 from flagmega.ir import tensor_type
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.passes.auto_distributed.realization import SameChipParameterViewReshardRealizationPolicy
-from flagmega.passes.auto_distributed.reshard_cost import DistributedReshardCostModel
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.passes.distributed.cost.reshard_cost import DistributedReshardCostModel
+from flagmega.passes.distributed.materialize.realization import SameChipParameterViewReshardRealizationPolicy
 from flagmega.targets.ascend.capability import Ascend910Capability
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.targets.core.topology import (

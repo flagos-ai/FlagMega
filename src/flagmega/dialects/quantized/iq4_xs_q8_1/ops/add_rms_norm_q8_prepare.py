@@ -34,9 +34,9 @@ from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_q8_types import (
     stats_type as stats_type,
 )
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import TupleType
+from flagmega.ir.core.model import TupleType
 from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.types.type_pattern import is_tensor
 
 WIDTH = 5120
 SCALES = scale_types(WIDTH)

@@ -4,11 +4,11 @@
 
 from __future__ import annotations
 
-from flagmega.dialects.ftt.ops._matmul_promotion import is_projection_promotion, promoted_projection_type
 from flagmega.dialects.ftt.ops.matmul_norm_stats import MatMulNormStats
+from flagmega.dialects.ftt.ops.matmul_promotion import is_projection_promotion, promoted_projection_type
 from flagmega.ir import DistributedType, DType, IRModule, Node, NoneType, TupleType
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.types import VectorType
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import RewriteRule
 

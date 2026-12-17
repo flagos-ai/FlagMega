@@ -15,8 +15,8 @@ from flagmega.ir import (
     TIRMicroKernelSelection,
     kernel_dispatch_of,
 )
-from flagmega.ir.memory_effect import implementation_memory_effect
-from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
+from flagmega.ir.core.memory_effect import implementation_memory_effect
+from flagmega.ir.tir.kernels.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 
 from .core import TIRMicroKernelContext, TIRMicroKernelProviderRegistry
 from .materialization import (
@@ -33,7 +33,7 @@ class TritonMicroKernelSelectionPolicy:
 
     def propose(self, module: IRModule, target) -> IRModule:
         from flagmega.ir.bufferization.storage_alignment import validate_storage_alignments
-        from flagmega.ir.tir.implementation_alignment import satisfies_alignment_contract
+        from flagmega.ir.tir.kernels.implementation_alignment import satisfies_alignment_contract
 
         # Selection consumes the storage ABI; it never plans or strengthens it.
         validate_storage_alignments(module)

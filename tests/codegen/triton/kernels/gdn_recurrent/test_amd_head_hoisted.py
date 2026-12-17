@@ -168,7 +168,7 @@ def test_amd_core_and_norm_columns_match_the_generic_tiles(tmp_path, tiled, tile
 def test_amd_gdn_call_follows_the_requested_math_modes(tmp_path, target, gate_mode, norm_mode):
     # The AMD body calls the shared gate helper and its own norm tile; both must
     # receive the call's math modes, as the generic body passes them.
-    from tests.gdn.recurrent_helpers import recurrent_case, recurrent_module
+    from tests.codegen.triton.kernels.gdn_recurrent.recurrent_helpers import recurrent_case, recurrent_module
     from flagmega.artifacts import write_artifact
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions

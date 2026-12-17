@@ -9,9 +9,9 @@ import pytest
 import torch
 
 from flagmega import ir as fm
-from flagmega.runtime import call_graph_runtime
-from flagmega.runtime import module as runtime_module
-from flagmega.runtime.cpp_module import create_cpp_tir_runtime
+from flagmega.runtime.programs import call_graph_runtime
+from flagmega.runtime.core import module as runtime_module
+from flagmega.runtime.backends.cpp.module import create_cpp_tir_runtime
 
 
 @pytest.fixture

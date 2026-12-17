@@ -6,11 +6,9 @@ from itertools import combinations
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, tensor_of
-from flagmega.ir.distributed_type import SBP, SBPBroadCast, SBPSplit, scale_split_units
+from flagmega.ir.core.model import DistributedType, DType, TupleType, VectorType, tensor_type
 from flagmega.ir.formats.block_scaled import normalize_output_lanes
 from flagmega.ir.formats.quantized import matrix_width
-from flagmega.ir.model import DistributedType, DType, TupleType, VectorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -21,7 +19,9 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_type, tensor_of
+from flagmega.ir.types.distributed_type import SBP, SBPBroadCast, SBPSplit, scale_split_units
+from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 def _output(tensor, placement, head):
@@ -182,7 +182,7 @@ class InterleavedProjection(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        from flagmega.ir.distributed_type import local_tensor_type
+        from flagmega.ir.types.distributed_type import local_tensor_type
         fields = tuple(local_tensor_type(t) if isinstance(t, DistributedType) else t for t in return_type.fields)
         tensors = tuple(
             local_tensor_type(n.type) if isinstance(n.type, DistributedType) else tensor_of(n.type) for n in inputs

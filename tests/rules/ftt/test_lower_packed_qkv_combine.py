@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega import ir as fm
-from flagmega.passes.rewriter import DataflowPass
+from flagmega.passes.core.rewriter import DataflowPass
 from flagmega.dialects.ftt.rules import lower_packed_qkv_parallel_linear_combine_rule
 
 

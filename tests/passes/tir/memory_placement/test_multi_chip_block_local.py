@@ -8,10 +8,10 @@ from math import prod
 
 import pytest
 from flagmega import ir as fm
-from flagmega.abi.runtime_binding import describe_function_runtime_binding
+from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
 from flagmega.passes.tir import MEMORY_SPACE_METADATA, materialize_kernel_prim_functions, specialize_prim_functions_for_buffer_layouts
-from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
-from flagmega.passes.tir.function_memory import plan_function_memory
+from flagmega.passes.tir.lowering.bind_prim_function_buffers import bind_prim_function_buffers
+from flagmega.passes.tir.lowering.plan_function_memory import plan_function_memory
 
 from tests.passes.tir.memory_placement.test_plan_function_memory import _kernel_attrs, _options
 

@@ -27,7 +27,7 @@ class NvidiaMlaProjectionSemanticTIRCandidateProvider:
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
         from flagmega.errors import CodegenError
         from flagmega.ir import Candidate
-        from flagmega.ir.distributed_inference import tensor_of
+        from flagmega.ir.types.distributed_inference import tensor_of
 
         if node.op not in self.op_names:
             return None

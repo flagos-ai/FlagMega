@@ -15,11 +15,9 @@ from math import prod
 
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
 from flagmega.abi.formats.q8_0.schedule import verify_vectorized_q8_views
-from flagmega.abi.package_plan import plain_package_value
-from flagmega.abi.program_contracts import (
-    ASCEND_PROGRAM_OPTIONS as ASCEND_PROGRAM_OPTIONS,
-)
-from flagmega.abi.program_contracts import (
+from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.programs.contracts import ASCEND_PROGRAM_OPTIONS as ASCEND_PROGRAM_OPTIONS
+from flagmega.abi.programs.contracts import (
     KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA,
     KERNEL_PROGRAM_MESH_DAG_SCHEMA,
     KERNEL_PROGRAM_MESH_SCHEMA,
@@ -27,11 +25,9 @@ from flagmega.abi.program_contracts import (
     ascend_launch_options,
     ascend_program_options,
 )
-from flagmega.abi.program_contracts import (
-    KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA,
-)
-from flagmega.abi.program_launch import _valid_symbol
-from flagmega.abi.program_launch import target_kernel_programs as target_kernel_programs
+from flagmega.abi.programs.contracts import KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA
+from flagmega.abi.programs.launch import _valid_symbol
+from flagmega.abi.programs.launch import target_kernel_programs as target_kernel_programs
 from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir.formats.block_formats import (
@@ -43,7 +39,7 @@ from flagmega.ir.formats.block_formats import (
 from flagmega.ir.formats.block_formats import (
     q5_v4_geometry_supports_k as q5_v4_geometry_supports_k,
 )
-from flagmega.ir.launch_geometry import is_register_budget as is_register_budget
+from flagmega.ir.schemas.launch_geometry import is_register_budget as is_register_budget
 
 
 # (selection suffix, output rows per CTA, warps per CTA)
@@ -237,7 +233,7 @@ def _task_owner_partition(request, descriptor, selected, *, events=(), target_ca
             raise CodegenError("Routed experts require an independent four-warp launch on the native grid.")
         return None
     if "launch_recipe" in request:
-        from flagmega.ir.launch_recipe import TaskLaunchRecipe
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         recipe = TaskLaunchRecipe.from_data(request["launch_recipe"])
         if (
@@ -257,7 +253,7 @@ def _task_owner_partition(request, descriptor, selected, *, events=(), target_ca
             raise CodegenError("Independent task entries require CHIP storage across their callee ABI.")
         return None
     if "execution_mesh" in request:
-        from flagmega.ir.distributed_type import placement_from_data
+        from flagmega.ir.types.distributed_type import placement_from_data
 
         domain = placement_from_data(request["data_placement"])
         logical = [domain.physical_level_size("b"), 1, 1]
@@ -619,7 +615,7 @@ def _ascend_projection_task_extents(call):
 
 
 def _ascend_sibling_partition(module, request, descriptor, selected, events, function):
-    from flagmega.abi.program_composition import ascend_sibling_tasks
+    from flagmega.abi.programs.composition import ascend_sibling_tasks
 
     tasks = request["tasks_per_owner"]
     call_tasks = ascend_sibling_tasks(module, request["calls"], module.function_map[function])
@@ -1130,8 +1126,8 @@ def describe_kernel_programs(module, plan, descriptor):
 def _describe_program_partition(module, raw, descriptor, *, function_name=None, complete_scope=True):
     """Project an already verified partition in its actual function scope."""
     function_name = module.entry if function_name is None else function_name
-    from flagmega.abi.program_dependencies import elide_completed_device_barriers, verify_program_dependencies
-    from flagmega.ir.program_order import program_ancestors, program_stream_indices
+    from flagmega.abi.programs.dependencies import elide_completed_device_barriers, verify_program_dependencies
+    from flagmega.ir.schemas.program_order import program_ancestors, program_stream_indices
 
     streams = program_stream_indices(
         raw, policy=module.metadata.get("kernel_program_stream_policy", "minimum_chains_v1")
@@ -1697,7 +1693,7 @@ def _is_phased_greedy_sample(program):
 
 
 def _expand_routed_bank_phases(program, launch):
-    from flagmega.ir.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
     calls = program["render_calls"]
     if not any(call.get("routed_partials") for call in calls):
@@ -2041,7 +2037,7 @@ def _same_program_contract(actual, expected):
 
 def verified_option_programs(codegen, kernels, module):
     """Reload options by rebuilding the authoritative typed package, losslessly."""
-    from flagmega.abi.program_contracts import verify_source_program_literals
+    from flagmega.abi.programs.contracts import verify_source_program_literals
     from flagmega.codegen.triton.tir_package import describe_tir_package
 
     expected = describe_tir_package(module)

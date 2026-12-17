@@ -4,8 +4,8 @@
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.families.fixed_tensor_tiles import uses_fixed_tensor_tiles
-from flagmega.ir.axis import normalize_axis
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.axis import normalize_axis
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 class TensorTransformCandidateProvider:

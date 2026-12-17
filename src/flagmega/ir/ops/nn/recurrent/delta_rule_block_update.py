@@ -12,10 +12,7 @@ import math
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import dim
-from flagmega.ir.distributed_inference import placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPSplit, scale_split_units
-from flagmega.ir.model import SBP, DistributedType, TensorType, TupleType, effect
+from flagmega.ir.core.model import SBP, DistributedType, TensorType, TupleType, effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -25,8 +22,11 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.recurrent.delta_rule_coefficients import _rounded_mma
-from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.types import DType, VectorType
+from flagmega.ir.types.dim_expr import dim
+from flagmega.ir.types.distributed_inference import placement_of, tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
 
 
 @op_definition("nn.delta_rule_block_update", namespace="nn", functional_name="delta_rule_block_update",

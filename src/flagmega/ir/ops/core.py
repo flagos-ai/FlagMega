@@ -28,13 +28,9 @@ from flagmega.errors import (
     IRVerificationError,
     NumpyMaterializationUnsupported,
 )
-from flagmega.ir.memory_effect import (
-    MemoryEffect,
-)
-from flagmega.ir.memory_effect import (
-    memory_effect as normalize_memory_effect,
-)
-from flagmega.ir.model import (
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.memory_effect import memory_effect as normalize_memory_effect
+from flagmega.ir.core.model import (
     PURE,
     Effect,
     IRModule,
@@ -45,7 +41,7 @@ from flagmega.ir.model import (
     contains_distributed,
     logical_type,
 )
-from flagmega.ir.type_pattern import TypePattern, is_ir_type
+from flagmega.ir.types.type_pattern import TypePattern, is_ir_type
 
 if TYPE_CHECKING:
     from flagmega.contracts.evaluator import EvaluateDispatcher
@@ -567,10 +563,7 @@ class OpDefinition:
             direct_error = error
             result = None
 
-        from flagmega.ir.distributed_inference import (
-            broadcast_ir_type,
-            broadcast_placement_of,
-        )
+        from flagmega.ir.types.distributed_inference import broadcast_ir_type, broadcast_placement_of
 
         placement = (
             broadcast_placement_of(*(value.type for value in inputs)) if cls.supports_broadcast_lifting else None
@@ -588,7 +581,7 @@ class OpDefinition:
                 )
                 for value in inputs
             )
-            from flagmega.ir.op_fusion import semantic_inputs
+            from flagmega.ir.fusion.op_fusion import semantic_inputs
             cls.verify_parameter_types(semantic_inputs(cls, logical_inputs, attrs))
             logical_result = cls.infer_type(logical_inputs, attrs)
             return broadcast_ir_type(logical_result, placement)
@@ -729,7 +722,7 @@ class OpDefinition:
             if distributed_semantic:
                 actual_error: Exception | None = None
                 try:
-                    from flagmega.ir.op_fusion import semantic_inputs
+                    from flagmega.ir.fusion.op_fusion import semantic_inputs
                     cls.verify_parameter_types(semantic_inputs(cls, inputs, attrs))
                     distributed_type = cls.infer_call_type(inputs, attrs)
                     distributed_effect = cls.infer_effect(inputs, attrs)
@@ -763,12 +756,12 @@ class OpDefinition:
                     )
                     for value in inputs
                 )
-                from flagmega.ir.op_fusion import semantic_inputs
+                from flagmega.ir.fusion.op_fusion import semantic_inputs
                 cls.verify_parameter_types(semantic_inputs(cls, logical_inputs, attrs))
                 inferred_type = cls.infer_type(logical_inputs, attrs)
                 inferred_effect = cls.infer_effect(logical_inputs, attrs)
             elif not distributed_inferred:
-                from flagmega.ir.op_fusion import semantic_inputs
+                from flagmega.ir.fusion.op_fusion import semantic_inputs
                 cls.verify_parameter_types(semantic_inputs(cls, inputs, attrs))
                 inferred_type = cls.infer_type(inputs, attrs)
                 inferred_effect = cls.infer_effect(inputs, attrs)
@@ -993,7 +986,7 @@ def op_definition(
         definition.result_memory_effects = result_memory_effects
         definition.byte_preserving_input_parameters = byte_preserving_input_parameters
         definition.reference_view_input_parameters = reference_view_input_parameters
-        from flagmega.ir.op_fusion import install_op_fusion
+        from flagmega.ir.fusion.op_fusion import install_op_fusion
         install_op_fusion(definition)
         _DEFINITIONS[op_name] = definition
         if namespace is not None and functional_name is not None:
@@ -1112,8 +1105,8 @@ def tensor_nbytes(value: TensorType) -> int | None:
 
 
 def _local_cost_type(value: IRType) -> IRType:
-    from flagmega.ir.distributed_type import local_tensor_type
-    from flagmega.ir.model import DistributedType, TupleType
+    from flagmega.ir.core.model import DistributedType, TupleType
+    from flagmega.ir.types.distributed_type import local_tensor_type
 
     if isinstance(value, DistributedType):
         return local_tensor_type(value)

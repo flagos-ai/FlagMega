@@ -17,15 +17,9 @@ from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import CheckpointStorage
 from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir import DType, TensorType, logical_type
-from flagmega.ir.host_staging_schema import (
-    HOST_STAGING_DIMENSIONS as _DIMENSIONS,
-)
-from flagmega.ir.host_staging_schema import (
-    HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS,
-)
-from flagmega.ir.host_staging_schema import (
-    host_staging_table_indices as _table_indices,
-)
+from flagmega.ir.schemas.host_staging import HOST_STAGING_DIMENSIONS as _DIMENSIONS
+from flagmega.ir.schemas.host_staging import HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS
+from flagmega.ir.schemas.host_staging import host_staging_table_indices as _table_indices
 
 HOST_STAGING_SCHEMA = "flagmega.host-staging/v1"
 HOST_STAGING_SOURCE_KIND = "host_staging.source/v1"

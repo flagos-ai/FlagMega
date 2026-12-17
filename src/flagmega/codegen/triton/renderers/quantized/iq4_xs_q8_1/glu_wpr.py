@@ -49,7 +49,7 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted
 from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
 from flagmega.errors import CodegenError
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import tensor_of
 
 # Warps, pipeline, output rows per warp, weight eviction, maxnreg,
 # minimum CTAs per SM, LD256, Q8 shared staging.

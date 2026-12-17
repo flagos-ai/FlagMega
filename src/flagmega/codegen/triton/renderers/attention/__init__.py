@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from flagmega.codegen.triton.renderers.attention.mla import mla_projection_call
+
 from .attention import (
     _cache_update_call,
     _dsa_indexer_call,
@@ -18,7 +20,6 @@ from .attention import (
     _rope_call,
     _rotary_embedding_call,
 )
-from .mla_renderer import mla_projection_call
 
 __all__ = [
     "_cache_update_call",

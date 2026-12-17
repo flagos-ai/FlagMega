@@ -5,8 +5,7 @@
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, DType, NoneType, VectorType, tensor_type
+from flagmega.ir.core.model import DistributedType, DType, NoneType, VectorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -15,11 +14,12 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention._mla_head_distribution import (
+from flagmega.ir.ops.nn.attention.mla_head_distribution import (
     mla_head_distribution_choices,
     validate_mla_head_distribution,
 )
-from flagmega.ir.type_pattern import is_none, is_tensor
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_none, is_tensor
 
 
 @op_definition("nn.mla_projection", namespace="nn", functional_name="mla_projection", display_name="NN.MLAProjection")

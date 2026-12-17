@@ -10,7 +10,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
-from flagmega.ir.python_ir import load_module
+from flagmega.ir.serde.python_ir import load_module
 from flagmega.optimize.generalization_gate import scan_source_hygiene
 from flagmega.targets.nvidia.sm90.passes.form_pdl_backend import form_sm90_pdl_backend
 from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import (
@@ -48,7 +48,7 @@ def model(*, expose_projection=False):
 def test_fusion_preserves_public_outputs(expose_projection, decomposed, tmp_path):
     module = model(expose_projection=expose_projection)
     if decomposed:
-        from flagmega.passes.target_independent import decompose_complex_ops
+        from flagmega.passes.core.target_independent import decompose_complex_ops
 
         module = decompose_complex_ops(module)
         assert any(node.op == "nn.norm_apply" for node in module.nodes)
@@ -72,8 +72,8 @@ def test_trusted_imported_checkpoint(decomposed):
         pytest.skip("Local trusted decode checkpoint is absent")
     source = load_module(checkpoint)
     if decomposed:
-        from flagmega.passes.auto_distributed.independent_task_domain import prepare_ordinary_decode
-        from flagmega.passes.target_independent import decompose_complex_ops
+        from flagmega.passes.distributed.search.independent_task_domain import prepare_ordinary_decode
+        from flagmega.passes.core.target_independent import decompose_complex_ops
         from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
 
         source = decompose_complex_ops(source)

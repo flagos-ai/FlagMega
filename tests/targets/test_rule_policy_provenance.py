@@ -6,10 +6,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton.implementation import TritonImplementationModel
 from flagmega.compiler import Compiler
 from flagmega.passes.tir.bufferize import BufferizationOptions
-from flagmega.passes.auto_distributed import (
-    DistributedOperationCostModel,
-    DistributedReshardCostModel,
-)
+from flagmega.passes.distributed import DistributedOperationCostModel, DistributedReshardCostModel
 from flagmega.targets import NvidiaSm90Target, FttTargetOptions, PyFttTarget
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
 

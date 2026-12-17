@@ -27,9 +27,8 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import Node, tensor_type
-from flagmega.ir.model import effect as ir_effect
+from flagmega.ir.core.model import Node, tensor_type
+from flagmega.ir.core.model import effect as ir_effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -48,8 +47,9 @@ from flagmega.ir.ops.nn.recurrent.kda import (
     _normalize_query_scale,
     _recurrent_output_type,
 )
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("nn.kda_gated_recurrent_core", namespace="nn",

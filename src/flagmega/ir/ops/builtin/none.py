@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from flagmega.ir.model import IRType, Node, NoneType
+from flagmega.ir.core.model import IRType, Node, NoneType
 from flagmega.ir.ops.core import OpCost, OpDefinition, op_definition
 
 

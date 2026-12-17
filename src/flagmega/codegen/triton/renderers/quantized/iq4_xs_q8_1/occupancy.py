@@ -10,12 +10,8 @@ variants preserve the four logical partials and their reduction order.
 from dataclasses import replace
 
 from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import ROW_PROTOCOL_SM_COUNT, OccupancyStagingRowLaunchRecipe
-from flagmega.abi.residency_contracts import (
-    OCCUPANCY_PTX_OPTIONS as PTX_OPTIONS,
-)
-from flagmega.abi.residency_contracts import (
-    occupancy_barrier_abi as barrier_abi,
-)
+from flagmega.abi.memory.residency_contracts import OCCUPANCY_PTX_OPTIONS as PTX_OPTIONS
+from flagmega.abi.memory.residency_contracts import occupancy_barrier_abi as barrier_abi
 from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import packed_affine_tensor_map_table_request
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import pipeline as pipeline
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection as accepted

@@ -14,10 +14,10 @@ from dataclasses import dataclass, replace
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import PURE, Function, IRModule, Node, TupleType, verify_module
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @dataclass(frozen=True)

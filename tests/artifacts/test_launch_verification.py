@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from flagmega.abi.launch_attestation import DIGEST_FIELD
+from flagmega.abi.package.launch_attestation import DIGEST_FIELD
 from flagmega.artifacts import load_artifact, write_artifact
 from flagmega.cli import main
 from flagmega.errors import ArtifactError
@@ -71,7 +71,7 @@ def strip_program_attestation(manifest):
 def test_program_variants_require_attestation_and_check_typed_launches(tmp_path, kind):
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
-    from flagmega.runtime.kernel_programs import verified_option_programs
+    from flagmega.runtime.programs.kernel_programs import verified_option_programs
     from tests.codegen.triton.test_kernel_programs import compile_programs
     from tests.codegen.triton.test_shared_program_entries import compile_repeated_stages
     from tests.compiler.test_execution_mesh_dag import compile_mesh_fork

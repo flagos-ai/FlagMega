@@ -14,7 +14,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.passes.functions import outline_function_stages
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.targets import NvidiaSm90Target
 
 from tests.passes.functions.test_outline_stages import STAGES, reusable_graph

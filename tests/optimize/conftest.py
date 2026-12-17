@@ -175,7 +175,7 @@ def make_graph_trace(
 ) -> tuple[Path, dict[str, Any]]:
     """Write a ``flagmega.graph-trace/v1`` file beside a profile, like capture does."""
 
-    from flagmega.runtime.graph_trace import GRAPH_TRACE_FILENAME, GRAPH_TRACE_SCHEMA
+    from flagmega.runtime.profiling.graph_trace import GRAPH_TRACE_FILENAME, GRAPH_TRACE_SCHEMA
 
     window = 10_000_000  # 10 ms: one profile step's device time
     share = window // max(len(names), 1)
@@ -239,7 +239,7 @@ def make_kernel_trace(
     """
 
     from flagmega.optimize import kernel_trace as kernel_trace_mod
-    from flagmega.runtime.graph_trace import GRAPH_TRACE_SCHEMA
+    from flagmega.runtime.profiling.graph_trace import GRAPH_TRACE_SCHEMA
 
     artifact = Path(artifact_path)
     if artifact_sha256 is None:

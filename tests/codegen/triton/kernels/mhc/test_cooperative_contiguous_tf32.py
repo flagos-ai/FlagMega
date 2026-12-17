@@ -89,7 +89,7 @@ def test_cooperative_tf32_has_explicit_workspace_and_retains_native_arithmetic(t
 
 
 def test_tf32_and_stream_fma_cooperative_variants_share_the_template_without_changing_contracts(tmp_path):
-    from flagmega.rules.neutral._utility import make_node
+    from flagmega.rules.neutral.helpers.utility import make_node
 
     source, mesh = graph()
     original = next(node for node in source.nodes if node.op == "nn.mhc_pre")

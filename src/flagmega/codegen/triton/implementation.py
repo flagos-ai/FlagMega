@@ -37,13 +37,9 @@ from flagmega.abi.platforms.ascend.geometry import (
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import VectorType, logical_type
-from flagmega.ir.tir.microkernel_selection import TIRMicroKernelSelection
-from flagmega.ir.tir.shared_workspace_descriptor import (
-    TIRSharedWorkspaceDescriptor,
-)
-from flagmega.ir.tir.transfer_pipeline_contract import (
-    TIRTransferPipelineContract,
-)
+from flagmega.ir.tir.kernels.microkernel_selection import TIRMicroKernelSelection
+from flagmega.ir.tir.memory.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
+from flagmega.ir.tir.pipeline.transfer_pipeline_contract import TIRTransferPipelineContract
 
 
 @dataclass(frozen=True)
@@ -405,7 +401,7 @@ def _plan_ascend_hyper_inject(self, request):
     capability = request.capability
     params = request.params
 
-    from flagmega.codegen.triton.renderers.residual.hyper_inject_renderer import ascend_hyper_inject_tiles
+    from flagmega.codegen.triton.renderers.residual.hyper_inject import ascend_hyper_inject_tiles
 
     tasks = min(ascend_hyper_inject_tiles(input_types, params["elements_per_program"]), capability.vector_core_num)
     if tasks < 2:
@@ -422,7 +418,7 @@ def _plan_ascend_tensor(self, request):
     capability = request.capability
     params = request.params
 
-    from flagmega.abi.vectorization import elementwise_work_size
+    from flagmega.abi.package.vectorization import elementwise_work_size
 
     tensors = input_types if self.family == "concat" else (result_type,)
     tensors = tuple(local_tensor_type(value) if isinstance(value, DistributedType) else value for value in tensors)

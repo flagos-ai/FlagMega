@@ -12,11 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.errors import ArtifactError, RuntimeContractError
-from flagmega.runtime import call_graph_runtime
-from flagmega.runtime import loader
-from flagmega.runtime import prepared
-from flagmega.runtime import module as runtime_module
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.programs import call_graph_runtime
+from flagmega.runtime.core import loader
+from flagmega.runtime.core import prepared
+from flagmega.runtime.core import module as runtime_module
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
 
 def _digest(value):
@@ -152,9 +152,9 @@ def _public_prepare(monkeypatch, root, manifest, payload, compiled):
     monkeypatch.setattr(prepared, "_prepare_global_scratch", lambda *args, **kwargs: None)
     try:
         contract_type = importlib.import_module(
-            "flagmega.runtime.diagnostic_resources").DiagnosticResourceContract
+            "flagmega.runtime.profiling.diagnostic_resources").DiagnosticResourceContract
     except ModuleNotFoundError as error:
-        if error.name != "flagmega.runtime.diagnostic_resources":
+        if error.name != "flagmega.runtime.profiling.diagnostic_resources":
             raise
         typed = payload
     else:
@@ -178,7 +178,7 @@ def test_reviewed_diagnostic_uses_public_loader_and_real_validator(tmp_path, mon
 
 
 def _typed(payload):
-    from flagmega.runtime.diagnostic_resources import DiagnosticResourceContract
+    from flagmega.runtime.profiling.diagnostic_resources import DiagnosticResourceContract
     return DiagnosticResourceContract.from_data(payload)
 
 
@@ -416,7 +416,7 @@ def test_multiple_entries_select_their_own_native_contract(tmp_path, monkeypatch
 
 
 def test_unbound_or_forged_context_is_not_a_resource_permission(tmp_path):
-    from flagmega.runtime.diagnostic_resources import BoundDiagnosticEntry
+    from flagmega.runtime.profiling.diagnostic_resources import BoundDiagnosticEntry
     with pytest.raises(RuntimeContractError, match="bound typed"):
         prepared.ResourceContract(8, 1, diagnostic_resources={"accepted_timing_eligible": False})
     forged = BoundDiagnosticEntry("{}", (), "{}", object())

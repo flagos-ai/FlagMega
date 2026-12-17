@@ -167,7 +167,7 @@ class NvidiaSm120Target(PyFttTarget):
 
     def register_auto_distributed_candidate_providers(self, registry):
         from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
-        from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
+        from flagmega.passes.distributed.providers.registry import BroadcastCandidateProvider
         from flagmega.targets.nvidia.distributed_providers import GqaDecodeDistribution, register_warp_row_distribution
 
         super().register_auto_distributed_candidate_providers(registry)

@@ -4,8 +4,8 @@
 
 from collections.abc import Mapping, Sequence
 
+from flagmega.ir.core.model import Effect, IRType, Node, TupleType, effect
 from flagmega.ir.formats.block_scaled import block_scaled_linear
-from flagmega.ir.model import Effect, IRType, Node, TupleType, effect
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -13,10 +13,10 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn.recurrent._gdn_attrs import GDN_ATTRIBUTE_NAMES, normalize_gdn_attrs
+from flagmega.ir.ops.nn.recurrent.gdn_attrs import GDN_ATTRIBUTE_NAMES, normalize_gdn_attrs
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
-from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
+from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
 
 
 @op_definition(

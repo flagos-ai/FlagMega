@@ -11,7 +11,7 @@ import runpy
 import pytest
 
 from flagmega import ir
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 pytest.importorskip("torch")
 pytest.importorskip("safetensors")

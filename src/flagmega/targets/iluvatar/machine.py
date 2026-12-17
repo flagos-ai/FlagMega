@@ -82,7 +82,7 @@ class IluvatarBiV150Machine(NvidiaSm90Machine):
         )
 
     def distributed_operation_cost_model(self):
-        from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
+        from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
         return DistributedOperationCostModel(
             block_local_read_bytes_per_cycle=512,
             block_local_write_bytes_per_cycle=512,

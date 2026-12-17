@@ -12,8 +12,8 @@ from flagmega.dialects.ftt.rules.vectorize.utility import (
     prepare_packed_input,
 )
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 from flagmega.rules import RewriteResult
 
 

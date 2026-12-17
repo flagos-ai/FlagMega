@@ -163,8 +163,8 @@ From the repository root with the NVIDIA FlagTree build and `flagmega[gguf]` ins
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python -m tests.qwen4.performance_gate \
-  --baseline tests/qwen4/performance_baseline_h800.json \
+  python -m tests.integration.qwen4.performance_gate \
+  --baseline tests/integration/qwen4/performance_baseline_h800.json \
   --candidate-revision "$FLAGTREE_REVISION" \
   --candidate-flagmega "$(git rev-parse HEAD)"
 ```
@@ -174,8 +174,8 @@ Each of five runs measures 100 batch-one greedy decode steps after 128 warmup st
 including runtime PLE staging and GPU synchronization. The gate fails if the median is
 more than 10% above the median for the matching GPU.
 FlagTree runs the gate on its existing H100 runner with the
-[H100 baseline](../../../tests/qwen4/performance_baseline.json).
-The command above uses the [local H800 baseline](../../../tests/qwen4/performance_baseline_h800.json),
+[H100 baseline](../../../tests/integration/qwen4/performance_baseline.json).
+The command above uses the [local H800 baseline](../../../tests/integration/qwen4/performance_baseline_h800.json),
 recorded at 1980 MHz SM and 2619 MHz memory application clocks.
 
 ---

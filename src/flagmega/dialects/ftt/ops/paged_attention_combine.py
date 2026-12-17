@@ -6,11 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from flagmega.dialects.ftt.ops._paged_attention_split import create_combine_output_type, pack_dim_from_scalar
+from flagmega.dialects.ftt.ops.paged_attention_split_common import create_combine_output_type, pack_dim_from_scalar
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, IRType, Node
+from flagmega.ir.core.memory_effect import MemoryEffect
+from flagmega.ir.core.model import DistributedType, IRType, Node
 from flagmega.ir.ops.core import (
     CostKind,
     OpCost,
@@ -24,14 +23,15 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.distributed.boxing import chip_local_bytes
-from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_layout
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
 from flagmega.ir.types import (
     DType,
     VectorType,
     data_type,
     data_type_to_data,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(

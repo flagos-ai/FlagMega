@@ -190,7 +190,7 @@ def test_projection_complete_stage_bitwise(tmp_path, n, k, lanes, warps, distrib
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 
     placement = fm.Placement((8, 16), "yx", "bb") if distributed else None
     graph = projection_graph(n=n, k=k, lanes=lanes, placement=placement, readonly=True)
@@ -259,7 +259,7 @@ def test_projection_candidate_keeps_its_numerical_contract(quantization, block_k
 
 @pytest.fixture(scope="module", params=("cbb", "bcb"))
 def projection_raw(request):
-    from flagmega.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.package.call_abi import describe_kernel_call_abis
 
     placement = (fm.Placement((4, 8, 16), "cyx", "cbb") if request.param == "cbb" else fm.Placement(
         (8, 4, 16), "ycx", "bcb"))

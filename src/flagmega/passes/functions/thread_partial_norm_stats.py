@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, SBPBroadCast, TupleType, verify_module
-from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 

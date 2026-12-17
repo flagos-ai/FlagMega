@@ -25,7 +25,7 @@ from flagmega.ir import (
     SBPPartial,
     verify_module,
 )
-from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 
 

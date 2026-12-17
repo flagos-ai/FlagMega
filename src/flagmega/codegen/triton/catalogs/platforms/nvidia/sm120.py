@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from flagmega.abi.shared_pipeline import bound_transfer_pipeline_to_shared_memory
+from flagmega.abi.programs.shared_pipeline import bound_transfer_pipeline_to_shared_memory
 
 
 def sm120_catalog(base, capability):

@@ -8,9 +8,7 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBP, SBPBroadCast, SBPPartial, SBPSplit
-from flagmega.ir.model import DistributedType, IRType, Node, VectorType
+from flagmega.ir.core.model import DistributedType, IRType, Node, VectorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -21,11 +19,10 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.norm._norm import (
-    normalize_axis,
-    stats_tensor_type,
-)
-from flagmega.ir.type_pattern import is_tensor
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis, stats_tensor_type
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBP, SBPBroadCast, SBPPartial, SBPSplit
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(
@@ -55,7 +52,7 @@ class NormStats(OpDefinition):
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
-        from flagmega.ir.ops._compute_profile import normalize_compute_profile
+        from flagmega.ir.ops.compute_profile import normalize_compute_profile
         profile = normalize_compute_profile(attrs, "NormStats", supported="ggml_f32_v1")
         axis = attrs["axis"]
         if isinstance(axis, bool) or not isinstance(axis, int):
@@ -110,7 +107,7 @@ class NormStats(OpDefinition):
         value = tensor_of(value_type)
         axis = normalize_axis(int(attrs["axis"]), value.rank)
         if attrs.get("compute_profile", "default") != "default":
-            from flagmega.ir.ops._compute_profile import verify_complete_f32
+            from flagmega.ir.ops.compute_profile import verify_complete_f32
             verify_complete_f32(value_type, "NormStats")
             if axis != value.rank - 1:
                 raise IRSchemaError("NormStats ggml_f32_v1 reduces the final axis.")
@@ -200,7 +197,7 @@ class NormStats(OpDefinition):
 
 
 def _local_cost_tensor(value: IRType):
-    from flagmega.ir.distributed_type import local_tensor_type
+    from flagmega.ir.types.distributed_type import local_tensor_type
 
     return local_tensor_type(value) if isinstance(value, DistributedType) else tensor_of(value)
 

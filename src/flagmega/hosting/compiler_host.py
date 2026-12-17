@@ -16,10 +16,10 @@ from flagmega.diagnostics import DiagnosticSession
 from flagmega.dialects import BUILTIN_DIALECTS, DialectSpec
 from flagmega.errors import StageError
 from flagmega.hosting.session import CompileSession
-from flagmega.importer.registry import ModelImporterRegistry, ModelImporterSpec
+from flagmega.importer.core.registry import ModelImporterRegistry, ModelImporterSpec
 from flagmega.ir import IRModule
 from flagmega.options import CompileOptions
-from flagmega.passes.pipeline import PIPELINE_GROUPS, PipelineGroup
+from flagmega.passes.core.pipeline import PIPELINE_GROUPS, PipelineGroup
 from flagmega.stages import Stage, StageRegistry, builtin_stages
 from flagmega.targets import get_target, target_names
 from flagmega.targets.core import topology as device_topology
@@ -47,7 +47,7 @@ class CompilerHost:
     def create_default(cls) -> CompilerHost:
         from flagmega.codegen.cpp.backend import CppCodegenBackend
         from flagmega.codegen.triton.backend import TritonCodegenBackend
-        from flagmega.importer.model import register_builtin_importers
+        from flagmega.importer.core.model import register_builtin_importers
 
         host = cls()
         for dialect in BUILTIN_DIALECTS:

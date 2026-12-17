@@ -16,7 +16,7 @@ from flagmega.ir import (
 from flagmega.ir import (
     SBPSplit as SBPSplit,
 )
-from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
 
 
 def _broadcast(value, placement, shape, dtype):
@@ -48,7 +48,7 @@ def applicable(node, context):
             or getattr(context.target, "codegen_platform", None) != "nvidia"
             or getattr(context.target, "codegen_architecture", None) != "sm120"):
         return False
-    from flagmega.abi.cpp_config import CppCodegenConfig
+    from flagmega.abi.native.config import CppCodegenConfig
 
     cpp_config = getattr(context.target, "cpp_codegen_config", None) or CppCodegenConfig.from_env_or_defaults()
     if cpp_config.block_threads not in (None, 128):

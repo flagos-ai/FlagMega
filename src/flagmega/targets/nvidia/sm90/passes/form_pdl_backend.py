@@ -6,9 +6,9 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 
 from flagmega.ir import DType, ExecutionMesh, IRModule, TensorType, verify_module
-from flagmega.ir.execution_mesh import with_execution_mesh
-from flagmega.ir.print_symbols import function_node_scopes
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.schemas.execution_mesh import with_execution_mesh
+from flagmega.ir.serde.print_symbols import function_node_scopes
+from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _shape(node, dtype=DType.BFLOAT16):

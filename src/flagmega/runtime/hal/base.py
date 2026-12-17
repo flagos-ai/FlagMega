@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
-from flagmega.abi.resources import ResourceContract
+from flagmega.abi.memory.resources import ResourceContract
 from flagmega.errors import ArtifactError, RuntimeContractError
 
 

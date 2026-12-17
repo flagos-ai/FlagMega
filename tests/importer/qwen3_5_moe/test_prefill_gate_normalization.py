@@ -38,7 +38,7 @@ def test_prefill_normalization_has_no_intermediate_bf16_store():
 @pytest.mark.parametrize("phase,tokens", [("decode", 1), ("prefill", 3)])
 def test_native_projection_stores_survive_private_widening(phase, tokens):
     from flagmega.rules import DataflowRewriter
-    from flagmega.rules.neutral.fold_matmul_cast import fold_matmul_cast_rule
+    from flagmega.rules.neutral.algebraic.fold_matmul_cast import fold_matmul_cast_rule
 
     importer = Qwen35MoeImporter(checkpoint(), execution_phase=phase, num_tokens=tokens)
     module = apply_numerical_profile(importer.import_module(), VLLM_AE10_INDUCTOR_LEVEL3)

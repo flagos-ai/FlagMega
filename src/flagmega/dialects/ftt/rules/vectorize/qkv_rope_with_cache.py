@@ -10,10 +10,10 @@ from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
 from flagmega.dialects.ftt.rules.vectorize.utility import internal_metadata, root_metadata
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, TupleType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn.norm._norm import normalize_axis
+from flagmega.ir.ops.nn.norm.norm_common import normalize_axis
 from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.rules import RewriteResult
 
 

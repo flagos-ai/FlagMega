@@ -10,7 +10,7 @@ import torch
 from flagmega import ir
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.importer.qwen4_moe.decoder import feature_slice, linear
+from flagmega.importer.models.qwen4_moe.decoder import feature_slice, linear
 from flagmega.ir.ops.core import construction_scope
 from flagmega.selection import apply_plan, override_plan
 from tests.codegen.triton.ttgir_checks import assert_no_layout_changes
@@ -372,7 +372,7 @@ def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_sc
 
 @pytest.mark.parametrize("direct", [True, False])
 def test_routed_bank_down_fuses_four_routes_without_metadata(direct):
-    from flagmega.passes.graph.moe.routed_bank_down import fuse_routed_bank_down
+    from flagmega.passes.graph.moe.form_routed_bank_down import fuse_routed_bank_down
 
     module = _module("IQ4_XS", direct, routes=4, experts=64, width=256, metadata={})
     fused = fuse_routed_bank_down(module)

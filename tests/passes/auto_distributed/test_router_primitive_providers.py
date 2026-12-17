@@ -4,9 +4,9 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
-from flagmega.passes.auto_distributed import DistributedCandidateContext, DistributedCandidateProviderRegistry
-from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
+from flagmega.passes.distributed import DistributedCandidateContext, DistributedCandidateProviderRegistry
+from flagmega.passes.distributed.policy import FttDistributionPolicy
 from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
 from tests.ir.ops.primitive_helpers import primitive_module
 

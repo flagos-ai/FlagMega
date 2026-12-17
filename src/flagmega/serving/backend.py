@@ -158,7 +158,7 @@ class ArtifactBackend:
         self.load_ms = 0.0
         if model.result_kind not in {"tensor_state", "logits_token_state"}:
             raise ValueError("Text serving requires a token-input, logits-output paged-attention artifact")
-        from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+        from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
         if not isinstance(getattr(model, "state_config", None), PagedAttentionStateConfig):
             raise ValueError("Text serving currently requires the paged-attention state ABI")
         _bind_pcie_local_cpu_affinity(self.device)

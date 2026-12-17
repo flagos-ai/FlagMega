@@ -33,10 +33,7 @@ from flagmega.codegen.triton.renderers.attention.layout import (
 from flagmega.codegen.triton.renderers.attention.layout import (
     _qkv_norm_rope_context as _qkv_norm_rope_context,
 )
-from flagmega.codegen.triton.renderers.attention.qkv_statistics_renderer import (
-    _logical_view_abi,
-    partial_qkv_access,
-)
+from flagmega.codegen.triton.renderers.attention.qkv_statistics import _logical_view_abi, partial_qkv_access
 from flagmega.codegen.triton.renderers.common import (
     _bounded_vector_tile,
     _buffer,

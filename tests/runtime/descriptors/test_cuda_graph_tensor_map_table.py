@@ -7,9 +7,9 @@ from weakref import ref
 
 import pytest
 
-from flagmega.runtime import call_graph_runtime
+from flagmega.runtime.programs import call_graph_runtime
 from flagmega.runtime import GeneratedTirCallGraphModule
-from flagmega.runtime import module as runtime_module
+from flagmega.runtime.core import module as runtime_module
 from tests.devices import is_nvidia_sm90
 
 from .helpers import table_spec

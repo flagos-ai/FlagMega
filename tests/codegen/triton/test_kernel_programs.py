@@ -13,11 +13,11 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
 from flagmega.codegen.triton.tir_package import describe_tir_package
-from flagmega.abi.package_plan import plain_package_value
+from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 from tests.devices import is_nvidia_sm90
@@ -185,7 +185,7 @@ def test_rejects_invalid_program_partition(compiled, cause):
 
 
 def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_path, compiled, monkeypatch):
-    import flagmega.runtime.module as runtime_module
+    import flagmega.runtime.core.module as runtime_module
 
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact)
@@ -198,7 +198,7 @@ def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_pat
         seen.append(options)
         return Prepared()
 
-    from flagmega.runtime.backends import triton_runtime
+    from flagmega.runtime.backends.triton import runtime as triton_runtime
     monkeypatch.setattr(triton_runtime, "prepare_jit_kernel", prepare)
     monkeypatch.setattr(runtime, "_validate_external_arguments", lambda args: None)
     runtime._pool_values = {str(v["name"]): object() for v in runtime.runtime_binding["pools"]}

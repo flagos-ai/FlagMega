@@ -4,11 +4,11 @@
 import pytest
 
 from flagmega import ir as fm
-from flagmega.ir.state_schemas.dsa_indexer import DsaIndexerStateConfig
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
-from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
-from flagmega.runtime import entry_adapters
-from flagmega.runtime import module as runtime_module
+from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.entries import entry_adapters
+from flagmega.runtime.core import module as runtime_module
 
 
 @pytest.mark.parametrize("input_type,extra_tensor", (

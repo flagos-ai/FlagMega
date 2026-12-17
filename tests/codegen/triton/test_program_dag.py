@@ -16,12 +16,12 @@ from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError, RuntimeContractError
 from flagmega.ir import verify_buffer_plan
-from flagmega.ir.program_order import program_ancestors, program_stream_indices
+from flagmega.ir.schemas.program_order import program_ancestors, program_stream_indices
 from flagmega.runtime import load
-from flagmega.runtime.kernel_programs import verified_kernel_programs
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
-from flagmega.runtime.prepared import ResourceContract
-from flagmega.runtime.program_dag import verify_joint_resources
+from flagmega.runtime.programs.kernel_programs import verified_kernel_programs
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.core.prepared import ResourceContract
+from flagmega.runtime.programs.program_dag import verify_joint_resources
 from flagmega.targets import NvidiaSm90Target
 
 from tests.codegen.triton.test_kernel_programs import compile_programs, import_source
@@ -159,7 +159,7 @@ def test_dag_entry_allocation_ends_after_its_last_ordered_reader(tmp_path):
     module = compile_programs(export_mid=False, dependencies=((), ("program_first", )))
     plan = verify_buffer_plan(module)
     first = plan.buffer_map[dict(plan.function_map[module.entry].values)["first"][0]]
-    from flagmega.passes.functions.graph import function_nodes
+    from flagmega.passes.functions.analysis.graph import function_nodes
 
     indexes = {n.id: i for i, n in enumerate(function_nodes(module, module.function_map[module.entry]))}
     assert first.mem_span.buffer.live_start == indexes["first"]

@@ -14,23 +14,15 @@ from itertools import pairwise
 from math import prod
 from types import MappingProxyType
 
-from flagmega.abi.readonly_layout import (
+from flagmega.abi.memory.readonly_layout import (
     READONLY_DEVICE_LAYOUT_SCHEMA,
     owner_major_weight_records,
     readonly_roots,
 )
-from flagmega.abi.readonly_layout import (
-    TRITON_READONLY_LAYOUT_SCHEMA as SCHEMA,
-)
-from flagmega.abi.readonly_layout import (
-    digest as digest,
-)
-from flagmega.abi.readonly_layout import (
-    validate_layout_data as validate_layout_data,
-)
-from flagmega.abi.readonly_layout import (
-    validate_layout_section as validate_layout_section,
-)
+from flagmega.abi.memory.readonly_layout import TRITON_READONLY_LAYOUT_SCHEMA as SCHEMA
+from flagmega.abi.memory.readonly_layout import digest as digest
+from flagmega.abi.memory.readonly_layout import validate_layout_data as validate_layout_data
+from flagmega.abi.memory.readonly_layout import validate_layout_section as validate_layout_section
 from flagmega.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
 from flagmega.codegen.triton.templates import module_template_target
 from flagmega.errors import CodegenError

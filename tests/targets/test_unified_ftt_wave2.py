@@ -9,17 +9,17 @@ from flagmega import ir as fm
 from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp_row
 from flagmega.compiler import Compiler
-from flagmega.passes.auto_distributed.fusion_cost import candidate_fusions
-from flagmega.passes.auto_distributed.packed_matmul_provider import PackedMatMulCandidateProvider
-from flagmega.passes.pipeline import PipelinePass, PipelinePassRegistry
+from flagmega.passes.distributed.cost.fusion_cost import candidate_fusions
+from flagmega.passes.distributed.providers.matmul import PackedMatMulCandidateProvider
+from flagmega.passes.core.pipeline import PipelinePass, PipelinePassRegistry
 from flagmega.dialects.ftt.rules.decompose_paged_attention import decompose_paged_attention_rule
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_add_norm_apply import fuse_gather_reduce_add_norm_apply_rule
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_norm_apply import fuse_gather_reduce_norm_apply_rule
-from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.promote_packing import FttPackingPolicy
 from flagmega.dialects.ftt.rules.vectorize import VectorizeNormApply, VectorizeNormStats, VectorizeQKVRoPEWithCache, VectorizeRMSNorm
 from flagmega.dialects.ftt.rules.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
 from flagmega.dialects.ftt.rules.vectorize.propagation.embedding import embedding_producer_rule
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 from flagmega.targets import FttTarget, NvidiaSm120Target, PyFttTarget
 from tests.passes.auto_distributed.test_projection_epilogue_cost import projection_search
 from tests.passes.tir.bufferize.test_program_lifetimes import repeated_private_frame_graph

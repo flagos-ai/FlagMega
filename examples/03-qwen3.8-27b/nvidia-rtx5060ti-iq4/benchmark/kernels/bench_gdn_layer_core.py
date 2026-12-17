@@ -23,7 +23,7 @@ from triton.errors import TritonError
 from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_ab_gates_kernel, _gdn_conv_l2_kernel, _gdn_prep_fused_kernel, _gdn_rms_silu_out_kernel, _gdn_state_core_kernel
 from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.runtime.states.gdn import GatedDeltaNetState
-from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 

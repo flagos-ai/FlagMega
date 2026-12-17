@@ -9,112 +9,8 @@ from flagmega.ir.bufferization import (
     MemorySharingScope,
     MemorySpace,
 )
-from flagmega.ir.builder import ConstantModule, IRBuilder, Module, make_node
-from flagmega.ir.constant_recipe import ConstantPhase, ConstantRecipe, constant_recipe_fingerprint
-from flagmega.ir.dim_expr import (
-    DimCompareOp,
-    DimConst,
-    DimensionKind,
-    DimExpr,
-    DimVar,
-    UnknownDim,
-    align_up,
-    ceil_div,
-    dim_abs,
-    dim_add,
-    dim_clamp,
-    dim_expr,
-    dim_max,
-    dim_min,
-    dim_mod,
-    dim_mul,
-    dim_positive,
-    dim_pow,
-    dim_select,
-    equivalent_dim,
-    evaluate_dim,
-    floor_div,
-    simplify_dim,
-    substitute_dim,
-    try_div_exactly,
-    unknown_dim,
-)
-from flagmega.ir.dim_expr import Dimension as _Dimension
-from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import (
-    SBP,
-    BlockCyclicSplit,
-    ContiguousSplit,
-    Placement,
-    ReduceOp,
-    SBPBroadCast,
-    SBPExclusive,
-    SBPPartial,
-    SBPSplit,
-    SplitDistribution,
-    SplitStage,
-    block_owner_axes,
-    block_owner_count,
-    boxing_crossing_chip_axes,
-    boxing_reads_peer_chips,
-    chip_owner_axes,
-    chip_owner_count,
-    distributed_type_signature,
-    exclusive_owner_count,
-    exclusive_transition_axes,
-    is_distributable,
-    is_exclusive,
-    is_fully_replicated,
-    is_fully_sharded_across_placement,
-    is_local_shard_subview,
-    launch_chip_count,
-    leaf_candidate_policies,
-    local_shape,
-    local_tensor_type,
-    placement_owner_count,
-    scale_split_units,
-    sharded_view_error,
-)
-from flagmega.ir.execution_mesh import (
-    ExecutionMesh,
-    ExecutionMeshKind,
-    KernelProgramKind,
-    execution_mesh,
-    node_execution_mesh,
-    with_execution_mesh,
-)
-from flagmega.ir.functional import F
-from flagmega.ir.fusion import Fusion, fusion
-from flagmega.ir.launch_geometry import (
-    LAUNCH_GEOMETRY_SCHEMA,
-    SCHEDULE_GEOMETRY_SCHEMA,
-    LaunchGeometry,
-    ScheduleGeometry,
-)
-from flagmega.ir.launch_recipe import STAGED_TASK_LAUNCH_SCHEMA, StagedTaskLaunchRecipe, TaskLaunchRecipe
-from flagmega.ir.local_shard import (
-    ContiguousShardRegion,
-    LocalShardAxisDescriptor,
-    LocalShardDescriptor,
-    LocalShardStageDescriptor,
-    local_shard_descriptor,
-    unravel_placement_index,
-)
-from flagmega.ir.logical_expr import (
-    BoolConst,
-    DimCompare,
-    LogicalExpr,
-    LogicalNot,
-    LogicalOp,
-    dim_compare,
-    dim_equal,
-    logical_and,
-    logical_const,
-    logical_from_data,
-    logical_not,
-    logical_or,
-)
-from flagmega.ir.memory_effect import (
+from flagmega.ir.core.builder import ConstantModule, IRBuilder, Module, make_node
+from flagmega.ir.core.memory_effect import (
     MemoryAccessDomain,
     MemoryAccessDomainKind,
     MemoryAccessMode,
@@ -126,7 +22,7 @@ from flagmega.ir.memory_effect import (
     MemoryOwnerAccess,
     memory_effect,
 )
-from flagmega.ir.model import (
+from flagmega.ir.core.model import (
     IR_VERSION,
     PURE,
     AnyType,
@@ -158,6 +54,11 @@ from flagmega.ir.model import (
     tensor_type,
     type_from_data,
 )
+from flagmega.ir.core.region import Region, Yield
+from flagmega.ir.core.verify import verify_module
+from flagmega.ir.core.visitor import IRVisitor
+from flagmega.ir.functional import F
+from flagmega.ir.fusion.model import Fusion, fusion
 from flagmega.ir.ops.core import (
     CostKind,
     OpCost,
@@ -174,17 +75,32 @@ from flagmega.ir.ops.core import (
     variadic_input_parameter,
     visit_node,
 )
-from flagmega.ir.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
-from flagmega.ir.printer import companion_suffix, il_source, script_source, text_source
-from flagmega.ir.program_execution import (
+from flagmega.ir.schemas.constant_recipe import ConstantPhase, ConstantRecipe, constant_recipe_fingerprint
+from flagmega.ir.schemas.execution_mesh import (
+    ExecutionMesh,
+    ExecutionMeshKind,
+    KernelProgramKind,
+    execution_mesh,
+    node_execution_mesh,
+    with_execution_mesh,
+)
+from flagmega.ir.schemas.launch_geometry import (
+    LAUNCH_GEOMETRY_SCHEMA,
+    SCHEDULE_GEOMETRY_SCHEMA,
+    LaunchGeometry,
+    ScheduleGeometry,
+)
+from flagmega.ir.schemas.launch_recipe import STAGED_TASK_LAUNCH_SCHEMA, StagedTaskLaunchRecipe, TaskLaunchRecipe
+from flagmega.ir.schemas.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
+from flagmega.ir.schemas.program_execution import (
     CallInvocation,
     FunctionProgramExecution,
     LoopInvocation,
     ProgramExecution,
     ProgramInvocation,
 )
-from flagmega.ir.python_ir import FunctionDumpInfo, emit_module, load_module, module_source
-from flagmega.ir.region import Region, Yield
+from flagmega.ir.serde.printer import companion_suffix, il_source, script_source, text_source
+from flagmega.ir.serde.python_ir import FunctionDumpInfo, emit_module, load_module, module_source
 from flagmega.ir.tir import (
     Barrier,
     BarrierScope,
@@ -252,7 +168,102 @@ from flagmega.ir.tir import (
     verify_execution_functions,
     verify_prim_function,
 )
-from flagmega.ir.type_pattern import (
+from flagmega.ir.types import (
+    DataType,
+    MaskVectorStyle,
+    MaskVectorType,
+    PointerType,
+    VectorType,
+    data_type,
+    vector_type,
+)
+from flagmega.ir.types.dim_expr import (
+    DimCompareOp,
+    DimConst,
+    DimensionKind,
+    DimExpr,
+    DimVar,
+    UnknownDim,
+    align_up,
+    ceil_div,
+    dim_abs,
+    dim_add,
+    dim_clamp,
+    dim_expr,
+    dim_max,
+    dim_min,
+    dim_mod,
+    dim_mul,
+    dim_positive,
+    dim_pow,
+    dim_select,
+    equivalent_dim,
+    evaluate_dim,
+    floor_div,
+    simplify_dim,
+    substitute_dim,
+    try_div_exactly,
+    unknown_dim,
+)
+from flagmega.ir.types.dim_expr import Dimension as _Dimension
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import (
+    SBP,
+    BlockCyclicSplit,
+    ContiguousSplit,
+    Placement,
+    ReduceOp,
+    SBPBroadCast,
+    SBPExclusive,
+    SBPPartial,
+    SBPSplit,
+    SplitDistribution,
+    SplitStage,
+    block_owner_axes,
+    block_owner_count,
+    boxing_crossing_chip_axes,
+    boxing_reads_peer_chips,
+    chip_owner_axes,
+    chip_owner_count,
+    distributed_type_signature,
+    exclusive_owner_count,
+    exclusive_transition_axes,
+    is_distributable,
+    is_exclusive,
+    is_fully_replicated,
+    is_fully_sharded_across_placement,
+    is_local_shard_subview,
+    launch_chip_count,
+    leaf_candidate_policies,
+    local_shape,
+    local_tensor_type,
+    placement_owner_count,
+    scale_split_units,
+    sharded_view_error,
+)
+from flagmega.ir.types.local_shard import (
+    ContiguousShardRegion,
+    LocalShardAxisDescriptor,
+    LocalShardDescriptor,
+    LocalShardStageDescriptor,
+    local_shard_descriptor,
+    unravel_placement_index,
+)
+from flagmega.ir.types.logical_expr import (
+    BoolConst,
+    DimCompare,
+    LogicalExpr,
+    LogicalNot,
+    LogicalOp,
+    dim_compare,
+    dim_equal,
+    logical_and,
+    logical_const,
+    logical_from_data,
+    logical_not,
+    logical_or,
+)
+from flagmega.ir.types.type_pattern import (
     TypePattern,
     has_dtype,
     has_rank,
@@ -271,17 +282,6 @@ from flagmega.ir.type_pattern import (
     is_vector,
     tuple_fields,
 )
-from flagmega.ir.types import (
-    DataType,
-    MaskVectorStyle,
-    MaskVectorType,
-    PointerType,
-    VectorType,
-    data_type,
-    vector_type,
-)
-from flagmega.ir.verify import verify_module
-from flagmega.ir.visitor import IRVisitor
 
 __all__ = [
     "ExecutionMesh",

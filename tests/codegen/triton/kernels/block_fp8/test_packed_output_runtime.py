@@ -13,7 +13,7 @@ from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.options import CompileOptions, parse_placement
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule
 from flagmega.selection import apply_plan, override_plan
 from tests.devices import is_nvidia_sm90
 

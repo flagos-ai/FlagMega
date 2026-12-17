@@ -263,7 +263,7 @@ def _configure_dense_variant(
             accumulation_splits=splits, partition_k=global_k // splits, coalesced_weight_load=load_layout == "coalesced"
         )
     if variant == "packed_k_major_mma_prefetch":
-        from flagmega.codegen.triton.renderers.matmul.dense_matmul_renderer import mma_prefetch_context
+        from flagmega.codegen.triton.renderers.matmul.dense_matmul import mma_prefetch_context
 
         result.update(mma_prefetch_context(raw["parameters"], result))
     if variant == "packed_k_major_threaded_fma":

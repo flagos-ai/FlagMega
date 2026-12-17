@@ -5,13 +5,13 @@
 from dataclasses import dataclass
 
 from flagmega.contracts.target import Target
-from flagmega.passes.auto_distributed.independent_task_domain import (
+from flagmega.passes.distributed.search.independent_task_domain import (
     lower_ordinary_decode,
     ordinary_decode_is_profitable,
     supports_ordinary_dense_decode,
 )
-from flagmega.passes.graph.moe.routed_bank_down import fuse_routed_bank_down
-from flagmega.passes.graph.moe.routed_bank_gate_up import fuse_routed_bank_gate_up
+from flagmega.passes.graph.moe.form_routed_bank_down import fuse_routed_bank_down
+from flagmega.passes.graph.moe.form_routed_bank_gate_up import fuse_routed_bank_gate_up
 
 
 @dataclass(frozen=True)

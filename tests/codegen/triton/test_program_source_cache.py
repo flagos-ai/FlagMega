@@ -17,7 +17,7 @@ from flagmega.compiler import Compiler
 from flagmega.codegen.triton import backend as triton_backend
 from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.runtime import load
-from flagmega.runtime.module import GeneratedTirCallGraphModule as Runtime
+from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Runtime
 from flagmega.selection import apply_plan, override_plan
 from flagmega.targets import NvidiaSm90Target
 from flagmega.errors import ArtifactError

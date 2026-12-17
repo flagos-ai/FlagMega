@@ -40,15 +40,21 @@ from flagmega.ir import (
     emit_module,
     verify_module,
 )
-from flagmega.ir.model import _to_data
+from flagmega.ir.core.model import _to_data
 
 if TYPE_CHECKING:
     from flagmega.diagnostics import Dumper
     from flagmega.io.checkpoint_storage import CheckpointStorage
 
 
-from flagmega.abi.launch_attestation import DIGEST_FIELD, SECTION_KIND, SECTION_NAME, launch_facts, launch_identity
-from flagmega.abi.program_contracts import program_source_records
+from flagmega.abi.package.launch_attestation import (
+    DIGEST_FIELD,
+    SECTION_KIND,
+    SECTION_NAME,
+    launch_facts,
+    launch_identity,
+)
+from flagmega.abi.programs.contracts import program_source_records
 from flagmega.artifacts.reader import (
     ARTIFACT_VERSION as ARTIFACT_VERSION,
 )

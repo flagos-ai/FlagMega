@@ -8,7 +8,7 @@ import pytest
 from flagmega import ir
 from flagmega.compiler import Compiler
 from flagmega.evaluator import PagedAttentionStateConfig
-from flagmega.ir.execution_mesh import ExecutionMesh, node_execution_mesh
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, node_execution_mesh
 from flagmega.stages import _prepare_distribution
 from flagmega.targets import H800_SXM_132SM, RTX_5060TI_36SM, RTX_5090_170SM, NvidiaSm90Target
 

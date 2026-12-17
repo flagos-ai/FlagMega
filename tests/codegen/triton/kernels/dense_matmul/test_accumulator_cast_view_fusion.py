@@ -8,8 +8,8 @@ from math import prod
 import pytest
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.tir.fuse_packed_accumulator_cast import fuse_packed_accumulator_casts
-from flagmega.rules.neutral._utility import make_node
+from flagmega.passes.tir.fusion.fuse_packed_accumulator_cast import fuse_packed_accumulator_casts
+from flagmega.rules.neutral.helpers.utility import make_node
 from tests.devices import is_nvidia_sm90
 
 
@@ -148,7 +148,7 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
     from flagmega.compiler import Compiler
     from flagmega.options import CompileOptions
     from flagmega.runtime import load
-    from flagmega.runtime.module import GeneratedTirCallGraphModule as Run
+    from flagmega.runtime.core.module import GeneratedTirCallGraphModule as Run
     from flagmega.selection import apply_plan, override_plan
     from flagmega.targets import NvidiaSm90Target
 

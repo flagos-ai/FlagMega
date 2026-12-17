@@ -4,9 +4,9 @@
 from dataclasses import replace
 
 from flagmega.ir import DistributedType, Node, TupleType
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 from flagmega.passes.functions.lift_constant_expressions import _constant_values
 
 PRODUCER_AMAX_PARTIALS = 1024

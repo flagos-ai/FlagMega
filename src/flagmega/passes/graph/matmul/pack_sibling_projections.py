@@ -6,10 +6,10 @@ from collections import defaultdict
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, TensorLayout, TensorType, verify_module
-from flagmega.ir.execution_mesh import node_execution_mesh
-from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.schemas.execution_mesh import node_execution_mesh
 from flagmega.passes.functions.lift_constant_expressions import _constant_values
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 _VIEWS = frozenset({
     "builtin.tuple", "builtin.get_item", "tensors.reshape", "tensors.bitcast",

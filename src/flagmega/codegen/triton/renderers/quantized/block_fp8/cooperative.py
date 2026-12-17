@@ -17,7 +17,7 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
 )
 from flagmega.codegen.triton.renderers.quantized.block_fp8.geometry import cooperative_block_geometry
-from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
+from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
 
 

@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime import module
+from flagmega.runtime.core import module
 
 
 def scratch_runtime(monkeypatch):

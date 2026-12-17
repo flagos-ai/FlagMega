@@ -7,11 +7,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from math import prod
 
-from flagmega.abi.descriptor_resources import _DTYPE_ITEM_SIZES
+from flagmega.abi.memory.descriptor_resources import _DTYPE_ITEM_SIZES
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.ir.distributed_type import placement_from_data, sbp_from_data
-from flagmega.ir.local_shard import local_shard_descriptor
-from flagmega.ir.model import DistributedType, tensor_type
+from flagmega.ir.core.model import DistributedType, tensor_type
+from flagmega.ir.types.distributed_type import placement_from_data, sbp_from_data
+from flagmega.ir.types.local_shard import local_shard_descriptor
 
 
 def packed_distributed_tensor_map_table_request(

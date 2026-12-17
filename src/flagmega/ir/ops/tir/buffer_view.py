@@ -7,16 +7,7 @@ from functools import reduce
 from operator import mul
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.dim_expr import dim
-from flagmega.ir.distributed_type import local_shape
-from flagmega.ir.model import (
-    DistributedType,
-    IRModule,
-    IRType,
-    Node,
-    TensorType,
-    logical_type,
-)
+from flagmega.ir.core.model import DistributedType, IRModule, IRType, Node, TensorType, logical_type
 from flagmega.ir.ops.core import (
     NodeRef,
     OpCost,
@@ -26,7 +17,9 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.types.dim_expr import dim
+from flagmega.ir.types.distributed_type import local_shape
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition(

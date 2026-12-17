@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.rules import DataflowRewriter, RewriteResult, RewriteRule
-from flagmega.rules.neutral._utility import make_node
+from flagmega.rules.neutral.helpers.utility import make_node
 
 _LAYOUT = ("seq", "head", "dim")
 

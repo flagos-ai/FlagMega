@@ -7,16 +7,9 @@ from __future__ import annotations
 import keyword
 from collections.abc import Callable, Mapping
 
-from flagmega.abi.descriptor_resources import DescriptorResources
-from flagmega.abi.function_pool_abi import (
-    ROW_INDEX,
-    function_pool_actuals,
-    function_pool_aliases,
-)
-from flagmega.abi.pipeline_function_abi import (
-    descriptor_requests,
-    instantiate_resources,
-)
+from flagmega.abi.memory.descriptor_resources import DescriptorResources
+from flagmega.abi.memory.function_pool_abi import ROW_INDEX, function_pool_actuals, function_pool_aliases
+from flagmega.abi.programs.pipeline_function_abi import descriptor_requests, instantiate_resources
 from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     KernelEventFactory as KernelEventFactory,

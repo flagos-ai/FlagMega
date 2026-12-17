@@ -6,7 +6,7 @@ from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import CONVOLUTION
 from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import RECURRENT as RECURRENT
 from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import VARIANTS as VARIANTS
 from flagmega.ir import DistributedType, DType, RefType, TensorType, VectorType
-from flagmega.ir.execution_mesh import effective_execution_mesh
+from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 
 HISTORY = (VectorType(DType.BFLOAT16, (8,)), (1, 1280, 3))
 STATE = (VectorType(DType.FLOAT32, (4,)), (1, 48, 128, 32))

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from flagmega.contracts.evaluator import EvaluateProvider
 from flagmega.errors import EvaluationError
-from flagmega.evaluator.providers.fusion_eval import evaluate_fused_op, evaluate_fusion
+from flagmega.evaluator.providers.fusion import evaluate_fused_op, evaluate_fusion
 from flagmega.ir.ops.core import OpDefinition, get_definition, register_evaluation_helper
 
 
@@ -64,51 +64,24 @@ class _FunctionProvider:
 
 
 def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
-    from flagmega.evaluator.providers import (
-        attention_providers,
-        builtin_ops,
-        distributed_ops,
-        math_ops,
-        math_providers,
-        moe_providers,
-        nn_attention_ops,
-        nn_elementwise_ops,
-        nn_embedding_ops,
-        nn_matmul_ops,
-        nn_moe_ops,
-        nn_norm_ops,
-        nn_quantized_ops,
-        nn_recurrent_ops,
-        nn_residual_ops,
-        nn_sampling_ops,
-        nn_tensor_ops,
-        norm_providers,
-        recurrent_providers,
-        shapes_ops,
-        tensor_helpers,
-        tensors_ops,
-        tir_ops,
+    from flagmega.evaluator.providers import builtin, distributed, math, shapes, tensor_helpers, tensors, tir
+    from flagmega.evaluator.providers.nn import (
+        attention,
+        elementwise,
+        embedding,
+        matmul,
+        moe,
+        norm,
+        quantized,
+        recurrent,
+        residual,
+        sampling,
+        tensor,
     )
 
     for module in (
-        attention_providers, math_providers, moe_providers, norm_providers, recurrent_providers,
-        builtin_ops,
-        distributed_ops,
-        math_ops,
-        nn_attention_ops,
-        nn_elementwise_ops,
-        nn_embedding_ops,
-        nn_matmul_ops,
-        nn_moe_ops,
-        nn_norm_ops,
-        nn_quantized_ops,
-        nn_recurrent_ops,
-        nn_residual_ops,
-        nn_sampling_ops,
-        nn_tensor_ops,
-        shapes_ops,
-        tensors_ops,
-        tir_ops,
+        builtin, distributed, math, shapes, tensors, tir,
+        attention, elementwise, embedding, matmul, moe, norm, quantized, recurrent, residual, sampling, tensor,
     ):
         for op_name, handler in module.HANDLERS.items():
             registry.register(_FunctionProvider(op_name, handler))
@@ -118,11 +91,11 @@ def register_builtin_providers(registry: EvaluateProviderRegistry) -> None:
         tensor_helpers.dequantize_e2m1,
         tensor_helpers.norm_stats_value,
         tensor_helpers.scaled_projection,
-        attention_providers.paged_attention_scalar_value,
-        attention_providers.qwen3_paged_attention,
-        recurrent_providers.delta_rule_log_prefix,
-        recurrent_providers.gated_delta_net_convolution,
-        recurrent_providers.gated_delta_net_recurrent_core,
+        attention.paged_attention_scalar_value,
+        attention.qwen3_paged_attention,
+        recurrent.delta_rule_log_prefix,
+        recurrent.gated_delta_net_convolution,
+        recurrent.gated_delta_net_recurrent_core,
     ):
         register_evaluation_helper(helper.__name__, helper)
 

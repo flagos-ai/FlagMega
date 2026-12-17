@@ -7,8 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, IRModule, IRType, Node, TensorType
+from flagmega.ir.core.model import DistributedType, IRModule, IRType, Node, TensorType
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,6 +17,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 @op_definition(

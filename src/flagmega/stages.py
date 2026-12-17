@@ -7,25 +7,26 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from flagmega.abi.package_plan import selected_kernel_nodes
+from flagmega.abi.package.package_plan import selected_kernel_nodes
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.contracts.target import Target
 from flagmega.errors import StageError
 from flagmega.ir import IRModule, ProvenanceRecord, verify_module
-from flagmega.passes.auto_distributed.independent_task_domain import (
-    apply_independent_task_domains,
-    prepare_ordinary_decode,
-)
-from flagmega.passes.auto_distributed.policy import (
-    lower_vectorization_contracts,
-)
-from flagmega.passes.constants import (
+from flagmega.passes.core.constants import (
     ConstantCSEPass,
     ConstantPhase,
     FreezeConstantIslandsPass,
     constant_phase,
     freeze_constant_islands,
     thaw_constant_islands,
+)
+from flagmega.passes.core.g3_adapter_inventory import check_g3_adapters
+from flagmega.passes.core.shape_bucket import bind_shape_buckets
+from flagmega.passes.core.target_independent import decompose_complex_ops
+from flagmega.passes.distributed.policy import lower_vectorization_contracts
+from flagmega.passes.distributed.search.independent_task_domain import (
+    apply_independent_task_domains,
+    prepare_ordinary_decode,
 )
 from flagmega.passes.functions import (
     hoist_call_invariant_expressions,
@@ -37,30 +38,27 @@ from flagmega.passes.functions import (
     sink_norm_stats_boxing_across_function_boundaries,
     thread_norm_stats_across_function_boundaries,
 )
-from flagmega.passes.functions.add_norm_stats import form_add_norm_stats
-from flagmega.passes.g3_adapter_inventory import check_g3_adapters
-from flagmega.passes.graph.matmul.packed_qkv_combine import (
+from flagmega.passes.functions.form_function_add_norm_stats import form_add_norm_stats
+from flagmega.passes.graph.matmul.combine_packed_qkv import (
     fold_materialized_packed_qkv_parallel_linear_combine,
     lower_packed_qkv_parallel_linear_combine,
 )
 from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
-from flagmega.passes.graph.norm.norm_stats import (
+from flagmega.passes.graph.norm.form_norm_stats import (
     finalize_norm_stats_bindings,
     fuse_norm_stats_apply,
     lower_add_norm_stats,
 )
 from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple, mark_parallel_ple_domains
 from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
-from flagmega.passes.shape_bucket import bind_shape_buckets
-from flagmega.passes.target_independent import decompose_complex_ops
-from flagmega.passes.tir.bank_qkv_weights import fuse_bank_qkv_weights
-from flagmega.passes.tir.execution_functions import materialize_execution_functions
-from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
-from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.tir.lower_tensor_subspans import lower_tensor_subspans
-from flagmega.passes.tir.packed_qkv_weights import canonicalize_packed_qkv_weights
-from flagmega.passes.tir.transfer_pipeline_regions import lower_transfer_pipeline_regions
-from flagmega.passes.tir.tuple_boxing import lower_tuple_boxing
+from flagmega.passes.tir.fusion.fuse_attention_gate import fuse_attention_gate
+from flagmega.passes.tir.fusion.fuse_bank_qkv_weights import fuse_bank_qkv_weights
+from flagmega.passes.tir.fusion.fuse_distributed_ops import fuse_distributed_ops
+from flagmega.passes.tir.lowering.canonicalize_packed_qkv_weights import canonicalize_packed_qkv_weights
+from flagmega.passes.tir.lowering.lower_tensor_subspans import lower_tensor_subspans
+from flagmega.passes.tir.lowering.lower_transfer_pipeline_regions import lower_transfer_pipeline_regions
+from flagmega.passes.tir.lowering.lower_tuple_boxing import lower_tuple_boxing
+from flagmega.passes.tir.lowering.materialize_execution_functions import materialize_execution_functions
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
 
@@ -470,7 +468,7 @@ register_stage(
 
 
 def _fuse_distributed_tensor_boundaries(module, target):
-    from flagmega.passes.rewriter import DataflowPass
+    from flagmega.passes.core.rewriter import DataflowPass
     result = fuse_attention_gate(module)
     return DataflowPass("AbsorbSupportedNumericBoundariesAfterDistribution", target.pre_post_ops_rules(),
                         rewrite_constants=False).run(result)

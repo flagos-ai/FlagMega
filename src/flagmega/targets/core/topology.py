@@ -9,13 +9,13 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from math import inf
 
-from flagmega.abi.shared_pipeline import (
+from flagmega.abi.programs.shared_pipeline import (
     bound_transfer_pipeline_to_shared_memory as bound_transfer_pipeline_to_shared_memory,
 )
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRSchemaError, StageError
 from flagmega.ir import Placement
-from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
+from flagmega.passes.distributed.cost.operation_cost import DistributedOperationCostModel
 
 DEVICE_TOPOLOGY_SCHEMA = "flagmega.device-topology/v1"
 

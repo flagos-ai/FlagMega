@@ -6,8 +6,8 @@ from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, Node, TensorType, VectorType, logical_type
-from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit, local_shape
-from flagmega.ir.ops.tensors._k_major import parse_k_major_layout
+from flagmega.ir.ops.tensors.k_major import parse_k_major_layout
+from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit, local_shape
 
 
 def _supports_local_rows(implementation, value_type):

@@ -8,7 +8,7 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_logical_coordinate,
     emit_triton_scalar_type,
 )
-from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
+from flagmega.codegen.triton.renderers.tensor.tensor_transform import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, Node, local_shard_descriptor
 from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements

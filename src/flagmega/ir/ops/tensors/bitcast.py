@@ -7,10 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.dim_expr import try_div_exactly
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import SBPSplit, scale_split_units
-from flagmega.ir.model import DistributedType, IRType, Node, TensorLayout, tensor_type
+from flagmega.ir.core.model import DistributedType, IRType, Node, TensorLayout, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,13 +15,16 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import (
     VectorType,
     data_type,
     data_type_from_data,
     data_type_to_data,
 )
+from flagmega.ir.types.dim_expr import try_div_exactly
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition(

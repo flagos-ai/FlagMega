@@ -5,7 +5,8 @@
 from inspect import signature
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import DType, Effect, TensorType, TupleType, logical_type
+from flagmega.ir.core.model import DType, Effect, TensorType, TupleType, logical_type
+from flagmega.ir.core.region import is_region, region_effect
 from flagmega.ir.ops.core import (
     NodeRef,
     OpDefinition,
@@ -15,8 +16,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.region import is_region, region_effect
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.types.type_pattern import is_ir_type
 
 
 @op_definition("control.for", namespace="control", functional_name="for_loop", display_name="For")
@@ -25,7 +25,7 @@ class ForLoop(OpDefinition):
     def construct_functional(cls, lower, upper, step, *init_args, body, captures=(),
                              effect_kind=None, effect_resource=None, name=None, metadata=None):
         """Construct a structured loop without tracing or unrolling its iterations."""
-        from flagmega.ir.region import Region
+        from flagmega.ir.core.region import Region
 
         if isinstance(body, Region):
             if effect_kind is None:
