@@ -11,6 +11,41 @@ is an executable serialization format for editing and resuming compilation, not
 just a debug dump. The compiler can run unattended; a user or agent can also
 inspect a checkpoint, edit it, override a selection and resume through the CLI.
 
+## Architecture layers
+
+| Layer | Responsibility |
+| --- | --- |
+| L0 | `io` owns checkpoint storage, byte ranges, hashing, and atomic file writes. |
+| L1 | `ir`, `pattern_match`, and `contracts` own the typed IR, operator definitions, and extension protocols. |
+| L2 | `abi` owns execution package descriptors, call bindings, schedules, and resource contracts. Reference evaluation, rewrite engines, and diagnostics share this layer. |
+| L3 | `passes` and `stages` implement the common pipeline and its named checkpoint boundaries. |
+| L4 | `dialects`, importers, targets, codegen, and artifact codecs supply concrete extensions. |
+| L5 | `runtime` loads artifacts through the standalone reader and executes their typed ABI. |
+| L6 | `hosting`, the compiler entry point, CLI, and serving compose the layers for an application. |
+
+`CompilerHost` assembles compiler plugins, including the `CodegenBackendRegistry`.
+`CompileSession` resolves the target, pipeline extension passes, and backend for
+one compilation. Dialect definitions register operation constructors and pattern
+matchers, and evaluation providers register the reference behavior.
+
+`RuntimeHost` assembles package adapters and device HALs independently of the
+compiler host. `BaseCallGraphRuntime` owns call-graph allocation, validation,
+and lifecycle. `TritonCallGraphRuntime` prepares JIT entries and
+`CppCallGraphRuntime` binds the native library ABI. Both use a `DeviceHal`
+for device and resource admission.
+
+The artifact reader verifies the typed schedule and runtime binding against
+bufferized TIR. The backend launch contract binds per-entry resources and
+argument projections to that execution package. Triton verifies the source
+literals, and the native runtime checks the library's immutable program table
+before binding invocation slots.
+
+`flagmega.materialization-contract/v2` versions the numerical rules for
+readonly materialization. It records the byte order, writer version, supported
+dtypes, and the numerical version of each participating operator. Reuse of
+historical v1 receipts requires a matching audited equivalence and a covered
+dtype.
+
 `F.nn.rope(value, cos, sin, rotary_dim=64)` represents partial RoPE directly,
 without Slice/Concat nodes. `rotary_dim` is a positive even scalar-coordinate
 prefix length, bounded by the input head dimension; omitting it preserves full-head
@@ -841,21 +876,25 @@ witness exists. Non-simultaneous roots retain the established SAT path because
 equal-peak placements can change incidental reuse hazards; larger alignment
 holes also require search when the bound is not attained.
 
-Selected, bufferized TIR can be emitted as Triton Python (the default) or as
-C++. `write_artifact(..., codegen_backend="cpp")` selects the second; the CLI
-and tutorials keep the Triton default. The manifest records which backend
-produced an artifact, and the runtime dispatches on it, so the choice is a
-property of the artifact rather than of the calling process.
+The default compiler host registers Triton Python and C++ code generators.
+The CLI defaults to Triton. `write_artifact(..., codegen_backend="cpp")`
+selects C++. The manifest records the backend name and the runtime uses it
+to select a loader.
 
-Both backends consume the *same* package descriptor. The buffer plan, the call
-ABI, the event schedule, and the index/predicate algebra are facts about the
-artifact, not about a language: the same offsets address the same bytes
-whichever kernel loads them. `codegen/cpp/renderer.py` therefore extends
-`describe_tir_package` rather than re-deriving it, and
-`codegen/cpp/expressions.py` translates the renderer's expression strings into
-C++ through a Python AST walk. Two operators differ and are handled explicitly:
-`//` is floor division (valid as `/` only because every operand is a
-non-negative index, which the translator proves per expression), and `&`/`|`
+To emit an artifact from a custom compiler host, register a `CodegenBackend`
+with `CompilerHost.register_codegen_backend` and select its name in
+`CompileOptions`. Pass the same backend instance to `write_artifact` and
+`load_artifact` with `backend=`. The backend validates options, renders the
+source, declares any additional sections, and verifies its codegen descriptor.
+The artifact loader checks section hashes and the IR before calling that
+backend verification.
+
+Both built-in backends consume `flagmega.abi.ExecutionPackageDescriptor`.
+It carries the buffer plan, call ABI, event schedule, and index and predicate
+expressions. The C++ renderer projects this descriptor into its source
+calling convention, and its expression translator uses a Python AST walk.
+It emits floor division as C++ division after proving that the operands
+are non-negative indices. The operators `&` and `|`
 are Triton's elementwise boolean operators. Anything outside that grammar
 raises, so a new renderer construct surfaces as a codegen error instead of
 wrong arithmetic.

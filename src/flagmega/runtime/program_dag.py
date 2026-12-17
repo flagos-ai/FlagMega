@@ -6,10 +6,8 @@ from math import prod
 
 from flagmega.errors import RuntimeContractError
 from flagmega.ir.program_order import program_ancestors
+from flagmega.runtime.hal.nvidia import NvidiaDeviceHal
 from flagmega.runtime.program_resources import maximum_antichain_weight
-
-
-_NVIDIA_CAPABILITIES = {"nvidia-sm89": (8, 9), "nvidia-sm90": (9, 0), "nvidia-sm120": (12, 0)}
 
 
 def verify_joint_resources(
@@ -72,25 +70,17 @@ def verify_joint_resources(
 
 
 class ProgramDAG:
-    def __init__(self, specs, prepared, *, device, target):
+    def __init__(self, specs, prepared, *, device, target, hal=None):
         import torch
 
-        expected_cc = _NVIDIA_CAPABILITIES.get(target)
-        if expected_cc is None:
-            raise RuntimeContractError(f"Concurrent kernel programs require a supported NVIDIA target, got {target!r}.")
         self.specs, self.prepared, self.device = specs, prepared, device
-        properties = torch.cuda.get_device_properties(device)
-        if (properties.major, properties.minor) != expected_cc:
-            architecture = target.removeprefix("nvidia-").upper()
-            raise RuntimeContractError(f"Concurrent kernel programs require an {architecture} device.")
+        properties = (hal or NvidiaDeviceHal()).verify_joint_dag_device(device, target)
         self.resource_report = verify_joint_resources(
-            specs, prepared, properties.multi_processor_count, target=target,
-            max_threads_per_sm=int(getattr(properties, "max_threads_per_multiprocessor",
-                                           2048 if expected_cc == (9, 0) else 1536)),
-            max_blocks_per_sm=int(getattr(properties, "max_blocks_per_multiprocessor",
-                                          24 if expected_cc == (8, 9) else 32)),
+            specs, prepared, properties.sm_count, target=target,
+            max_threads_per_sm=properties.max_threads_per_sm,
+            max_blocks_per_sm=properties.max_blocks_per_sm,
         )
-        shared_capacity = properties.shared_memory_per_multiprocessor
+        shared_capacity = properties.max_shared_memory_bytes
         shared_bytes = self.resource_report["shared_bytes"]
         if shared_capacity <= 0 or shared_bytes > shared_capacity:
             raise RuntimeContractError(
@@ -100,7 +90,7 @@ class ProgramDAG:
         # Concurrent streams and cooperative grids need a uniform carveout
         # for admission. Independent serial kernels use the driver's preference.
         if not self.serial or any(s["requires_grid_wide_sync"] for s in specs):
-            from flagmega.runtime.nvidia_function_config import configure_joint_shared_carveout
+            from flagmega.runtime.hal.nvidia_function_config import configure_joint_shared_carveout
 
             with torch.cuda.device(device):
                 self.resource_report["shared_carveout_percent"] = configure_joint_shared_carveout(

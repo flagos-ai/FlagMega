@@ -5,8 +5,8 @@ from dataclasses import replace
 from math import copysign
 
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import composition_nodes
-from flagmega.passes.tir.norm_consumer import _constant_splat_value
+from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import composition_nodes
+from flagmega.ir.norm_consumer import _constant_splat_value
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from .dense_matmul_glu import dense_glu_implementation_applicable
 

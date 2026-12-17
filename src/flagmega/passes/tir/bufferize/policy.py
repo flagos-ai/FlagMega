@@ -10,7 +10,6 @@ from flagmega.ir import (
     IRModule,
     Node,
     kernel_dispatch_of,
-    make_buffer_plan,
     verify_buffer_plan,
 )
 from flagmega.passes.tir import (
@@ -19,7 +18,7 @@ from flagmega.passes.tir import (
     specialize_prim_functions_for_buffer_layouts,
 )
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions
+from flagmega.passes.tir.bufferize.planner import BufferizationOptions, plan_buffers
 from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
 from flagmega.passes.tir.function_memory import plan_function_memory
 
@@ -57,7 +56,7 @@ class FttBufferizationPolicy:
     def bufferize(self, module: IRModule) -> IRModule:
         module = self._with_protocol(module)
         session = AllocationSession(self.options)
-        plan = make_buffer_plan(
+        plan = plan_buffers(
             module,
             options=self.options,
             allocation_session=session,
@@ -67,7 +66,7 @@ class FttBufferizationPolicy:
             module = specialized
             # PrimFunction names own shared-workspace identities and kernel
             # call records, so a specialized call graph requires a fresh plan.
-            plan = make_buffer_plan(module, options=self.options, allocation_session=session)
+            plan = plan_buffers(module, options=self.options, allocation_session=session)
         module = bind_prim_function_buffers(module, plan=plan)
         nodes: list[Node] = []
         for node in module.nodes:

@@ -23,7 +23,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear, normalize_output_lanes
+from flagmega.ir.ops.math._block_scaled import RECIPROCAL_FP8_QUANTIZATION, normalize_output_lanes
 from flagmega.ir.ops.nn.matmul.partitioned_linear import _chip_policy
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
@@ -39,7 +39,7 @@ class PartitionedBlockScaledLinear(OpDefinition):
     accumulates its block-scaled dot in FP32, and rounds to BF16. No reduction
     over P occurs: consumers may combine other rounded branches before summing.
     As with BlockScaledMatMul, FP32 dot association is implementation dependent.
-    SM90 quantization uses ordered combined-scale FP32 FMA. The ordinary dynamic
+    Reciprocal-scale quantization uses ordered combined-scale FP32 FMA. The ordinary dynamic
     mode retains separately rounded scale multiplies and compensated addition.
 
     Final input lanes address K; final output lanes address N. N can be owned
@@ -65,8 +65,10 @@ class PartitionedBlockScaledLinear(OpDefinition):
             if type(attrs[name]) is not int or attrs[name] <= 0:
                 raise IRSchemaError(f"PartitionedBlockScaledLinear {name} must be a positive integer.")
         if (not isinstance(attrs["activation_quantization"], str)
-                or attrs["activation_quantization"] not in {"dynamic_fp8", "dynamic_fp8_sm90"}):
-            raise IRSchemaError("PartitionedBlockScaledLinear requires dynamic_fp8 or dynamic_fp8_sm90 quantization.")
+                or attrs["activation_quantization"] not in {"dynamic_fp8", RECIPROCAL_FP8_QUANTIZATION}):
+            raise IRSchemaError(
+                f"PartitionedBlockScaledLinear requires dynamic_fp8 or {RECIPROCAL_FP8_QUANTIZATION} quantization."
+            )
         attrs["output_lanes"] = normalize_output_lanes(attrs["output_lanes"], "PartitionedBlockScaledLinear")
         return attrs
 
@@ -175,20 +177,6 @@ class PartitionedBlockScaledLinear(OpDefinition):
                         (SBP.split_contiguous(p_axes) if p_axes else b, b,
                          SBP.split_contiguous(n_axes) if n_axes else b), placement))
         return tuple(results)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value, weight, scales = arguments
-        value = value.reshape(value.shape[0], -1)
-        parts, bk = node.attrs["partitions"], node.attrs["weight_block_k"]
-        span = weight.shape[1] // parts
-        values = [block_scaled_linear(value[:, p * span:(p + 1) * span], weight[:, p * span:(p + 1) * span],
-                    scales[:, p * span // bk:(p + 1) * span // bk], block_n=node.attrs["weight_block_n"], block_k=bk,
-                    output_dtype=context.torch.bfloat16, activation_quantization=node.attrs["activation_quantization"])
-                  for p in range(parts)]
-        result = context.torch.stack(values)
-        kind = tensor_of(node.type)
-        return result.reshape(*(d.fixed_value for d in kind.shape), *getattr(kind.dtype, "lanes", ()))
 
     @classmethod
     def cost(cls, node):

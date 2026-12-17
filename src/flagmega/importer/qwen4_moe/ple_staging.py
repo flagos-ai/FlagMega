@@ -1,26 +1,40 @@
 # Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: MIT
 """Read checkpoint-native n-gram rows into the Qwen4 decode input."""
 
 from bisect import bisect_right
-from itertools import accumulate
+from collections.abc import Sequence
 import os
 
 from flagmega.errors import ImporterError
-from flagmega.ir import DType
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.host_staging_schema import (
+    HOST_STAGING_DIMENSIONS,
+    build_host_staging_metadata,
+    packed_ngram_row_bytes as _compat_packed_ngram_row_bytes,
+    read_ngram_table,
+)
+
+packed_ple_row_bytes = _compat_packed_ngram_row_bytes
 
 
-def packed_ple_row_bytes(info, row_width):
-    encoding = info.quant_type
-    if encoding not in {"IQ4_NL", "Q4_0", "Q8_0"}:
-        raise ImporterError(f"Unsupported Qwen4 PLE table storage {encoding!r} for {info.key!r}.")
-    block = block_elements(encoding)
-    row_bytes = row_width // block * BLOCK_BYTES[encoding]
-    if (info.shape[1:] != (row_width,) or info.shape[0] <= 0 or row_width % block
-            or info.physical_shape != (info.shape[0], row_bytes)):
-        raise ImporterError(f"Malformed Qwen4 {encoding} PLE table {info.key!r}.")
-    return row_bytes
+def _read_ple_table(checkpoint, config, model_prefix, layer):
+    prefix = f"{model_prefix}layers.{layer}.ple.ple_embedding."
+    return read_ngram_table(
+        checkpoint, prefix, ngram_size=config.ngram_size, heads=config.ngram_heads,
+        embedding_width=config.ple_embed_dim, shard_count=config.split_ngram_parts,
+        packed_key=prefix + "weight" if checkpoint.config.get("gguf") else None,
+    )
+
+
+def build_ple_host_staging_metadata(checkpoint, config, model_prefix: str, ple_layer_ids: Sequence[int]) -> dict[str, object]:
+    """Describe checkpoint-backed rows in the same order as the decode ABI."""
+    tables = [_read_ple_table(checkpoint, config, model_prefix, layer - 1) for layer in ple_layer_ids]
+    dimensions = {name: int(getattr(config, name)) for name in HOST_STAGING_DIMENSIONS}
+    return build_host_staging_metadata(
+        dimensions, tables, packed=bool(checkpoint.config.get("gguf")), embedding_width=config.ple_embed_dim,
+    )
 
 
 def ngram_rows(token, context, *, eos, multipliers, sizes, offsets, heads_per_ngram):
@@ -48,54 +62,18 @@ class PleHostTable:
 
         self.config = config
         self._files = {}
-        gguf = checkpoint.config.get("gguf")
-        if gguf:
-            self.multipliers, self.sizes, self.offsets = (
-                tuple(gguf[f"ple_{name}"]) for name in ("multipliers", "sizes", "offsets"))
-            key = f"{model_prefix}layers.{layer}.ple.ple_embedding.weight"
-            info = checkpoint.tensor_info(key)
-            self.row_width = config.ple_embed_dim // config.ngram_heads
-            self.row_bytes = packed_ple_row_bytes(info, self.row_width)
-            source = checkpoint.tensor_byte_range(key)
-            if source is None or source.nbytes != info.shape[0] * self.row_bytes:
-                raise ImporterError(f"Malformed Qwen4 PLE byte range for {key!r}.")
-            self.ranges = [source]
-            self.shard_ends = (info.shape[0],)
-            self._verify_rows()
+        table = _read_ple_table(checkpoint, config, model_prefix, layer)
+        self.multipliers, self.sizes, self.offsets = table.multipliers, table.sizes, table.offsets
+        self.row_width = config.ple_embed_dim // config.ngram_heads
+        self.row_bytes = table.row_bytes
+        spans, ends = zip(*table.shards, strict=True)
+        self.ranges, self.shard_ends = list(spans), ends
+        if checkpoint.config.get("gguf"):
             self.host = torch.empty((config.ngram_heads, self.row_bytes), dtype=torch.uint8, pin_memory=pin_memory)
             self._host_bytes = memoryview(self.host.numpy()).cast("B")
-            return
-        prefix = f"{model_prefix}layers.{layer}.ple.ple_embedding."
-        names = ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
-        self.multipliers, self.sizes, self.offsets = (
-            tuple(checkpoint.load_tensor(prefix + name, device="cpu").tolist()) for name in names
-        )
-        self.row_width = config.ple_embed_dim // config.ngram_heads
-        self.row_bytes = self.row_width * 2
-        self.ranges = []
-        counts = []
-        for index in range(config.split_ngram_parts):
-            key = f"{prefix}ngram_embedding.shard_{index}.weight"
-            info = checkpoint.tensor_info(key)
-            source = checkpoint.tensor_byte_range(key)
-            if (source is None or info.dtype != DType.BFLOAT16 or len(info.shape) != 2
-                    or info.shape[0] <= 0 or info.shape[1] != self.row_width
-                    or source.nbytes != info.shape[0] * self.row_bytes):
-                raise ImporterError(f"Malformed Qwen4 PLE table shard {key!r}.")
-            self.ranges.append(source)
-            counts.append(info.shape[0])
-        self.shard_ends = tuple(accumulate(counts))
-        self._verify_rows()
-        self.host = torch.empty((1, config.ple_embed_dim), dtype=torch.bfloat16, pin_memory=pin_memory)
-        self._host_bytes = memoryview(self.host.view(torch.uint8).numpy()).cast("B")
-
-    def _verify_rows(self):
-        if (len(self.multipliers) != self.config.ngram_size
-                or len(self.sizes) != self.config.ngram_heads or len(self.offsets) != self.config.ngram_heads
-                or any(size <= 0 or offset < 0 for size, offset in zip(self.sizes, self.offsets))):
-            raise ImporterError("Qwen4 PLE n-gram metadata does not match the configured heads.")
-        if max(size + offset for size, offset in zip(self.sizes, self.offsets)) > self.shard_ends[-1]:
-            raise ImporterError("Qwen4 PLE n-gram offsets exceed the sharded embedding.")
+        else:
+            self.host = torch.empty((1, config.ple_embed_dim), dtype=torch.bfloat16, pin_memory=pin_memory)
+            self._host_bytes = memoryview(self.host.view(torch.uint8).numpy()).cast("B")
 
     def gather(self, token, context):
         if (len(context) != self.config.ngram_size - 1

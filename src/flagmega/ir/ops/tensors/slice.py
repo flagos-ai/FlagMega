@@ -77,14 +77,6 @@ class Slice(OpDefinition):
         return DistributedType(output, source.axis_policies, source.placement, source.partial, source.exclusive)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        for axis, indices in cls.ranges(tensor_of(context.types[cls.value.read(node.inputs)]), node.attrs):
-            index = context.torch.tensor(list(indices), dtype=context.torch.int64, device=value.device)
-            value = value.index_select(axis, index)
-        return value.contiguous()
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         # Use native views before the final contiguous materialization: slicing
         # an expert bank must not iterate/copy each scalar through Python.

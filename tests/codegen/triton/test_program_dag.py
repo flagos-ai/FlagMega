@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dependency, physical lifetime and device acceptance for program fork/join."""
 
+from tests.compiler_host import compiler_for_target
+
 import json
 from copy import deepcopy
 from dataclasses import replace
@@ -76,8 +78,7 @@ def compile_fork_join(*, common_prefix=False):
                 },
             )
 
-    compiler = Compiler()
-    compiler.target = Target()
+    compiler = compiler_for_target(Target())
     return compiler.compile(Graph(dialect="nn", stage="frozen_constants", entry="main").build()).module
 
 

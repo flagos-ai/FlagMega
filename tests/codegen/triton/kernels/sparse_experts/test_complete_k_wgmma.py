@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Full-K chip tasks retain the original ordered FP8 numerical method."""
 
+from tests.compiler_host import compiler_for_target
+
 import re
 from copy import deepcopy
 from dataclasses import replace
@@ -14,7 +16,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.nvidia.ops.moe.sparse_experts import sparse_experts_complete_k_implementations
+from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_complete_k_implementations
 
 from tests.codegen.triton.kernels.sparse_experts.test_cooperative_wgmma import (
     TensorCheckpoint,
@@ -39,8 +41,7 @@ def complete_target(task_n, stages=1, warps=8):
 
 
 def compile_complete(graph, mesh, task_n, stages=1, warps=8):
-    compiler = Compiler(CompileOptions(placement=mesh))
-    compiler.target = complete_target(task_n, stages, warps)
+    compiler = compiler_for_target(complete_target(task_n, stages, warps), CompileOptions(placement=mesh))
     return compiler.compile(graph).module
 
 

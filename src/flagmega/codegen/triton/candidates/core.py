@@ -15,11 +15,11 @@ from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.passes.tir.norm_consumer import NormConsumerMatch
-from flagmega.passes.tir.projection_logits_argmax import (
+from flagmega.ir.norm_consumer import NormConsumerMatch
+from flagmega.ir.projection_logits_argmax import (
     ProjectionLogitsArgmaxMatch,
 )
-from flagmega.passes.tir.projection_residual_norm import (
+from flagmega.ir.projection_residual_norm import (
     ProjectionResidualNormMatch,
 )
 

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """DSA logical layer ids and sparse selections must match the state contract."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -63,7 +65,7 @@ def indexer_module(config, layer, *, state_layer_ids=None, placement=None, reusa
 def prepare(module, directory, inputs, state, output, *, target=None):
     compiler = Compiler()
     if target is not None:
-        compiler.target = target
+        compiler = compiler_for_target(target, compiler.options)
     compiled = compiler.compile(module).module
     artifact = write_artifact(compiled, directory, target="nvidia-sm90", emit_executable=True)
     runtime = load(artifact, device="cuda:0")

@@ -118,19 +118,6 @@ class MatMul(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        lhs = cls.lhs.read(arguments)
-        rhs = cls.rhs.read(arguments)
-        if node.attrs.get("round_product"):
-            return (lhs * rhs.to(lhs.dtype)).float().sum(dim=1).to(lhs.dtype).unsqueeze(0)
-        if node.attrs["transpose_a"]:
-            lhs = lhs.transpose(-2, -1)
-        if node.attrs["transpose_b"]:
-            rhs = rhs.transpose(-2, -1)
-        return matmul_value(lhs, rhs, node.attrs.get("output_data_type"), context,
-                            reduction_order=node.attrs.get("reduction_order"))
-
-    @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         return projection_cost_factors(
             inputs, return_type, k_axis=0 if attrs.get("transpose_a") else 1,

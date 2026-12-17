@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from flagmega.codegen.triton.implementation import TritonImplementationModel
-from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
+from flagmega.contracts.target import ImplementationCatalog
+from flagmega.abi.kernel_dispatch import selected_kernel_nodes
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import (
     IRModule,
@@ -40,7 +40,7 @@ def verify_sm90_module(
     target_name: str,
     policy_version: str,
     target_options: FttTargetOptions,
-    implementation_model: TritonImplementationModel,
+    implementation_model: ImplementationCatalog,
 ) -> None:
     points = {point.id: point for point in module.selection_points}
     for point in module.selection_points:
@@ -371,7 +371,7 @@ def _verify_candidate(candidate, capability: Sm90Capability, stage: str) -> None
 
 def _verify_implementation_candidate(
     candidate,
-    implementation_model: TritonImplementationModel,
+    implementation_model: ImplementationCatalog,
     stage: str,
     *,
     embedded_identity: bool,

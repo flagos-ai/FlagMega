@@ -17,7 +17,7 @@ from flagmega.ir import Function, IRModule, Node, PURE, TupleType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 
 @dataclass(frozen=True)

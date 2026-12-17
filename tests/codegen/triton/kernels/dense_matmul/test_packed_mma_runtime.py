@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Packed BF16 operands retain Tensor Core accumulation through codegen."""
 
+from tests.compiler_host import compiler_for_target
+
 import ast
 from dataclasses import replace
 
@@ -88,8 +90,7 @@ def test_packed_bf16_mma_matches_cuda_projection(tmp_path, m, k, n, large):
     assert identity in {i.id for i in base.implementations}
     defaults = tuple(value for value in base.preferences["dense_matmul"] if value != identity)
     model = replace(base, preferences={**base.preferences, "dense_matmul": (identity, *defaults)})
-    compiler = Compiler()
-    compiler.target = CanonicalTarget(triton_implementation_model=model)
+    compiler = compiler_for_target(CanonicalTarget(triton_implementation_model=model))
     result = compile_packed_projection(compiler, Graph(dialect="high_level", stage="imported", entry="main").build())
     artifact = write_artifact(result, tmp_path / "artifact", target="nvidia-sm90",
                               checkpoint=DirectoryCheckpoint(checkpoint), emit_executable=True)

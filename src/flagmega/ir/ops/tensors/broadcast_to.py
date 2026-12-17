@@ -67,16 +67,6 @@ class BroadcastTo(OpDefinition):
                                source.partial, source.exclusive)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        tensor = tensor_of(node.type)
-        lanes = getattr(tensor.dtype, "lanes", ())
-        source = tensor_of(context.types[cls.value.read(node.inputs)])
-        shape = tuple(dim.fixed_value if dim.is_fixed else dim.evaluate(context.dimension_bindings)
-                      for dim in tensor.shape)
-        return value.reshape(_input_physical_shape(value.shape, source, tensor)).expand((*shape, *lanes)).contiguous()
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         import numpy as np
         tensor = tensor_of(node.type)

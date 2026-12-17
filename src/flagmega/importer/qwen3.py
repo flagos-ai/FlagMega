@@ -21,7 +21,7 @@ from flagmega.ir import (
     tensor_type,
     verify_module,
 )
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
+from flagmega.ir.state_schemas.paged_attention import (
     PagedAttentionStateConfig,
     paged_attention_state_config_from_type,
 )
@@ -809,7 +809,9 @@ class Qwen3ModelImporter:
         for layer, layer_prefix in enumerate(self.layer_prefixes):
             prefix = f"layer_{layer}"
 
-            def layer_weight(name: str, shape: tuple[int, ...]):
+            def layer_weight(
+                name: str, shape: tuple[int, ...], *, layer=layer, layer_prefix=layer_prefix, prefix=prefix
+            ):
                 return weight_at(
                     f"layers.{layer}.{name}",
                     layer_prefix + name,

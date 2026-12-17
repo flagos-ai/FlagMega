@@ -9,7 +9,7 @@ of SAT placement and optional arithmetic in-place decisions.
 """
 
 from flagmega.ir import RefType, TupleType, logical_type
-from flagmega.passes.functions.graph import callee_first_functions, function_nodes
+from flagmega.ir.graph_walk import callee_first_functions, function_nodes
 from flagmega.ir.program_order import program_ancestors
 
 

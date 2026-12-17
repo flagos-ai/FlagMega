@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 from types import SimpleNamespace
 
 import pytest
@@ -151,7 +153,7 @@ def test_target_without_topology_support(target):
 @pytest.mark.parametrize("value", ["unknown", 1])
 def test_topology_option_validation(value):
     with pytest.raises(ValueError, match="registered preset"):
-        CompileOptions(topology=value)
+        Compiler(CompileOptions(topology=value))
 
 
 @pytest.mark.parametrize("backend", [None, "triton", "cpp"])

@@ -23,7 +23,7 @@ from torch.nn import functional as F
 
 from flagmega.analyze.ttgir import parse_convert_layouts
 from flagmega.codegen.triton.renderers.matmul.sm90_pdl_gemv import render_kernel
-from flagmega.targets.nvidia.ops.matmul.sm90_pdl_gemv import (
+from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import (
     DEFAULT_GEOMETRIES, Geometry, rms_lm_head_argmax_grid,
 )
 

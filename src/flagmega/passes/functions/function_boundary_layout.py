@@ -26,7 +26,7 @@ from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.types import VectorType, data_type_to_data
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.passes.vector_contracts import (
     is_transient_vectorization_boundary,
     retained_vectorization_roots,

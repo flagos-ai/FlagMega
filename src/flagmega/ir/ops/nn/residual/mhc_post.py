@@ -122,34 +122,6 @@ class MhcPost(OpDefinition):
         return DistributedType(output, tuple(SBP.broadcast() for _ in output.shape), placement)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments).float()
-        residual = cls.residual.read(arguments)
-        if isinstance(tensor_of(context.types[cls.value.read(node.inputs)]).dtype, VectorType):
-            value = value.reshape(value.shape[0], residual.shape[-1])
-        residual_dtype = residual.dtype
-        if node.attrs.get("residual_input_dtype") is not None:
-            residual = residual.to(getattr(context.torch, node.attrs["residual_input_dtype"]))
-        post = cls.post.read(arguments).float()
-        comb = cls.comb.read(arguments).float()
-        # out[t, j, h] = sum_i comb[t, i, j] * residual[t, i, h] + post[t, j] * value[t, h]
-        if node.attrs.get("accumulation_mode", "residual_then_value") == "value_fma_first":
-            if residual.shape[-2]:
-                initial = comb[:, 0, :, None] * residual[:, 0, None, :].float()
-                output = context.torch.addcmul(initial, post.unsqueeze(-1), value.unsqueeze(-2))
-            else:
-                output = post.unsqueeze(-1) * value.unsqueeze(-2)
-            for source in range(1, residual.shape[-2]):
-                output = context.torch.addcmul(output, comb[:, source, :, None],
-                                               residual[:, source, None, :].float())
-        else:
-            mixed = context.torch.einsum("tij,tih->tjh", comb, residual.float())
-            output = mixed + post.unsqueeze(-1) * value.unsqueeze(-2)
-        dtype = (getattr(context.torch, node.attrs["output_dtype"])
-                 if node.attrs.get("output_dtype") is not None else residual_dtype)
-        return output.to(dtype)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("mhc-post", ))
 

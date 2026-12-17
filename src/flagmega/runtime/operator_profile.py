@@ -17,11 +17,15 @@ def loaded_identity(artifact,manifest,library):
     root=Path(artifact).resolve()
     def sha(relative):
         p=(root/relative).resolve()
-        if not p.is_relative_to(root):raise ValueError('Artifact identity path escapes root.')
+        if not p.is_relative_to(root):
+            raise ValueError('Artifact identity path escapes root.')
         return hashlib.sha256(p.read_bytes()).hexdigest()
-    if json.loads((root/'artifact.json').read_text())!=manifest:raise ValueError('Loaded artifact manifest changed.')
-    c=manifest['codegen'];p=c['operator_profile']
-    if Path(library).resolve()!=(root/c['library']).resolve():raise ValueError('Wrong loaded diagnostic library.')
+    if json.loads((root/'artifact.json').read_text())!=manifest:
+        raise ValueError('Loaded artifact manifest changed.')
+    c=manifest['codegen']
+    p=c['operator_profile']
+    if Path(library).resolve()!=(root/c['library']).resolve():
+        raise ValueError('Wrong loaded diagnostic library.')
     result={'artifact_manifest_sha256':sha('artifact.json'),'source_sha256':sha(c['source']),
             'library_sha256':sha(c['library']),'final_IR_sha256':sha(manifest['final_ir']),
             'recipe_sha256':digest(manifest['selections']),'model_ABI_sha256':digest(manifest['abi']),
@@ -114,33 +118,56 @@ class ProfileSession:
         elif (contract.get('profile_mode')!='cta-globaltimer-v1' or contract.get('launch_abi')!='flagmega_launch_profile/v1'
                 or contract.get('extra_trace_shape_u64')!=[1978,96,4] or contract.get('trace_nbytes')!=6076416):
             raise ValueError('Invalid diagnostic trace ABI.')
-        self.contract=copy.deepcopy(contract);self.epoch=0;self.stream=None;self.pending=False;self.lock=threading.Lock()
-        self.failed_raw=None;self.completed=False;self.known_complete=True;self.poisoned=False
-        self.failure=None;self.failure_archived=False;self.raw=None
+        self.contract=copy.deepcopy(contract)
+        self.epoch=0
+        self.stream=None
+        self.pending=False
+        self.lock=threading.Lock()
+        self.failed_raw=None
+        self.completed=False
+        self.known_complete=True
+        self.poisoned=False
+        self.failure=None
+        self.failure_archived=False
+        self.raw=None
     def reserve(self,stream,*,pointer,capacity,capturing=False):
         with self.lock:
-            if capturing:raise ValueError('Profiling v1 is eager only.')
-            if self.pending or self.poisoned:raise ValueError('Pending/failed profile cannot reuse trace.')
-            if self.stream is not None and self.stream!=stream:raise ValueError('Runtime belongs to one stream.')
-            if pointer<=0 or pointer%8 or capacity<self.contract['trace_nbytes']:raise ValueError('Invalid trace alignment/capacity.')
-            if self.epoch==U64_MAX:raise ValueError('Profile epoch exhausted.')
-            self.stream=stream;self.epoch+=1;self.pending=True;self.completed=False;self.raw=None
+            if capturing:
+                raise ValueError('Profiling v1 is eager only.')
+            if self.pending or self.poisoned:
+                raise ValueError('Pending/failed profile cannot reuse trace.')
+            if self.stream is not None and self.stream!=stream:
+                raise ValueError('Runtime belongs to one stream.')
+            if pointer<=0 or pointer%8 or capacity<self.contract['trace_nbytes']:
+                raise ValueError('Invalid trace alignment/capacity.')
+            if self.epoch==U64_MAX:
+                raise ValueError('Profile epoch exhausted.')
+            self.stream=stream
+            self.epoch+=1
+            self.pending=True
+            self.completed=False
+            self.raw=None
             return self.epoch
     def complete(self,raw):
-        if not self.pending or not self.known_complete:raise ValueError('No safely completed launch.')
+        if not self.pending or not self.known_complete:
+            raise ValueError('No safely completed launch.')
         self.raw=raw
-        if len(raw)!=self.contract['trace_nbytes']:raise ValueError('Incomplete trace buffer.')
+        if len(raw)!=self.contract['trace_nbytes']:
+            raise ValueError('Incomplete trace buffer.')
         ctas = self.contract['grid_total'] if self.version == 2 else 96
         previous_ends = [0] * ctas
         for i,(start,end,epoch,tag) in enumerate(struct.iter_unpack('<QQQQ',raw)):
-            if epoch!=self.epoch or tag!=i//ctas or end<start:raise ValueError('Stale/incomplete/nonmonotone slot.')
+            if epoch!=self.epoch or tag!=i//ctas or end<start:
+                raise ValueError('Stale/incomplete/nonmonotone slot.')
             if self.version == 2 and start < previous_ends[i % ctas]:
                 raise ValueError('Diagnostic per-CTA event order is nonmonotone.')
             previous_ends[i % ctas] = end
         self.completed=True
         return raw
     def fail(self,error,*,raw=None,stage='unknown',failure_sink=None):
-        self.poisoned=True;self.failed_raw=raw;self.raw=raw
+        self.poisoned=True
+        self.failed_raw=raw
+        self.raw=raw
         self.failure={'error_type':type(error).__name__,'error':str(error),'stage':stage,
                       'epoch':str(self.epoch),'stream':str(self.stream),
                       'known_GPU_completion':self.known_complete,'raw_available':raw is not None,
@@ -151,50 +178,75 @@ class ProfileSession:
             try:
                 ack=failure_sink(self.epoch,raw,error,dict(self.failure))
                 self._check_ack(ack,failed=True)
-                self.failure['durable_archive']=ack;self.failure_archived=True
+                self.failure['durable_archive']=ack
+                self.failure_archived=True
             except BaseException as archival_error:
                 self.failure['archive_error']=f'{type(archival_error).__name__}: {archival_error}'
-                if hasattr(error,'add_note'):error.add_note('Failure archival also failed: '+self.failure['archive_error'])
+                if hasattr(error,'add_note'):
+                    error.add_note('Failure archival also failed: '+self.failure['archive_error'])
     def capture(self,enqueue,synchronize,copy_raw,*,failure_sink=None):
-        raw=None;stage='enqueue';self.known_complete=False
+        raw=None
+        stage='enqueue'
+        self.known_complete=False
         try:
             enqueue()
-            stage='synchronize';synchronize();self.known_complete=True
-            stage='copy';raw=copy_raw()
-            stage='validate';return self.complete(raw)
+            stage='synchronize'
+            synchronize()
+            self.known_complete=True
+            stage='copy'
+            raw=copy_raw()
+            stage='validate'
+            return self.complete(raw)
         except BaseException as error:
             if not self.known_complete:
-                try:synchronize();self.known_complete=True
+                try:
+                    synchronize()
+                    self.known_complete=True
                 except BaseException as sync_error:
-                    if hasattr(error,'add_note'):error.add_note('Owned stream completion failed: '+str(sync_error))
+                    if hasattr(error,'add_note'):
+                        error.add_note('Owned stream completion failed: '+str(sync_error))
             if self.known_complete and raw is None:
-                try:raw=copy_raw()
+                try:
+                    raw=copy_raw()
                 except BaseException as copy_error:
-                    if hasattr(error,'add_note'):error.add_note('Failure trace copy unavailable: '+str(copy_error))
+                    if hasattr(error,'add_note'):
+                        error.add_note('Failure trace copy unavailable: '+str(copy_error))
             self.fail(error,raw=raw,stage=stage,failure_sink=failure_sink)
             raise
     def _check_ack(self,ack,*,failed=False):
-        if not isinstance(ack,dict) or set(ack)!={'path','nbytes','sha256'}:raise ValueError('Durable index pin required.')
-        p=Path(ack['path']);data=p.read_bytes()
-        if len(data)!=ack['nbytes'] or hashlib.sha256(data).hexdigest()!=ack['sha256']:raise ValueError('Durable index bytes changed.')
+        if not isinstance(ack,dict) or set(ack)!={'path','nbytes','sha256'}:
+            raise ValueError('Durable index pin required.')
+        p=Path(ack['path'])
+        data=p.read_bytes()
+        if len(data)!=ack['nbytes'] or hashlib.sha256(data).hexdigest()!=ack['sha256']:
+            raise ValueError('Durable index bytes changed.')
         doc=json.loads(data)
-        if doc.get('schema')!='flagmega.provisional-profile-archive/v1':raise ValueError('Wrong archival acknowledgement schema.')
+        if doc.get('schema')!='flagmega.provisional-profile-archive/v1':
+            raise ValueError('Wrong archival acknowledgement schema.')
         if failed:
-            if doc.get('status')!='failed':raise ValueError('Failure archive status missing.')
-        elif doc.get('status') not in ('capture_pending','complete_raw') or doc.get('failed_frames'):raise ValueError('Failed archive cannot acknowledge success.')
+            if doc.get('status')!='failed':
+                raise ValueError('Failure archive status missing.')
+        elif doc.get('status') not in ('capture_pending','complete_raw') or doc.get('failed_frames'):
+            raise ValueError('Failed archive cannot acknowledge success.')
         rows=doc.get('failed_frames',[]) if failed else doc.get('frames',[])
         row=next((r for r in rows if r.get('launch_epoch')==str(self.epoch)),None)
-        if row is None or row.get('known_GPU_completion')!=self.known_complete:raise ValueError('Archive epoch/completion mismatch.')
+        if row is None or row.get('known_GPU_completion')!=self.known_complete:
+            raise ValueError('Archive epoch/completion mismatch.')
         if self.raw is not None:
             bp=row.get('binary')
-            if not isinstance(bp,dict):raise ValueError('Raw bytes not durably retained.')
+            if not isinstance(bp,dict):
+                raise ValueError('Raw bytes not durably retained.')
             data=Path(bp['path']).read_bytes()
-            if len(data)!=len(self.raw) or hashlib.sha256(data).hexdigest()!=hashlib.sha256(self.raw).hexdigest():raise ValueError('Archived raw differs.')
+            if len(data)!=len(self.raw) or hashlib.sha256(data).hexdigest()!=hashlib.sha256(self.raw).hexdigest():
+                raise ValueError('Archived raw differs.')
     def consume(self,epoch,ack):
         with self.lock:
-            if self.poisoned or not self.pending or not self.completed or epoch!=self.epoch:raise ValueError('No valid matching completed trace.')
+            if self.poisoned or not self.pending or not self.completed or epoch!=self.epoch:
+                raise ValueError('No valid matching completed trace.')
             self._check_ack(ack)
-            self.pending=False;self.completed=False;self.raw=None
+            self.pending=False
+            self.completed=False
+            self.raw=None
     @property
     def safe_release(self):
         return self.known_complete and (not self.pending or self.poisoned and self.failure_archived)

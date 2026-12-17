@@ -5,9 +5,8 @@
 from flagmega.ir import DType, DistributedType, RefType, TensorType, VectorType
 from flagmega.ir.execution_mesh import effective_execution_mesh
 
-CONVOLUTION = "sm120_conv_l2"
-RECURRENT = "sm120_v4_split"
-VARIANTS = (CONVOLUTION, RECURRENT)
+from flagmega.dialects.quantized_hw.ops.gdn_programs import CONVOLUTION, RECURRENT as RECURRENT, VARIANTS as VARIANTS
+
 
 HISTORY = (VectorType(DType.BFLOAT16, (8,)), (1, 1280, 3))
 STATE = (VectorType(DType.FLOAT32, (4,)), (1, 48, 128, 32))

@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import compiler_for_target
+
 import pytest
 
 from flagmega import ir
@@ -85,7 +87,7 @@ def test_shared_rope_stays_unfused():
 
 
 def test_single_owner_and_split_count_from_topology():
-    from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_gqa_split_kv_geometry
+    from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_gqa_split_kv_geometry
 
     counts = []
     for topology in (RTX_5060TI_36SM, H800_SXM_132SM, RTX_5090_170SM):
@@ -99,8 +101,7 @@ def test_single_owner_and_split_count_from_topology():
         assert node_execution_mesh(_prepare_distribution(plain, target).node_map["attention"]) == (
             ExecutionMesh.fixed((1,), axes=("b",))
         )
-        compiler = Compiler()
-        compiler.target = target
+        compiler = compiler_for_target(target)
         definitions = compiler.compile(module).module.kernel_definitions
         definition = next(item for item in definitions if item.dispatch.semantic_op == "nn.dsa_paged_attention_gated")
         geometry = dsa_gqa_split_kv_geometry(

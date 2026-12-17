@@ -3,13 +3,13 @@
 """Insert dynamic Q8_1 preparation at the original activation boundary."""
 from collections import defaultdict
 from dataclasses import replace
-from flagmega.ir import VectorType, TupleType
+from flagmega.ir import VectorType
 from flagmega.errors import IRVerificationError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.rules.neutral._utility import make_node
-from flagmega.ir.ops.math._iq4_q8 import SCHEMA, PLAN, NUM, INTERFACE, ABI, Q8Contract
+from flagmega.ir.iq4_q8_schema import ABI, INTERFACE, NUM, NUMERICAL_PROFILE, PLAN, SCHEMA
 from flagmega.ir.block_formats import get_block_format_trait
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 class InsertIQ4Q8Preparation:
     def __init__(self, *, share_same_source=False, projection_shapes=None, qualified_variant=None):
@@ -20,7 +20,9 @@ class InsertIQ4Q8Preparation:
     def __call__(self,module):
         if any(n.op == 'math.q8_1_prepare' for n in module.nodes):
             raise IRVerificationError('Q8 insertion requires fresh pre-insertion IR.')
-        original=module.node_map; result=[]; origins=[]
+        original=module.node_map
+        result=[]
+        origins=[]
         tokens = module.metadata.get("tokens_per_call", 1)
         scopes = defaultdict(list)
         prepares = {}
@@ -33,8 +35,11 @@ class InsertIQ4Q8Preparation:
             linear=node.op in ('math.block_scaled_matmul','nn.interleaved_projection') and node.attrs.get('weight_encoding')=='IQ4_XS'
             encoding = node.attrs.get('gate_weight_encoding' if glu else 'weight_encoding')
             trait = get_block_format_trait(encoding)
-            if not (glu or linear) or trait is None or not trait.supports_int8_dp4a: result.append(node); continue
-            source=original[node.inputs[0]]; t=tensor_of(source.type)
+            if not (glu or linear) or trait is None or not trait.supports_int8_dp4a:
+                result.append(node)
+                continue
+            source=original[node.inputs[0]]
+            t=tensor_of(source.type)
             weight=original[node.inputs[1]]
             k=t.shape[1].fixed_value if t.rank == 2 else None
             n=tensor_of(weight.type).shape[0].fixed_value
@@ -79,7 +84,7 @@ class InsertIQ4Q8Preparation:
             scope = tuple(scopes[node.id])
             share_key = (scope, source.id) if self.share_same_source and scope else ((), node.id)
             version=f'{source.id}:current-call-step/rewrite-every-replay:{node.id}'
-            common=dict(graph_schema=SCHEMA,plan_hash=PLAN,numerical_profile=Q8Contract.numerical_profile.default,numerical_profile_hash=NUM,
+            common=dict(graph_schema=SCHEMA,plan_hash=PLAN,numerical_profile=NUMERICAL_PROFILE,numerical_profile_hash=NUM,
                         native_interface=INTERFACE,q8_abi=ABI,logical_k=k,padded_k=32*((k+31)//32),group_count=(k+31)//32,
                         group_size=32,record_bytes=36,source_dtype=t.dtype.value,source_version_key=version)
             md={**node.metadata,'iq4_q8_origin_id':node.id,'iq4_q8_source_ssa':source.id,
@@ -93,9 +98,12 @@ class InsertIQ4Q8Preparation:
                 result.append(prep)
             else:
                 common['source_version_key'] = prep.attrs['source_version_key']
-            if inter: dtype='bfloat16'; lanes=((8,),(8,))
+            if inter:
+                dtype='bfloat16'
+                lanes=((8,),(8,))
             else:
-                out=tensor_of(node.type); dtype=out.dtype.elem_type.value if isinstance(out.dtype,VectorType) else out.dtype.value
+                out=tensor_of(node.type)
+                dtype=out.dtype.elem_type.value if isinstance(out.dtype,VectorType) else out.dtype.value
                 lanes=out.dtype.lanes if isinstance(out.dtype,VectorType) else ()
             attrs={**common,'weight_encoding':'IQ4_XS','weight_block_n':node.attrs['weight_block_n'],
                    'weight_block_k':node.attrs['weight_block_k'],'output_data_type':dtype,'output_lanes':lanes,'logical_n':n}
@@ -107,18 +115,23 @@ class InsertIQ4Q8Preparation:
             if inter:
                 # Preserve the original public result at insertion; full packing
                 # cancels these storage views against original field lane demands.
-                result.append(new); fields=[]
+                result.append(new)
+                fields=[]
                 for index in range(2):
-                    field=make_node('builtin.get_item',new.id+f'.field{index}',(new,),{'index':index},md); result.append(field)
+                    field=make_node('builtin.get_item',new.id+f'.field{index}',(new,),{'index':index},md)
+                    result.append(field)
                     old=tensor_of(node.type.fields[index])
                     if not isinstance(old.dtype,VectorType):
-                        field=make_node('tensors.unpack',field.id+'.scalar',(field,),{'axes':(2,)},md);result.append(field)
+                        field=make_node('tensors.unpack',field.id+'.scalar',(field,),{'axes':(2,)},md)
+                        result.append(field)
                     elif old != tensor_of(new.type.fields[index]):
                         raise IRVerificationError('Original Q field has unsupported lane contract.',node_id=node.id)
                     fields.append(field)
                 new=make_node('builtin.tuple',node.id,tuple(fields),{},md)
-            if new.type!=node.type: raise IRVerificationError('Q8 rewrite changed original result type.',node_id=node.id)
-            result.append(new); origins.append(node.id)
+            if new.type!=node.type:
+                raise IRVerificationError('Q8 rewrite changed original result type.',node_id=node.id)
+            result.append(new)
+            origins.append(node.id)
         if not origins:
             return module
         return replace(module,nodes=tuple(result),metadata={**module.metadata,'iq4_q8_insertion':
@@ -127,13 +140,8 @@ class InsertIQ4Q8Preparation:
              'launch_credit':len(origins)-len(prepares)}})
 
 def insert_iq4_q8_preparation(module, *, qualified_variant=None, projection_shapes=None):
-    if qualified_variant is not None:
-        from flagmega.passes.graph.attention.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
-        from flagmega.passes.graph.recurrent.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
-        prepared = InsertIQ4Q8Preparation(
-            share_same_source=True, qualified_variant=qualified_variant,
-        )(fuse_sm120_gqa_decode(module))
-        return fuse_sm120_gdn_q8(prepared)
-    if projection_shapes is not None:
-        return InsertIQ4Q8Preparation(share_same_source=True, projection_shapes=projection_shapes)(module)
-    return InsertIQ4Q8Preparation()(module)
+    return InsertIQ4Q8Preparation(
+        share_same_source=qualified_variant is not None or projection_shapes is not None,
+        projection_shapes=projection_shapes,
+        qualified_variant=qualified_variant,
+    )(module)

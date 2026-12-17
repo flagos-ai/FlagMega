@@ -545,7 +545,7 @@ def test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_
 @pytest.fixture
 def renamed_pools(monkeypatch):
     """Give every runtime pool a name other than its storage's, to find code that reads the literal spelling."""
-    from flagmega.codegen.triton.abi import runtime_binding
+    from flagmega.abi import runtime_binding
 
     allocate = runtime_binding._package_argument_names
 

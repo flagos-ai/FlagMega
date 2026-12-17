@@ -5,17 +5,25 @@ from hashlib import sha256
 from pathlib import Path
 
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.abi.residency_contracts import (
+    MLP_DOWN as _MLP_DOWN,
+    MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS,
+    MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW,
+    MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE,
+    MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW,
+    MLP_DOWN_VARIANTS as VARIANTS,
+    MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS,
+)
+
+DOWN = _MLP_DOWN
+ALL_VARIANTS = _MLP_DOWN_ALL_VARIANTS
+DOWN_MULTIROW = _MLP_DOWN_MULTIROW
+PREPARE = _MLP_DOWN_PREPARE
+PREPARE_MULTIROW = _MLP_DOWN_PREPARE_MULTIROW
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 from . import iq4_q8_renderer as accepted
 
-DOWN = "sm120_mlp_down_v1"
-PREPARE = "sm120_q8_prepare_v1"
-VARIANTS = {"iq4_q8_projection": DOWN, "q8_1_prepare": PREPARE}
-DOWN_MULTIROW = "sm120_mlp_down_m6_v1"
-PREPARE_MULTIROW = "sm120_q8_prepare_m6_v1"
-MULTIROW_VARIANTS = {"iq4_q8_projection": DOWN_MULTIROW, "q8_1_prepare": PREPARE_MULTIROW}
-ALL_VARIANTS = frozenset((*VARIANTS.values(), *MULTIROW_VARIANTS.values()))
 SUPPORTED_MULTIROW = (2, 3, 4, 5, 6)
 N, K = 5120, 17408
 PREP_WARPS, PREP_GROUPS = 4, 1
@@ -222,8 +230,8 @@ def materialize(raw):
         # The projection op has no residual operand. H003-N-v2 rounds its
         # output to the declared dtype before any downstream residual op.
         pointers = [q, weight, y, y]
-    source = Path(__file__).with_name("iq4_q8_mlp_down_kernels.py")
-    return {**old, "jit_module": "flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_kernels",
+    source = Path(__file__).parents[4] / "runtime/triton_kernels/iq4_q8_mlp_down_kernels.py"
+    return {**old, "jit_module": "flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels",
             "jit_entry": entry, "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
             "pointers": pointers, "constexprs": constants, "grid": list(recipe(family, rows, **dimensions).grid_upper_bound),
             "compile_options": {key: params[key] for key in old["compile_options"]},

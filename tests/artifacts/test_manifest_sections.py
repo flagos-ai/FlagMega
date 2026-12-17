@@ -295,7 +295,7 @@ def test_verify_legacy_vectorized_q8_artifact(tmp_path, capsys, partially_reloca
     schedule = codegen["q8_schedule"]
     assert schedule["resolved"] == "vectorized"
     [launch] = [kernel for kernel in codegen["kernels"] if kernel["calls"] == schedule["vectorized_calls"]]
-    current_import = b"from flagmega.codegen.triton.renderers.quantized.ggml_quantization import "
+    current_import = b"from flagmega.runtime.triton_kernels.ggml_quantization import "
     legacy_import = b"from flagmega.codegen.triton.ggml_quantization import "
     [program] = [record for record in codegen["program_sources"] if record["symbol"] == launch["symbol"]]
     assert (root / program["source"]).read_bytes().count(current_import) >= 2
@@ -319,6 +319,14 @@ def test_verify_legacy_vectorized_q8_artifact(tmp_path, capsys, partially_reloca
     with pytest.raises(ArtifactError, match="Q8_0 source differs from the resolved schedule"):
         verify_q8_schedule_export(manifest, final_module, records)
     _replace_manifest(root, manifest)
+    assert cli.main(verify) == 0, capsys.readouterr().out
+    capsys.readouterr()
+
+    from tests.artifacts.test_launch_verification import strip_program_attestation
+
+    strip_program_attestation(manifest)
+    _replace_manifest(root, manifest)
+    load_artifact(root)
     assert cli.main(verify) == 0, capsys.readouterr().out
     capsys.readouterr()
 

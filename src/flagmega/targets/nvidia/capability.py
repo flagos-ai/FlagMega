@@ -32,6 +32,15 @@ class Sm90Capability:
     supports_wmma: bool = True
     supports_pdl: bool = True
 
+    def supports_program_compile_option(self, name: str) -> bool:
+        if name in self.supported_program_compile_options:
+            return True
+        if name != "enable_static_shared":
+            return False
+        from triton.backends.nvidia.compiler import CUDAOptions
+
+        return name in CUDAOptions.__dataclass_fields__
+
     def __post_init__(self) -> None:
         object.__setattr__(self, "compute_capability", tuple(self.compute_capability))
         if (len(self.compute_capability) != 2
@@ -112,6 +121,9 @@ class Sm90Capability:
             "supports_wmma": self.supports_wmma,
             "supports_pdl": self.supports_pdl,
         }
+
+    def to_snapshot(self) -> dict[str, object]:
+        return self.to_data()
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> Sm90Capability:
@@ -222,6 +234,9 @@ class Sm89Capability:
             "supports_wmma": self.supports_wmma,
             "supports_pdl": self.supports_pdl,
         }
+
+    def to_snapshot(self) -> dict[str, object]:
+        return self.to_data()
 
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> "Sm89Capability":

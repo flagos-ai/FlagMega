@@ -7,8 +7,8 @@ from __future__ import annotations
 from math import prod
 
 from flagmega.ir import DistributedType, Node, ReduceOp, SBPBroadCast, TupleType
-from flagmega.ir.ops.ftt.add_norm_stats import can_materialize_sum_partial
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
+from flagmega.abi.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,

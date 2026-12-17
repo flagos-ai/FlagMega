@@ -20,7 +20,6 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math._block_scaled import (
-    block_scaled_linear,
     normalize_glu_activation_quantization,
     verify_block_scaled_precision_inputs,
 )
@@ -129,29 +128,6 @@ class PackedMatMulGlu(OpDefinition):
         ):
             raise IRSchemaError("PackedMatMulGlu gate/up weights must use the same output split.")
         return DistributedType(output, (SBP.broadcast(), gate_split), placement)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        gate_weight = cls.gate_weight.read(arguments)
-        up_weight = cls.up_weight.read(arguments)
-        common = {
-            "block_n": int(cls.weight_block_n.read(arguments, node.attrs)),
-            "block_k": int(cls.weight_block_k.read(arguments, node.attrs)),
-            "output_dtype": context.torch_dtype(tensor_of(node.type).dtype),
-            "activation_quantization": node.attrs.get("activation_quantization", "dynamic_fp8"),
-        }
-        gate = block_scaled_linear(
-            cls.value.read(arguments), gate_weight.reshape(gate_weight.shape[0], -1),
-            cls.gate_scale.read(arguments), **common)
-        up = block_scaled_linear(
-            cls.value.read(arguments), up_weight.reshape(up_weight.shape[0], -1),
-            cls.up_scale.read(arguments), **common)
-        if node.attrs["gate_clamp_max"] is not None:
-            gate = context.torch.clamp(gate, max=node.attrs["gate_clamp_max"])
-        if node.attrs["up_clamp"] is not None:
-            limit = node.attrs["up_clamp"]
-            up = context.torch.clamp(up, min=-limit, max=limit)
-        return context.torch.nn.functional.silu(gate) * up
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

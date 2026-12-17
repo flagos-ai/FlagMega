@@ -125,60 +125,6 @@ class StagedRouting(OpDefinition):
         return TupleType((weights, indices))
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        logits = cls.value.read(arguments)
-        bias = cls.bias.read(arguments)
-        axis, k = int(node.attrs["axis"]), int(node.attrs["k"])
-        scores = logits.float()
-        if node.attrs["scoring"] == "softmax":
-            if node.attrs.get("arithmetic") == "exp_grouped_reciprocal":
-                scores = context.torch.exp(scores - scores.amax(dim=axis, keepdim=True))
-                padded = context.torch.nn.functional.pad(scores, (0, max(0, 8 - scores.shape[-1])))
-                groups = padded.reshape(*padded.shape[:-1], padded.shape[-1] // 8, 8)
-                total = context.torch.zeros_like(groups[..., 0])
-                for column in range(8):
-                    total = total + groups[..., column]
-                lanes = context.torch.arange(total.shape[-1], device=total.device)
-                mask = total.shape[-1] // 2
-                while mask:
-                    total = total + total.index_select(-1, lanes ^ mask)
-                    mask //= 2
-                scores = scores * (1. / total[..., :1])
-            else:
-                scores = context.torch.softmax(scores, dim=axis)
-        elif node.attrs.get("arithmetic", "standard") == "tanh_scaled_reciprocal":
-            scores = context.torch.tanh(scores * 0.5) * 0.5 + 0.5
-        else:
-            scores = context.torch.sigmoid(scores)
-        choice = scores if bias is None else scores + bias.float()
-        order = context.torch.argsort(choice, dim=axis, descending=True, stable=True).narrow(axis, 0, k)
-        selected = scores.gather(axis, order)
-        weights = selected
-        if node.attrs.get("arithmetic") == "exp_grouped_reciprocal":
-            total = context.torch.zeros_like(selected[..., :1])
-            for index in range(k):
-                total = total + selected[..., index:index + 1]
-            scale = float(node.attrs["scaling"])
-            if node.attrs["normalize"]:
-                scale = context.torch.full_like(total, scale) / context.torch.where(total > 0., total, 1.)
-            return weights * scale, order.to(getattr(context.torch, node.attrs["index_dtype"]))
-        if node.attrs.get("arithmetic", "standard") == "tanh_scaled_reciprocal":
-            # Descending butterfly over a zero-padded power-of-two tile.
-            # CPU tanh is diagnostic; the CUDA contract uses libdevice tanhf.
-            total = context.torch.nn.functional.pad(selected, (0, (1 << (k - 1).bit_length()) - k))
-            while total.shape[-1] > 1:
-                half = total.shape[-1] // 2
-                total = total[..., :half] + total[..., half:]
-            scale = float(node.attrs["scaling"])
-            if node.attrs["normalize"]:
-                scale = context.torch.full_like(total, scale) / (total + 1e-20)
-            return weights * scale, order.to(getattr(context.torch, node.attrs["index_dtype"]))
-        if node.attrs["normalize"]:
-            weights = weights / weights.sum(dim=axis, keepdim=True)
-        weights = weights * float(node.attrs["scaling"])
-        return weights, order.to(getattr(context.torch, node.attrs["index_dtype"]))
-
-    @classmethod
     def cost(cls, node):
         sizes = [tensor_nbytes(field) for field in node.type.fields]
         return OpCost(bytes_written=None if None in sizes else sum(sizes), notes=("staged-routing", ))

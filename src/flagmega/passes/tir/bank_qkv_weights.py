@@ -32,7 +32,7 @@ from flagmega.ir import (
 )
 from flagmega.ir.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
 from flagmega.ir.region import is_region
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 # Placement adapters have an offline evaluator even after TIR lowering.
 _OFFLINE_ADAPTER_OPS = frozenset({
@@ -213,7 +213,7 @@ def _absorbed_field(schema, indices, leaves, nodes, root, stage) -> BankField:
     body: list[Node] = []
     for value in nodes:
         names.setdefault(value.id, f"{value.id}.absorbed")
-    for field, index in ((schema.fields[index], index) for index in indices):
+    for field, _index in ((schema.fields[index], index) for index in indices):
         if field.program is None:
             continue
         for value in field.program.nodes:

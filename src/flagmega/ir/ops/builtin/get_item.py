@@ -53,10 +53,6 @@ class GetItem(OpDefinition):
         return value_type.fields[index]
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.value.read(arguments)[int(cls.index.read(arguments, node.attrs))]
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         return cls.value.read(arguments)[int(cls.index.read(arguments, node.attrs))]
 

@@ -12,8 +12,16 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Callable
 
-from flagmega.errors import IRSchemaError
+from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.model import Function, IRModule, IRType, Node, logical_type
+
+
+_REWRITE_HOOK: Callable[["Fusion", object], "Fusion"] | None = None
+
+
+def register_fusion_rewriter(rewriter: Callable[["Fusion", object], "Fusion"]) -> None:
+    global _REWRITE_HOOK
+    _REWRITE_HOOK = rewriter
 
 
 @dataclass(frozen=True)
@@ -102,19 +110,11 @@ class Fusion:
         return next(node.type for node in self.specialize(input_type) if node.id == self.output)
 
     def evaluate(self, value, context, input_type=None):
-        from flagmega.evaluator.context import EvaluationContext
-        from flagmega.ir.ops.core import get_definition
-        nodes = self.specialize(input_type or self.input_type)
-        module = replace(self.as_module(), nodes=nodes)
-        local_context = EvaluationContext(module, torch=context.torch, inputs={}, weights=context.weights,
-                                          constant_assets={})
-        local_context.dimension_bindings.update(context.dimension_bindings)
-        values = {self.parameter.id: value}
-        for node in nodes[1:]:
-            arguments = tuple(values[key] for key in node.inputs)
-            with local_context.call_scope(node, arguments, values.__getitem__):
-                values[node.id] = get_definition(node.op).evaluate(node, arguments, local_context)
-        return values[self.output]
+        from flagmega.ir.ops.core import get_evaluate_dispatcher
+        dispatcher = get_evaluate_dispatcher()
+        if dispatcher is None:
+            raise EvaluationError("No fusion evaluator is registered.")
+        return dispatcher.evaluate_fusion(self, value, context, input_type)
 
     def then(self, following: "Fusion") -> "Fusion":
         """Compose ordinary SSA bodies, without erasing numeric operations."""
@@ -133,9 +133,9 @@ class Fusion:
 
     def rewrite(self, rules) -> "Fusion":
         """Use the ordinary dataflow rules inside this function's SSA scope."""
-        from flagmega.rules import DataflowRewriter
-        result = DataflowRewriter(rules).rewrite(self.as_module())
-        return Fusion(self.name, result.nodes, result.functions[0].outputs[0])
+        if _REWRITE_HOOK is None:
+            raise RuntimeError("Load flagmega.rules to register the fusion rewriter.")
+        return _REWRITE_HOOK(self, rules)
 
     @classmethod
     def from_call(cls, node: Node, operand: Node):

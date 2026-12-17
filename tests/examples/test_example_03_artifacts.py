@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 import flagmega as fm
-from flagmega._module_relocations import RELOCATED_MODULE_ALIASES
+from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _TRANSITIVE_MODULE_ALIASES
 from flagmega.ir.printer import text_source
 
 REPO = Path(__file__).resolve().parents[2]
@@ -529,10 +529,11 @@ def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_
         if isinstance(node, ast.ImportFrom) and node.level == 0
         and node.module and (node.module == "flagmega" or node.module.startswith("flagmega."))
     ]
-    assert any(node.module in RELOCATED_MODULE_ALIASES for node in imports)
+    aliases = {**RELOCATED_MODULE_ALIASES, **_TRANSITIVE_MODULE_ALIASES}
+    assert any(node.module in aliases for node in imports)
     for node in imports:
         published = import_module(node.module)
-        canonical = import_module(RELOCATED_MODULE_ALIASES.get(node.module, node.module))
+        canonical = import_module(aliases.get(node.module, node.module))
         for symbol in node.names:
             assert getattr(published, symbol.name) is getattr(canonical, symbol.name), (
                 path, node.lineno, node.module, symbol.name,
@@ -647,7 +648,7 @@ def test_gdn_prefix_commit_provenance_paths_resolve(kernel_benchmarks) -> None:
                     if relative.is_relative_to("src/flagmega") else REPO / relative)
         assert path == expected
         assert path.is_file(), path
-    assert protected == package / "codegen/triton/renderers/quantized/iq4_q8_kernels.py"
+    assert protected == package / "runtime/triton_kernels/iq4_q8_kernels.py"
     assert protected.is_file()
 
 

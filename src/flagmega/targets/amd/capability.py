@@ -119,6 +119,9 @@ class AmdCapability:
             "supports_mma_v3": self.supports_mma_v3,
         }
 
+    def to_snapshot(self) -> dict[str, object]:
+        return self.to_data()
+
     @classmethod
     def from_data(cls, data: Mapping[str, object]) -> "AmdCapability":
         if data.get("schema") != "flagmega.amd-rdna-capability/v1":

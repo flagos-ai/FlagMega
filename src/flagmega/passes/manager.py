@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Protocol
 
 from flagmega.diagnostics.dump import DumpFlags, DumpScope, Dumper, FunctionDump
+from flagmega.diagnostics.records import PassExecution as PassExecution
 from flagmega.ir import IRModule, verify_module
 from flagmega.passes.analysis import AnalysisManager, AnalysisProvider
 from flagmega.passes.context import RunPassContext, pass_context
@@ -44,32 +45,6 @@ class PassResult:
     after_dump: str | None = None
     before_functions: tuple[FunctionDump, ...] = ()
     after_functions: tuple[FunctionDump, ...] = ()
-
-
-@dataclass(frozen=True)
-class PassExecution:
-    index: int
-    name: str
-    input_semantic_hash: str
-    output_semantic_hash: str
-    elapsed_ms: float
-    before_dump: str | None
-    after_dump: str | None
-    before_functions: tuple[FunctionDump, ...] = ()
-    after_functions: tuple[FunctionDump, ...] = ()
-
-    def to_data(self) -> dict[str, object]:
-        return {
-            "index": self.index,
-            "name": self.name,
-            "input_semantic_hash": self.input_semantic_hash,
-            "output_semantic_hash": self.output_semantic_hash,
-            "elapsed_ms": self.elapsed_ms,
-            "before_dump": self.before_dump,
-            "after_dump": self.after_dump,
-            "before_functions": [item.to_data() for item in self.before_functions],
-            "after_functions": [item.to_data() for item in self.after_functions],
-        }
 
 
 class PassManager:

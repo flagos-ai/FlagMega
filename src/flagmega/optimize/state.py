@@ -1604,7 +1604,7 @@ def _start_attempt(state: dict[str, Any], event: Mapping[str, Any], now: str) ->
 
 
 def _advance_stage(state: dict[str, Any], event: Mapping[str, Any], now: str) -> None:
-    loop = _require_loop(state)
+    _require_loop(state)
     current = str(state.get("stage") or "")
     _require(current in STAGES, f"no active stage to advance from ({current!r})")
     target = _nonempty(event.get("to"), "to")
@@ -2042,11 +2042,12 @@ def _record_artifact(state: dict[str, Any], event: Mapping[str, Any], now: str) 
         "loop": loop["id"],
         "at": now,
     }
-    if "generalization" in event:
-        evidence = event["generalization"]
-        _require(isinstance(evidence, Mapping), "generalization evidence must be an object")
-        _flag(evidence.get("ok"), "generalization.ok")
-        record["generalization"] = copy.deepcopy(dict(evidence))
+    for check in ("generalization", "architecture"):
+        if check in event:
+            evidence = event[check]
+            _require(isinstance(evidence, Mapping), f"{check} evidence must be an object")
+            _flag(evidence.get("ok"), f"{check}.ok")
+            record[check] = copy.deepcopy(dict(evidence))
     state["artifacts"]["loops"][loop["id"]] = record
 
 

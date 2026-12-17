@@ -1,4 +1,5 @@
-# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Static persistent GLU with the original single-row schedule preserved.
 
 Multirow uses bounded L2 prefetch and typed column-index credits. Each consumer
@@ -10,6 +11,9 @@ from dataclasses import replace
 from . import iq4_q8_pipeline_renderer as prior
 from . import iq4_q8_renderer as accepted
 from flagmega.errors import CodegenError
+from flagmega.abi.residency_contracts import (
+    MULTIROW_ABI as MULTIROW_ABI,
+)
 from flagmega.ir import tensor_type
 from flagmega.ir.launch_recipe import PersistentRowLaunchRecipe
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
@@ -17,7 +21,6 @@ from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
 VARIANT = 'r006_glu_persistent_v1'
 SCHEMA = 'flagmega.iq4-q8-persistent-transfer/r006-v1'
 ABI = 'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding'
-MULTIROW_ABI = 'H003ConsumerPartial-f32-ROWSx4x32/count128/v1-token-batch'
 RECIPE = PersistentRowLaunchRecipe(17408, 1, 'persistent', 36, 1)
 
 

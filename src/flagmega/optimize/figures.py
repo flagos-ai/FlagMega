@@ -21,7 +21,6 @@ Outputs live in ``figures/`` under the run directory:
 
 from __future__ import annotations
 
-from html import escape
 import hashlib
 import json
 import math

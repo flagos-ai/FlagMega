@@ -25,6 +25,8 @@ from flagmega.ir.ops.core import (
     display_name="ConstAssetRef",
 )
 class ConstAsset(OpDefinition):
+    pattern_type_parameter = "result_type"
+
     constant_source = True
     result_type = attribute_parameter(positional=True)
     recipe = attribute_parameter()
@@ -55,10 +57,6 @@ class ConstAsset(OpDefinition):
         cls.verify_arity(node)
         if set(node.attrs) != {"recipe", "output"}:
             raise IRVerificationError("builtin.const_asset requires recipe/output attributes.", node_id=node.id)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        return context.constant_asset_value(node)
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

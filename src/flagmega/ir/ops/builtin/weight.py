@@ -27,12 +27,6 @@ class Weight(OpDefinition):
             raise IRVerificationError("builtin.weight requires non-empty name/source/key attributes.", node_id=node.id)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = context.weight_value(node)
-        context.validate_value(node, value)
-        return value
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         del arguments
         return context.weight_value(node)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from math import prod
 
+from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import TensorType, tensor_type
 from flagmega.ir.ops.tensors.pack import pack_physical
@@ -59,16 +60,7 @@ def repack_default_vector(value, value_type: TensorType):
 
 
 def norm_stats_value(value, *, axis: int, use_mean: bool):
-    normalized = normalize_axis(axis, value.ndim)
-    reduction_axes = tuple(range(normalized, value.ndim))
-    source = value.float()
-    sum_sq = source.square().sum(dim=reduction_axes, keepdim=True)
-    if not use_mean:
-        return sum_sq.unsqueeze(0)
-    import torch
-
-    total = source.sum(dim=reduction_axes, keepdim=True)
-    return torch.cat((total.unsqueeze(0), sum_sq.unsqueeze(0)), dim=0)
+    return get_evaluation_helper("norm_stats_value")(value, axis=axis, use_mean=use_mean)
 
 
 def norm_apply_wide(

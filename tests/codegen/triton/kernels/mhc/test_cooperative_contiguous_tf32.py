@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent contiguous TF32 splits cooperate without changing their sums."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -49,12 +51,12 @@ def compile_stage(source, placement, *, cooperative, warps=8, include_stream=Fal
     target = NvidiaSm90Target()
     catalog = target.triton_implementation_model
     if cooperative:
-        from flagmega.targets.nvidia.ops.residual.mhc import mhc_cooperative_contiguous_tf32_implementations
+        from flagmega.codegen.triton.catalogs.residual.mhc import mhc_cooperative_contiguous_tf32_implementations
         extra = tuple(
             replace(value, parameters={**value.parameters, "compute_num_warps": warps})
             for value in mhc_cooperative_contiguous_tf32_implementations())
         if include_stream:
-            from flagmega.targets.nvidia.ops.residual.mhc import mhc_cooperative_stream_fma_implementations
+            from flagmega.codegen.triton.catalogs.residual.mhc import mhc_cooperative_stream_fma_implementations
             extra += mhc_cooperative_stream_fma_implementations()
         catalog = replace(catalog, implementations=(*catalog.implementations, *extra),
                           preferences={**catalog.preferences, "mhc_pre": tuple(value.id for value in extra)})
@@ -64,8 +66,7 @@ def compile_stage(source, placement, *, cooperative, warps=8, include_stream=Fal
                 replace(value, parameters={**value.parameters, "compute_num_warps": warps}) if value.id ==
                 "tir.mhc_pre.contiguous_tf32" else value for value in catalog.implementations))
     target.triton_implementation_model = catalog
-    compiler = Compiler(CompileOptions(placement=placement))
-    compiler.target = target
+    compiler = compiler_for_target(target, CompileOptions(placement=placement))
     return compiler.compile(source).module
 
 

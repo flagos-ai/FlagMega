@@ -6,7 +6,7 @@ from math import prod
 
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.passes.tir.canonicalize_planar_routed_q4_weights import routed_planar_tile_n
+from flagmega.abi.routed_q4_layout import routed_planar_tile_n
 
 from .routed_bank_gate_up_renderer import routed_bank_schedule
 

@@ -26,10 +26,5 @@ class Sigmoid(SameTypePointwiseOp):
         return value
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        return value.float().sigmoid().to(value.dtype)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("sigmoid", ))

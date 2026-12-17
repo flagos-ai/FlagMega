@@ -11,6 +11,11 @@ from flagmega.rules.core import (
 )
 from flagmega.rules.rewriter import DataflowRewriter
 
+from flagmega.ir.fusion import register_fusion_rewriter
+from flagmega.rules.fusion_rewrite import rewrite_fusion
+
+register_fusion_rewriter(rewrite_fusion)
+
 __all__ = [
     "DataflowRewriter",
     "RewriteEffectPolicy",

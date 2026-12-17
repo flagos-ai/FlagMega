@@ -20,12 +20,13 @@ from flagmega.importer.numerics.partitioned_projection import (
     ordered_projection_parts, qwen35_native_projection_parts,
 )
 from flagmega.ir import DType, TupleType, tensor_type, verify_module
+from flagmega.ir.builder import make_node
+from flagmega.ir.constant_recipe import require_constants_open
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.model import remove_unused_nodes
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import GatedDeltaNetRecurrentCore
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
-from flagmega.rules.neutral._utility import make_node
-from flagmega.passes.rewriter import DataflowPass
 
 
 def apply_qwen35_moe_vllm_profile(module):
@@ -72,8 +73,8 @@ def apply_qwen35_moe_vllm_profile(module):
     def emit(op, name, inputs=(), attrs=None, metadata=None):
         if op == "math.matmul" and inputs and all(value.type.dtype == DType.BFLOAT16 for value in inputs):
             attrs = {**(attrs or {}), "reduction_order": "mma_k16"}
-        value = make_node(op, name, inputs, attrs or {},
-                          {**(metadata or {}), "numerical_contract": VLLM_AE10_INDUCTOR_LEVEL3})
+        value = make_node(name, op, inputs, attrs=attrs,
+                          metadata={**(metadata or {}), "numerical_contract": VLLM_AE10_INDUCTOR_LEVEL3})
         nodes.append(value)
         return value
 
@@ -238,4 +239,5 @@ def apply_qwen35_moe_vllm_profile(module):
             }))
     # Staged routing owns the old TopK normalization recipe. Remove its
     # unused sum/broadcast nodes so they cannot escape their callee scope.
-    return DataflowPass("PruneProfileRecipes", ()).run(result)
+    require_constants_open(result, "DataflowRewriter")
+    return verify_module(remove_unused_nodes(result))

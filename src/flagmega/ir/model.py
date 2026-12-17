@@ -14,7 +14,7 @@ import json
 import math
 import weakref
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import cached_property
 from threading import RLock
@@ -37,8 +37,8 @@ from flagmega.ir.distributed_type import (
 )
 from flagmega.ir.types import (
     DataType,
-    DType,
-    VectorType,
+    DType as DType,
+    VectorType as VectorType,
     data_type,
     data_type_from_data,
     data_type_to_data,
@@ -1152,3 +1152,48 @@ def _require_exclusive(value: SBP) -> SBPExclusive:
     if not isinstance(value, SBPExclusive):
         raise IRSchemaError("DistributedType exclusive must decode to SBPExclusive.")
     return value
+
+
+def remove_unused_nodes(module: IRModule) -> IRModule:
+    """Keep function IO, effectful nodes and their transitive dependencies."""
+    required = {
+        node_id
+        for function in module.functions
+        for node_id in (*function.parameters, *function.outputs)
+    }
+    required.update(node.id for node in module.nodes if not node.effect.is_pure)
+    node_map = module.node_map
+    pending = list(required)
+    while pending:
+        node_id = pending.pop()
+        for input_id in node_map[node_id].inputs:
+            if input_id not in required:
+                required.add(input_id)
+                pending.append(input_id)
+    if len(required) == len(module.nodes):
+        return module
+    representatives: dict[str, str] = {}
+    for node in module.nodes:
+        if node.id not in required:
+            continue
+        for key in ("selection_owner_for", "vectorization_root"):
+            if key in node.metadata:
+                # The last surviving node is the outermost representative in
+                # topological order.  This preserves the pre-existing
+                # vectorization-owner contract when a rewrite introduces
+                # several helpers for the same logical root.
+                representatives[str(node.metadata[key])] = node.id
+    points = tuple(
+        replace(point, owner=representatives[point.owner])
+        if point.owner is not None and point.owner not in required and point.owner in representatives
+        else point
+        for point in module.selection_points
+        if point.owner is None or point.owner in required or point.owner in representatives
+    )
+    point_ids = {point.id for point in points}
+    return replace(
+        module,
+        nodes=tuple(node for node in module.nodes if node.id in required),
+        selection_points=points,
+        selections=tuple(record for record in module.selections if record.point_id in point_ids),
+    )

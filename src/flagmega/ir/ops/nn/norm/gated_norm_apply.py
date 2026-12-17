@@ -31,9 +31,7 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.norm._norm import (
-    gate_activation_value,
     is_float_dtype,
-    norm_apply_wide,
     normalize_axis,
     stats_tensor_type,
 )
@@ -175,23 +173,6 @@ class GatedNormApply(OpDefinition):
                 raise IRSchemaError(
                     f"GatedNormApply bias policy {index} must match the input suffix.")
         return replace(value_type, tensor=output, partial=None)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        normalized = norm_apply_wide(
-            value,
-            cls.stats.read(arguments),
-            cls.scale.read(arguments),
-            cls.bias.read(arguments),
-            axis=int(node.attrs["axis"]),
-            epsilon=float(node.attrs["epsilon"]),
-            use_mean=bool(node.attrs["use_mean"]),
-            round_before_scale=bool(node.attrs.get("round_before_scale", False)),
-        )
-        gated = normalized * gate_activation_value(
-            cls.gate.read(arguments), str(node.attrs.get("activation", "sigmoid")))
-        return gated.to(dtype=context.torch_dtype(tensor_of(node.type).dtype))
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

@@ -1,6 +1,6 @@
-from flagmega.codegen.triton.renderers.quantized.ggml_quantization import q8_1_quantize as _flagmega_iq4_quantize
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import packets_cached_tables as _flagmega_iq4_packets
-from flagmega.codegen.triton.renderers.moe.routed_kernels import dp4a as _flagmega_iq4_dp4a
+from flagmega.runtime.triton_kernels.ggml_quantization import q8_1_quantize as _flagmega_iq4_quantize
+from flagmega.runtime.triton_kernels.iq4_q8_kernels import packets_cached_tables as _flagmega_iq4_packets
+from flagmega.runtime.triton_kernels.routed_kernels import dp4a as _flagmega_iq4_dp4a
 
 
 @triton.jit

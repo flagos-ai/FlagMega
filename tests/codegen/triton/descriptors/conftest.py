@@ -1,6 +1,8 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 # Shared pytest fixtures for descriptor code generation tests.
 
@@ -436,7 +438,7 @@ def _packed_qkv_mma_pipeline_module(
     # made this codegen UT change shape when distribution costs evolved.
     compiler = Compiler()
     if target is not None:
-        compiler.target = target
+        compiler = compiler_for_target(target, compiler.options)
     distribution_proposal = compiler.compile(PackedQKV().build(), stop_after="propose-distribution").module
     qkv_point = next(value for value in distribution_proposal.selection_points
                      if value.id == "distribution.qkv.packed_projection")
@@ -491,7 +493,7 @@ def _packed_qkv_mma_pipeline_module(
 def packed_qkv_mma_aligned_pipeline_module():
     from dataclasses import replace
     from flagmega.targets import NvidiaSm90Target
-    from flagmega.targets.portable_triton_implementations import portable_triton_implementation_model
+    from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
 
     model = portable_triton_implementation_model()
     model = replace(

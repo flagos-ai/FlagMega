@@ -5,7 +5,7 @@
 from math import prod
 from typing import Mapping, Sequence
 
-from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
 from flagmega.ir.distributed_type import scale_split_units
@@ -19,7 +19,6 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math._block_scaled import (
-    block_scaled_linear,
     normalize_block_scaled_precision,
     normalize_output_lanes,
     verify_block_scaled_precision_inputs,
@@ -131,29 +130,6 @@ class BlockScaledMatMul(OpDefinition):
                 partial=SBPPartial(reduction_split.hierarchy_axes),
             )
         raise IRSchemaError("BlockScaledMatMul distributed inputs do not describe replicated, output-, or K-sharding.")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        profile = node.attrs.get("native_compute_profile", "f32")
-        if profile != "f32":
-            raise EvaluationError(
-                f"BlockScaledMatMul native_compute_profile={profile!r} requires a validated hardware reference; "
-                "no software evaluator is registered."
-            )
-        dtype = tensor_of(node.type).dtype
-        output = block_scaled_linear(
-            cls.value.read(arguments),
-            cls.weight.read(arguments),
-            cls.weight_scale.read(arguments),
-            block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-            block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-            output_dtype=context.torch_dtype(dtype.elem_type if isinstance(dtype, VectorType) else dtype),
-            activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-            weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
-            weight_encoding=node.attrs.get("weight_encoding"),
-        )
-        lanes = tuple(node.attrs.get("output_lanes", ()))
-        return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

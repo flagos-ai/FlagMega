@@ -22,6 +22,8 @@ from flagmega.ir.ops.core import (
     display_name="T.ScalarConst",
 )
 class ScalarConst(OpDefinition):
+    pattern_type_parameter = "result_type"
+
     result_type = attribute_parameter(positional=True)
     value = attribute_parameter(positional=True)
 

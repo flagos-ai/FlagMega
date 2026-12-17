@@ -9,9 +9,10 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from math import inf
 
-from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.abi.shared_pipeline import bound_transfer_pipeline_to_shared_memory as bound_transfer_pipeline_to_shared_memory
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRSchemaError, StageError
-from flagmega.ir import DimConst, Placement
+from flagmega.ir import Placement
 from flagmega.passes.auto_distributed.operation_cost import DistributedOperationCostModel
 
 DEVICE_TOPOLOGY_SCHEMA = "flagmega.device-topology/v1"
@@ -261,12 +262,9 @@ def _reconfigure_topology_target(
 
 
 def _rebind_tir_selection_policy(target, configured):
-    from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-
-    policy = target.tir_selection_policy
-    if type(policy) is TritonTirSelectionPolicy and policy.workspace_annotator == target.machine.annotate_workspaces:
-        policy = TritonTirSelectionPolicy(configured.machine.annotate_workspaces, policy.registry)
-    configured.tir_selection_policy = policy
+    configured.tir_selection_policy = default_tir_backend().rebind_selection(
+        target.tir_selection_policy, target.machine.annotate_workspaces, configured.machine.annotate_workspaces,
+    )
     return configured
 
 
@@ -302,48 +300,6 @@ def cost_model_from_topology(
     )
 
 
-def bound_transfer_pipeline_to_shared_memory(
-    implementation: TritonImplementation, capability,
-) -> TritonImplementation:
-    """Reduce resizable rings to the deepest pipeline that can fit in shared memory."""
-    pipeline = implementation.transfer_pipeline
-    workspaces = implementation.shared_workspaces
-    if pipeline is None or pipeline.capacity is None or pipeline.capacity < 3 or not workspaces:
-        return implementation
-    budget = capability.max_shared_memory_bytes
-    total_bytes = sum(workspace.maximum_nbytes for workspace in workspaces)
-    if total_bytes <= budget:
-        return implementation
-
-    capacity = pipeline.capacity
-    is_ring = tuple(bool(workspace.type.shape and workspace.type.shape[0] == DimConst(capacity))
-                    for workspace in workspaces)
-    ring_bytes = sum(workspace.maximum_nbytes for workspace, ring in zip(workspaces, is_ring) if ring)
-    if not ring_bytes:
-        return implementation
-    fixed_bytes = total_bytes - ring_bytes
-    stage_bytes = ring_bytes // capacity
-    depth = min(capacity - 1, (budget - fixed_bytes) // stage_bytes)
-    logical_stages = implementation.parameters.get("num_stages")
-    if (type(logical_stages) is int and 0 < logical_stages < capacity
-            and capacity == 1 << (logical_stages - 1).bit_length() and depth >= 2):
-        # Keep the storage alignment of catalogs that pad their logical ring
-        # depth to a power of two.
-        depth = 1 << (depth.bit_length() - 1)
-    if depth < 2:
-        # Keep the original resource contract for the target's legality checks.
-        return implementation
-
-    resized = tuple(
-        replace(workspace, type=replace(workspace.type, shape=(DimConst(depth), *workspace.type.shape[1:])))
-        if ring else workspace
-        for workspace, ring in zip(workspaces, is_ring)
-    )
-    parameters = dict(implementation.parameters)
-    if "num_stages" in parameters or implementation.family == "dense_matmul":
-        parameters["num_stages"] = depth
-    return replace(implementation, parameters=parameters, shared_workspaces=resized,
-                   transfer_pipeline=replace(pipeline, capacity=depth))
 
 
 __all__ = [

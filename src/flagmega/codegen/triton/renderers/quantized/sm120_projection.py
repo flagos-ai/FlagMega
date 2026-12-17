@@ -7,7 +7,7 @@ from flagmega.codegen.triton.families.static_tensor import _ceil
 from flagmega.codegen.triton.renderers.common import _flattened_buffers
 from flagmega.codegen.triton.renderers.distributed.boxing import _tensor_output_writer_active
 from flagmega.codegen.triton.renderers.tensor.static_tensor import compact_tensor, static_tensor_call
-from flagmega.ir.ops.nn.quantized.nvfp4 import AMAX_TILE
+from flagmega.dialects.quantized_hw.ops.nvfp4 import AMAX_TILE
 
 
 def sm120_projection_call(raw):

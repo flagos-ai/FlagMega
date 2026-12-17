@@ -10,6 +10,8 @@ implementation model *through the target*. The two reach the compiler
 differently, so testing only the default path would miss regressions on the
 recipe path (e.g. a supplied model bypassing the cooperative warp cap)."""
 
+from tests.compiler_host import compiler_for_target
+
 import pytest
 
 from flagmega.artifacts import write_artifact
@@ -47,11 +49,11 @@ def _compiler_for(target_name, *, supplied_model):
     if supplied_model:
         from flagmega.targets.amd_gfx1100 import AmdGfx1100Target
         from flagmega.targets.amd_gfx1201 import AmdGfx1201Target
-        from flagmega.targets.portable_triton_implementations import (
+        from flagmega.codegen.triton.catalogs.core import (
             portable_triton_implementation_model, )
 
         target_cls = {"amd-gfx1100": AmdGfx1100Target, "amd-gfx1201": AmdGfx1201Target}[target_name]
-        compiler.target = target_cls(triton_implementation_model=portable_triton_implementation_model())
+        compiler = compiler_for_target(target_cls(triton_implementation_model=portable_triton_implementation_model()), compiler.options)
     return compiler
 
 

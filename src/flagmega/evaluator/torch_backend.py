@@ -35,7 +35,7 @@ from flagmega.ir.ops.core import get_definition
 
 
 if TYPE_CHECKING:
-    from flagmega.importer.checkpoint import Checkpoint
+    from flagmega.io.checkpoint_storage import CheckpointStorage
 
 
 class WeightResolver(Protocol):
@@ -45,7 +45,7 @@ class WeightResolver(Protocol):
 class CheckpointWeightResolver:
     def __init__(
         self,
-        checkpoint: Checkpoint,
+        checkpoint: CheckpointStorage,
         *,
         device: str = "cpu",
         cache: bool = True,

@@ -89,7 +89,7 @@ def test_catalog_and_renderer(family, dtype, rows):
     call=iq4_q8_dispatch._dispatch(raw)
     assert call["grid"] == list(down.recipe(family, rows).grid_upper_bound)
     assert call["logical_static_shared_bytes"] == down.static_shared_bytes(family, rows)
-    assert call["jit_module"] == "flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_kernels"
+    assert call["jit_module"] == "flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels"
     if family == "iq4_q8_projection":
         assert call["constexprs"]["HAS_RESIDUAL"] is False
         assert len(call["pointers"]) == 4

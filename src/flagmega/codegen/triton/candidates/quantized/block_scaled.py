@@ -7,10 +7,11 @@ from math import prod
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.passes.tir.canonicalize_planar_q4_weights import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
+from flagmega.abi.ascend_geometry import ascend_planar_q4_parameters
+from flagmega.abi.planar_q4_layout import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
+from flagmega.codegen.block_scaled_precision import block_scaled_precision_supports_target
 from flagmega.ir.ops.math._block_scaled import (
     block_scaled_mma_supports_precision,
-    block_scaled_precision_supports_target,
 )
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.codegen.triton.candidates.core import _proposal, _default_proposal
@@ -63,10 +64,9 @@ class BlockFp8CandidateProvider:
         if getattr(context.target, "codegen_platform", None) == "ascend":
             wide_parameters = {"ascend_vector_cores": context.target.capability.vector_core_num}
             weight = context.module.node_map[node.inputs[1]]
-            if (encoding == "Q4_0" and width is not None and k is not None and 0 < k <= 8192
+            if (getattr(context.target.capability, "supports_planar_q4", False)
+                    and encoding == "Q4_0" and width is not None and k is not None and 0 < k <= 8192
                     and is_planar_q4_weight_candidate(context.module, weight.id)):
-                from flagmega.targets.ascend.machine import ascend_planar_q4_parameters
-
                 wide_parameters.update(ascend_planar_q4_parameters(width, k, wide_parameters["ascend_vector_cores"]))
         candidates = tuple(
             context.configure_implementation(

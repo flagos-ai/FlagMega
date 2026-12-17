@@ -9,7 +9,7 @@ from typing import Callable, Iterable
 
 from flagmega.diagnostics import DumpFlags, DumpScope
 from flagmega.egraph.extractor import EGraphExtractor, ExtractionResult, ForcedChoice, NodeCost
-from flagmega.egraph.graph import EGraph, ENode
+from flagmega.egraph.graph import EGraph
 from flagmega.egraph.matcher import find_egraph_matches
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, Node, verify_module
@@ -53,9 +53,9 @@ class EGraphSession:
         self.last_extraction: ExtractionResult | None = None
 
     def construct(self, module: IRModule) -> None:
-        from flagmega.passes.constants import require_constants_open
+        from flagmega.ir.constant_recipe import require_constants_open
 
-        require_constants_open(module, "EGraphConstructPass")
+        require_constants_open(module, context="EGraphConstructPass")
         self.module = verify_module(module)
         self.graph = EGraph(node_limit=self.node_limit, class_limit=self.class_limit)
         self.graph.add_module(self.module)

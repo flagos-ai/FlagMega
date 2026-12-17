@@ -7,7 +7,7 @@ from typing import Mapping, Sequence
 
 from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_nbytes
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
-from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
 from flagmega.ir.memory_effect import MemoryEffect
@@ -20,12 +20,16 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.ops.math._quantized import matrix_width
 
 
-RETIRED_NATIVE_MODEL_REQUEST = "r004_native_model_request"
+def __getattr__(name):
+    if name == "RETIRED_NATIVE_MODEL_REQUEST":
+        from flagmega.ir.verify import RETIRED_NATIVE_MODEL_REQUEST
+
+        return RETIRED_NATIVE_MODEL_REQUEST
+    raise AttributeError(name)
 
 
 @op_definition(
@@ -36,6 +40,8 @@ RETIRED_NATIVE_MODEL_REQUEST = "r004_native_model_request"
 )
 class GatedDeltaNetRecurrentCore(OpDefinition):
     """Update recurrent state and produce the local gated value activation."""
+    functional_optional_operand = "state_out"
+
 
     state = input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(recurrent=MemoryEffect.READ_WRITE))
     qkv = input_parameter(is_tensor() & has_rank(2))
@@ -181,24 +187,6 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         del inputs, attrs
         return effect("read_write", "gated_delta_net_state")
 
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        outputs = cls.state_out.read(arguments)
-        return gated_delta_net_recurrent_core(
-            state=cls.state.read(arguments),
-            qkv=cls.qkv.read(arguments),
-            z=cls.z.read(arguments),
-            projection_input=cls.projection_input.read(arguments),
-            b_weight=cls.b_weight.read(arguments),
-            a_weight=cls.a_weight.read(arguments),
-            a_log=cls.a_log.read(arguments),
-            dt_bias=cls.dt_bias.read(arguments),
-            norm_weight=cls.norm_weight.read(arguments),
-            attrs=node.attrs,
-            torch=context.torch,
-            state_out=outputs[0] if outputs else None,
-        )
-
 
 
     @classmethod
@@ -245,102 +233,12 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         )
 
 
-def gated_delta_net_recurrent_core(
-    *,
-    state,
-    qkv,
-    z,
-    projection_input,
-    b_weight,
-    a_weight,
-    a_log,
-    dt_bias,
-    norm_weight,
-    attrs,
-    torch=None,
-    state_out=None,
-):
-    torch = torch or _torch()
-    if not isinstance(state, GatedDeltaNetState):
-        raise EvaluationError(f"GatedDeltaNet state must be GatedDeltaNetState, got {type(state).__name__}.")
-    num_key_heads = int(attrs["num_key_heads"])
-    num_value_heads = int(attrs["num_value_heads"])
-    key_head_dim = int(attrs["key_head_dim"])
-    value_head_dim = int(attrs["value_head_dim"])
-    epsilon = float(attrs["epsilon"])
-    key_dim = num_key_heads * key_head_dim
-    value_dim = num_value_heads * value_head_dim
-    conv_dim = (2 * key_dim) + value_dim
-    repeats = num_value_heads // num_key_heads
-    if int(qkv.shape[-1]) != conv_dim or int(z.shape[-1]) != value_dim:
-        raise EvaluationError("GatedDeltaNet recurrent QKV/Z dimensions do not match attributes.")
-    recurrent_state = state.recurrent_layer(0).float()
-    from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
-    from flagmega.ir.ops.math._quantized import native_linear
-    def project(weight, encoding):
-        if encoding is not None:
-            if attrs.get("packed_projection_q8_1", False):
-                return native_linear(ggml_q8_1_dequantize(projection_input), weight, encoding,
-                                     output_dtype=torch.float32)
-            return native_linear(projection_input, weight, encoding, output_dtype=projection_input.dtype)
-        return torch.matmul(projection_input, weight.to(projection_input.dtype).transpose(0, 1))
-    b_projection = project(b_weight, attrs.get("b_weight_encoding"))
-    a_projection = project(a_weight, attrs.get("a_weight_encoding"))
-    outputs = []
-    for token in range(qkv.shape[0]):
-        current = qkv[token]
-        query = current[:key_dim].reshape(num_key_heads, key_head_dim)
-        key = current[key_dim:2 * key_dim].reshape(num_key_heads, key_head_dim)
-        value = current[2 * key_dim:].reshape(num_value_heads, value_head_dim)
-        if attrs.get("value_head_order", "grouped") == "tiled":
-            query = query.repeat(repeats, 1).float()
-            key = key.repeat(repeats, 1).float()
-        else:
-            query = query.repeat_interleave(repeats, dim=0).float()
-            key = key.repeat_interleave(repeats, dim=0).float()
-        norm_epsilon = float(attrs.get("qk_norm_epsilon", 1e-12))
-        if attrs.get("qk_norm_mode", "clamp") == "add":
-            query = query / torch.sqrt(query.square().sum(dim=-1, keepdim=True) + norm_epsilon)
-            key = key / torch.sqrt(key.square().sum(dim=-1, keepdim=True) + norm_epsilon)
-        else:
-            query = query / torch.clamp(torch.linalg.vector_norm(query, dim=-1, keepdim=True), min=norm_epsilon)
-            key = key / torch.clamp(torch.linalg.vector_norm(key, dim=-1, keepdim=True), min=norm_epsilon)
-        if attrs.get("round_normalized_qk", False):
-            query, key = query.to(qkv.dtype).float(), key.to(qkv.dtype).float()
-        beta = torch.sigmoid(b_projection[token].float())
-        if attrs.get("round_beta", True):
-            beta = beta.to(b_projection.dtype).float()
-        gate_input = a_projection[token].float() + dt_bias.float()
-        if attrs.get("gate_math_mode", "accurate") == "fast":
-            softplus = torch.where(gate_input > 20., gate_input, torch.log(1. + torch.exp(gate_input)))
-        else:
-            softplus = torch.nn.functional.softplus(gate_input)
-        decay_log = -torch.exp(a_log.float()) * softplus
-        decayed_state = recurrent_state * torch.exp(decay_log).reshape(num_value_heads, 1, 1)
-        recalled = (decayed_state * key.unsqueeze(-1)).sum(dim=1)
-        delta = (value.float() - recalled) * beta.unsqueeze(-1)
-        recurrent_state = decayed_state + key.unsqueeze(-1) * delta.unsqueeze(1)
-        scaled_query = query * (1.0 / math.sqrt(key_head_dim))
-        core = (recurrent_state * scaled_query.unsqueeze(-1)).sum(dim=1)
-        if attrs.get("round_core", False):
-            core = core.to(z.dtype).float()
-        inverse_rms = torch.rsqrt(core.pow(2).mean(dim=-1, keepdim=True) + epsilon)
-        normalized = core * inverse_rms * norm_weight.float()
-        gate_input = z[token].float().reshape(num_value_heads, value_head_dim)
-        gate = (torch.sigmoid(gate_input) if attrs.get("output_gate", "silu") == "sigmoid"
-                else torch.nn.functional.silu(gate_input))
-        outputs.append((normalized * gate).reshape(1, value_dim).to(dtype=z.dtype))
-    state_out = state if state_out is None else state_out
-    state_out.update_recurrent_layer(recurrent_state, 0)
-    return torch.cat(outputs, dim=0), state_out
+def gated_delta_net_recurrent_core(*args, **kwargs):
+    from flagmega.ir.ops.core import get_evaluation_helper
+
+    return get_evaluation_helper("gated_delta_net_recurrent_core")(*args, **kwargs)
 
 
-def _torch():
-    try:
-        import torch
-    except ImportError as error:
-        raise EvaluationError("Gated DeltaNet evaluation requires PyTorch.") from error
-    return torch
 
 
 def _materialized_or_partial_axes(value: DistributedType, tensor_axis: int) -> tuple[int, ...]:

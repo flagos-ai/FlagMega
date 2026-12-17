@@ -12,23 +12,11 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-import struct
-import errno
-import re
 from threading import Condition, Event, Lock
-from typing import Mapping, TYPE_CHECKING
+from typing import Mapping
 from itertools import product
 
-try:
-    import fcntl
-except ImportError:  # Range-copy assembly is also available without Unix ioctls.
-    fcntl = None
-
 from flagmega.errors import ArtifactError
-from flagmega.evaluator import (
-    iter_numpy_materialized_constant_assets,
-)
-from flagmega.evaluator.numpy_backend import NumpyStorageReader, materialize_numpy_recipe
 from flagmega.ir import IRModule, verify_buffer_plan, verify_module
 from flagmega.ir import DistributedBufferStorageKind, VectorType
 from flagmega.ir.distributed_type import (
@@ -39,18 +27,26 @@ from flagmega.ir.distributed_type import (
 from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import data_type_to_data
-from flagmega.artifacts.manifest import hash_file, write_json_atomic
+from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
+from flagmega.io.file_integrity import (
+    _FICLONE as _FICLONE,
+    _FICLONERANGE as _FICLONERANGE,
+    _bind_clone_destination as _bind_clone_destination,
+    _overlay_clone_source as _overlay_clone_source,
+    clone_file as _clone_file,
+    clone_file_range,
+    fcntl as fcntl,
+    file_identity,
+    hash_file,
+    write_json_atomic as _write_json_atomic,
+)
 from flagmega.artifacts.source_layout import (
     SOURCE_LAYOUT_SCHEMA, SOURCE_LAYOUT_DIGEST, prepare_programs,
     program_ranges, content_digest, validate_source_layout,
 )
 from flagmega.artifacts.source_verification import (
-    file_identity, remember_snapshot_digest, verified_source_digest,
+    remember_snapshot_digest, verified_source_digest,
 )
-
-
-if TYPE_CHECKING:
-    from flagmega.importer.checkpoint import Checkpoint, TensorByteRange
 
 
 RDATA_INDEX_SCHEMA = "flagmega.rdata-index/v4"
@@ -69,8 +65,22 @@ RDATA_CACHE_SCHEMA = "flagmega.rdata-cache/v2"
 RDATA_MATERIALIZER_ABI = "flagmega.readonly-materialization/v2"
 _HASH_CHUNK_BYTES = 8 * 1024 * 1024
 _ZERO_HASH_CHUNK = bytes(_HASH_CHUNK_BYTES)
-_FICLONE = 0x40049409
-_FICLONERANGE = 0x4020940D
+
+def write_json_atomic(path: str | Path, value: object) -> None:
+    _write_json_atomic(path, value)
+
+
+def iter_numpy_materialized_constant_assets(*args, **kwargs):
+    from flagmega.evaluator import iter_numpy_materialized_constant_assets as materialize
+
+    return materialize(*args, **kwargs)
+
+
+def materialize_numpy_recipe(*args, **kwargs):
+    from flagmega.evaluator.numpy_backend import materialize_numpy_recipe as materialize
+
+    return materialize(*args, **kwargs)
+
 
 def _aliases_rdata_owner(buffer) -> bool:
     """True when ``buffer`` is a view over bytes another rdata buffer owns.
@@ -166,7 +176,7 @@ def _replay_bank_field(checkpoint, buffer, module):
 
 def pack_rdata(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
     *,
     cache_dir: str | Path | None = None,
@@ -204,7 +214,7 @@ def pack_rdata(
 
 def _pack_rdata_uncached(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
     *, readonly_source=None, require_reflink=False,
 ) -> dict[str, object]:
@@ -240,8 +250,6 @@ def _pack_rdata_uncached(
     )
     recipe_outputs = frozenset(recipe_output_order)
     requested_outputs = recipe_outputs & set(by_key)
-    from flagmega.importer.checkpoint import TensorByteRange
-
     direct_ranges: dict[str, TensorByteRange] = {}
     tensor_byte_range = getattr(checkpoint, "tensor_byte_range", None)
     if tensor_byte_range is not None and readonly_source is None:
@@ -392,6 +400,8 @@ def _pack_chip_segments(
     coordinates. Other buffers are replicated in each segment; this keeps the
     image ABI valid for mixed replicated and sharded constants.
     """
+    from flagmega.evaluator.numpy_backend import NumpyStorageReader
+
     entries_by_key = {}
     buffer_by_key = {buffer.weight_key: buffer for buffer in buffers}
     segment_chunks = [[] for _ in range(chip_count)]
@@ -656,7 +666,7 @@ def _range_numpy_array(buffer, source):
     return numpy.memmap(source.path, dtype=storage_dtype, mode="r", offset=source.offset, shape=shape, order="C")
 
 
-def _rdata_cache_key(module: IRModule, checkpoint: Checkpoint) -> str | None:
+def _rdata_cache_key(module: IRModule, checkpoint: CheckpointStorage) -> str | None:
     key_data = _rdata_cache_key_data(module, checkpoint)
     if key_data is None:
         return None
@@ -664,7 +674,7 @@ def _rdata_cache_key(module: IRModule, checkpoint: Checkpoint) -> str | None:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _rdata_cache_key_data(module: IRModule, checkpoint: Checkpoint) -> dict | None:
+def _rdata_cache_key_data(module: IRModule, checkpoint: CheckpointStorage) -> dict | None:
     plan = verify_buffer_plan(module)
     buffers = sorted(
         (value for value in plan.buffers
@@ -738,7 +748,7 @@ def _rdata_cache_key_data(module: IRModule, checkpoint: Checkpoint) -> dict | No
 
 def _pack_rdata_cached(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     output_dir: str | Path,
     cache_root: Path,
     cache_key: str,
@@ -861,128 +871,6 @@ def _load_rdata_cache_entry(
         except (ArtifactError, OSError, TypeError, ValueError):
             return None
     return index
-
-
-def _clone_file(source: Path, destination: Path, *, require_reflink=False) -> None:
-    """Atomically materialize an independent reflink, with copy fallback."""
-
-    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
-    try:
-        try:
-            import fcntl
-
-            with temporary.open("w+b", buffering=0) as output_stream:
-                with source.open("rb", buffering=0) as input_stream:
-                    try:
-                        fcntl.ioctl(output_stream.fileno(), _FICLONE, input_stream.fileno())
-                    except OSError as error:
-                        if error.errno != errno.EXDEV:
-                            raise
-                        backing = _overlay_clone_source(source, os.fstat(output_stream.fileno()).st_dev)
-                        backing = source if backing is None else backing
-                        alias = _bind_clone_destination(temporary, backing)
-                        if alias is None:
-                            raise
-                        with backing.open("rb", buffering=0) as backing_stream, alias.open("r+b", buffering=0) as alias_stream:
-                            fcntl.ioctl(alias_stream.fileno(), _FICLONE, backing_stream.fileno())
-        except (ImportError, OSError):
-            temporary.unlink(missing_ok=True)
-            if require_reflink:
-                raise
-            shutil.copyfile(source, temporary)
-        os.replace(temporary, destination)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
-def _overlay_clone_source(source: Path, destination_device: int, *, mountinfo=None) -> Path | None:
-    """Find an exposed upper inode when OverlayFS obscures a same-FS clone.
-
-    This is a filesystem capability check, independent of container paths. Only
-    regular upper files with exactly the same inode, size and timestamps are
-    accepted. Lower files, metacopy/redirect files and unavailable backing
-    mounts retain the ordinary copy implementation.
-    """
-    if mountinfo is None:
-        try:
-            mountinfo = Path("/proc/self/mountinfo").read_text()
-        except OSError:
-            return None
-    def unescape(value):
-        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
-    source = source.resolve()
-    matches = []
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        try:
-            separator = fields.index("-")
-            mountpoint = Path(unescape(fields[4]))
-            relative = source.relative_to(mountpoint)
-        except (ValueError, IndexError):
-            continue
-        matches.append((len(mountpoint.parts), fields, separator, relative))
-    if not matches:
-        return None
-    _, fields, separator, relative = max(matches, key=lambda item: item[0])
-    if fields[separator + 1] != "overlay" or fields[3] != "/":
-        return None
-    options = dict(part.split("=", 1) for part in fields[separator + 3].split(",") if "=" in part)
-    upper = options.get("upperdir")
-    if upper is None:
-        return None
-    candidate = Path(unescape(upper)) / relative
-    try:
-        actual, underlying = source.stat(), candidate.stat()
-        if (not candidate.is_file() or underlying.st_dev != destination_device
-                or (actual.st_ino, actual.st_size, actual.st_mtime_ns, actual.st_ctime_ns)
-                != (underlying.st_ino, underlying.st_size, underlying.st_mtime_ns, underlying.st_ctime_ns)
-                or any(name.endswith(("overlay.metacopy", "overlay.redirect")) for name in os.listxattr(candidate))):
-            return None
-    except OSError:
-        return None
-    return candidate
-
-
-def _bind_clone_destination(destination, source, *, mountinfo=None):
-    """Open bind-mounted files through the source mount for VFS remap legality."""
-    if mountinfo is None:
-        try:
-            mountinfo = Path("/proc/self/mountinfo").read_text()
-        except OSError:
-            return None
-    records = []
-    for line in mountinfo.splitlines():
-        fields = line.split()
-        if len(fields) < 6:
-            continue
-        decode = lambda value: re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), value)
-        records.append((fields[2], Path(decode(fields[3])), Path(decode(fields[4]))))
-    def containing(path):
-        # Canonicalize the queried path once, rather than once per mount.
-        # Large container mount tables made every source snapshot repeat
-        # hundreds of filesystem walks without adding any identity proof.
-        path = path.resolve()
-        matches = []
-        for record in records:
-            try:
-                relative = path.relative_to(record[2])
-            except ValueError:
-                continue
-            matches.append((len(record[2].parts), record, relative))
-        return max(matches, key=lambda item: item[0]) if matches else None
-    source_mount, destination_mount = containing(source), containing(destination)
-    if source_mount is None or destination_mount is None or source_mount[1][0] != destination_mount[1][0]:
-        return None
-    _, src, _ = source_mount
-    _, dst, relative = destination_mount
-    try:
-        alias = src[2] / (dst[1] / relative).relative_to(src[1])
-        if not alias.samefile(destination):
-            return None
-    except (ValueError, OSError):
-        return None
-    return alias
 
 
 def _pack_in_offset_order(
@@ -1197,7 +1085,7 @@ class _StripedImage:
         return self
 
     def __exit__(self, *args):
-        for path, array in self.parts.values():
+        for _path, array in self.parts.values():
             array._mmap.close()
         self.parts.clear()
         self.directory.cleanup()
@@ -1235,21 +1123,10 @@ class _StripedImage:
         # extents. The artifact boundary fsyncs the assembled destination.
         for part, (path, array) in sorted(self.parts.items()):
             with path.open("rb") as source:
-                request = struct.pack("qQQQ", source.fileno(), 0, array.nbytes, part * self.part_nbytes)
-                try:
-                    if fcntl is None:
-                        raise OSError(errno.EOPNOTSUPP, "shared extent cloning is unavailable")
-                    fcntl.ioctl(self.stream.fileno(), _FICLONERANGE, request)
-                except OSError as error:
-                    if self.require_reflink or error.errno not in {errno.EOPNOTSUPP, errno.ENOTTY, errno.EXDEV}:
-                        raise
-                    # Filesystems without shared extents use the same layout
-                    # producer and a bounded range-copy assembly backend.
-                    # Materialization, byte coverage and digest checks are
-                    # identical; only the filesystem's copy primitive differs.
-                    self.stream.seek(part * self.part_nbytes)
-                    while chunk := source.read(_HASH_CHUNK_BYTES):
-                        _write_all(self.stream, memoryview(chunk))
+                clone_file_range(
+                    source.fileno(), 0, self.stream.fileno(), part * self.part_nbytes, array.nbytes,
+                    require_reflink=self.require_reflink,
+                )
             # Writers have joined. Consume each staging extent as soon as its
             # bytes belong to the image, so copy assembly needs one extra extent
             # instead of retaining a second complete image until context exit.

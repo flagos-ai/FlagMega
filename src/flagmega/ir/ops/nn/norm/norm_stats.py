@@ -22,10 +22,8 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.norm._norm import (
-    norm_stats_value,
     normalize_axis,
     stats_tensor_type,
-    unpack_default_vector,
 )
 from flagmega.ir.type_pattern import is_tensor
 
@@ -146,66 +144,6 @@ class NormStats(OpDefinition):
         return DistributedType(
             stats, tuple(policies), value_type.placement, partial,
             value_type.exclusive,
-        )
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        from flagmega.ir.ops._compute_profile import require_host_reference
-        require_host_reference(node)
-        value_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        value = unpack_default_vector(cls.value.read(arguments), value_type)
-        group = node.attrs.get("reduction_group_size", 1)
-        if group > 1 or node.attrs.get("reduction_order", "unspecified") != "unspecified":
-            torch = context.torch
-            axis = normalize_axis(int(node.attrs["axis"]), value.ndim)
-            outer = value.shape[:axis]
-            if node.attrs.get("reduction_order") == "tile_fma":
-                from flagmega.evaluator.cuda_norm_math import tiled_squares
-                square, total = tiled_squares(value.float(), axis=axis, group=group,
-                                               block=node.attrs["reduction_block_size"], torch=torch,
-                                               traversal=node.attrs.get("reduction_block_traversal", "forward"))
-                grouped = None
-            elif node.attrs.get("reduction_order") == "group_fma":
-                from flagmega.evaluator.cuda_norm_math import grouped_squares
-                square, total = grouped_squares(value.float(), axis=axis, group=group,
-                                                seed=node.attrs.get("reduction_group_seed_index", 0), torch=torch)
-            else:
-                grouped = value.float().reshape(*outer, -1, group)
-                square = torch.zeros_like(grouped[..., 0])
-                total = torch.zeros_like(square)
-                for column in range(group):
-                    square = square + grouped[..., column].square()
-                    if node.attrs["use_mean"]:
-                        total = total + grouped[..., column]
-            count = square.shape[-1]
-            tile = 1 << (count - 1).bit_length()
-            square = torch.nn.functional.pad(square, (0, tile - count))
-            total = torch.nn.functional.pad(total, (0, tile - count))
-            tree_group = node.attrs.get("reduction_tree_group_size")
-            if tree_group is not None:
-                square = square.reshape(*outer, -1, tree_group)
-                total = total.reshape(*outer, -1, tree_group)
-                local_lanes = torch.arange(tree_group, device=value.device)
-                local_mask = tree_group // 2
-                while local_mask:
-                    square = square + square.index_select(-1, local_lanes ^ local_mask)
-                    total = total + total.index_select(-1, local_lanes ^ local_mask)
-                    local_mask //= 2
-                square, total = square[..., 0], total[..., 0]
-                tile //= tree_group
-            lanes = torch.arange(tile, device=value.device)
-            mask = tile // 2
-            while mask:
-                square = square + square.index_select(-1, lanes ^ mask)
-                total = total + total.index_select(-1, lanes ^ mask)
-                mask //= 2
-            shape = (1, *outer, *((1,) * (value.ndim - axis)))
-            square = square[..., :1].reshape(shape)
-            return torch.cat((total[..., :1].reshape(shape), square), dim=0) if node.attrs["use_mean"] else square
-        return norm_stats_value(
-            value,
-            axis=int(node.attrs["axis"]),
-            use_mean=bool(node.attrs["use_mean"]),
         )
 
     @classmethod

@@ -60,7 +60,7 @@ def select_readonly_layouts(module, calls):
                         (id(call), id(binding)) not in selected_bindings):
                     raise CodegenError("A COREX readonly layout has a consumer without its device-address contract.")
     # Validation must finish before modifying any call's address expressions.
-    for call, binding, sme, field, group, owner_size in selected:
+    for _call, binding, sme, field, group, owner_size in selected:
         abi = binding["abi"]
         pointer = emit_buffer_pointer(abi, binding["runtime_argument"])
         sme[field] = f"({pointer} + ({abi['owner_index_expression']}) * {owner_size})"

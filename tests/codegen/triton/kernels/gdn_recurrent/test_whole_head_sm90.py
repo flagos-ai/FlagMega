@@ -156,7 +156,7 @@ def test_sm90_phased_implementation(version, prep_grid, grid, warps, maxnreg):
     from flagmega.compiler import Compiler
     from flagmega.selection import override_plan
     from flagmega.options import CompileOptions
-    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_PHASED_V4, SM90_PHASED_V5
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_PHASED_V4, SM90_PHASED_V5
 
     implementation = SM90_PHASED_V4 if version == 4 else SM90_PHASED_V5
 

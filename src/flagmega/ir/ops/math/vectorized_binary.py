@@ -23,10 +23,10 @@ from flagmega.ir.ops.core import (
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
-from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes, pack_physical
+from flagmega.ir.ops.tensors.pack import Pack, axis_lane_products, normalize_axes
 from flagmega.ir.ops.tensors.pad import Pad
 from flagmega.ir.ops.tensors.slice_to_shape import SliceToShape
-from flagmega.ir.ops.tensors.unpack import Unpack, unpack_physical
+from flagmega.ir.ops.tensors.unpack import Unpack
 
 
 @op_definition(
@@ -221,33 +221,6 @@ class VectorizedBinary(SameTypePointwiseOp):
                 return ()
             values.append(value)
         return (tuple(values),)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        values = list(arguments)
-        for index, name in enumerate(('lhs_pack', 'rhs_pack')):
-            packing = node.attrs.get(name)
-            if packing is not None:
-                source = tensor_of(context.types[node.inputs[index]])
-                if 'padding' in packing:
-                    shape = list(values[index].shape)
-                    for axis, pad in enumerate(packing['padding']['pad_end']):
-                        shape[axis] += pad
-                    padded = values[index].new_full(shape, packing['padding']['pad_value'])
-                    padded[tuple(slice(0, extent) for extent in values[index].shape)] = values[index]
-                    values[index] = padded
-                values[index] = pack_physical(values[index], source.rank, tuple(packing['lanes']),
-                                              operand_pack_axes(packing, source.rank),
-                                              source.dtype.lanes if isinstance(source.dtype, VectorType) else ())
-        lhs, rhs = values
-        value = lhs + rhs if node.attrs["binary_op"] == "add" else lhs * rhs
-        output = node.attrs.get('result_unpack')
-        if output is not None:
-            working = tensor_of(cls.operand_representation(context.types[node.inputs[0]], 0, node.attrs))
-            value = unpack_physical(value, working.rank, working.dtype.lanes, operand_pack_axes(output, working.rank))
-            if 'shape' in output:
-                value = value[tuple(slice(0, size) for size in output['shape'])].contiguous()
-        return value
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

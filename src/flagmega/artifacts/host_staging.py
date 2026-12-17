@@ -8,57 +8,75 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from flagmega.artifacts.manifest import hash_file, record_section, resolve_artifact_path
+from flagmega.artifacts.manifest import record_section, resolve_artifact_path
 from flagmega.artifacts.source_verification import (
-    file_identity,
     remember_snapshot_digest,
     verified_source_digest,
 )
 from flagmega.errors import ArtifactError, ImporterError, RuntimeContractError
+from flagmega.io.checkpoint_storage import CheckpointStorage, open_checkpoint_storage
+from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir import DType, TensorType, logical_type
+from flagmega.ir.host_staging_schema import (
+    HOST_STAGING_DIMENSIONS as _DIMENSIONS,
+    HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS,
+    build_host_staging_metadata,
+    host_staging_table_indices as _table_indices,
+    read_ngram_table,
+)
 
 HOST_STAGING_SCHEMA = "flagmega.host-staging/v1"
 HOST_STAGING_SOURCE_KIND = "host_staging.source/v1"
 
-_DIMENSIONS = ("vocab_size", "eos_token_id", "ngram_size", "ngram_heads", "heads_per_ngram")
-_INDEX_FIELDS = ("rows_parameter_index", "history_parameter_index", "next_history_output_index")
 _HOST_DTYPES = {"uint8": DType.UINT8, "bfloat16": DType.BFLOAT16}
 
 
-def _table_indices(index):
-    return dict(zip(_INDEX_FIELDS, (4 + 2 * index, 5 + 2 * index, 5 + index), strict=True))
+def _legacy_ple_tables_from_storage(module, storage: CheckpointStorage):
+    """Resolve archived IR metadata against the original checkpoint storage."""
+    config = storage.config
+    text = config.get("text_config", config)
 
+    def positive(name, default=None):
+        value = text.get(name, default)
+        if type(value) is not int or value <= 0:
+            raise ArtifactError(f"Invalid legacy host staging {name}.")
+        return value
 
-def _checkpoint_tables(module, checkpoint):
-    """Extract the legacy importer metadata at the artifact boundary."""
-    from flagmega.importer.qwen4_moe.config import Qwen4MoeConfig
-    from flagmega.importer.qwen4_moe.ple_staging import PleHostTable
+    vocab_size = positive("vocab_size")
+    ngram_size = positive("ngram_size")
+    per_ngram = positive("heads_per_ngram")
+    heads = positive("ngram_heads", (ngram_size - 1) * per_ngram)
+    width = positive("ple_embed_dim", text.get("hidden_size"))
+    eos = text.get("eos_token_id")
+    if isinstance(eos, list) and eos:
+        eos = eos[0]
+    if (type(eos) is not int or not 0 <= eos < vocab_size or ngram_size < 2
+            or heads != (ngram_size - 1) * per_ngram or width % heads):
+        raise ArtifactError("Invalid legacy host staging vocabulary or n-gram dimensions.")
 
-    config = Qwen4MoeConfig.parse(checkpoint.config)
-    packed = bool(checkpoint.config.get("gguf"))
-    paths = []
-    source_indices = {}
+    gguf = config.get("gguf")
+    shard_count = 1 if gguf else positive("split_ngram_parts")
+    prefix = module.metadata.get("model_prefix")
+    layers = module.metadata["ple_layer_ids"]
+    if (not isinstance(prefix, str) or not isinstance(layers, (list, tuple))
+            or not _integers(layers, len(layers), minimum=1)
+            or len(set(layers)) != len(layers)):
+        raise ArtifactError("Invalid legacy host staging layer metadata.")
     tables = []
-    for index, layer in enumerate(module.metadata["ple_layer_ids"]):
-        table = PleHostTable(checkpoint, config, module.metadata["model_prefix"], layer - 1)
-        try:
-            shards = []
-            for span, row_end in zip(table.ranges, table.shard_ends, strict=True):
-                path = span.path.resolve()
-                if path not in source_indices:
-                    source_indices[path] = len(paths)
-                    paths.append(path)
-                shards.append({"source": source_indices[path], "offset": span.offset,
-                               "nbytes": span.nbytes, "row_end": row_end})
-            tables.append({
-                "multipliers": list(table.multipliers), "sizes": list(table.sizes), "offsets": list(table.offsets),
-                "row_bytes": table.row_bytes, "host_dtype": "uint8" if packed else "bfloat16",
-                "host_shape": [config.ngram_heads, table.row_bytes] if packed else [1, config.ple_embed_dim],
-                "shards": shards, **_table_indices(index),
-            })
-        finally:
-            table.close()
-    return {name: getattr(config, name) for name in _DIMENSIONS}, paths, tables
+    for layer in layers:
+        table_prefix = f"{prefix}layers.{layer - 1}.ple.ple_embedding."
+        packed_key = None
+        if gguf:
+            packed_key = gguf.get("ple_tensor_key", table_prefix + "weight")
+            if "ple_layers" in gguf and layer - 1 not in gguf["ple_layers"]:
+                raise ArtifactError(f"Legacy host staging checkpoint has no table for layer {layer}.")
+        tables.append(read_ngram_table(
+            storage, table_prefix, ngram_size=ngram_size, heads=heads, embedding_width=width,
+            shard_count=shard_count, packed_key=packed_key,
+        ))
+    dimensions = dict(vocab_size=vocab_size, eos_token_id=eos, ngram_size=ngram_size,
+                      ngram_heads=heads, heads_per_ngram=per_ngram)
+    return _generic_tables(build_host_staging_metadata(dimensions, tables, packed=bool(gguf), embedding_width=width))
 
 
 def _object_list(value, label):
@@ -88,20 +106,18 @@ def _descriptor(config, sources, tables):
     return {"schema": HOST_STAGING_SCHEMA, **config, "sources": sources, "tables": tables}
 
 
-def pack_host_staging(module, checkpoint, destination, *, require_reflink=False):
+def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, require_reflink=False):
     generic = module.metadata.get("host_staging_tables")
     if generic is not None:
         config, paths, tables = _generic_tables(generic)
     elif module.metadata.get("ple_layer_ids"):
-        config, paths, tables = _checkpoint_tables(module, checkpoint)
+        config, paths, tables = _legacy_ple_tables_from_storage(module, checkpoint)
     else:
         return None, []
 
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
     directory.mkdir(parents=True, exist_ok=True)
-    from flagmega.artifacts.rdata import _clone_file
-
     unique_paths = sorted(set(paths))
     source_indices = {path: index for index, path in enumerate(unique_paths)}
     for table in tables:
@@ -119,7 +135,7 @@ def pack_host_staging(module, checkpoint, destination, *, require_reflink=False)
             before = file_identity(source)
             digest = checkpoint.source_file_digest(source)
             snapshot = staging / f"{index:04d}.bin"
-            _clone_file(source, snapshot, require_reflink=require_reflink)
+            clone_file(source, snapshot, require_reflink=require_reflink)
             if file_identity(source) != before:
                 raise ArtifactError(f"Source {source} changed while snapshotting host staging data.")
             sources.append({"path": f"assets/host_tables/{snapshot.name}", "nbytes": before[2], "sha256": digest})
@@ -243,10 +259,8 @@ def resolve_legacy_host_staging(ir_module):
     checkpoint_path = ir_module.metadata.get("checkpoint_path")
     if not checkpoint_path or not Path(checkpoint_path).exists() or not ir_module.metadata.get("ple_layer_ids"):
         raise RuntimeContractError("Legacy host staging requires its original checkpoint.")
-    from flagmega.importer.checkpoint import checkpoint_from_path
-
     try:
-        config, paths, tables = _checkpoint_tables(ir_module, checkpoint_from_path(checkpoint_path))
+        config, paths, tables = _legacy_ple_tables_from_storage(ir_module, open_checkpoint_storage(checkpoint_path))
         descriptor = _descriptor(
             config, [{"external_path": str(path), "nbytes": path.stat().st_size} for path in paths], tables,
         )

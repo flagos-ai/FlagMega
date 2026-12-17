@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.abi.vectorization import (
     ELEMENTWISE_OP_NAMES,
     configured_vector_schedule,
     vectorization_contract,

@@ -6,23 +6,18 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.lowering import TritonTirLoweringPolicy
-from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-from flagmega.codegen.triton.microkernels import (
-    TritonMicroKernelSelectionPolicy,
-    default_triton_microkernel_registry,
-)
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
 from flagmega.passes.auto_distributed.realization import (
     PyFttDistributedReshardRealizationPolicy, )
 from flagmega.passes.tir.bufferize import FttBufferizationPolicy
-from flagmega.rules.ftt.packing import FttPackingPolicy
-from flagmega.rules.ftt.vectorize.policy import FttVectorizationPolicy
+from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
 from flagmega.targets.machine import FttTargetMachine
 from flagmega.targets.ftt import FttTarget
 from flagmega.targets.ftt_options import FttTargetOptions, PyFttTargetOptions
 from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
-from flagmega.rules.ftt.decompose_paged_attention import (
+from flagmega.dialects.ftt.rules.decompose_paged_attention import (
     PagedAttentionWork,
     paged_attention_split_plan,
     paged_attention_work,
@@ -32,8 +27,7 @@ from flagmega.rules.ftt.decompose_paged_attention import (
 class PyFttTarget(FttTarget):
 
     def pre_post_ops_rules(self):
-        from flagmega.codegen.triton.layout.fusion import fusion_rules
-        return fusion_rules()
+        return default_tir_backend().fusion_rules()
 
     """FTT graph stages plus Triton codegen, parameterized by a machine.
 
@@ -59,6 +53,8 @@ class PyFttTarget(FttTarget):
         tir_lowering_policy=None,
         microkernel_selection_policy=None,
         triton_implementation_model=None,
+        codegen_backend=None,
+        bufferize_opt_level=None,
     ) -> None:
         self.machine = machine
         self.machine_name = machine.name
@@ -92,6 +88,7 @@ class PyFttTarget(FttTarget):
         )
         realization_policy = getattr(machine, "distributed_reshard_realization_policy",
                                      PyFttDistributedReshardRealizationPolicy)
+        backend = default_tir_backend()
         super().__init__(
             machine.capability,
             options,
@@ -114,12 +111,36 @@ class PyFttTarget(FttTarget):
                 bufferization_options, synchronization_protocol_provider=getattr(
                     machine, "memory_synchronization_protocol", lambda module: None))),
             packing_policy=packing_policy,
-            tir_selection_policy=(tir_selection_policy or TritonTirSelectionPolicy(machine.annotate_workspaces)),
-            tir_lowering_policy=tir_lowering_policy or TritonTirLoweringPolicy(),
+            tir_selection_policy=(tir_selection_policy or backend.selection(machine.annotate_workspaces)),
+            tir_lowering_policy=tir_lowering_policy or backend.lowering(),
             microkernel_selection_policy=(microkernel_selection_policy
-                                          or TritonMicroKernelSelectionPolicy(default_triton_microkernel_registry())),
+                                          or backend.microkernel_selection()),
             triton_implementation_model=implementation_model,
+            codegen_backend=codegen_backend,
+            bufferize_opt_level=bufferize_opt_level,
         )
+
+    def _configured_policies(self):
+        return dict(
+            codegen_backend=self.codegen_backend,
+            vectorization_policy=self.vectorization_policy,
+            distribution_policy=self.distribution_policy,
+            selection_policy=self.selection_policy,
+            bufferization_policy=self.bufferization_policy,
+            packing_policy=self.packing_policy,
+            tir_selection_policy=self.tir_selection_policy,
+            tir_lowering_policy=self.tir_lowering_policy,
+            microkernel_selection_policy=self.microkernel_selection_policy,
+            triton_implementation_model=self.triton_implementation_model,
+        )
+
+    def register_package_planning_passes(self, registry) -> None:
+        registry.add("FinalizeTIRPackage", "finalize-tir-package")
+
+    def plan_execution_programs(self, module, kernels):
+        from flagmega.targets.execution_programs import plan_execution_programs
+
+        return plan_execution_programs(module, self, kernels)
 
     def propose_vectorization(self, module):
         rewrite = getattr(self.machine, "pre_vectorization_rewrite", None)

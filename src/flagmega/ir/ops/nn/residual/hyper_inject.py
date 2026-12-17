@@ -41,13 +41,8 @@ class HyperInject(OpDefinition):
         return stream_type
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        streams, value, injection = arguments
-        tokens, gates = injection.shape
-        contribution = value.reshape(tokens, 1, -1) * injection.reshape(tokens, gates, 1)
-        return streams + contribution.reshape(streams.shape)
-
-    materialize_numpy = evaluate
+    def materialize_numpy(cls, node, arguments, context):
+        return cls.evaluate(node, arguments, context)
 
     @classmethod
     def cost(cls, node):

@@ -6,7 +6,7 @@ from math import prod
 
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.passes.tir.canonicalize_planar_routed_q4_weights import (
+from flagmega.abi.routed_q4_layout import (
     F16_CODE_BLOCK_BYTES, Q4_BLOCK_BYTES, routed_planar_tile_n,
 )
 

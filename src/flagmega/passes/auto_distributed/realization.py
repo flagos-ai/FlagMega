@@ -13,7 +13,6 @@ from flagmega.ir import (
     IRType,
     TensorType,
     TupleType,
-    block_owner_count,
     boxing_crossing_chip_axes,
     is_local_shard_subview,
     sharded_view_error,

@@ -195,7 +195,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
                 and local_shape == _static_shape(result_abi, "logical_shape")
             ))
         )
-    from flagmega.targets.nvidia.ops.recurrent.gdn import (
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
         SM90_DIRECT32, SM90_PHASED_IMPLEMENTATIONS, SM90_PHASED_SCRATCH, SM90_WHOLE_HEAD_IMPLEMENTATIONS,
     )
 
@@ -309,7 +309,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
             "recurrent": state, **inputs, "result": result, "core_scratch": scratch,
         }))
     if raw.get("implementation") == "tir.gdn_recurrent.persistent_scalar_head_gates_v1":
-        from flagmega.codegen.triton.renderers.recurrent.gdn_head_gates import prepare_fields
+        from flagmega.codegen.gdn_head_gates import prepare_fields
         result_context.update(prepare_fields(raw, result_context))
         result_context["head_gate_first_value"] = emit_logical_coordinate(result_abi, 1, ("0", "0"))
     if raw.get("variant") == "state_smem_pipeline":
@@ -330,7 +330,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
 def _bind_gdn_whole_head_sm90(raw, views, implementation):
     from flagmega.ir import VectorType
     from flagmega.ir.dim_expr import Dimension, try_div_exactly
-    from flagmega.targets.nvidia.ops.recurrent.gdn import (
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
         SM90_DIRECT_V3, SM90_PHASED_IMPLEMENTATIONS,
         SM90_PHASED_V5, matches_sm90_direct_arithmetic, sm90_direct_views_for,
         sm90_head_geometry, sm90_phased_scratch_for, sm90_value_tile,
@@ -508,11 +508,11 @@ def _bind_gdn_head_cta(raw, context, views):
 
 
 def _gdn_fused_q8_call(raw):
-    from flagmega.codegen.triton.renderers.recurrent.gdn_fused_q8_metadata import (
+    from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import (
         conv_heads_per_cta, convolution_tasks, native_geometry_supported, workspaces_for,
     )
     from flagmega.errors import IRSchemaError
-    from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import BF16_F32, geometry_from_shapes
+    from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import BF16_F32, geometry_from_shapes
 
     def shape(binding):
         return _static_shape(binding["abi"], "logical_shape")

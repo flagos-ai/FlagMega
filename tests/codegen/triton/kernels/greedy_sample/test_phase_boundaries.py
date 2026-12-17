@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import compiler_for_target
+
 import pytest
 
 from flagmega import ir as fm
@@ -76,7 +78,7 @@ def compile_single_owner_argmax(shape, dtype="float32", topology=H800_SXM_132SM,
     graph = Graph(dialect="high_level", stage="imported", entry="main").build()
     compiler = Compiler(CompileOptions(target="nvidia-sm90"))
     target = NvidiaSm90Target(topology=topology)
-    compiler.target = target.with_placement(placement) if placement is not None else target
+    compiler = compiler_for_target((target.with_placement(placement) if placement is not None else target), compiler.options)
     return compiler.compile(graph).module
 
 

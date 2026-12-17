@@ -88,20 +88,30 @@ Do not weaken a verification or delete a failing test to make a change pass.
 
 ## Code layout
 
-| Path | Responsibility |
-| --- | --- |
-| `src/flagmega/importer/` | Checkpoint readers and family importers. |
-| `src/flagmega/ir/` | Types, operations, builders, verification, text dumps. |
-| `src/flagmega/passes/`, `src/flagmega/rules/`, `src/flagmega/egraph/` | Rewrites and optimization. |
-| `src/flagmega/stages.py` | The stage registry and pipeline order. |
-| `src/flagmega/targets/` | Machines and target policies. |
-| `src/flagmega/codegen/` | Triton and C++/FTT emission. |
-| `src/flagmega/artifacts/` | Manifest, rdata, verification, module I/O. |
-| `src/flagmega/runtime/`, `src/flagmega/serving/` | Execution and the chat CLI. |
+| Layer | Path | Responsibility |
+| --- | --- | --- |
+| L0 | `src/flagmega/io/` | Checkpoint storage and file integrity. |
+| L1 | `src/flagmega/ir/`, `contracts/` | Typed IR, builders, verification, and extension protocols. |
+| L2 | `src/flagmega/abi/`, `evaluator/`, `rules/`, `egraph/` | Execution package ABI, numerical materialization contracts, evaluation, and rewrite engines. |
+| L3 | `src/flagmega/passes/`, `stages.py` | Common passes and named stage contracts. |
+| L4 | `src/flagmega/dialects/`, `importer/`, `targets/`, `codegen/`, `artifacts/` | Operator and target plugins, backend emission, and artifact codecs. |
+| L5 | `src/flagmega/runtime/` | `BaseCallGraphRuntime`, peer backend adapters, and device HALs. |
+| L6 | `src/flagmega/hosting/`, `compiler.py`, `cli.py`, `serving/` | Host composition, per-compile sessions, and application entry points. |
+
+Use `CompilerHost` to register compiler plugins and `RuntimeHost` to register
+package adapters and HALs. Keep runtime verification on the typed ABI and
+artifact reader paths. Architecture tests check the layer dependencies and
+exercise artifact loading with compiler imports blocked.
 
 The long-form engineering reference is
 [`docs/internals/compiler-contracts.md`](docs/internals/compiler-contracts.md). It describes
 the contracts a change must preserve; read the section you are touching before editing it.
+
+When you add or change an `@op_definition`, run `python scripts/generate_op_stubs.py --write`
+to refresh the constructor and pattern signatures. CI checks the generated stubs with
+`python scripts/generate_op_stubs.py --check`. Built-in dialect definitions live under
+`src/flagmega/dialects/`, and reference evaluation handlers live under
+`src/flagmega/evaluator/providers/`.
 
 ## Documentation rules
 

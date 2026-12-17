@@ -209,7 +209,7 @@ class Glm5MoeConfig:
         linear = text.get("linear_attn_config")
         if not isinstance(linear, Mapping):
             raise ImporterError("GLM-5.3 Flash importer requires linear_attn_config for KDA layers.")
-        for name, key in (("kda_num_heads", "num_heads"), ("kda_head_dim", "head_dim"),
+        for _name, key in (("kda_num_heads", "num_heads"), ("kda_head_dim", "head_dim"),
                           ("kda_conv_kernel_size", "short_conv_kernel_size")):
             value = linear.get(key)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:

@@ -9,7 +9,6 @@ from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.math.mul import Mul
 from flagmega.ir.ops.math.packed_block_scaled_matmul import PackedBlockScaledMatMul
 from flagmega.ir.ops.math.packed_dense_matmul import PackedDenseMatMul
-from flagmega.ir.ops.math.q6_k_q8_1_prepare import Q6KQ8_1Prepare
 from flagmega.ir.ops.math.reduce_sum import ReduceSum
 from flagmega.ir.ops.math.sigmoid import Sigmoid
 from flagmega.ir.ops.math.silu import Silu
@@ -34,5 +33,7 @@ __all__ = [
     "VectorizedUnary",
 ]
 
-from .q8_1_prepare import Q8_1Prepare
-from .iq4_xs_q8_1_matmul import IQ4XSQ8_1MatMul
+def __getattr__(name):
+    from flagmega._module_relocations import relocated_package_attribute
+
+    return relocated_package_attribute(__name__, name)

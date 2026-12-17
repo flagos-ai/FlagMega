@@ -7,25 +7,26 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.codegen.triton.abi.distribution import requires_distributed_grid
-from flagmega.codegen.triton.programs.kernel_dispatch import selected_kernel_nodes
+from flagmega.codegen.triton.implementation import implementation_catalog_for
+from flagmega.abi.distribution import requires_distributed_grid
+from flagmega.abi.kernel_dispatch import selected_kernel_nodes
 from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
-from flagmega.codegen.triton.abi.vectorization import require_vector_schedule
+from flagmega.abi.vectorization import require_vector_schedule
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, TupleType, kernel_dispatch_of
-from flagmega.ir.ops.ftt.packed_projection_argmax import PackedProjectionArgmax
+from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
 from flagmega.ir.launch_geometry import LaunchGeometry
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.entry_abi import redirect_entry_abi
-from flagmega.ir.ops.math.q6_k_q8_1_prepare import Q6KQ8_1Prepare
+from flagmega.dialects.quantized_hw.ops.q6_k_q8_1_prepare import Q6KQ8_1Prepare
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.ir.types import VectorType
-from flagmega.passes.tir import materialize_kernel_definitions
+from flagmega.abi.kernel_materialization import materialize_kernel_definitions
 
 _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "math.add",
@@ -264,7 +265,7 @@ class TritonTirLoweringPolicy:
             if warp_row_lm_head:
                 from .renderers.quantized.iq4_q8_lm_head_renderer import apply_launch
                 apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
-            from .renderers.quantized.iq4_q8_sm120 import ORDINARY_VARIANTS
+            from flagmega.abi.iq4_q8_contract import ORDINARY_VARIANTS
             if parameters.get("variant") in ORDINARY_VARIANTS:
                 from flagmega.ir.execution_mesh import ExecutionMesh
                 launch_metadata.update(
@@ -278,7 +279,7 @@ class TritonTirLoweringPolicy:
                 k = value.shape[1].fixed_value
                 prep_attrs = {"k": k}
                 prep_type = Q6KQ8_1Prepare.infer_type((source,), prep_attrs)
-                prep = target.triton_implementation_model.implementation("tir.q6_k_q8_1_prepare.simt")
+                prep = implementation_catalog_for(target).implementation("tir.q6_k_q8_1_prepare.simt")
                 prep_id = f"{node.id}.q8_prepare"
                 mesh_metadata = {key: node.metadata[key] for key in ("execution_mesh",) if key in node.metadata}
                 nodes.append(Node(
@@ -355,10 +356,13 @@ class TritonTirLoweringPolicy:
                 target, "machine_policy_version", target.policy_version
             ),
             "target_policy": target.policy_version,
-            "target_capability": target.capability.to_data(),
+            "target_capability": (
+                target.capability.to_snapshot() if hasattr(target.capability, "to_snapshot")
+                else target.capability.to_data()
+            ),
             "target_options": target.options.to_data(),
             "target_implementation_model": dict(
-                target.triton_implementation_model.snapshot()
+                implementation_catalog_for(target).snapshot()
             ),
             "codegen_template_target": {
                 "platform": target.codegen_platform,
@@ -474,7 +478,7 @@ def _lower_projection_argmax_boundaries(module):
             attrs={"result_type": result_type, "norm": norm_attrs, "round_logits": cast is not None},
         )
 
-        def field(original, index):
+        def field(original, index, fused_id=fused_id):
             return replace(original, op="builtin.get_item", inputs=(fused_id,), attrs={"index": index})
 
         replacements[sampler.id] = (field(sampler, 1),)
@@ -513,7 +517,7 @@ def _materialize_direct_implementation_resources(module: IRModule, target) -> IR
 
     functions = []
     changed = False
-    model = target.triton_implementation_model
+    model = implementation_catalog_for(target)
     for function in module.kernel_callable_map.values():
         dispatch = kernel_dispatch_of(function)
         selection = None if dispatch is None else dispatch.microkernel

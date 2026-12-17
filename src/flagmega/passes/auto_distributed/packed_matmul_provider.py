@@ -12,7 +12,9 @@ from flagmega.ir import (
     is_distributable, scale_split_units,
 )
 from flagmega.ir.distributed_inference import broadcast_ir_type, tensor_of
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
+from flagmega.ir.ops.core import get_definition
+
+PackedMatMul = get_definition("ftt.packed_matmul")
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate, DistributedCandidateContext,
     DistributedCandidateProviderBase,

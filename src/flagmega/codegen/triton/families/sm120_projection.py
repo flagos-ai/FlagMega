@@ -4,9 +4,10 @@
 
 from math import prod
 
+from flagmega.dialects.quantized_hw.ops.nvfp4_layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
 from flagmega.codegen.triton.families.static_tensor import NVFP4_FAMILIES, _ceil
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn.quantized.nvfp4 import AMAX_TILE
+from flagmega.dialects.quantized_hw.ops.nvfp4 import AMAX_TILE
 
 
 def mma_warps(bm, bn, warps):
@@ -33,18 +34,7 @@ def _shape(value_type):
     return tuple(dim.fixed_value for dim in tensor_of(value_type).shape)
 
 
-def nvfp4_tile_bucket(m, n, k):
-    if m <= 128:
-        return "nvfp4_small"
-    if n > 4096:
-        return "nvfp4_wide"
-    if k > 4096:
-        return "nvfp4_long_k"
-    return "nvfp4"
-
-
 def candidate_parameters(family, node, module):
-    from flagmega.targets.nvidia_sm120 import SM120_PROJECTION_TILES
 
     if family == "nvfp4_amax_partials":
         return {"num_warps": 4}

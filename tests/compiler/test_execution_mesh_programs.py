@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Normal compilation must preserve execution domains through optimization."""
+from tests.compiler_host import compiler_for_target
+
 import ast
 import importlib.util
 from dataclasses import replace
@@ -38,8 +40,7 @@ def split_glu_graph():
 def test_normal_split_glu_exports_real_two_dimensional_grid_and_independent_options(tmp_path):
     from flagmega.passes.tir.split_k_dense_glu import split_k_dense_glu_policy
     from flagmega.artifacts import write_artifact
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)
     module = compiler.compile(split_glu_graph()).module
     artifact = write_artifact(module, tmp_path / 'island', target=compiler.target.name, emit_executable=True,
@@ -59,8 +60,7 @@ def test_normal_split_glu_exports_real_two_dimensional_grid_and_independent_opti
 def test_independent_mesh_program_does_not_inherit_unused_parent_barrier_groups():
     from flagmega.passes.tir.split_k_dense_glu import split_k_dense_glu_policy
     from flagmega.codegen.triton.programs.kernel_programs import describe_kernel_programs
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)
     module = compiler.compile(split_glu_graph()).module
     descriptor = describe_tir_package(module)
@@ -106,8 +106,7 @@ def graph(*, dynamic_kind='persistent', dynamic_warps=None, dynamic_max_ctas=Non
 
 
 def compile_graph(**options):
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     return compiler.compile(graph(**options)).module
 
 

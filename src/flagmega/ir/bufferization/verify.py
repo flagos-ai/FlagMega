@@ -378,7 +378,7 @@ def _verify_expert_bank(module, plan):
                 or (buffer.alias is not None and (root.name == "stage_base"
                     or buffer.alias.kind.value != "view"))):
             raise IRVerificationError(f"Expert bank buffer {buffer.id!r} is not a full typed root.")
-    from flagmega.passes.tir.bufferize.completion_lifetimes import expert_bank_epochs
+    from flagmega.ir.bufferization.contracts import expert_bank_epochs
 
     epochs = expert_bank_epochs(module, plan)
     if epochs != plan.expert_bank_epochs:
@@ -865,7 +865,7 @@ def _verify_prim_function_abis(module: IRModule, plan: BufferPlan) -> None:
 
 def _verify_prim_function_shared_workspaces(module: IRModule, plan: BufferPlan) -> None:
     from flagmega.ir.tir import kernel_dispatch_of
-    from flagmega.passes.tir.shared_workspace import (
+    from flagmega.ir.bufferization.contracts import (
         shared_workspace_buffer_id,
     )
 

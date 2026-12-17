@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flagmega.codegen.triton.programs.diagnostics import (
+from flagmega.codegen.package_diagnostics import (
     dump_codegen,
     dump_schedules,
 )
@@ -114,6 +114,9 @@ def render_triton_package(
             trace[field + "_file_sha256"] = hashlib.sha256(text.encode()).hexdigest()
     dump_schedules(module, dumper)
     dump_codegen(module, package, source, dumper)
+    from flagmega.abi.launch_attestation import DIGEST_FIELD, launch_identity
+
+    package[DIGEST_FIELD] = launch_identity(package, module.semantic_hash)
     return package
 
 

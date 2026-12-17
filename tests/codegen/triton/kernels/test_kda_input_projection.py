@@ -18,7 +18,7 @@ from tests.devices import is_nvidia_sm90
 
 def test_injected_catalog_preserves_nvmma_alignment():
     from flagmega.targets import NvidiaSm90Target
-    from flagmega.targets.portable_triton_implementations import portable_triton_implementation_model
+    from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
 
     NvidiaSm90Target(triton_implementation_model=portable_triton_implementation_model())
 

@@ -25,8 +25,8 @@ from flagmega.ir import IRModule, verify_module
 importer_registry = ModelImporterRegistry()
 
 
-def _register_builtin_importers() -> None:
-    importer_registry.register(ModelImporterSpec(
+def register_builtin_importers(registry: ModelImporterRegistry) -> None:
+    registry.register(ModelImporterSpec(
         "llama3", frozenset({"LlamaForCausalLM"}), frozenset({"llama"}),
         lambda source, layer, revision, **options: Llama3LayerImporter(
             source, layer=layer, revision=revision, **options).import_module(),
@@ -42,18 +42,18 @@ def _register_builtin_importers() -> None:
         (DIT, "QwenImage21Transformer2DModel", import_dit, {"prefill", "denoise-step"}),
         (VAE, "AutoencoderKLQwenImage21", import_vae, {"vae-decode"}),
     ):
-        importer_registry.register(ModelImporterSpec(
+        registry.register(ModelImporterSpec(
             kind, frozenset({architecture}), frozenset({kind}), reject_layer, callback,
             execution_modes=frozenset(modes),
         ))
 
     from flagmega.importer.dflash import DFlashImporter
-    importer_registry.register(ModelImporterSpec(
+    registry.register(ModelImporterSpec(
         "dflash", frozenset({"DFlashForCausalLM"}), frozenset({"dflash"}),
         lambda source, layer, revision: DFlashImporter(source).import_module(),
         lambda source, revision: DFlashImporter(source).import_module(),
     ))
-    importer_registry.register(ModelImporterSpec(
+    registry.register(ModelImporterSpec(
         "qwen3",
         frozenset({"Qwen3ForCausalLM"}),
         frozenset({"qwen3"}),
@@ -66,7 +66,7 @@ def _register_builtin_importers() -> None:
         execution_modes=frozenset({"decode-1", "prefill"}),
         numerical_profiles={VLLM_INDUCTOR_LEVEL3: apply_qwen3_vllm_profile},
     ))
-    importer_registry.register(
+    registry.register(
         ModelImporterSpec(
             "qwen3.5",
             frozenset({"Qwen3_5ForConditionalGeneration"}),
@@ -74,7 +74,7 @@ def _register_builtin_importers() -> None:
             _import_qwen35_layer,
             lambda source, revision: Qwen35DenseImporter(source, revision=revision).import_module(),
         ))
-    importer_registry.register(ModelImporterSpec(
+    registry.register(ModelImporterSpec(
         "glm5_moe",
         frozenset({"Glm5NextForConditionalGeneration"}),
         frozenset({"glm5_next_text"}),
@@ -84,7 +84,7 @@ def _register_builtin_importers() -> None:
                                                                   **options).import_module(),
         execution_modes=frozenset({"decode-1"}),
     ))
-    importer_registry.register(
+    registry.register(
         ModelImporterSpec(
             "qwen3.5_moe",
             frozenset({"Qwen3_5MoeForConditionalGeneration", "Qwen3_5MoeForCausalLM"}),
@@ -96,7 +96,7 @@ def _register_builtin_importers() -> None:
             numerical_profiles={VLLM_AE10_INDUCTOR_LEVEL3: apply_qwen35_moe_vllm_profile},
         ))
 
-    importer_registry.register(ModelImporterSpec(
+    registry.register(ModelImporterSpec(
         "qwen4_moe",
         frozenset({"Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM",
                    "Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"}),
@@ -114,7 +114,7 @@ def _import_qwen35_layer(source: Checkpoint, layer: int, revision: str | None) -
     return Qwen35Layer0Importer(source, revision=revision).import_module()
 
 
-_register_builtin_importers()
+register_builtin_importers(importer_registry)
 
 
 def import_model_layer(
@@ -177,4 +177,4 @@ def apply_numerical_profile(module: IRModule, profile: str) -> IRModule:
     return verify_module(transform(module))
 
 
-__all__ = ["apply_numerical_profile", "import_model", "import_model_layer", "importer_registry"]
+__all__ = ["apply_numerical_profile", "import_model", "import_model_layer", "importer_registry", "register_builtin_importers"]

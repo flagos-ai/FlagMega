@@ -18,7 +18,6 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.types import VectorType
 
 
 @op_definition(
@@ -29,6 +28,8 @@ from flagmega.ir.types import VectorType
 )
 class SplatConst(OpDefinition):
     """A first-class constant tensor without embedding repeated payload bytes."""
+    pattern_type_parameter = "result_type"
+
 
     constant_source = True
     numpy_materializable = True
@@ -71,21 +72,6 @@ class SplatConst(OpDefinition):
             cls.normalize_attrs({"result_type": node.type, **node.attrs})
         except IRSchemaError as error:
             raise IRVerificationError(str(error), node_id=node.id) from error
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        del arguments
-        value_type = tensor_of(node.type)
-        dtype = value_type.dtype.elem_type if isinstance(value_type.dtype, VectorType) else value_type.dtype
-        shape = tuple(dimension.fixed_value for dimension in value_type.shape)
-        if isinstance(value_type.dtype, VectorType):
-            shape = (*shape, *value_type.dtype.lanes)
-        return context.torch.full(
-            shape,
-            node.attrs["value"],
-            dtype=context.torch_dtype(dtype),
-            device=getattr(context, "device", None),
-        )
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

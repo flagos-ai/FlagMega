@@ -50,10 +50,6 @@ class Boxing(OpDefinition):
         return target
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.value.read(arguments)
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         del node, context
         return cls.value.read(arguments)

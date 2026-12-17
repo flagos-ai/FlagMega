@@ -7,8 +7,7 @@ from flagmega.ir.distributed_inference import all_broadcast, placement_of, tenso
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, DistributedType, SBP, tensor_type
 from flagmega.ir.ops.core import OpCostFactors, OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements, native_linear
+from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.ops.nn.moe._sparse_experts import role_axes
 from flagmega.ir.type_pattern import has_rank, is_tensor
 
@@ -88,16 +87,3 @@ class RoutedBankGateUp(OpDefinition):
             chip_global_memory_load_bytes=2 * routes * features * row_bytes + activation + indices,
             chip_global_memory_store_bytes=output,
         )
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value, ids, gate, up = arguments
-        torch = context.torch
-        if node.attrs["activation_quantization"] == "ggml_q8_1_fp32":
-            value = ggml_q8_1_dequantize(value, fp32=True)
-        encoding = node.attrs["weight_encoding"]
-        chosen = ids.reshape(-1).long()
-        rows = gate.shape[1]
-        gate, up = (native_linear(value, bank.index_select(0, chosen).flatten(0, 1), encoding).reshape(-1, rows)
-                    for bank in (gate, up))
-        return torch.nn.functional.silu(gate) * up

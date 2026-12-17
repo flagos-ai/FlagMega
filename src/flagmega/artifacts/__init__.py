@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from flagmega.artifacts.manifest import ARTIFACT_SCHEMA, ArtifactSection, module_abi
-from flagmega.artifacts.module import ARTIFACT_VERSION, load_artifact, refresh_artifact_codegen, write_artifact
+from flagmega.artifacts.reader import ARTIFACT_VERSION, load_artifact
 from flagmega.artifacts.rdata import (
     RDATA_INDEX_SCHEMA,
     pack_rdata,
@@ -25,3 +25,13 @@ __all__ = [
     "verify_rdata",
     "write_artifact",
 ]
+
+
+def __getattr__(name):
+    if name in {"refresh_artifact_codegen", "write_artifact"}:
+        from flagmega.artifacts import module
+
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

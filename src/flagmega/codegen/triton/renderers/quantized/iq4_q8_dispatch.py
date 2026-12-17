@@ -89,9 +89,10 @@ def _dispatch(raw):
 
 def q8_program_options(selected, launch):
     """Propagate validated family options into the normal runtime spec."""
-    from flagmega.ir.ops.math._iq4_q8 import OPS
+    from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
     calls=[c for c in selected if c.get("family") in OPS.values()]
-    if not calls: return
+    if not calls:
+        return
     if len(selected)!=1 or len(calls)!=1 or launch.get("program_kind") != ("persistent" if calls[0].get("variant") in (OCCUPANCY_VARIANT,PERSISTENT_VARIANT,TRANSPORT_T1,TRANSPORT_T2,TRANSPORT_T3) else "ordinary"):
         raise CodegenError("Q8 requires one independent ordinary call per program.")
     options=calls[0].get("compile_options")

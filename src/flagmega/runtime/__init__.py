@@ -7,8 +7,11 @@ from flagmega.runtime.shared_readonly import SharedReadonlyPool
 from flagmega.runtime.loader import load
 from flagmega.runtime.speculative import SpeculativeStep, longest_greedy_prefix, speculative_step
 from flagmega.runtime.lifecycle import RuntimeModule, RuntimeState
-from flagmega.ir.ops.nn.recurrent._kda_state import KdaState, KdaStateConfig, create_kda_state
-from flagmega.ir.ops.nn.attention._dsa_indexer_state import DsaIndexerState, DsaIndexerStateConfig, create_dsa_indexer_state
+from flagmega.runtime.states import (
+    DsaIndexerState, DsaIndexerStateConfig, KdaState, KdaStateConfig, PagedAttentionState,
+    PagedAttentionStateConfig, create_dsa_indexer_state, create_kda_state, create_paged_attention_state,
+)
+from flagmega.runtime.call_graph_runtime import BaseCallGraphRuntime
 from flagmega.runtime.module import (
     GeneratedAddModule,
     GeneratedElementwiseModule,
@@ -39,6 +42,10 @@ __all__ = [
     "GeneratedAddModule",
     "GeneratedElementwiseModule",
     "CompositeModelState",
+    "BaseCallGraphRuntime",
+    "PagedAttentionState",
+    "PagedAttentionStateConfig",
+    "create_paged_attention_state",
     "GeneratedTirCallGraphModule",
     "GeneratedTirCompositeModelModule",
     "GeneratedTirGatedDeltaNetModule",

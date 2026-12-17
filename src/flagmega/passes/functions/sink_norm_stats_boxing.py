@@ -26,7 +26,7 @@ from flagmega.ir import (
     verify_module,
 )
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 
 @dataclass(frozen=True)

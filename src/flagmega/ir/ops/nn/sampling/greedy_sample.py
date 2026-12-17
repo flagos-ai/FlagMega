@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 from math import prod
 
+from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.distributed_inference import tensor_of
@@ -68,11 +69,6 @@ class GreedySample(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        del node, context
-        return cls.logits.read(arguments).argmax(dim=-1).to(dtype=_torch().int32)
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         return OpCost(
             flops=None,
@@ -83,9 +79,7 @@ class GreedySample(OpDefinition):
 
 
 def _torch():
-    import torch
-
-    return torch
+    return get_evaluation_helper("reference_torch")()
 
 
 __all__ = ["GreedySample"]

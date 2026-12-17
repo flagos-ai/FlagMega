@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Non-pointwise owners preserve numeric conversion boundaries in registers."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
@@ -166,8 +168,7 @@ def test_device_numeric_boundaries_preserve_all_output_bits(mode, tiled, tmp_pat
 
     try:
         for fused in (False, True):
-            compiler = Compiler(CompileOptions(placement=mesh))
-            compiler.target = Target(triton_implementation_model=catalog).with_placement(mesh)
+            compiler = compiler_for_target(Target(triton_implementation_model=catalog).with_placement(mesh), CompileOptions(placement=mesh))
             compiler.target.fused = fused
             compiled = compiler.compile(source).module
             assert (not any(k.dispatch.semantic_op == 'tensors.cast' for k in compiled.kernel_definitions)) == fused

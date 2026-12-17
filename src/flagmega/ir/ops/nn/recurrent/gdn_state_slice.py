@@ -8,13 +8,11 @@ times the field's single-layer byte size. Lowering must preserve these views,
 not allocate or copy new state. This op itself does not read/write field data.
 """
 
-from dataclasses import replace
 
-from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateDimKind
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 from flagmega.ir.types import VectorType
 
@@ -46,19 +44,6 @@ class GatedDeltaNetStateSlice(OpDefinition):
         if fields["convolution"].shape[0] != fields["recurrent"].shape[0]:
             raise IRSchemaError("GatedDeltaNetStateSlice fields must have the same layer extent.")
         return RefType(source.name, tuple(result))
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        state = cls.state.read(arguments)
-        if not isinstance(state, GatedDeltaNetState):
-            raise EvaluationError("GatedDeltaNetStateSlice requires GatedDeltaNetState backing.")
-        layer_id = int(cls.layer_id.read(arguments).item())
-        state._validate_layer(layer_id)
-        if any(layout[0] != GatedDeltaNetStateDimKind.NUM_LAYERS
-               for layout in (state.config.convolution_layout, state.config.recurrent_layout)):
-            raise EvaluationError("GatedDeltaNetStateSlice requires a leading layer axis.")
-        return GatedDeltaNetState(state.convolution[layer_id:layer_id + 1], state.recurrent[layer_id:layer_id + 1],
-                                  replace(state.config, num_layers=1))
 
     @classmethod
     def cost(cls, node):

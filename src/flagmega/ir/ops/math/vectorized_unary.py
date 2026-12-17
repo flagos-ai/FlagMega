@@ -65,12 +65,6 @@ class VectorizedUnary(SameTypePointwiseOp):
         return value_type
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        # Reuse the op-local scalar contract, including Sigmoid's FP32
-        # computation followed by its declared BF16/FP32 output rounding.
-        return cls.scalar_definitions[str(node.attrs["unary_op"])].evaluate(node, arguments, context)
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         tensor = tensor_of(node.type)
         elements = tensor_elements(tensor)

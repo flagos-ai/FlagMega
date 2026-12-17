@@ -7,8 +7,11 @@ from dataclasses import replace
 from functools import cache
 from math import prod
 
-from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
+from flagmega.ir.paged_attention_layout import (
+    ordinary_paged_attention_domain as ordinary_paged_attention_domain,
+    ordinary_paged_attention_supported,
+)
 from flagmega.ir.block_formats import (
     get_block_format_trait,
     iq4_schedule_supports_k,
@@ -18,8 +21,7 @@ from flagmega.ir.execution_mesh import (
     ExecutionMesh, effective_execution_mesh, node_execution_mesh, with_execution_mesh,
 )
 from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 
 _STANDALONE_MESHES = {
@@ -299,53 +301,17 @@ def _qkv_tasks_legal(node, module, implementations):
     )
 
 
-def ordinary_paged_attention_supported(node, module):
-    """Whether the source attention can lower to ordinary split-KV."""
-    if not ordinary_paged_attention_domain(node, module):
-        return False
-    query, state = (logical_type(module.node_map[value].type) for value in node.inputs[:2])
-    result = logical_type(node.type)
-    if (node.attrs.get("probability_rounding", "normalized") != "normalized"
-            or node.attrs.get("compute_profile", "default") != "default"
-            or not isinstance(query, TensorType) or not isinstance(result, TensorType)
-            or query.shape != result.shape or query.dtype != result.dtype):
-        return False
-    dtype = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
-    if dtype not in _ORDINARY_DECODE_DTYPES:
-        return False
-    seq_axis, head_axis, dim_axis = (node.attrs["layout"].index(axis) for axis in ("seq", "head", "dim"))
-    seq, heads, dim = (query.shape[axis] for axis in (seq_axis, head_axis, dim_axis))
-    if (not seq.is_fixed or seq.fixed_value != 1 or not heads.is_fixed or heads.fixed_value < 1
-            or not dim.is_fixed):
-        return False
-    try:
-        cache = paged_attention_state_config_from_type(state)
-    except IRSchemaError:
-        return False
-    lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
-    return heads.fixed_value % cache.num_kv_heads == 0 and dim.fixed_value * lanes == cache.head_dim
-
-
-def ordinary_paged_attention_domain(node, module):
-    """Whether the node can run split-KV as an ordinary one-owner program."""
-    return (effective_execution_mesh(module, node) in (None, _ONE_OWNER)
-            and node.metadata.get("kernel_program_kind", module.metadata.get("kernel_program_kind"))
-            in (None, "ordinary"))
-
-
-def _module_supports_ordinary_dense_decode(module, target):
+def supports_ordinary_dense_decode(module, target):
     """Require a legal zero-barrier implementation across the decode graph."""
     placements = getattr(getattr(target, "options", None), "placements", ())
     if (not placements or any(placement.physical_level_size("c") * placement.physical_level_size("d") != 1
                               for placement in placements)
             or module.metadata.get("mode") != "decode-1" or module.metadata.get("tokens_per_call") != 1
-            or module.metadata.get("kernel_program_kind") not in (None, "ordinary")
-            or getattr(target, "codegen_backend", None) not in (None, "triton")):
+            or module.metadata.get("kernel_program_kind") not in (None, "ordinary")):
         return False
-    catalog = getattr(target, "triton_implementation_model", None)
+    catalog = target.implementation_catalog()
     if catalog is None:
         return False
-    catalog = catalog() if callable(catalog) else catalog
     capability = target.capability
     blocked_ops = {"math.block_scaled_matmul", "nn.gdn_recurrent_core", "nn.kda_recurrent_core",
                    "nn.gated_delta_state_step", "nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"}
@@ -465,9 +431,7 @@ def _decode_function_work(module, body, sm_count, tma_packing):
     return barriers, _decode_launch_count(compute), tail_bytes, weights
 
 
-def _should_use_single_gpu_ordinary_decode(module, target):
-    if not _module_supports_ordinary_dense_decode(module, target):
-        return False
+def ordinary_decode_is_profitable(module, target):
     topology = getattr(target.machine, "topology", None)
     costs = target.distributed_operation_cost_model()
     if topology is None or costs is None or costs.grid_synchronization_cycles <= 0:
@@ -501,14 +465,13 @@ def _should_use_single_gpu_ordinary_decode(module, target):
 
 
 def prepare_ordinary_decode(module, target):
-    """Freeze the decode domain before vectorization, packing and attention decomposition."""
-    sm90_pdl = getattr(target, "sm90_pdl_ordinary_decode", False)
-    if sm90_pdl and not module.metadata.get("sm90_pdl_ordinary_decode"):
-        from flagmega.passes.graph.attention.form_sm90_pdl_frontend import form_sm90_pdl_frontend
-        from flagmega.passes.graph.matmul.form_sm90_pdl_backend import form_sm90_pdl_backend
+    """Apply the target's execution-domain policy before vectorization."""
+    policy = getattr(target, "execution_domain_policy", None)
+    return module if policy is None else policy.prepare_ordinary_decode_graph(module)
 
-        module = form_sm90_pdl_frontend(module)
-        module = form_sm90_pdl_backend(module, force=True)
+
+def lower_ordinary_decode(module, *, admit):
+    """Normalize an ordinary decode graph after the target admits its domain."""
     if (module.metadata.get("single_gpu_ordinary_decode")
             and (module.metadata.get("kernel_program_kind") not in (None, "ordinary")
                  or any(node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)
@@ -516,7 +479,7 @@ def prepare_ordinary_decode(module, target):
         metadata = dict(module.metadata)
         metadata.pop("single_gpu_ordinary_decode")
         return replace(module, metadata=metadata)
-    if module.metadata.get("single_gpu_ordinary_decode") or (not sm90_pdl and not _should_use_single_gpu_ordinary_decode(module, target)):
+    if module.metadata.get("single_gpu_ordinary_decode") or not admit(module):
         return module
 
     from flagmega.rules import DataflowRewriter, RewriteResult, RewriteRule
@@ -557,8 +520,6 @@ def prepare_ordinary_decode(module, target):
         for node in module.nodes
     )
     metadata = {**module.metadata, "single_gpu_ordinary_decode": True}
-    if sm90_pdl:
-        metadata["sm90_pdl_ordinary_decode"] = True
     return replace(module, nodes=nodes, metadata=metadata)
 
 
@@ -589,13 +550,13 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         return module
     topology = getattr(getattr(target, "machine", None), "topology", None)
     cost = getattr(target, "distributed_operation_cost_model", None)
-    catalog = getattr(target, "triton_implementation_model", None)
-    if topology is None or cost is None or catalog is None or getattr(target, "codegen_backend", None) not in (None, "triton"):
+    lookup = getattr(target, "implementation_catalog", None)
+    catalog = None if lookup is None else lookup()
+    if topology is None or cost is None or catalog is None:
         return module
     cost_model = cost()
     if cost_model is None:
         return module
-    catalog = catalog() if callable(catalog) else catalog
     row_impls = {op: catalog.find(family) for op, family in _ROW_TASK_FAMILIES.items()}
     task_gemv_impls = catalog.find("dense_matmul", input_kind="logical", supports_task_launch_recipe=True)
     single_owner_argmax = any(impl.contract.get("single_owner") is True and _zero_barrier(impl)

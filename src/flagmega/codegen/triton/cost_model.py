@@ -5,12 +5,13 @@
 from dataclasses import dataclass
 from math import ceil, inf, isfinite, prod, sqrt
 
+from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.ir import Candidate, IRModule, LaunchGeometry, Node, RefType, TensorType, TupleType, local_tensor_type, logical_type
 from flagmega.ir.execution_mesh import effective_execution_mesh
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_of
 from flagmega.ir.tir.microkernel_registry import MicroKernelCostContext
-from flagmega.targets.selection import candidate_requirements
+from flagmega.contracts.requirements import candidate_requirements
 
 
 @dataclass(frozen=True)
@@ -112,7 +113,7 @@ def static_shared_memory_bytes(implementation):
 
 def shared_memory_legal_candidates(target, candidates):
     """Keep oversize choices only when needed for the existing diagnostics."""
-    model = target.triton_implementation_model
+    model = implementation_catalog_for(target)
     limit = getattr(target.capability, "max_shared_memory_bytes", inf)
     legal = tuple(candidate for candidate in candidates
                   if (impl := model.implementation(candidate.id)) is None
@@ -487,7 +488,7 @@ def choose_best_implementation(model, family, available, context):
 
 def choose_best_launch_geometry(module, node, target, base_candidate, candidates):
     """Change the implementation launch only for a material modeled gain."""
-    impl = target.triton_implementation_model.implementation(base_candidate.id)
+    impl = implementation_catalog_for(target).implementation(base_candidate.id)
     if impl is None:
         return "default"
     context = CostContext(module, target, node, (base_candidate,))

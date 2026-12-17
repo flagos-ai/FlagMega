@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Stage boundaries of repeated functions enter ordinary storage/DAG planning."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -42,8 +44,7 @@ def compile_repeated_stages(*, outline=True, packed=False):
                              for stage, parents in enumerate(dependencies))
             return replace(module, metadata={**module.metadata, "kernel_program_partition": programs})
 
-    compiler = Compiler()
-    compiler.target = Target()
+    compiler = compiler_for_target(Target())
     return compiler.compile(reusable_graph(packed=packed)).module
 
 

@@ -14,18 +14,21 @@ from math import prod
 from flagmega.errors import CodegenError
 
 SCHEMA = "flagmega.iq4-q8-native/r003-v2"
+
 GRAPH_SCHEMA = "flagmega.iq4-q8-graph/r003-v2"
+
 PLAN_SHA256 = "eaa88d099e7d4c9cb33b24793abbaa6e1b42159900c032c40b958ffd1d8bebc4"
+
 NUMERICAL_SUBJECT_SHA256 = "2d0483edc3787d3dab325f3665e205bec952216a146937152300d3fc4a26ccb1"
+
 NATIVE_INTERFACE = "K4L32-Q8_1-DP4A/r003-v2"
+
 Q8_ABI = "Q8_1-bytes36-le/v1"
+
 RESIDENCY_ENCODING = {"size_per_thread": [1, 1], "threads_per_warp": [1, 32],
                       "warps_per_cta": [4, 1], "order": [1, 0]}
-FAMILIES = ("q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved")
-VARIANT = "q8_r003_v2"
-JIT_MODULE = "flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels"
-JIT_SOURCE_SHA256 = "5f9dd5a6370273f62d8b4906754b252f634d7e63083912e89ba455d4931885eb"
 
+FAMILIES = ("q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved")
 
 def implementation_parameters(family):
     """Fresh JSON values for the catalog and graph's parameter verifier."""
@@ -41,6 +44,10 @@ def implementation_parameters(family):
                 maxnreg=104 if family == FAMILIES[2] else 96 if family == FAMILIES[3] else 80,
                 enable_static_shared=family != FAMILIES[0], dynamic_shared_bytes=0,
                 ptx_options="--minnctapersm=1")
+
+VARIANT = "q8_r003_v2"
+JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_kernels"
+JIT_SOURCE_SHA256 = "5f9dd5a6370273f62d8b4906754b252f634d7e63083912e89ba455d4931885eb"
 
 
 def _require(ok, message):
@@ -84,19 +91,6 @@ def _bindings(raw, side, formal, count=1):
                  and isinstance(b.get("runtime_argument"), str)
                  and b["runtime_argument"].isidentifier(), f"bad {formal} binding/identity")
     return tuple(buffers)
-
-
-def parameter_alignments(family, attrs):
-    """Graph's TIR materializer applies these kernel-owned ABI requirements."""
-    _require(family in FAMILIES, "unknown alignment family")
-    if family == FAMILIES[0]:
-        _require(attrs.get("source_dtype") in {"bfloat16", "float32"}, "unknown source dtype")
-        return {"value": 2 if attrs["source_dtype"] == "bfloat16" else 4, "result": 4}
-    output = 4 if attrs.get("output_data_type") == "float32" else 2
-    weights = ("gate_weight", "up_weight") if family == FAMILIES[2] else ("weight",)
-    result = {"q8": 4, **{name: 4 for name in weights}, **{name + "_scale": 4 for name in weights}}
-    result.update({"result_0": 2, "result_1": 2} if family == FAMILIES[3] else {"result": output})
-    return result
 
 
 def _results(raw):

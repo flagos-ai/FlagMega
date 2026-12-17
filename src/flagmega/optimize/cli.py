@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from flagmega import lint
 from flagmega.optimize import artifacts as artifacts_mod
 from flagmega.optimize import brief as brief_mod
 from flagmega.optimize import clock, evidence as evidence_mod, figures as figures_mod, gates, hook, jobs, resources
@@ -1536,6 +1537,17 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
         }
         if _sha256_file(manifest) != before:
             raise ArtifactCheckError(f"{manifest} changed during the generalization gate; record the artifact again")
+        architecture = lint.evaluate_lint_gate(lint.find_repo_root())
+        if architecture["ok"] is not True:
+            details = [
+                f"{item['path']}:{item['line']} {item['rule']} ({item['message']})"
+                for item in architecture["findings"][:5]
+            ]
+            summary = "; ".join((architecture["summary"], *details))
+            raise TaskError(f"Architecture gate failed: {summary}")
+        event["architecture"] = {key: architecture[key] for key in ("schema", "ok", "summary")}
+        if _sha256_file(manifest) != before:
+            raise ArtifactCheckError(f"{manifest} changed during the architecture gate; record the artifact again")
     state = state_mod.apply_event(root, event)
     loop_id = state["loop"]["id"]
     data = {
@@ -1564,6 +1576,7 @@ def _record_artifact(root: Path, args: argparse.Namespace) -> tuple[dict[str, An
             f"{detail}; recorded as unverified for loop {loop_id}"
         )
     data["generalization"] = event["generalization"]
+    data["architecture"] = event["architecture"]
     lines = [f"artifact {path} verified (sha256 {before[:12]}) for loop {loop_id}"]
     stage_manifest = stage_ir.find_manifest(jobs.jobs_root(root), before)
     if stage_manifest is not None:

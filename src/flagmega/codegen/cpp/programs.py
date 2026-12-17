@@ -4,10 +4,9 @@
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
-from math import prod
 
 from flagmega.errors import CodegenError
-from .program_abi import PROGRAM_SCHEMA, ArgTag, SCALAR_TAGS, C_TYPES, canonical_json, identity
+from flagmega.abi.cpp_program_abi import PROGRAM_SCHEMA, ArgTag, SCALAR_TAGS, C_TYPES, canonical_json, identity
 
 
 def _events(values):
@@ -50,7 +49,7 @@ def _type_from_binding(binding, root_types, root_names):
 
 def describe_cpp_programs(module, descriptor, describe_entry):
     from .renderer import _argument_types
-    from flagmega.codegen.triton.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.runtime_binding import describe_function_runtime_binding
     from flagmega.ir import verify_buffer_plan
     buffer_plan = verify_buffer_plan(module)
     if descriptor['platform'] != 'nvidia':
@@ -151,7 +150,8 @@ def describe_cpp_programs(module, descriptor, describe_entry):
                 launch_recipe=recipe, scoped_entry_arguments=program.get('scoped_entry_arguments', []),
                 definition_sha256=identity(program), calls=launch['calls'])
             context['native_signature'] = signature
-            entries.append(entry); contexts.append(context)
+            entries.append(entry)
+            contexts.append(context)
         entry_id = symbols[symbol]
         context = contexts[entry_id]
         if any(context['argument_types'][n] != t for n, t in native_types.items()):

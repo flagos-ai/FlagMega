@@ -11,10 +11,16 @@ import hashlib
 import json
 from pathlib import Path
 
-MODE = 'cta-globaltimer-v1'
-MODE_V2 = 'cta-globaltimer-v2'
-MODE_V3 = 'cta-globaltimer-v3'
-MODES = (MODE, MODE_V2, MODE_V3)
+from flagmega.abi.trace_schema import (
+    MODE,
+    MODE_V2,
+    MODE_V3 as MODE_V3,
+    MODES as MODES,
+    validate_cpp_operator_profile_option as _compat_validate_cpp_operator_profile_option,
+)
+
+validate_option = _compat_validate_cpp_operator_profile_option
+
 GRID = 96
 RECORD_BYTES = 32
 EVENTS = 1978
@@ -22,11 +28,6 @@ EVENTS = 1978
 def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
-def validate_option(mode, *, target, codegen_backend='cpp', emit_executable=True):
-    if mode is None:
-        return
-    if mode not in MODES or target != 'nvidia-sm120' or codegen_backend != 'cpp' or not emit_executable:
-        raise ValueError('CPP operator profiling requires a supported mode matching its target and executable C++ output.')
 
 def _uniform(event):
     if event.get('participation_active', 'True') not in ('True', True):
@@ -57,7 +58,9 @@ def _events(events):
 
 def _model_binding_census(render_calls):
     """Bind each model field to its normal typed descriptor and ABI."""
-    rows=[]; calls=set(); seen=set()
+    rows=[]
+    calls=set()
+    seen=set()
     for call in render_calls:
         name=call.get('call')
         if not isinstance(name,str) or not name or name in calls:
@@ -65,11 +68,14 @@ def _model_binding_census(render_calls):
         calls.add(name)
         for role in ('inputs','outputs','workspaces'):
             for argument in call.get(role,()):
-                formal=argument.get('formal'); buffers=argument.get('buffers')
+                formal=argument.get('formal')
+                buffers=argument.get('buffers')
                 if not isinstance(formal,str) or not formal or not isinstance(buffers,list):
                     raise ValueError('Profile model census requires typed argument buffers.')
                 for binding in buffers:
-                    abi=binding.get('abi'); actual=binding.get('actual'); field=binding.get('formal')
+                    abi=binding.get('abi')
+                    actual=binding.get('actual')
+                    field=binding.get('formal')
                     if (not isinstance(actual,str) or not actual or not isinstance(field,str) or not field
                             or not isinstance(abi,dict) or abi.get('schema')!='flagmega.local-buffer-abi/v2'
                             or abi.get('buffer')!=actual
@@ -104,7 +110,10 @@ def configure_descriptor(original, mode):
     functions=result.get('device_functions',[])
     if len(functions)!=2:
         raise ValueError('Profiling v1 requires two nonrecursive consumer containers.')
-    aliases={}; schedules={}; sites=[]; sync_sites=[]
+    aliases={}
+    schedules={}
+    sites=[]
+    sync_sites=[]
     for f in functions:
         schedule=f['schedule']
         if schedule.get('producer_events') or schedule.get('auxiliary_events'):
@@ -116,9 +125,11 @@ def configure_descriptor(original, mode):
         alias='linear' if 'gdn_recurrent' in families else 'attention' if 'paged_attention_partial' in families else None
         if alias is None or alias in aliases.values():
             raise ValueError('Consumer schedule has no unambiguous reviewed namespace.')
-        aliases[f['function']]=alias;schedules[f['function']]=e
+        aliases[f['function']]=alias
+        schedules[f['function']]=e
         f['schedule']['consumer_events']=e
-    main=_events(result['entry_events']);result['entry_events']=main
+    main=_events(result['entry_events'])
+    result['entry_events']=main
     contexts=[('main',result.get('symbol','flagmega_main'),main,1)]+[
         (aliases[f['function']],f['symbol'],schedules[f['function']],48 if aliases[f['function']]=='linear' else 16) for f in functions]
     for alias,enclosing,events,multiplicity in contexts:
@@ -128,18 +139,24 @@ def configure_descriptor(original, mode):
             if event['kind']=='function_call':
                 continue
             if event['kind']=='barrier':
-                event['profile_site_id']=f'sync:{alias}:{sync}';sync+=1
+                event['profile_site_id']=f'sync:{alias}:{sync}'
+                sync+=1
                 sync_sites.append({'site_id':event['profile_site_id'],'scope':event['scope'],
                                    'expected_invocations_per_token':multiplicity})
             else:
-                event['profile_site_id']=f'{alias}:{op}';op+=1
+                event['profile_site_id']=f'{alias}:{op}'
+                op+=1
                 sites.append({'site_id':event['profile_site_id'],'call':event['call'],
                     'enclosing_function':enclosing,'family':event['family'],'variant':event['variant'],
                     'execution_kind':event['execution_kind'],'primary_leaf':True,
                     'expected_invocations_per_token':multiplicity,
                     'contains_internal_waits':event['family'] in {'gdn_recurrent','greedy_sample','update_paged_attention_kv_cache'},
                     'work_activity':'not_measured; CTA executes wrapper even if no active ordinary writer/work'})
-    invocation=[];sync_manifest=[];event_index=0;layer_index=0;kind_indices={'linear':0,'attention':0}
+    invocation=[]
+    sync_manifest=[]
+    event_index=0
+    layer_index=0
+    kind_indices={'linear':0,'attention':0}
     def append(event, path, layer=None, kind_index=None):
         nonlocal event_index
         sync=event['kind']=='barrier'
@@ -147,15 +164,21 @@ def configure_descriptor(original, mode):
              'event_index':event_index,'expected_tag':str(event_index),'CTA_slot_formula':'event_index*96+cta_index',
              'layer_index':layer,'layer_kind_index':kind_index,'parent_scope_id':'entry' if layer is None else f'layer:{layer}',
              'call_path':path+'/'+event['profile_site_id']}
-        if sync:row['scope']=event['scope']
-        (sync_manifest if sync else invocation).append(row);event_index+=1
+        if sync:
+            row['scope']=event['scope']
+        (sync_manifest if sync else invocation).append(row)
+        event_index+=1
     for event in main:
         if event['kind']=='function_call':
             callee=event['callee']
-            if callee not in schedules:raise ValueError('Unbound profile container.')
-            alias=aliases[callee];event['profile_base']=event_index
-            for child in schedules[callee]:append(child,'main/'+event['call'],layer_index,kind_indices[alias])
-            kind_indices[alias]+=1;layer_index+=1
+            if callee not in schedules:
+                raise ValueError('Unbound profile container.')
+            alias=aliases[callee]
+            event['profile_base']=event_index
+            for child in schedules[callee]:
+                append(child,'main/'+event['call'],layer_index,kind_indices[alias])
+            kind_indices[alias]+=1
+            layer_index+=1
         else:
             event['profile_offset']=event_index
             append(event,'main')

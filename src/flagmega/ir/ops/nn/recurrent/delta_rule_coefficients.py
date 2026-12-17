@@ -68,11 +68,6 @@ class DeltaRuleCoefficients(OpDefinition):
         return DistributedType(output, (broadcast, head, broadcast, broadcast), placement)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return delta_rule_coefficients(cls.key.read(arguments), cls.beta.read(arguments), node.attrs["block_size"],
-                                       torch=context.torch)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(tensor_of(node.type)),
                       notes=("rounded-block-triangular-inverse", "no-decay-or-state-update"))

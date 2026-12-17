@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: Apache-2.0
 """Model identifiers shared by checkpoint import and IR metadata consumers."""
 
-DENSE_GDN_MODEL_TYPE = "qwen3_5"
+from flagmega.importer.model_metadata import DENSE_GDN_MODEL_TYPE as DENSE_GDN_MODEL_TYPE

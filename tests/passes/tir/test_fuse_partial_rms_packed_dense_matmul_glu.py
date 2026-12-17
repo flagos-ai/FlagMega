@@ -1,5 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from math import prod
 
@@ -104,8 +106,7 @@ def explicit_target():
 @pytest.fixture(scope='module')
 def compiled_partial():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
+    compiler = compiler_for_target(explicit_target())
     return compiler.compile(fuse_partial_rms_packed_dense_matmul_glu(graph(extra='raw'), partial_group_size=32)).module
 
 
@@ -147,8 +148,7 @@ def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value)
 
 def test_partial_variant_not_offered_to_three_input_glu():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
+    compiler = compiler_for_target(explicit_target())
     proposed = compiler.compile(graph(extra='norm'), stop_after='propose-tir').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_partial_rms' not in {c.id for c in point.candidates}
@@ -158,8 +158,7 @@ def test_sm90_fuses_bf16_rms_with_rounding_before_scale():
     from flagmega.compiler import Compiler
     from flagmega.targets import NvidiaSm90Target
 
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     source = graph(raw_dtype='bfloat16', norm_attrs={'round_before_scale': True})
     fused = compiler.compile(source, stop_after='fuse-distributed-ops').module
     glu = fused.node_map['glu']
@@ -174,8 +173,7 @@ def test_partial_rms_gathers_only_the_normalized_axes():
     from flagmega.compiler import Compiler
     from flagmega.targets import NvidiaSm90Target
 
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     source = graph(raw_dtype='bfloat16', statistics_axes=(1,))
     compiled = compiler.compile(source).module
     call, = [call for call in describe_tir_package(compiled)['render_calls'] if call['family'] == 'dense_matmul_glu']

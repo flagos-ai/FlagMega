@@ -16,11 +16,18 @@ import tempfile
 
 from . import iq4_q8_renderer as accepted
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.abi.residency_contracts import (
+    V2 as V2,
+    four_row_v2_compile_options,
+    V2_MAXNREG as V2_MAXNREG,
+    V2_MIN_CTAS_PER_SM as V2_MIN_CTAS_PER_SM,
+    V2_PTX_OPTIONS as V2_PTX_OPTIONS,
+    V2_STATIC_SHARED_BYTES as V2_STATIC_SHARED_BYTES,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 VARIANT = 'four_rows_native_v1'
-V2 = 'four_rows_native_v2'
 SCHEMA = 'flagmega.iq4-q8-four-rows/v1'
 ABI = 'H003ConsumerPartial-f32-4x4x32/native-four-rows/v1'
 SHAPES = {'in_proj_qkv': ('iq4_q8_projection', 10240, 5120),
@@ -30,10 +37,6 @@ SHAPES = {'in_proj_qkv': ('iq4_q8_projection', 10240, 5120),
           'logits': ('iq4_q8_projection', 248320, 5120)}
 QUALIFICATIONS = {VARIANT: frozenset(SHAPES), V2: frozenset({'mlp_down'})}
 # SM120A offline assembly uses 46–47 registers and zero spill bytes at this cap.
-V2_MAXNREG = 48
-V2_MIN_CTAS_PER_SM = 10
-V2_PTX_OPTIONS = f'--minnctapersm={V2_MIN_CTAS_PER_SM}'
-V2_STATIC_SHARED_BYTES = 2048
 
 
 def qualify(family, n, k):
@@ -46,8 +49,7 @@ def parameters(family):
 
 
 def v2_parameters(family):
-    return {**parameters(family), 'tile_n': 1, 'maxnreg': V2_MAXNREG,
-            'ptx_options': V2_PTX_OPTIONS}
+    return {**parameters(family), **four_row_v2_compile_options(), 'tile_n': 1}
 
 
 def implementation(qualification, *, variant=VARIANT):
@@ -132,7 +134,7 @@ def inline_ptx(n, k, mode, f32, columns=2, *, virtual_cta=False):
     # NVCC emits one load per used pointer; unused Z is legitimately absent.
     for index in range(4):
         body = re.sub(r'ld\.param\.[ub]64\s+(%\w+),\s*\[four_rows_param_' + str(index) + r'\];',
-                      lambda m: 'mov.u64 ' + m[1] + ', $' + str(index + 1) + ';', body)
+                      lambda m, index=index: 'mov.u64 ' + m[1] + ', $' + str(index + 1) + ';', body)
     if virtual_cta:
         body, count = re.subn(r'ld\.param\.[ubs]32\s+(%\w+),\s*\[four_rows_param_4\];',
                               lambda match: f'mov.u32 {match[1]}, $5;', body)

@@ -71,27 +71,6 @@ class GatedDeltaNet(OpDefinition):
         return effect("read_write", "gated_delta_net_state")
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return gated_delta_net(
-            hidden=cls.value.read(arguments),
-            state=cls.state.read(arguments),
-            qkv_weight=cls.qkv_weight.read(arguments),
-            qkv_scale=cls.qkv_scale.read(arguments),
-            z_weight=cls.z_weight.read(arguments),
-            z_scale=cls.z_scale.read(arguments),
-            b_weight=cls.b_weight.read(arguments),
-            a_weight=cls.a_weight.read(arguments),
-            conv_weight=cls.conv_weight.read(arguments),
-            a_log=cls.a_log.read(arguments),
-            dt_bias=cls.dt_bias.read(arguments),
-            norm_weight=cls.norm_weight.read(arguments),
-            output_weight=cls.output_weight.read(arguments),
-            output_scale=cls.output_scale.read(arguments),
-            attrs=node.attrs,
-            torch=context.torch,
-        )
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         return OpCost(flops=None, bytes_read=None, bytes_written=None, notes=("stateful-gdn",))
 

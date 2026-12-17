@@ -289,7 +289,7 @@ def render(data, width=1500):
                 y += 25
             packed, count = tracks(lane["intervals"], window)
             lane_layout.append((lane, y, packed, count))
-            for event, start, end, track in packed:
+            for event, _start, end, track in packed:
                 positions[event["id"]] = (x(end), y + track * ROW + BAR / 2)
             y += max(38, count * ROW + 10)
         plot_top, plot_bottom = lane_layout[0][1], y
@@ -308,7 +308,7 @@ def render(data, width=1500):
             add("line", {"x1": x(tick), "x2": x(tick), "y1": plot_top, "y2": plot_bottom, "class": "grid"})
             text(x(tick), plot_bottom + 14, us(tick), "tick", text_anchor="middle")
         text(width - RIGHT, plot_bottom + 32, "relative time (μs)", text_anchor="end")
-        for lane, ly, packed, count in lane_layout:
+        for lane, ly, packed, _count in lane_layout:
             label = textwrap.shorten(lane["label"], 31, placeholder="…")
             text(MARGIN, ly + 13, label, "lane")
             scope = textwrap.shorten(lane["scope"], 34, placeholder="…")

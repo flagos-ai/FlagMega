@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Selected expert WGMMA agrees with an independent CUDA scaled-GEMM oracle."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -111,8 +113,7 @@ def test_wgmma_expert_projection_matches_cuda(tmp_path, family, rounded, packed)
             **base.preferences,
             family: (identity, *(value for value in base.preferences.get(family, ()) if value != identity)),
         }))
-    compiler = Compiler()
-    compiler.target = target
+    compiler = compiler_for_target(target)
     compiled = compiler.compile(module).module
     artifact = write_artifact(compiled, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     source = (artifact / "generated_kernels.py").read_text()

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Joint costs for private candidate regions realized by ordinary graph rules."""
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import dataclass, replace
 
 from flagmega.ir import Node, get_definition
-from flagmega.rules.ftt.lower_add_norm_stats import lower_add_norm_stats_rule
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ def candidate_fusions(graph):
         for value in set(node.inputs):
             users.setdefault(value, []).append(node.id)
     exported = {value for function in graph.module.functions for value in function.outputs}
-    rule = lower_add_norm_stats_rule()
+    rule = builtin_ftt_rules().lower_add_norm_stats_rule()
     result = []
     for consumer in graph.module.nodes:
         if consumer.op != 'ftt.add_norm_stats':
@@ -90,7 +90,10 @@ def _expert_candidate_fusions(graph, users, exported):
     from flagmega.errors import IRSchemaError
     from flagmega.ir import DistributedType
     from flagmega.ir.op_fusion import has_ops
-    from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp, SparseExpertsDownCombine
+    from flagmega.ir.ops.core import get_definition
+
+    DispatchedExpertsGateUp = get_definition("ftt.dispatched_experts_gate_up")
+    SparseExpertsDownCombine = get_definition("ftt.sparse_experts_down_combine")
     from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum
 
     nodes = graph.module.node_map

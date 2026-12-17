@@ -13,21 +13,15 @@ import json
 from math import prod
 from types import MappingProxyType
 
-from flagmega.codegen.readonly_layout import (
+from flagmega.abi.readonly_layout import (
+    TRITON_READONLY_LAYOUT_SCHEMA as SCHEMA, digest as digest,
+    validate_layout_data as validate_layout_data, validate_layout_section as validate_layout_section,
     READONLY_DEVICE_LAYOUT_SCHEMA, readonly_roots, owner_major_weight_records,
 )
 from flagmega.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
 from flagmega.codegen.triton.templates import module_template_target
 from flagmega.errors import CodegenError
 from flagmega.ir import verify_buffer_plan
-
-
-SCHEMA = "flagmega.triton-readonly-layout/v1"
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
-                                     allow_nan=False).encode()).hexdigest()
 
 
 def _dense_strides(shape, scalar_lanes):
@@ -173,22 +167,6 @@ def finish_layout_data(plan, descriptor_specs):
     return data
 
 
-def validate_layout_data(codegen, *, module_semantic_hash=None):
-    """Check the sealed device-layout/descriptor identity before pool mapping."""
-    from flagmega.errors import ArtifactError
-    data = codegen.get("triton_readonly_layout")
-    if data is None:
-        return
-    if not isinstance(data, Mapping) or data.get("schema") != SCHEMA:
-        raise ArtifactError("Invalid readonly device-layout manifest schema.")
-    payload = {k: v for k, v in data.items() if k not in {"plan_sha256", "file", "file_sha256"}}
-    if (data.get("plan_sha256") != digest(payload)
-            or data.get("descriptor_sha256") != digest(codegen.get("host_tensor_descriptor_specs", ()))
-            or data.get("device_layout") != codegen.get("triton_readonly_device_layout")
-            or module_semantic_hash is not None and data.get("module_semantic_hash") != module_semantic_hash):
-        raise ArtifactError("Readonly layout, canonical module, and tensor descriptors have inconsistent identities.")
-
-
 def write_layout_manifest(destination, codegen):
     data = codegen.get("triton_readonly_layout")
     if data is None:
@@ -199,24 +177,6 @@ def write_layout_manifest(destination, codegen):
     (destination / name).write_text(text, encoding="utf-8")
     data["file"] = name
     data["file_sha256"] = hashlib.sha256(text.encode()).hexdigest()
-
-
-def validate_layout_section(artifact, codegen, sections, module_semantic_hash):
-    from flagmega.artifacts.manifest import resolve_artifact_path
-    from flagmega.errors import ArtifactError
-    data = codegen.get("triton_readonly_layout")
-    section = sections.get("codegen.readonly_layout")
-    if data is None:
-        if section is not None:
-            raise ArtifactError("Readonly layout section has no policy identity.")
-        return
-    validate_layout_data(codegen, module_semantic_hash=module_semantic_hash)
-    if (section is None or section.kind != SCHEMA or section.path != data.get("file")
-            or section.sha256 != data.get("file_sha256")):
-        raise ArtifactError("Readonly device layout does not match its sealed section.")
-    saved = json.loads(resolve_artifact_path(artifact, section.path).read_text(encoding="utf-8"))
-    if saved != {k: v for k, v in data.items() if k not in {"file", "file_sha256"}}:
-        raise ArtifactError("Readonly device layout differs from its sealed section content.")
 
 
 __all__ = ["OwnerMajorWeightView", "ReadonlyDevicePlan", "plan_readonly_layout"]

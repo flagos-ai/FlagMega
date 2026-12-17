@@ -272,6 +272,37 @@ flagmega schedule INPUT [--function NAME] [--json]
 Requires a `bufferized_tir` checkpoint. Prints the physical call schedule and runtime binding
 for the selected function.
 
+## lint
+
+```sh
+flagmega lint [--changed-only] [--pack arch|static|style] [--rule RULE] [--json]
+```
+
+Run from a FlagMega source checkout with the `test` extra installed. By default,
+the command runs all nine rules. Repeat `--pack` or `--rule` to select multiple
+checks. `--changed-only` reports findings on staged, unstaged, and untracked
+paths. Cross-file checks still read the full tree.
+
+| Pack | Rules |
+| --- | --- |
+| `arch` | `arch/layer-dag`, `arch/core-purity`, `arch/plugin-isolation`, `arch/runtime-isolation`, `arch/module-hygiene` |
+| `static` | `static/jinja-ast`, `static/stubs-and-types`, `static/safety` |
+| `style` | `style/ruff` |
+
+The baseline Ruff profile covers all of `src/flagmega/`. The extended profile
+covers `io/`, `contracts/`, `abi/`, `hosting/`, `lint/`, and git-changed
+Python files under `src/flagmega/`. Pre-existing extended-profile diagnostics
+outside the core packages are pinned by path, diagnostic, and source line text.
+New occurrences fail the gate.
+
+The `flagmega.cli/v1` JSON envelope includes the selected rules and findings.
+Each finding has a repository-relative path, line, rule ID, and message.
+Findings set `ok` to `false` and exit with code 1 and error code `lint_error`.
+
+Run `flagmega lint --json` from the build worktree before recording an
+optimization artifact. `flagmega opt loop artifact` checks source lint again
+and records the result as the unwaivable `architecture` gate.
+
 ## flagmega opt
 
 ```sh

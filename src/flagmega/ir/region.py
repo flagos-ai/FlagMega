@@ -40,7 +40,7 @@ def is_region(function):
 
 
 def region_effect(module, region):
-    from flagmega.passes.functions.graph import function_nodes
+    from flagmega.ir.graph_walk import function_nodes
 
     effects = {node.effect for node in function_nodes(module, region) if not node.effect.is_pure}
     return combine_effects(effects)
@@ -58,7 +58,7 @@ def combine_effects(effects):
 
 
 def verify_regions(module):
-    from flagmega.passes.functions.graph import function_nodes
+    from flagmega.ir.graph_walk import function_nodes
 
     for region in module.functions:
         if not is_region(region):
@@ -87,7 +87,7 @@ def region_fingerprint(module, region):
     """Alpha-equivalent bodies have the same structural fingerprint."""
     import hashlib
 
-    from flagmega.passes.functions.graph import function_nodes
+    from flagmega.ir.graph_walk import function_nodes
 
     positions = {value: index for index, value in enumerate(region.parameters)}
     rows = []

@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 import ast
 import os
 import re
@@ -73,11 +75,17 @@ def _imports(file, source=None):
 
 
 def test_reviewed_relocations_import_without_disk_shims():
-    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES
+    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _TRANSITIVE_MODULE_ALIASES
 
     assert len(RELOCATED_MODULE_ALIASES) == len(set(RELOCATED_MODULE_ALIASES.values()))
-    assert sum(name.startswith("flagmega.ir.ops.nn.") for name in RELOCATED_MODULE_ALIASES) == 87
-    for old, new in RELOCATED_MODULE_ALIASES.items():
+    assert sum(name.startswith("flagmega.ir.ops.nn.") for name in RELOCATED_MODULE_ALIASES) == 90
+    assert len(_TRANSITIVE_MODULE_ALIASES) == 82
+    assert sum(name.startswith("flagmega.runtime.triton_kernels.")
+               for name in _TRANSITIVE_MODULE_ALIASES.values()) == 25
+    assert _TRANSITIVE_MODULE_ALIASES.keys().isdisjoint(RELOCATED_MODULE_ALIASES)
+    assert len(set(_TRANSITIVE_MODULE_ALIASES.values())) == len(_TRANSITIVE_MODULE_ALIASES)
+    assert set(_TRANSITIVE_MODULE_ALIASES.values()) <= set(RELOCATED_MODULE_ALIASES.values())
+    for old, new in {**RELOCATED_MODULE_ALIASES, **_TRANSITIVE_MODULE_ALIASES}.items():
         old_path = SOURCE.joinpath(*old.split(".")[1:])
         assert not old_path.with_suffix(".py").exists(), old
         if not new.startswith(old + "."):
@@ -87,6 +95,24 @@ def test_reviewed_relocations_import_without_disk_shims():
         assert legacy is not canonical
         assert legacy.__name__ == legacy.__spec__.name == old
         assert canonical.__name__ == canonical.__spec__.name == new
+
+
+def test_phase_5_catalog_module_aliases_keep_original_exports():
+    portable_model = import_module("flagmega.codegen.triton.catalogs.core")
+    legacy_model = import_module("flagmega.targets.portable_triton_implementations")
+    for name in portable_model.__all__:
+        assert getattr(legacy_model, name) is getattr(portable_model, name)
+
+    portable = import_module("flagmega.codegen.triton.catalogs.portable")
+    legacy_portable = import_module("flagmega.codegen.triton.portable_implementations")
+    assert legacy_portable.__all__ == portable.__all__
+    for name in portable.__all__:
+        assert getattr(legacy_portable, name) is getattr(portable, name)
+
+    gdn = import_module("flagmega.codegen.triton.catalogs.recurrent.gdn")
+    for legacy_name in ("flagmega.targets.nvidia.gdn", "flagmega.targets.nvidia.ops.recurrent.gdn"):
+        legacy = import_module(legacy_name)
+        assert legacy.gdn_sm120_implementations is gdn.gdn_sm120_implementations
 
 
 def test_all_source_modules_are_reachable_through_package_attributes():
@@ -123,6 +149,10 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
     import json
 
     from flagmega.artifacts import materialized_source, write_artifact
+    from flagmega.evaluator.materialization_contract import (
+        MATERIALIZATION_CONTRACT_SCHEMA,
+        current_materialization_contract,
+    )
 
     checkpoint, old, current, _, lineage_pin, prior_manifest_pin = materialized_source_example
     artifact = tmp_path / "historical-contract"
@@ -146,7 +176,8 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
         sys.executable, "-m", "flagmega", "artifact", "verify", str(artifact), "--json",
     ], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert materialized_source.numerical_contract() == _PRE_RELOCATION_NUMERICAL_CONTRACT
+    assert materialized_source.numerical_contract() == current_materialization_contract().to_data()
+    assert materialized_source.numerical_contract()["schema"] == MATERIALIZATION_CONTRACT_SCHEMA
 
 
 def test_relocated_module_names_preserve_callable_package_exports():
@@ -300,9 +331,9 @@ def test_legacy_split_exports_are_available_through_star_import(legacy_name, sym
 
 
 def test_all_split_exports_resolve_to_the_destination_symbol():
-    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _SPLIT_EXPORTS
+    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _SPLIT_EXPORTS, _TRANSITIVE_MODULE_ALIASES
 
-    assert _SPLIT_EXPORTS.keys() <= RELOCATED_MODULE_ALIASES.keys()
+    assert _SPLIT_EXPORTS.keys() <= RELOCATED_MODULE_ALIASES.keys() | _TRANSITIVE_MODULE_ALIASES.keys()
     for legacy_name, exports in _SPLIT_EXPORTS.items():
         legacy = import_module(legacy_name)
         for name, destination in exports.items():
@@ -317,7 +348,11 @@ _JINJA_TAG = re.compile(r"(?P<expression>\{\{.*?\}\})|\{%.*?%\}|\{#.*?#\}", re.D
 
 
 def test_compiler_and_templates_only_import_canonical_relocation_paths():
-    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _SHADOWED_MODULE_RELOCATIONS
+    from flagmega._module_relocations import (
+        RELOCATED_MODULE_ALIASES, _SHADOWED_MODULE_RELOCATIONS, _TRANSITIVE_MODULE_ALIASES,
+    )
+
+    legacy_paths = RELOCATED_MODULE_ALIASES.keys() | _TRANSITIVE_MODULE_ALIASES.keys()
 
     violations = []
     files = list(_live_files_under(SOURCE))
@@ -348,9 +383,9 @@ def test_compiler_and_templates_only_import_canonical_relocation_paths():
                     # A from-import of a facade callable does not import the legacy module.
                     continue
                 # A from-import can resolve to a canonical child of a legacy package.
-                if imported in RELOCATED_MODULE_ALIASES:
+                if imported in legacy_paths:
                     name = imported
-                elif parent in RELOCATED_MODULE_ALIASES and imported not in canonical_modules:
+                elif parent in legacy_paths and imported not in canonical_modules:
                     name = parent
                 else:
                     continue
@@ -609,12 +644,13 @@ def test_op_categorized_directory_taxonomy():
     triton = "codegen/triton"
     dirs = categorized(
         triton,
-        set("""__init__.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
-        module.py.jinja package_plan.py portable_implementations.py programs.py.jinja
+        set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
+        module.py.jinja programs.py.jinja
         registry.py renderer.py selection.py templates.py tir_package.py""".split()),
-        allowed_dirs=set("abi candidates descriptors entrypoints families formats kernels layout microkernels programs renderers".split()),
+        allowed_dirs=set("candidates catalogs descriptors entrypoints families formats kernels layout microkernels programs renderers".split()),
     )
     assert len(dirs) == 11
+    assert not _has_live_files(SOURCE / "codegen/triton/abi")
 
     triton_kernels = f"{triton}/kernels"
     cpp_kernels = "codegen/cpp/templates/kernels"
@@ -632,22 +668,62 @@ def test_op_categorized_directory_taxonomy():
     assert families == KERNEL_FAMILY_CATEGORIES
 
     categorized(f"{triton}/renderers", {"__init__.py", "common.py"})
-    categorized(f"{triton}/candidates", {"__init__.py", "core.py"})
+    categorized(f"{triton}/candidates", {"__init__.py", "core.py", "nvidia_decode.py", "workspaces.py"})
+    catalog_dirs = categorized(f"{triton}/catalogs", {
+        "__init__.py", "core.py", "portable.py", "specification.py",
+        "ascend_model.py", "corex_model.py", "nvidia_models.py", "sm120_model.py",
+    })
+    assert catalog_dirs == {
+        "attention", "distributed", "elementwise", "embedding", "matmul", "moe",
+        "norm", "quantized", "recurrent", "residual", "sampling", "tensor",
+    }
+    for module in (SOURCE / triton / "catalogs").rglob("*.py"):
+        assert len(module.read_text().splitlines()) < 400, module
     categorized(f"{triton}/microkernels", {"__init__.py", "core.py", "materialization.py", "selection.py"})
     categorized("ir/ops/nn", {"__init__.py"})
+    assert not _has_live_files(SOURCE / "ir/ops/ftt")
+    assert not _has_live_files(SOURCE / "rules/ftt")
+    assert contents("dialects") == ({"ftt", "models", "nvidia_sm90", "quantized_hw"}, {"__init__.py"})
+    dialect_ops = {
+        "ftt": """
+            _matmul_promotion _paged_attention_split add_norm_stats gather_reduce_add_norm_apply
+            gather_reduce_norm_apply gather_reduce_qkv_rope_with_cache matmul_norm_stats packed_matmul
+            packed_projection_argmax packed_qkv_cache_front packed_qkv_parallel_linear
+            packed_qkv_parallel_linear_combine paged_attention_combine paged_attention_gated_combine
+            paged_attention_partial paged_attention_split partial_rms_packed_dense_matmul_glu
+            rms_packed_dense_matmul_glu sparse_experts split_k_dense_glu vectorized_add_norm_stats
+            vectorized_cast vectorized_rope
+        """,
+        "models": "packed_qwen3_paged_attention qwen3_paged_attention qwen4_hc_pre",
+        "nvidia_sm90": "dense_projection quantization shared_layout sm90_pdl_backend sm90_pdl_frontend",
+        "quantized_hw": """
+            _legacy_norm_q8_contract add_rms_norm_q8_prepare dual_rms_norm_q8_prepare gdn_fused_q8
+            gdn_programs iq4_q8_common iq4_xs_q8_1_glu
+            iq4_xs_q8_1_interleaved_projection iq4_xs_q8_1_matmul norm_apply_q8_prepare nvfp4
+            norm_q8_symbols norm_q8_types nvfp4_layout nvfp4_packing q6_k_q8_1_prepare q8_1_prepare
+        """,
+    }
+    for dialect, modules in dialect_ops.items():
+        assert contents(f"dialects/{dialect}/ops") == (set(), {"__init__.py", *(f"{name}.py" for name in modules.split())})
     dirs, files = contents("targets/nvidia")
-    assert dirs == {"ops"}
+    assert dirs == {"passes"}
     assert files == {
         "__init__.py", "capability.py", "launch.py", "machine.py", "memory.py",
-        "package.py", "shared_layout.py", "verifier.py", "workspaces.py",
+        "distributed_providers.py", "package.py", "shared_layout.py", "sm120_decode_policy.py", "sm90_pdl_policy.py", "verifier.py", "workspaces.py",
     }
-    categorized("targets/nvidia/ops", {"__init__.py"})
+    assert not _has_live_files(SOURCE / "targets/nvidia/ops")
+    assert contents("targets/nvidia/passes") == (set(), {
+        "__init__.py", "form_sm90_pdl_frontend.py", "form_sm90_pdl_backend.py",
+        "fuse_sm120_gdn_q8.py", "fuse_sm120_gqa_decode.py", "fuse_sm120_norm_q8.py",
+        "insert_iq4_q8_preparation.py", "lower_sm120_nvfp4.py",
+        "sm90_distributed_fusion.py", "split_k_dense_glu.py",
+    })
     categorized("passes/graph", {"__init__.py"})
     _, files = contents("passes")
     assert not {name for name in files if name.startswith(("form_", "fuse_", "routed_bank_"))}
     assert files.isdisjoint({
         "gated_delta_net.py", "insert_iq4_q8_preparation.py", "interleaved_projection.py",
-        "norm_stats.py", "packed_qkv_combine.py",
+        "norm_stats.py", "packed_qkv_combine.py", "lower_sm120_nvfp4.py",
     })
 
 
@@ -784,10 +860,57 @@ def test_functional_and_pattern_match_match_op_definitions():
                     assert definition is functional[(namespace, name.removeprefix(prefix))]
 
 
+def test_loading_dialect_checkpoint_and_binding_late_ops_keeps_ir_isolated(tmp_path):
+    checkpoint = tmp_path / "dialect.py"
+    checkpoint.write_text("""
+from flagmega import ir as fm
+
+FLAGMEGA_IR_VERSION = fm.IR_VERSION
+DIALECT = "high_level"
+STAGE = "imported"
+
+class Graph(fm.Module):
+    def __init__(self):
+        super().__init__(dialect="high_level", stage="imported", entry="main")
+
+    def forward(self):
+        value = self.input("x", fm.tensor_type(fm.vector_type("bfloat16", (2,)), [1, 8]))
+        output = fm.F.ftt.vectorized_cast(value, fm.vector_type("bfloat16", (4,)), -1)
+        self.function("main", (value,), (output,))
+
+MODULE = Graph().build()
+""")
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+
+from flagmega import ir, pattern_match
+from flagmega.ir.ops.core import OpDefinition, op_definition
+
+assert not any(name.startswith("flagmega.dialects.") for name in sys.modules)
+module = ir.load_module(sys.argv[1], expected_stage="imported", expected_dialect="high_level")
+assert module.nodes[-1].op == "ftt.vectorized_cast"
+assert "vectorized_cast" in vars(ir.F.ftt)
+assert "is_vectorized_cast" in vars(pattern_match.F.ftt)
+assert not any(name.startswith((
+    "flagmega.dialects.ftt.rules", "flagmega.passes", "flagmega.targets", "flagmega.codegen",
+)) for name in sys.modules)
+
+@op_definition("example.identity", namespace="example", functional_name="identity")
+class Identity(OpDefinition):
+    pass
+
+assert vars(ir.F.example)["identity"].__func__.__flagmega_op_definition__ is Identity
+assert vars(pattern_match.F.example)["is_identity"].__func__.__flagmega_op_definition__ is Identity
+""", str(checkpoint)], capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_no_nvidia_ptx_in_portable_triton_amd_renders():
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.targets import get_target
-    from flagmega.targets.portable_triton_implementations import portable_triton_implementation_model
+    from flagmega.codegen.triton.catalogs import portable_triton_implementation_model
     from tests.targets.test_amd_gguf_compilation import assert_rdna_source
 
     target = get_target("amd-gfx1100")

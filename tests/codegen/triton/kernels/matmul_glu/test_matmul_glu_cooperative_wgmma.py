@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Complete ordered GLU stages share raw work while retaining BF16 boundaries."""
 
+from tests.compiler_host import compiler_for_target
+
 from copy import deepcopy
 from dataclasses import replace
 from math import ceil, prod
@@ -12,7 +14,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.nvidia.ops.quantized.matmul_glu import matmul_glu_cooperative_implementations
+from flagmega.codegen.triton.catalogs.quantized.matmul_glu import matmul_glu_cooperative_implementations
 from tests.devices import is_nvidia_sm90
 
 IDENTITY = "tir.matmul_glu.cooperative_wgmma"
@@ -110,8 +112,7 @@ def glu_target(cooperative=True, warps=8):
 
 
 def compile_glu(graph, placement=None, cooperative=True, warps=8):
-    compiler = Compiler(CompileOptions(placement=placement))
-    compiler.target = glu_target(cooperative, warps)
+    compiler = compiler_for_target(glu_target(cooperative, warps), CompileOptions(placement=placement))
     module = compiler.compile(graph).module
     assert any(d.dispatch.microkernel.implementation == (IDENTITY if cooperative else "tir.matmul_glu.mma")
                for d in module.kernel_definitions)

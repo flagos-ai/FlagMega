@@ -1,4 +1,6 @@
 # Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: MIT
 """QSA selection over complete groups of raw paged indexer keys."""
 
@@ -12,8 +14,7 @@ from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, pla
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, effect, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, ParameterKind
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
-from flagmega.ir.ops.nn.attention.qwen3_paged_attention import _scalar_int
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.tir.workspace_requirement import (
     WorkspaceRequirement,
@@ -101,37 +102,3 @@ class QsaIndexer(OpDefinition):
         return (WorkspaceRequirement(
             "rank_keys", tensor_type(DType.INT64, (groups,)), memory_space=QSA_RANK_MEMORY_SPACE,
         ),)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        torch = context.torch
-        query, state, layer, norm = arguments
-        ratio = node.attrs["compress_ratio"]
-        budget = node.attrs["token_budget"]
-        length = int(state.slot_mapping[0].item()) + 1
-        complete, tail = divmod(length, ratio)
-        output = torch.full((1, budget + ratio - 1), -1, dtype=torch.int32, device=query.device)
-        if complete * ratio <= budget:
-            output[0, :length] = torch.arange(length, device=query.device, dtype=torch.int32)
-            return output
-
-        keys, _ = state.gather(layer_id=_scalar_int(layer), length=complete * ratio)
-        dim = keys.shape[-1]
-        pooled = keys.reshape(complete, ratio, dim).float().mean(dim=1).to(keys.dtype).float()
-        pooled = (pooled * torch.rsqrt(pooled.square().mean(-1, keepdim=True) + node.attrs["epsilon"])
-                  * (1 + norm.float())).to(keys.dtype)
-        rotary_dim = node.attrs["rotary_dim"]
-        starts = torch.arange(complete, device=query.device) * ratio
-        # Round the inverse frequency once, before applying the position in FP32.
-        exponent = -torch.arange(0, rotary_dim, 2, dtype=torch.float64, device=query.device) / rotary_dim
-        inv = (node.attrs["theta"] ** exponent).float()
-        phase = (starts[:, None] * inv).repeat(1, 2)
-        pooled = RoPE.apply_rotary(pooled, phase.cos(), phase.sin(), rotary_dim, torch)
-        scores = (query[0].float() @ pooled.float().T).relu().sum(dim=0) * dim**-0.5
-        selected = scores.argsort(descending=True, stable=True)[:budget // ratio]
-        if node.attrs.get("selection_order") == "index":
-            selected = selected.sort().values
-        tokens = selected[:, None] * ratio + torch.arange(ratio, device=query.device)[None, :]
-        output[0, :budget] = tokens.flatten()
-        output[0, budget:budget + tail] = torch.arange(length - tail, length, device=query.device)
-        return output

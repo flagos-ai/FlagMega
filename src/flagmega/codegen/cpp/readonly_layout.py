@@ -10,17 +10,28 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.codegen.readonly_layout import (
-    apply_readonly_layout as _apply_readonly_layout,
+from flagmega.abi.readonly_layout import (
+    CPP_READONLY_LAYOUT_SCHEMA as READONLY_LAYOUT_SCHEMA,
+)
+from flagmega.abi.readonly_layout import (
+    apply_cpp_readonly_layout as _compat_apply_cpp_readonly_layout,
+)
+from flagmega.abi.readonly_layout import (
+    apply_readonly_layout as _compat_apply_readonly_layout,
+)
+from flagmega.abi.readonly_layout import (
     readonly_roots as _readonly_roots,
 )
+
+apply_readonly_layout = _compat_apply_cpp_readonly_layout
+_apply_readonly_layout = _compat_apply_readonly_layout
 from flagmega.errors import CodegenError
 from flagmega.ir import (
-    ContiguousSplit, DistributedBufferStorageKind, block_owner_axes,
-    block_owner_count, verify_buffer_plan,
+    ContiguousSplit,
+    DistributedBufferStorageKind,
+    block_owner_axes,
+    verify_buffer_plan,
 )
-
-READONLY_LAYOUT_SCHEMA = "flagmega.cpp-readonly-layout/v1"
 
 
 def select_readonly_layouts(module, descriptor):
@@ -125,8 +136,3 @@ def select_readonly_layouts(module, descriptor):
                     raise CodegenError("A C++ readonly layout has a consumer without its device-address contract.")
     return {"schema": READONLY_LAYOUT_SCHEMA,
             "buffers": sorted(layouts.values(), key=lambda item: item["offset"])}
-
-
-def apply_readonly_layout(pool, contract, module):
-    """Preserve the existing C++ artifact schema over the shared byte proof."""
-    return _apply_readonly_layout(pool, contract, module, schema=READONLY_LAYOUT_SCHEMA)

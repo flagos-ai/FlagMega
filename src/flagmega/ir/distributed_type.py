@@ -735,7 +735,8 @@ def chip_data_type(value: IRType) -> IRType | None:
     memory. Block P/E needs reduction/publication before projection; device
     P/E stays explicit. Vector payloads and chip split granularity are kept.
     """
-    from flagmega.ir.model import DistributedType as Dist, TensorType, TupleType
+    from flagmega.ir.model import DistributedType as Dist
+    from flagmega.ir.model import TupleType
     if isinstance(value, TupleType):
         fields = tuple(chip_data_type(field) for field in value.fields)
         return None if any(field is None for field in fields) else TupleType(fields, value.is_variadic)
@@ -779,7 +780,8 @@ def chip_data_type(value: IRType) -> IRType | None:
 
 def chip_view_error(source: IRType, target: IRType) -> str | None:
     """Prove local-mesh edits preserve chip values or exact partial components."""
-    from flagmega.ir.model import DistributedType as Dist, TensorType
+    from flagmega.ir.model import DistributedType as Dist
+    from flagmega.ir.model import TensorType
     projected_source, projected_target = chip_data_type(source), chip_data_type(target)
     if projected_source is None or projected_target is None:
         return 'Chip view requires resolved block partial/exclusive ownership and expressible chip coordinates.'
@@ -819,7 +821,8 @@ def chip_shared_backing_type(value: DistributedType, placement: Placement) -> Di
     """
     if block_owner_count(value) != 1:
         return None
-    from flagmega.ir.model import DistributedType as Dist, TensorType
+    from flagmega.ir.model import DistributedType as Dist
+    from flagmega.ir.model import TensorType
     projected = chip_data_type(value)
     retained = tuple(i for i, level in enumerate(placement.hierarchy_levels) if level != 'b')
     if isinstance(projected, TensorType):

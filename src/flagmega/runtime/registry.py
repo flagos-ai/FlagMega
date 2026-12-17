@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
 
 from flagmega.errors import ArtifactError
 
@@ -20,6 +20,9 @@ class RuntimePackageSpec:
     kind: str
     target: str
     factory: RuntimeFactory
+    configure_host: bool = False
+    python_source: bool = True
+    supports_specializations: bool = False
 
     def __post_init__(self) -> None:
         if not self.kind or "/" not in self.kind:
@@ -36,8 +39,12 @@ class RuntimePackageRegistry:
     def __init__(self) -> None:
         self._specs: dict[tuple[str, str], RuntimePackageSpec] = {}
 
-    def register(self, kind: str, target: str, factory: RuntimeFactory) -> RuntimePackageSpec:
-        spec = RuntimePackageSpec(str(kind), str(target), factory)
+    def register(
+        self, kind: str, target: str, factory: RuntimeFactory, *,
+        configure_host: bool = False, python_source: bool = True, supports_specializations: bool = False,
+    ) -> RuntimePackageSpec:
+        spec = RuntimePackageSpec(str(kind), str(target), factory,
+                                  configure_host, python_source, supports_specializations)
         key = (spec.kind, spec.target)
         if key in self._specs:
             raise ArtifactError(
@@ -47,16 +54,20 @@ class RuntimePackageRegistry:
 
     def resolve(self, kind: str, target: str) -> RuntimePackageSpec:
         key = (str(kind), str(target))
-        try:
-            return self._specs[key]
-        except KeyError as error:
-            available = [
-                {"kind": spec.kind, "target": spec.target}
-                for spec in sorted(self._specs.values(), key=lambda value: (value.target, value.kind))
-            ]
-            raise ArtifactError(
-                f"Runtime has no adapter for package {kind!r} on target {target!r}; "
-                f"available adapters: {available}.") from error
+        exact = self._specs.get(key)
+        if exact is not None:
+            return exact
+        matches = [spec for spec in self._specs.values()
+                   if spec.kind == key[0] and fnmatchcase(key[1], spec.target)]
+        if matches:
+            specificity = max(len(spec.target.rstrip("*")) for spec in matches)
+            best = [spec for spec in matches if len(spec.target.rstrip("*")) == specificity]
+            if len(best) != 1:
+                raise ArtifactError(f"Ambiguous runtime package adapter for {kind!r} on {target!r}.")
+            return best[0]
+        available = [{"kind": spec.kind, "target": spec.target} for spec in self.specs]
+        raise ArtifactError(
+            f"Runtime has no adapter for package {kind!r} on target {target!r}; available adapters: {available}.")
 
     def create(
         self,

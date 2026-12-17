@@ -2,16 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decode-one FP32 router projection with the materialized product association."""
 
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, logical_type, tensor_type
 from flagmega.ir.ops.core import OpDefinition, input_parameter, op_definition
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.router_layout import INPUT_ALIGNMENT as INPUT_ALIGNMENT
 from flagmega.ir.type_pattern import is_tensor
-
-
-INPUT_ALIGNMENT = 8
 
 
 @op_definition("nn.fp32_router_logits", namespace="nn", functional_name="fp32_router_logits")

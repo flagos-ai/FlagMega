@@ -21,12 +21,6 @@ class Var(OpDefinition):
             raise IRVerificationError("builtin.var requires one non-empty name attribute.", node_id=node.id)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = context.input_value(node)
-        context.validate_value(node, value)
-        return value
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         size = tensor_nbytes(node.type) if hasattr(node.type, "dtype") else None
         return OpCost(bytes_read=size, notes=("caller-input",))

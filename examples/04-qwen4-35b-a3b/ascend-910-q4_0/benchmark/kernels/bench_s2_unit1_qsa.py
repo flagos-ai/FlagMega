@@ -434,7 +434,7 @@ def benchmark(evidence, output, baseline, *, probe=None):
             "src/flagmega/passes/graph/attention/form_dsa_attention.py",
             "src/flagmega/targets/ascend_910.py",
             "src/flagmega/targets/ascend/machine.py",
-            "src/flagmega/targets/nvidia/ops/attention/dsa_paged_attention.py",
+            "src/flagmega/codegen/triton/catalogs/attention/dsa_paged_attention.py",
             "src/flagmega/ir/ops/nn/attention/_head_window.py",
             "src/flagmega/ir/ops/nn/attention/rms_norm_rope.py",
             "src/flagmega/ir/ops/nn/attention/dsa_paged_attention.py",

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed structured recurrence with explicit captures and a closed body."""
 
+from inspect import signature
+
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.model import DType, Effect, TensorType, TupleType, logical_type
 from flagmega.ir.ops.core import (
@@ -19,6 +21,25 @@ from flagmega.ir.type_pattern import is_ir_type
 
 @op_definition("control.for", namespace="control", functional_name="for_loop", display_name="For")
 class ForLoop(OpDefinition):
+    @classmethod
+    def construct_functional(cls, lower, upper, step, *init_args, body, captures=(),
+                             effect_kind=None, effect_resource=None, name=None, metadata=None):
+        """Construct a structured loop without tracing or unrolling its iterations."""
+        from flagmega.ir.region import Region
+
+        if isinstance(body, Region):
+            if effect_kind is None:
+                effect_kind = body.attrs["effect_kind"]
+                effect_resource = body.attrs["effect_resource"]
+            body = body.name
+        return cls.construct(
+            lower, upper, step, *init_args, *captures, callee=body, iter_count=len(init_args),
+            effect_kind=effect_kind or "pure", effect_resource=effect_resource, name=name, metadata=metadata,
+        )
+
+    functional_signature = signature(construct_functional.__func__)
+    functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
+
     supports_broadcast_lifting = False
     lower = input_parameter(is_ir_type(), parameter_kind="attribute")
     upper = input_parameter(is_ir_type(), parameter_kind="attribute")

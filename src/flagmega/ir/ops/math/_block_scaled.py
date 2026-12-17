@@ -5,8 +5,9 @@
 from __future__ import annotations
 
 from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.ir._legacy_launch_recipes import RECIPROCAL_FP8_QUANTIZATION as RECIPROCAL_FP8_QUANTIZATION
+from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.ir.types import DType, VectorType
-from flagmega.ir.ops._compute_profile import compute_profile_supports_target
 
 
 # Q8_1 activations for native IQ4_XS weights: each group of 32 activations is
@@ -31,7 +32,7 @@ def normalize_block_scaled_precision(attrs, opname):
             raise IRSchemaError(f"{opname} q8_1_rne activations keep the native weight dequantization.")
         return {"activation_quantization": Q8_1_RNE}
     if not isinstance(quantization, str) or quantization not in (
-            {"dynamic_fp8", "none", "dynamic_fp8_sm90"} | _GGML_Q8_1_MODES):
+            {"dynamic_fp8", "none", RECIPROCAL_FP8_QUANTIZATION} | _GGML_Q8_1_MODES):
         raise IRSchemaError(f"{opname} has an unsupported activation_quantization.")
     dtype = attrs.get("weight_dequant_dtype")
     if quantization in _GGML_Q8_1_MODES:
@@ -75,8 +76,8 @@ def verify_block_scaled_precision_inputs(value, weight, scale, attrs, opname):
             or scalar_weight != DType.FLOAT8_E4M3FN or scale.dtype != DType.FLOAT32):
         raise IRSchemaError(f"{opname} precision overrides require scalar F16/BF16/F32 activations, "
                             "FP8 E4M3FN weights and FP32 scales.")
-    if attrs.get("activation_quantization") == "dynamic_fp8_sm90" and value.dtype != DType.BFLOAT16:
-        raise IRSchemaError(f"{opname} SM90 reciprocal activation quantization requires BF16 input.")
+    if attrs.get("activation_quantization") == RECIPROCAL_FP8_QUANTIZATION and value.dtype != DType.BFLOAT16:
+        raise IRSchemaError(f"{opname} Reciprocal activation quantization requires BF16 input.")
 
 
 def normalize_glu_activation_quantization(attrs, opname):
@@ -85,22 +86,14 @@ def normalize_glu_activation_quantization(attrs, opname):
         {"activation_quantization": attrs.get("activation_quantization", "dynamic_fp8"),
          "weight_encoding": attrs.get("gate_weight_encoding") or attrs.get("up_weight_encoding")}, opname)
     if result.get("activation_quantization") in ({"none"} | _GGML_Q8_1_MODES):
-        raise IRSchemaError(f"{opname} activation_quantization must be dynamic_fp8 or dynamic_fp8_sm90.")
+        raise IRSchemaError(f"{opname} activation_quantization must be dynamic_fp8 or {RECIPROCAL_FP8_QUANTIZATION}.")
     return result
 
 
-def block_scaled_precision_supports_target(attrs, platform, architecture):
-    if not compute_profile_supports_target(attrs, platform, architecture):
-        return False
-    if attrs.get("activation_quantization") == Q8_1_RNE:
-        # Implemented by RDNA native IQ4_XS templates only.
-        return platform == "amd"
-    return (attrs.get("activation_quantization") != "dynamic_fp8_sm90"
-            or (platform == "nvidia" and architecture == "sm90"))
 
 
 def block_scaled_mma_supports_precision(attrs, value_dtype, *, block_k):
-    if (attrs.get("activation_quantization", "dynamic_fp8") in {"dynamic_fp8", "dynamic_fp8_sm90"}
+    if (attrs.get("activation_quantization", "dynamic_fp8") in {"dynamic_fp8", RECIPROCAL_FP8_QUANTIZATION}
             and attrs.get("weight_dequant_dtype") is None):
         return True
     dtype = attrs.get("weight_dequant_dtype")
@@ -132,9 +125,11 @@ def dynamic_block_quant_dequant(value, *, block_k: int, mode="dynamic_fp8"):
         from flagmega.ir.ops.math._ue8m0_quantization import ue8m0_quantize
         quantized, scale = ue8m0_quantize(grouped)
         return (quantized.float() * scale).reshape(*original_shape[:-1], padded_reduction)[..., :reduction]
-    if mode == "dynamic_fp8_sm90":
-        from flagmega.ir.ops.math._sm90_quantization import sm90_bf16_quantize
-        quantized, scale = sm90_bf16_quantize(grouped.bfloat16() if value.dtype == torch.bfloat16 else grouped)
+    if mode == RECIPROCAL_FP8_QUANTIZATION:
+        from flagmega.ir.ops.core import get_evaluation_helper
+
+        quantize_reciprocal = get_evaluation_helper("reciprocal_fp8_quantize")
+        quantized, scale = quantize_reciprocal(grouped.bfloat16() if value.dtype == torch.bfloat16 else grouped)
         return (quantized.float() * scale).reshape(*original_shape[:-1], padded_reduction)[..., :reduction]
     if mode != "dynamic_fp8":
         raise EvaluationError(f"Unsupported activation quantization mode {mode!r}.")
@@ -245,11 +240,7 @@ def _ggml_q8_1_quantize(value, *, fp32):
 
 
 def _torch():
-    try:
-        import torch
-    except ImportError as error:
-        raise EvaluationError("Block-scaled op evaluation requires PyTorch.") from error
-    return torch
+    return get_evaluation_helper("reference_torch")("Block-scaled op evaluation requires PyTorch.")
 
 
 __all__ = ["Q8_1_RNE", "block_scaled_linear", "dynamic_block_quant_dequant", "q8_1_rne_quant_dequant"]

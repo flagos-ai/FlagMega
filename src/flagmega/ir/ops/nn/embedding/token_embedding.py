@@ -7,8 +7,9 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 from math import prod
 
+from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.ir.ops.core import OpCostFactors, _local_cost_type
-from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
@@ -114,16 +115,6 @@ class Embedding(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return embedding(
-            cls.indices.read(arguments),
-            cls.weight.read(arguments),
-            padding_idx=cls.padding_idx.read(arguments, node.attrs),
-            weight_encoding=node.attrs.get("weight_encoding"), output_lanes=node.attrs.get("output_lanes", ()),
-            output_data_type=node.attrs.get("output_data_type"),
-        )
-
-    @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         output = _local_cost_type(return_type)
         indices_bytes = tensor_nbytes(_local_cost_type(inputs[0].type))
@@ -180,11 +171,7 @@ def embedding(indices, weight, *, padding_idx: int | None = None, weight_encodin
 
 
 def _torch():
-    try:
-        import torch
-    except ImportError as error:
-        raise EvaluationError("Embedding evaluation requires PyTorch.") from error
-    return torch
+    return get_evaluation_helper("reference_torch")("Embedding evaluation requires PyTorch.")
 
 
 __all__ = ["Embedding", "embedding"]

@@ -6,7 +6,6 @@ from functools import lru_cache
 
 
 def _fma(a, b, c):
-    import ctypes
     import numpy as np
 
     a, b, c = np.broadcast_arrays(np.asarray(a, dtype=np.float32),

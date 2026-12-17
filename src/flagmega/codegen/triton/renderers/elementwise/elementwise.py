@@ -412,7 +412,7 @@ def _repack_vector_coordinates(
     output_components: tuple[str, ...],
 ) -> tuple[tuple[str, ...], list[str]]:
     coordinates = list(base_coordinates)
-    from flagmega.ir.ops.ftt.vectorized_cast import cast_vector_axes
+    from flagmega.dialects.ftt.ops.vectorized_cast import cast_vector_axes
     input_axes, output_axes = cast_vector_axes(input_lanes, output_lanes, axes, len(base_coordinates))
     components: list[str] = [""] * len(input_lanes)
     # Pack permits multiple lane groups on the same logical axis. Recover

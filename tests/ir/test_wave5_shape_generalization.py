@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Check structural shape contracts and the derived kernel geometry."""
 
 import re
@@ -28,7 +30,7 @@ from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, ope
 from flagmega.ir.ops.nn.quantized.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
 from flagmega.ir.ops.nn.norm.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.options import CompileOptions
-from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
+from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
 
 
 def nodes(*types):
@@ -94,7 +96,7 @@ def test_sm120_router_large_weight_rows_use_64_bit_offsets():
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from flagmega.codegen.triton.renderers.moe.fp32_router_logits_renderer import router_row_k256
+    from flagmega.runtime.triton_kernels.fp32_router_logits_nvidia import router_row_k256
 
     # At 65,537 experts the last row is 2**31 FP32 elements into the weights.
     source = ASTSource(

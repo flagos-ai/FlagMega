@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from flagmega.ir import Node
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.abi.vectorization import (
     configured_vector_schedule,
     vectorization_contract,
 )

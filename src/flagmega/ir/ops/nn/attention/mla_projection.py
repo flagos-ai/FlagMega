@@ -110,26 +110,6 @@ class MlaProjection(OpDefinition):
         yield from mla_head_distribution_choices(choices, attrs)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        torch = context.torch
-        source_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        x = cls.value.read(arguments).reshape(source_type.shape[0].fixed_value, source_type.shape[1].fixed_value, -1)
-        weight = cls.weight.read(arguments)
-        scale = cls.scale.read(arguments)
-        if scale is not None:
-            expanded = scale.repeat_interleave(node.attrs["weight_block_n"], 0).repeat_interleave(
-                node.attrs["weight_block_k"], 1
-            )
-            weight = (weight.float() * expanded[: weight.shape[0], : weight.shape[1]]).bfloat16()
-        heads = x.shape[1]
-        qk, value_dim = node.attrs["qk_head_dim"], node.attrs["value_head_dim"]
-        weight = weight.reshape(heads, qk + value_dim, -1)
-        selected = weight[:, :qk] if node.attrs["direction"] == "absorb_query" else weight[:, qk:].transpose(1, 2)
-        result = torch.bmm(x.transpose(0, 1).float(), selected.float()).bfloat16().transpose(0, 1).contiguous()
-        lanes = node.attrs["output_lanes"]
-        return result.reshape(*result.shape[:-1], result.shape[-1] // prod(lanes), *lanes) if lanes else result
-
-    @classmethod
     def cost(cls, node):
         result = tensor_of(node.type)
         tokens, heads = (d.fixed_value for d in result.shape[:2])

@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Any
 
 from flagmega.errors import IRVerificationError, StageError
-from flagmega.ir.constant_recipe import ConstantPhase, ConstantRecipe
+from flagmega.ir.constant_recipe import ConstantPhase, ConstantRecipe, constant_phase, require_constants_open
 from flagmega.ir.model import (
     DistributedType,
     IRModule,
@@ -22,23 +22,6 @@ from flagmega.ir.model import (
 )
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.verify import verify_module
-
-
-def constant_phase(module: IRModule) -> ConstantPhase:
-    try:
-        return ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
-    except ValueError as error:
-        raise IRVerificationError(
-            f"Unknown constant phase {module.metadata.get('constant_phase')!r}.", stage=module.stage) from error
-
-
-def require_constants_open(module: IRModule, owner: str) -> None:
-    if constant_phase(module) != ConstantPhase.OPEN:
-        raise StageError(
-            f"{owner} requires constants_open IR; frozen constant recipes are opaque. "
-            "Resume from a checkpoint before FreezeConstantIslands.",
-            stage=module.stage,
-        )
 
 
 @dataclass(frozen=True)

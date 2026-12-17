@@ -6,32 +6,31 @@ from collections.abc import Mapping
 from dataclasses import replace
 
 from flagmega.errors import ArtifactError
+from flagmega.abi.residency_contracts import (
+    MULTIROW_ABI, OCCUPANCY_PTX_OPTIONS as occupancy_ptx_options, SM120_MAX_SHARED_MEMORY_BYTES,
+    V2, V2_MIN_CTAS_PER_SM, V2_STATIC_SHARED_BYTES, four_row_v2_compile_options, occupancy_barrier_abi,
+)
 
 
 def four_row_calls(ir_module):
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_four_rows_renderer import V2
 
     return {call["call"] for call in ir_module.metadata.get("codegen_package_plan", {}).get("calls", ())
             if call.get("variant") == V2}
 
 
-def residency_contract(self, spec, target, grid, contract, v2_calls):
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_four_rows_renderer import (
-        V2_MIN_CTAS_PER_SM, V2_STATIC_SHARED_BYTES, v2_parameters,
-    )
+def residency_contract(module, spec, target, grid, contract, v2_calls):
     declared_occupancy = spec.get("compile_options", {})
     if v2_calls.intersection(spec.get('calls', ())):
-        params = v2_parameters('iq4_q8_projection')
+        params = four_row_v2_compile_options()
         if (target != 'nvidia-sm120' or contract.requires_grid_wide_sync
                 or tuple(grid) != (5120, 1, 1)
                 or any(declared_occupancy.get(key) != params[key]
                        for key in ('num_warps', 'num_ctas', 'maxnreg', 'ptx_options'))):
             raise ArtifactError('Invalid four-row v2 residency contract.')
-        from flagmega.targets.nvidia_sm120 import Sm120Capability
         # The cubin owns the inline PTX allocation, which is absent from
         # Triton's shared-memory metadata. Budget it before prepare.
         contract = replace(contract, resident_blocks_per_sm=V2_MIN_CTAS_PER_SM,
-                           shared_memory_capacity_bytes=Sm120Capability().max_shared_memory_bytes)
+                           shared_memory_capacity_bytes=SM120_MAX_SHARED_MEMORY_BYTES)
         if V2_STATIC_SHARED_BYTES * V2_MIN_CTAS_PER_SM > contract.shared_memory_capacity_bytes:
             raise ArtifactError('Four-row v2 static shared memory exceeds SM capacity.')
     if declared_occupancy.get("ptx_options") == "--minnctapersm=6":
@@ -41,7 +40,7 @@ def residency_contract(self, spec, target, grid, contract, v2_calls):
             if (target != 'nvidia-sm120' or declared_occupancy.get('num_warps') != 4
                     or declared_occupancy.get('num_ctas') != 1
                     or declared_occupancy.get('maxnreg') != 80
-                    or self.ir_module.metadata.get('tokens_per_call') != 4
+                    or module.metadata.get('tokens_per_call') != 4
                     or recipe.get('schema') != 'flagmega.independent-linear-tiles/v1'
                     or recipe.get('tile_size') != 2
                     or recipe.get('work_size') not in (5120, 6144, 10240, 248320)):
@@ -60,7 +59,7 @@ def residency_contract(self, spec, target, grid, contract, v2_calls):
         if not native_four_rows:
             contract = replace(contract, resident_blocks_per_sm=6,
                                registers_per_thread_limit=40,
-                               shared_memory_capacity_bytes=101376)
+                               shared_memory_capacity_bytes=SM120_MAX_SHARED_MEMORY_BYTES)
     return contract
 
 
@@ -77,25 +76,19 @@ def register_limit(spec, contract):
     return contract
 
 
-def apply_program_compile_options(self, spec, target, options):
+def apply_program_compile_options(module, spec, target, options):
     if 'compile_options' in spec:
         declared = spec['compile_options']
         if target.startswith("ascend-"):
-            # Contiguous GDN publishes its pipeline depth in this field.
-            from flagmega.codegen.triton.programs.kernel_programs import ascend_launch_options
+            from flagmega.runtime.hal.ascend import verify_ascend_compile_options
 
-            if not isinstance(declared, Mapping) or set(declared) != {"num_stages"}:
-                raise ArtifactError("Invalid checked Ascend program compile options.")
-            checked = ascend_launch_options(declared, error_type=ArtifactError)
-            if checked["num_stages"] != options.get("num_stages"):
-                raise ArtifactError("Ascend pipeline stages conflict with normal prepare.")
+            verify_ascend_compile_options(declared, options)
             return
         allowed = {'num_warps', 'num_ctas', 'num_stages', 'maxnreg',
                    'enable_fp_fusion', 'enable_static_shared', 'ptx_options'}
         if isinstance(declared, Mapping) and declared.get('cross_layer_registers') is True:
             allowed.add('cross_layer_registers')
         if isinstance(declared, Mapping) and 'consumer_barrier_abi' in declared:
-            from flagmega.codegen.triton.renderers.quantized.iq4_q8_persistent_renderer import MULTIROW_ABI
             recipe = spec.get('launch_recipe', {})
             multirow_abi = (declared['consumer_barrier_abi'] == MULTIROW_ABI
                 and recipe.get('identity') == 'r006_glu_persistent_v1'
@@ -108,10 +101,9 @@ def apply_program_compile_options(self, spec, target, options):
             dynamic_occupancy = False
             if occupancy_staging:
                 from flagmega.ir.launch_recipe import OccupancyStagingRowLaunchRecipe
-                from flagmega.codegen.triton.renderers.quantized.iq4_q8_occupancy_renderer import barrier_abi, PTX_OPTIONS as occupancy_ptx_options
                 occupancy_recipe = OccupancyStagingRowLaunchRecipe.from_data(recipe)
                 dynamic_occupancy = occupancy_recipe.explicit_split
-                expected_barrier_abi = barrier_abi(occupancy_recipe.cta_warps, explicit_split=dynamic_occupancy)
+                expected_barrier_abi = occupancy_barrier_abi(occupancy_recipe.cta_warps, explicit_split=dynamic_occupancy)
                 compile_warps = occupancy_recipe.compile_warps
                 if (target != 'nvidia-sm120' or declared['consumer_barrier_abi'] != expected_barrier_abi
                         or declared.get('maxnreg') != occupancy_recipe.register_budget
@@ -119,7 +111,7 @@ def apply_program_compile_options(self, spec, target, options):
                         or declared.get('num_warps') != compile_warps
                         or declared.get('ptx_options') != occupancy_ptx_options
                         or tuple(spec.get('grid', ())) != (occupancy_recipe.max_ctas, 1, 1)
-                        or self.ir_module.metadata.get('tokens_per_call') != occupancy_recipe.token_rows):
+                        or module.metadata.get('tokens_per_call') != occupancy_recipe.token_rows):
                     raise ArtifactError('R047 occupancy compile/launch recipe mismatch.')
                 options['ptx_options'] = occupancy_ptx_options
             if ((declared['consumer_barrier_abi'] not in ('H003ConsumerPartial-f32-3x32/bar5-count128/v2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v9-continuous-stream', 'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v10-bounded-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v11-bounded-continuous', 'H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v13-q8-work-queue', 'H003ConsumerPartial-f32-3x32/bar3-count128/v8-padding-prefetch', 'H003ConsumerPartial-f32-3x32/bar3-count128/v4-compact-padding', 'H003ConsumerPartial-f32-3x32/bar3-count128/v5-producer64-padding2', 'H003ConsumerPartial-f32-3x32/bar3-count128/v6-dual-independent', 'H003ConsumerPartial-f32-3x32/bar5-count128/v7-named-transport160', 'H003ConsumerPartial-f32-3x32/bar5-count128/v3-persistent-recycle') and not multirow_abi and not occupancy_staging and not native_four_rows)
@@ -142,11 +134,11 @@ def verify_prepared_residency(spec, instance):
         metadata = instance.compiled_kernel.metadata
         if metadata.ptxas_spill_store_bytes or metadata.ptxas_spill_load_bytes:
             raise ArtifactError('R047 occupancy requires zero ptxas spill bytes.')
-        from flagmega.runtime.nvidia_function_config import configure_joint_shared_carveout
+        from flagmega.runtime.hal.nvidia_function_config import configure_joint_shared_carveout
         instance.compiled_kernel._init_handles()
         configure_joint_shared_carveout((instance,), 102400, 102400)
     if declared_occupancy.get("consumer_barrier_abi") == "H003ConsumerPartial-f32-3x32/bar3-count128/v26-global-pf2":
-        from flagmega.runtime.nvidia_function_config import configure_joint_shared_carveout
+        from flagmega.runtime.hal.nvidia_function_config import configure_joint_shared_carveout
         instance.compiled_kernel._init_handles()
         configure_joint_shared_carveout((instance,),32768,102400)
 

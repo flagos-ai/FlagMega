@@ -13,7 +13,8 @@ import numpy as np
 from flagmega.errors import EvaluationError
 
 _FMA=ctypes.CDLL(None).fmaf
-_FMA.argtypes=(ctypes.c_float,ctypes.c_float,ctypes.c_float);_FMA.restype=ctypes.c_float
+_FMA.argtypes=(ctypes.c_float,ctypes.c_float,ctypes.c_float)
+_FMA.restype=ctypes.c_float
 _LUT=np.array([-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113],np.int32)
 
 def _ftz(x):
@@ -23,7 +24,8 @@ def _ftz(x):
 def _rz_add_half(x):
     exact=Fraction(float(x))+Fraction(1,2)
     rounded=np.float32(float(exact))
-    if Fraction(float(rounded))>exact: rounded=np.nextafter(rounded,np.float32(0),dtype=np.float32)
+    if Fraction(float(rounded))>exact:
+        rounded=np.nextafter(rounded,np.float32(0),dtype=np.float32)
     return _ftz(rounded)
 
 def _array(x):
@@ -42,25 +44,37 @@ def evaluate_prepare(node,value,context):
     c=np.array([0x3c010204],np.uint32).view(np.float32)[0]
     for raw,record in zip(groups.reshape(-1,32),out.reshape(-1,36),strict=True):
         z=np.array([_ftz(v) for v in raw],np.float32)
-        if not np.isfinite(z).all(): raise EvaluationError('Q8 finite input domain required.')
-        maximum=np.max(np.abs(z));d=_ftz(np.float32(maximum*c))
-        if maximum==0: continue
-        if reciprocal is None: raise EvaluationError('H003-N-v2 requires explicit pinned rcp.approx.ftz oracle; RN division is not its semantics.')
+        if not np.isfinite(z).all():
+            raise EvaluationError('Q8 finite input domain required.')
+        maximum=np.max(np.abs(z))
+        d=_ftz(np.float32(maximum*c))
+        if maximum==0:
+            continue
+        if reciprocal is None:
+            raise EvaluationError(
+                "H003-N-v2 requires explicit pinned rcp.approx.ftz oracle; RN division is not its semantics."
+            )
         r=np.float32(reciprocal(d))
-        if d<=0 or not np.isfinite(r): raise EvaluationError('Unsupported Q8 reciprocal domain.')
+        if d<=0 or not np.isfinite(r):
+            raise EvaluationError('Unsupported Q8 reciprocal domain.')
         q=[]
         for v in z:
-            quotient=_ftz(np.float32(v*r));rounded=int(_rz_add_half(abs(quotient)))
+            quotient=_ftz(np.float32(v*r))
+            rounded=int(_rz_add_half(abs(quotient)))
             q.append(-rounded if np.signbit(quotient) else rounded)
-        if max(q)>127 or min(q)<-127: raise EvaluationError('Unsupported Q8 rounded payload domain.')
+        if max(q)>127 or min(q)<-127:
+            raise EvaluationError('Unsupported Q8 rounded payload domain.')
         high=_ftz(np.float32(d*np.float32(sum(q))))
         header=np.array([d,high],dtype='<f2')
-        if not np.isfinite(header).all(): raise EvaluationError('Unsupported Q8 half-header domain.')
-        record[:4]=header.view(np.uint8);record[4:]=np.array(q,np.int8).view(np.uint8)
+        if not np.isfinite(header).all():
+            raise EvaluationError('Unsupported Q8 half-header domain.')
+        record[:4]=header.view(np.uint8)
+        record[4:]=np.array(q,np.int8).view(np.uint8)
     return _result(out,context,'uint8')
 
 def _dot(q8,weight,k):
-    q=np.asarray(q8,np.uint8).reshape(-1,36);w=np.asarray(weight,np.uint8).reshape(-1,k//256,136)
+    q=np.asarray(q8,np.uint8).reshape(-1,36)
+    w=np.asarray(weight,np.uint8).reshape(-1,k//256,136)
     values=q[:,4:].copy().view(np.int8).astype(np.int32)
     dq=q[:,:2].copy().view('<f2').reshape(-1).astype(np.float32)
     result=np.zeros(len(w),np.float32)
@@ -69,27 +83,33 @@ def _dot(q8,weight,k):
         for tid in range(128):
             group=tid%8
             for b in range(tid//8,len(blocks),16):
-                block=blocks[b];delta=block[:2].copy().view('<f2')[0]
+                block=blocks[b]
+                delta=block[:2].copy().view('<f2')[0]
                 high=int(block[2])|(int(block[3])<<8)
-                scale=((int(block[4+group//2])>>(4*(group%2)))&15)|(((high>>(2*group))&3)<<4);scale-=32
+                scale=((int(block[4+group//2])>>(4*(group%2)))&15)|(((high>>(2*group))&3)<<4)
+                scale-=32
                 packet=block[8+16*group:24+16*group]
                 decoded=_LUT[np.concatenate((packet&15,packet>>4))]
                 integer=int(np.dot(decoded.astype(np.int64),values[8*b+group].astype(np.int64)))*scale
                 d=np.float32(np.float32(delta)*dq[8*b+group])
                 p[tid]=_FMA(np.float32(integer),d,p[tid])
         p=p.reshape(4,32)
-        for shift in (16,8,4,2,1): p=np.float32(p+p[:,np.arange(32)^shift])
+        for shift in (16,8,4,2,1):
+            p=np.float32(p+p[:,np.arange(32)^shift])
         result[row]=np.float32(np.float32(np.float32(p[0,0]+p[1,0])+p[2,0])+p[3,0])
     return result
 
 def evaluate_consumer(node,arguments,context):
-    a=node.attrs;q=_array(arguments[0]);k=a['logical_k']
+    a=node.attrs
+    q=_array(arguments[0])
+    k=a['logical_k']
     rows=q.shape[0]
     weight=_array(arguments[1])
     gate=np.stack([_dot(records,weight,k) for records in q])
     if node.op=='nn.iq4_xs_q8_1_glu':
         silu=getattr(context,'iq4_q8_silu',None)
-        if silu is None: raise EvaluationError('Q8 GLU requires frozen ex2.approx/div.full SiLU oracle.')
+        if silu is None:
+            raise EvaluationError('Q8 GLU requires frozen ex2.approx/div.full SiLU oracle.')
         up_weight=_array(arguments[3])
         gate=np.stack([np.float32(silu(value)*_dot(records,up_weight,k))
                        for value,records in zip(gate,q,strict=True)])

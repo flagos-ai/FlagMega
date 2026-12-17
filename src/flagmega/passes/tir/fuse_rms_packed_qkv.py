@@ -6,12 +6,14 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, VectorType, boxing_crossing_chip_axes, local_tensor_type, sharded_view_error
-from flagmega.ir.ops.ftt.packed_qkv_parallel_linear import RMSPackedQKVParallelLinear
+from flagmega.ir.ops.core import get_definition
+
+RMSPackedQKVParallelLinear = get_definition("ftt.rms_packed_qkv_parallel_linear")
 from flagmega.passes.constants import ConstantPhase, constant_phase, freeze_constant_islands, thaw_constant_islands
 from flagmega.passes.rewriter import DataflowPass
 from flagmega.passes.tir.norm_consumer import _constant_splat_value
 from flagmega.rules.core import RewriteResult, RewriteRule
-from flagmega.rules.ftt.fuse_gather_reduce_norm_apply import _users
+from flagmega.rules.neutral._utility import _users
 
 
 def fuse_rms_packed_qkv(module, *, local_k_tiles):

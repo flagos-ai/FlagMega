@@ -47,13 +47,13 @@ STRATA_MS = 2.0326
 REJECTIONS = (AssertionError, RuntimeError, TritonError, ValueError)
 FILES = (
     "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/benchmark/kernels/bench_gdn_layer_core_m6.py",
-    "src/flagmega/codegen/triton/renderers/recurrent/gdn_sm120_kernels.py",
-    "src/flagmega/codegen/triton/renderers/recurrent/gdn_fused_q8_metadata.py",
+    "src/flagmega/runtime/triton_kernels/gdn_sm120_kernels.py",
+    "src/flagmega/codegen/triton/candidates/recurrent/gdn_fused_q8.py",
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
     "src/flagmega/codegen/triton/kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
     "src/flagmega/codegen/triton/programs/structured_programs.py",
-    "src/flagmega/ir/ops/nn/recurrent/gdn_fused_q8.py",
-    "src/flagmega/passes/graph/recurrent/fuse_sm120_gdn_q8.py",
+    "src/flagmega/dialects/quantized_hw/ops/gdn_fused_q8.py",
+    "src/flagmega/targets/nvidia/passes/fuse_sm120_gdn_q8.py",
     "src/flagmega/targets/nvidia/workspaces.py",
     "src/flagmega/targets/nvidia_sm120.py",
     "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",

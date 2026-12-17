@@ -13,12 +13,13 @@ from __future__ import annotations
 
 from typing import Protocol
 
+from flagmega.contracts.target import TargetMachine
 from flagmega.ir import IRModule
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.topology import DeviceTopologyProfile
 
 
-class FttTargetMachine(Protocol):
+class FttTargetMachine(TargetMachine, Protocol):
     """Services supplied by one physical target-machine profile."""
 
     name: str

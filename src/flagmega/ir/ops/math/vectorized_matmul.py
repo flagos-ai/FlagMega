@@ -11,13 +11,11 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, split_policy, tensor_of
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.ops.tensors.pack import pack_physical
-from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
 from flagmega.ir.ops.core import _local_cost_type
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
-from flagmega.ir.ops.math.matmul import matmul_value, normalize_output_data_type, normalize_reduction_order, validate_reduction_order
+from flagmega.ir.ops.math.matmul import normalize_output_data_type, normalize_reduction_order, validate_reduction_order
 
 
 @op_definition(
@@ -89,25 +87,6 @@ class VectorizedMatMul(OpDefinition):
                 or rhs.shape[n_axis] != result.shape[1]):
             raise IRSchemaError("VectorizedMatMul requires compatible packed N output ownership.")
         return DistributedType(result, (SBP.broadcast(), n_split or SBP.broadcast()), lhs_type.placement)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        lhs = cls.lhs.read(arguments)
-        rhs = cls.rhs.read(arguments)
-        lhs_type = tensor_of(context.types[cls.lhs.read(node.inputs)])
-        rhs_type = tensor_of(context.types[cls.rhs.read(node.inputs)])
-        if isinstance(lhs_type.dtype, VectorType):
-            lhs = unpack_physical(lhs, lhs_type.rank, lhs_type.dtype.lanes, tuple(node.attrs["lhs_axes"]))
-        if isinstance(rhs_type.dtype, VectorType):
-            rhs = unpack_physical(rhs, rhs_type.rank, rhs_type.dtype.lanes, tuple(node.attrs["rhs_axes"]))
-        if node.attrs["transpose_a"]:
-            lhs = lhs.transpose(-2, -1)
-        if node.attrs["transpose_b"]:
-            rhs = rhs.transpose(-2, -1)
-        result = matmul_value(lhs, rhs, node.attrs.get("output_data_type"), context,
-                              reduction_order=node.attrs.get("reduction_order"))
-        lanes = tuple(node.attrs["output_lanes"])
-        return result if not lanes else pack_physical(result, 2, lanes, tuple(node.attrs["output_axes"]))
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

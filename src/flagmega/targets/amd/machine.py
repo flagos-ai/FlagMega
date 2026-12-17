@@ -20,9 +20,7 @@ from flagmega.ir import IRModule, Placement
 from flagmega.errors import IRVerificationError
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.rules.ftt.decompose_paged_attention import (
-    head_divisible_paged_attention_split_plan,
-)
+from flagmega.dialects.ftt.rules.decompose_paged_attention import head_divisible_paged_attention_split_plan
 from flagmega.targets.amd.capability import (
     AmdCapability,
     Gfx1100Capability,
@@ -42,9 +40,7 @@ from flagmega.passes.auto_distributed.reshard_cost import (
 )
 
 # T0 placeholders — reused from the NVIDIA machine until RDNA policies land.
-from flagmega.targets.portable_triton_implementations import (
-    portable_triton_implementation_model as _placeholder_implementation_model,
-)
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.targets.nvidia.memory import (
     sm90_bufferization_options as _placeholder_bufferization_options,
 )
@@ -159,7 +155,7 @@ class _AmdRdnaMachine:
             if supplied is not None
             else self._implementation_model
             if self._implementation_model is not None
-            else _placeholder_implementation_model()
+            else default_tir_backend().portable_catalog()
         )
 
         def _cap_cooperative_warps(impl):

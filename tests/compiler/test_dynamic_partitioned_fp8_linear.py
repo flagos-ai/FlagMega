@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Independent FP8 tiles retain complete material P/T/N and K128 domains."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from math import prod
 
@@ -77,7 +79,7 @@ def test_rejects_mma_columns_that_promote_native_fp8_to_fp16(dynamic):
             replace(i,
                     parameters={**i.parameters, 'accumulator_layout': 'mma', 'compute_num_warps': 4, 'mma_columns': 8}
                     ) if i.id == 'tir.partitioned_block_scaled_linear.local' else i for i in model.implementations))
-    compiler.target = target
+    compiler = compiler_for_target(target, compiler.options)
     source = dynamic_fp8_projection_graph(tokens=1, n=64, k=1024, parts=1) if dynamic else Graph(
         tokens=1, n=64, k=1024, parts=1).build()
     with pytest.raises(CodegenError, match='native FP8 MMA.*16'):
@@ -96,7 +98,7 @@ def test_activation_layout_selection_survives_normal_fp8_codegen(dynamic, execut
         model, implementations=tuple(
             replace(i, parameters={**i.parameters, 'activation_layout': 'warp', 'compute_num_warps': 4}) if i.id ==
             'tir.partitioned_block_scaled_linear.local' else i for i in model.implementations))
-    compiler.target = target
+    compiler = compiler_for_target(target, compiler.options)
     source = dynamic_fp8_projection_graph(tokens=1, n=64, k=1024, parts=1) if dynamic else Graph(
         tokens=1, n=64, k=1024, parts=1).build()
     source = replace(
@@ -128,7 +130,7 @@ def test_rejects_invalid_activation_or_native_fp8_warp_layout(dynamic, parameter
         model, implementations=tuple(
             replace(i, parameters={**i.parameters, **parameters}) if i.id ==
             'tir.partitioned_block_scaled_linear.local' else i for i in model.implementations))
-    compiler.target = target
+    compiler = compiler_for_target(target, compiler.options)
     source = dynamic_fp8_projection_graph(tokens=1, n=64, k=1024, parts=1) if dynamic else Graph(
         tokens=1, n=64, k=1024, parts=1).build()
     with pytest.raises(CodegenError, match=message):
@@ -181,7 +183,7 @@ def test_gpu_dynamic_fp8_preserves_original_mma_parts_tails_and_graph(tmp_path, 
                     'mma_columns': mma_columns, 'activation_layout': activation_layout, 'tile_n': task_tile_n,
                     'k_blocks_per_mma': k_blocks_per_mma, 'k_group_row_order': k_group_row_order
                 }) if i.id == 'tir.partitioned_block_scaled_linear.local' else i for i in model.implementations))
-    compiler.target = target
+    compiler = compiler_for_target(target, compiler.options)
     dynamic = dynamic_fp8_projection_graph(kind=kind, max_ctas=2 if kind == 'persistent' else None, **options)
     dynamic = replace(
         dynamic, nodes=tuple(

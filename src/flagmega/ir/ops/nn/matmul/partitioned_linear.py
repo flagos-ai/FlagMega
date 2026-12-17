@@ -184,28 +184,6 @@ class PartitionedLinear(OpDefinition):
         return tuple(results)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        x, w = arguments[0].reshape(1, -1).float(), arguments[1].float()
-        parts, span = node.attrs["partitions"], w.shape[1] // node.attrs["partitions"]
-        total = context.torch.zeros((1, w.shape[0]), dtype=context.torch.float32, device=x.device)
-        for part in range(parts):
-            start, end = part * span, (part + 1) * span
-            if node.attrs.get("accumulation_splits", 1) == 1:
-                rounded = (x[:, start:end] @ w[:, start:end].T).bfloat16()
-            else:
-                splits = node.attrs["accumulation_splits"]
-                inner_span = span // splits
-                partial = context.torch.zeros_like(total)
-                for split in range(splits):
-                    lower = start + split * inner_span
-                    upper = lower + inner_span
-                    partial = partial + x[:, lower:upper] @ w[:, lower:upper].T
-                rounded = partial.bfloat16()
-            total = total + rounded.float()
-        kind = tensor_of(node.type)
-        return total.bfloat16().reshape(*(d.fixed_value for d in kind.shape), *getattr(kind.dtype, "lanes", ()))
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("fp32-dot-bf16-parts-fp32-sum-bf16",))
 

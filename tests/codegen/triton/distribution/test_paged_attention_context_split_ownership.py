@@ -66,6 +66,12 @@ class _MeshTarget:
     def distributed_placements(self, module):
         return self._placements
 
+    def run_extension_stage(self, name, module):
+        from flagmega.dialects.ftt.passes.decompose_paged_attention import decompose_paged_attention
+
+        assert name == "decompose-paged-attention"
+        return decompose_paged_attention(module, self)
+
     def verify(self, module):
         return None
 

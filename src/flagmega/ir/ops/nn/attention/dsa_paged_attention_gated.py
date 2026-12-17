@@ -8,9 +8,9 @@ from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, DistributedType
 from flagmega.ir.ops.core import ParameterKind, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.nn.attention._head_window import head_window_type, head_window_view, normalize_head_window
-from flagmega.ir.ops.nn.norm._norm import repack_default_vector, scalar_dtype, unpack_default_vector
+from flagmega.ir.ops.nn.norm._norm import scalar_dtype
 from flagmega.ir.ops.nn.attention.dsa_paged_attention import DsaPagedAttention
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
@@ -63,16 +63,6 @@ class DsaPagedAttentionGated(DsaPagedAttention):
         ):
             raise IRSchemaError("Gated DSA requires matching complete query and gate ownership.")
         return gate
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        attention = DsaPagedAttention.infer_type(
-            tuple(context.module.node_map[value] for value in node.inputs[:4]), node.attrs)
-        attended = DsaPagedAttention.evaluate(node, arguments[:4], context)
-        gate = unpack_default_vector(arguments[4], tensor_of(context.module.node_map[node.inputs[4]].type))
-        gate = head_window_view(gate, node.attrs.get("gate_window"))
-        output = unpack_default_vector(attended, tensor_of(attention)).float() * gate.float().sigmoid()
-        return repack_default_vector(output, tensor_of(node.type))
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

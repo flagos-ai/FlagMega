@@ -10,7 +10,10 @@ from flagmega.ir import DistributedType, VectorType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum
-from flagmega.ir.ops.ftt.sparse_experts import DispatchedExpertsGateUp, SparseExpertsDownCombine
+from flagmega.ir.ops.core import get_definition
+
+DispatchedExpertsGateUp = get_definition("ftt.dispatched_experts_gate_up")
+SparseExpertsDownCombine = get_definition("ftt.sparse_experts_down_combine")
 from flagmega.rules.neutral._utility import make_node
 
 

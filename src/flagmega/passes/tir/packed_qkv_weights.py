@@ -23,18 +23,18 @@ from flagmega.ir import (
     IRModule,
     Node,
     TensorType,
-    get_definition,
     kernel_dispatch_of,
     local_shape,
     logical_type,
 )
 from flagmega.ir.tir import (
-    KernelDispatch,
     PrimFunction,
     PrimParameter,
-    Sequential,
 )
-from flagmega.ir.ops.ftt.packed_qkv_parallel_linear import PackedQKVParallelLinear, RMSPackedQKVParallelLinear
+from flagmega.ir.ops.core import get_definition
+
+PackedQKVParallelLinear = get_definition("ftt.packed_qkv_parallel_linear")
+RMSPackedQKVParallelLinear = get_definition("ftt.rms_packed_qkv_parallel_linear")
 from flagmega.ir.types import VectorType
 from flagmega.passes.constants import (
     ConstantPhase,

@@ -4,14 +4,11 @@
 
 from __future__ import annotations
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import replace
 
 from flagmega.ir import IRModule
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.ftt import (
-    fold_materialized_packed_qkv_parallel_linear_combine_rule,
-    lower_packed_qkv_parallel_linear_combine_rule,
-)
 
 
 def fold_materialized_packed_qkv_parallel_linear_combine(
@@ -43,7 +40,7 @@ def fold_materialized_packed_qkv_parallel_linear_combine(
     )
     result = DataflowPass(
         "FoldMaterializedPackedQKVParallelLinearCombine",
-        (fold_materialized_packed_qkv_parallel_linear_combine_rule(),),
+        (builtin_ftt_rules().fold_materialized_packed_qkv_parallel_linear_combine_rule(),),
     ).run(prepared)
     return result
 
@@ -53,7 +50,7 @@ def lower_packed_qkv_parallel_linear_combine(module: IRModule) -> IRModule:
 
     return DataflowPass(
         "LowerPackedQKVParallelLinearCombine",
-        (lower_packed_qkv_parallel_linear_combine_rule(),),
+        (builtin_ftt_rules().lower_packed_qkv_parallel_linear_combine_rule(),),
     ).run(module)
 
 

@@ -10,7 +10,7 @@ from flagmega.ir.distributed_type import SBP, SBPBroadCast, SBPSplit, scale_spli
 from flagmega.ir.model import DistributedType, DType, TupleType, VectorType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, OpCost, OpCostFactors, input_parameter, attribute_parameter, op_definition, tensor_elements, tensor_nbytes
 from flagmega.ir.ops.math._quantized import matrix_width
-from flagmega.ir.ops.math._block_scaled import normalize_output_lanes, block_scaled_linear
+from flagmega.ir.ops.math._block_scaled import normalize_output_lanes
 from flagmega.ir.type_pattern import is_tensor, has_rank
 
 
@@ -149,16 +149,6 @@ class InterleavedProjection(OpDefinition):
                     except IRSchemaError:
                         continue
         return tuple(results)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        projected = block_scaled_linear(*arguments, block_n=node.attrs["weight_block_n"],
-            block_k=node.attrs["weight_block_k"], weight_encoding=node.attrs["weight_encoding"], activation_quantization=node.attrs.get("activation_quantization", "none"),
-            output_dtype=context.torch.float32 if node.attrs.get("output_data_type") == "float32" else context.torch.bfloat16)
-        heads, width = node.attrs["feature_shape"]
-        projected = projected.reshape(projected.shape[0], heads, 2, width)
-        return tuple(projected[:, :, index, :].contiguous().reshape(projected.shape[0], heads,
-                    width//prod(lanes), *lanes) for index, lanes in enumerate(node.attrs.get("output_lanes", ((), ()))))
 
     @classmethod
     def cost(cls, node):

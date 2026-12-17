@@ -29,6 +29,7 @@ from flagmega.artifacts.source_verification import (
 )
 from flagmega.errors import ArtifactError, IRVerificationError
 from flagmega.ir import DistributedBufferStorageKind, VectorType
+from flagmega.ir.bufferization.contracts import expert_pack_layer_encodings as expert_pack_layer_encodings
 from flagmega.ir.bufferization.memory_pool import EXPERT_BANK_SCHEMA, ExpertBank, I64_MAX, IQ3S_GRID_SHA256
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import BlockCyclicSplit, block_owner_axes, chip_owner_axes
@@ -237,12 +238,6 @@ def _read_expert_pack(path):
     except (OSError, ValueError, TypeError, KeyError, IndexError, IRVerificationError) as error:
         raise ArtifactError(f"Invalid expert bank packing manifest: {error}") from error
     return bank, manifest
-
-
-def expert_pack_layer_encodings(layer_id):
-    """Encodings pinned by the existing C3 expert pack schema."""
-    return ("IQ4_XS" if layer_id == 39 else "IQ3_S",
-            "Q6_K" if layer_id in (34, 38, 39) else "IQ4_XS")
 
 
 def validate_expert_bank_tables(manifest, layer_desc, expert_offsets):

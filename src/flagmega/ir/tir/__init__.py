@@ -31,7 +31,7 @@ from flagmega.ir.tir.buffer_store import BufferStore
 from flagmega.ir.tir.evaluate import Evaluate
 from flagmega.ir.tir.execution_function import ExecutionFunction
 from flagmega.ir.tir.execution import execution_calls_of, execution_items_of, verify_execution_functions
-from flagmega.ir.tir.loop_carry import LoopCarry
+from flagmega.ir.tir.loop_carry import LoopCarry as LoopCarry
 from flagmega.ir.tir.execution_kind import (
     KernelExecutionKind,
     kernel_execution_kind,
@@ -81,10 +81,21 @@ from flagmega.ir.tir.visitor import TIRRewriter, TIRVisitor, estimate_tir_cost, 
 from flagmega.ir.tir.verify import verify_prim_function
 
 
-def make_buffer_plan(module, *, alignment: int = 256, options=None, allocation_session=None) -> BufferPlan:
-    from flagmega.passes.tir.bufferize.planner import plan_buffers
+_BUFFER_PLANNER_HOOK = None
 
-    return plan_buffers(module, alignment=alignment, options=options, allocation_session=allocation_session)
+
+def register_buffer_planner(planner) -> None:
+    global _BUFFER_PLANNER_HOOK
+    _BUFFER_PLANNER_HOOK = planner
+
+
+def make_buffer_plan(module, *, alignment: int = 256, options=None, allocation_session=None) -> BufferPlan:
+    """Compatibility entry point for a registered buffer planner."""
+    if _BUFFER_PLANNER_HOOK is None:
+        raise RuntimeError("Load flagmega.passes.tir.bufferize to register the buffer planner.")
+    return _BUFFER_PLANNER_HOOK(
+        module, alignment=alignment, options=options, allocation_session=allocation_session,
+    )
 
 
 __all__ = [

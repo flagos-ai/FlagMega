@@ -7,6 +7,10 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Protocol
 
+from flagmega.contracts.requirements import (
+    candidate_requirements as candidate_requirements,
+)
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, SelectionPoint, SelectionRecord
 
@@ -104,13 +108,6 @@ class CapabilitySelectionPolicy:
             selection_points=module.selection_points + filtered,
             selections=selections,
         )
-
-
-def candidate_requirements(candidate) -> tuple[str, ...]:
-    value = candidate.facts.get("requires", ())
-    if isinstance(value, str):
-        return (value,)
-    return tuple(str(item) for item in value)
 
 
 __all__ = ["CandidateCapability", "CapabilitySelectionPolicy", "candidate_requirements"]

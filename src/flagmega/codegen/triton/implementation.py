@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -21,92 +22,16 @@ from flagmega.ir.tir.transfer_pipeline_contract import (
     TIRTransferPipelineContract,
 )
 
-ASCEND_BYTE_EMBEDDING_TILE = 8192
-ASCEND_GDN_CORE_ROWS_PER_LINE = 32 // 4
-
-
-def ascend_small_block_tile_n(width: int, base_tile_n: int, vector_cores: int) -> int:
-    """Choose the widest tile that provides work for every vector core."""
-    return max((tile for tile in (base_tile_n, 16, 8, 4, 2, 1)
-                if -(-width // tile) >= vector_cores), default=1)
-
-
-def ascend_wide_proj_geometry(width: int, parameters, vector_cores: int) -> tuple[int, int]:
-    tile = parameters.get("planar_q4_tile_n")
-    if tile is None:
-        tile = ascend_small_block_tile_n(width, parameters["tile_n"], vector_cores)
-    tasks = -(-width // tile)
-    if splits := parameters.get("planar_q4_inline_splits"):
-        # CANN schedules logical vector programs in waves over the AIVs.
-        return tile, tasks * splits
-    if parameters.get("persistent_ascend"):
-        tasks = min(tasks, vector_cores)
-    return tile, tasks
-
-
-def ascend_inline_f16_projection_geometry(n: int, k: int, cores: int) -> tuple[int, int] | None:
-    """Choose a whole-tile AIV schedule for an underfilled FP16-code projection."""
-    tile = 512
-    tiles, tail = divmod(n, tile)
-    groups = k // 32
-    if tail or not 0 < tiles < cores or groups < 64:
-        return None
-    wave_splits, remainder = divmod(cores, tiles)
-    # Fill one balanced wave when it gives each tile at least three AIVs.
-    # Otherwise use short, equal K slices to keep several waves in flight.
-    splits = wave_splits if wave_splits >= 3 and not remainder else groups // 8
-    if tiles * splits < cores or (splits - 1) * (-(-groups // splits)) >= groups:
-        return None
-    return tile, splits
-
-
-def ascend_split_k_vocab_geometry(width: int, k: int, tile: int, cores: int) -> tuple[int, int, int]:
-    """Return the full output tiles, tail tiles and K slices per tail tile."""
-    tiles = width // tile
-    tail = tiles % cores
-    groups = k // 32
-    if not tail:
-        return tiles, 0, 1
-    # Fit the tail in one wave where possible and keep each slice substantial.
-    limit = min(groups, 8, max(1, cores // tail))
-    splits = 1 << (limit.bit_length() - 1)
-    return tiles - tail, tail, splits
-
-
-def ascend_gdn_v_split_geometry(heads: int, value_dim: int, cores: int) -> tuple[int, int, int, int] | None:
-    """Return the split count, base split rows, extra lines, and padded state tile."""
-    from math import lcm
-
-    if not 1 < heads < cores:
-        return None
-    splits = lcm(cores, heads) // heads
-    if not 1 < splits <= 4:
-        return None
-    # AIVs write directly into one FP32 head vector. Split only at 32-byte
-    # boundaries so concurrent stores own separate lines.
-    rows_per_line = ASCEND_GDN_CORE_ROWS_PER_LINE
-    lines = -(-value_dim // rows_per_line)
-    if lines < splits:
-        return None
-    base_lines, extra_lines = divmod(lines, splits)
-    max_rows = (base_lines + bool(extra_lines)) * rows_per_line
-    return splits, base_lines * rows_per_line, extra_lines, 1 << (max_rows - 1).bit_length()
-
-
-def ascend_npu_options(options: Mapping[str, object]) -> dict[str, object]:
-    """Validate the target-owned Cube/Vector compile switches stored in a launch."""
-    if not isinstance(options, Mapping):
-        raise CodegenError("Ascend NPU options must be a mapping.")
-    for name, value in options.items():
-        if name == "set_workspace_multibuffer":
-            valid = type(value) is int and value in (2, 4)
-        elif name in {"enable_hivm_auto_cv_balance", "unit_flag"}:
-            valid = value is None or type(value) is bool
-        else:
-            valid = False
-        if not valid:
-            raise CodegenError(f"Invalid Ascend NPU option {name!r} with value {value!r}.")
-    return dict(options)
+from flagmega.abi.ascend_geometry import (
+    ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
+    ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
+    ascend_small_block_tile_n as ascend_small_block_tile_n,
+    ascend_wide_proj_geometry as ascend_wide_proj_geometry,
+    ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
+    ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
+    ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
+    ascend_npu_options as ascend_npu_options,
+)
 
 
 @dataclass(frozen=True)
@@ -222,7 +147,7 @@ class TritonImplementation:
         if self.facts.get("whole_head_cta") is not True:
             return False
         if self.family == "dsa_paged_attention" and node.op in ("nn.dsa_paged_attention", "nn.dsa_paged_attention_gated"):
-            from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_decode_extents
+            from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_decode_extents
 
             return dsa_decode_extents(node.attrs, tuple(module.node_map[arg].type for arg in node.inputs)) is not None
         if self.family == "rms_norm_rope" and node.op == "nn.rms_norm_rope":
@@ -233,7 +158,7 @@ class TritonImplementation:
         if node.op != "nn.gdn_recurrent_core":
             return False
         if self.facts.get("packed_head_projection") is True:
-            from flagmega.targets.nvidia.ops.recurrent.gdn import matches_sm90_direct_kernel
+            from flagmega.codegen.triton.catalogs.recurrent.gdn import matches_sm90_direct_kernel
 
             return matches_sm90_direct_kernel(node, module, self)
         from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import matches_task_domain
@@ -254,7 +179,7 @@ class TritonImplementation:
         if self.facts.get("internal_grid_barriers") or "grid_sync" in self.requires:
             return None
         if self.family == "sm90_pdl_gemv":
-            from flagmega.targets.nvidia.ops.matmul.sm90_pdl_gemv import plan_sm90_pdl_gemv_task_launch
+            from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import plan_sm90_pdl_gemv_task_launch
 
             return plan_sm90_pdl_gemv_task_launch(
                 self, semantic_attrs=semantic_attrs, resolved_parameters=resolved_parameters,
@@ -345,7 +270,7 @@ class TritonImplementation:
             heads = shape[1].fixed_value
             geometry, kind = (min(heads, params.get("vector_cores", heads)), params["num_warps"]), "rms_norm_rope"
         elif self.family == "dsa_paged_attention" and self.variant == "gqa_split_kv":
-            from flagmega.targets.nvidia.ops.attention.dsa_paged_attention import dsa_decode_geometry
+            from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_decode_geometry
 
             split = dsa_decode_geometry(semantic_attrs, input_types, params, topology)
             if split is None:
@@ -371,7 +296,7 @@ class TritonImplementation:
         elif (getattr(capability, "package_profile", None) == "ascend-c220"
               and self.family in ("elementwise", "concat", "broadcast_to", "slice")
               and "task_mapping" not in resolved_parameters):
-            from flagmega.codegen.triton.abi.vectorization import elementwise_work_size
+            from flagmega.abi.vectorization import elementwise_work_size
 
             tensors = input_types if self.family == "concat" else (result_type,)
             tensors = tuple(local_tensor_type(value) if isinstance(value, DistributedType) else value
@@ -527,11 +452,14 @@ class TritonImplementationModel:
     ids, template variants, tile/pipeline geometry, requirements, and ordering.
     """
 
+    backend_name = "triton"
     implementations: Sequence[TritonImplementation] = field(default_factory=tuple)
     preferences: Mapping[str, Sequence[str]] = field(default_factory=dict)
     name: str = "unspecified"
     use_cost_model: bool = False
     _cost_model_preferences: Mapping[str, Sequence[str]] | None = field(default=None, repr=False, compare=False)
+    iq4_q8_variant: Callable | None = field(default=None, repr=False, compare=False)
+    iq4_q8_projection_shapes: Callable | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -681,6 +609,15 @@ class TritonImplementationModel:
             f"Implementation model {self.name!r} has no default for Triton family "
             f"{family!r}; applicable candidates={available}."
         )
+
+
+def implementation_catalog_for(target):
+    """Resolve the selected Triton catalog while accepting legacy target objects."""
+    resolve = getattr(target, "implementation_catalog", None)
+    model = resolve("triton") if resolve is not None else getattr(target, "triton_implementation_model", None)
+    if model is None:
+        raise CodegenError(f"Target {target.name!r} has no Triton implementation catalog.")
+    return model
 
 
 def _plain(value):

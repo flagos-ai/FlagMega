@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Program completion allows reuse without overlapping forked execution."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from itertools import combinations, permutations
 from types import SimpleNamespace
@@ -51,8 +53,7 @@ def compile_private_frames(*, ordered=True):
                      dict(symbol="second", calls=("call1", ), num_warps=4, depends_on=("first", ) if ordered else ()))
                 })
 
-    compiler = Compiler()
-    compiler.target = Target()
+    compiler = compiler_for_target(Target())
     return compiler.compile(repeated_private_frame_graph()).module
 
 

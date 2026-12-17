@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pure ownership copies own conversion without crossing a reduction."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 import pytest
 from flagmega import ir as fm
@@ -173,8 +175,7 @@ def test_device_copy_conversion_preserves_inputs_guards_and_rounding(mode, tmp_p
 
     try:
         for fused in (False, True):
-            c = Compiler(CompileOptions(placement=mesh))
-            c.target = Target().with_placement(mesh)
+            c = compiler_for_target(Target().with_placement(mesh), CompileOptions(placement=mesh))
             c.target.fused = fused
             m = c.compile(source).module
             assert (not any(k.dispatch.semantic_op in {"tensors.cast", "ftt.vectorized_cast"}

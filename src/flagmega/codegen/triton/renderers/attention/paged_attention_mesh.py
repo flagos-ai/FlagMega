@@ -4,15 +4,11 @@
 
 from itertools import combinations
 
-from flagmega.codegen.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.errors import CodegenError
-from flagmega.ir.execution_mesh import ExecutionMesh
+from flagmega.abi.attention_mesh import ATTENTION_HEADS, ATTENTION_MESH as ATTENTION_MESH, CONTEXT_SHARDS, HEAD_DIM
 
-ATTENTION_HEADS = 16
-CONTEXT_SHARDS = 2
-HEAD_DIM = 256
-ATTENTION_MESH = ExecutionMesh.fixed((CONTEXT_SHARDS, ATTENTION_HEADS), axes=("b0", "block_task"))
 
 _PARTIAL_FIELDS = ("partial_max", "partial_sum", "partial_accumulator")
 

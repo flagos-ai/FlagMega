@@ -41,6 +41,8 @@ class NvidiaSm89Target(PyFttTarget):
         tir_lowering_policy=None,
         microkernel_selection_policy=None,
         triton_implementation_model=None,
+        codegen_backend=None,
+        bufferize_opt_level=None,
     ) -> None:
         self._explicit_placement = options is not None
         machine = NvidiaSm89Machine(
@@ -61,6 +63,8 @@ class NvidiaSm89Target(PyFttTarget):
             tir_lowering_policy=tir_lowering_policy,
             microkernel_selection_policy=microkernel_selection_policy,
             triton_implementation_model=triton_implementation_model,
+            codegen_backend=codegen_backend,
+            bufferize_opt_level=bufferize_opt_level,
         )
 
     def with_placement(self, placement: Placement) -> "NvidiaSm89Target":

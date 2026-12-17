@@ -55,17 +55,6 @@ class TopK(OpDefinition):
         return TupleType((values, indices))
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        axis = int(node.attrs["axis"])
-        # A sorted result also satisfies sorted=False's unspecified ordering.
-        # Stable sort implements ONNX/nncase's lower-index tie rule explicitly;
-        # torch.topk alone does not guarantee it.
-        order = context.torch.argsort(value, dim=axis, descending=node.attrs["largest"], stable=True)
-        indices = order.narrow(axis, 0, node.attrs["k"])
-        return value.gather(axis, indices), indices.to(context.torch_dtype(DType(node.attrs["index_dtype"])))
-
-    @classmethod
     def cost(cls, node):
         sizes = tuple(tensor_nbytes(field) for field in node.type.fields)
         return OpCost(bytes_written=None if any(size is None for size in sizes) else sum(sizes),

@@ -44,11 +44,13 @@ class BufferView(OpDefinition):
     makes editable Python dumps preserve the logical distributed coordinate
     map without retaining a higher-level distributed dialect operation.
     """
+    pattern_type_parameter = "new_type"
+
 
     value = input_parameter(is_ir_type())
     byte_preserving_input_parameters = (value,)
     new_type = attribute_parameter(positional=True)
-    alias_kind = attribute_parameter()
+    alias_kind = attribute_parameter(default="sharded_view", positional=True)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -81,10 +83,6 @@ class BufferView(OpDefinition):
     @classmethod
     def ir_attrs(cls, attrs: Mapping[str, object]) -> Mapping[str, object]:
         return {"alias_kind": cls.alias_kind.read((), attrs)}
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.value.read(arguments)
 
     @classmethod
     def verify(cls, node: Node, module: IRModule) -> None:

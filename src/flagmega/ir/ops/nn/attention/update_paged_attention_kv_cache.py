@@ -6,8 +6,7 @@ from __future__ import annotations
 
 from typing import Mapping, Sequence
 
-from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, effect
 from flagmega.ir.ops.core import (
@@ -20,16 +19,8 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.nn.attention._attention_layout import (
     normalize_attention_layout,
-    to_seq_head_dim,
 )
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionState,
-    paged_attention_state_config_from_type,
-)
-from flagmega.ir.ops.nn.attention.qwen3_paged_attention import _scalar_bool, _scalar_int
-from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
-from flagmega.ir.types import VectorType
 
 
 @op_definition(
@@ -81,38 +72,6 @@ class UpdatePagedAttentionKVCache(OpDefinition):
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:
         return effect("read_write", "paged_attention_kv_cache")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        slots = cls.slots.read(arguments)
-        slots_type = tensor_of(context.types[cls.slots.read(node.inputs)])
-        if isinstance(slots_type.dtype, VectorType):
-            config = paged_attention_state_config_from_type(
-                context.types[cls.state.read(node.inputs)]
-            )
-            if slots_type.dtype.lanes != (config.lanes,):
-                raise EvaluationError(
-                    "UpdatePagedAttentionKVCache slot vector lanes do not match "
-                    "the configured cache."
-                )
-            slots = unpack_physical(
-                slots,
-                slots_type.rank,
-                slots_type.dtype.lanes,
-                (tuple(node.attrs["layout"]).index("dim"),),
-            )
-        slots = to_seq_head_dim(slots, tuple(node.attrs["layout"]))
-        state = cls.state.read(arguments)
-        if not isinstance(state, PagedAttentionState):
-            raise EvaluationError(
-                "UpdatePagedAttentionKVCache state must evaluate to PagedAttentionState.")
-        state.update(
-            slots,
-            cache_kind=str(node.attrs["cache_kind"]),
-            layer_id=_scalar_int(cls.layer_id.read(arguments)),
-            advance_sequence=_scalar_bool(cls.advance_sequence.read(arguments)),
-        )
-        return state
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

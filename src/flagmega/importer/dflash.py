@@ -34,7 +34,8 @@ class DFlashImporter:
                            p+'attn_q_norm.weight': (dim,), p+'attn_k_norm.weight': (dim,),
                            p+'ffn_norm.weight': (h,), p+'ffn_gate.weight': (f,h),
                            p+'ffn_up.weight': (f,h), p+'ffn_down.weight': (h,f)})
-            if p+'attn_v.weight' in c.keys: shapes[p+'attn_v.weight']=(kv*dim,h)
+            if p+'attn_v.weight' in c.keys:
+                shapes[p+'attn_v.weight']=(kv*dim,h)
         selector = 'selector_hidden.weight' in c.keys
         if selector:
             if any(d[k] <= 0 for k in ('block_size','conv_kernel_size','conv_group_size','selector_rank','selector_top_k')):

@@ -70,7 +70,7 @@ def test_cooperative_warp_cap_applies_to_a_supplied_implementation_model():
     kernels blow the RDNA register budget (~127K regs vs 65536) and deadlock the
     grid barrier."""
     from flagmega.targets.amd.machine import AmdGfx1100Machine
-    from flagmega.targets.portable_triton_implementations import (
+    from flagmega.codegen.triton.catalogs.core import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -102,7 +102,7 @@ def test_amd_target_resolves_a_capped_model_from_a_supplied_one(target_cls_name)
     from flagmega.targets.amd.machine import AmdGfx1100Machine
     from flagmega.targets.amd_gfx1100 import AmdGfx1100Target
     from flagmega.targets.amd_gfx1201 import AmdGfx1201Target
-    from flagmega.targets.portable_triton_implementations import (
+    from flagmega.codegen.triton.catalogs.core import (
         portable_triton_implementation_model, )
 
     cap = AmdGfx1100Machine._COOPERATIVE_MAX_WARPS
@@ -123,7 +123,7 @@ def _model_with_injected_impl():
     can tell whether a directly-supplied model is preserved and/or capped."""
     from dataclasses import replace
 
-    from flagmega.targets.portable_triton_implementations import (
+    from flagmega.codegen.triton.catalogs.core import (
         portable_triton_implementation_model, )
 
     model = portable_triton_implementation_model()

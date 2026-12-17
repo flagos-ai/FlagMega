@@ -42,11 +42,5 @@ class RotaryCacheTable(OpDefinition):
         return tensor_type(attrs["output_dtype"], (attrs["positions"], 2, 2 * len(attrs["inverse_frequencies"])))
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        from flagmega.evaluator.nvidia_rotary_cache import rotary_table
-        return rotary_table(node.attrs["positions"], node.attrs["inverse_frequencies"],
-                            node.attrs["attention_scaling"], node.attrs["output_dtype"])
-
-    @classmethod
     def cost(cls, node):
         return OpCost(notes=("precomputed-rotary-cache",))

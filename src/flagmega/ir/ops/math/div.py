@@ -27,9 +27,5 @@ class Div(SameTypePointwiseOp):
         return lhs
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.lhs.read(arguments) / cls.rhs.read(arguments)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("elementwise-divide", ))

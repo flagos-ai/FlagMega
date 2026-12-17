@@ -248,18 +248,20 @@ def _public_fixture(fixture, monkeypatch):
     model._materialize_tensor_descriptors = lambda args: ()
     model._mark_prepared = lambda: None
     factory = lambda *args: model
-    monkeypatch.setattr(loader, 'load_artifact', lambda *args, **kwargs: (manifest, None))
-    monkeypatch.setattr(loader, 'create_tir_runtime', factory)
-    monkeypatch.setattr(loader.package_registry, 'resolve', lambda *args: SimpleNamespace(factory=factory))
+    monkeypatch.setattr(loader, 'load_artifact', lambda *args, **kwargs: (manifest, None, None))
+    monkeypatch.setattr(loader.package_registry, 'resolve', lambda *args: SimpleNamespace(factory=factory, configure_host=False, python_source=True, supports_specializations=True))
     monkeypatch.setattr(loader, '_import_source', lambda *args: SimpleNamespace(entry=kernel))
-    monkeypatch.setattr(runtime, '_requires_grid_wide_sync', lambda ir: False)
-    monkeypatch.setattr(runtime, '_resource_contract', lambda *args, **kwargs: ResourceContract(4, 1))
-    monkeypatch.setattr(runtime, 'compilation_options', lambda *args, **kwargs: {'num_warps': 4})
+    from contextlib import nullcontext
+    model.hal = SimpleNamespace(
+        build_resource_contract=lambda *args, **kwargs: ResourceContract(4, 1),
+        compilation_options=lambda *args, **kwargs: {"num_warps": 4},
+        compilation_knobs=lambda *args: nullcontext(),
+    )
     return loader, model
 
 
 def test_public_runtime_load_and_program_projection_use_frozen_route(fixture, monkeypatch):
-    from flagmega.runtime import module as runtime
+    from flagmega.runtime.backends import triton_runtime as runtime
     root, manifest, data, kernel = fixture
     loader, model = _public_fixture(fixture, monkeypatch)
     monkeypatch.setattr(runtime, 'prepare_jit_kernel', lambda *args, **kwargs: pytest.fail('selected path called JIT'))
@@ -292,7 +294,7 @@ def test_unsupported_package_or_program_sequence_rejects_before_factory(fixture,
     if change == 'schema': manifest['codegen']['kernel_program_schema'] = 'flagmega.kernel-programs/v4-functions'
     data['artifact_identity'] = _write(root / 'artifact.json', manifest)
     data['compiler_provenance']['evidence_refs'] = [data['artifact_identity']]
-    monkeypatch.setattr(loader, 'load_artifact', lambda *args, **kwargs: (manifest, None))
+    monkeypatch.setattr(loader, 'load_artifact', lambda *args, **kwargs: (manifest, None, None))
     monkeypatch.setattr(loader.package_registry, 'resolve', lambda *args: pytest.fail('adapter factory reached'))
     with pytest.raises(ArtifactError, match='unsupported artifact/package/program'):
         loader.load(root, device='cuda:0', frozen_native=_bundle(data))

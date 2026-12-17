@@ -111,7 +111,7 @@ def _disjoint_cliques(lifetimes, pairs, granularity):
                     bit = bits & -bits
                     choices.append(bit.bit_length() - 1)
                     bits ^= bit
-                def score(index):
+                def score(index, remaining=remaining, degree_first=degree_first):
                     degree = (adjacency[index] & remaining).bit_count()
                     return ((degree, weights[index], -index) if degree_first
                             else (weights[index], degree, -index))

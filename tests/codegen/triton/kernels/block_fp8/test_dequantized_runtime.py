@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Actual kernels preserve activation values and round decoded weights first."""
 
+from tests.compiler_host import compiler_for_target
+
 import json
 from dataclasses import replace
 from math import prod
@@ -30,7 +32,7 @@ def _artifact(tmp_path, module, variant, *, options=None, checkpoint=None, dequa
             base, implementations=tuple(
                 replace(value, parameters={**value.parameters, "dequant_mma_splits": dequant_mma_splits}) if value.id ==
                 "tir.block_fp8.mma" else value for value in base.implementations))
-        compiler.target = NvidiaSm90Target(triton_implementation_model=catalog)
+        compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
     proposed = compiler.compile(module, stop_after="propose-tir").module
     assert not any(node.op == "tensors.pack" for node in proposed.nodes)
     choices = [(point.id, variant) for point in proposed.selection_points if any(candidate.id == variant

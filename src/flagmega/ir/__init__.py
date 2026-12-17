@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public FlagMega IR construction and serialization API."""
 
-from flagmega.ir.builder import ConstantModule, IRBuilder, Module
+from flagmega.ir.builder import ConstantModule, IRBuilder, Module, make_node
 from flagmega.ir.fusion import Fusion, fusion
 from flagmega.ir.execution_mesh import (
     ExecutionMesh,
@@ -326,6 +326,7 @@ __all__ = [
     "F",
     "T",
     "IRBuilder",
+    "make_node",
     "IRModule",
     "IRType",
     "IRVisitor",
@@ -530,8 +531,7 @@ def dimension_from_data(data):
     return _Dimension.from_data(data)
 
 
-__all__ = [
-    *__all__,
+__all__ += [
     "BoolConst",
     "DimCompare",
     "LogicalExpr",

@@ -79,12 +79,6 @@ class BufferSubspan(OpDefinition):
         return result
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        slices = tuple(slice(start, start + size) for start, size in zip(node.attrs["offsets"], node.attrs["shape"]))
-        return value[slices]
-
-    @classmethod
     def cost(cls, node):
         return OpCost(notes=("zero-copy-contiguous-subspan",))
 

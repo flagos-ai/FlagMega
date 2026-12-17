@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.model import DType, DistributedType, IRType, Node, NoneType, SBP, TensorType, TupleType, tensor_type
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, require_host_reference
+from flagmega.ir.ops._compute_profile import normalize_compute_profile
 from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.core import (
     OpCost,
@@ -159,28 +159,6 @@ class QKVParallelLinear(OpDefinition):
                 raise IRSchemaError("Native QKVParallelLinear requires a common complete broadcast placement.")
             outputs = tuple(DistributedType(output, (SBP.broadcast(),) * 2, input_types[0].placement) for output in outputs)
         return TupleType(outputs)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        require_host_reference(node, key="native_compute_profile", default="f32")
-        output_dtype = context.torch_dtype(DType(node.attrs["output_data_type"]))
-        return tuple(
-            _project(
-                cls.input.read(arguments),
-                weight.read(arguments),
-                bias.read(arguments),
-                input_scale.read(arguments),
-                weight_scale.read(arguments),
-                output_dtype=output_dtype,
-                torch=context.torch,
-            )
-            for weight, bias, input_scale, weight_scale in zip(
-                (cls.q_weight, cls.k_weight, cls.v_weight),
-                (cls.q_bias, cls.k_bias, cls.v_bias),
-                (cls.q_input_scale, cls.k_input_scale, cls.v_input_scale),
-                (cls.q_weight_scale, cls.k_weight_scale, cls.v_weight_scale),
-            )
-        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

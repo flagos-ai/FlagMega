@@ -30,10 +30,6 @@ class EncodeU8AsF16(OpDefinition):
         return replace(source, tensor=result) if isinstance(source, DistributedType) else result
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return cls.value.read(arguments).to(context.torch_dtype(DType.FLOAT16)).add_(256)
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         np = context.numpy
         encoded = cls.value.read(arguments).astype(np.uint16)

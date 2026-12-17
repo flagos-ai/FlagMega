@@ -113,7 +113,8 @@ class TransportRowLaunchRecipe(TaskLaunchRecipe):
     @classmethod
     def from_data(cls,data):
         value=cls(data['work_size'],data['tile_size'],data['program_kind'],data['max_ctas'],data['ctas_per_sm'],data['capacity'],data['whole_row'])
-        if dict(data)!=value.to_data():raise IRSchemaError('transport mapping keys')
+        if dict(data)!=value.to_data():
+            raise IRSchemaError('transport mapping keys')
         return value
 
 
@@ -245,6 +246,10 @@ LEGACY_LAUNCH_RECIPES = {
 }
 
 
+# Retired checkpoint metadata for the legacy native launch model.
+RETIRED_NATIVE_MODEL_REQUEST = "r004_native_model_request"
+
+
 # Compatibility source paths that still carry experiment identifiers.
 LEGACY_EXPERIMENT_SOURCE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_glu/_r047_accumulate_pair.py.jinja",
@@ -265,3 +270,7 @@ LEGACY_EXPERIMENT_SOURCE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
 })
+
+
+# This spelling is part of already published quantization checkpoints.
+RECIPROCAL_FP8_QUANTIZATION = "dynamic_fp8_sm90"

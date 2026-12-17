@@ -1,5 +1,5 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
-from flagmega.codegen.triton.renderers.norm.norm_q8_sm120 import norm_apply_q8_sm120 as _norm_apply_q8
+from flagmega.runtime.triton_kernels.norm_q8_sm120 import norm_apply_q8_sm120 as _norm_apply_q8
 
 {% for call in render_calls if call.family == "norm_apply_q8" and call.variant == "sm120_fused" %}
 @triton.jit

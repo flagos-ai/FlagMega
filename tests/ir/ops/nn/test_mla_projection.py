@@ -123,7 +123,7 @@ def test_candidate_rejects_unimplemented_device_contracts(tokens, backend, messa
     from flagmega.errors import CodegenError
     from flagmega.targets import NvidiaSm90Target
     from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
-    from flagmega.targets.nvidia.ops.attention.mla import NvidiaMlaProjectionSemanticTIRCandidateProvider
+    from flagmega.codegen.triton.catalogs.attention.mla import NvidiaMlaProjectionSemanticTIRCandidateProvider
 
     source = graph(tokens=tokens)
     target = NvidiaSm90Target() if backend == "nvidia" else IluvatarBiV150Target()

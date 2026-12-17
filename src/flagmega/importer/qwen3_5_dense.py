@@ -11,12 +11,12 @@ from flagmega.errors import ImporterError
 from flagmega.importer.checkpoint import checkpoint_from_path
 from flagmega.importer.qwen3_5 import Qwen35Layer0Importer, Qwen35LayerConfig, _positive_int
 from flagmega.importer.source import attach_import_source_locations
+from flagmega.ir.decode_geometry import has_ordinary_decode_geometry
 from flagmega.ir import DType, F, Module, TupleType, VectorType, dim, effect, tensor_type, verify_module
-from flagmega.ir.decode_contract import supports_sm120_ordinary_decode
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
-from flagmega.model_metadata import DENSE_GDN_MODEL_TYPE
-from flagmega.passes.shape_bucket import DECLARATION_SCHEMA
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.importer.model_metadata import DENSE_GDN_MODEL_TYPE
+from flagmega.ir.shape_bucket_schema import DECLARATION_SCHEMA
 
 
 def token_extent(num_tokens):
@@ -491,3 +491,8 @@ class Qwen35DenseImporter:
         graph = Graph(dialect='high_level', stage='imported', entry='main', metadata=metadata).build()
         return verify_module(
             attach_import_source_locations(graph, architecture=metadata['architecture'], revision=self.revision))
+
+
+def supports_sm120_ordinary_decode(metadata):
+    """Compatibility helper for ordinary decode geometry checks."""
+    return has_ordinary_decode_geometry(metadata, token_counts=range(1, 7), hidden_multiple=256)

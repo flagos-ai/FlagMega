@@ -104,11 +104,6 @@ class _RoutedStage(OpDefinition):
         result = tensor_type(cls.result_dtype, cls.result_shape(*shapes, **attrs))
         return broadcast_ir_type(result, placement) if placement is not None else result
 
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        from flagmega.evaluator.routed_experts import evaluate
-        return evaluate(node, arguments, context)
-
 
 def _read():
     return input_parameter(is_tensor(), memory_effect=MemoryEffect.CHIP_READ)

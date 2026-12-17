@@ -6,9 +6,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes, reachable_functions
 
 
 def remove_unused_functions(module: IRModule) -> IRModule:
@@ -25,40 +24,7 @@ def remove_unused_functions(module: IRModule) -> IRModule:
     ownership rules.
     """
 
-    function_map = module.function_map
-    if module.entry not in function_map:
-        raise IRVerificationError(
-            f"Entry function @{module.entry} is not defined.", stage=module.stage
-        )
-
-    reachable_functions: set[str] = set()
-    pending = [module.entry]
-    while pending:
-        function_name = pending.pop()
-        if function_name in reachable_functions:
-            continue
-        function = function_map[function_name]
-        reachable_functions.add(function_name)
-        for node in function_nodes(module, function):
-            if node.op not in {"builtin.call", "tir.call", "control.for"}:
-                continue
-            callee = str(node.attrs.get("callee", ""))
-            if callee in module.kernel_callable_map:
-                continue
-            if callee not in function_map:
-                raise IRVerificationError(
-                    f"Call {node.id!r} in @{function.name} references unknown "
-                    f"graph function @{callee}.",
-                    stage=module.stage,
-                    node_id=node.id,
-                )
-            pending.append(callee)
-
-    functions = tuple(
-        function
-        for function in module.functions
-        if function.name in reachable_functions
-    )
+    functions = reachable_functions(module)
     live_nodes = {
         node.id
         for function in functions

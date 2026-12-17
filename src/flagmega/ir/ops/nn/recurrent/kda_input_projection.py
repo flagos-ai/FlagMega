@@ -181,18 +181,6 @@ class KdaInputProjection(OpDefinition):
                       for i, t in enumerate(logical_input_types)),)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments).reshape(1, -1).float()
-        results = []
-        for weight, field, lanes in zip(arguments[1:], node.type.fields, node.attrs.get("output_lanes", _NO_LANES), strict=True):
-            # The evaluator's FP32 projection keeps the sole BF16 boundary at
-            # the result. Packed types reshape that already rounded result.
-            result = (value @ weight.reshape(-1, value.shape[-1]).float().T).bfloat16()
-            shape = tuple(dim.fixed_value for dim in tensor_of(field).shape)
-            results.append(result.reshape(*shape, *lanes))
-        return tuple(results)
-
-    @classmethod
     def cost(cls, node):
         fields = tuple(tensor_of(field) for field in node.type.fields)
         outputs = sum(prod(dim.fixed_value for dim in t.shape) * getattr(t.dtype, "lane_count", 1) for t in fields)

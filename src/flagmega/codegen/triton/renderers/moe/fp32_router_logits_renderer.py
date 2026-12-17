@@ -7,14 +7,6 @@ from flagmega.errors import CodegenError
 from flagmega.ir.ops.nn.moe.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
 
 
-def __getattr__(name):
-    if name == "router_row_k256":
-        from flagmega.codegen.triton.renderers.moe.fp32_router_logits_nvidia import router_row_k256
-
-        return router_row_k256
-    raise AttributeError(name)
-
-
 def _bind_group(values, specs):
     if tuple(value["formal"] for value in values) != tuple(name for name, _, _ in specs):
         raise CodegenError("FP32 router logits require the ordered native formals.")

@@ -55,7 +55,8 @@ def test_demanded_combine_relation_is_costed_once_per_context(monkeypatch):
         counted[candidate.return_type, candidate.input_types] += 1
         return original(context, candidate)
 
-    monkeypatch.setattr(providers, "_target_qkv_cost", cost)
+    from flagmega.passes.auto_distributed import _providers_attention
+    monkeypatch.setattr(_providers_attention, "_target_qkv_cost", cost)
     for _ in range(3):
         assert target in provider.get_return_candidate_types(context, (target, ))
         relations = provider.try_get_input_type_tuples(context, target)

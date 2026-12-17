@@ -22,4 +22,7 @@ __all__ = [
     "SliceToShape", "Unpack", "EncodeU8AsF16"
 ]
 
-from . import nvfp4_packing
+def __getattr__(name):
+    from flagmega._module_relocations import relocated_package_attribute
+
+    return relocated_package_attribute(__name__, name)

@@ -76,20 +76,6 @@ class DenseMatMulGlu(OpDefinition):
         raise IRSchemaError("Distributed DenseMatMulGlu requires replicated input and identical gate/up N splits.")
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        gate = context.torch.nn.functional.linear(value, cls.gate_weight.read(arguments))
-        up = context.torch.nn.functional.linear(value, cls.up_weight.read(arguments))
-        if node.attrs.get("gate_clamp_max") is not None:
-            gate = context.torch.clamp(gate, max=node.attrs["gate_clamp_max"])
-        if node.attrs.get("up_clamp") is not None:
-            limit = node.attrs["up_clamp"]
-            up = context.torch.clamp(up, min=-limit, max=limit)
-        if not node.attrs.get("round_activation", True):
-            return (context.torch.nn.functional.silu(gate.float()) * up.float()).to(value.dtype)
-        return context.torch.nn.functional.silu(gate) * up
-
-    @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         return projection_cost_factors(
             inputs, return_type, weight_indexes=(1, 2), projections=2, epilogue_ops=5,

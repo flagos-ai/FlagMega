@@ -323,7 +323,7 @@ def verify_execution_functions(module) -> None:
                 stage=module.stage,
             )
 
-    from flagmega.passes.tir.route_pipeline_readiness import verify_pipeline_readiness
+    from flagmega.ir.tir.pipeline_readiness import verify_pipeline_readiness
     verify_pipeline_readiness(module)
 
 

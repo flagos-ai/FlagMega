@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 import json
 import os
 import subprocess
@@ -102,7 +104,7 @@ def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, ta
     monkeypatch.setenv("FLAGMEGA_QKV_PIPELINE_STAGES", "4")
     monkeypatch.setenv("FLAGMEGA_QKV_BLOCK_N", "16")
     monkeypatch.setenv("FLAGMEGA_QKV_PIPELINE", "1")
-    active = compiler._target_for_module(module)
+    active = compiler.host.create_session(compiler.options, module).target
     assert active.machine.config == IluvatarTargetConfig(4, 16, True)
     assert active.codegen_backend == "triton"
     assert compiler.target.machine.config == default

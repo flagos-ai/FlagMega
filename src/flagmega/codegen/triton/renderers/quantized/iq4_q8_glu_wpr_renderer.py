@@ -1,59 +1,45 @@
-# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Versioned ordinary launch contracts for SM120 warp-per-row Q8 GLU."""
 from collections.abc import Mapping
 import hashlib
 from pathlib import Path
 
 from flagmega.errors import CodegenError
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.ops.math._iq4_q8 import OPS
+from flagmega.abi.warp_per_row import (
+    VARIANT as VARIANT,
+    MULTIROW_VARIANT as MULTIROW_VARIANT,
+    PREPARE_VARIANT as PREPARE_VARIANT,
+    GLU_CONFIG as GLU_CONFIG,
+    GLU_MULTIROW_CONFIG as GLU_MULTIROW_CONFIG,
+    PREPARE_WARPS as PREPARE_WARPS,
+    VARIANTS as VARIANTS,
+    WPR_VARIANTS as WPR_VARIANTS,
+    COMPILE_OPTION_KEYS as COMPILE_OPTION_KEYS,
+    variant_for as variant_for,
+    launch_parameters,
+    compile_options as compile_options,
+    recipe as recipe,
+)
+from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
 from flagmega.ir.distributed_inference import tensor_of
 
 from . import iq4_q8_renderer as accepted
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.implementation import TritonImplementation
 
-VARIANT = "iq4_q8_glu_wpr_v1"
-MULTIROW_VARIANT = "iq4_q8_glu_wpr_m_v1"
-PREPARE_VARIANT = "q8_prepare_w8_v1"
-GLU_CONFIG = (8, True, 1, True, None, "--minnctapersm=2")
 # Warps, pipeline, output rows per warp, weight eviction, maxnreg,
 # minimum CTAs per SM, LD256, Q8 shared staging.
-GLU_MULTIROW_CONFIG = (4, False, 1, True, 128, 4, False, 0)
-PREPARE_WARPS = 8
-VARIANTS = {"q8_1_prepare": PREPARE_VARIANT, "iq4_q8_glu": VARIANT}
-WPR_VARIANTS = frozenset((*VARIANTS.values(), MULTIROW_VARIANT))
-JIT_MODULE = "flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr"
-JIT_SOURCE_SHA256 = hashlib.sha256(Path(__file__).with_name("iq4_q8_glu_wpr.py").read_bytes()).hexdigest()
-COMPILE_OPTION_KEYS = ("num_warps", "num_ctas", "num_stages", "maxnreg",
-                       "enable_fp_fusion", "enable_static_shared", "ptx_options")
-
-
-def variant_for(family, rows):
-    return MULTIROW_VARIANT if family == "iq4_q8_glu" and rows > 1 else VARIANTS[family]
+JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_glu_wpr"
+_JIT_SOURCE = Path(__file__).parents[4] / "runtime/triton_kernels/iq4_q8_glu_wpr.py"
+JIT_SOURCE_SHA256 = hashlib.sha256(_JIT_SOURCE.read_bytes()).hexdigest()
 
 
 def parameters(family, variant=None, *, rows=1):
-    if family not in VARIANTS:
-        raise CodegenError(f"No SM120 warp-per-row implementation for {family}.")
-    variant = variant or variant_for(family, rows)
-    warps, pipeline, rpw, evict, registers, ptx = GLU_CONFIG
-    if variant == MULTIROW_VARIANT:
-        warps, pipeline, rpw, evict, registers, min_ctas, ld256, stage = GLU_MULTIROW_CONFIG
-        ptx = f"--minnctapersm={min_ctas}"
-    result = accepted.implementation_parameters(family)
-    if family == "q8_1_prepare":
-        warps, rpw, registers, ptx = PREPARE_WARPS, 1, 80, "--minnctapersm=1"
-        tile = warps
-    else:
-        tile = warps * rpw
-        result.update(pipeline=pipeline, rows_per_warp=rpw, weight_evict_first=evict)
-        if variant == MULTIROW_VARIANT:
-            result.update(use_ptx_ld256=ld256, stage_q_smem=stage)
-    return {**result, "num_warps": warps, "threads": warps * 32, "tile_n": tile,
-            "residency_encoding": {**result["residency_encoding"], "warps_per_cta": (warps, 1)},
-            "maxnreg": registers, "num_stages": 1, "ptx_options": ptx,
-            "enable_static_shared": False, "logical_static_shared_bytes": 0}
+    base = accepted.implementation_parameters(family)
+    launch = launch_parameters(family, variant, rows=rows)
+    launch["residency_encoding"] = {**base["residency_encoding"], **launch["residency_encoding"]}
+    return {**base, **launch}
 
 
 def implementations():
@@ -61,16 +47,6 @@ def implementations():
         f"tir.{family}.{variant}", family, variant, parameters(family, variant), {"architecture": "sm120"},
         requires=("ptx",), facts={"internal_grid_barriers": 0, "required_codegen_backend": "triton"},
     ) for family, variant in (*VARIANTS.items(), ("iq4_q8_glu", MULTIROW_VARIANT)))
-
-
-def compile_options(family, variant=None, *, rows=1):
-    params = parameters(family, variant, rows=rows)
-    return {key: params[key] for key in COMPILE_OPTION_KEYS}
-
-
-def recipe(family, attrs, *, rows=1):
-    work = rows * attrs["group_count"] if family == "q8_1_prepare" else attrs["logical_n"]
-    return TaskLaunchRecipe(work, parameters(family, rows=rows)["tile_n"], "ordinary")
 
 
 def token_rows(raw):

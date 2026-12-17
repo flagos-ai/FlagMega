@@ -118,11 +118,6 @@ class SparseExpertsDown(OpDefinition):
                                partial=SBPPartial(reduction_axes) if reduction_axes else None)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        values = {parameter.name: parameter.read(arguments) for parameter in cls.input_parameters}
-        return evaluate_down(values, context.types[cls.activations.read(node.inputs)], node.type, node.attrs, context)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(tensor_of(node.type)), notes=("selected-experts-down", ))
 

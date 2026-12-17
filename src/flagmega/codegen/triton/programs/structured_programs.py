@@ -11,14 +11,17 @@ import re
 from itertools import takewhile
 from math import prod
 
-from flagmega.codegen.triton.abi.function_pool_abi import CALL_RECORD, OFFSET_TABLE, ROW_INDEX, pool_parameter
-from flagmega.codegen.triton.programs.function_programs import _constant
+from flagmega.abi.program_contracts import (
+    KERNEL_PROGRAM_STRUCTURED_SCHEMA,
+)
+from flagmega.abi.function_pool_abi import CALL_RECORD, OFFSET_TABLE, ROW_INDEX, pool_parameter
+from flagmega.abi.function_pool_abi import constant_binding_value
 from flagmega.codegen.triton.programs.kernel_programs import _describe_program_partition, _entry_item_id, ascend_program_options
 from flagmega.codegen.triton.programs.loop_carry import loop_copy
-from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import native_norm_entry
-from flagmega.codegen.triton.package_plan import plain_package_value
+from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import native_norm_entry
+from flagmega.abi.package_plan import plain_package_value
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
-from flagmega.codegen.triton.abi.runtime_binding import (
+from flagmega.abi.runtime_binding import (
     DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES, DEVICE_CONTEXT_MODE, describe_function_runtime_binding,
 )
 from flagmega.errors import CodegenError
@@ -26,8 +29,6 @@ from flagmega.ir import For, synchronization_scope_name
 from flagmega.ir.program_execution import CallInvocation, LoopInvocation, ProgramInvocation, verify_program_execution
 from flagmega.ir.tir import KernelInvoke, PrimFunctionCall
 from flagmega.ir.tir.visitor import iter_tir_children
-
-KERNEL_PROGRAM_STRUCTURED_SCHEMA = 'flagmega.kernel-programs/v6-structured'
 
 
 def _split_call_args(text: str) -> list[str]:
@@ -205,7 +206,7 @@ class _StructuredPrograms:
             return dict(kind='immediate', dtype=edge['formal_abi']['scalar_dtype'], value=induction[edge['actual']])
         if kind == 'immediate':
             return dict(kind='immediate', dtype=edge['formal_abi']['scalar_dtype'],
-                        value=_constant(self.module, edge['actual']))
+                        value=constant_binding_value(self.module, edge['actual']))
         base = environment[edge['actual_runtime_argument']]
         if kind == 'scalar':
             return _compose(dict(kind='scalar_argument', source=edge['actual_runtime_argument'],
@@ -620,7 +621,7 @@ class _StructuredPrograms:
         # the head merge clears the final slot after consuming its partials.
         workspace = _pointer(self.root_environment[scratch[0]], "float32", scratch[1])
         bound_roles = {}
-        for index, (role, active) in specs.items():
+        for index, (role, _active) in specs.items():
             launch, program = self.launches[index], entries[index]
             symbol = program["symbol"]
             previous_role = bound_roles.setdefault(symbol, role)

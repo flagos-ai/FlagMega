@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """One selected TIR graph may require distinct physical launch programs."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 import ast
 import importlib.util
@@ -75,7 +77,7 @@ def graph(*, export_mid=True, packed=False):
     return Graph(dialect="nn", stage="frozen_constants", entry="main").build()
 
 
-def compile_programs(*, export_mid=True, packed=False, dependencies=None):
+def compile_programs(*, export_mid=True, packed=False, dependencies=None, launch_pdl=None):
 
     class Target(NvidiaSm90Target):
 
@@ -101,6 +103,8 @@ def compile_programs(*, export_mid=True, packed=False, dependencies=None):
                 dict(symbol="program_first", calls=calls[:1], num_warps=8),
                 dict(symbol="program_second", calls=calls[1:], num_warps=4),
             )
+            if launch_pdl is not None:
+                programs = tuple({**program, "launch_pdl": launch_pdl} for program in programs)
             if dependencies is not None:
                 programs = tuple({**program, "depends_on": parents}
                                  for program, parents in zip(programs, dependencies, strict=True))
@@ -112,8 +116,7 @@ def compile_programs(*, export_mid=True, packed=False, dependencies=None):
                 },
             )
 
-    compiler = Compiler()
-    compiler.target = Target()
+    compiler = compiler_for_target(Target())
     return compiler.compile(graph(export_mid=export_mid, packed=packed)).module
 
 
@@ -195,7 +198,8 @@ def test_runtime_prepares_each_entry_with_its_declared_resource_contract(tmp_pat
         seen.append(options)
         return Prepared()
 
-    monkeypatch.setattr(runtime_module, "prepare_jit_kernel", prepare)
+    from flagmega.runtime.backends import triton_runtime
+    monkeypatch.setattr(triton_runtime, "prepare_jit_kernel", prepare)
     monkeypatch.setattr(runtime, "_validate_external_arguments", lambda args: None)
     runtime._pool_values = {str(v["name"]): object() for v in runtime.runtime_binding["pools"]}
     runtime._mark_loaded("cpu")
@@ -293,8 +297,7 @@ def compile_loop_program(stop):
                 },
             )
 
-    compiler = Compiler()
-    compiler.target = Target()
+    compiler = compiler_for_target(Target())
     return compiler.compile(loop_module(stop=stop)).module
 
 

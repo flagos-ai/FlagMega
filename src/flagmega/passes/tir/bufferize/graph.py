@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility imports for bufferization's generic call-graph analysis."""
 
-from flagmega.passes.functions.graph import callee_first_functions, function_nodes
+from flagmega.ir.graph_walk import callee_first_functions, function_nodes
 
 
 __all__ = ["callee_first_functions", "function_nodes"]

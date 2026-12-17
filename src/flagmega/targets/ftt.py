@@ -11,15 +11,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from copy import copy
 
+from flagmega.contracts.target import ImplementationCatalog
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, LaunchGeometry, Placement, SelectionPoint, TaskLaunchRecipe
 from flagmega.passes.auto_distributed import DistributedCandidateProviderRegistry
 from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
 from flagmega.passes.auto_distributed.realization import DistributedReshardRealizationPolicy
 from flagmega.passes.auto_vectorize import AutoVectorizePass
-from flagmega.rules.ftt.vectorize import VectorizeRuleRegistry
+from flagmega.dialects.ftt.rules.vectorize import VectorizeRuleRegistry
 from flagmega.targets.ftt_options import FttTargetOptions
 
 
@@ -53,6 +53,8 @@ class FttTarget(ABC):
         tir_lowering_policy,
         microkernel_selection_policy,
         triton_implementation_model=None,
+        codegen_backend: str | None = None,
+        bufferize_opt_level: str | None = None,
     ) -> None:
         self.capability = capability
         self.options = options
@@ -81,19 +83,121 @@ class FttTarget(ABC):
         self.reshard_cost_model = reshard_cost_model
         self.operation_cost_model = operation_cost_model
         self.selection_policy = selection_policy
-        self.bufferization_policy = bufferization_policy
+        self.bufferization_policy = (
+            bufferization_policy if bufferize_opt_level is None
+            else bufferization_policy.with_optimization_level(bufferize_opt_level)
+        )
         self.packing_policy = packing_policy
         self.tir_selection_policy = tir_selection_policy
         self.tir_lowering_policy = tir_lowering_policy
         self.microkernel_selection_policy = microkernel_selection_policy
-        if triton_implementation_model is None:
-            raise ValueError("FttTarget requires a concrete Triton implementation model.")
         self.triton_implementation_model = triton_implementation_model
+        self.codegen_backend = codegen_backend
+
+    supports_symbolic_checkpoints = True
+
+    def implementation_catalog(self, backend_name: str | None = None) -> ImplementationCatalog | None:
+        catalog = self.triton_implementation_model
+        if catalog is None:
+            return None
+        selected = self.codegen_backend if backend_name is None else backend_name
+        return catalog if selected in (None, catalog.backend_name) else None
+
+    @property
+    def execution_domain_policy(self):
+        from flagmega.targets.triton_policies import FttExecutionDomainPolicy
+
+        return FttExecutionDomainPolicy(self)
+
+    def prepare_pre_vectorize(self, module):
+        return module
+
+    def prepare_distribution_domains(self, module):
+        from flagmega.passes.graph.recurrent.form_parallel_ple import mark_parallel_ple_domains
+
+        return mark_parallel_ple_domains(self.form_dsa_attention(module))
+
+    def prepare_before_hoist(self, module):
+        from flagmega.targets.triton_policies import fuse_routed_expert_banks
+
+        if module.stage not in {"routed_expert_banks_fused", "hc_pre_formed", "shared_expert_and_inject_fused"}:
+            module = fuse_routed_expert_banks(module, self)
+        return self.pack_sibling_projections(module)
+
+    def pack_sibling_projections(self, module):
+        return module
+
+    def form_dsa_attention(self, module):
+        return module
+
+    def fuse_shared_expert_and_inject(self, module):
+        return module
+
+    def iq4_q8_preparation_policy(self, module):
+        from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+
+        return insert_iq4_q8_preparation(module)
+
+    def run_extension_stage(self, name, module):
+        from flagmega.dialects.ftt.passes.decompose_paged_attention import decompose_paged_attention
+        from flagmega.passes.graph.matmul.form_dense_linear import form_dense_linear
+        from flagmega.passes.graph.matmul.interleaved_projection import form_interleaved_projection
+        from flagmega.passes.graph.residual.form_hc_pre import form_hc_pre
+        from flagmega.passes.graph.residual.form_hyper_inject import form_hyper_inject
+        from flagmega.targets.triton_policies import fuse_routed_expert_banks
+
+        transforms = {
+            "decompose-paged-attention": lambda value: decompose_paged_attention(value, self),
+            "form-hyper-inject": form_hyper_inject,
+            "form-dsa-attention": self.form_dsa_attention,
+            "form-interleaved-projection": lambda value: form_interleaved_projection(value, allow_q8_fp32=True),
+            "form-dense-linear": form_dense_linear,
+            "form-hc-pre": lambda value: form_hc_pre(value, cofusion=self._supports_hc_pre_cofusion(value)),
+            "fuse-routed-expert-banks": lambda value: fuse_routed_expert_banks(value, self),
+            "fuse-shared-expert-and-inject": self.fuse_shared_expert_and_inject,
+            "insert-iq4-q8-preparation": self.iq4_q8_preparation_policy,
+        }
+        transform = transforms.get(name)
+        return module if transform is None else transform(module)
+
+    def _supports_hc_pre_cofusion(self, module):
+        catalog = self.implementation_catalog()
+        return (module.metadata.get("hc_prologue_cofusion") is True and catalog is not None
+                and any(impl.variant == "norm_down_gate" for impl in catalog.find("hc_pre_norm"))
+                and any(impl.variant == "up_collapse" for impl in catalog.find("hc_pre_collapse")))
+
+    def prepare_pre_tir_proposal(self, module):
+        from flagmega.passes.graph.moe.form_router_staged_topk import form_router_staged_topk
+
+        catalog = self.implementation_catalog()
+        if module.metadata.get("router_topk_fusion", True) and catalog is not None:
+            shapes = {
+                (impl.parameters["elements_per_program"], impl.parameters["router_k"])
+                for impl in catalog.find("staged_routing", indexing="local", fused_projection=True)
+            }
+            if shapes:
+                return form_router_staged_topk(module, shapes)
+        return module
+
+    def prepare_constant_cse(self, module):
+        return module
+
+    def fuse_target_distributed_ops(self, module):
+        from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
+
+        return fuse_distributed_ops(module, fusion_rules=self.pre_post_ops_rules(), fuse_qkv_cache_front=False)
+
+    def canonicalize_tir_weights(self, module, *, final=False):
+        return module
+
+    def plan_execution_programs(self, module, kernels):
+        return module
 
     def with_bufferize_opt_level(self, level: str) -> FttTarget:
         """Configure one compiler without mutating the registered target."""
-        target = copy(self)
-        target.bufferization_policy = self.bufferization_policy.with_optimization_level(level)
+        state = {**vars(self), "bufferization_policy": self.bufferization_policy.with_optimization_level(level)}
+        target = type(self).__new__(type(self))
+        object.__setattr__(target, "__dict__", state)
         return target
 
     def propose_vectorization(self, module: IRModule) -> IRModule:
@@ -154,7 +258,20 @@ class FttTarget(ABC):
 
         del registry
 
-    def register_iq4_q8_preparation_passes(self, registry) -> None:
+    def register_post_decompose_passes(self, registry) -> None:
+        del registry
+
+    def register_pre_vectorize_passes(self, registry) -> None:
+        del registry
+
+    def register_post_auto_distributed_passes(self, registry) -> None:
+        del registry
+
+    def register_pre_tir_proposal_passes(self, registry) -> None:
+        if self.implementation_catalog() is not None:
+            registry.add("ProposeTIRCandidates", "propose-tir")
+
+    def register_package_planning_passes(self, registry) -> None:
         del registry
 
     def register_pre_bufferization_passes(self, registry) -> None:
@@ -217,7 +334,7 @@ class FttTarget(ABC):
                     variants.append(geometry)
         mesh = effective_execution_mesh(module, node)
         if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
-            from flagmega.codegen.triton.programs.execution_programs import task_recipe
+            from flagmega.abi.package_plan import task_recipe
             try:
                 recipe = task_recipe(base.parameters, node.type, node_id=node.id)
             except (IRSchemaError, IRVerificationError, KeyError, TypeError, ValueError):

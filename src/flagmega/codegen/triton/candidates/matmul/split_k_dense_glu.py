@@ -1,7 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Scoped SM90 candidates for explicit two-program GU semantics."""
-from flagmega.ir.ops.ftt.split_k_dense_glu import SplitKDenseGluProjection, SplitKDenseGluEpilogue
+from flagmega.dialects.ftt.ops.split_k_dense_glu import SplitKDenseGluProjection, SplitKDenseGluEpilogue
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+import re
 from types import MappingProxyType
 
 from flagmega.errors import ImporterError
@@ -35,10 +36,11 @@ class ModelImporterSpec:
     def __post_init__(self) -> None:
         object.__setattr__(self, "architectures", frozenset(str(value) for value in self.architectures))
         object.__setattr__(self, "model_types", frozenset(str(value) for value in self.model_types))
-        modes = frozenset(self.execution_modes)
-        if not modes or not modes <= set(EXECUTION_MODES):
-            raise ImporterError("Importer execution_modes must use registered execution modes.")
-        object.__setattr__(self, "execution_modes", modes)
+        modes = () if isinstance(self.execution_modes, str) else tuple(self.execution_modes)
+        if not modes or any(not isinstance(mode, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]*", mode) is None
+                            for mode in modes):
+            raise ImporterError("Importer execution_modes must be non-empty canonical identifiers.")
+        object.__setattr__(self, "execution_modes", frozenset(modes))
         if not self.name or not self.architectures and not self.model_types:
             raise ImporterError("Importer spec requires a name and architecture or model_type key.")
         if not callable(self.import_layer) or self.import_model is not None and not callable(self.import_model):
@@ -69,11 +71,22 @@ class ModelImporterSpec:
 class ModelImporterRegistry:
     def __init__(self) -> None:
         self._specs: dict[str, ModelImporterSpec] = {}
+        self._execution_modes = set(EXECUTION_MODES)
+
+    def register_execution_mode(self, mode: str) -> None:
+        if not isinstance(mode, str) or not mode.strip():
+            raise ImporterError("Execution mode must be a non-empty string.")
+        self._execution_modes.add(mode)
+
+    @property
+    def execution_modes(self) -> tuple[str, ...]:
+        return tuple(sorted(self._execution_modes))
 
     def register(self, spec: ModelImporterSpec) -> ModelImporterSpec:
         if spec.name in self._specs:
             raise ImporterError(f"Importer spec {spec.name!r} is already registered.")
         self._specs[spec.name] = spec
+        self._execution_modes.update(spec.execution_modes)
         return spec
 
     def resolve(self, config: Mapping[str, object], *, full_model: bool) -> ModelImporterSpec:
@@ -100,6 +113,7 @@ class ModelImporterRegistry:
 
 
 __all__ = [
+    "EXECUTION_MODES",
     "LayerImporter",
     "ModelImporter",
     "ModelImporterRegistry",

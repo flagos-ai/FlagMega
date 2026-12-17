@@ -31,6 +31,7 @@ class TargetPipelineExtension:
 
     name: str
     registrar: str
+    fallback: PipelinePass | None = None
 
 
 class PipelinePassRegistry:
@@ -67,10 +68,13 @@ def expand_pipeline_passes(group: PipelineGroup, target) -> tuple[PipelinePass, 
         if isinstance(item, PipelinePass):
             expanded.append(item)
             continue
-        registrar: _TargetPassRegistrar = getattr(target, item.registrar)
+        registrar: _TargetPassRegistrar | None = getattr(target, item.registrar, None)
         registry = PipelinePassRegistry()
-        registrar(registry)
+        if registrar is not None:
+            registrar(registry)
         expanded.extend(registry.passes)
+        if item.fallback is not None and all(member.stage != item.fallback.stage for member in registry.passes):
+            expanded.append(item.fallback)
     return tuple(expanded)
 
 
@@ -106,7 +110,7 @@ PIPELINE_GROUPS = (
             PipelinePass("DecomposeComplexOps", "decompose-gdn"),
             PipelinePass("FormDenseRouting", "form-dense-routing"),
             PipelinePass("FormParallelPle", "form-parallel-ple"),
-            TargetPipelineExtension("IQ4Q8Preparation", "register_iq4_q8_preparation_passes"),
+            TargetPipelineExtension("PostDecomposePasses", "register_post_decompose_passes"),
             PipelinePass("HoistCallInvariantExpressions", "hoist-call-invariants"),
         ),
     ),
@@ -115,7 +119,10 @@ PIPELINE_GROUPS = (
         frozenset({"decomposed", "hc_pre_formed", "call_invariants_hoisted", "vectorization_candidates"}),
         "vectorized",
         (
-            PipelinePass("AutoVectorize", "propose-vectorization"),
+            TargetPipelineExtension(
+                "PreVectorizePasses", "register_pre_vectorize_passes",
+                PipelinePass("AutoVectorize", "propose-vectorization"),
+            ),
             PipelinePass("ApplyVectorization", "apply-vectorization"),
         ),
     ),
@@ -272,12 +279,18 @@ PIPELINE_GROUPS = (
         "bufferized_tir",
         (
             PipelinePass("FuseNormStatsApply", "fuse-norm-stats-apply"),
-            PipelinePass("ConstantCSE", "constant-cse"),
+            TargetPipelineExtension(
+                "PostAutoDistributedPasses", "register_post_auto_distributed_passes",
+                PipelinePass("ConstantCSE", "constant-cse"),
+            ),
             PipelinePass("LiftConstantParameterExpressions", "lift-constant-parameters"),
             PipelinePass("FreezeConstantIslands", "freeze-constants"),
             PipelinePass("FuseDistributedOps", "fuse-distributed-ops"),
             PipelinePass("LowerTupleBoxing", "lower-tuple-boxing"),
-            PipelinePass("ProposeTIRCandidates", "propose-tir"),
+            TargetPipelineExtension(
+                "PreTIRProposalPasses", "register_pre_tir_proposal_passes",
+                PipelinePass("ProposeTIRCandidates", "propose-tir"),
+            ),
             PipelinePass("LowerSelectedTIR", "lower-tir"),
             PipelinePass(
                 "CanonicalizePackedQKVWeights",
@@ -287,7 +300,10 @@ PIPELINE_GROUPS = (
             PipelinePass("LowerTensorSubspans", "lower-tensor-subspans"),
             PipelinePass("ProposeTIRMicroKernels", "propose-microkernels"),
             PipelinePass("SelectTIRMicroKernels", "select-microkernels"),
-            PipelinePass("FinalizeTIRPackage", "finalize-tir-package"),
+            TargetPipelineExtension(
+                "PackagePlanningPasses", "register_package_planning_passes",
+                PipelinePass("FinalizeTIRPackage", "finalize-tir-package"),
+            ),
             TargetPipelineExtension("PreBufferizationPasses", "register_pre_bufferization_passes"),
             PipelinePass("PlanFunctionMemory", "plan-function-memory"),
             PipelinePass("Bufferize", "bufferize"),

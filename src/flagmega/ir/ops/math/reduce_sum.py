@@ -92,26 +92,5 @@ class ReduceSum(OpDefinition):
         return DistributedType(output, policies, source.placement, SBP.partial(partial_axes) if partial_axes else None)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        source = tensor_of(context.types[cls.value.read(node.inputs)])
-        packed = isinstance(source.dtype, VectorType)
-        axes = tuple(normalize_axis(axis, source.rank) for axis in node.attrs["axes"])
-        output = (value.float().sum(dim=axes, keepdim=node.attrs["keep_dims"]).to(value.dtype)
-                  if node.attrs["axes"] else value)
-        lanes = tuple(node.attrs.get("output_lanes", ()))
-        if not lanes:
-            return output
-        if not packed:
-            return output.reshape(*output.shape[:-1], output.shape[-1] // prod(lanes), *lanes)
-        groups = prod(lanes[:len(lanes) - len(source.dtype.lanes)])
-        if lanes == source.dtype.lanes:
-            return output
-        rank = output.ndim - len(source.dtype.lanes)
-        if rank == 0:
-            return output.reshape(*lanes)
-        return output.reshape(*output.shape[:rank - 1], output.shape[rank - 1] // groups, *lanes)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("sum-fp32-accumulation", ))

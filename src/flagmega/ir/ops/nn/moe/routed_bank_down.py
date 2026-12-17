@@ -8,7 +8,6 @@ from flagmega.ir.distributed_type import SBPSplit
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, DistributedType, SBP, tensor_type
 from flagmega.ir.ops.core import OpCostFactors, OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear
 from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.type_pattern import has_rank, is_tensor
 
@@ -86,22 +85,3 @@ class RoutedBankDown(OpDefinition):
             chip_global_memory_load_bytes=routes * features * row_bytes + sum(reads),
             chip_global_memory_store_bytes=output,
         )
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value, ids, bank, scores = arguments
-        torch = context.torch
-        selected = bank.index_select(0, ids.reshape(-1).long())
-        encoding = node.attrs["weight_encoding"]
-        block = block_elements(encoding)
-        mode = node.attrs["activation_quantization"]
-        scale = value.new_ones((bank.shape[1], value.shape[1] // block))
-        result = None
-        for activation, weight, score in zip(value.split(1), selected, scores[0], strict=True):
-            down = block_scaled_linear(
-                activation, weight, scale, block_n=1, block_k=block, output_dtype=torch.float32,
-                weight_encoding=encoding, activation_quantization="dynamic_fp8" if mode == "none" else mode,
-            )
-            weighted = down * score
-            result = weighted if result is None else result + weighted
-        return result

@@ -7,13 +7,14 @@ import pytest
 
 import flagmega.runtime.module as runtime_module
 from flagmega.errors import ArtifactError
+from flagmega.runtime import call_graph_runtime
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 
 from .helpers import single_spec
 
 
 def _construct(monkeypatch, specs, *, signature, dynamic):
-    monkeypatch.setattr(runtime_module, "verify_buffer_plan", lambda module: object())
+    monkeypatch.setattr(call_graph_runtime, "verify_buffer_plan", lambda module: object())
     binding = {
         "arguments": ({"name": "source", "buffer": "buffer"}, ),
         "pools": (),

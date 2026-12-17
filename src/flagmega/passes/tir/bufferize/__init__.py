@@ -21,6 +21,11 @@ from flagmega.passes.tir.bufferize.policy import FttBufferizationPolicy
 from flagmega.passes.tir.bufferize.first_fit_allocator import FirstFitBufferAllocator
 from flagmega.passes.tir.bufferize.allocation import AllocationResult, BufferAllocator, BufferLifetime
 
+from flagmega.ir.tir import register_buffer_planner
+
+make_buffer_plan = plan_buffers
+register_buffer_planner(plan_buffers)
+
 __all__ = [
     "BufferLifetime",
     "BufferAllocator",
@@ -35,5 +40,6 @@ __all__ = [
     "SATAllocationResult",
     "SATBufferAllocator",
     "plan_buffers",
+    "make_buffer_plan",
     "plan_memory_synchronization",
 ]

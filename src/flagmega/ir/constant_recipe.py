@@ -17,15 +17,32 @@ from functools import cached_property
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from flagmega.errors import IRSchemaError
+from flagmega.errors import IRSchemaError, IRVerificationError, StageError
 
 if TYPE_CHECKING:
-    from flagmega.ir.model import Node
+    from flagmega.ir.model import IRModule, Node
 
 
 class ConstantPhase(str, Enum):
     OPEN = "open"
     FROZEN = "frozen"
+
+
+def constant_phase(module: IRModule) -> ConstantPhase:
+    try:
+        return ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
+    except ValueError as error:
+        raise IRVerificationError(
+            f"Unknown constant phase {module.metadata.get('constant_phase')!r}.", stage=module.stage) from error
+
+
+def require_constants_open(module: IRModule, owner: str = "", *, context: str = "") -> None:
+    if constant_phase(module) != ConstantPhase.OPEN:
+        raise StageError(
+            f"{context or owner or 'This operation'} requires constants_open IR; frozen constant recipes are opaque. "
+            "Resume from a checkpoint before FreezeConstantIslands.",
+            stage=module.stage,
+        )
 
 
 @dataclass(frozen=True)
@@ -104,4 +121,4 @@ def _plain(value: Any) -> Any:
     return value
 
 
-__all__ = ["ConstantPhase", "ConstantRecipe", "constant_recipe_fingerprint"]
+__all__ = ["ConstantPhase", "ConstantRecipe", "constant_phase", "constant_recipe_fingerprint", "require_constants_open"]

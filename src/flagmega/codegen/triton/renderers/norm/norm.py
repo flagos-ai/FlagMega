@@ -1611,11 +1611,14 @@ def _sm120_norm_q8_call(raw):
     from math import isfinite
 
     from flagmega.ir import VectorType
-    from flagmega.ir.ops.nn.norm.add_rms_norm_q8_prepare import (
-        activation_types, q8_type, scale_types, stats_type,
+    from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
+        activation_types,
+        q8_type,
+        scale_types,
+        stats_type,
     )
 
-    from flagmega.ir.ops.nn.norm.dual_rms_norm_q8_prepare import dual_q8_type
+    from flagmega.dialects.quantized_hw.ops.dual_rms_norm_q8_prepare import dual_q8_type
 
     params = raw["parameters"]
     attrs = raw["semantic_attrs"]

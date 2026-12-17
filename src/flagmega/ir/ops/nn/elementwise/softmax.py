@@ -37,10 +37,5 @@ class Softmax(OpDefinition):
         return source
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        return value.float().softmax(dim=node.attrs["axis"]).to(value.dtype)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("softmax-fp32-reduction", ))

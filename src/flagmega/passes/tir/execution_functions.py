@@ -23,7 +23,7 @@ from flagmega.ir import (
 from flagmega.ir.dim_expr import DimVar, dim
 from flagmega.ir.memory_effect import MemoryAccessMode, expand_memory_effect
 from flagmega.ir.tir import For, LoopMode, Range, ValueRef
-from flagmega.passes.functions.graph import (
+from flagmega.ir.graph_walk import (
     callee_first_functions,
     function_nodes,
 )
@@ -198,7 +198,7 @@ def _structured_for(module, node, values, body=None):
     carries = tuple(LoopCarry(**value.to_data()) for value in record.loop_carries)
     scope = BarrierScope.BLOCK
     if carries:
-        from flagmega.passes.tir.bufferize.call_accesses import CallAccessResolver
+        from flagmega.ir.bufferization.call_accesses import CallAccessResolver
         from flagmega.passes.tir.bufferize.synchronization import _node_accesses, _requires_device
         resolver = CallAccessResolver(module, plan, _node_accesses)
         accesses = resolver.accesses(record.caller, node, dict(plan.function_map[record.caller].values))

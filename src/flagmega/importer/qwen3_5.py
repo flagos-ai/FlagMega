@@ -7,14 +7,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.errors import ImporterError
 from flagmega.importer.checkpoint import Checkpoint, checkpoint_from_path, TensorInfo
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import (
     DType,
-    F,
     IRBuilder,
     IRModule,
     TupleType,
@@ -23,8 +22,7 @@ from flagmega.ir import (
     tensor_type,
     verify_module,
 )
-from flagmega.ir.functional import construction_scope
-from flagmega.ir.ops.nn.recurrent._gdn_state import gdn_state_config
+from flagmega.ir.state_schemas.gdn import gdn_state_config
 
 
 @dataclass(frozen=True)

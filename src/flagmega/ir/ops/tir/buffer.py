@@ -11,6 +11,12 @@ from flagmega.ir.ops.core import OpCost, OpDefinition, PythonCall, attribute_par
 
 @op_definition("tir.buffer", namespace="tir", functional_name="buffer", display_name="T.Buffer")
 class Buffer(OpDefinition):
+    pattern_type_parameter = "result_type"
+    @classmethod
+    def pattern_attributes(cls, attrs):
+        attrs["name"] = attrs.pop("weight_name", None)
+        return attrs
+
     result_type = attribute_parameter(positional=True)
     weight_name = attribute_parameter()
     source = attribute_parameter()

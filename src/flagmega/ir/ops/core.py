@@ -12,13 +12,15 @@ There is deliberately no source generator, IoC container or assembly scan.
 from __future__ import annotations
 
 import keyword
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import product
 from math import prod
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from threading import RLock
+from typing import TYPE_CHECKING, Any
 
 from flagmega.errors import (
     EvaluationError,
@@ -42,6 +44,10 @@ from flagmega.ir.model import (
     logical_type,
 )
 from flagmega.ir.type_pattern import TypePattern, is_ir_type
+
+if TYPE_CHECKING:
+    from flagmega.contracts.evaluator import EvaluateDispatcher
+
 
 
 def context_independent_verifier(function):
@@ -368,6 +374,58 @@ class PreparedCall:
 _ACTIVE_BUILDER: ContextVar[Any | None] = ContextVar("flagmega_active_ir_builder", default=None)
 _DEFINITIONS: dict[str, type[OpDefinition]] = {}
 _FUNCTIONALS: dict[tuple[str, str], type[OpDefinition]] = {}
+_EVALUATE_DISPATCHER: EvaluateDispatcher | None = None
+_EVALUATOR_LOADER: Callable[[], None] | None = None
+_EVALUATION_HELPERS: dict[str, Callable[..., Any]] = {}
+_REGISTRATION_LISTENERS: list[Callable[[type[OpDefinition]], None]] = []
+_DIALECT_OPS_BOOTSTRAPPERS: list[Callable[[], None]] = []
+_DIALECT_OPS_LOCK = RLock()
+_DIALECT_OPS_BOOTSTRAPPED = False
+_DIALECT_OPS_BOOTSTRAPPING = False
+
+
+def set_evaluate_dispatcher(dispatcher: EvaluateDispatcher) -> None:
+    global _EVALUATE_DISPATCHER
+    _EVALUATE_DISPATCHER = dispatcher
+
+
+def register_evaluator_loader(loader: Callable[[], None]) -> None:
+    global _EVALUATOR_LOADER
+    _EVALUATOR_LOADER = loader
+
+
+def get_evaluate_dispatcher() -> EvaluateDispatcher | None:
+    if _EVALUATE_DISPATCHER is None and _EVALUATOR_LOADER is not None:
+        _EVALUATOR_LOADER()
+    return _EVALUATE_DISPATCHER
+
+
+def register_evaluation_helper(name: str, helper: Callable[..., Any]) -> None:
+    _EVALUATION_HELPERS[name] = helper
+
+
+def get_evaluation_helper(name: str) -> Callable[..., Any]:
+    if name not in _EVALUATION_HELPERS:
+        _ensure_registered()
+    if name not in _EVALUATION_HELPERS:
+        get_evaluate_dispatcher()
+    if name not in _EVALUATION_HELPERS:
+        raise EvaluationError(f"No reference implementation is registered for {name!r}.")
+    return _EVALUATION_HELPERS[name]
+
+
+def register_op_listener(listener: Callable[[type[OpDefinition]], None]) -> None:
+    if listener not in _REGISTRATION_LISTENERS:
+        _REGISTRATION_LISTENERS.append(listener)
+
+
+def register_dialect_ops_bootstrapper(loader: Callable[[], None]) -> None:
+    global _DIALECT_OPS_BOOTSTRAPPED
+    with _DIALECT_OPS_LOCK:
+        if loader not in _DIALECT_OPS_BOOTSTRAPPERS:
+            _DIALECT_OPS_BOOTSTRAPPERS.append(loader)
+            _DIALECT_OPS_BOOTSTRAPPED = False
+
 
 
 @contextmanager
@@ -413,12 +471,36 @@ class OpDefinition:
     # non-owning views reference. Constructing the view does not access data;
     # function outlining can place it at the caller's storage boundary.
     reference_view_input_parameters: tuple[ParameterInfo, ...] = ()
+    functional_signature = None
+    functional_optional_operand: str | None = None
+    pattern_type_parameter: str | None = None
+    pattern_effect_parameter = False
     deterministic = True
     # Ordinary tensor operations can be evaluated independently on an
     # all-broadcast placement. Representation-changing distributed operators
     # override this because their result intentionally leaves the distributed
     # type domain.
     supports_broadcast_lifting = True
+
+    @classmethod
+    def construct_functional(cls, *operands, **attributes) -> Node:
+        optional = cls.functional_optional_operand
+        if optional is not None:
+            if len(operands) == len(cls.input_parameters) and operands[-1] is None:
+                operands = operands[:-1]
+        return cls.construct(*operands, **attributes)
+
+    @classmethod
+    def pattern_condition(cls, attrs, condition):
+        return condition
+
+    @classmethod
+    def pattern_attributes(cls, attrs):
+        return attrs
+
+    @classmethod
+    def normalize_pattern_attr(cls, name: str, value: Any) -> Any:
+        return value
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
@@ -536,6 +618,12 @@ class OpDefinition:
                 if take < 0:
                     take = 0
                 candidates, remaining = remaining[:take], remaining[take:]
+                if parameter.name == cls.functional_optional_operand and parameter.name in values:
+                    if candidates:
+                        raise IRSchemaError(f"Input {parameter.name!r} was provided twice.")
+                    optional = values.pop(parameter.name)
+                    if optional is not None:
+                        candidates.append(optional)
                 if any(not isinstance(value, Node) for value in candidates):
                     raise IRSchemaError(f"F.{cls.namespace}.{cls.functional_name} variadic inputs must be IR nodes.")
                 for candidate in candidates:
@@ -724,7 +812,10 @@ class OpDefinition:
 
     @classmethod
     def evaluate(cls, node: Node, arguments: Sequence[Any], context: Any) -> Any:
-        raise EvaluationError(f"Torch evaluator does not support op {node.op!r}.", node_id=node.id)
+        dispatcher = get_evaluate_dispatcher()
+        if dispatcher is not None and dispatcher.supports_op(cls.op_name):
+            return dispatcher.evaluate_op(cls.op_name, node, arguments, context)
+        raise EvaluationError(f"Torch evaluator does not support op {cls.op_name!r}.", node_id=node.id)
 
     @classmethod
     def visit(cls, node: Node, visitor: object) -> object:
@@ -946,6 +1037,8 @@ def op_definition(
             if key in _FUNCTIONALS:
                 raise ValueError(f"Functional constructor F.{namespace}.{functional_name} is already registered.")
             _FUNCTIONALS[key] = definition
+        for listener in tuple(_REGISTRATION_LISTENERS):
+            listener(definition)
         return definition
 
     return decorate
@@ -958,8 +1051,9 @@ def get_definition(op_name: str) -> type[OpDefinition]:
         raise KeyError(f"No FlagMega op definition is registered for {op_name!r}.") from error
 
 
-def definitions() -> tuple[type[OpDefinition], ...]:
-    _ensure_registered()
+def definitions(*, load_dialects: bool = True) -> tuple[type[OpDefinition], ...]:
+    if load_dialects:
+        _ensure_registered()
     return tuple(_DEFINITIONS.values())
 
 
@@ -1012,6 +1106,17 @@ def _ensure_registered() -> None:
     from flagmega.ir.ops import ensure_registered
 
     ensure_registered()
+    global _DIALECT_OPS_BOOTSTRAPPED, _DIALECT_OPS_BOOTSTRAPPING
+    with _DIALECT_OPS_LOCK:
+        if _DIALECT_OPS_BOOTSTRAPPED or _DIALECT_OPS_BOOTSTRAPPING or not _DIALECT_OPS_BOOTSTRAPPERS:
+            return
+        _DIALECT_OPS_BOOTSTRAPPING = True
+        try:
+            for loader in tuple(_DIALECT_OPS_BOOTSTRAPPERS):
+                loader()
+            _DIALECT_OPS_BOOTSTRAPPED = True
+        finally:
+            _DIALECT_OPS_BOOTSTRAPPING = False
 
 
 __all__ = [

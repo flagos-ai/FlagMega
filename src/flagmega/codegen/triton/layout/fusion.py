@@ -3,21 +3,21 @@
 """Common register-expression emitter and explicit kernel fusion contracts."""
 
 from flagmega.errors import CodegenError
-from flagmega.ir import Node, NoneType, type_from_data
+from flagmega.ir import Node, NoneType, type_from_data as type_from_data
 from flagmega.ir.fusion_contracts import (
     FUSION_FAMILIES,
-    POINTWISE_OPS,
-    _EXPRESSIONS,
+    POINTWISE_OPS as POINTWISE_OPS,
+    _EXPRESSIONS as _EXPRESSIONS,
     _can_fuse_producer_widening,
-    _coordinate_geometry,
-    _coordinate_preserving_casts,
-    _packed_accumulator_cast,
-    _producer_widening_cast,
+    _coordinate_geometry as _coordinate_geometry,
+    _coordinate_preserving_casts as _coordinate_preserving_casts,
+    _packed_accumulator_cast as _packed_accumulator_cast,
+    _producer_widening_cast as _producer_widening_cast,
     can_fuse,
     decode_fusion_attrs,
-    require_fusion,
+    require_fusion as require_fusion,
     scalar_type,
-    vector_axes,
+    vector_axes as vector_axes,
 )
 from flagmega.ir.op_fusion import has_ops, semantic_inputs, split_ops
 from flagmega.ir.ops.core import get_definition

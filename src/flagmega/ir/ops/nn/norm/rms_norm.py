@@ -5,7 +5,7 @@
 from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, require_host_reference, verify_complete_f32
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast
 from flagmega.ir.model import DistributedType, IRType, Node
@@ -74,16 +74,6 @@ class RMSNorm(OpDefinition):
                 "RMSNorm weight must be broadcast when the reduction axis "
                 "is materialized locally.")
         return value_type
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        require_host_reference(node)
-        return rms_norm(
-            cls.value.read(arguments),
-            cls.weight.read(arguments),
-            epsilon=float(cls.epsilon.read(arguments, node.attrs)),
-            weight_bias=float(cls.weight_bias.read(arguments, node.attrs)),
-        )
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

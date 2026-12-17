@@ -1175,7 +1175,7 @@ def _load_dump_directory(directory: Path) -> IRModule:
     selections_by_id: dict[str, SelectionRecord] = {}
     observed_selections: list[str] = []
     functions = []
-    for info, module, checkpoint in loaded:
+    for _info, module, checkpoint in loaded:
         functions.append(module.functions[0])
         _merge_unique(nodes_by_id, observed_nodes, module.nodes, lambda value: value.id, checkpoint)
         _merge_unique(

@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Independent row tasks keep numerical partitions and chip-shared data."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -58,8 +60,7 @@ def test_complete_task_recipe_does_not_require_an_elementwise_vector_schedule():
 def compile_tp4_dynamic_projection(*, kind='ordinary', max_ctas=None):
     from flagmega.targets import NvidiaSm90Target
     from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb'))
+    compiler = compiler_for_target(NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb')))
     proposal = compiler.compile(
         dynamic_projection_graph(kind=kind, max_ctas=max_ctas, k=8192, n=4096, parts=4, lanes=(2, 4),
                                  input_lanes=(2, 4)), stop_after='propose-distribution').module

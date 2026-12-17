@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Full broadcast activations can be read from each CTA's own replica."""
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from math import prod
 
@@ -43,8 +45,7 @@ def private_input_stage(family, *, private=True):
         target.triton_implementation_model = replace(
             model, implementations=(*model.implementations, alternative),
             preferences={**model.preferences, family: (alternative.id, *model.preferences[family])})
-    compiler = Compiler(CompileOptions(placement=mesh))
-    compiler.target = target
+    compiler = compiler_for_target(target, CompileOptions(placement=mesh))
     module = compiler.compile(graph).module
     plan = fm.verify_buffer_plan(module)
     call, = (node for node in module.nodes if node.op == "tir.call" and (

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, TensorType, verify_module
@@ -13,7 +14,6 @@ from flagmega.rules.neutral import (
     fold_bind_norm_stats_rule,
     fuse_norm_stats_apply_rule,
 )
-from flagmega.rules.ftt import lower_add_norm_stats_rule
 
 
 def finalize_norm_stats_bindings(module: IRModule) -> IRModule:
@@ -54,7 +54,7 @@ def lower_add_norm_stats(module: IRModule) -> IRModule:
 
     return DataflowPass(
         "LowerAddNormStats",
-        (lower_add_norm_stats_rule(),),
+        (builtin_ftt_rules().lower_add_norm_stats_rule(),),
     ).run(module)
 
 

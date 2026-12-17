@@ -22,6 +22,31 @@ from flagmega.ir.constant_recipe import ConstantRecipe
 from flagmega.ir.tir import ExecutionFunction, PrimFunction, KernelDefinition
 
 
+def make_node(
+    node_id: str,
+    op: str,
+    inputs: Sequence[Node],
+    *,
+    attrs: Mapping[str, object] | None = None,
+    metadata: Mapping[str, object] | None = None,
+    result_type: IRType | None = None,
+    effect: Effect | None = None,
+) -> Node:
+    """Construct a typed call from its registered op definition."""
+    from flagmega.ir.ops.core import get_definition
+
+    prepared = get_definition(op).prepare(inputs, {} if attrs is None else attrs)
+    return Node(
+        node_id,
+        op,
+        tuple(value.id for value in prepared.inputs),
+        prepared.result_type if result_type is None else result_type,
+        prepared.effect if effect is None else effect,
+        prepared.attrs,
+        {} if metadata is None else metadata,
+    )
+
+
 class IRBuilder:
     def __init__(self, *, dialect: str, stage: str, metadata: Mapping[str, Any] | None = None) -> None:
         self.dialect = dialect

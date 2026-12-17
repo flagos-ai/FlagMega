@@ -5,7 +5,7 @@ from types import MethodType, SimpleNamespace
 
 import pytest
 
-import flagmega.runtime.module as runtime_module
+import flagmega.runtime.paged_entries as runtime_module
 from flagmega.runtime.module import GeneratedTirPagedAttentionLayerModule
 from flagmega.runtime.lifecycle import RuntimeModule
 

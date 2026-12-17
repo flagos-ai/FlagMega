@@ -71,14 +71,5 @@ class Gather(OpDefinition):
         return tensor_type(value.dtype, indices.shape)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        indices = cls.indices.read(arguments)
-        axis = int(node.attrs["axis"])
-        if indices.dtype in (context.torch_dtype(DType.INT32), ):
-            indices = indices.to(context.torch_dtype(DType.INT64))
-        return value.gather(axis, indices)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(node.type), notes=("runtime-index-gather", ))

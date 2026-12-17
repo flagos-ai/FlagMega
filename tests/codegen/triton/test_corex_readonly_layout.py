@@ -277,13 +277,14 @@ def test_runtime_applies_layout_once_after_loading_canonical_source(tmp_path):
     expected.narrow(0, record["offset"], record["nbytes"]).copy_(
         canonical.narrow(0, record["offset"],
                          record["nbytes"]).view(*record["shape"]).permute(*record["axes"]).contiguous().reshape(-1))
-    runtime = SimpleNamespace(
-        artifact=assets.parent, ir_module=module, manifest={"rdata": index}, codegen={
-            "triton_readonly_device_layout": {"schema": "flagmega.readonly-device-layout/v1", "buffers": [record]}
-        })
+    runtime = GeneratedTirCallGraphModule.__new__(GeneratedTirCallGraphModule)
+    runtime.artifact, runtime.ir_module, runtime.manifest = assets.parent, module, {"rdata": index}
+    runtime.codegen = {
+        "triton_readonly_device_layout": {"schema": "flagmega.readonly-device-layout/v1", "buffers": [record]}
+    }
     # Reloading constructs a fresh canonical pool; no cached pool is permuted twice.
     for _ in range(2):
-        actual = GeneratedTirCallGraphModule._load_rdata(runtime, torch, "cpu", index["segment_nbytes"])
+        actual = runtime._load_rdata(torch, "cpu", index["segment_nbytes"])
         assert torch.equal(actual, expected)
     assert torch.equal(load_source_rdata(assets, index, module, chip=0, device="cpu"), canonical)
     verify_rdata(assets, module=module)

@@ -133,6 +133,4 @@ def _embedding_call(raw) -> dict[str, object]:
         "native_value_type": _triton_dtype(raw.get("semantic_attrs", {}).get("output_data_type", "bfloat16")),
         "weight_block_bytes":
         block_bytes,
-        "weight_hidden":
-        hidden,
     }

@@ -78,8 +78,8 @@ def test_load_reserves_and_initializes_persistent_window_tail(monkeypatch):
     runtime._device_window = None
     runtime._function_offset_specs = ()
     runtime._mark_loaded = lambda device: None
-    monkeypatch.setattr(runtime_module, "_torch", lambda: torch)
-    monkeypatch.setattr(runtime_module, "_validate_artifact_device", lambda *args: None)
+    runtime.hal = SimpleNamespace(prepare_process_environment=lambda *args: None,
+                                  validate_device=lambda *args: None)
     monkeypatch.setattr(
         tle,
         "allocate_dist_tensor",

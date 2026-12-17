@@ -11,6 +11,7 @@ both trees. Only the file extension and template root differ.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 from typing import Mapping
@@ -164,7 +165,7 @@ def _float_literal(value: object) -> str:
     """
 
     number = float(value)
-    if number != number:
+    if math.isnan(number):
         return "__builtin_nanf(\"\")"
     if number == float("inf"):
         return "__builtin_inff()"

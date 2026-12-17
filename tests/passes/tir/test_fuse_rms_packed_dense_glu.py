@@ -1,5 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -113,8 +115,7 @@ def explicit_target():
 @pytest.fixture(scope='module')
 def compiled_fused():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
+    compiler = compiler_for_target(explicit_target())
     return compiler.compile(fuse_rms_packed_dense_glu(graph(extra='raw'), partial_group_size=32)).module
 
 
@@ -161,8 +162,7 @@ def test_encoder_rejects_invalid_explicit_rms_abi(compiled_fused, mutation):
 
 def test_explicit_variant_is_never_offered_to_the_ordinary_three_input_glu():
     from flagmega.compiler import Compiler
-    compiler = Compiler()
-    compiler.target = explicit_target()
+    compiler = compiler_for_target(explicit_target())
     proposed = compiler.compile(graph(extra='norm'), stop_after='propose-tir').module
     point = next(p for p in proposed.selection_points if p.owner == 'glu')
     assert 'tir.dense_matmul_glu.test_explicit_rms' not in {c.id for c in point.candidates}

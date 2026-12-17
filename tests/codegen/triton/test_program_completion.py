@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A peer-reading program closes its device epoch before successor reuse."""
+from tests.compiler_host import compiler_for_target
+
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -44,8 +46,7 @@ def compile_peer_programs():
                         for name, parent in (("old", None), ("published", "old"), ("after", "published")))
                 })
 
-    compiler = Compiler(CompileOptions(placement=mesh))
-    compiler.target = Target()
+    compiler = compiler_for_target(Target(), CompileOptions(placement=mesh))
     return compiler.compile(
         Graph(dialect="distributed", stage="frozen_constants", entry="main",
               metadata={"auto_distribution": {"placement": mesh.to_data()}}).build()).module

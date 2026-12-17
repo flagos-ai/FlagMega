@@ -5,52 +5,50 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from collections.abc import Collection, Iterator
 from pathlib import Path
 import re
 from typing import Any
 
 from flagmega.ir._legacy_launch_recipes import LEGACY_EXPERIMENT_SOURCE_PATHS
+from flagmega.abi.iq4_q8_contract import INTERFACE, NUMERICAL_PROFILE, SCHEMA, WIDE_ALIGNED_VARIANTS
+from flagmega.ir.state_schemas.gdn import GDN_STATE_REF_KIND
 
 GENERALIZATION_GATE_SCHEMA = "flagmega.optimize.generalization-gate/v1"
 
-# Existing compiler compatibility paths slated for the subsequent refactors.
-# Keep this frozen so a new source file always gets checked.
+# Persisted experiment and model identifiers left in compatibility code.
+# Dialect declarations own their operator names. Catalogs use canonical
+# implementation IDs and have no grandfathered paths.
 LEGACY_PRE_REFACTOR_ALLOWLIST: frozenset[str] = LEGACY_EXPERIMENT_SOURCE_PATHS | frozenset({
     "src/flagmega/artifacts/source_layout.py",
     "src/flagmega/codegen/cpp/renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_kernels.py",
+    "src/flagmega/runtime/triton_kernels/iq4_q8_kernels.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_occupancy_renderer.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_persistent_renderer.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_pipeline_renderer.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_renderer.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_transport_renderer.py",
     "src/flagmega/codegen/triton/renderers/quantized/iq4_streaming_renderer.py",
-    "src/flagmega/codegen/triton/kernel_call_renderers.py",
     "src/flagmega/codegen/triton/kernels/_shared/_iq4_streaming.py.jinja",
     "src/flagmega/evaluator/iq4_q8.py",
-    "src/flagmega/ir/functional.py",
-    "src/flagmega/ir/ops/math/_iq4_q8.py",
+    "src/flagmega/ir/iq4_q8_schema.py",
+    "src/flagmega/abi/iq4_q8_contract.py",
     "src/flagmega/ir/ops/nn/__init__.py",
-    "src/flagmega/ir/ops/nn/recurrent/_gdn_state.py",
-    "src/flagmega/ir/ops/nn/attention/dsa_indexer.py",
-    "src/flagmega/ir/ops/nn/attention/dsa_paged_attention.py",
-    "src/flagmega/ir/ops/nn/recurrent/gdn_recurrent_core.py",
+    "src/flagmega/ir/state_schemas/gdn.py",
     "src/flagmega/ir/ops/nn/recurrent/gdn_state_slice.py",
-    "src/flagmega/ir/ops/nn/attention/packed_qwen3_paged_attention.py",
-    "src/flagmega/ir/ops/nn/attention/paged_attention.py",
-    "src/flagmega/ir/ops/nn/attention/qkv_rope_with_cache.py",
-    "src/flagmega/ir/ops/nn/attention/qsa_indexer.py",
-    "src/flagmega/ir/ops/nn/attention/qwen3_paged_attention.py",
-    "src/flagmega/ir/ops/nn/residual/qwen4_hc_pre.py",
     "src/flagmega/ir/ops/nn/moe/staged_routing.py",
-    "src/flagmega/ir/ops/nn/attention/update_paged_attention_kv_cache.py",
-    "src/flagmega/ir/ops/nn/attention/update_paged_attention_kv_cache_pair.py",
-    "src/flagmega/ir/tir/serialization.py",
-    "src/flagmega/passes/tir/kernel_definitions.py",
-    "src/flagmega/passes/tir/split_k_dense_glu.py",
-    "src/flagmega/targets/portable_triton_implementations.py",
+    "src/flagmega/targets/nvidia/passes/split_k_dense_glu.py",
 })
+
+# Relocated wire formats retain their original spellings. Limit these paths
+# to the specific literals that moved with the associated contracts.
+_RELOCATED_LEGACY_LITERALS = {
+    "src/flagmega/ir/iq4_q8_schema.py": (INTERFACE, NUMERICAL_PROFILE, SCHEMA),
+    "src/flagmega/abi/iq4_q8_contract.py": (*WIDE_ALIGNED_VARIANTS,),
+    "src/flagmega/targets/nvidia/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
+    "src/flagmega/ir/state_schemas/gdn.py": (GDN_STATE_REF_KIND,),
+}
 
 _SOURCE = Path("src/flagmega")
 _MODEL_SCOPES = frozenset(("ir", "passes", "targets", "codegen", "runtime", "stages.py"))
@@ -188,9 +186,17 @@ def scan_source_hygiene(
             violations.append({"rule": "gen/unreadable-source", "path": relative.as_posix(),
                                "line": getattr(error, "lineno", None), "match": str(error)})
             continue
-        output = legacy_violations if relative.as_posix() in allowed else violations
-        output.extend({"rule": rule, "path": relative.as_posix(), "line": line, "match": match}
-                      for line, rule, match in sorted(hits))
+        relative_name = relative.as_posix()
+        relocated = _RELOCATED_LEGACY_LITERALS.get(relative_name)
+        inherited_hits = Counter(
+            hit for literal in relocated or () for hit in _literal_hits(literal, check_model)
+        )
+        for line, rule, match in sorted(hits):
+            inherited = relative_name in allowed and (relocated is None or inherited_hits[(rule, match)] > 0)
+            if inherited and relocated is not None:
+                inherited_hits[(rule, match)] -= 1
+            output = legacy_violations if inherited else violations
+            output.append({"rule": rule, "path": relative_name, "line": line, "match": match})
     return {"ok": not violations, "violations": violations, "legacy_violations": legacy_violations,
             "files_scanned": files_scanned}
 
@@ -212,8 +218,6 @@ def _projection_module(shape):
 
 def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
     """Compile the same synthetic projection and its perturbed shape on each ISA."""
-    from copy import copy
-
     from flagmega import CompileOptions, Compiler, verify_module
     from flagmega.errors import FlagMegaError, IRVerificationError
     from flagmega.targets import (
@@ -240,10 +244,9 @@ def verify_heterogeneous_topology_compilation() -> dict[str, Any]:
     cases = []
     for target, _, _ in targets:
         for shape in ((1, 256, 512), (1, 384, 768)):
-            compiler = Compiler(CompileOptions(target=target.name, codegen_backend="triton"))
-            if target.machine.topology != compiler.target.machine.topology:
-                compiler.target = copy(target)
-                compiler.target.codegen_backend = "triton"
+            compiler = Compiler(CompileOptions(
+                target=target.name, topology=target.machine.topology.profile_id, codegen_backend="triton",
+            ))
             case: dict[str, Any] = {
                 "target": target.name, "topology": target.machine.topology.profile_id, "shape": list(shape),
             }

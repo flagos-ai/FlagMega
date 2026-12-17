@@ -33,7 +33,7 @@ from bench_iq4_q8_mlp_glu import kernel_stats
 from flagmega.codegen.triton import kernel_call_renderers
 from flagmega.codegen.triton.programs import structured_programs
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_kernels
-from flagmega.codegen.triton.renderers.recurrent import gdn_fused_q8_metadata
+from flagmega.codegen.triton.candidates.recurrent import gdn_fused_q8 as gdn_fused_q8_metadata
 from flagmega.codegen.triton.renderers.recurrent import gdn_sm120_kernels as gdn
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row as warp_row
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as renderer

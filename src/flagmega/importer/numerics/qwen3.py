@@ -17,7 +17,7 @@ from dataclasses import replace
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, TupleType, tensor_type, verify_module
 from flagmega.ir.region import is_region
-from flagmega.rules.neutral._utility import make_node
+from flagmega.ir.builder import make_node
 
 
 def apply_qwen3_vllm_profile(module):
@@ -53,7 +53,7 @@ def apply_qwen3_vllm_profile(module):
     nodes, mapped = [], {}
 
     def emit(op, name, inputs=(), attrs=None):
-        value = make_node(op, name, inputs, attrs or {}, {"numerical_contract": "vllm-inductor-fp32-fusion"})
+        value = make_node(name, op, inputs, attrs=attrs, metadata={"numerical_contract": "vllm-inductor-fp32-fusion"})
         nodes.append(value)
         return value
 

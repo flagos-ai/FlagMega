@@ -9,7 +9,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, require_host_reference, verify_complete_f32
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType
@@ -25,11 +25,8 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.nn.norm._norm import (
     is_float_dtype,
-    norm_apply_value,
     normalize_axis,
-    repack_default_vector,
     stats_tensor_type,
-    unpack_default_vector,
 )
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
@@ -179,34 +176,6 @@ class NormApply(OpDefinition):
             if bias_type.axis_policies[index] != input_policy:
                 raise IRSchemaError(f"NormApply bias policy {index} must match the input suffix.")
         return replace(value_type, tensor=output, partial=None)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        require_host_reference(node)
-        input_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        scale_type = tensor_of(context.types[cls.scale.read(node.inputs)])
-        bias_type = tensor_of(context.types[cls.bias.read(node.inputs)])
-        value = unpack_default_vector(cls.value.read(arguments), input_type)
-        if node.attrs.get("input_dtype") is not None:
-            value = value.to(dtype=context.torch_dtype(node.attrs["input_dtype"]))
-        scale = unpack_default_vector(cls.scale.read(arguments), scale_type)
-        bias = unpack_default_vector(cls.bias.read(arguments), bias_type)
-        output = norm_apply_value(
-            value,
-            cls.stats.read(arguments),
-            scale,
-            bias,
-            axis=int(node.attrs["axis"]),
-            epsilon=float(node.attrs["epsilon"]),
-            use_mean=bool(node.attrs["use_mean"]),
-            round_before_scale=bool(node.attrs.get("round_before_scale", False)),
-        )
-        output_type = tensor_of(node.type)
-        dtype = output_type.dtype.elem_type if isinstance(output_type.dtype, VectorType) else output_type.dtype
-        # norm_apply_value has already rounded to the input scalar dtype.
-        # A final conversion must not remove that earlier semantic boundary.
-        output = output.to(dtype=context.torch_dtype(dtype))
-        return repack_default_vector(output, output_type)
 
     @classmethod
     def cost(cls, node: Node) -> OpCost:

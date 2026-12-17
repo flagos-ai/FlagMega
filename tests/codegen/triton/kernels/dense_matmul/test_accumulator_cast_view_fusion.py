@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Preserve accumulator rounding while fusing across a pure ownership view."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 from math import prod
 import pytest
@@ -184,7 +186,7 @@ def test_device_rounding_across_view_matches_unfused_kernel(case, tmp_path):
             compiler = Compiler(CompileOptions(placement=mesh))
             target = Target(triton_implementation_model=base).with_placement(mesh)
             target.fused = fused
-            compiler.target = target
+            compiler = compiler_for_target(target, compiler.options)
             module = compiler.compile(source).module
             dense = [d for d in module.kernel_definitions if d.dispatch.microkernel.family == 'dense_matmul']
             assert len(dense) == 1

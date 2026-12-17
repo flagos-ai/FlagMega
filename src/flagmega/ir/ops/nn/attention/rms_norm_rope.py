@@ -11,7 +11,7 @@ from flagmega.ir.distributed_type import SBPBroadCast
 from flagmega.ir.model import DistributedType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, variadic_input_parameter
 from flagmega.ir.ops.nn.attention._head_window import head_window_type, head_window_view, normalize_head_window
-from flagmega.ir.ops.nn.norm._norm import is_float_dtype, repack_default_vector, scalar_dtype, unpack_default_vector
+from flagmega.ir.ops.nn.norm._norm import is_float_dtype, scalar_dtype
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
@@ -106,32 +106,6 @@ class RMSNormRoPE(OpDefinition):
         else:
             result = tensor_type(dtype, logical.shape, layout=value.layout)
         return replace(value_type, tensor=result) if isinstance(value_type, DistributedType) else result
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value, weight, cos, sin, *bias = (
-            unpack_default_vector(arg, tensor_of(context.types[source]))
-            for arg, source in zip(arguments, node.inputs, strict=True)
-        )
-        attrs = node.attrs
-        value = head_window_view(value, node.attrs.get("value_window"))
-        squares = value.float().square()
-        if attrs.get("compute_profile") == "ggml_f32_v1":
-            variance = squares.double().mean(-1, keepdim=True).float()
-            rstd = (variance + attrs["epsilon"]).sqrt().reciprocal()
-        else:
-            rstd = (squares.mean(-1, keepdim=True) + attrs["epsilon"]).rsqrt()
-        norm = value.float() * rstd
-        if attrs.get("round_before_scale"):
-            norm = norm.to(value.dtype).float()
-        norm = norm * (weight.float() + attrs.get("weight_bias", 0.0))
-        if bias:
-            norm = norm + bias[0].float()
-        result_type = tensor_of(node.type)
-        dtype = getattr(context.torch, scalar_dtype(result_type.dtype).value)
-        rope_dtype = getattr(context.torch, attrs.get("rope_input_dtype") or scalar_dtype(result_type.dtype).value)
-        result = RoPE.apply_rotary(norm.to(rope_dtype), cos, sin, attrs.get("rotary_dim"), context.torch).to(dtype)
-        return repack_default_vector(result, result_type)
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

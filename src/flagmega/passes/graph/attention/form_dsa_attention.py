@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, logical_type, verify_module
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.ir.ops.nn.norm._norm import scalar_dtype
 from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor

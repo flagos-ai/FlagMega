@@ -7,11 +7,13 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from flagmega.abi.program_contracts import (
+    LEGACY_PROGRAM_SOURCE_LAYOUT as LEGACY_PROGRAM_SOURCE_LAYOUT,
+)
+from flagmega.abi.program_contracts import (
+    PROGRAM_SOURCE_LAYOUT,
+)
 from flagmega.errors import CodegenError
-
-
-LEGACY_PROGRAM_SOURCE_LAYOUT = "flagmega.triton-program-sources/v1"
-PROGRAM_SOURCE_LAYOUT = "flagmega.triton-program-sources/v2"
 
 
 def render_program_source_files(descriptor, renderer_version, render, destination, source):

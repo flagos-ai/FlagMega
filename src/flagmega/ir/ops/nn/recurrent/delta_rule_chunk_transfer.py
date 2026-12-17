@@ -6,12 +6,11 @@ from collections.abc import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, Node, SBP, TupleType, effect, tensor_type
+from flagmega.ir.model import DistributedType, Node, SBP, effect, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import (
-    DeltaRuleBlockUpdate, delta_rule_block_update, state_field_layout, validate_block_tensors,
+    DeltaRuleBlockUpdate, state_field_layout, validate_block_tensors,
 )
-from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.types import DType
@@ -60,11 +59,6 @@ class DeltaRuleChunkTransfer(OpDefinition):
         sentinel = tensor_type("int32", ())
         for values in DeltaRuleBlockUpdate.distributed_input_type_tuples((choices[0], *choices, (sentinel,)), attrs):
             yield values[1:-1]
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        return chunk_transfer(*arguments, chunk_size=node.attrs["chunk_size"],
-                              matrix_kind=node.attrs["matrix_kind"], torch=context.torch)
 
     @classmethod
     def cost(cls, node):
@@ -157,14 +151,6 @@ class DeltaRuleChunkFixup(OpDefinition):
         return effect("read", "delta_rule_state")
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        m, n, state = arguments
-        logical = tensor_of(context.types[node.inputs[1]])
-        tensor = tensor_type("bfloat16", (1, logical.shape[1], 128))
-        initial, _, _ = _initial_state(state, context.types[node.inputs[2]], node.attrs, tensor, tensor)
-        return chunk_fixup(m, n, initial, torch=context.torch)
-
-    @classmethod
     def cost(cls, node):
         return OpCost(bytes_written=tensor_nbytes(tensor_of(node.type)), notes=("ordered-tf32-chunk-state-composition",))
 
@@ -224,26 +210,5 @@ class DeltaRuleChunkedBlockUpdate(OpDefinition):
                 yield (*inputs, expected)
 
     infer_effect = classmethod(lambda cls, inputs, attrs: effect("read_write", "delta_rule_state"))
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        q, k, v, c, p, state, fixed = arguments
-        value_type, key_type = (tensor_of(context.types[node.inputs[i]]) for i in (2, 1))
-        initial, storage, spec = _initial_state(state, context.types[node.inputs[5]], node.attrs, value_type, key_type)
-        outputs = []
-        size = node.attrs["chunk_size"]
-        for chunk, begin in enumerate(range(0, len(q), size)):
-            end = min(begin + size, len(q))
-            output, final = delta_rule_block_update(q[begin:end], k[begin:end], v[begin:end],
-                                                    c[begin // 64:(end + 63) // 64], p[begin // 64:(end + 63) // 64],
-                                                    initial if chunk == 0 else fixed[chunk - 1],
-                                                    scale=node.attrs["scale"], torch=context.torch)
-            outputs.append(output)
-        axes = ("head", "value", "key")
-        if "layer" in spec.axes:
-            final, axes = final.unsqueeze(0), ("layer", *axes)
-        final = final.permute(tuple(axes.index(a) for a in spec.axes)).contiguous()
-        storage.copy_(pack_physical(final, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else final)
-        return context.torch.cat(outputs), state
 
     cost = classmethod(lambda cls, node: DeltaRuleBlockUpdate.cost(node))

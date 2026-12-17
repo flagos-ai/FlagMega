@@ -12,7 +12,7 @@ from math import prod
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import _tensor_type as _tensor_type
 from flagmega.errors import CodegenError
-from flagmega.ir import SBP, DistributedType, Node, get_definition, tensor_type, type_from_data, vector_type
+from flagmega.ir import SBP, DistributedType, Node, get_definition
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import normalize_axes

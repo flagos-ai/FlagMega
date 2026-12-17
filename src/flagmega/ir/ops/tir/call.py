@@ -26,6 +26,9 @@ from flagmega.ir.ops.core import (
 
 @op_definition("tir.call", namespace="tir", functional_name="call", display_name="T.Call")
 class Call(OpDefinition):
+    pattern_type_parameter = "result_type"
+    pattern_effect_parameter = True
+
     supports_broadcast_lifting = False
     arguments = variadic_input_parameter(is_ir_type())
     result_type = attribute_parameter()

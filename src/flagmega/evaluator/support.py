@@ -101,7 +101,9 @@ def _has_evaluate_handler(definition: type[OpDefinition]) -> bool:
     base = getattr(OpDefinition.evaluate, "__func__", OpDefinition.evaluate)
     # Common op-boundary decorators preserve __wrapped__. A wrapper around
     # the unsupported base method does not implement the underlying operator.
-    return unwrap(handler) is not unwrap(base)
+    from flagmega.evaluator.providers import default_evaluate_registry
+
+    return unwrap(handler) is not unwrap(base) or default_evaluate_registry.supports_op(definition.op_name)
 
 
 def _live_function_nodes(module: IRModule) -> set[str]:

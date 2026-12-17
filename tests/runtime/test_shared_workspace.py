@@ -20,7 +20,8 @@ def scratch_runtime(monkeypatch):
     runtime._phase_binding = False
     runtime._function_offset_specs = ()
     runtime._mark_loaded = lambda device: None
-    monkeypatch.setattr(module, "_validate_artifact_device", lambda *args: None)
+    runtime.hal = SimpleNamespace(prepare_process_environment=lambda *args: None,
+                                  validate_device=lambda *args: None)
     return runtime
 
 

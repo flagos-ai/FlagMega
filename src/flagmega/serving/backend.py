@@ -142,8 +142,11 @@ def _bind_pcie_local_cpu_affinity(device: "torch.device", *, sysfs_root: Path = 
     return True
 
 
+_DEFAULT_SAMPLING = SamplingConfig()
+
+
 class ArtifactBackend:
-    def __init__(self, model, *, sampling=SamplingConfig(), cuda_graph=True, warmups=3):
+    def __init__(self, model, *, sampling=_DEFAULT_SAMPLING, cuda_graph=True, warmups=3):
         import torch
         self.model = model
         self.device = torch.device(model.device)
@@ -155,7 +158,7 @@ class ArtifactBackend:
         self.load_ms = 0.0
         if model.result_kind not in {"tensor_state", "logits_token_state"}:
             raise ValueError("Text serving requires a token-input, logits-output paged-attention artifact")
-        from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+        from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
         if not isinstance(getattr(model, "state_config", None), PagedAttentionStateConfig):
             raise ValueError("Text serving currently requires the paged-attention state ABI")
         _bind_pcie_local_cpu_affinity(self.device)

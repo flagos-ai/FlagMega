@@ -1,4 +1,6 @@
 # Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: MIT
 """Qwen4 split GGUF, sidecar binding, and native packed artifact ABI."""
 
@@ -256,3 +258,55 @@ def test_qwen4_gguf_preserves_reference_activation_types(split_checkpoint):
     assert convolution.dtype.elem_type == DType.FLOAT32
     kv_cache = dict(graph.node_map["paged_state"].type.fields)["kv_caches"]
     assert kv_cache.dtype.elem_type == DType.FLOAT16
+
+
+def test_imported_host_staging_matches_legacy_gguf_lookup(split_checkpoint):
+    from dataclasses import replace
+
+    from flagmega.artifacts.host_staging import resolve_legacy_host_staging, verify_host_staging_abi
+
+    shards, sidecar, _ = split_checkpoint
+    graph = import_model(GGUFCheckpoint(shards[0]))
+    metadata = dict(graph.metadata)
+    staging = metadata.pop("host_staging_tables")
+    assert metadata["ple_layer_ids"] == (1,)
+    assert metadata["model_prefix"] == PREFIX
+    verify_host_staging_abi(graph, staging)
+    assert [dict(source) for source in staging["sources"]] == [{"path": str(sidecar)}]
+    legacy = resolve_legacy_host_staging(replace(graph, metadata=metadata))
+    assert legacy["sources"] == [{"external_path": str(sidecar), "nbytes": sidecar.stat().st_size}]
+    for actual, expected in zip(legacy["tables"], staging["tables"], strict=True):
+        for name, value in expected.items():
+            if isinstance(value, tuple):
+                assert tuple(actual[name]) == value
+            else:
+                assert actual[name] == value
+
+
+def test_qwen4_cli_stops_and_resumes_with_host_staging(split_checkpoint, tmp_path, capsys):
+    shards, _, _ = split_checkpoint
+    target = "nvidia-sm90"
+    stopped = tmp_path / "stopped"
+    stopped_ir = stopped / "ir" / "final.py"
+    resumed = tmp_path / "resumed"
+
+    def command(*args):
+        assert cli.main([*map(str, args), "--json"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["schema"] == "flagmega.cli/v1" and report["ok"]
+        return report
+
+    report = command("compile", "--model", shards[0], "--full-model", "--mode", "decode-1",
+                     "--target", target, "--stop-after", "propose-distribution", "--output", stopped)
+    boundary = report["module"]
+    assert boundary["stage"] == "distribution_candidates"
+    assert command("artifact", "verify", stopped)["artifact"]["rdata"] is None
+    with stopped_ir.open("a", encoding="utf-8") as stream:
+        stream.write("\n# Reviewed distribution candidates.\n")
+    command("verify", stopped_ir, "--expect-stage", boundary["stage"], "--expect-dialect", boundary["dialect"])
+    command("resume", "--input", stopped_ir, "--checkpoint", shards[0], "--target", target,
+            "--emit-executable", "--no-rdata-cache", "--output", resumed)
+    command("verify", resumed / "ir" / "final.py", "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
+    artifact = command("artifact", "verify", resumed)["artifact"]
+    assert artifact["status"] == "executable"
+    assert artifact["host_staging"]["schema"] == "flagmega.host-staging/v1"

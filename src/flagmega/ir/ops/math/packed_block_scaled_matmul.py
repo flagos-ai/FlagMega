@@ -21,7 +21,6 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math._block_scaled import (
-    block_scaled_linear,
     normalize_block_scaled_precision,
     normalize_output_lanes,
     verify_block_scaled_precision_inputs,
@@ -152,24 +151,6 @@ class PackedBlockScaledMatMul(OpDefinition):
             )
         raise IRSchemaError(
             "PackedBlockScaledMatMul distributed inputs do not describe replicated, output-, or K-sharding.")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        weight = cls.weight.read(arguments)
-        logical_weight = weight.reshape(weight.shape[0], -1)
-        dtype = tensor_of(node.type).dtype
-        output = block_scaled_linear(
-            cls.value.read(arguments),
-            logical_weight,
-            cls.weight_scale.read(arguments),
-            block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-            block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-            output_dtype=context.torch_dtype(dtype.elem_type if isinstance(dtype, VectorType) else dtype),
-            activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-            weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
-        )
-        lanes = tuple(node.attrs.get("output_lanes", ()))
-        return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

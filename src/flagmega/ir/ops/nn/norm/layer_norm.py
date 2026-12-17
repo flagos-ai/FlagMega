@@ -14,7 +14,6 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.nn.norm._norm import norm_apply_value, norm_stats_value
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.type_pattern import is_tensor
@@ -49,26 +48,6 @@ class LayerNorm(OpDefinition):
         return NormApply.infer_type(
             (cls.value.read(inputs), stats, cls.scale.read(inputs), cls.bias.read(inputs)),
             attrs,
-        )
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        del context
-        value = cls.value.read(arguments)
-        stats = norm_stats_value(
-            value,
-            axis=int(node.attrs["axis"]),
-            use_mean=bool(node.attrs["use_mean"]),
-        )
-        return norm_apply_value(
-            value,
-            stats,
-            cls.scale.read(arguments),
-            cls.bias.read(arguments),
-            axis=int(node.attrs["axis"]),
-            epsilon=float(node.attrs["epsilon"]),
-            use_mean=bool(node.attrs["use_mean"]),
-            round_before_scale=bool(node.attrs.get("round_before_scale", False)),
         )
 
     @classmethod

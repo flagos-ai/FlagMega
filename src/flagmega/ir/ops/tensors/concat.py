@@ -99,11 +99,6 @@ class Concat(OpDefinition):
                     yield from product(*(operand[key] for operand in layouts))
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        axis = normalize_axis(node.attrs["axis"], tensor_of(node.type).rank)
-        return context.torch.cat(tuple(arguments), dim=axis).contiguous()
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         return context.as_contiguous(
             context.numpy.concatenate(tuple(arguments), axis=normalize_axis(node.attrs["axis"], tensor_of(node.type).rank))

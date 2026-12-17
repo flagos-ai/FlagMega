@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache, reduce
-from operator import add, mul
+from operator import mul
 from typing import Any, Iterable, Mapping
 
 from flagmega.errors import IRSchemaError

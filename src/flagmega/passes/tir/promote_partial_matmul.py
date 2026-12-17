@@ -46,7 +46,7 @@ def promote_partial_matmul(module):
             consumers = users[node.id]
             if consumers and all(
                     consumer.op in {"distributed.boxing", "distributed.force_boxing",
-                                    "ftt.packed_qkv_parallel_linear_combine", 'ftt.packed_qkv_parallel_linear_combine'}
+                                    "ftt.packed_qkv_parallel_linear_combine"}
                     and isinstance(consumer.type, TupleType)
                     and all(isinstance(field, DistributedType) and field.partial is None
                             for field in consumer.type.fields)

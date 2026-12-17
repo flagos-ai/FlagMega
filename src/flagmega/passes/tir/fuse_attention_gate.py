@@ -8,7 +8,9 @@ from dataclasses import replace
 from flagmega.errors import IRSchemaError
 from flagmega.ir import verify_module, logical_type
 from flagmega.ir.op_fusion import has_ops
-from flagmega.ir.ops.ftt.paged_attention_gated_combine import PagedAttentionGatedCombine
+from flagmega.ir.ops.core import get_definition
+
+PagedAttentionGatedCombine = get_definition("ftt.paged_attention_gated_combine")
 
 
 def _sigmoid(node):

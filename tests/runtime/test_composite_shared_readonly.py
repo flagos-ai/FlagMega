@@ -37,8 +37,8 @@ def test_public_composite_loading_preserves_shared_pool(monkeypatch, tmp_path, s
         "codegen_backend": "triton",
         "codegen": {"kind": "tir_call_graph/v1", "source": source.name, "symbol": "run"},
     }
-    monkeypatch.setattr(loader, "load_artifact", lambda *a, **k: (manifest, None))
-    monkeypatch.setattr(loader.package_registry, "resolve", lambda *a: SimpleNamespace(factory=lambda *a: runtime))
+    monkeypatch.setattr(loader, "load_artifact", lambda *a, **k: (manifest, None, None))
+    monkeypatch.setattr(loader.package_registry, "resolve", lambda *a: SimpleNamespace(factory=lambda *a: runtime, configure_host=False, python_source=True, supports_specializations=False))
     pool = SharedReadonlyPool(16, device="cpu") if share else None
     result = loader.load(tmp_path, device="cpu", shared_rdata=pool)
     assert result is runtime

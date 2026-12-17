@@ -93,14 +93,6 @@ class SwigluBlockScaledMatMul(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        gate = BlockScaledMatMul.evaluate(node, arguments[:3], context)
-        up = BlockScaledMatMul.evaluate(node, (arguments[0], *arguments[3:]), context)
-        activated = (gate * gate.sigmoid() if node.attrs["explicit_sigmoid"]
-                     else context.torch.nn.functional.silu(gate))
-        return activated * up
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         np = context.numpy
         activation, gate_weight, _, up_weight, _ = arguments

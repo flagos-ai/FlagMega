@@ -16,7 +16,6 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.math._block_scaled import (
-    block_scaled_linear,
     normalize_glu_activation_quantization,
     verify_block_scaled_precision_inputs,
 )
@@ -117,35 +116,6 @@ class MatMulGlu(OpDefinition):
                 and all_broadcast(gate_scale_type) and all_broadcast(up_scale_type)):
             return DistributedType(output, (SBP.broadcast(), gate_split), placement)
         raise IRSchemaError("MatMulGlu distributed inputs do not describe replicated or output sharding.")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        from flagmega.ir.ops._compute_profile import require_host_reference
-        require_host_reference(node, key="native_compute_profile", default="f32")
-        native = node.attrs.get("gate_weight_encoding") is not None
-        output_dtype = context.torch_dtype(tensor_of(node.type).dtype)
-        projection_dtype = context.torch.float32 if native else output_dtype
-        gate = block_scaled_linear(
-            cls.value.read(arguments), cls.gate_weight.read(arguments), cls.gate_scale.read(arguments),
-            weight_encoding=node.attrs.get("gate_weight_encoding"),
-            block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-            block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-            output_dtype=projection_dtype,
-            activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-        )
-        up = block_scaled_linear(
-            cls.value.read(arguments), cls.up_weight.read(arguments), cls.up_scale.read(arguments),
-            weight_encoding=node.attrs.get("up_weight_encoding"),
-            block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
-            block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
-            output_dtype=projection_dtype,
-            activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"),
-        )
-        if node.attrs["gate_clamp_max"] is not None:
-            gate = context.torch.clamp(gate, max=node.attrs["gate_clamp_max"])
-        if node.attrs["up_clamp"] is not None:
-            up = context.torch.clamp(up, min=-node.attrs["up_clamp"], max=node.attrs["up_clamp"])
-        return (context.torch.nn.functional.silu(gate) * up).to(output_dtype)
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):

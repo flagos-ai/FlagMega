@@ -10,6 +10,8 @@ backend and the model.
 ```text
 artifact/
 ├── artifact.json
+├── package_abi.json              # executable package ABI
+├── program_abi.json              # executable launch ABI
 ├── ir/
 │   ├── final.py
 │   └── final.script
@@ -38,6 +40,7 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 | `stage` | Final IR stage. |
 | `semantic_hash` | Hash of the final module. |
 | `abi` | The module's ABI descriptor. |
+| `package_abi` | Reference to the `abi.package` section in newly written executables. |
 | `sections` | Every runtime-readable file with name, kind, size, and digest. |
 | `final_ir` | Relative path to the Python checkpoint. |
 | `final_text` | Relative path to the text companion. |
@@ -55,6 +58,8 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 | --- | --- |
 | `ir.python/v1` | `ir/final.py`, the executable checkpoint. |
 | `ir.text/v1` | `ir/final.script`, the readable companion. |
+| `abi.package/v1` | `package_abi.json`, the shared execution package descriptor. |
+| `abi.programs/v1` | `program_abi.json`, the backend launch facts and final IR semantic hash. |
 | `codegen.triton-python/v1` | `generated_kernels.py`. |
 | `codegen.cpp-source/v1` | C++ source. |
 | `codegen.cpp-library/v1` | The compiled shared library. |
@@ -68,6 +73,21 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 
 A section is anything the runtime may read, so verification covers all of them. A stale or
 hand-edited generated source, library, or data image is rejected rather than used.
+
+The `abi.package` section records the selected target, reachable functions, physical schedule,
+runtime bindings, memory pool origins, and launch plan. For Triton and C++, the reader
+derives the descriptor from `ir/final.py` and checks it against the persisted copy when present.
+
+The `abi.programs` section records the backend launch projection. The manifest field
+`codegen.launch_contract_sha256` identifies its canonical launch facts together with the
+final IR semantic hash. If either the section or the digest is present, both must agree.
+The reader independently verifies launch geometry, runtime binding, and program scheduling
+against the final IR and verifies Triton program declarations against the generated source.
+
+Executable v2 Triton artifacts predating these fields remain readable, including shared
+entries, structured schedules, mesh programs, launch options, and Q8_0 schedules. The
+reader verifies them against their final IR and source without loading a compiler backend.
+Historical kernel import paths are resolved when the runtime loads the verified source.
 
 ## Read-only data
 
@@ -100,10 +120,11 @@ artifacts without this descriptor still require their original checkpoint at run
 1. Reads and schema-checks `artifact.json`.
 2. Loads `final_ir` and verifies the module at its stage/dialect.
 3. Checks every section's existence, size, and digest.
-4. Reports the manifest and module summary.
+4. Cross-checks the executable ABI and runs the registered backend's verification hooks.
+5. Reports the manifest and module summary.
 
-It does not re-run codegen or re-pack weights. If it fails, regenerate; do not edit the
-manifest or a section.
+The Triton hook re-renders the Q8_0 program sources in memory when a Q8_0 schedule is
+present. Verification reads the artifact in place.
 
 ## What is not in the manifest
 

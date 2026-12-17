@@ -5,53 +5,29 @@
 from __future__ import annotations
 
 import importlib.util
-import os
 from pathlib import Path
 from typing import Mapping
 from types import SimpleNamespace
 
-from flagmega.artifacts import load_artifact
+from flagmega._module_relocations import runtime_source_relocations, rewrite_relocated_from_imports
+from flagmega.artifacts.reader import _read_artifact as load_artifact
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
+from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
-from flagmega.runtime.cpp_module import create_cpp_tir_runtime
-from flagmega.runtime.module import (
-    GeneratedAddModule,
-    GeneratedElementwiseModule,
-    create_tir_runtime,
-)
-from flagmega.runtime.registry import package_registry
-
-
-def _register_builtin_packages() -> None:
-    package_registry.register("elementwise_add/v1", "nvidia-sm90", GeneratedAddModule)
-    package_registry.register("elementwise/v2", "nvidia-sm90", GeneratedElementwiseModule)
-    package_registry.register("tir_call_graph/v1", "nvidia-sm90", create_tir_runtime)
-    package_registry.register("elementwise_add/v1", "nvidia-sm120", GeneratedAddModule)
-    package_registry.register("elementwise/v2", "nvidia-sm120", GeneratedElementwiseModule)
-    package_registry.register("tir_call_graph/v1", "nvidia-sm120", create_tir_runtime)
-    package_registry.register("elementwise_add/v1", "iluvatar-bi-v150", GeneratedAddModule)
-    package_registry.register("elementwise/v2", "iluvatar-bi-v150", GeneratedElementwiseModule)
-    package_registry.register("tir_call_graph/v1", "iluvatar-bi-v150", create_tir_runtime)
-    package_registry.register("tir_call_graph_cpp/v1", "iluvatar-bi-v150", create_cpp_tir_runtime)
-    package_registry.register("elementwise_add/v1", "ascend-910", GeneratedAddModule)
-    package_registry.register("elementwise/v2", "ascend-910", GeneratedElementwiseModule)
-    package_registry.register("tir_call_graph/v1", "ascend-910", create_tir_runtime)
-    for target in ("nvidia-sm89", "nvidia-sm90", "nvidia-sm120"):
-        package_registry.register("tir_call_graph_cpp/v1", target, create_cpp_tir_runtime)
-    # Ada (sm_89, e.g. RTX 4090) runs the same portable TIR call graph.
-    package_registry.register("tir_call_graph/v1", "nvidia-sm89", create_tir_runtime)
-    # The TIR call-graph runtime is model- and platform-neutral; the RDNA path
-    # differs only in device validation (HIP vs CUDA capability).
-    package_registry.register("tir_call_graph/v1", "amd-gfx1100", create_tir_runtime)
-    package_registry.register("tir_call_graph/v1", "amd-gfx1201", create_tir_runtime)
-
-
-_register_builtin_packages()
+from flagmega.runtime.registry import package_registry as package_registry
 
 
 def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diagnostic_resources=None,
          frozen_native=None, expert_bank_pins=None):
+    return load_runtime_host().load(
+        path, device=device, shared_rdata=shared_rdata, diagnostic_resources=diagnostic_resources,
+        frozen_native=frozen_native, expert_bank_pins=expert_bank_pins,
+    )
+
+
+def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata=None,
+                       diagnostic_resources=None, frozen_native=None, expert_bank_pins=None):
     artifact = Path(path).resolve()
     if frozen_native is not None:
         from flagmega.runtime.frozen_native import FrozenNativeSpecializations
@@ -63,7 +39,7 @@ def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diag
             raise ArtifactError("diagnostic_resources requires a typed DiagnosticResourceContract.")
     # The runtime adapter digests rdata while mapping its chip segment and
     # expert images while copying the resident tier and registering the cold tier.
-    manifest, module = load_artifact(artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins)
+    manifest, module, package = load_artifact(artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins)
     codegen = manifest.get("codegen")
     if manifest.get("status") != "executable" or not isinstance(codegen, Mapping):
         raise ArtifactError("FlagMega artifact does not contain an executable package.")
@@ -74,37 +50,20 @@ def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diag
     if diagnostic_resources is not None:
         # Bind source/config/evidence bytes before source import or device load.
         diagnostic_context = diagnostic_resources.bind(artifact, manifest)
-    if target == "iluvatar-bi-v150":
-        # CUDA's default lazy module loading breaks this COREX backend's
-        # device-code resolution -- vendor-confirmed 2026-09-20, and
-        # independently reproduced this session (perf-iteration/
-        # ITERATION.md Trial 49): with lazy loading, a real decode call
-        # that normally completes in ~10s instead reliably hung and
-        # produced a fresh `dmesg` "XID: 24 mmu page fault" on every one
-        # of 3/3 tested GPUs; forcing eager loading here made the same
-        # calls pass cleanly on the same GPUs immediately after. A CTA
-        # that faults this way never reaches its next in-kernel grid
-        # barrier, so every other CTA in that barrier's group spins
-        # forever -- this is very likely the actual mechanism behind
-        # what otherwise looks like a probabilistic megakernel livelock.
-        # Must be set before CUDA initializes in this process (the driver
-        # reads it once); setting it here, before this function's first
-        # device touch, covers every caller that reaches COREX only
-        # through this loader, but cannot help if the calling process
-        # already touched a CUDA device beforehand.
-        os.environ["CUDA_MODULE_LOADING"] = "0"
-    adapter = package_registry.resolve(kind, target)
+    adapter = packages.resolve(kind, target)
     if module is not None and module.metadata.get("expert_bank") is not None and (
-            adapter.factory is not create_tir_runtime or manifest.get("expert_bank") is None):
+            not adapter.supports_specializations or manifest.get("expert_bank") is None):
         raise ArtifactError("Expert bank requires a verified Triton artifact and its packed assets.")
-    if frozen_context is not None and adapter.factory is not create_tir_runtime:
+    if frozen_context is not None and not adapter.supports_specializations:
         raise ArtifactError("Frozen native selection requires the normal TIR call-graph adapter.")
-    if diagnostic_context is not None and adapter.factory is not create_tir_runtime:
+    if diagnostic_context is not None and not adapter.supports_specializations:
         raise ArtifactError("This adapter does not support diagnostic resource contracts.")
-    if str(manifest.get("codegen_backend", "triton")) == "cpp":
-        # A C++ package is already compiled; its generated source is kept for
-        # inspection and hash verification, not imported. The adapter opens the
-        # artifact's built library itself, so there is no kernel object here.
+    options = {}
+    if adapter.configure_host:
+        hal = resolve_hal(target)
+        hal.prepare_process_environment(target)
+        options = {"hal": hal, "package_descriptor": package}
+    if not adapter.python_source:
         kernel = None
     else:
         source = resolve_artifact_path(artifact, str(codegen.get("source", "")))
@@ -115,23 +74,23 @@ def load(path: str | Path, *, device: str | None = None, shared_rdata=None, diag
         else:
             generated = _import_source(source, module_name)
         kernel = _resolve_kernel(generated, codegen, source)
-    result = adapter.factory(artifact, manifest, module, kernel)
+    result = adapter.factory(artifact, manifest, module, kernel, **options)
     if frozen_context is not None:
-        from flagmega.runtime.module import GeneratedTirCallGraphModule
-        if not isinstance(result, GeneratedTirCallGraphModule):
-            raise ArtifactError("Frozen native selection requires the normal TIR call graph.")
-        result._bind_frozen_native(frozen_context)
+        _bind_context(result, "bind_frozen_native", frozen_context)
     if diagnostic_context is not None:
-        from flagmega.runtime.module import GeneratedTirCallGraphModule
-        if not isinstance(result, GeneratedTirCallGraphModule):
-            raise ArtifactError("Diagnostic resources require the normal TIR call-graph runtime.")
-        result._bind_diagnostic_resources(diagnostic_context)
+        _bind_context(result, "bind_diagnostic_resources", diagnostic_context)
     if shared_rdata is not None:
-        from flagmega.runtime.module import GeneratedTirCallGraphModule
-        if device is None or not isinstance(result, GeneratedTirCallGraphModule):
+        if device is None:
             raise ArtifactError("Shared readonly loading requires a device and a TIR call graph.")
-        return result.load(device, shared_rdata=shared_rdata)
+        return _bind_context(result, "load_with_shared_rdata", device, shared_rdata)
     return result.load(device) if device is not None else result
+
+
+def _bind_context(runtime, hook, *args):
+    bind = getattr(runtime, hook, None)
+    if bind is None:
+        raise ArtifactError(f"Runtime package adapter does not support {hook}.")
+    return bind(*args)
 
 
 def _import_source(source, module_name):
@@ -140,7 +99,16 @@ def _import_source(source, module_name):
         raise ArtifactError(f"Cannot import generated kernel source {source}.")
     generated = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(generated)
+        raw = source.read_bytes()
+        normalized, relocations = rewrite_relocated_from_imports(
+            raw, runtime_source_relocations(), resolve_symbols=False,
+        )
+        if relocations:
+            # Resolve historical device helper paths while preserving line numbers
+            # and the file name used by Triton's source-based JIT inspection.
+            exec(compile(normalized, str(source), "exec"), vars(generated))
+        else:
+            spec.loader.exec_module(generated)
     except Exception as error:
         raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     return generated

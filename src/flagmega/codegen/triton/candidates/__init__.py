@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Reviewed Triton candidate-family providers."""
 
-from flagmega.targets.nvidia.ops.attention.mla import NvidiaMlaProjectionSemanticTIRCandidateProvider
-from flagmega.targets.nvidia.ops.recurrent.kda_input_projection import KdaInputProjectionCandidateProvider
-from flagmega.targets.nvidia.ops.matmul.partitioned_linear import PartitionedLinearCandidateProvider
-from flagmega.targets.nvidia.ops.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinearCandidateProvider
+from flagmega.codegen.triton.catalogs.attention.mla import NvidiaMlaProjectionSemanticTIRCandidateProvider
+from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import KdaInputProjectionCandidateProvider
+from flagmega.codegen.triton.catalogs.matmul.partitioned_linear import PartitionedLinearCandidateProvider
+from flagmega.codegen.triton.catalogs.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinearCandidateProvider
 
 from .norm.add_norm_stats import AddNormStatsCandidateProvider
 from .norm.vectorized_add_norm_stats import VectorizedAddNormStatsCandidateProvider
@@ -68,7 +68,7 @@ def default_triton_candidate_registry(
     norm_stats_provider: TritonCandidateProvider | None = None,
     norm_apply_provider: TritonCandidateProvider | None = None,
 ) -> TritonCandidateProviderRegistry:
-    from flagmega.targets.nvidia.ops.matmul.sm90_pdl_gemv import Sm90PdlGemvCandidateProvider
+    from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import Sm90PdlGemvCandidateProvider
 
     registry = TritonCandidateProviderRegistry()
     for provider in (

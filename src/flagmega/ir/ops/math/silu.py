@@ -39,14 +39,6 @@ class Silu(SameTypePointwiseOp):
         return cls.value.type_of(inputs)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        if value.is_cuda and context.torch.version.hip is None and node.attrs.get("math_mode") == "accurate":
-            from flagmega.evaluator.cuda_activation_math import accurate_silu
-            return accurate_silu(value)
-        return context.torch.nn.functional.silu(value)
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         elements = tensor_elements(node.type) if hasattr(node.type, "shape") else None
         size = tensor_nbytes(node.type) if hasattr(node.type, "shape") else None

@@ -1,4 +1,5 @@
-# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Explicit occupancy sweep for GLU byte staging.
 
 Eight physical warps keep the producer/consumer ring and use counted
@@ -10,8 +11,11 @@ from dataclasses import replace
 
 from . import iq4_q8_renderer as accepted
 from . import iq4_q8_pipeline_renderer as pipeline
-from .iq4_q8_persistent_renderer import MULTIROW_ABI as ABI
 from flagmega.errors import CodegenError, IRSchemaError
+from flagmega.abi.residency_contracts import (
+    OCCUPANCY_PTX_OPTIONS as PTX_OPTIONS,
+    occupancy_barrier_abi as barrier_abi,
+)
 from flagmega.ir import tensor_type
 from flagmega.ir.launch_recipe import OccupancyStagingRowLaunchRecipe
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor, TIRTransferPipelineContract, TIRTransferPipelineChannel
@@ -27,11 +31,6 @@ CONFIGURATIONS = tuple(('cp_async', warps, stages, registers, grid)
                        for registers in (32, 40, 48, 56)
                        for grid in (288, 432, 864, 2176))
 DEFAULT_CONFIG = ('cp_async', 8, 2, 40, 2176)
-PTX_OPTIONS = '--minnctapersm=1 --opt-level=2'
-
-
-def barrier_abi(warps, *, explicit_split=False):
-    return ABI if warps == 8 and not explicit_split else ''
 
 
 def checked_config(config):

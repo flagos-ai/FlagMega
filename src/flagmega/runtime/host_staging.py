@@ -21,18 +21,15 @@ from flagmega.artifacts.host_staging import (
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    create_paged_attention_state,
-    paged_attention_state_config_from_type,
-)
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime.lifecycle import RuntimeState
-from flagmega.runtime.module import (
-    GeneratedTirCallGraphModule, GatedDeltaNetState, _allocate_tensor,
-    _bind_ref_buffers, _is_host_staged_decode_entry, _paged_state_values, _runtime_tensor_shape, _torch, _torch_dtype,
+from flagmega.runtime.states.recurrent import GatedDeltaNetState
+from flagmega.runtime.states.composite import _paged_state_values
+from flagmega.runtime.entry_selection import _is_host_staged_decode_entry
+from flagmega.runtime.tensor_abi import (
+    _allocate_tensor, _bind_ref_buffers, _runtime_tensor_shape, _torch, _torch_dtype,
 )
-
-
-from flagmega.runtime.prepared import PreparedKernel, _BASE_PREPARED_LAUNCH
 
 
 def ngram_rows(token, context, *, eos, multipliers, sizes, offsets, heads_per_ngram):
@@ -150,13 +147,13 @@ class HostStagedDecodeState:
     use_alternate_staging: bool = False
 
 
-class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
+class HostStagedDecodeEntry:
     result_kind = "host_staged_logits_token_state"
 
-    def __init__(self, artifact, manifest, ir_module, kernel):
+    def __init__(self, artifact, manifest, ir_module, kernel, **kwargs):
         if not _is_host_staged_decode_entry(ir_module):
             raise RuntimeContractError("Host-staged decode has an incompatible entry ABI.")
-        super().__init__(artifact, manifest, ir_module, kernel)
+        super().__init__(artifact, manifest, ir_module, kernel, **kwargs)
         self._tables = ()
         self._cuda_graphs = OrderedDict()
         self._seen_cuda_graph_keys = OrderedDict()
@@ -378,7 +375,7 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
         return (
             self._graph_compatible and os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") != "1"
             and os.environ.get("FLAGMEGA_DISABLE_DEVICE_GRAPH") != "1"
-            and PreparedKernel.launch is _BASE_PREPARED_LAUNCH
+            and self._can_capture_backend()
             and self._program_dag is None and not self._needs_device_dptr
             and getattr(self, "_expert_bank", None) is None
             and device_graph_cls(_torch(), self._device) is not None
@@ -489,3 +486,11 @@ class GeneratedHostStagedDecodeModule(GeneratedTirCallGraphModule):
             table.close()
         self._tables = ()
         super()._release_resources()
+
+
+def __getattr__(name):
+    if name == "GeneratedHostStagedDecodeModule":
+        from flagmega.runtime.entry_adapters import GeneratedHostStagedDecodeModule
+
+        return GeneratedHostStagedDecodeModule
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

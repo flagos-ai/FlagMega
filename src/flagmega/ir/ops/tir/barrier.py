@@ -11,6 +11,12 @@ from flagmega.ir.ops.core import OpCost, OpDefinition, PythonCall, attribute_par
 
 @op_definition("tir.barrier", namespace="tir", functional_name="barrier", display_name="T.Barrier")
 class Barrier(OpDefinition):
+    pattern_type_parameter = "result_type"
+
+    @classmethod
+    def pattern_attributes(cls, attrs):
+        return attrs.get("attrs") or {}
+
     result_type = attribute_parameter(positional=True)
     attrs = attribute_parameter()
 

@@ -10,7 +10,7 @@ import pytest
 
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.targets.amd_gfx1201 import AmdGfx1201Target
-from flagmega.targets.portable_triton_implementations import portable_triton_implementation_model
+from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
 
 torch = pytest.importorskip("torch")
 

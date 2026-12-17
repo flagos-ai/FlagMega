@@ -244,3 +244,47 @@ def test_p2_source_hygiene_and_zero_runtime_importer_imports():
     assert result["ok"] and result["violations"] == []
     strict = scan_source_hygiene(repo, strict=True)
     assert not [item for item in strict["violations"] if item["path"] in regression_paths]
+
+
+def test_legacy_host_staging_reads_bfloat16_ranges_from_storage(tmp_path):
+    torch = pytest.importorskip("torch")
+    safetensors = pytest.importorskip("safetensors.torch")
+    from flagmega.artifacts.host_staging import resolve_legacy_host_staging
+    from flagmega.io.checkpoint_storage import open_checkpoint_storage
+    from flagmega.ir import tensor_type
+
+    config = {"text_config": {"vocab_size": 16, "eos_token_id": [0], "ngram_size": 3,
+                              "heads_per_ngram": 1, "ple_embed_dim": 4, "split_ngram_parts": 2}}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    model_prefix = "model.language_model."
+    prefix = model_prefix + "layers.0.ple.ple_embedding."
+    first, second = (prefix + f"ngram_embedding.shard_{index}.weight" for index in range(2))
+    rows = torch.arange(16, dtype=torch.bfloat16).reshape(8, 2)
+    safetensors.save_file({
+        prefix + "layer_multipliers": torch.tensor([1, 3, 9]),
+        prefix + "ngram_heads_vocab_sizes": torch.tensor([4, 4]),
+        prefix + "ngram_heads_offsets": torch.tensor([0, 4]),
+        first: rows[:4],
+    }, tmp_path / "a.safetensors")
+    safetensors.save_file({second: rows[4:]}, tmp_path / "b.safetensors")
+    graph = SimpleNamespace(
+        metadata={"model_prefix": model_prefix, "ple_layer_ids": (1,), "checkpoint_path": str(tmp_path)},
+        entry="main",
+        function_map={"main": SimpleNamespace(parameters=("token", "gdn", "paged", "index", "rows", "history"),
+                                              outputs=("logits", "next", "gdn", "paged", "index", "history"))},
+        node_map={
+            "rows": SimpleNamespace(type=tensor_type("bfloat16", (1, 4))),
+            "logits": SimpleNamespace(type=tensor_type("float32", (1, 16))),
+            "history": SimpleNamespace(type=tensor_type("float32", (1, 4))),
+        },
+    )
+    descriptor = resolve_legacy_host_staging(graph)
+    [table] = descriptor["tables"]
+    assert table["host_dtype"] == "bfloat16"
+    assert table["host_shape"] == [1, 4]
+    assert (table["multipliers"], table["sizes"], table["offsets"]) == ([1, 3, 9], [4, 4], [0, 4])
+    storage = open_checkpoint_storage(tmp_path)
+    for index, (shard, key) in enumerate(zip(table["shards"], (first, second), strict=True)):
+        span = storage.tensor_byte_range(key)
+        assert descriptor["sources"][shard["source"]]["external_path"] == str(span.path)
+        assert (shard["offset"], shard["nbytes"], shard["row_end"]) == (span.offset, span.nbytes, (index + 1) * 4)

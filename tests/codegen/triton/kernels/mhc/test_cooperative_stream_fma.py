@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cooperative mHC keeps its arithmetic and declares every cross-CTA value."""
 
+from tests.compiler_host import compiler_for_target
+
 from copy import deepcopy
 from dataclasses import replace
 
@@ -12,7 +14,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.nvidia.ops.residual.mhc import mhc_cooperative_stream_fma_implementations
+from flagmega.codegen.triton.catalogs.residual.mhc import mhc_cooperative_stream_fma_implementations
 
 from tests.ir.ops.nn.test_mhc_ordered_projection import module
 
@@ -32,8 +34,7 @@ def cooperative_target(compute_warps=8):
 
 
 def compile_cooperative(graph, placement=None, compute_warps=8):
-    compiler = Compiler(CompileOptions(placement=placement))
-    compiler.target = cooperative_target(compute_warps)
+    compiler = compiler_for_target(cooperative_target(compute_warps), CompileOptions(placement=placement))
     return compiler.compile(graph).module
 
 

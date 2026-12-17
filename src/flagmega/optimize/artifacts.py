@@ -26,7 +26,7 @@ from typing import Any, Mapping, Sequence
 import flagmega as fm
 from flagmega.diagnostics.paths import encode_file_component
 from flagmega.ir import companion_suffix, emit_module
-from flagmega.optimize import gates, jobs, stage_ir
+from flagmega.optimize import jobs, stage_ir
 from flagmega.optimize import state as state_mod
 from flagmega.optimize.errors import TaskError
 
@@ -131,7 +131,7 @@ def _clean_scope(scope: Path, keep_files: set[Path], *, preserve_subdirs: set[st
             candidate = current / filename
             if candidate.resolve() not in keep_resolved:
                 candidate.unlink(missing_ok=True)
-    for root_text, dirs, files in os.walk(scope, topdown=False):
+    for root_text, _dirs, _files in os.walk(scope, topdown=False):
         current = Path(root_text)
         if current == scope:
             continue

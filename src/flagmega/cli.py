@@ -13,9 +13,9 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from flagmega.artifacts import load_artifact, write_artifact
-from flagmega.codegen.triton.programs.function_schedule import (
+from flagmega.abi.schedule import (
     describe_function_schedule, )
-from flagmega.codegen.triton.abi.runtime_binding import (
+from flagmega.abi.runtime_binding import (
     describe_function_runtime_binding, )
 from flagmega.compiler import Compiler
 from flagmega.diagnostics import DumpFlags, dump_flags_text, parse_dump_flags
@@ -31,8 +31,8 @@ from flagmega.errors import (
     UnsupportedSelectionError,
 )
 from flagmega.ir import IRModule, companion_suffix, emit_module, load_module
-from flagmega.importer.registry import EXECUTION_MODES
-from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer
+from flagmega.lint.command import CLI_SCHEMA
+from flagmega.importer import Checkpoint, checkpoint_from_path, import_model, import_model_layer, importer_registry
 from flagmega.optimize import cli as _optimize_cli
 from flagmega.optimize import stage_ir
 from flagmega.options import CompileOptions
@@ -41,8 +41,6 @@ from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
 from flagmega.targets import target_names
 from flagmega.runtime import load as load_runtime
-
-CLI_SCHEMA = "flagmega.cli/v1"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -90,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     import_command.add_argument("--numerical-profile", default="nncase", help="Explicit importer numerical contract")
     import_command.add_argument("--layer", type=int, default=0)
     import_command.add_argument("--full-model", action="store_true")
-    import_command.add_argument("--mode", choices=EXECUTION_MODES, default="decode-1")
+    import_command.add_argument("--mode", choices=importer_registry.execution_modes, default="decode-1")
     import_command.add_argument("--num-tokens", type=int, default=1, help="Static text or condition-prefix token count")
     import_command.add_argument("--output", required=True)
     _json_option(import_command)
@@ -111,7 +109,7 @@ def _parser() -> argparse.ArgumentParser:
     compile_command.add_argument("--numerical-profile", help="Importer contract; with --input it must match the saved IR")
     compile_command.add_argument("--layer", type=int, default=0)
     compile_command.add_argument("--full-model", action="store_true")
-    compile_command.add_argument("--mode", choices=EXECUTION_MODES, help="Execution phase selected at model import")
+    compile_command.add_argument("--mode", choices=importer_registry.execution_modes, help="Execution phase selected at model import")
     compile_command.add_argument("--num-tokens", type=int, help="Static prompt token count selected at model import")
     compile_command.add_argument(
         "--checkpoint",
@@ -183,6 +181,10 @@ def _parser() -> argparse.ArgumentParser:
         help="Dump every compiled program's TTGIR into this directory and pin a hashed manifest")
     _json_option(artifact_run)
 
+    from flagmega.lint import command as lint_command
+
+    lint_command.add_options(subparsers.add_parser("lint", help=lint_command.HELP))
+
     opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
     _optimize_cli.add_parser(opt)
     return parser
@@ -206,7 +208,7 @@ def _codegen_option(
     default_backend: str | None = "triton",
     include_cpp_executable_options: bool = True,
 ) -> None:
-    from flagmega.artifacts.module import CODEGEN_BACKENDS
+    from flagmega.hosting import default_compiler_host
 
     help_text = (
         f"Executable source backend (default: {default_backend})"
@@ -215,7 +217,7 @@ def _codegen_option(
         "codegen_backend unset (None) and preserves target-defined stage defaults. An explicit backend such "
         "as cpp can change which rewrites run."
     )
-    parser.add_argument("--codegen-backend", choices=CODEGEN_BACKENDS, default=default_backend, help=help_text)
+    parser.add_argument("--codegen-backend", choices=default_compiler_host().codegen_backends.names, default=default_backend, help=help_text)
     if include_cpp_executable_options:
         parser.add_argument("--cpp-operator-profile", choices=("cta-globaltimer-v1", "cta-globaltimer-v2"),
                             help="Separate eager diagnostic operator timestamps; ordinary timing ineligible")
@@ -224,12 +226,12 @@ def _codegen_option(
 
 
 def _compiler_options(parser: argparse.ArgumentParser) -> None:
-    from flagmega.targets.topology import topology_preset_names
+    from flagmega.hosting import default_compiler_host
 
     parser.add_argument("--target", choices=target_names(), default="nvidia-sm90")
     parser.add_argument(
         "--topology",
-        choices=("auto", *topology_preset_names()),
+        choices=("auto", *sorted(default_compiler_host().topology_presets)),
         help="Device topology profile preset or 'auto' to probe the active GPU; "
              "updates default placement unless --placement is also given",
     )
@@ -465,6 +467,10 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                 if attach_report is None:
                     raise CheckpointError("Checkpoint integrity reports require a safetensors or GGUF checkpoint.")
                 attach_report(integrity_report)
+            # An early stop writes an editable IR artifact. Keep the original
+            # checkpoint available to resume, when readonly buffers exist.
+            if args.stop_after is not None and not args.emit_executable and result.module.stage != "bufferized_tir":
+                checkpoint = None
             rdata_cache_dir = _rdata_cache_dir(args, checkpoint)
             artifact = write_artifact(
                 result.module,
@@ -475,7 +481,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
                 codegen_backend=args.codegen_backend,
                 cpp_max_registers=args.cpp_max_registers,
                 cpp_operator_profile=args.cpp_operator_profile,
-                dumper=compiler.diagnostics.dumper,
+                dumper=result.diagnostics.dumper,
                 rdata_cache_dir=rdata_cache_dir,
             )
             if capture is not None:
@@ -494,7 +500,17 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "analyze":
         return _run_analyze(args)
     if args.command == "artifact" and args.artifact_command == "verify":
-        manifest, module = load_artifact(args.path)
+        from flagmega.artifacts.reader import read_artifact_manifest
+        from flagmega.hosting.compiler_host import default_compiler_host
+
+        descriptor = read_artifact_manifest(Path(args.path).resolve())
+        backend = None
+        if descriptor.get("flagmega_artifact_version") == 2 and descriptor.get("status") == "executable":
+            registry = default_compiler_host().codegen_backends
+            name = descriptor.get("codegen_backend", "triton")
+            if name in registry.names:
+                backend = registry.get(name)
+        manifest, module = load_artifact(args.path, backend=backend)
         return _ok(
             "artifact.verify",
             input_semantic_hash=module.semantic_hash,
@@ -799,6 +815,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "opt":
         return _optimize_cli.main(args)
+    if args.command == "lint":
+        from flagmega.lint import command as lint_command
+
+        return lint_command.run(args)
     try:
         result = _run(args)
     except Exception as error:

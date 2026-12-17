@@ -4,7 +4,7 @@
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.op_fusion import has_ops
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 
 def bank_row_index(module, function, row, bank_id):

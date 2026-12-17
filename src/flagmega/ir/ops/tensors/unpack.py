@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Mapping, Sequence
 
+from flagmega.ir.tensor_geometry import unpack_physical as unpack_physical
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
@@ -102,14 +103,6 @@ class Unpack(OpDefinition):
         )
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        input_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        assert isinstance(input_type.dtype, VectorType)
-        axes = _unpack_axes(node.attrs, input_type)
-        return unpack_physical(value, input_type.rank, input_type.dtype.lanes, axes)
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         value = cls.value.read(arguments)
         input_type = tensor_of(context.types[cls.value.read(node.inputs)])
@@ -146,32 +139,6 @@ class Unpack(OpDefinition):
     def cost(cls, node: Node) -> OpCost:
         size = tensor_nbytes(node.type) if isinstance(node.type, TensorType) else None
         return OpCost(bytes_read=size, bytes_written=size, notes=("vector-unpack",))
-
-
-def unpack_physical(value, outer_rank: int, lanes: tuple[int, ...], axes: tuple[int, ...]):
-    """Reference physical reshape for a leading subset of vector lanes."""
-
-    normalized = normalize_axes(axes, outer_rank)
-    consumed = lanes[:len(normalized)]
-    remaining_count = len(lanes) - len(consumed)
-    by_axis: dict[int, list[tuple[int, int]]] = defaultdict(list)
-    for lane_index, (axis, lane) in enumerate(zip(normalized, consumed)):
-        by_axis[axis].append((lane_index, lane))
-
-    interleaved: list[int] = []
-    for axis in range(outer_rank):
-        interleaved.append(axis)
-        interleaved.extend(outer_rank + lane_index for lane_index, _ in by_axis.get(axis, ()))
-    interleaved.extend(range(outer_rank + len(consumed), outer_rank + len(consumed) + remaining_count))
-    split = value.permute(*interleaved).contiguous()
-    result_shape: list[int] = []
-    for axis in range(outer_rank):
-        product = 1
-        for _, lane in by_axis.get(axis, ()):
-            product *= lane
-        result_shape.append(int(value.shape[axis]) * product)
-    result_shape.extend(int(lane) for lane in lanes[len(consumed):])
-    return split.reshape(tuple(result_shape))
 
 
 def _unpack_axes(attrs: Mapping[str, object], value_type: TensorType) -> tuple[int, ...]:

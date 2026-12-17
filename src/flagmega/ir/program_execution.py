@@ -185,7 +185,7 @@ def verify_program_execution(module):
     functions = {f.function: f for f in plan.functions}
     # Use the same graph reachability as function buffer planning; bound
     # parameters stop the walk, even for a body shared by multiple loops.
-    from flagmega.passes.functions.graph import function_nodes
+    from flagmega.ir.graph_walk import function_nodes
     used = set()
     for function in plan.functions:
         if function.function not in declared_names:

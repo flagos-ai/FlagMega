@@ -7,15 +7,15 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
+from flagmega.ir.tir.pipeline_readiness import (
+    _publication_barrier_indices, _readonly_buffers, _repeated_execution_functions,
+)
 from flagmega.errors import IRVerificationError
 from flagmega.ir.model import IRModule
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.tir import (
     Block,
     Barrier,
-    synchronization_scope_name,
-    BufferLoad,
-    BufferStore,
     For,
     IfThenElse,
     KernelDispatch,
@@ -34,6 +34,16 @@ from flagmega.ir.tir import (
 )
 
 
+from flagmega.ir.tir.transfer_pipeline_regions import (
+    _call_has_direct_transfer_pipeline as _call_has_direct_transfer_pipeline,
+    _single_kernel_dispatch as _single_kernel_dispatch,
+    _transfer_pipeline as _transfer_pipeline,
+    _verify_publication_accesses as _verify_publication_accesses,
+    program_host_functions as program_host_functions,
+    verify_program_publication as verify_program_publication,
+)
+
+
 @dataclass(frozen=True)
 class _ByteRange:
     arena: tuple[str, str | None]
@@ -46,60 +56,6 @@ class _Owner:
     statement: object
     stage: PipelineStage | None
     ranges: tuple[_ByteRange, ...]
-
-
-def lower_transfer_pipeline_regions(module: IRModule) -> IRModule:
-    """Materialize every selected transfer pipeline after Bufferize.
-
-    KernelInvoke operations share their containing execution function's
-    region. KernelDefinition contracts never receive regions or lifetimes.
-    Explicitly authored/legacy PrimFunctions with straight-line dispatches
-    retain support, with the same Shared drain/handoff rules. A pipeline below
-    structured control flow requires explicit task control-flow lowering.
-    """
-
-    host_functions = program_host_functions(module)
-    if host_functions:
-        verify_program_publication(module, host_functions)
-    pipeline_functions = _pipeline_execution_functions(module)
-    repeated = _repeated_execution_functions(module)
-    lowered = {}
-
-    def lower(function):
-        if function.name not in lowered:
-            if function.name in pipeline_functions:
-                for call in execution_calls_of(function):
-                    if call.callee in pipeline_functions:
-                        lower(module.execution_function_map[call.callee])
-                function = _lower_execution_function(
-                    function, module, pipeline_functions, repeated=function.name in repeated,
-                    lowered_callees=lowered,
-                )
-            lowered[function.name] = function
-        return lowered[function.name]
-
-    execution_functions = tuple(lower(function) for function in module.execution_functions)
-    functions = tuple(_lower_function(function) for function in module.prim_functions)
-    if (
-        all(before is after for before, after in zip(module.prim_functions, functions))
-        and all(
-            before is after
-            for before, after in zip(
-                module.execution_functions, execution_functions
-            )
-        )
-    ):
-        return module
-    result = replace(
-        module,
-        prim_functions=functions,
-        execution_functions=execution_functions,
-    )
-    if "buffer_plan" in module.metadata and _staggered_shared(module):
-        from .route_pipeline_readiness import route_pipeline_arena_readiness
-
-        result = route_pipeline_arena_readiness(result, pipeline_functions, repeated=repeated)
-    return result
 
 
 def _pipeline_execution_functions(module: IRModule) -> frozenset[str]:
@@ -127,197 +83,6 @@ def _pipeline_execution_functions(module: IRModule) -> frozenset[str]:
     return frozenset(result - host_functions)
 
 
-def program_host_functions(module):
-    """Host control scopes cannot inherit a callee's CTA pipeline lifetime."""
-    from flagmega.ir.program_execution import verify_program_execution, ProgramInvocation
-    plan = verify_program_execution(module)
-    if plan is None:
-        return frozenset()
-    return frozenset(function.function for function in plan.functions
-        if len(function.steps) != 1 or not isinstance(function.steps[0], ProgramInvocation))
-
-
-def verify_program_publication(module, host_functions):
-    """Check frame effects and the scope of publication between native launches."""
-    from flagmega.ir.program_execution import verify_program_execution, ProgramInvocation
-    from flagmega.ir.memory_effect import MemoryAccessMode
-    from flagmega.ir.bufferization import MemorySharingScope
-    from flagmega.passes.tir.bufferize.call_accesses import CallAccessResolver
-    from flagmega.passes.tir.bufferize.synchronization import _conflicts, _node_accesses, _requires_device
-    plan = verify_buffer_plan(module)
-    execution = verify_program_execution(module)
-    requests = {p['symbol']: p for p in module.metadata['kernel_program_partition']}
-    if any('depends_on' in p for p in requests.values()):
-        raise IRVerificationError('Host pipeline publication requires the verified sequential program stream.')
-    resolver = CallAccessResolver(module, plan, _node_accesses)
-    for function in execution.functions:
-        if function.function not in host_functions:
-            continue
-        bindings = dict(plan.function_map[function.function].values)
-        history = []
-        order = module.execution_function_map[function.function].body.fields
-        positions, last_device_barrier = {}, -1
-        for position, statement in enumerate(order):
-            if isinstance(statement, Barrier) and synchronization_scope_name(statement.scope) == "device":
-                last_device_barrier = position
-            call = getattr(statement, "call_id", None)
-            if call is not None:
-                positions[call] = position, last_device_barrier
-            if isinstance(statement, For):
-                positions[f'{function.function}.{statement.loop_var.name}'] = position, last_device_barrier
-        peer_history = []
-        for ordinal, step in enumerate(function.steps):
-            identities = requests[step.symbol]['calls'] if isinstance(step, ProgramInvocation) else (step.call,)
-            accesses = []
-            for identity in identities:
-                # A uniform native loop is an indivisible typed program item.
-                node = module.node_map.get(identity)
-                if node is None:
-                    node = next((n for n in module.nodes if n.op == 'control.for'
-                                 and identity == f'{function.function}.{n.id}_iv'), None)
-                if node is None:
-                    raise IRVerificationError('Program publication has no physical executable item.')
-                entry_accesses = resolver.accesses(function.function, node, bindings)
-                position, device_barrier = positions[identity]
-                for access in entry_accesses:
-                    for before, previous_position, previous in peer_history:
-                        if (before != ordinal and previous_position > device_barrier
-                                and (_requires_device(previous) or _requires_device(access))
-                                and _conflicts(previous, access)):
-                            raise IRVerificationError(
-                                f'Chip-local launch completion cannot publish a peer-device dependency: '
-                                f'@{function.function} {previous.node}/{previous.buffer} -> '
-                                f'{access.node}/{access.buffer}.')
-                peer_history.extend((ordinal, position, access) for access in entry_accesses)
-                accesses.extend(entry_accesses)
-            _verify_publication_accesses(accesses, history, function.function, ordinal, plan)
-            history.extend((ordinal, access) for access in accesses)
-
-
-def _verify_publication_accesses(accesses, history, function, ordinal, plan):
-    """A retired physical frame is dead only after complete ordered writes."""
-    from flagmega.ir.memory_effect import MemoryAccessMode
-    from flagmega.ir.bufferization import MemorySharingScope
-    initialized = []
-    for access in accesses:
-        for before, writer in history if access.effect.physical_mode & MemoryAccessMode.READ else ():
-            if (before == ordinal or writer.physical_id != access.physical_id
-                    or not writer.effect.physical_mode & MemoryAccessMode.WRITE
-                    or max(writer.offset, access.offset) >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)):
-                continue
-            begin, end = max(writer.offset, access.offset), min(writer.offset + writer.nbytes, access.offset + access.nbytes)
-            cursor = begin
-            for lo, hi in sorted((value.offset, value.offset + value.nbytes) for value in initialized
-                    if value.physical_id == access.physical_id):
-                if lo > cursor:
-                    break
-                cursor = max(cursor, hi)
-            if cursor >= end:
-                # Earlier writes in this native invocation completely
-                # initialize the reused byte span. A retired frame's
-                # old value is no longer live at this read.
-                continue
-            if access.sharing_scope is not MemorySharingScope.CHIP or writer.sharing_scope is not MemorySharingScope.CHIP:
-                raise IRVerificationError(f'A Shared/BLOCK/private value crosses a native program publication boundary: '
-                    f'@{function} step{before} {writer.node}/{writer.buffer} '
-                    f'{writer.sharing_scope.value} [{writer.offset},{writer.offset+writer.nbytes}) -> '
-                    f'step{ordinal} {access.node}/{access.buffer} {access.sharing_scope.value} '
-                    f'[{access.offset},{access.offset+access.nbytes}), role={plan.buffer_map[access.buffer].role}.')
-        if access.effect.physical_mode & MemoryAccessMode.WRITE:
-            initialized.append(access)
-
-
-def native_program_function(module, function, request):
-    """Lower one verified contiguous native program with a fresh pipe arena."""
-    owned = set(request['calls'])
-    selected, pending = [], []
-    for statement in function.body.fields:
-        if isinstance(statement, Barrier):
-            pending.append(statement)
-            continue
-        identity = (f'{function.name}.{statement.call_id}_iv' if isinstance(statement, For)
-                    else getattr(statement, 'call_id', None))
-        if identity in owned:
-            selected.extend((*pending, statement))
-        pending = []
-    if not selected:
-        raise IRVerificationError('Native program has no complete physical call span.')
-    local = replace(function, body=Sequential(tuple(selected)))
-    return _lower_execution_function(local, module, _pipeline_execution_functions(module), repeated=False)
-
-
-def _repeated_execution_functions(module: IRModule) -> frozenset[str]:
-    """Name every function that executes more than once per launch.
-
-    A loop body is repeated, and so is anything it calls: ``decode_layer``
-    owns the stage arenas but runs once per trip because the body calls it.
-    Arena reuse therefore wraps around for these functions even though their
-    own bodies are straight-line.
-    """
-
-    result = {
-        function.name
-        for function in module.execution_functions
-        if function.attrs.get("region_kind") == "for"
-    }
-    # A structured loop names its body as a callee, so a body reached only
-    # through a For in another function is repeated too.
-    for function in module.execution_functions:
-        for loop in _structured_loop_bodies(function):
-            result.add(loop)
-    changed = True
-    while changed:
-        changed = False
-        for function in module.execution_functions:
-            if function.name not in result:
-                continue
-            for call in execution_calls_of(function):
-                if call.callee not in result and any(
-                    value.name == call.callee
-                    for value in module.execution_functions
-                ):
-                    result.add(call.callee)
-                    changed = True
-    return frozenset(result)
-
-
-def _structured_loop_bodies(function) -> tuple[str, ...]:
-    result = []
-
-    def visit(node) -> None:
-        if isinstance(node, For) and node.body_function:
-            result.append(node.body_function)
-        for child in iter_tir_children(node):
-            visit(child)
-
-    visit(function.body)
-    return tuple(result)
-
-
-def _call_has_direct_transfer_pipeline(call, module) -> bool:
-    primitive = module.kernel_callable_map.get(call.callee)
-    if primitive is None:
-        return False
-    dispatch = _single_kernel_dispatch(primitive)
-    return dispatch is not None and _transfer_pipeline(dispatch) is not None
-
-
-def _single_kernel_dispatch(function):
-    dispatches = tuple(
-        child
-        for child in iter_tir_children(function.body)
-        if isinstance(child, KernelDispatch)
-    )
-    if len(dispatches) == 1:
-        return dispatches[0]
-    # ``iter_tir_children`` does not yield the root field itself.
-    direct = tuple(
-        value for value in function.body.fields
-        if isinstance(value, KernelDispatch)
-    )
-    return direct[0] if len(direct) == 1 else None
-
-
 def _staggered_shared(module):
     pipelines = tuple(
         (dispatch, pipeline)
@@ -341,7 +106,7 @@ def _lower_execution_function(
     repeated: bool = False,
     lowered_callees=None,
 ) -> ExecutionFunction:
-    from flagmega.passes.tir.bufferize.synchronization import transfer_source_dependencies
+    from flagmega.ir.bufferization.access_analysis import transfer_source_dependencies
 
     if _contains_region(function.body):
         raise IRVerificationError(
@@ -383,8 +148,6 @@ def _lower_execution_function(
     )
     readonly = frozenset()
     if plan is not None and lowered_callees:
-        from .route_pipeline_readiness import _readonly_buffers
-
         readonly = _readonly_buffers(module, plan)
     source_barrier_indices = _add_execution_source_handoffs(
         execution_order,
@@ -580,39 +343,6 @@ def _first_publication(order, start, end, requirement):
     return None if indices is None else indices[-1]
 
 
-def _publication_barrier_indices(order, start, end, requirement):
-    """Select exact occurrences proving the existing first publication point.
-
-    Barrier ranges describe the consumer hazard that created each barrier;
-    their scope can publish other sources too. Keep the scope proof, including
-    multiple axis-group barriers when one alone does not cover the source.
-    """
-    from flagmega.passes.tir.bufferize.barrier_coverage import BarrierCoverage
-
-    def covers(indices):
-        coverage = BarrierCoverage()
-        for index in indices:
-            barrier = order[index]
-            scope = synchronization_scope_name(barrier.scope)
-            coverage.apply((scope, barrier.axis_group_axes, requirement[2]), None)
-        return coverage.covers(requirement)
-
-    candidates = []
-    for index in range(start, end):
-        if not isinstance(order[index], Barrier):
-            continue
-        candidates.append(index)
-        if covers(candidates):
-            # Drop redundant earlier scopes without moving the handoff. The
-            # last barrier is necessary: no preceding prefix covered the edge.
-            for candidate in tuple(candidates[:-1]):
-                without = [value for value in candidates if value != candidate]
-                if covers(without):
-                    candidates = without
-            return tuple(candidates)
-    return None
-
-
 def _writes_transfer_source(sources, writes, spans):
     if sources.intersection(writes):
         return True
@@ -689,11 +419,6 @@ def _contains_region(statement) -> bool:
     if isinstance(statement, ProducerConsumerRegion):
         return True
     return any(_contains_region(child) for child in iter_tir_children(statement))
-
-
-def _transfer_pipeline(dispatch: KernelDispatch):
-    selection = dispatch.microkernel
-    return None if selection is None else selection.transfer_pipeline
 
 
 def _shared_owners(
@@ -1113,6 +838,79 @@ def _statement_writes(statement) -> tuple[str, ...]:
 
 def _statement_call_ids(statement) -> tuple[str, ...]:
     return tuple(call.call_id for call in _statement_calls(statement))
+
+
+def native_program_function(module, function, request):
+    """Lower one verified contiguous native program with a fresh pipe arena."""
+    owned = set(request['calls'])
+    selected, pending = [], []
+    for statement in function.body.fields:
+        if isinstance(statement, Barrier):
+            pending.append(statement)
+            continue
+        identity = (f'{function.name}.{statement.call_id}_iv' if isinstance(statement, For)
+                    else getattr(statement, 'call_id', None))
+        if identity in owned:
+            selected.extend((*pending, statement))
+        pending = []
+    if not selected:
+        raise IRVerificationError('Native program has no complete physical call span.')
+    local = replace(function, body=Sequential(tuple(selected)))
+    return _lower_execution_function(local, module, _pipeline_execution_functions(module), repeated=False)
+
+
+def lower_transfer_pipeline_regions(module: IRModule) -> IRModule:
+    """Materialize every selected transfer pipeline after Bufferize.
+
+    KernelInvoke operations share their containing execution function's
+    region. KernelDefinition contracts never receive regions or lifetimes.
+    Explicitly authored/legacy PrimFunctions with straight-line dispatches
+    retain support, with the same Shared drain/handoff rules. A pipeline below
+    structured control flow requires explicit task control-flow lowering.
+    """
+
+    host_functions = program_host_functions(module)
+    if host_functions:
+        verify_program_publication(module, host_functions)
+    pipeline_functions = _pipeline_execution_functions(module)
+    repeated = _repeated_execution_functions(module)
+    lowered = {}
+
+    def lower(function):
+        if function.name not in lowered:
+            if function.name in pipeline_functions:
+                for call in execution_calls_of(function):
+                    if call.callee in pipeline_functions:
+                        lower(module.execution_function_map[call.callee])
+                function = _lower_execution_function(
+                    function, module, pipeline_functions, repeated=function.name in repeated,
+                    lowered_callees=lowered,
+                )
+            lowered[function.name] = function
+        return lowered[function.name]
+
+    execution_functions = tuple(lower(function) for function in module.execution_functions)
+    functions = tuple(_lower_function(function) for function in module.prim_functions)
+    if (
+        all(before is after for before, after in zip(module.prim_functions, functions))
+        and all(
+            before is after
+            for before, after in zip(
+                module.execution_functions, execution_functions
+            )
+        )
+    ):
+        return module
+    result = replace(
+        module,
+        prim_functions=functions,
+        execution_functions=execution_functions,
+    )
+    if "buffer_plan" in module.metadata and _staggered_shared(module):
+        from .route_pipeline_readiness import route_pipeline_arena_readiness
+
+        result = route_pipeline_arena_readiness(result, pipeline_functions, repeated=repeated)
+    return result
 
 
 __all__ = ["lower_transfer_pipeline_regions"]

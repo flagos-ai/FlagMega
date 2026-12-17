@@ -9,17 +9,14 @@ and vector packing are explicit, independently of activation distribution.
 """
 
 import math
-from collections.abc import Mapping
 from dataclasses import dataclass
 
-from flagmega.errors import EvaluationError, IRSchemaError
+from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.dim_expr import dim
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
 from flagmega.ir.model import DistributedType, SBP, TensorType, TupleType, effect
 from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.ops.tensors.pack import pack_physical
-from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.ops.nn.recurrent.delta_rule_coefficients import _rounded_mma
@@ -106,35 +103,6 @@ class DeltaRuleBlockUpdate(OpDefinition):
     @classmethod
     def infer_effect(cls, inputs, attrs):
         return effect("read_write", "delta_rule_state")
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        query, key, value, coefficients, log_prefix, state = (parameter.read(arguments)
-                                                              for parameter in cls.input_parameters)
-        state_type = context.types[cls.state.read(node.inputs)]
-        field_type = dict(state_type.fields)[node.attrs["state_field"]]
-        spec = state_field_layout(field_type, node.attrs, tensor_of(context.types[cls.value.read(node.inputs)]),
-                                  tensor_of(context.types[cls.key.read(node.inputs)]))
-        field = node.attrs["state_field"]
-        try:
-            storage = state[field] if isinstance(state, Mapping) else getattr(state, field)
-        except (KeyError, AttributeError) as error:
-            raise EvaluationError(f"DeltaRuleBlockUpdate state has no field {field!r}.") from error
-        unpacked = unpack_physical(storage, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else storage
-        order = tuple(spec.axes.index(axis) for axis in ("head", "value", "key"))
-        if "layer" in spec.axes:
-            order = (spec.axes.index("layer"), *order)
-        initial = unpacked.permute(order).reshape(value.shape[1], value.shape[2], key.shape[2])
-        output, final = delta_rule_block_update(query, key, value, coefficients, log_prefix, initial,
-                                                scale=node.attrs["scale"], torch=context.torch)
-        canonical_axes = ("head", "value", "key")
-        if "layer" in spec.axes:
-            final = final.unsqueeze(0)
-            canonical_axes = ("layer", *canonical_axes)
-        final = final.permute(tuple(canonical_axes.index(axis) for axis in spec.axes)).contiguous()
-        packed = pack_physical(final, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else final
-        storage.copy_(packed)
-        return output, state
 
     @classmethod
     def cost(cls, node):

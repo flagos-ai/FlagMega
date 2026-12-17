@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Consumer-owned full-row staging for the ordinary single-result GEMV."""
 
+from tests.compiler_host import compiler_for_target
+
 import ast
 from copy import deepcopy
 from dataclasses import replace
@@ -58,8 +60,7 @@ def make_module(implementation=STAGED, *, k=6144):
             result = fm.F.math.matmul(prepared, weight, transpose_b=True, name="projection")
             self.function("main", (value, ), (result, ))
 
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target()
+    compiler = compiler_for_target(NvidiaSm90Target())
     # Exercise the same complete local row and output ownership as the down
     # kernel. Automatic distribution may otherwise choose a split-K fixture.
     from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass

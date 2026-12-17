@@ -1,4 +1,6 @@
 # Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: MIT
 """Qwen4 text inference import with independently owned decode state."""
 
@@ -12,12 +14,12 @@ from flagmega.importer.qwen4_moe.config import Qwen4MoeConfig
 from flagmega.importer.qwen4_moe.decoder import (
     dense_shared_expert, full_attention, hyper_inject, hyper_mix, linear, linear_attention, packed_moe, ple,
 )
-from flagmega.importer.qwen4_moe.ple_staging import packed_ple_row_bytes
+from flagmega.importer.qwen4_moe.ple_staging import build_ple_host_staging_metadata, packed_ple_row_bytes
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, effect, tensor_type, verify_module
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+from flagmega.ir.ops.math._quantized import BLOCK_BYTES
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 
 
 class Qwen4MoeImporter:
@@ -321,6 +323,10 @@ class Qwen4MoeImporter:
             "num_experts_per_tok": c.num_experts_per_tok,
             "numerical_contract": "qwen4-gguf-decode" if self.gguf else "qwen4-bf16-decode",
         }
+        if self.ple_layers:
+            metadata["host_staging_tables"] = build_ple_host_staging_metadata(
+                self.checkpoint, c, self.model_prefix, metadata["ple_layer_ids"],
+            )
         graph = Graph(dialect="high_level", stage="imported", entry="main", metadata=metadata).build()
         return verify_module(attach_import_source_locations(graph, architecture=metadata["architecture"],
                                                             revision=self.revision))

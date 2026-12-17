@@ -190,7 +190,7 @@ class _DiT(_Component):
             attn = block + ".attn"
             normalized = modulate(x, s1)
 
-            def project(role):
+            def project(role, normalized=normalized, attn=attn):
                 value = self.linear(normalized, f"{attn}.to_{role}", quantized=True)
                 value = F.tensors.reshape(value, (rows, self.heads, self.dim))
                 if role != "v":
@@ -205,7 +205,7 @@ class _DiT(_Component):
                 if layer == self.layers - 1:
                     break
             else:
-                def layer_cache(cache):
+                def layer_cache(cache, layer=layer):
                     return F.tensors.reshape(_slice(cache, layer, layer + 1, 0),
                                              (prefix_rows, self.heads, self.dim))
                 k = F.tensors.concat(layer_cache(cond_k), k, axis=0)

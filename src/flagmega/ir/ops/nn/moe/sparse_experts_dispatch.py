@@ -36,11 +36,6 @@ class SparseExpertsDispatch(OpDefinition):
         return DistributedType(output, (token, route, hidden), placement)
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        value, ids = arguments
-        return value.unsqueeze(1).expand(value.shape[0], ids.shape[1], *value.shape[1:]).contiguous()
-
-    @classmethod
     def cost(cls, node):
         size = tensor_nbytes(node.type)
         return OpCost(bytes_read=size, bytes_written=size, notes=("token-to-route-expansion",))

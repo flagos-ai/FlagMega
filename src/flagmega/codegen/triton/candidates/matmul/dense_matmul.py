@@ -8,10 +8,15 @@ from functools import lru_cache
 from itertools import product
 from math import prod
 
-from flagmega.codegen.triton.abi.distribution import (
+from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+    _supports_local_rows,
+    supports_descriptor_weight_storage,
+    _supports_reduction_order,
+)
+from flagmega.abi.distribution import (
     dense_matmul_distribution_contract,
 )
-from flagmega.codegen.triton.abi.vectorization import (
+from flagmega.abi.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,
@@ -39,9 +44,9 @@ from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.distributed_inference import all_broadcast
 from flagmega.ir.op_fusion import has_ops
-from flagmega.passes.tir.projection_logits_argmax import is_projection_view, scalar_row
-from flagmega.ir.ops.ftt._matmul_promotion import promoted_projection_type
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
+from flagmega.ir.projection_logits_argmax import is_projection_view, scalar_row
+from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
 from flagmega.ir.ops.tensors._k_major import k_major_layout_name
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
@@ -488,13 +493,6 @@ def _local_leading_rows(value_type):
     return prod(dimension.fixed_value for dimension in shape[:-1])
 
 
-def _supports_local_rows(implementation, value_type):
-    shape = local_shape(value_type) if isinstance(value_type, DistributedType) else logical_type(value_type).shape
-    if not shape or any(not dimension.is_fixed for dimension in shape[:-1]):
-        return False
-    return (prod(d.fixed_value for d in shape[:-1]) == 1
-            or implementation.contract.get("supports_local_row_loop", False)
-            or implementation.contract.get("supports_local_row_tile", False))
 
 
 def _supports_contiguous_descriptor_tiles(
@@ -701,57 +699,8 @@ def _supports_packed_descriptor_tiles(
     )
 
 
-def supports_descriptor_weight_storage(implementation, value_type) -> bool:
-    """Reject a single tensor map over a weight this chip does not fully hold.
-
-    A single map spans the canonical tensor, so its base address must be
-    canonical global: selecting it obliges every chip to store a whole copy of
-    the weight. When the weight is split across chips that copy is pure
-    replication, and for a large model it is the difference between fitting in
-    device memory and not. A descriptor table reads the same weight from
-    chip-local storage, so the single form is not applicable here.
-
-    The chip count comes from the weight's own placement rather than the
-    module's launch contract: `_finalize_tir_package` installs that contract
-    long after candidates are proposed, so `launch_chip_count` answers 1 here
-    and would make this test vacuous on exactly the multi-chip launches it
-    exists to constrain.
-    """
-
-    if (
-        not implementation.facts.get("host_tensor_descriptor")
-        or implementation.parameters.get("descriptor_kind") == "table"
-        or not isinstance(value_type, DistributedType)
-    ):
-        return True
-    placement = value_type.placement
-    chip_count = placement.physical_level_size("c") * placement.physical_level_size("d")
-    if chip_count <= 1:
-        return True
-    return not _is_chip_split(value_type)
 
 
-def _is_chip_split(value_type: DistributedType) -> bool:
-    """Check whether any chip placement axis splits the tensor.
-
-    This mirrors the bufferizer's own chip-split test, so candidate
-    applicability and the storage kind it later derives cannot disagree.
-    """
-
-    chip_axes = {
-        axis
-        for axis, level in enumerate(value_type.placement.hierarchy_levels)
-        if level in {"c", "d"}
-    }
-    return any(
-        isinstance(policy, SBPSplit)
-        and any(
-            axis in chip_axes
-            for stage in policy.stages
-            for axis in stage.hierarchy_axes
-        )
-        for policy in value_type.axis_policies
-    )
 
 
 @lru_cache(maxsize=1024)
@@ -1023,22 +972,6 @@ class MatMulNormStatsCandidateProvider:
         )
 
 
-def _supports_reduction_order(implementation, attrs):
-    from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
-
-    order = attrs.get("reduction_order", "relaxed")
-    split_k4 = implementation.facts.get("split_k4_ordered_mma_accumulation", False)
-    split_mode = implementation.parameters.get("accumulation_mode") == "split_k4_mma"
-    if split_k4 or split_mode:
-        return (order == SPLIT_K4_REDUCTION_ORDER
-                and split_k4 is True and split_mode
-                and not implementation.facts.get("ordered_mma_accumulation", False)
-                and implementation.parameters.get("accumulation_splits", 1) == 1)
-    if order == "relaxed":
-        return True
-    return (order == "mma_k16"
-            and implementation.facts.get("ordered_mma_accumulation", False)
-            and implementation.parameters.get("accumulation_splits", 1) == 1)
 
 
 def _supports_lhs_staging(implementation, value_type) -> bool:

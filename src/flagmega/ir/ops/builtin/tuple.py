@@ -32,10 +32,6 @@ class TupleValue(OpDefinition):
         return TupleType(tuple(value.type for value in inputs))
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return tuple(arguments)
-
-    @classmethod
     def materialize_numpy(cls, node, arguments, context):
         return tuple(arguments)
 

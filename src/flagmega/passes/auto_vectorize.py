@@ -13,7 +13,7 @@ from flagmega.passes.manager import PassManager
 from flagmega.passes.rewriter import DataflowPass, EGraphRulesPass
 from flagmega.passes.vector_layout import coordinate_layouts, region_candidates
 from flagmega.rules import RewriteRule
-from flagmega.rules.ftt.vectorize import VectorizeCandidate, VectorizeRuleRegistry
+from flagmega.rules.vectorize import VectorizeCandidate, VectorizeRuleRegistry
 
 
 class AutoVectorizePass:

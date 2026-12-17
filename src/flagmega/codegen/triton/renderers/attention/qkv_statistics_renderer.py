@@ -7,7 +7,7 @@ from math import prod
 
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, VectorType, local_shard_descriptor
-from flagmega.codegen.triton.layout.dimension_expression import emit_dimension
+from flagmega.abi.dim_format import emit_dimension
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_storage_pointer
 
 

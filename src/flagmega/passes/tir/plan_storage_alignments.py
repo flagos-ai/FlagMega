@@ -8,28 +8,12 @@ from flagmega.ir.tir.microkernel_registry import TIRMicroKernelContext
 from flagmega.errors import IRVerificationError
 from flagmega.ir import kernel_dispatch_of, verify_module
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables
-from flagmega.ir.tir.transfer_pipeline_validation import verify_transfer_sources
 
 
-def implementation_alignments(function, implementation):
-    """Read declared interface requirements, independent of candidate preference."""
-    dispatch = kernel_dispatch_of(function)
-    pipeline = implementation.transfer_pipeline
-    requirements = {}
-    if pipeline is None:
-        return requirements
-    verify_transfer_sources(function, dispatch, implementation, check_alignment=False)
-    for channel in pipeline.channels:
-        for index in channel.source_argument_indices:
-            name = dispatch.arguments[index]
-            requirements[name] = max(requirements.get(name, 1), channel.source_alignment_bytes)
-    return requirements
-
-
-def satisfies_alignment_contract(function, implementation):
-    return all(function.parameter_map[name].alignment_bytes is None
-               or required <= function.parameter_map[name].alignment_bytes
-               for name, required in implementation_alignments(function, implementation).items())
+from flagmega.ir.tir.implementation_alignment import (
+    implementation_alignments as implementation_alignments,
+    satisfies_alignment_contract as satisfies_alignment_contract,
+)
 
 
 def plan_storage_alignments(module, registry, implementation_model, *, capability=None):

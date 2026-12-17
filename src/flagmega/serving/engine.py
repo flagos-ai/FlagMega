@@ -91,6 +91,7 @@ class TextGenerationEngine:
             prefill_ms = (time.perf_counter() - prefill_started) * 1000
             generated, intervals = [], []
             reason = "length"
+            previous = started
             for index in range(max_new_tokens):
                 if index:
                     self.backend.append(generated[-1])

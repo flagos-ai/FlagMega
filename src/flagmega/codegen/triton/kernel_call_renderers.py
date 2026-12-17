@@ -4,6 +4,7 @@
 
 from functools import partial
 
+from flagmega.abi.call_encoding import call_metadata, encoder_arguments
 from flagmega.codegen.triton.families.static_tensor import FAMILIES, NVFP4_FAMILIES
 from flagmega.codegen.triton.renderers.quantized.sm120_projection import dense_projection_call, sm120_projection_call
 from flagmega.codegen.triton.renderers.tensor.static_tensor import static_tensor_call
@@ -12,39 +13,35 @@ from flagmega.codegen.triton.renderers.tensor import (
     broadcast_to_call, concat_call, gather_call, tensor_transform_call, vector_relayout_call,
 )
 from flagmega.codegen.triton.renderers.recurrent import (
-    _gdn_convolution_call, _gdn_fused_q8_call, _gdn_recurrent_call, _ple_gate_call,
-    _ple_gated_norm_call, _ple_grouped_gate_call, _ple_short_conv_call,
-    delta_rule_block_update_call, delta_rule_chunk_fixup_call, delta_rule_chunk_transfer_call,
-    delta_rule_coefficients_call, delta_rule_gates_call, delta_rule_log_prefix_call,
+    _gdn_convolution_call, _gdn_fused_q8_call, _gdn_recurrent_call, _ple_gate_call, _ple_gated_norm_call,
+    _ple_grouped_gate_call, _ple_short_conv_call, delta_rule_block_update_call, delta_rule_chunk_fixup_call,
+    delta_rule_chunk_transfer_call, delta_rule_coefficients_call, delta_rule_gates_call, delta_rule_log_prefix_call,
     kda_convolution_call, kda_gated_recurrent_call, kda_input_projection_call, kda_recurrent_call,
 )
-from flagmega.codegen.triton.renderers.moe import (
-    fp32_router_logits_call,
-)
+from flagmega.codegen.triton.renderers.moe import fp32_router_logits_call
 from flagmega.codegen.triton.renderers.residual import (
-    gated_residual_inject_call, hc_pre_collapse_call, hc_pre_down_gate_call, hc_pre_norm_call,
-    hyper_inject_call, mhc_post_call, mhc_pre_call,
+    gated_residual_inject_call, hc_pre_collapse_call, hc_pre_down_gate_call, hc_pre_norm_call, hyper_inject_call,
+    mhc_post_call, mhc_pre_call,
 )
 from flagmega.codegen.triton.renderers.matmul.interleaved_projection_renderer import interleaved_projection_call
 from flagmega.codegen.triton.renderers.matmul.matmul import (
-    _dense_matmul_call, _dense_matmul_glu_call, _dense_matmul_norm_stats_call,
-    _k_major_n8_k16_k_contiguity, _qkv_parallel_linear_call,
+    _dense_matmul_call, _dense_matmul_glu_call, _dense_matmul_norm_stats_call as _dense_matmul_norm_stats_call,
+    _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity, _qkv_parallel_linear_call,
 )
 from flagmega.codegen.triton.renderers.matmul.partitioned_linear_renderer import partitioned_linear_call
 from flagmega.codegen.triton.renderers.matmul.split_k_dense_glu import split_k_dense_glu_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization_renderer import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
     _add_norm_stats_call, _canonical_norm_stats_execution_active, _gated_norm_apply_call,
-    _gather_reduce_add_norm_apply_call, _gather_reduce_add_norm_stats_call,
-    _gather_reduce_norm_apply_call, _norm_apply_call, _norm_stats_call, _rms_norm_call,
-    _sm120_norm_q8_call,
+    _gather_reduce_add_norm_apply_call, _gather_reduce_add_norm_stats_call, _gather_reduce_norm_apply_call,
+    _norm_apply_call, _norm_stats_call, _rms_norm_call, _sm120_norm_q8_call,
 )
 from flagmega.codegen.triton.renderers.norm.vectorized_add_norm_stats_renderer import vectorized_add_norm_stats_call
 from flagmega.codegen.triton.renderers.attention.attention import (
-    _cache_update_call, _dsa_indexer_call, _dsa_paged_attention_call, _encode_qkv_rope_with_cache,
-    _gather_reduce_qkv_statistics_call, _gqa_decode_attn_call, _ordinary_paged_attention_call,
-    packed_qkv_cache_front_call, _paged_attention_combine_call, _paged_attention_gated_combine_call,
-    _paged_attention_partial_call, _qkv_rope_with_cache_call, _qsa_indexer_call,
+    _cache_update_call, _dsa_indexer_call, _dsa_paged_attention_call,
+    _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache, _gather_reduce_qkv_statistics_call,
+    _gqa_decode_attn_call, _ordinary_paged_attention_call, packed_qkv_cache_front_call, _paged_attention_combine_call,
+    _paged_attention_gated_combine_call, _paged_attention_partial_call, _qkv_rope_with_cache_call, _qsa_indexer_call,
     _rms_norm_rope_call, _rope_call, _rotary_embedding_call,
 )
 from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import (
@@ -55,36 +52,42 @@ from flagmega.codegen.triton.renderers.quantized.partitioned_block_scaled_linear
     partitioned_block_scaled_linear_call,
 )
 from flagmega.codegen.triton.renderers.quantized.quantized import (
-    _block_fp8_call, _gated_block_fp8_call, _iq4_projection_alignment, _iq4_schedule_context,
-    _matmul_glu_call, _q6_k_q8_1_prepare_call, _scaled_accumulation_mode,
+    _block_fp8_call, _gated_block_fp8_call, _iq4_projection_alignment as _iq4_projection_alignment,
+    _iq4_schedule_context as _iq4_schedule_context, _matmul_glu_call, _q6_k_q8_1_prepare_call,
+    _scaled_accumulation_mode as _scaled_accumulation_mode,
 )
 from flagmega.codegen.triton.renderers.quantized.swiglu_block_scaled_matmul_renderer import (
     swiglu_block_scaled_matmul_call,
 )
-from flagmega.codegen.triton.renderers.elementwise.elementwise import _elementwise_call, _repack_vector_coordinates
+from flagmega.codegen.triton.renderers.elementwise.elementwise import (
+    _elementwise_call, _repack_vector_coordinates as _repack_vector_coordinates,
+)
 from flagmega.codegen.triton.renderers.elementwise.reduce_sum_renderer import reduce_sum_call
 from flagmega.codegen.triton.renderers.elementwise.softmax_renderer import softmax_call
 from flagmega.codegen.triton.renderers.elementwise.top_k_renderer import top_k_call
 from flagmega.codegen.triton.renderers.common import (
-    _MAX_OWNER_LOCAL_ROWS, _access_in_result_domain, _bind_transfer_pipeline_parameters, _buffer,
-    _buffers, _call_runtime_arguments, _next_power_of_two, _parameter, _pointer,
-    _same_suffix_local_mapping, _scalar_expression, _scalar_last_axis_domain, _scalar_local_domain,
-    _static_shape, _triton_dtype, _unflattened_coordinates, _bind_explicit_task_recipe,
-    _bind_rendered_operands, _call_metadata, _encoder_arguments, supports_vectorized_q8,
+    _MAX_OWNER_LOCAL_ROWS as _MAX_OWNER_LOCAL_ROWS, _access_in_result_domain as _access_in_result_domain,
+    _bind_transfer_pipeline_parameters as _bind_transfer_pipeline_parameters, _buffer as _buffer, _buffers as _buffers,
+    _call_runtime_arguments as _call_runtime_arguments, _next_power_of_two as _next_power_of_two,
+    _parameter as _parameter, _pointer as _pointer, _same_suffix_local_mapping as _same_suffix_local_mapping,
+    _scalar_expression as _scalar_expression, _scalar_last_axis_domain as _scalar_last_axis_domain,
+    _scalar_local_domain as _scalar_local_domain, _static_shape as _static_shape, _triton_dtype as _triton_dtype,
+    _unflattened_coordinates as _unflattened_coordinates, _bind_explicit_task_recipe, _bind_rendered_operands,
+    _call_metadata as _call_metadata, _encoder_arguments as _encoder_arguments, supports_vectorized_q8,
     _FAMILY_ENCODERS, _ascend_encoder_arguments, register_family_encoder,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import (
-    _boxing_call, _canonical_writer_active, _compact_source_coordinates,
-    _cross_chip_partial_source, _distributed_unique_writer_active, _exclusive_participation_active,
-    _linear_owner_expression, _mesh_coordinate, _partial_group_owner_expression,
-    _partial_group_owner_expression_for_axes, _physical_component_owner,
+    _boxing_call, _canonical_writer_active as _canonical_writer_active,
+    _compact_source_coordinates as _compact_source_coordinates,
+    _cross_chip_partial_source as _cross_chip_partial_source,
+    _distributed_unique_writer_active as _distributed_unique_writer_active, _exclusive_participation_active,
+    _linear_owner_expression as _linear_owner_expression, _mesh_coordinate as _mesh_coordinate,
+    _partial_group_owner_expression as _partial_group_owner_expression,
+    _partial_group_owner_expression_for_axes as _partial_group_owner_expression_for_axes,
+    _physical_component_owner as _physical_component_owner,
 )
-from flagmega.codegen.triton.renderers.embedding import (
-    _embedding_call,
-)
-from flagmega.codegen.triton.renderers.sampling import (
-    _greedy_sample_call,
-)
+from flagmega.codegen.triton.renderers.embedding import _embedding_call
+from flagmega.codegen.triton.renderers.sampling import _greedy_sample_call
 from flagmega.codegen.triton.renderers.moe import (
     routed_bank_down_call, routed_bank_gate_up_call, routing_call, sparse_experts_down_call,
     sparse_experts_gate_up_call, sparse_experts_routes_call,
@@ -206,7 +209,7 @@ def prepare_kernel_calls(
 
     calls: list[dict[str, object]] = []
     for ordinal, raw in enumerate(raw_calls):
-        call = _call_metadata(raw, function_name, ordinal)
+        call = call_metadata(raw, function_name, ordinal)
         family = call["family"]
         if family in {"q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved"}:
             from flagmega.codegen.triton.renderers.quantized.iq4_q8_dispatch import register
@@ -222,7 +225,7 @@ def prepare_kernel_calls(
             encoder = partial(encode_default, interleaved_call=interleaved_projection_call)
         if encoder is None:
             raise CodegenError(f"TIR call {call['call']!r} has no renderer for {family}/{call['variant']}.")
-        encoder_raw = _encoder_arguments(raw, family, owned_pool_origins, readonly_device_views)
+        encoder_raw = encoder_arguments(raw, family, owned_pool_origins, readonly_device_views)
         if platform == "ascend":
             encoder_raw = _ascend_encoder_arguments(encoder_raw)
         call.update(encoder(encoder_raw))

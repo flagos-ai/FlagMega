@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 from flagmega import ir as fm
@@ -46,7 +48,7 @@ def test_nvidia_sm120_target_inherits_pyftt_and_preserves_iq4_and_launch_geometr
     assert target.ordinary_decode
     assert target.enable_iq4_q8_preparation is True
     registry = PipelinePassRegistry()
-    target.register_iq4_q8_preparation_passes(registry)
+    target.register_post_decompose_passes(registry)
     assert registry.passes == (PipelinePass("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation"),)
 
     family = "q8_1_prepare"
@@ -173,8 +175,7 @@ def test_ftt_auto_distributed_packed_matmul_and_fusion_cost_use_ftt_exclusively(
 
 
 def test_serial_non_loop_call_reuses_scratch_pool_on_ftt():
-    compiler = Compiler()
-    compiler.target = NvidiaSm120Target()
+    compiler = compiler_for_target(NvidiaSm120Target())
     module = compiler.compile(repeated_private_frame_graph()).module
     plan = fm.verify_buffer_plan(module)
     physical = {buffer.id: buffer for buffer in plan.physical_buffers}

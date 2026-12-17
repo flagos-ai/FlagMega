@@ -95,12 +95,6 @@ class RoPE(OpDefinition):
             raise IRSchemaError("RoPE requires owner-local rotary pairs; reshard before RoPE.")
         return value_type
 
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.input.read(arguments)
-        return cls.apply_rotary(value, cls.cos.read(arguments), cls.sin.read(arguments),
-                                node.attrs.get("rotary_dim"), context.torch)
-
     @staticmethod
     def apply_rotary(value, cosine, sine, rotary_dim, torch):
         extent = value.shape[-1] if rotary_dim is None else rotary_dim

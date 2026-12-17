@@ -16,7 +16,7 @@ from collections import Counter
 from collections import OrderedDict
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from flagmega.errors import (
     ArtifactError,
@@ -28,8 +28,7 @@ from flagmega.ir import DType, DistributedType, IRModule, TensorType, TupleType,
 from flagmega.ir.ops.core import get_definition
 
 
-if TYPE_CHECKING:
-    from flagmega.importer.checkpoint import Checkpoint, TensorByteRange
+from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
 
 
 class NumpyStorageReader:
@@ -59,7 +58,7 @@ class NumpyStorageReader:
 
 
 class NumpyMaterializationContext:
-    def __init__(self, module: IRModule, checkpoint: Checkpoint, *, recipe=None, storage_reader=None) -> None:
+    def __init__(self, module: IRModule, checkpoint: CheckpointStorage, *, recipe=None, storage_reader=None) -> None:
         try:
             import numpy
         except ImportError as error:
@@ -96,8 +95,6 @@ class NumpyMaterializationContext:
         byte_range_of = getattr(self.checkpoint, "tensor_byte_range", None)
         byte_range = None if byte_range_of is None else byte_range_of(key)
         if byte_range is not None:
-            from flagmega.importer.checkpoint import TensorByteRange
-
             if not isinstance(byte_range, TensorByteRange):
                 raise ArtifactError(
                     f"Checkpoint tensor_byte_range({key!r}) returned "
@@ -202,7 +199,7 @@ class NumpyMaterializationContext:
 
 def iter_numpy_materialized_constant_assets(
     module: IRModule,
-    checkpoint: Checkpoint,
+    checkpoint: CheckpointStorage,
     *,
     outputs: Iterable[str] | None = None,
 ) -> Iterator[tuple[str, Any]]:

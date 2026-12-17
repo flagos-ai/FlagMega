@@ -14,7 +14,7 @@ from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
 from flagmega.ir.ops.math._quantized import BLOCK_BYTES, aligned_quantized_split
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.ops.math._quantized import block_elements
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -93,12 +93,6 @@ class GatedBlockScaledMatMul(OpDefinition):
             output_type=return_type, m=m, n=width // 4, k=k, is_dp4a=True,
             extra_elementwise_ops=m * width, extra_read_types=(inputs[3].type,),
         )
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        projection = BlockScaledMatMul.evaluate(node, arguments[:3], context)
-        gate = arguments[3]
-        return (projection[:, None, :] * gate[:, :, None]).flatten(1)
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

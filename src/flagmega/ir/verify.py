@@ -7,6 +7,7 @@ from __future__ import annotations
 from weakref import WeakValueDictionary, ref
 
 from flagmega.errors import IRVerificationError
+from flagmega.ir._legacy_launch_recipes import RETIRED_NATIVE_MODEL_REQUEST as RETIRED_NATIVE_MODEL_REQUEST
 from flagmega.ir.constant_recipe import ConstantPhase
 from flagmega.ir.distributed_type import is_distributable
 from flagmega.ir.model import (
@@ -22,7 +23,6 @@ from flagmega.ir.model import (
     logical_type,
 )
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import RETIRED_NATIVE_MODEL_REQUEST
 from flagmega.ir.tir import (
     PrimFunction,
     kernel_dispatch_of,
@@ -53,6 +53,8 @@ _VERIFIED_RECIPES: WeakValueDictionary[tuple, object] = WeakValueDictionary()
 # retaining old graphs, and identity checks make recycled Python ids harmless.
 _VERIFIED_NODES: dict[int, tuple] = {}
 
+
+_RETIRED_METADATA_KEYS = frozenset({RETIRED_NATIVE_MODEL_REQUEST})
 
 def _sequence_definitions(operators):
     definitions = {}
@@ -100,9 +102,9 @@ def verify_module(
     expected_stage: str | None = None,
     expected_dialect: str | None = None,
 ) -> IRModule:
-    if RETIRED_NATIVE_MODEL_REQUEST in module.metadata:
+    for retired in sorted(_RETIRED_METADATA_KEYS.intersection(module.metadata)):
         raise IRVerificationError(
-            f"Obsolete module metadata {RETIRED_NATIVE_MODEL_REQUEST!r} is unsupported.",
+            f"Obsolete module metadata {retired!r} is unsupported.",
             stage=module.stage,
         )
     try:

@@ -9,32 +9,41 @@ Explicit concurrency requires the corresponding lifetime/dependency proof.
 """
 
 import hashlib
-import keyword
 import re
 from math import prod
 from collections.abc import Mapping
 
-from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
-from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, rewrite_relocated_from_imports
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_dispatch import (
-    q8_program_options as _q8_program_options,
+from flagmega.abi.program_launch import _valid_symbol, target_kernel_programs as target_kernel_programs
+from flagmega.abi.program_contracts import ascend_program_options
+from flagmega.abi.program_contracts import (
+    KERNEL_PROGRAM_SCHEMA,
+    KERNEL_PROGRAM_DAG_SCHEMA as KERNEL_PROGRAM_DAG_SCHEMA,
+    KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA,
+    KERNEL_PROGRAM_MESH_SCHEMA,
+    KERNEL_PROGRAM_MESH_DAG_SCHEMA,
+    ASCEND_PROGRAM_OPTIONS as ASCEND_PROGRAM_OPTIONS,
+    ascend_launch_options,
 )
-from flagmega.codegen.triton.package_plan import plain_package_value
+from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
+from flagmega._module_relocations import canonicalize_relocated_from_imports
+from flagmega.abi.package_plan import plain_package_value
+from flagmega.abi.q8_schedule import q8_k256_tile as q8_k256_tile, verify_vectorized_q8_views
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir.block_formats import (
     Q5_V4_SPLIT_GEOMETRIES,
-    iq4_schedule_supports_k,
-    q5_v4_geometry_supports_k,
+    iq4_schedule_supports_k as iq4_schedule_supports_k,
+    q5_v4_geometry_supports_k as q5_v4_geometry_supports_k,
 )
-from flagmega.ir.launch_geometry import is_register_budget
+from flagmega.ir.launch_geometry import is_register_budget as is_register_budget
 
-KERNEL_PROGRAM_SCHEMA = "flagmega.kernel-programs/v1"
-KERNEL_PROGRAM_DAG_SCHEMA = "flagmega.kernel-programs/v2-dag"
-KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA = "flagmega.kernel-programs/v3-dag-completion"
-KERNEL_PROGRAM_MESH_SCHEMA = "flagmega.kernel-programs/v5-mesh"
-KERNEL_PROGRAM_MESH_DAG_SCHEMA = "flagmega.kernel-programs/v7-mesh-dag"
 
 # (selection suffix, output rows per CTA, warps per CTA)
+def _q8_program_options(calls, launch):
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_dispatch import q8_program_options
+
+    return q8_program_options(calls, launch)
+
+
 IQ4_V2_ROW_GEOMETRIES = (
     ("", 4, 4), ("_t8w8", 8, 8), ("_t8w4", 8, 4), ("_t16w8", 16, 8),
     ("_t16w16", 16, 16), ("_t32w16", 32, 16), ("_t32w32", 32, 32),
@@ -42,125 +51,6 @@ IQ4_V2_ROW_GEOMETRIES = (
 IQ4_V2_SPLIT_K_GEOMETRIES = (
     ("_t16w32", 16, 32), ("_t8w16", 8, 16), ("_t8w32", 8, 32), ("_t4w16", 4, 16),
 )
-
-
-def _supports_static_shared(capability):
-    """Accept a declared target capability or the NVIDIA compiler option."""
-    if "enable_static_shared" in getattr(capability, "supported_program_compile_options", ()):
-        return True
-    if not any(base.__module__.startswith("flagmega.targets.nvidia.") for base in type(capability).__mro__):
-        return False
-    from triton.backends.nvidia.compiler import CUDAOptions
-
-    return "enable_static_shared" in CUDAOptions.__dataclass_fields__
-
-
-def _valid_symbol(symbol):
-    return (
-        isinstance(symbol, str)
-        and symbol.isidentifier()
-        and not keyword.iskeyword(symbol)
-        and not symbol.startswith("_flagmega_build_")
-        and symbol not in {"FLAGMEGA_KERNEL_PROGRAMS", "FLAGMEGA_FUNCTION_OFFSET_TABLES", "FLAGMEGA_PROGRAM_EXECUTION"}
-    )
-
-
-def target_kernel_programs(module, capability):
-    """Normalize explicit target requests while enforcing machine limits."""
-    raw = module.metadata.get("kernel_program_partition")
-    if raw is None:
-        return None
-    if not isinstance(raw, (tuple, list)) or not raw:
-        raise IRVerificationError("Kernel program partition must be a non-empty sequence.", stage=module.stage)
-    from flagmega.ir.program_execution import verify_program_execution
-    execution = verify_program_execution(module)
-    programs = []
-    symbols = set()
-    for request in raw:
-        if not isinstance(request, Mapping) or set(request) - {"symbol", "calls", "num_warps", "grid", "depends_on", "tasks_per_owner", "execution_mesh", "program_kind", "data_placement", "launch_recipe", "maxnreg", "function", "enable_static_shared", "launch_pdl", "requires_grid_wide_sync"}:
-            raise IRVerificationError("Kernel program request has unknown fields.", stage=module.stage)
-        symbol = request.get("symbol")
-        calls = request.get("calls")
-        warps = request.get("num_warps")
-        if not _valid_symbol(symbol) or symbol in symbols:
-            raise IRVerificationError("Kernel program symbols must be unique Python identifiers.", stage=module.stage)
-        if not isinstance(calls, (tuple, list)) or not calls or any(not isinstance(c, str) or not c for c in calls):
-            raise IRVerificationError(
-                "Kernel program calls must be a non-empty sequence of call ids.", stage=module.stage
-            )
-        if (
-            type(warps) is not int
-            or warps not in (1, 2, 4, 8, 16, 32)
-            or warps * capability.warp_size > capability.max_threads_per_block
-        ):
-            raise IRVerificationError(
-                "Kernel program num_warps exceeds the target resource contract.", stage=module.stage
-            )
-        # num_warps is owned by TIR/Kernel and constrained by Distribution: see
-        # ir/tir/execution_function.py. It is validated per program because the
-        # register budget is a property of the program, not of the operators,
-        # so it must be re-derived after a partition change rather than
-        # inherited from a whole-model figure.
-        grid = request.get("grid")
-        tasks = request.get("tasks_per_owner", 1)
-        if type(tasks) is not int or tasks < 1:
-            raise IRVerificationError("Kernel program tasks_per_owner must be a positive integer.", stage=module.stage)
-        if grid is not None and (
-            not isinstance(grid, (tuple, list))
-            or len(grid) != 3
-            or any(type(value) is not int or value <= 0 for value in grid)
-        ):
-            raise IRVerificationError("Kernel program grid must contain three positive integers.", stage=module.stage)
-        symbols.add(symbol)
-        if 'launch_pdl' in request and (
-                type(request['launch_pdl']) is not bool
-                or 'launch_pdl' not in getattr(capability, 'supported_program_compile_options', ())
-                or (request['launch_pdl'] and not getattr(capability, 'supports_pdl', False))):
-            raise IRVerificationError("launch_pdl requires a strict bool and a PDL-capable target.", stage=module.stage)
-        maxnreg = request.get('maxnreg')
-        if maxnreg is not None:
-            if (not is_register_budget(maxnreg)
-                    or 'maxnreg' not in getattr(capability, 'supported_program_compile_options', ())):
-                raise IRVerificationError('Program register cap is unsupported by this target/resource contract.', stage=module.stage)
-        if 'enable_static_shared' in request:
-            if type(request['enable_static_shared']) is not bool or not _supports_static_shared(capability):
-                raise IRVerificationError('Program enable_static_shared must be a supported strict bool.', stage=module.stage)
-        if request.get('launch_pdl') and request.get('requires_grid_wide_sync') is True:
-            raise IRVerificationError('PDL programs cannot require grid-wide synchronization.', stage=module.stage)
-        if 'requires_grid_wide_sync' in request and type(request['requires_grid_wide_sync']) is not bool:
-            raise IRVerificationError('Program requires_grid_wide_sync must be a strict bool.', stage=module.stage)
-        mesh_fields = {"execution_mesh", "program_kind", "data_placement"}
-        present = mesh_fields.intersection(request)
-        if present and present != mesh_fields:
-            raise IRVerificationError('Execution program mesh/kind/data mapping must be supplied together.', stage=module.stage)
-        if present:
-            from flagmega.codegen.triton.programs.execution_programs import verify_program_mesh
-            from flagmega.ir.execution_mesh import KernelProgramKind
-            verify_program_mesh(module, request)
-            try:
-                KernelProgramKind(request['program_kind'])
-            except (ValueError, TypeError) as exc:
-                raise IRVerificationError('Unknown kernel program kind.', stage=module.stage) from exc
-        programs.append(
-            {
-                "symbol": symbol,
-                "calls": tuple(calls),
-                "num_warps": warps,
-                **({'function': request['function']} if execution is not None else {}),
-                **({key: request[key] for key in mesh_fields} if present else {}),
-                **({'launch_recipe': request['launch_recipe']} if 'launch_recipe' in request else {}),
-                **({'launch_pdl': request['launch_pdl']} if 'launch_pdl' in request else {}),
-                **({'maxnreg': maxnreg} if maxnreg is not None else {}),
-                **({key: request[key] for key in ('enable_static_shared', 'requires_grid_wide_sync') if key in request}),
-                **({"grid": tuple(request["grid"])} if "grid" in request else {}),
-                **({"tasks_per_owner": tasks} if "tasks_per_owner" in request else {}),
-                **({"depends_on": tuple(request["depends_on"])} if "depends_on" in request
-                   and isinstance(request["depends_on"], (tuple, list)) else {}),
-            }
-        )
-    from flagmega.ir.program_order import program_ancestors
-    program_ancestors(raw)
-    return tuple(programs)
 
 
 def _events(events):
@@ -202,17 +92,6 @@ def _entry_item_id(event, function):
     return f"{function}.{event['loop_var']}" if event["kind"] == "loop" else str(event["call"])
 
 
-def q8_k256_tile(n, k):
-    """Resolve the output tile for an admitted native Q8_0 shape."""
-    if k is None or k <= 0 or k % 256:
-        return None
-    if (n, k) == (512, 2048):
-        return 8
-    if (n, k) in {(2048, 512), (2048, 4096), (4096, 2048), (8192, 2048)}:
-        return 16
-    return None
-
-
 def native_gemv_task_geometry(
     encoding, rows, width, serial_tile, *, q8_k=None, q5_tile=None, q5_warps=None,
     prepared_warps=None, iq4_tile=None, iq4_warps=None, iq4_gated=False, iq4_scheduled=False,
@@ -229,7 +108,7 @@ def native_gemv_task_geometry(
     # resident CTAs at the head's register footprint.
     tile, warps = (8, 2) if encoding == "Q6_K" else (16, 4)
     if encoding == "IQ4_XS" and iq4_scheduled:
-        from flagmega.targets.nvidia.ops.quantized.block_fp8 import IQ4_DP4A_GEOMETRIES
+        from flagmega.codegen.triton.catalogs.quantized.block_fp8 import IQ4_DP4A_GEOMETRIES
 
         tile, warps = iq4_tile, 4 if iq4_warps is None else iq4_warps
         if (tile, warps) not in IQ4_DP4A_GEOMETRIES:
@@ -547,9 +426,8 @@ def _task_owner_partition(request, descriptor, selected, *, events=(), target_ca
     return {"tasks_per_owner": tasks, "owner_count": logical[0], "order": "owner-then-task"}
 
 
-
 def _ascend_sibling_partition(module, request, descriptor, selected, events, function):
-    from .execution_programs import ascend_sibling_tasks
+    from flagmega.abi.program_composition import ascend_sibling_tasks
 
     tasks = request["tasks_per_owner"]
     call_tasks = ascend_sibling_tasks(module, request["calls"], module.function_map[function])
@@ -581,50 +459,7 @@ def _ascend_sibling_partition(module, request, descriptor, selected, events, fun
     return partition
 
 def _verify_q8_k256_views(call, descriptor, plan):
-    """Check the typed named views before the emitter asserts load alignment."""
-    n, k = call["local_n_capacity"], call["k"]
-    row_bytes = 34 * (k // 32)
-    pools = {pool["name"]: pool["nbytes"] for pool in descriptor["runtime_binding"]["pools"]}
-
-    def view(side, formal, shape, strides, dtypes):
-        binding, = next(group["buffers"] for group in call[side] if group["formal"] == formal)
-        abi = binding["abi"]
-        buffer = plan.buffer_map[abi["buffer"]]
-        allocation = plan.physical_buffer_map[abi["physical_buffer"]]
-        offset = abi["pool_byte_offset"]
-        nbytes = prod(shape) * abi["scalar_itemsize"] * abi["scalar_lane_count"]
-        if (abi["scalar_dtype"] not in dtypes or tuple(abi["logical_shape"]) != shape
-                or tuple(abi["local_capacity_shape"]) != shape
-                or tuple(abi["scalar_storage_strides"]) != strides
-                or tuple(abi["active_shape_expressions"]) != tuple(map(str, shape))
-                or abi.get("owner_count") != 1 or abi.get("placement_owner_count") != 1
-                or abi.get("component_stride_scalar_elements") or abi.get("pool_scope_stride_bytes")
-                or abi.get("coordinate_space") not in ("local", "canonical_global")
-                or ("view_byte_offset" in abi)
-                or (abi["coordinate_space"] == "canonical_global"
-                    and tuple(abi["logical_coordinate_expressions"]) != ("local_coord_0", "local_coord_1"))
-                or not abi.get("pooled") or abi["alignment_bytes"] < 16 or offset % 16
-                or buffer.offset != offset or buffer.mem_span.nbytes < nbytes
-                or not allocation.offset <= offset <= allocation.offset + allocation.nbytes - nbytes
-                or offset + nbytes > pools.get(binding["runtime_argument"], 0)):
-            raise CodegenError(f"Vectorized Q8_0 cannot prove the named {formal} view for {call['call']}.")
-        return abi
-
-    from flagmega.codegen.triton.kernel_call_renderers import supports_vectorized_q8
-    if (not supports_vectorized_q8(descriptor) or call["variant"] != "simt"
-            or call["weight_encoding"] != "Q8_0" or call["local_m"] != 1
-            or q8_k256_tile(n, k) is None or row_bytes % 16):
-        raise CodegenError(f"Invalid vectorized Q8_0 dispatch for {call['call']}.")
-    weight = view("inputs", "weight", (n, row_bytes), (row_bytes, 1), ("uint8",))
-    if weight["storage"] != "rdata" or weight["scalar_lane_count"] != 1:
-        raise CodegenError(f"Vectorized Q8_0 requires a readonly packed byte view for {call['call']}.")
-    floats = ("bfloat16", "float32")
-    value = view("inputs", "value", (1, k), (k, 1), floats)
-    if value["scalar_lane_count"] != 1:
-        raise CodegenError(f"Vectorized Q8_0 requires scalar activations for {call['call']}.")
-    result, = next(group["buffers"] for group in call["outputs"] if group["formal"] == "result")
-    lanes = result["abi"]["scalar_lane_count"]
-    view("outputs", "result", (1, n // lanes), (n, lanes), floats)
+    verify_vectorized_q8_views(call, descriptor["runtime_binding"], plan, descriptor["target_architecture"])
 
 
 def _hc_single_call(program):
@@ -900,44 +735,6 @@ def _fuse_structured_hc_epilogues(module, projected):
             "kernels": [launch for launch in launches if launch["entry_symbol"] not in removed]}
 
 
-ASCEND_PROGRAM_OPTIONS = (
-    "num_stages", "set_workspace_multibuffer", "enable_hivm_auto_cv_balance", "unit_flag",
-    "enable_ubuf_saving", "multibuffer",
-)
-
-
-def ascend_launch_options(spec, *, error_type=CodegenError):
-    """Validate the Ascend fields shared by packaging and runtime preparation."""
-    options = {key: spec[key] for key in ASCEND_PROGRAM_OPTIONS if key in spec}
-    for key, value in options.items():
-        if key == "num_stages":
-            valid = type(value) is int and 1 <= value <= 8
-        elif key == "set_workspace_multibuffer":
-            valid = type(value) is int and value in (2, 4)
-        elif key == "unit_flag":
-            valid = value is None or type(value) is bool
-        else:
-            valid = type(value) is bool
-        if not valid:
-            raise error_type(f"Invalid Ascend launch option {key}={value!r}.")
-    return options
-
-
-def ascend_program_options(platform, calls):
-    if platform != "ascend":
-        return {}
-    options = {}
-    for call in calls:
-        parameters = call["parameters"]
-        selected = ascend_launch_options({
-            key: parameters[f"ascend_{key}"] for key in ASCEND_PROGRAM_OPTIONS
-            if f"ascend_{key}" in parameters
-        })
-        for key, value in selected.items():
-            if key in options and options[key] != value:
-                raise CodegenError(f"Ascend program has conflicting {key} selections.")
-            options[key] = value
-    return options
 
 
 def _project_inline_f16_arguments(projected):
@@ -1013,7 +810,7 @@ def describe_kernel_programs(module, plan, descriptor):
 def _describe_program_partition(module, raw, descriptor, *, function_name=None, complete_scope=True):
     """Project an already verified partition in its actual function scope."""
     function_name = module.entry if function_name is None else function_name
-    from flagmega.codegen.triton.programs.program_dependencies import verify_program_dependencies, elide_completed_device_barriers
+    from flagmega.abi.program_dependencies import verify_program_dependencies, elide_completed_device_barriers
     from flagmega.ir.program_order import program_stream_indices, program_ancestors
     streams = program_stream_indices(raw, policy=module.metadata.get(
         "kernel_program_stream_policy", "minimum_chains_v1"))
@@ -1596,7 +1393,7 @@ def verify_q8_schedule_export(manifest, module, records, *, read_source=None):
             try:
                 saved_source = read_source(record["source"])
                 if hashlib.sha256(saved_source).hexdigest() == record["source_sha256"]:
-                    canonical, _ = rewrite_relocated_from_imports(saved_source, RELOCATED_MODULE_ALIASES)
+                    canonical, _ = canonicalize_relocated_from_imports(saved_source)
                     if canonical == source:
                         continue
             except (OSError, SyntaxError, ValueError) as error:
@@ -1618,7 +1415,7 @@ def _same_program_contract(actual, expected):
 
 def verified_option_programs(codegen, kernels, module):
     """Reload options by rebuilding the authoritative typed package, losslessly."""
-    from flagmega.runtime.kernel_programs import _verify_source_program_literals
+    from flagmega.abi.program_contracts import verify_source_program_literals
     from flagmega.codegen.triton.tir_package import describe_tir_package
 
     expected = describe_tir_package(module)
@@ -1627,7 +1424,7 @@ def verified_option_programs(codegen, kernels, module):
             or expected.get("kernel_program_schema") != codegen.get("kernel_program_schema")
             or not _same_program_contract(raw, plain_package_value(expected.get("kernels")))):
         raise ArtifactError("Program options/resources differ from the rebuilt typed package.")
-    _verify_source_program_literals(codegen, raw, kernels)
+    verify_source_program_literals(codegen, raw, kernels)
     return tuple(
         {**spec, "grid": tuple(spec["grid"]), "dynamic_argument_indices": tuple(spec["dynamic_argument_indices"])}
         for spec in raw

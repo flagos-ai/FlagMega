@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Explicit SM90 projection geometry and independent native fixed gold."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -94,7 +96,7 @@ def test_device_projection_matches_independent_native_gold(tmp_path, warps, lane
         base, implementations=tuple(
             replace(i, parameters={**i.parameters, 'compute_num_warps': warps}) if i.id ==
             'tir.mhc_pre.contiguous_tf32' else i for i in base.implementations))
-    compiler.target = NvidiaSm90Target(triton_implementation_model=catalog)
+    compiler = compiler_for_target(NvidiaSm90Target(triton_implementation_model=catalog), compiler.options)
     compiled = compiler.compile(graph(lanes=lanes)).module
     artifact = write_artifact(compiled, tmp_path / 'artifact', target='nvidia-sm90', emit_executable=True)
     runtime = load(artifact, device='cuda:0')

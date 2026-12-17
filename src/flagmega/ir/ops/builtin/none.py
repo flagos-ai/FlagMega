@@ -25,10 +25,6 @@ class NoneValue(OpDefinition):
         return NoneType()
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        return None
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         return OpCost.exact_zero(notes=("optional-none",))
 

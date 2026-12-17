@@ -2,119 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native SM90 PDL front-end selection and physical buffer bindings."""
 
-from dataclasses import replace
-
-from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
+    RmsQkvProjCandidateProvider as RmsQkvProjCandidateProvider,
+    RopeKvCacheGqaDecodeCandidateProvider as RopeKvCacheGqaDecodeCandidateProvider,
+    SM90_PDL_RMS_QKV_IMPLEMENTATION as SM90_PDL_RMS_QKV_IMPLEMENTATION,
+    SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION as SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
+)
 from flagmega.codegen.triton.renderers.common import (
     _buffer, _buffers, _checked_native_views, _parameter, _scalar_expression, _static_shape,
 )
 from flagmega.errors import CodegenError
-from flagmega.ir import DType, VectorType, logical_type
-from flagmega.ir.ops.nn.attention._paged_attention_state import paged_attention_state_config_from_type
-from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
-
-
-def _implementation(family, **parameters):
-    return TritonImplementation(
-        f"tir.{family}.sm90_pdl", family, "sm90_pdl", parameters,
-        {"architecture": "sm90"}, requires=("ptx", "pdl"),
-        facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0,
-               "program_kind": "ordinary"},
-    )
-
-
-SM90_PDL_RMS_QKV_IMPLEMENTATION = _implementation(
-    'rms_qkv_proj',
-    tile_n=4,
-    num_warps=2,
-    block_k=512,
-    prefetch_k=2,
-    unroll=1,
-    ctas_per_sm=None,
-    maxnreg=None,
-    qkv_release_mode='mid_k',
-    load_policy='no_alloc_ef_128b',
-    chunk_norm=False,
-    norm_in_registers=True,
-    fuse_startup=True,
-    startup_shared_norm=False,
-    fold_norm_shards=True,
-    single_round_qkv=False,
-)
-SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION = _implementation(
-    'rope_kv_cache_gqa_decode',
-    block_n=32,
-    prefetch_n=256,
-    chunk_n=16,
-    softmax_mode='2d_1d_tail',
-    num_warps=8,
-    num_stages=1,
-    issue_v_with_k=True,
-    maxnreg=None,
-    q_heads_per_cta=1,
-    slice_n=128,
-    split_kv=1,
-    fuse_output_projection=False,
-    oproj_release_mode='after_gqa',
-    oproj_handoff_chunks=4,
-    oproj_cache_mode='no_alloc_ef_256b',
-    sequential_prefix=True,
-    defer_prefix_values=False,
-    release_before_wait=True,
-    adaptive_prefix='three_tiles',
-    adaptive_prefix_noinline=False,
-    specialize_advance=True,
-)
-
-
-def _proposal(context, spec, **parameters):
-    from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-
-    implementation = context.implementation_model.implementation(spec.id)
-    if implementation is None or context.codegen_backend not in (None, "triton"):
-        return None
-    candidate = context.configure_implementation(implementation, semantic_parameters=parameters)
-    return TritonCandidateProposal((candidate,), candidate.id)
-
-
-class RmsQkvProjCandidateProvider:
-    op_names = frozenset({"nn.rms_qkv_proj"})
-
-    def propose(self, node, context):
-        strict_fp = context.module.metadata.get("floating_point_contract") == "strict"
-        return _proposal(context, SM90_PDL_RMS_QKV_IMPLEMENTATION, sm_count=context.target.machine.topology.sm_count,
-                         **({"strict_fp": True} if strict_fp else {}))
-
-
-class RopeKvCacheGqaDecodeCandidateProvider:
-    op_names = frozenset({"nn.rope_kv_cache_gqa_decode"})
-
-    def propose(self, node, context):
-        state = logical_type(context.module.node_map[node.inputs[5]].type)
-        cache = paged_attention_state_config_from_type(state)
-        spec = SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION
-        parameters = spec.parameters
-        page_tile = cache.block_size & -cache.block_size
-        warp_rows = (32 // min(32, max(1, cache.head_dim // 8))) * parameters["num_warps"]
-        small_cache = cache.block_size < parameters["prefetch_n"] or min(parameters["block_n"], page_tile) < warp_rows
-        return _proposal(context, spec, sm_count=context.target.machine.topology.sm_count,
-                         **({"small_cache_fallback": True} if small_cache else {}))
-
-
-class RopeKvCacheGqaDecodeDistribution(BroadcastCandidateProvider):
-    def _enumerate_candidates(self, context):
-        candidate, = super()._enumerate_candidates(context)
-        layer, advance = (context.module.node_map[key].type for key in context.source_call.inputs[-2:])
-        return (replace(candidate, input_types=(*candidate.input_types[:-2], layer, advance)),)
-
-
-class RmsQkvProjDistribution(BroadcastCandidateProvider):
-    def _enumerate_candidates(self, context):
-        candidate, = super()._enumerate_candidates(context)
-        if len(context.source_call.inputs) == 9:
-            layer = context.module.node_map[context.source_call.inputs[-1]].type
-            candidate = replace(candidate, input_types=(*candidate.input_types[:-1], layer))
-        return (candidate,)
+from flagmega.ir import DType, VectorType
 
 
 def _shape(binding):

@@ -16,7 +16,8 @@ from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.distributed_type import BlockCyclicSplit, SBPSplit, scale_split_units
 from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.model import SBP, DistributedType, tensor_type
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements, decode_native_rows
+from flagmega.ir.ops.core import get_evaluation_helper
+from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import TypePattern, has_rank, is_tensor
@@ -237,30 +238,11 @@ def validate_expert_ids(ids, count):
 
 def scaled_projection(value, weight, input_scale, projection_scale, *, block_n=128, block_k=128,
                       activation_quantization="dynamic_fp8", reduction_order="relaxed", weight_encoding=None):
-    if weight_encoding is not None:
-        decoded = decode_native_rows(weight, weight_encoding, logical_k=value.shape[-1])
-        return (((value.float() / input_scale) @ decoded.T) * input_scale) * projection_scale
-    if reduction_order == "mma_k16":
-        import torch
-        if input_scale.numel() != 1 or not bool(input_scale == 1):
-            raise EvaluationError("Ordered BF16 expert projections require unit input scales.")
-        if value.device.type == "cuda":
-            projection = torch.mm(value.unsqueeze(0), weight.T, out_dtype=torch.float32).squeeze(0)
-        else:
-            projection = value.float() @ weight.float().T
-        return projection * projection_scale
-    # Rank-2 scales are the historical nncase per-expert contract. Rank-3
-    # scales are native FP8 inverse scales laid out as [expert, N-block, K-block].
-    if projection_scale.ndim == 2:
-        from flagmega.ir.ops.math._block_scaled import block_scaled_linear
-        result = block_scaled_linear(value.unsqueeze(0), weight, projection_scale,
-                                     block_n=block_n, block_k=block_k,
-                                     # Projection rounding belongs to the stage's
-                                     # explicit flag, after its input scale.
-                                     output_dtype=projection_scale.dtype,
-                                     activation_quantization=activation_quantization).squeeze(0)
-        return result * input_scale
-    return ((value.float() / input_scale) @ weight.float().T) * input_scale * projection_scale
+    return get_evaluation_helper("scaled_projection")(
+        value, weight, input_scale, projection_scale, block_n=block_n, block_k=block_k,
+        activation_quantization=activation_quantization, reduction_order=reduction_order,
+        weight_encoding=weight_encoding,
+    )
 
 
 def static_elements(shape):

@@ -13,7 +13,7 @@ from . import iq4_q8_renderer as accepted
 
 VARIANT = "lm_head_warp_row_v1"
 FAMILY = "iq4_q8_projection"
-JIT_MODULE = "flagmega.codegen.triton.renderers.quantized.iq4_q8_lm_head"
+JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_lm_head"
 JIT_ENTRY = "iq4_q8_lm_head_warp_row"
 PTX_OPTIONS = "--minnctapersm=1"
 DEFAULT_CONFIG = (4, 2, 1, 0, 128, "no_allocate")
@@ -194,7 +194,8 @@ def materialize(raw):
     variant = raw["variant"]
     warps, registers = _geometry(params, variant)
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
-    source_hash = sha256(Path(__file__).with_name("iq4_q8_lm_head.py").read_bytes()).hexdigest()
+    source = Path(__file__).parents[4] / "runtime/triton_kernels/iq4_q8_lm_head.py"
+    source_hash = sha256(source.read_bytes()).hexdigest()
     if variant == MULTIROW_VARIANT:
         config = replace(MULTIROW_CONFIG, warps=warps, registers=registers)
         return {

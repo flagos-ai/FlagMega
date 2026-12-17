@@ -7,7 +7,7 @@ from flagmega import ir as fm
 from flagmega.codegen.triton.abi.call_abi import describe_local_buffer_abi
 from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
 from flagmega.errors import CodegenError
-from flagmega.targets.portable_triton_implementations import (
+from flagmega.codegen.triton.catalogs.core import (
     portable_triton_implementation_model, )
 
 

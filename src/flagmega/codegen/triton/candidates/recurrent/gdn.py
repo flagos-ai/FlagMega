@@ -75,7 +75,7 @@ def _gdn_split_v_parameters(node, context, implementation):
     return {"gdn_v_splits": splits, "gdn_split_tile": tile, "gdn_vector_cores": cores}
 
 def _configure_gdn(implementation, node, context):
-    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, sm90_value_tile
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, sm90_value_tile
 
     if implementation not in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
         return context.configure_implementation(implementation)
@@ -98,7 +98,7 @@ def _gdn_applicable(node, context, implementation):
     if implementation.family == "gdn_convolution" and implementation.variant == "contiguous":
         return _contiguous_gdn_applicable(node, context, implementation.parameters["tile_channels"])
 
-    from flagmega.targets.nvidia.ops.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
 
     if implementation in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
         if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module, implementation):

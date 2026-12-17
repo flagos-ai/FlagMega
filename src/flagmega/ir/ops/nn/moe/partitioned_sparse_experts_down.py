@@ -28,15 +28,11 @@ from flagmega.ir.ops.nn.moe._sparse_experts import (
     floating_tensor,
     lanes,
     normalize_sparse_quantization,
-    pack_result,
     require_policies,
     require_shape,
     role_axes,
     scale_policy,
-    scaled_projection,
     static_elements,
-    unpack_value,
-    validate_expert_ids,
 )
 from flagmega.ir.type_pattern import TypePattern, has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
@@ -125,28 +121,6 @@ class PartitionedSparseExpertsDown(OpDefinition):
             "down_proj_scale": (b, b, b, b),
         })
         return DistributedType(output, (partition, token, route, output_hidden), placement)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        values = {parameter.name: parameter.read(arguments) for parameter in cls.input_parameters}
-        activation = unpack_value(values["activations"], context.types[node.inputs[0]])
-        ids, weights = values["router_expert_ids"], values["down_weight"]
-        validate_expert_ids(ids, weights.shape[0])
-        p, t, r, h = weights.shape[1], activation.shape[0], activation.shape[1], weights.shape[2]
-        result = activation.new_empty((p, t, r, h), dtype=context.torch.float32)
-        dtype = context.torch_dtype(element_type(tensor_of(context.types[node.inputs[0]]).dtype))
-        for partition in range(p):
-            for token in range(t):
-                for route in range(r):
-                    expert = int(ids[token, route])
-                    projected = scaled_projection(activation[token, route, partition], weights[expert, partition],
-                        values["down_input_scale"][expert], values["down_proj_scale"][expert, partition],
-                        block_n=node.attrs["weight_block_n"], block_k=node.attrs["weight_block_k"],
-                        activation_quantization=node.attrs.get("activation_quantization", "dynamic_fp8"))
-                    if node.attrs["round_projection"]:
-                        projected = projected.to(dtype).float()
-                    result[partition, token, route] = projected
-        return pack_result(result, node.type, context)
 
     @classmethod
     def cost(cls, node):

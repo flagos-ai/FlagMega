@@ -6,7 +6,7 @@ from flagmega.errors import IRVerificationError
 from flagmega.ir import verify_module
 from flagmega.ir.fusion import iter_fusions
 from flagmega.passes.constants import ConstantPhase, constant_phase, freeze_constant_islands
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 
 
 ADAPTERS = {"Pack": ("tensors.pack",), "Slice": ("tensors.slice",),

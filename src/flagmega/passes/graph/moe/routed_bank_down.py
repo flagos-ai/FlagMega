@@ -9,7 +9,7 @@ from flagmega.ir.ops.math._quantized import block_elements
 from flagmega.ir.ops.nn.moe.routed_bank_down import ACTIVATION_QUANTIZATION, RoutedBankDown
 from flagmega.ir.ops.tensors.concat import Concat
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.passes.functions.graph import function_nodes
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.rules.rewriter import DataflowRewriter
 
 

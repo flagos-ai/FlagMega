@@ -76,7 +76,7 @@ class Ascend910Target(PyFttTarget):
             return pack_sibling_projections(module)
         return module
 
-    def register_iq4_q8_preparation_passes(self, registry) -> None:
+    def register_post_decompose_passes(self, registry) -> None:
         if getattr(self, "codegen_backend", None) not in (None, "triton"):
             return
         registry.add("FormHyperInject", "form-hyper-inject")
@@ -86,3 +86,27 @@ class Ascend910Target(PyFttTarget):
         registry.add("FuseRoutedExpertBanks", "fuse-routed-expert-banks")
         registry.add("FormHcPre", "form-hc-pre")
         registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+
+
+    def fuse_shared_expert_and_inject(self, module):
+        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+        from flagmega.passes.tir.canonicalize_planar_q4_weights import is_planar_q4_weight_candidate
+
+        if self.implementation_catalog() is None:
+            return module
+        return fuse_shared_expert_and_inject(
+            module, encoding="Q4_0", readonly=lambda value: is_planar_q4_weight_candidate(module, value),
+        )
+
+    def canonicalize_tir_weights(self, module, *, final=False):
+        from flagmega.passes.tir.canonicalize_planar_q4_weights import canonicalize_planar_q4_weights
+        from flagmega.passes.tir.canonicalize_planar_routed_q4_weights import canonicalize_planar_routed_q4_weights
+
+        if not final:
+            module = canonicalize_planar_routed_q4_weights(module)
+        return canonicalize_planar_q4_weights(module)
+
+    def fuse_target_distributed_ops(self, module):
+        from flagmega.targets.nvidia.passes.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
+
+        return fuse_sm120_norm_q8(super().fuse_target_distributed_ops(module))

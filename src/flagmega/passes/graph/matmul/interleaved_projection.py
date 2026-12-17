@@ -45,21 +45,26 @@ def form_interleaved_projection(module, *, allow_q8_fp32=False):
         valid = True
         for selection in users[factored.id]:
             if selection.op != "tensors.slice" or selection.id in exported:
-                valid = False; break
+                valid = False
+                break
             ranges = Slice.ranges(factored.type, selection.attrs)
             changed = [(a, r) for a, r in ranges if r != range(shape[a].fixed_value)]
             if len(changed) != 1 or changed[0][0] != 2 or len(changed[0][1]) != 1 or changed[0][1].step != 1:
-                valid = False; break
+                valid = False
+                break
             field = changed[0][1].start
             if field not in (0, 1) or not users[selection.id]:
-                valid = False; break
+                valid = False
+                break
             seen.add(field)
             for view in users[selection.id]:
                 if view.op != "tensors.reshape" or view.type.shape != (shape[0], shape[1], shape[3]):
-                    valid = False; break
+                    valid = False
+                    break
                 selected.append((view, field))
             intermediates.append(selection.id)
-            if not valid: break
+            if not valid:
+                break
         if not valid or seen != {0, 1}:
             continue
         inputs = tuple(module.node_map[n] for n in projection.inputs)

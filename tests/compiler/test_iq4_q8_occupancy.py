@@ -1,4 +1,5 @@
-# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 import ast
 import runpy
 from collections import Counter
@@ -93,7 +94,7 @@ def test_r047_explicit_split_render_and_validation():
 
 def _prior_source_sha256(source):
     for module in ("iq4_q8_kernels", "iq4_q8_batch_reduce", "iq4_q8_persistent_reduce"):
-        relocated = f"from flagmega.codegen.triton.renderers.quantized.{module} import "
+        relocated = f"from flagmega.runtime.triton_kernels.{module} import "
         assert source.count(relocated) == 1
         source = source.replace(relocated, f"from flagmega.codegen.triton.{module} import ", 1)
     return hashlib.sha256(source.encode()).hexdigest()

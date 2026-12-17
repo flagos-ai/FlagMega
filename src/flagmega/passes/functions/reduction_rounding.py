@@ -9,7 +9,7 @@ from flagmega.ir import DType, DistributedType, Node, SBP, TensorType, VectorTyp
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.ops.ftt.vectorized_cast import cast_vector_axes
+from flagmega.ir.tensor_geometry import cast_vector_axes
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 from flagmega.passes.functions.remove_unused import remove_unused_functions
 from flagmega.rules.neutral._utility import make_node

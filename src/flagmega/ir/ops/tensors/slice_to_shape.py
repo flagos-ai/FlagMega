@@ -24,7 +24,7 @@ class SliceToShape(OpDefinition):
     const_evaluable = True
     numpy_materializable = True
     value = input_parameter(is_tensor())
-    shape = attribute_parameter()
+    shape = attribute_parameter(positional=True)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -51,15 +51,6 @@ class SliceToShape(OpDefinition):
     @classmethod
     def infer_distributed_input_types(cls, output_type, input_types, attrs):
         return inverse_unchanged_axes(output_type, tensor_of(input_types[0]))
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        value_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        shape = tuple(int(item) for item in node.attrs["shape"])
-        slices = tuple(slice(0, extent) for extent in shape)
-        slices += tuple(slice(None) for _ in range(value.ndim - value_type.rank))
-        return value[slices].contiguous()
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

@@ -18,8 +18,7 @@ from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_l
 from flagmega.ir.ops.tensors.pack import _pack_axes
 from flagmega.rules.neutral._qkv_head import QKVHead, qkv_head_pattern, qkv_head_from_match, same_table
 from flagmega.pattern_match import F, is_alt, wildcard
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    paged_attention_state_config_from_type, )
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 
 from flagmega.rules.core import RewriteEffectPolicy, RewriteResult, RewriteRule
 

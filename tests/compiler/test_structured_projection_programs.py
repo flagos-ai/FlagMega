@@ -1,6 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """A recurrent projection preserves TP partitions across independent entries."""
+from tests.compiler_host import compiler_for_target
+
 from dataclasses import replace
 
 import pytest
@@ -52,8 +54,7 @@ def compile_structured_projection_loop(**options):
     from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
     from flagmega.passes.auto_distributed.materializer import distribution_selection_state
     from flagmega.selection import override_plan
-    compiler = Compiler()
-    compiler.target = NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb'))
+    compiler = compiler_for_target(NvidiaSm90Target().with_placement(fm.Placement((4, 8, 16), 'cyx', 'cbb')))
     proposal = compiler.compile(structured_projection_loop(**options), stop_after='propose-distribution').module
     search = AutoDistributedPass._build_graph(proposal, compiler.target)
     bucket, = (b for b in search.buckets if b.node_id == 'projection')

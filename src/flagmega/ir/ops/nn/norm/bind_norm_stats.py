@@ -61,11 +61,6 @@ class BindNormStats(OpDefinition):
         return stats_type
 
     @classmethod
-    def evaluate(cls, node, arguments, context):
-        del node, context
-        return cls.stats.read(arguments)
-
-    @classmethod
     def cost(cls, node: Node) -> OpCost:
         del node
         return OpCost.exact_zero(notes=("normalization-statistics-binding",))

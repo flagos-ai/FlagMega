@@ -32,7 +32,7 @@ from flagmega.codegen.triton.renderers.norm.norm_q8_sm120 import (
     norm_apply_sm120_fast,
     norm_stats_sm120_fast,
 )
-from flagmega.codegen.triton.renderers.norm.norm_q8_sm120_metadata import norm_geometry
+from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import norm_geometry
 
 BOUNDARY = (
     "64-layer + final_norm multi-row T={rows} residual-add + RMSNorm + Q8_1 quantization total "

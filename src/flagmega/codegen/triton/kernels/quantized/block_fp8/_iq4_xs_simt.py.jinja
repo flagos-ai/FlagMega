@@ -1,6 +1,6 @@
 {% set use_iq4_tle = use_iq4_tle | default(false) %}
 {% if use_iq4_tle %}
-from flagmega.codegen.triton.renderers.quantized.ggml_quantization import q8_1_dequantize_1d_128 as _flagmega_ggml_q8_1_dequantize_1d_128
+from flagmega.runtime.triton_kernels.ggml_quantization import q8_1_dequantize_1d_128 as _flagmega_ggml_q8_1_dequantize_1d_128
 
 {# Match the four-warp SIMT reduction order used by IQ4_XS DP4A v2. #}
 _flagmega_iq4_tile_layout = tl.constexpr(tle.gpu.BlockEncoding([1, 1], [16, 2], [{{ (num_warps | default(4)) // 4 }}, 4], [0, 1]))

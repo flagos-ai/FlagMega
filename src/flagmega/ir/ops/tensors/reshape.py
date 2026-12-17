@@ -30,7 +30,7 @@ class Reshape(OpDefinition):
     numpy_materializable = True
     value = input_parameter(is_tensor())
     byte_preserving_input_parameters = (value,)
-    shape = attribute_parameter()
+    shape = attribute_parameter(positional=True)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -79,19 +79,6 @@ class Reshape(OpDefinition):
             # Only exact, bidirectionally proven owner maps are inverse relations.
             return ()
         return ((required,),)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        input_type = tensor_of(context.types[cls.value.read(node.inputs)])
-        output_type = tensor_of(node.type)
-        shape = tuple(dimension.fixed_value for dimension in output_type.shape)
-        lane_shape = (
-            tuple(int(lane) for lane in input_type.dtype.lanes)
-            if hasattr(input_type.dtype, "lanes")
-            else ()
-        )
-        return value.reshape((*shape, *lane_shape)).contiguous()
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

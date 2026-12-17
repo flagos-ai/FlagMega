@@ -31,7 +31,6 @@ from flagmega.ir.tir import (
     PrimParameter,
     PrimParameterRole,
     Return,
-    ReturnBinding,
     kernel_dispatch_of,
 )
 from flagmega.passes.tir.shared_workspace import (

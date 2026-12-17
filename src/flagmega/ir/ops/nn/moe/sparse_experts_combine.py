@@ -55,6 +55,14 @@ def combine_type(inputs, attrs, *, local=False):
 @op_definition("nn.sparse_experts_combine", namespace="nn", functional_name="sparse_experts_combine",
                display_name="NN.SparseExpertsCombine")
 class SparseExpertsCombine(OpDefinition):
+    @classmethod
+    def normalize_pattern_attr(cls, name, value):
+        if name in {"output_dtype", "intermediate_dtype"}:
+            from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
+
+            return SparseExperts.normalize_attrs({"output_dtype": value})["output_dtype"]
+        return value
+
     projections = input_parameter(floating_tensor(3, packed=True))
     router_expert_weights = input_parameter(floating_tensor(2))
     output_dtype = attribute_parameter(default=None)
@@ -72,10 +80,6 @@ class SparseExpertsCombine(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         return combine_type(inputs, attrs)
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        return evaluate_combine(arguments[0], arguments[1], context.types[node.inputs[0]], node.type, node.attrs, context)
 
     @classmethod
     def cost(cls, node):
@@ -109,6 +113,14 @@ class SparseExpertsCombine(OpDefinition):
                display_name="NN.SparseExpertsWeightedSum")
 class SparseExpertsWeightedSum(SparseExpertsCombine):
     """Only this owner's route slots; K/route owner sums remain Partial."""
+    @classmethod
+    def normalize_pattern_attr(cls, name, value):
+        if name in {"output_dtype", "intermediate_dtype"}:
+            from flagmega.ir.ops.nn.moe.sparse_experts import SparseExperts
+
+            return SparseExperts.normalize_attrs({"output_dtype": value})["output_dtype"]
+        return value
+
 
     projections = input_parameter(floating_tensor(3, packed=True))
     router_expert_weights = input_parameter(floating_tensor(2))

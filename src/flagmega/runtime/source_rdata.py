@@ -278,7 +278,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device):
                     raise ArtifactError("C3_ASSET_HASH: empty cold image hash differs from its manifest.")
             value = torch.empty(root.shape, dtype=dtype, device=device)
             if name == "resident_base":
-                def write(offset, data):
+                def write(offset, data, value=value):
                     value.narrow(0, offset, len(data)).copy_(torch.frombuffer(data, dtype=torch.uint8),
                                                            non_blocking=False)
 

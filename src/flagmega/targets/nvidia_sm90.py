@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
-from copy import copy
+from types import SimpleNamespace
 from dataclasses import replace
 
+from flagmega.contracts.target import ModuleProfile
+from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.ir import DType, Placement, tensor_type
@@ -42,14 +44,32 @@ class NvidiaSm90Target(PyFttTarget):
         tir_lowering_policy=None,
         microkernel_selection_policy=None,
         triton_implementation_model=None,
+        codegen_backend=None,
+        bufferize_opt_level=None,
+        module_profile=None,
+        explicit_placement=None,
+        sm90_pdl_ordinary_decode=None,
     ) -> None:
-        self._explicit_placement = options is not None
+        self._explicit_placement = options is not None if explicit_placement is None else explicit_placement
         machine = NvidiaSm90Machine(
             capability,
             topology=topology,
             implementation_model=triton_implementation_model,
         )
         active_options = options or machine.default_ftt_options()
+        from flagmega.targets.nvidia.sm90_pdl_policy import supports_sm90_pdl_ordinary_decode
+
+        eligibility = SimpleNamespace(
+            capability=machine.capability, options=active_options, codegen_backend=codegen_backend,
+            codegen_architecture=self.codegen_architecture, _explicit_placement=self._explicit_placement,
+        )
+        self._pdl_decode_override = sm90_pdl_ordinary_decode
+        self.sm90_pdl_ordinary_decode = (
+            module_profile is not None and supports_sm90_pdl_ordinary_decode(module_profile.module, eligibility)
+            if sm90_pdl_ordinary_decode is None else sm90_pdl_ordinary_decode
+        )
+        if self.sm90_pdl_ordinary_decode:
+            tir_selection_policy = self._pdl_selection_policy()
         super().__init__(
             machine,
             target_name=self.name,
@@ -64,27 +84,53 @@ class NvidiaSm90Target(PyFttTarget):
             tir_lowering_policy=tir_lowering_policy,
             microkernel_selection_policy=microkernel_selection_policy,
             triton_implementation_model=triton_implementation_model,
+            codegen_backend=codegen_backend,
+            bufferize_opt_level=bufferize_opt_level,
         )
-
-    sm90_pdl_ordinary_decode = False
 
     def for_module(self, module):
-        from flagmega.codegen.triton.candidates import default_triton_candidate_registry
-        from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import (
-            RmsQkvProjCandidateProvider, RopeKvCacheGqaDecodeCandidateProvider,
-        )
-        from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
-        from flagmega.ir.decode_contract import supports_sm90_pdl_ordinary_decode
+        """Construct the module-specific target for legacy direct callers."""
+        return self.for_profile(ModuleProfile.from_module(module))
 
-        if not supports_sm90_pdl_ordinary_decode(module, self):
-            return self
-        target = copy(self)
-        target.sm90_pdl_ordinary_decode = True
-        registry = default_triton_candidate_registry()
-        registry.add(RmsQkvProjCandidateProvider())
-        registry.add(RopeKvCacheGqaDecodeCandidateProvider())
-        target.tir_selection_policy = TritonTirSelectionPolicy(target._annotate_pdl_workspaces, registry)
-        return target
+    def _pdl_selection_policy(self):
+        return default_tir_backend().selection_policy("nvidia-sm90-pdl", self._annotate_pdl_workspaces)
+
+    def for_profile(self, profile):
+        return type(self)(
+            self.capability, topology=self.machine.topology, options=self.options,
+            module_profile=profile, explicit_placement=self._explicit_placement,
+            sm90_pdl_ordinary_decode=self._pdl_decode_override, **self._configured_policies(),
+        )
+
+    @property
+    def execution_domain_policy(self):
+        if not self.sm90_pdl_ordinary_decode:
+            return super().execution_domain_policy
+        from flagmega.targets.nvidia.sm90_pdl_policy import Sm90PdlExecutionDomainPolicy
+
+        return Sm90PdlExecutionDomainPolicy(self)
+
+    def register_pre_vectorize_passes(self, registry) -> None:
+        super().register_pre_vectorize_passes(registry)
+        if self.sm90_pdl_ordinary_decode:
+            registry.add("AutoVectorize", "propose-vectorization")
+
+    def fuse_target_distributed_ops(self, module):
+        if self.implementation_catalog() is None:
+            return super().fuse_target_distributed_ops(module)
+        from flagmega.targets.nvidia.passes.sm90_distributed_fusion import fuse_sm90_distributed_ops
+
+        return fuse_sm90_distributed_ops(module, self)
+
+    def fuse_shared_expert_and_inject(self, module):
+        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+
+        return fuse_shared_expert_and_inject(module) if self.implementation_catalog() is not None else module
+
+    def iq4_q8_preparation_policy(self, module):
+        from flagmega.targets.nvidia.passes.insert_iq4_q8_preparation import prepare_iq4_q8
+
+        return prepare_iq4_q8(module, self.implementation_catalog())
 
     def _annotate_pdl_workspaces(self, node, candidates, module, *, mesh_hierarchy):
         candidates = self.machine.annotate_workspaces(node, candidates, module, mesh_hierarchy=mesh_hierarchy)
@@ -130,7 +176,7 @@ class NvidiaSm90Target(PyFttTarget):
         return tuple(annotate_gqa(candidate) for candidate in candidates)
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import (
+        from flagmega.targets.nvidia.distributed_providers import (
             RmsQkvProjDistribution, RopeKvCacheGqaDecodeDistribution,
         )
         from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
@@ -152,8 +198,8 @@ class NvidiaSm90Target(PyFttTarget):
             return form_dsa_attention_blocks(module)
         return module
 
-    def register_iq4_q8_preparation_passes(self, registry) -> None:
-        super().register_iq4_q8_preparation_passes(registry)
+    def register_post_decompose_passes(self, registry) -> None:
+        super().register_post_decompose_passes(registry)
         candidates = getattr(self.tir_selection_policy, "registry", None)
         if candidates is not None and candidates.provider_for("math.q8_1_prepare") is not None:
             registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")

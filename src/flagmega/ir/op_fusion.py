@@ -234,32 +234,13 @@ def install_op_fusion(definition):
     def evaluated(cls, node, arguments, context):
         if not has_ops(node.attrs):
             return evaluate(cls, node, arguments, context)
-        from flagmega.evaluator.context import EvaluationContext
-        inputs = tuple(
-            Node(value, "builtin.var", (), context.types[value], attrs={"name": value}) for value in node.inputs)
-        operands = semantic_inputs(cls, inputs, node.attrs)
-        values = list(arguments)
-        for parameter in cls.input_parameters:
-            body = node.attrs.get("pre_ops", {}).get(parameter.name)
-            if body is not None:
-                values[parameter.input_index] = body.evaluate(parameter.read(arguments), context,
-                                                              parameter.read(inputs).type)
-        bare = replace(node, attrs=split_ops(node.attrs), type=infer(cls, operands, split_ops(node.attrs)))
-        # A local evaluator context exposes the semantic operand/result types,
-        # not the different storage types at the enclosing call boundary.
-        local = EvaluationContext(replace(context.module,
-                                          nodes=(*operands, bare)), torch=context.torch, inputs=context.inputs,
-                                  weights=context.weights, constant_assets=context.constant_assets)
-        local.dimension_bindings.update(context.dimension_bindings)
-        with local.call_scope(bare, tuple(values), context.evaluate):
-            result = evaluate(cls, bare, tuple(values), local)
-        post = node.attrs.get("post_ops", ())
-        fields = result if isinstance(bare.type, TupleType) else (result, )
-        if post:
-            fields = tuple(
-                body.evaluate(value, context, value_type) if body is not None else value
-                for body, value, value_type in zip(post, fields, result_fields(bare.type)))
-        return fields if isinstance(bare.type, TupleType) else fields[0]
+        from flagmega.errors import EvaluationError
+        from flagmega.ir.ops.core import get_evaluate_dispatcher
+        dispatcher = get_evaluate_dispatcher()
+        if dispatcher is None:
+            raise EvaluationError("No fused operator evaluator is registered.", node_id=node.id)
+        return dispatcher.evaluate_fused_op(cls, node, arguments, context)
+
 
     @wraps(cost)
     def costed(cls, node):

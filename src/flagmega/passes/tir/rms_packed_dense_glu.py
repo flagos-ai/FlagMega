@@ -11,8 +11,11 @@ from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import ReduceOp, SBPSplit, local_tensor_type
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.ops.ftt.partial_rms_packed_dense_matmul_glu import PartialRmsPackedDenseMatMulGlu
-from flagmega.ir.ops.ftt.rms_packed_dense_matmul_glu import RmsPackedDenseMatMulGlu
+
+PartialRmsPackedDenseMatMulGlu = get_definition("ftt.partial_rms_packed_dense_matmul_glu")
+from flagmega.ir.ops.core import get_definition
+
+RmsPackedDenseMatMulGlu = get_definition("ftt.rms_packed_dense_matmul_glu")
 from flagmega.ir.ops.tensors.bitcast import Bitcast
 
 

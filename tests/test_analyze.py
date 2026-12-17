@@ -203,15 +203,14 @@ def test_collects_facts_from_a_real_executable_artifact(tmp_path):
 @pytest.mark.parametrize("declare_program", [False, True], ids=["entry-events", "source-declaration"])
 def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, declare_program):
     from flagmega.artifacts import write_artifact
-    from flagmega.artifacts import module as artifact_module
-    from flagmega.codegen.triton import renderer
+    from flagmega.codegen.triton import backend as triton_backend, renderer
     from flagmega.compiler import CompileOptions, Compiler
     from tests.codegen.triton.test_kernel_programs import graph
 
     module = Compiler(CompileOptions(target="nvidia-sm90")).compile(graph()).module
     if declare_program:
         render_program_sources = renderer.render_program_source_files
-        render_package = artifact_module.render_triton_package
+        render_package = triton_backend.render_triton_package
 
         def program_sources(descriptor, version, render, destination, source):
             symbol = descriptor["symbol"]
@@ -231,7 +230,7 @@ def test_collects_facts_from_a_single_kernel_artifact(tmp_path, monkeypatch, dec
             return {**render_package(*args, **kwargs), "kernels": [], "entry_events": []}
 
         monkeypatch.setattr(renderer, "render_program_source_files", program_sources)
-        monkeypatch.setattr(artifact_module, "render_triton_package", package)
+        monkeypatch.setattr(triton_backend, "render_triton_package", package)
 
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
