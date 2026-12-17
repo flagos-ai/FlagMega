@@ -211,7 +211,7 @@ def _runtime_structure(source: PythonSource) -> Iterator[Finding]:
                  if isinstance(node, ast.ClassDef) and node.name == name]
         if bases != [("BaseCallGraphRuntime",)]:
             yield source.finding(RUNTIME_ISOLATION, 1, f"{name} must directly subclass BaseCallGraphRuntime")
-    if source.path == Path("runtime/hal/nvidia.py"):
+    if source.path.parts[:3] == ("runtime", "hal", "nvidia"):
         for edge in source.imports:
             if _OTHER_HAL.search(edge.name):
                 yield source.finding(RUNTIME_ISOLATION, edge.line, f"Non-NVIDIA import in NVIDIA HAL: {edge.name}")

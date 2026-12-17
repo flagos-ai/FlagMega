@@ -376,7 +376,7 @@ def test_cooperative_rejects_unproved_physical_access(cooperative_raw, group, fo
 def test_optional_implementation_does_not_change_generic_target():
     assert NvidiaSm90Target().triton_implementation_model.implementation(IDENTITY) is None
     (implementation, ) = sparse_experts_cooperative_implementations()
-    from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
+    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
 
     assert "mma_v3" in NvidiaSm120Target().capability.missing(implementation.requires)
 

@@ -17,7 +17,7 @@ from flagmega.codegen.triton.microkernels.materialization import (
     validate_transfer_pipeline,
 )
 from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
-from flagmega.dialects.quantized_hw.ops.q6_k_q8_1_prepare import Q6KQ8_1Prepare
+from flagmega.dialects.quantized.q6_k_q8_1.ops.prepare import Q6KQ8_1Prepare
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, TupleType, kernel_dispatch_of
 from flagmega.ir.distributed_inference import tensor_of
@@ -123,7 +123,7 @@ class TritonTirLoweringPolicy:
                 }
             launch_metadata: dict[str, object] = {}
             launch_point_id = f"launch.{selection_owner}"
-            from .renderers.quantized.iq4_q8_lm_head_renderer import VARIANTS as LM_HEAD_VARIANTS
+            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import VARIANTS as LM_HEAD_VARIANTS
             warp_row_lm_head = parameters.get("variant") in LM_HEAD_VARIANTS
             if warp_row_lm_head:
                 # The Q8 graph records the baseline's launch before TIR selection.
@@ -139,9 +139,9 @@ class TritonTirLoweringPolicy:
                     parameters,
                 )
             if warp_row_lm_head:
-                from .renderers.quantized.iq4_q8_lm_head_renderer import apply_launch
+                from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.lm_head import apply_launch
                 apply_launch(semantic_attrs["logical_n"], parameters, launch_metadata)
-            from flagmega.abi.iq4_q8_contract import ORDINARY_VARIANTS
+            from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
             if parameters.get("variant") in ORDINARY_VARIANTS:
                 from flagmega.ir.execution_mesh import ExecutionMesh
                 launch_metadata.update(
@@ -713,7 +713,7 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
     if geometry.maxnreg is not None:
         updates["kernel_maxnreg"] = geometry.maxnreg
     if parameters.get("variant") in ("warp_row_v1", "warp_row_m_v1"):
-        from .renderers.quantized.iq4_q8_warp_row_renderer import parameters as warp_row_parameters
+        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import parameters as warp_row_parameters
 
         parameters.update(warp_row_parameters(
             parameters["family"], node.attrs, rows=parameters.get("token_rows", 1),

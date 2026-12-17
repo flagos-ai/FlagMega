@@ -14,12 +14,12 @@ def evaluate_silu(cls, node, arguments, context):
 
 
 def evaluate_iq4_q8_common(cls,node,arguments,context):
-    from flagmega.evaluator.iq4_q8 import evaluate_consumer
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_consumer
     return evaluate_consumer(node,arguments,context)
 
 
 def evaluate_q8_1_prepare(cls,node,arguments,context):
-    from flagmega.evaluator.iq4_q8 import evaluate_prepare
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
     return evaluate_prepare(node,arguments[0],context)
 
 

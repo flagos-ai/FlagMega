@@ -12,8 +12,8 @@ import sys
 from flagmega import ir
 from flagmega.importer.checkpoint import checkpoint_from_path
 from flagmega.importer.nvfp4 import nvfp4_layout
-from flagmega.dialects.quantized_hw.ops.nvfp4 import decode_operands
-from flagmega.dialects.quantized_hw.ops.nvfp4_packing import swap_nibbles, unswizzle_block_scale
+from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
+from flagmega.dialects.quantized.nvfp4.ops.packing import swap_nibbles, unswizzle_block_scale
 from nvfp4_sweep import check_amax, check_output, check_quant, loaded_resources
 from projection_artifact import INSTRUCTIONS, ProjectionArtifact, compile_artifact, flagmega
 

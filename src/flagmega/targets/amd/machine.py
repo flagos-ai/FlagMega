@@ -37,7 +37,9 @@ from flagmega.targets.amd.capability import (
     gfx1100_capability,
     gfx1201_capability,
 )
-from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
+from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.nvidia.launch import (
     sm90_launch_parameters as _placeholder_launch_parameters,
 )
@@ -50,8 +52,6 @@ from flagmega.targets.nvidia.package import (
 from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 from flagmega.targets.nvidia.verifier import verify_sm90_module as _placeholder_verify_module
 from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.targets.topology import DeviceTopologyProfile, bound_transfer_pipeline_to_shared_memory
 
 
 class _AmdRdnaMachine:

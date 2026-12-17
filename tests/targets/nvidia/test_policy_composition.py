@@ -15,7 +15,7 @@ from flagmega.targets import (
     NvidiaSm90Target,
     PyFttTarget,
 )
-from flagmega.targets.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
 
 
 def test_pyftt_backend_is_a_policy_facade_over_a_machine():

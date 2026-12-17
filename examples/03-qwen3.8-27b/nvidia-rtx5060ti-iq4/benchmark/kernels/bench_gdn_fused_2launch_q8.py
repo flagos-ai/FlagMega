@@ -37,7 +37,7 @@ GATE_OPTIONS = (False, True, True, True)
 FILES = (
     "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/benchmark/kernels/bench_gdn_layer_core.py",
     "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/benchmark/kernels/bench_gdn_fused_2launch_q8.py",
-    "src/flagmega/targets/execution_programs.py",
+    "src/flagmega/targets/core/execution_programs.py",
     "src/flagmega/runtime/triton_kernels/gdn_sm120_kernels.py",
     "src/flagmega/codegen/triton/candidates/recurrent/gdn_fused_q8.py",
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
@@ -45,11 +45,11 @@ FILES = (
     "src/flagmega/codegen/triton/programs/structured_programs.py",
     "src/flagmega/ir/functional.py",
     "src/flagmega/ir/ops/nn/__init__.py",
-    "src/flagmega/dialects/quantized_hw/ops/gdn_fused_q8.py",
-    "src/flagmega/targets/nvidia/passes/fuse_sm120_gdn_q8.py",
-    "src/flagmega/passes/graph/quantized/insert_iq4_q8_preparation.py",
+    "src/flagmega/dialects/quantized/iq4_xs_q8_1/ops/gdn_fused_q8.py",
+    "src/flagmega/targets/nvidia/sm120/passes/fuse_gdn_q8.py",
+    "src/flagmega/passes/graph/quantized/insert_iq4_xs_q8_1_preparation.py",
     "src/flagmega/targets/nvidia/workspaces.py",
-    "src/flagmega/targets/nvidia_sm120.py",
+    "src/flagmega/targets/nvidia/sm120/target.py",
     "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
 )
 

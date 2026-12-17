@@ -4,16 +4,16 @@
 
 from dataclasses import asdict, replace
 
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     DEFAULT_DECODE_PARAMETERS,
 )
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     MULTIROW_CONFIGS as MULTIROW_CONFIGS,
 )
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     MultiRowDecodeConfig as MultiRowDecodeConfig,
 )
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     multirow_config as multirow_config,
 )
 from flagmega.codegen.triton.implementation import TritonImplementation

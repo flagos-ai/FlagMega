@@ -13,6 +13,7 @@ from flagmega.ir.distributed_type import (
     local_tensor_type,
     scale_split_units,
 )
+from flagmega.ir.formats.block_scaled import normalize_output_lanes, reciprocal_fp8_quantization_modes
 from flagmega.ir.model import DistributedType, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -23,7 +24,6 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._block_scaled import normalize_output_lanes, reciprocal_fp8_quantization_modes
 from flagmega.ir.ops.nn.matmul.partitioned_linear import _chip_policy
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType

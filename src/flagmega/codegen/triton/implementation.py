@@ -11,28 +11,28 @@ from dataclasses import dataclass, field
 from math import prod
 from types import MappingProxyType
 
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ASCEND_BYTE_EMBEDDING_TILE as ASCEND_BYTE_EMBEDDING_TILE,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ASCEND_GDN_CORE_ROWS_PER_LINE as ASCEND_GDN_CORE_ROWS_PER_LINE,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_gdn_v_split_geometry as ascend_gdn_v_split_geometry,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_inline_f16_projection_geometry as ascend_inline_f16_projection_geometry,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_npu_options as ascend_npu_options,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_small_block_tile_n as ascend_small_block_tile_n,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_split_k_vocab_geometry as ascend_split_k_vocab_geometry,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_wide_proj_geometry as ascend_wide_proj_geometry,
 )
 from flagmega.errors import CodegenError
@@ -177,7 +177,9 @@ class TritonImplementation:
         if self.facts.get("internal_grid_barriers") or "grid_sync" in self.requires:
             return None
         if self.family == "sm90_pdl_gemv":
-            from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import plan_sm90_pdl_gemv_task_launch
+            from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import (
+                plan_sm90_pdl_gemv_task_launch,
+            )
 
             return plan_sm90_pdl_gemv_task_launch(
                 self,
@@ -239,7 +241,7 @@ def _plan_sm120_projection(self, request):
     input_types = request.input_types
     params = request.params
 
-    from flagmega.codegen.triton.families.sm120_projection import task_geometry
+    from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import task_geometry
 
     tasks, _ = task_geometry(self.family, {**params, **semantic_attrs}, input_types)
     if tasks <= 1:

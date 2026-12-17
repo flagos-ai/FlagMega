@@ -15,7 +15,7 @@ from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
+from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 
 MODE = "tanh_scaled_reciprocal"
 # Selected logits from a real E288 router, with synthetic biases fixing order.

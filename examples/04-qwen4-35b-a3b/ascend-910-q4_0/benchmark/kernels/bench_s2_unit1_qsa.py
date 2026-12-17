@@ -432,7 +432,7 @@ def benchmark(evidence, output, baseline, *, probe=None):
         "files": [
             "docs/reference/stages.md",
             "src/flagmega/passes/graph/attention/form_dsa_attention.py",
-            "src/flagmega/targets/ascend_910.py",
+            "src/flagmega/targets/ascend/c220/target.py",
             "src/flagmega/targets/ascend/machine.py",
             "src/flagmega/codegen/triton/catalogs/attention/dsa_paged_attention.py",
             "src/flagmega/ir/ops/nn/attention/_head_window.py",

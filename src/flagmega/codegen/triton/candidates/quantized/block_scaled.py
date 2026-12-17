@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.abi.ascend_geometry import ascend_planar_q4_parameters
-from flagmega.abi.planar_q4_layout import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
+from flagmega.abi.formats.q4_0.planar_layout import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
+from flagmega.abi.platforms.ascend.geometry import ascend_planar_q4_parameters
 from flagmega.codegen.block_scaled_precision import block_scaled_precision_supports_target
 from flagmega.codegen.triton.candidates.core import (
     TritonCandidateContext,
@@ -17,7 +17,7 @@ from flagmega.codegen.triton.candidates.core import (
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.math._block_scaled import (
+from flagmega.ir.formats.block_scaled import (
     block_scaled_mma_supports_precision,
 )
 
@@ -291,7 +291,7 @@ def _supports_q5_k_dp4a_v4(node, context, parameters):
 
 
 def _supports_chip_projection_blocks(node, context):
-    from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
+    from flagmega.codegen.triton.renderers.quantized.block_fp8.geometry import cooperative_block_geometry
 
     return cooperative_block_geometry(dict(zip(
         ("value", "weight", "weight_scale"),
@@ -325,7 +325,7 @@ class MatmulGluCandidateProvider:
 
 
 def _supports_chip_glu_blocks(node, context):
-    from flagmega.codegen.triton.renderers.quantized.matmul_glu_geometry import cooperative_glu_geometry
+    from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul_glu_geometry import cooperative_glu_geometry
     from flagmega.ir.ops.core import get_definition
 
     return cooperative_glu_geometry({

@@ -6,7 +6,7 @@ import pytest
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import KernelProgramKind, LaunchGeometry, TaskLaunchRecipe
-from flagmega.targets.nvidia_sm120 import Sm120Capability
+from flagmega.targets.nvidia.sm120.target import Sm120Capability
 
 
 def test_schedule_geometry_and_staged_mapping_round_trip():
@@ -50,7 +50,7 @@ def test_v1_schedule_geometry_compatibility():
 
 def test_v2_rejects_experiment_task_recipes():
     from flagmega import ScheduleGeometry
-    from flagmega.abi.iq4_q8_launch_recipes import PersistentRowLaunchRecipe
+    from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import PersistentRowLaunchRecipe
 
     recipe = PersistentRowLaunchRecipe(17408, 1, KernelProgramKind.PERSISTENT, 36, 1)
     with pytest.raises(IRSchemaError, match="base independent-task mapping"):

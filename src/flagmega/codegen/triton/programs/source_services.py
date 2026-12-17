@@ -6,14 +6,14 @@ from functools import cache
 
 from flagmega.codegen.source_package import SourcePackageServices
 from flagmega.codegen.triton.kernel_call_renderers import prepare_kernel_calls
-from flagmega.codegen.triton.layout.amd_prefetch import (
+from flagmega.codegen.triton.layout.platforms.amd.prefetch import (
     add_next_invocation_qkv_prefetch,
     add_split_k_weight_tile_prefetch,
 )
-from flagmega.codegen.triton.layout.amd_uniform_parameters import amd_uniform_parameters
-from flagmega.codegen.triton.layout.corex_readonly_layout import select_readonly_layouts
-from flagmega.codegen.triton.layout.corex_sme_abi import attach_flat_sme_calls
-from flagmega.codegen.triton.layout.nvidia_readonly_layout import finish_layout_data, plan_readonly_layout
+from flagmega.codegen.triton.layout.platforms.amd.uniform_parameters import amd_uniform_parameters
+from flagmega.codegen.triton.layout.platforms.iluvatar.readonly_layout import select_readonly_layouts
+from flagmega.codegen.triton.layout.platforms.iluvatar.sme_abi import attach_flat_sme_calls
+from flagmega.codegen.triton.layout.platforms.nvidia.readonly_layout import finish_layout_data, plan_readonly_layout
 from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.codegen.triton.programs.kernel_programs import describe_kernel_programs
 from flagmega.codegen.triton.programs.pipeline_source import (
@@ -46,5 +46,5 @@ def builtin_source_services():
         trace_plan=TracePlan,
         plan_readonly_layout=plan_readonly_layout,
         finish_layout_data=finish_layout_data,
-        select_corex_readonly_layouts=select_readonly_layouts,
+        select_iluvatar_readonly_layouts=select_readonly_layouts,
     )

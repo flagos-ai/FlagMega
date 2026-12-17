@@ -159,8 +159,8 @@ def evaluate_gdn_state_slice(cls, node, arguments, context):
 
 
 def evaluate_gdn_fused_q8(cls, node, arguments, context):
-    from flagmega.evaluator.iq4_q8 import evaluate_prepare
-    from flagmega.ir.iq4_q8_schema import NUMERICAL_PROFILE
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
+    from flagmega.ir.formats.iq4_xs_q8_1 import NUMERICAL_PROFILE
 
     state, qkv, weight, z, x, wb, wa, a_log, dt, gamma, *outputs = arguments
     state_out = outputs[0] if outputs else None
@@ -220,8 +220,8 @@ def gated_delta_net_recurrent_core(
     if int(qkv.shape[-1]) != conv_dim or int(z.shape[-1]) != value_dim:
         raise EvaluationError("GatedDeltaNet recurrent QKV/Z dimensions do not match attributes.")
     recurrent_state = state.recurrent_layer(0).float()
-    from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
-    from flagmega.ir.ops.math._quantized import native_linear
+    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize
+    from flagmega.ir.formats.quantized import native_linear
     def project(weight, encoding):
         if encoding is not None:
             if attrs.get("packed_projection_q8_1", False):

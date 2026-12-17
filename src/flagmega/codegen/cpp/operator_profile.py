@@ -216,8 +216,8 @@ def configure_descriptor(original, mode):
     paths = [
         root / "operator_profile.py",
         root / "templates/entrypoints/call_graph_profile.cpp.jinja",
-        root / "templates/entrypoints/_nvidia_profile_launch.cpp.jinja",
-        root / "templates/entrypoints/_nvidia_profile_clock.cpp.jinja",
+        root / "templates/entrypoints/platforms/nvidia/_profile_launch.cpp.jinja",
+        root / "templates/entrypoints/platforms/nvidia/_profile_clock.cpp.jinja",
         root / "ftt/include/ftt/arch/nvidia/primitive_ops.h",
     ]
     metadata["implementation_sources"] = {
@@ -412,8 +412,8 @@ def _configure_v2(original):
     }
     root = Path(__file__).parent
     paths = [root / 'operator_profile.py', root / 'templates/entrypoints/call_graph_profile.cpp.jinja',
-             root / 'templates/entrypoints/_nvidia_profile_launch.cpp.jinja',
-             root / 'templates/entrypoints/_nvidia_profile_clock.cpp.jinja',
+             root / 'templates/entrypoints/platforms/nvidia/_profile_launch.cpp.jinja',
+             root / 'templates/entrypoints/platforms/nvidia/_profile_clock.cpp.jinja',
              root / 'ftt/include/ftt/arch/nvidia/primitive_ops.h']
     metadata['implementation_sources'] = {
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}

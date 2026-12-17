@@ -272,7 +272,7 @@ def _bind_glu_weight_descriptors(
         abi = binding["abi"]
         device_view = raw.get("readonly_device_views", {}).get(parameter.removesuffix("_descriptor"))
         if device_view is not None:
-            from flagmega.codegen.triton.layout.nvidia_readonly_layout import OwnerMajorWeightView
+            from flagmega.codegen.triton.layout.platforms.nvidia.readonly_layout import OwnerMajorWeightView
             if not isinstance(device_view, OwnerMajorWeightView):
                 raise CodegenError("Readonly descriptor requires a validated typed device view.")
             abi = device_view.resolve(abi)

@@ -12,7 +12,9 @@ class GreedySampleCandidateProvider:
     op_names = frozenset({"nn.greedy_sample"})
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        from flagmega.codegen.triton.renderers.sampling import greedy_sample_sm120
+        from flagmega.codegen.triton.renderers.sampling.platforms.nvidia.sm120 import (
+            greedy_sample as greedy_sample_sm120,
+        )
         from flagmega.ir.execution_mesh import effective_execution_mesh
 
         mesh = effective_execution_mesh(context.module, node)

@@ -13,13 +13,18 @@ from flagmega.codegen.cpp import renderer
 from flagmega.codegen.cpp.package import cpp_runtime_metadata
 from flagmega.abi.cpp_program_abi import identity
 from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
-from flagmega.codegen.triton.renderers.quantized import continuous_iq4_stream, iq4_q8_dispatch, iq4_q8_renderer, iq4_q8_transport_renderer
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import (
+    continuous_stream as continuous_iq4_stream,
+    dispatch as iq4_q8_dispatch,
+    projection as iq4_q8_renderer,
+    transport as iq4_q8_transport_renderer,
+)
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.options import CompileOptions
 from flagmega.runtime.cpp_programs import verified_cpp_programs
-from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
-from tests.codegen.test_iq4_q8_mlp_down_renderer import binding
+from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
+from tests.codegen.test_iq4_xs_q8_1_mlp_down_renderer import binding
 from tests.compiler.test_structured_execution_programs import mixed_calls_module
 
 
@@ -132,7 +137,7 @@ def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, ta
 def test_import_ignores_invalid_transport_environment():
     probe = subprocess.run(
         [sys.executable, "-c", """
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_transport_renderer as transport
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import transport
 from flagmega.errors import CodegenError
 try:
     transport.Iq4TransportConfig.from_env_or_defaults()

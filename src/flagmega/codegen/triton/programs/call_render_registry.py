@@ -27,7 +27,7 @@ from flagmega.codegen.triton.renderers.attention.attention import (
     _encode_qkv_rope_with_cache as _encode_qkv_rope_with_cache,
 )
 from flagmega.codegen.triton.renderers.attention.mla_renderer import mla_projection_call
-from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import (
+from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_frontend import (
     rms_qkv_proj_call,
     rope_kv_cache_gqa_decode_call,
 )
@@ -147,7 +147,7 @@ from flagmega.codegen.triton.renderers.matmul.matmul import (
     _k_major_n8_k16_k_contiguity as _k_major_n8_k16_k_contiguity,
 )
 from flagmega.codegen.triton.renderers.matmul.partitioned_linear_renderer import partitioned_linear_call
-from flagmega.codegen.triton.renderers.matmul.sm90_pdl_gemv import sm90_pdl_gemv_call
+from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_call
 from flagmega.codegen.triton.renderers.matmul.split_k_dense_glu import split_k_dense_glu_call
 from flagmega.codegen.triton.renderers.moe import (
     fp32_router_logits_call,
@@ -172,27 +172,30 @@ from flagmega.codegen.triton.renderers.norm.norm import (
     _sm120_norm_q8_call,
 )
 from flagmega.codegen.triton.renderers.norm.vectorized_add_norm_stats_renderer import vectorized_add_norm_stats_call
-from flagmega.codegen.triton.renderers.quantized.partitioned_block_scaled_linear_renderer import (
-    partitioned_block_scaled_linear_call,
-)
-from flagmega.codegen.triton.renderers.quantized.quantized import (
+from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _block_fp8_call,
     _gated_block_fp8_call,
     _matmul_glu_call,
     _q6_k_q8_1_prepare_call,
 )
-from flagmega.codegen.triton.renderers.quantized.quantized import (
+from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _iq4_projection_alignment as _iq4_projection_alignment,
 )
-from flagmega.codegen.triton.renderers.quantized.quantized import (
+from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _iq4_schedule_context as _iq4_schedule_context,
 )
-from flagmega.codegen.triton.renderers.quantized.quantized import (
+from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
     _scaled_accumulation_mode as _scaled_accumulation_mode,
 )
-from flagmega.codegen.triton.renderers.quantized.sm120_projection import dense_projection_call, sm120_projection_call
-from flagmega.codegen.triton.renderers.quantized.swiglu_block_scaled_matmul_renderer import (
+from flagmega.codegen.triton.renderers.quantized.block_fp8.partitioned_linear import (
+    partitioned_block_scaled_linear_call,
+)
+from flagmega.codegen.triton.renderers.quantized.block_fp8.swiglu import (
     swiglu_block_scaled_matmul_call,
+)
+from flagmega.codegen.triton.renderers.quantized.platforms.nvidia.sm120.projection import (
+    dense_projection_call,
+    sm120_projection_call,
 )
 from flagmega.codegen.triton.renderers.recurrent import (
     _gdn_convolution_call,
@@ -349,7 +352,7 @@ def prepare_kernel_calls(
         call = call_metadata(raw, function_name, ordinal)
         family = call["family"]
         if family in {"q8_1_prepare", "iq4_q8_projection", "iq4_q8_glu", "iq4_q8_interleaved"}:
-            from flagmega.codegen.triton.renderers.quantized.iq4_q8_dispatch import register
+            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.dispatch import register
             register()
         if family.startswith("routed_experts_"):
             from flagmega.codegen.triton.renderers.moe.routed import register
@@ -358,7 +361,7 @@ def prepare_kernel_calls(
         if encoder is None and family in {
             "iq4_streaming_projection", "iq4_streaming_glu", "iq4_streaming_interleaved"
         }:
-            from flagmega.codegen.triton.renderers.quantized.iq4_streaming_renderer import encode_default
+            from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.streaming import encode_default
             encoder = partial(encode_default, interleaved_call=interleaved_projection_call)
         if encoder is None:
             raise CodegenError(f"TIR call {call['call']!r} has no renderer for {family}/{call['variant']}.")

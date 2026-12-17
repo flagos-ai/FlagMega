@@ -11,7 +11,7 @@ from flagmega.codegen.triton.layout.physical_access import (
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, Node, local_shard_descriptor
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 
 def last_axis_offset(abi, prefix, scalar):

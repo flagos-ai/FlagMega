@@ -79,7 +79,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("partial_index", DType.INT32, (1, mesh_size), 128)
 
     if family == "sm90_pdl_gemv":
-        from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import sm90_pdl_gemv_workspaces
+        from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import sm90_pdl_gemv_workspaces
 
         result = node.type.fields[0] if isinstance(node.type, TupleType) else node.type
         n = tensor_of(result).shape[-1].fixed_value
@@ -259,7 +259,7 @@ def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
         workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
 
     if family == "matmul_glu" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.matmul_glu_geometry import cooperative_glu_geometry
+        from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul_glu_geometry import cooperative_glu_geometry
         from flagmega.ir.ops.core import get_definition
 
         geometry = cooperative_glu_geometry({
@@ -273,7 +273,7 @@ def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
         workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
 
     if family == "block_fp8" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
+        from flagmega.codegen.triton.renderers.quantized.block_fp8.geometry import cooperative_block_geometry
 
         geometry = cooperative_block_geometry(dict(zip(
             ("value", "weight", "weight_scale"),
@@ -301,7 +301,7 @@ def _reserve_recurrent_workspaces(family, node, module, workspace, variant, cand
         for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
             workspace(name, dtype, shape, 128)
     elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous"):
-        from flagmega.codegen.triton.candidates.recurrent.gdn_sm120 import RECURRENT
+        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import RECURRENT
         if variant == RECURRENT:
             workspace("normalized_qkv", DType.FLOAT32, (10240,))
             workspace("beta", DType.FLOAT32, (48,))

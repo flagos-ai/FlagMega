@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Versioned residency and compilation contracts for NVIDIA Q8 programs."""
 
-from flagmega.abi.iq4_q8_contract import MLP_DOWN_MULTIROW_VARIANT as MLP_DOWN_MULTIROW
-from flagmega.abi.iq4_q8_contract import MLP_DOWN_VARIANT as MLP_DOWN
+from flagmega.abi.formats.iq4_xs_q8_1.contract import MLP_DOWN_MULTIROW_VARIANT as MLP_DOWN_MULTIROW
+from flagmega.abi.formats.iq4_xs_q8_1.contract import MLP_DOWN_VARIANT as MLP_DOWN
 
 SM120_MAX_SHARED_MEMORY_BYTES = 101376
 

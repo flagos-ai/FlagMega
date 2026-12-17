@@ -19,9 +19,9 @@ import triton
 import triton.language as tl
 
 from flagmega.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
-from flagmega.codegen.triton.microkernels.quantized.sm120_nvfp4_amax_partials import nvfp4_amax_partials
-from flagmega.codegen.triton.microkernels.quantized.sm120_nvfp4_quantize_activation import _quantize_tile, nvfp4_quantize_activation
-from flagmega.dialects.quantized_hw.ops.nvfp4 import AMAX_TILE
+from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_amax_partials import nvfp4_amax_partials
+from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.nvfp4_quantize_activation import _quantize_tile, nvfp4_quantize_activation
+from flagmega.dialects.quantized.nvfp4.ops.ops import AMAX_TILE
 from nvfp4_sweep import AMAX_SIG, QUANT_PTX, QUANT_SIG
 from offline_probe import compile_case, passes
 
@@ -517,9 +517,9 @@ def _select_config(rows):
 
 def _apply_config(best):
     configs = (
-        (REPO / "src/flagmega/passes/lower_sm120_nvfp4.py",
+        (REPO / "src/flagmega/targets/nvidia/sm120/passes/lower_nvfp4.py",
          r"(?m)^PRODUCER_AMAX_PARTIALS = \d+$", f'PRODUCER_AMAX_PARTIALS = {best["p"]}'),
-        (REPO / "src/flagmega/targets/nvidia_sm120.py", r'(?m)^    "quantize": \{.+\},$',
+        (REPO / "src/flagmega/targets/nvidia/sm120/target.py", r'(?m)^    "quantize": \{.+\},$',
          f'    "quantize": {{"num_warps": {best["warps"]}, "groups_per_cta": {best["bg"]}, '
          f'"max_ctas": {best["max_ctas"]}, "contiguous": {best["contiguous"]}}},'),
         (TEMPLATES / "kernels/residual/gated_residual_norm_scale/local.py.jinja",
@@ -611,8 +611,8 @@ def _gemm_parity(artifact, gemm_entries, args, roots, quant, resources):
     import torch
 
     from dit_nvfp4_step import buffer_view, weights_for_call
-    from flagmega.dialects.quantized_hw.ops.nvfp4 import decode_operands
-    from flagmega.dialects.quantized_hw.ops.nvfp4_packing import unswizzle_block_scale
+    from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands
+    from flagmega.dialects.quantized.nvfp4.ops.packing import unswizzle_block_scale
     from nvfp4_sweep import loaded_resources
     from projection_artifact import INSTRUCTIONS
 

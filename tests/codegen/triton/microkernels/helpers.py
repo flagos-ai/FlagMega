@@ -6,7 +6,7 @@ from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
-from flagmega.targets.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
 from flagmega.codegen.triton.microkernels import (
     TritonMicroKernelSelectionPolicy,
     default_triton_microkernel_registry,

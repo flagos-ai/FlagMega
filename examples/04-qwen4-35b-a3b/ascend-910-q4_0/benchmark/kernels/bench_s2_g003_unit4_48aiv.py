@@ -29,7 +29,7 @@ import torch
 from safetensors.torch import load_file, save_file
 
 from flagmega import ir
-from flagmega.ir.ops.math._quantized import native_linear
+from flagmega.ir.formats.quantized import native_linear
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core

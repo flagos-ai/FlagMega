@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import CompileOptions, Compiler, ir
 from flagmega.artifacts import write_artifact
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES
+from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.targets import ASCEND_910B_20AIC, ASCEND_910C_24AIC
 
 

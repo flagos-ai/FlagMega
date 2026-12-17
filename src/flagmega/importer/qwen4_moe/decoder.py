@@ -7,8 +7,8 @@
 from flagmega.importer.qwen3_5_moe.decoder import linear as dense_linear
 from flagmega.importer.qwen3_5_moe.decoder import rms_norm
 from flagmega.ir import DType, F, tensor_type
-from flagmega.ir.ops.math._block_scaled import GGML_Q8_1_WEIGHTS
-from flagmega.ir.ops.math._quantized import block_elements
+from flagmega.ir.formats.block_scaled import GGML_Q8_1_WEIGHTS
+from flagmega.ir.formats.quantized import block_elements
 
 
 def linear(value, weight, *, name=None, output_dtype=None):

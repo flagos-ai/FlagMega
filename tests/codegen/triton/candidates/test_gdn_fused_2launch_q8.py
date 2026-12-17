@@ -20,8 +20,8 @@ EXAMPLE = Path(__file__).resolve().parents[4] / "examples/03-qwen3.8-27b/nvidia-
 
 
 def test_fuse_decode_linear_0():
-    from flagmega.targets.nvidia.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
-    from flagmega.targets.nvidia.passes.fuse_sm120_norm_q8 import fuse_sm120_norm_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_norm_q8 import fuse_sm120_norm_q8
 
     checkpoint = EXAMPLE / "artifacts/ir/unused_functions_removed/final.py"
     if not checkpoint.is_file():
@@ -119,7 +119,7 @@ def _graph(*, rows=1, distributed=False, slice_state=False, intervening_write=Fa
 
 @pytest.mark.parametrize("rows", [1, 2, 6])
 def test_fuse_gdn_region_checks_effects_and_proposes(rows):
-    from flagmega.targets.nvidia.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
 
     original = _graph(rows=rows, slice_state=True)
     fused = fuse_sm120_gdn_q8(original)
@@ -146,7 +146,7 @@ def test_gdn_multirow_prep_geometry():
 
 
 def test_gdn_fusion_retains_separate_state_bank():
-    from flagmega.targets.nvidia.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.ir.memory_effect import MemoryEffect
 
     original = _graph(rows=6, slice_state=True, out_of_place=True)
@@ -160,7 +160,7 @@ def test_gdn_fusion_retains_separate_state_bank():
 
 
 def test_gdn_fusion_rejects_more_than_six_rows():
-    from flagmega.targets.nvidia.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
 
     unsupported = _graph(rows=7)
     assert fuse_sm120_gdn_q8(unsupported) is unsupported
@@ -213,7 +213,7 @@ def test_fused_gdn_cli_artifact(tmp_path, monkeypatch, rows, out_of_place):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
         pytest.skip("Requires SM120 CUDA")
-    from flagmega.targets.nvidia.passes.fuse_sm120_gdn_q8 import fuse_sm120_gdn_q8
+    from flagmega.targets.nvidia.sm120.passes.fuse_gdn_q8 import fuse_sm120_gdn_q8
     from flagmega.runtime import load
 
     def cli(*arguments):

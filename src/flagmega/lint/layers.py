@@ -82,6 +82,12 @@ _PHASE_6_REMOVED_EDGES = {
     )
 }
 
+
+def _dialect_root(parts: list[str]) -> tuple[str, bool]:
+    depth = {"hardware": 4, "quantized": 3}.get(parts[1] if len(parts) > 1 else "", 2)
+    return ".".join(parts[:depth]), parts[depth:depth + 1] == ["ops"]
+
+
 @cache
 def classify_module(module_name: str) -> tuple[str, str]:
     if module_name == "flagmega":
@@ -98,7 +104,8 @@ def classify_module(module_name: str) -> tuple[str, str]:
     if top == "passes" or rel in {"stages", "selection"}:
         return "L3", top
     if top == "dialects":
-        return "L4", "dialects_ops" if len(parts) >= 3 and parts[2] == "ops" else "dialects"
+        _, is_ops = _dialect_root(parts)
+        return "L4", "dialects_ops" if is_ops else "dialects"
     if top == "codegen":
         return "L4", ".".join(parts[:2]) if len(parts) >= 2 and parts[1] in {"triton", "cpp"} else top
     if top in {"importer", "targets", "artifacts"}:
@@ -179,7 +186,8 @@ def _runtime_edge(target: str, layer: str, domain: str) -> str | None:
 
 def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str, target_domain: str) -> str | None:
     # Dialect definitions can compose operators within the same dialect.
-    if source_domain == target_domain == "dialects_ops" and source.split(".")[2] == target.split(".")[2]:
+    if (source_domain == target_domain == "dialects_ops"
+            and _dialect_root(source.split(".")[1:])[0] == _dialect_root(target.split(".")[1:])[0]):
         return None
     # FTT packing is a dialect integration using the function-pass API.
     if (source == "flagmega.dialects.ftt.rules.packing"
@@ -198,7 +206,8 @@ def _plugin_edge(source: str, target: str, source_domain: str, target_layer: str
     }[source_domain]
     if target_layer in lower_layers or target_domain in domains:
         return None
-    if source_domain == target_domain == "dialects" and source.split(".")[2:3] == target.split(".")[2:3]:
+    if (source_domain == target_domain == "dialects"
+            and _dialect_root(source.split(".")[1:])[0] == _dialect_root(target.split(".")[1:])[0]):
         return None
     return "plugin-isolation"
 

@@ -13,6 +13,8 @@ import re
 from collections.abc import Mapping
 from math import prod
 
+from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
+from flagmega.abi.formats.q8_0.schedule import verify_vectorized_q8_views
 from flagmega.abi.package_plan import plain_package_value
 from flagmega.abi.program_contracts import (
     ASCEND_PROGRAM_OPTIONS as ASCEND_PROGRAM_OPTIONS,
@@ -30,17 +32,15 @@ from flagmega.abi.program_contracts import (
 )
 from flagmega.abi.program_launch import _valid_symbol
 from flagmega.abi.program_launch import target_kernel_programs as target_kernel_programs
-from flagmega.abi.q8_schedule import q8_k256_tile as q8_k256_tile
-from flagmega.abi.q8_schedule import verify_vectorized_q8_views
 from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
-from flagmega.ir.block_formats import (
+from flagmega.ir.formats.block_formats import (
     Q5_V4_SPLIT_GEOMETRIES,
 )
-from flagmega.ir.block_formats import (
+from flagmega.ir.formats.block_formats import (
     iq4_schedule_supports_k as iq4_schedule_supports_k,
 )
-from flagmega.ir.block_formats import (
+from flagmega.ir.formats.block_formats import (
     q5_v4_geometry_supports_k as q5_v4_geometry_supports_k,
 )
 from flagmega.ir.launch_geometry import is_register_budget as is_register_budget
@@ -48,7 +48,7 @@ from flagmega.ir.launch_geometry import is_register_budget as is_register_budget
 
 # (selection suffix, output rows per CTA, warps per CTA)
 def _q8_program_options(calls, launch):
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_dispatch import q8_program_options
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.dispatch import q8_program_options
 
     return q8_program_options(calls, launch)
 
@@ -1303,7 +1303,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         **({"q8_schedule": plain_package_value(schedule)} if schedule is not None else {}),
     }
     if module.metadata.get("continuous_iq4_stream") is True:
-        from flagmega.codegen.triton.renderers.quantized.continuous_iq4_stream import fuse_programs
+        from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.continuous_stream import fuse_programs
 
         result = fuse_programs(module, result)
     return result
@@ -1652,7 +1652,7 @@ def _emit_program_definition(
 
 
 def _expand_phased_programs(programs, streams, module, launches):
-    from flagmega.codegen.triton.renderers.matmul.sm90_pdl_gemv import expand_rms_lm_head_argmax_phases
+    from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import expand_rms_lm_head_argmax_phases
 
     if any(
         _is_phased_greedy_sample(program)

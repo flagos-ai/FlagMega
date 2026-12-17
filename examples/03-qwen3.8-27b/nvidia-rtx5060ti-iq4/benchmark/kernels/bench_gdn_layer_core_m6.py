@@ -50,10 +50,10 @@ FILES = (
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
     "src/flagmega/codegen/triton/kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
     "src/flagmega/codegen/triton/programs/structured_programs.py",
-    "src/flagmega/dialects/quantized_hw/ops/gdn_fused_q8.py",
-    "src/flagmega/targets/nvidia/passes/fuse_sm120_gdn_q8.py",
+    "src/flagmega/dialects/quantized/iq4_xs_q8_1/ops/gdn_fused_q8.py",
+    "src/flagmega/targets/nvidia/sm120/passes/fuse_gdn_q8.py",
     "src/flagmega/targets/nvidia/workspaces.py",
-    "src/flagmega/targets/nvidia_sm120.py",
+    "src/flagmega/targets/nvidia/sm120/target.py",
     "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
 )
 

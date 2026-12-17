@@ -6,17 +6,17 @@ from __future__ import annotations
 
 from flagmega.abi.vectorization import consumed_vector_contracts
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _axis_has_contiguous_local_order as _axis_has_contiguous_local_order,
 )
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _is_k_major_weight as _is_k_major_weight,
 )
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _local_scalar_last_axis_extent,
     dense_glu_implementation_applicable,
 )
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _supports_packed_contiguous_descriptor_tiles as _supports_packed_contiguous_descriptor_tiles,
 )
 from flagmega.errors import IRSchemaError as IRSchemaError

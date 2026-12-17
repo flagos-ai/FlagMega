@@ -38,7 +38,7 @@ def split_glu_graph():
 
 
 def test_normal_split_glu_exports_real_two_dimensional_grid_and_independent_options(tmp_path):
-    from flagmega.targets.nvidia.passes.split_k_dense_glu import split_k_dense_glu_policy
+    from flagmega.targets.nvidia.sm90.passes.split_k_dense_glu import split_k_dense_glu_policy
     from flagmega.artifacts import write_artifact
     compiler = compiler_for_target(NvidiaSm90Target())
     compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)
@@ -58,7 +58,7 @@ def test_normal_split_glu_exports_real_two_dimensional_grid_and_independent_opti
 
 
 def test_independent_mesh_program_does_not_inherit_unused_parent_barrier_groups():
-    from flagmega.targets.nvidia.passes.split_k_dense_glu import split_k_dense_glu_policy
+    from flagmega.targets.nvidia.sm90.passes.split_k_dense_glu import split_k_dense_glu_policy
     from flagmega.codegen.triton.programs.kernel_programs import describe_kernel_programs
     compiler = compiler_for_target(NvidiaSm90Target())
     compiler.target.distribution_policy = split_k_dense_glu_policy(compiler.target)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 
 def evaluate_routed_experts(cls, node, arguments, context):
-    from flagmega.evaluator.routed_experts import evaluate
+    from flagmega.evaluator.math_ref.quantized.routed_experts import evaluate
     return evaluate(node, arguments, context)
 
 

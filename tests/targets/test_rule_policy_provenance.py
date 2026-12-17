@@ -11,7 +11,7 @@ from flagmega.passes.auto_distributed import (
     DistributedReshardCostModel,
 )
 from flagmega.targets import NvidiaSm90Target, FttTargetOptions, PyFttTarget
-from flagmega.targets.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
 
 
 class _AllCapabilities:

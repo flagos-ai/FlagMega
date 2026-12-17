@@ -29,7 +29,7 @@ from flagmega.optimize import task as task_mod
 REPO = Path(__file__).resolve().parents[2]
 HOOK = REPO / "src" / "flagmega" / "optimize" / "hook.py"
 SETTINGS = REPO / ".claude" / "settings.json"
-CUDA_SOURCE = "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_four_rows.cu"
+CUDA_SOURCE = "src/flagmega/codegen/triton/assets/cuda/nvidia/sm120/iq4_xs_q8_1_four_rows.cu"
 PROJECT_ENV = "CLAUDE_PROJECT_DIR"
 POINTER_FILE = ".claude/flagmega-opt.json"
 

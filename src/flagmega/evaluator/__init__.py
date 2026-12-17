@@ -28,8 +28,8 @@ from flagmega.evaluator.torch_backend import (
     materialize_constant_assets,
     materialize_constant_recipe,
 )
+from flagmega.ir.formats.block_scaled import block_scaled_linear, dynamic_block_quant_dequant
 from flagmega.ir.ops.core import set_evaluate_dispatcher
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear, dynamic_block_quant_dequant
 from flagmega.ir.ops.nn.embedding.token_embedding import embedding
 from flagmega.ir.ops.nn.norm.rms_norm import rms_norm
 from flagmega.ir.ops.nn.recurrent.gated_delta_net import gated_delta_net

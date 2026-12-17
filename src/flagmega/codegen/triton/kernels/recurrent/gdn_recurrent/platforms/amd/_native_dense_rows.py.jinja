@@ -4,7 +4,7 @@
     once per group) and the row is reduced once, instead of 128-value element
     steps with byte gathers and a tl.where codebook chain. Q4_K reuses the
     8-row GEMV helper with every row naming the same row. #}
-{% include "kernels/quantized/block_fp8/platforms/amd/_native_gguf.py.jinja" %}
+{% include "kernels/_shared/ggml/platforms/amd/_native_gguf.py.jinja" %}
 @triton.jit
 def _flagmega_amd_gdn_native_row(source, weight, row, K: tl.constexpr, FORMAT: tl.constexpr):
     """Dot of native GGUF weight row `row` (a scalar) with `source`."""

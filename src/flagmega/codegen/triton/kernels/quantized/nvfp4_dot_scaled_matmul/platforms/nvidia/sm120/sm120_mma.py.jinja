@@ -1,7 +1,7 @@
 # flagmega-kernel: nvfp4_dot_scaled_matmul/sm120_mma platform=nvidia arch=sm120
 {% if render_calls is defined %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
-{% include "microkernels/quantized/sm120_nvfp4_dot_scaled_matmul.py" %}
+{% include "microkernels/quantized/platforms/nvidia/sm120/nvfp4_dot_scaled_matmul.py" %}
 {% for call in render_calls if call.family == "nvfp4_dot_scaled_matmul" and call.variant == "sm120_mma" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):

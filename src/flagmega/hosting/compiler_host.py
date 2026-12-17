@@ -22,8 +22,8 @@ from flagmega.options import CompileOptions
 from flagmega.passes.pipeline import PIPELINE_GROUPS, PipelineGroup
 from flagmega.stages import Stage, StageRegistry, builtin_stages
 from flagmega.targets import get_target, target_names
-from flagmega.targets import topology as device_topology
-from flagmega.targets.pyftt import PyFttTarget
+from flagmega.targets.core import topology as device_topology
+from flagmega.targets.ftt.pyftt import PyFttTarget
 
 
 @dataclass(frozen=True)

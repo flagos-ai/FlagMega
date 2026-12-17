@@ -133,7 +133,7 @@ FTT_GLOBAL void {{ symbol }}(
 // in order (external buffers, then memory pools), each entry a device address
 // the Python runtime obtained from `tensor.data_ptr()`.
 {% if platform == "nvidia" %}
-{% include "entrypoints/_nvidia_profile_launch.cpp.jinja" %}
+{% include "entrypoints/platforms/nvidia/_profile_launch.cpp.jinja" %}
 {% else %}
 extern "C" int flagmega_launch(void **arguments, void *stream) {
     if (arguments == nullptr) {

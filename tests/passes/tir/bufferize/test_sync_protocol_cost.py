@@ -65,7 +65,7 @@ def test_nvidia_declares_the_protocol_of_its_selected_entry(cooperative, cta_bar
 
 
 def test_a_derived_foreign_backend_does_not_inherit_nvidia_counts():
-    from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Machine
+    from flagmega.targets.iluvatar.machine import IluvatarBiV150Machine
     module, _ = _case()
     module = replace(module, metadata={"codegen_package_plan": {"launch": {"cooperative_grid": True}}})
     assert IluvatarBiV150Machine().memory_synchronization_protocol(module) is None

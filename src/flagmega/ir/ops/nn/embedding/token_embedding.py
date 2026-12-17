@@ -11,6 +11,8 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
+from flagmega.ir.formats.block_scaled import normalize_output_lanes
+from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -24,8 +26,6 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._block_scaled import normalize_output_lanes
-from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
 
@@ -160,7 +160,7 @@ def embedding(indices, weight, *, padding_idx: int | None = None, weight_encodin
     # Gathering rows preserves them, just as it preserves scalar features.
     rows = weight.index_select(0, flat_indices)
     if weight_encoding is not None:
-        from flagmega.ir.ops.math._quantized import decode_native_rows
+        from flagmega.ir.formats.quantized import decode_native_rows
         dtype = getattr(_torch(), DType(output_data_type or DType.BFLOAT16).value)
         rows = decode_native_rows(rows, weight_encoding).to(dtype)
     result = rows.reshape((*indices.shape, *rows.shape[1:]))

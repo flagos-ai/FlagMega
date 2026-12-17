@@ -78,7 +78,7 @@ def default_triton_candidate_registry(
     norm_stats_provider: TritonCandidateProvider | None = None,
     norm_apply_provider: TritonCandidateProvider | None = None,
 ) -> TritonCandidateProviderRegistry:
-    from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import Sm90PdlGemvCandidateProvider
+    from flagmega.codegen.triton.catalogs.matmul.platforms.nvidia.sm90.pdl_gemv import Sm90PdlGemvCandidateProvider
 
     registry = TritonCandidateProviderRegistry()
     for provider in (

@@ -276,7 +276,7 @@ class TensorDescriptorCache:
         import torch
         import triton
 
-        from flagmega.runtime.hal.nvidia_tensor_map import (
+        from flagmega.runtime.hal.nvidia.tensor_map import (
             encode_tma_descriptor_for_driver,
         )
 

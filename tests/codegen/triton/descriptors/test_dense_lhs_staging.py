@@ -189,7 +189,7 @@ def test_plain_async_preserves_original_six_stage_arithmetic(staged_module, ordi
 
 def test_plain_async_requires_capability(staged_module):
     from flagmega.targets.nvidia.capability import Sm90Capability
-    from flagmega.targets.selection import CapabilitySelectionPolicy
+    from flagmega.targets.core.selection import CapabilitySelectionPolicy
 
     point = next(point for point in staged_module.selection_points if point.id == "tir.projection.vectorized.compute")
     filtered = CapabilitySelectionPolicy().add_defaults(replace(staged_module, selection_points=(),

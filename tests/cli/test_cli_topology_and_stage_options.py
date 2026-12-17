@@ -12,10 +12,10 @@ from flagmega.compiler import Compiler
 from flagmega.errors import StageError
 from flagmega.ir import Placement
 from flagmega.options import CompileOptions
-from flagmega.targets.nvidia_sm89 import NvidiaSm89Target
-from flagmega.targets.nvidia_sm90 import NvidiaSm90Target
-from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
-from flagmega.targets.topology import (
+from flagmega.targets.nvidia.sm89.target import NvidiaSm89Target
+from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
+from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
+from flagmega.targets.core.topology import (
     H20_SXM_78SM, H800_SXM_132SM, RTX_4090_128SM, RTX_5060TI_36SM, RTX_5090_170SM,
 )
 from tests.passes.test_form_dsa_attention import attention_graph

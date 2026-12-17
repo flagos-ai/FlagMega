@@ -4,7 +4,7 @@
 
 import pytest
 
-from flagmega.runtime.nvidia_launch import compilation_options
+from flagmega.runtime.hal.nvidia.launch import compilation_options
 from flagmega.runtime.prepared import ResourceContract
 
 

@@ -24,7 +24,7 @@ from flagmega.passes.tir import (
     memory_synchronization_from_execution_functions,
 )
 from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.package import sm90_codegen_package_plan
 

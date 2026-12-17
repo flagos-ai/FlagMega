@@ -83,7 +83,7 @@ def _embedding_call(raw) -> dict[str, object]:
     hidden = _static_shape(weight_abi, "logical_shape")[1]
     block_bytes = 0
     if encoding is not None:
-        from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+        from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
         block_bytes = BLOCK_BYTES[encoding]
         if hidden % block_bytes:

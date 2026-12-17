@@ -19,7 +19,7 @@ _TRITON_FILES = {
     "selection.py", "templates.py", "tir_package.py",
 }
 _TRITON_PACKAGES = {
-    "candidates", "catalogs", "descriptors", "entrypoints", "families", "formats",
+    "assets", "candidates", "catalogs", "descriptors", "entrypoints", "families", "formats",
     "kernels", "layout", "microkernels", "programs", "renderers",
 }
 _RENDERERS = "flagmega.codegen.triton.renderers"
@@ -36,11 +36,8 @@ _LEVELS = {
 }
 _CATEGORY_ROOTS = {
     f"{_TRITON}/renderers": {"__init__.py", "common.py"},
-    f"{_TRITON}/candidates": {"__init__.py", "core.py", "nvidia_decode.py", "workspaces.py"},
-    f"{_TRITON}/catalogs": {
-        "__init__.py", "core.py", "portable.py", "specification.py", "ascend_model.py",
-        "corex_model.py", "nvidia_models.py", "sm120_model.py",
-    },
+    f"{_TRITON}/candidates": {"__init__.py", "core.py", "workspaces.py"},
+    f"{_TRITON}/catalogs": {"__init__.py", "core.py", "portable.py", "specification.py"},
     f"{_TRITON}/microkernels": {"__init__.py", "core.py", "materialization.py", "selection.py"},
     "ir/ops/nn": {"__init__.py"},
     "passes/graph": {"__init__.py"},
@@ -63,8 +60,9 @@ def _live_dirs(path: Path) -> set[Path]:
 def _catalog_layout(root: Path) -> Iterator[Finding]:
     for name, allowed in _CATEGORY_ROOTS.items():
         base = root / name
+        allowed_dirs = OP_CATEGORY_SET | {"platforms"} if name.startswith(f"{_TRITON}/") else OP_CATEGORY_SET
         for directory in sorted(_live_dirs(base)):
-            if directory.name not in OP_CATEGORY_SET:
+            if directory.name not in allowed_dirs:
                 yield _finding(root, directory, "Expected an operator category directory")
         for path in sorted(base.glob("*.py")):
             if path.name not in allowed:

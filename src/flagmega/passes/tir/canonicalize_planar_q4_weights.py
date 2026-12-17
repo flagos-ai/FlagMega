@@ -5,28 +5,28 @@
 from collections import Counter, defaultdict
 from dataclasses import replace
 
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _FP16_CODE_BLOCK_BYTES as _FP16_CODE_BLOCK_BYTES,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _FP16_CODES as _FP16_CODES,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _TILED as _TILED,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _is_readonly_weight as _is_readonly_weight,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _parameter_arguments as _parameter_arguments,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     _storage_layout as _storage_layout,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     is_planar_q4_weight_candidate as is_planar_q4_weight_candidate,
 )
-from flagmega.abi.planar_q4_layout import (
+from flagmega.abi.formats.q4_0.planar_layout import (
     planar_q4_0_weight_layout as planar_q4_0_weight_layout,
 )
 from flagmega.errors import IRVerificationError
@@ -39,8 +39,8 @@ from flagmega.ir import (
     logical_type,
     tensor_type,
 )
+from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.graph_walk import callee_first_functions
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
 from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject

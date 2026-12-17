@@ -389,7 +389,7 @@ def _instance_launcher(compiled, admission):
 
 def _rdna_launch_admission(compiled, grid, allocation_device):
     """Choose HIP cooperative admission or a proven-resident ordinary launch on RDNA."""
-    from flagmega.runtime.hal.amd import rdna_resident_launch
+    from flagmega.runtime.hal.amd.hal import rdna_resident_launch
 
     if not getattr(compiled.metadata, "launch_cooperative_grid", False):
         return None

@@ -7,10 +7,10 @@ from dataclasses import replace
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.formats.quantized import BLOCK_BYTES, aligned_quantized_split, block_elements
 from flagmega.ir.model import SBP, DistributedType, SBPPartial, tensor_type
 from flagmega.ir.ops.core import OpDefinition, _local_cost_type, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, aligned_quantized_split, block_elements
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType

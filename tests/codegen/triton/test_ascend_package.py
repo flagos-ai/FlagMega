@@ -357,7 +357,7 @@ def test_ascend_small_block_projection_masks_row_and_block_tails(tmp_path, encod
     import torch
 
     from flagmega import ir
-    from flagmega.ir.ops.math._quantized import BLOCK_BYTES, decode_native_rows
+    from flagmega.ir.formats.quantized import BLOCK_BYTES, decode_native_rows
     from tests.ir.ops.primitive_helpers import primitive_module
 
     n, k = 65, 96

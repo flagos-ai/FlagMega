@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-{% import "entrypoints/_pdl.py.jinja" as pdl %}
+{% import "entrypoints/platforms/nvidia/_pdl.py.jinja" as pdl %}
 @triton.jit
 def _pdl_rotate(source, cos, sin, dim, width: tl.constexpr):
     x = tl.load(source + dim, eviction_policy="evict_last").to(tl.float32)

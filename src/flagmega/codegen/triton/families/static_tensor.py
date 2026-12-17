@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.dialects.quantized_hw.ops import nvfp4
+from flagmega.dialects.quantized.nvfp4.ops import ops as nvfp4
 from flagmega.ir import TupleType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.tensor import image_primitives

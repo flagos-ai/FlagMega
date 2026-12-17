@@ -27,16 +27,16 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parents[
 
 from bench_gdn_fused_2launch_q8 import CONV_OPTIONS, GATE_OPTIONS
 from bench_gdn_layer_core_m6 import environment
-from bench_iq4_q8_attn_proj import Config, activation, capture, time_graph, weight
-from bench_iq4_q8_attn_proj_m6 import OPTIONS, Projection, prepare
-from bench_iq4_q8_mlp_glu import kernel_stats
+from bench_iq4_xs_q8_1_attn_proj import Config, activation, capture, time_graph, weight
+from bench_iq4_xs_q8_1_attn_proj_m6 import OPTIONS, Projection, prepare
+from bench_iq4_xs_q8_1_mlp_glu import kernel_stats
 from flagmega.codegen.triton import kernel_call_renderers
 from flagmega.codegen.triton.programs import structured_programs
 from flagmega.runtime.triton_kernels import iq4_q8_kernels
 from flagmega.codegen.triton.candidates.recurrent import gdn_fused_q8 as gdn_fused_q8_metadata
 from flagmega.runtime.triton_kernels import gdn_sm120_kernels as gdn
 from flagmega.runtime.triton_kernels import iq4_q8_warp_row as warp_row
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as renderer
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as renderer
 
 LAYERS, ROWS, COUNT, ROTATIONS = 48, 6, 3, 4
 DRAFT_ROTATIONS = 5
@@ -525,7 +525,7 @@ def provenance_paths():
     checkout_sources = [
         Path(__file__).resolve(), Path(numerics_mtp.__file__).resolve(),
         repo / "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
-        repo / "tests/compiler/test_iq4_q8_warp_row.py",
+        repo / "tests/compiler/test_iq4_xs_q8_1_warp_row.py",
     ]
     owned_sources = {
         (Path("src/flagmega") / path.relative_to(package)).as_posix(): path
@@ -618,9 +618,10 @@ def main():
             torch.cuda.get_device_name() != "NVIDIA GeForce RTX 5060 Ti"):
         raise RuntimeError("Requires an NVIDIA GeForce RTX 5060 Ti (SM120)")
     baseline_dir = args.job_dir / "g002"
-    source_dir = Path("src", "flagmega", "codegen", "triton")
+    source_dir = Path("src", "flagmega")
     baseline = tuple(snapshot_module(baseline_dir, source_dir / filename) for filename in (
-        "gdn_sm120_kernels.py", "iq4_q8_warp_row.py", "iq4_q8_warp_row_renderer.py",
+        "runtime/triton_kernels/gdn_sm120_kernels.py", "runtime/triton_kernels/iq4_q8_warp_row.py",
+        "codegen/triton/renderers/quantized/iq4_xs_q8_1/warp_row.py",
     ))
     work = Workload()
     if args.baseline_only:

@@ -10,8 +10,12 @@ from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
-from flagmega.abi.iq4_q8_contract import INTERFACE, NUMERICAL_PROFILE, SCHEMA, WIDE_ALIGNED_VARIANTS
-from flagmega.abi.iq4_q8_launch_recipes import OCCUPANCY_ROW_SCHEMA, PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA
+from flagmega.abi.formats.iq4_xs_q8_1.contract import INTERFACE, NUMERICAL_PROFILE, SCHEMA, WIDE_ALIGNED_VARIANTS
+from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import (
+    OCCUPANCY_ROW_SCHEMA,
+    PERSISTENT_ROW_SCHEMA,
+    TRANSPORT_ROW_SCHEMA,
+)
 from flagmega.artifacts.source_layout import EXPERT_PACK_SCHEMA, RANKED_EXPERT_PACK_SCHEMA, ROUTE_PROFILE_SCHEMA
 from flagmega.ir.state_schemas.gdn import GDN_STATE_REF_KIND
 
@@ -36,26 +40,28 @@ FROZEN_VARIANT_TEMPLATE_PATHS = frozenset({
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/q8_r006_consumer_barrier_v3.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/iq4_q8_projection/r006_glu_transport_t3.py.jinja",
     "src/flagmega/codegen/triton/kernels/quantized/q8_1_prepare/q8_r003_v2.py.jinja",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_occupancy_renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_persistent_renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_pipeline_renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_q8_transport_renderer.py",
-    "src/flagmega/codegen/triton/renderers/quantized/iq4_streaming_renderer.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/occupancy.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/persistent.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/pipeline.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/projection.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/transport.py",
+    "src/flagmega/codegen/triton/renderers/quantized/iq4_xs_q8_1/streaming.py",
 })
 
 # These decoded strings are persisted protocol values.
 _REJECTED_METADATA_KEY = "r004_native_model_request"
 _FROZEN_VARIANT_IDS = frozenset(("r001", "r003", "r006", "r047", "h001", "h003"))
 FROZEN_WIRE_SCHEMA_LITERALS: Mapping[str, tuple[str, ...]] = {
-    "src/flagmega/ir/iq4_q8_schema.py": (INTERFACE, NUMERICAL_PROFILE, SCHEMA),
-    "src/flagmega/abi/iq4_q8_contract.py": (*WIDE_ALIGNED_VARIANTS,),
-    "src/flagmega/abi/iq4_q8_launch_recipes.py": (PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA),
+    "src/flagmega/ir/formats/iq4_xs_q8_1.py": (INTERFACE, NUMERICAL_PROFILE, SCHEMA),
+    "src/flagmega/abi/formats/iq4_xs_q8_1/contract.py": (*WIDE_ALIGNED_VARIANTS,),
+    "src/flagmega/abi/formats/iq4_xs_q8_1/launch_recipes.py": (
+        PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA,
+    ),
     "src/flagmega/artifacts/source_layout.py": (EXPERT_PACK_SCHEMA, RANKED_EXPERT_PACK_SCHEMA, ROUTE_PROFILE_SCHEMA),
-    "src/flagmega/targets/nvidia/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
+    "src/flagmega/targets/nvidia/sm90/passes/split_k_dense_glu.py": ("qwen3.layer.mlp.paired_gu.weight",),
     "src/flagmega/ir/state_schemas/gdn.py": (GDN_STATE_REF_KIND,),
-    "src/flagmega/runtime/hal/nvidia_residency.py": (PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA),
-    "src/flagmega/dialects/quantized_hw/ops/__init__.py": (_REJECTED_METADATA_KEY,),
+    "src/flagmega/runtime/hal/nvidia/residency.py": (PERSISTENT_ROW_SCHEMA, TRANSPORT_ROW_SCHEMA, OCCUPANCY_ROW_SCHEMA),
+    "src/flagmega/dialects/quantized/iq4_xs_q8_1/ops/__init__.py": (_REJECTED_METADATA_KEY,),
     "src/flagmega/optimize/generalization_gate.py": (
         *FROZEN_VARIANT_TEMPLATE_PATHS, *_FROZEN_VARIANT_IDS, _REJECTED_METADATA_KEY,
     ),
@@ -63,7 +69,7 @@ FROZEN_WIRE_SCHEMA_LITERALS: Mapping[str, tuple[str, ...]] = {
 
 _SOURCE = Path("src/flagmega")
 _MODEL_SCOPES = frozenset(("ir", "passes", "targets", "codegen", "runtime", "stages.py"))
-_TOPOLOGY = _SOURCE / "targets/topology.py"
+_TOPOLOGY = _SOURCE / "targets/core/topology.py"
 _ROUND_RULE = "gen/no-experiment-round-id"
 _MODEL_RULE = "gen/no-model-or-node-id-leak"
 _DIVISOR_RULE = "gen/no-hardcoded-sm-divisor"

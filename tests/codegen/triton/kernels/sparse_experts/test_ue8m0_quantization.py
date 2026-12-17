@@ -12,7 +12,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.codegen.triton.templates import TritonTemplateRegistry
 from flagmega.compiler import Compiler
-from flagmega.ir.ops.math._ue8m0_quantization import ue8m0_quantize
+from flagmega.ir.formats.ue8m0 import ue8m0_quantize
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
 

@@ -112,7 +112,7 @@ def evaluate_l2_normalization(cls, node, arguments, context):
 
 
 def evaluate_add_rms_norm_q8_prepare(cls, node, arguments, context):
-    from flagmega.evaluator.iq4_q8 import evaluate_prepare
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
 
     source, addend, scale = arguments
     residual = (source + addend).to(addend.dtype)
@@ -124,7 +124,7 @@ def evaluate_add_rms_norm_q8_prepare(cls, node, arguments, context):
 def evaluate_dual_rms_norm_q8_prepare(cls, node, arguments, context):
     import torch
 
-    from flagmega.evaluator.iq4_q8 import evaluate_prepare
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
 
     left, left_scale, right, right_scale = arguments
     epsilon = node.attrs["epsilon"]
@@ -139,7 +139,7 @@ def evaluate_dual_rms_norm_q8_prepare(cls, node, arguments, context):
 
 
 def evaluate_norm_apply_q8_prepare(cls, node, arguments, context):
-    from flagmega.evaluator.iq4_q8 import evaluate_prepare
+    from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
 
     value, stats, scale = arguments
     norm = normalized_bf16(value, stats, scale, node.attrs["epsilon"])

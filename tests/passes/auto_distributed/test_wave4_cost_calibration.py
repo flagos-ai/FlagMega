@@ -18,7 +18,7 @@ from flagmega.passes.auto_distributed.realization import (
     PyFttDistributedReshardRealizationPolicy,
 )
 from flagmega.passes.auto_distributed.reshard_cost import DistributedReshardCostModel
-from flagmega.targets.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
+from flagmega.targets.core.topology import DeviceTopologyProfile, H800_SXM_132SM, cost_model_from_topology
 
 
 def _node(type_):

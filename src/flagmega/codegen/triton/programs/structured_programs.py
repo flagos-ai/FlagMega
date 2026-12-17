@@ -22,7 +22,7 @@ from flagmega.abi.runtime_binding import (
     DEVICE_CONTEXT_MODE,
     describe_function_runtime_binding,
 )
-from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import native_norm_entry
+from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import native_norm_entry
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
 from flagmega.codegen.triton.programs.kernel_programs import (
     _describe_program_partition,
@@ -157,7 +157,7 @@ class _StructuredPrograms:
             local = [plain_package_value(p) for p in requests if p['function'] == name]
             descriptor = self.function_descriptor(name)
             owned = {value for p in local for value in p['calls']}
-            from flagmega.codegen.triton.candidates.recurrent.gdn_sm120 import VARIANTS
+            from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import VARIANTS
 
             split_calls = {
                 call["call"]
@@ -459,7 +459,11 @@ class _StructuredPrograms:
             # This orders chip/global writes without an in-kernel grid wait.
 
     def invoke_program(self, name, program, launch, environment, path):
-        from flagmega.codegen.triton.candidates.recurrent.gdn_sm120 import CONVOLUTION, RECURRENT, VARIANTS
+        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import (
+            CONVOLUTION,
+            RECURRENT,
+            VARIANTS,
+        )
         launch = {**launch, **ascend_program_options(self.descriptor.get("platform"), program["render_calls"])}
         calls = [call for call in program["render_calls"] if call["variant"] in (*VARIANTS, "sm120_two_pass")
                  or call["family"] in {"gqa_decode_attn", "gdn_fused_q8", "rms_qkv_proj", "rope_kv_cache_gqa_decode"}

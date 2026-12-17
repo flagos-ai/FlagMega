@@ -43,7 +43,7 @@ flagmega = [
     "ir/functional.pyi",
     "pattern_match/functional.pyi",
     "codegen/triton/**/*.jinja",
-    "codegen/triton/**/*.cu",
+    "codegen/triton/assets/**/*.cu",
     "codegen/cpp/templates/**/*.jinja",
     "codegen/cpp/ftt/include/**/*.h",
     "codegen/cpp/ftt/THIRD-PARTY-LICENSE",
@@ -87,7 +87,7 @@ max-complexity = 18
 "src/flagmega/codegen/triton/microkernels/**/*.py" = ["N803", "N806"]
 "src/flagmega/runtime/source_rdata_kernel.py" = ["N803", "N806"]
 # GGML Q8_1 quantization dtype names contain a canonical underscore (e.g. IQ4XSQ8_1MatMul).
-"src/flagmega/dialects/quantized_hw/ops/*.py" = ["N801"]
+"src/flagmega/dialects/quantized/*/ops/*.py" = ["N801"]
 # Python AST reflective visitor methods mirror ast.<NodeClass> names (_Constant, _BinOp, ...).
 "src/flagmega/codegen/cpp/expressions.py" = ["N802"]
 # Public CLI/optimize status exceptions preserve documented public API names (e.g. ReviewRequired).

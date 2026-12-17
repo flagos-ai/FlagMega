@@ -6,7 +6,7 @@ from math import prod
 
 from flagmega.errors import RuntimeContractError
 from flagmega.ir.program_order import program_ancestors
-from flagmega.runtime.hal.nvidia import NvidiaDeviceHal
+from flagmega.runtime.hal.nvidia.hal import NvidiaDeviceHal
 from flagmega.runtime.program_resources import maximum_antichain_weight
 
 
@@ -91,7 +91,7 @@ class ProgramDAG:
         # Concurrent streams and cooperative grids need a uniform carveout
         # for admission. Independent serial kernels use the driver's preference.
         if not self.serial or any(s["requires_grid_wide_sync"] for s in specs):
-            from flagmega.runtime.hal.nvidia_function_config import configure_joint_shared_carveout
+            from flagmega.runtime.hal.nvidia.function_config import configure_joint_shared_carveout
 
             with torch.cuda.device(device):
                 self.resource_report["shared_carveout_percent"] = configure_joint_shared_carveout(

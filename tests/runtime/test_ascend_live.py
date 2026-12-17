@@ -85,7 +85,7 @@ def ascend_workload():
     import triton.language as tl
 
     from flagmega.runtime.module import _resource_contract, _validate_artifact_device
-    from flagmega.runtime.nvidia_launch import compilation_options
+    from flagmega.runtime.hal.nvidia.launch import compilation_options
     from flagmega.runtime.prepared import prepare_jit_kernel
 
     @triton.jit

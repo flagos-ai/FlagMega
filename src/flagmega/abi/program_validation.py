@@ -399,7 +399,7 @@ def _verify_cpp_root_threads(codegen, abi):
     planned = abi.package_plan["launch"]["num_warps"]
     warp_size = abi.capability_snapshot.get("warp_size", codegen.get("warp_size"))
     expected = config.block_threads if config and config.block_threads is not None else (
-        1024 if abi.target_platform == "corex" else planned * warp_size
+        1024 if abi.target_platform == "iluvatar" else planned * warp_size
     )
     if type(codegen.get("block_threads")) is not int or codegen["block_threads"] != expected:
         raise ArtifactError("Executable block_threads differs from the typed TIR package plan.")

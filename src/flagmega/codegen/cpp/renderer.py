@@ -166,7 +166,7 @@ def _cpp_block_threads(descriptor, capability, config: CppCodegenConfig) -> int:
     # launch plan instead of inheriting a 16-warp, 64-lane Iluvatar setting.
     threads = config.block_threads
     if threads is None:
-        threads = (CPP_BLOCK_THREADS if descriptor["platform"] == "corex"
+        threads = (CPP_BLOCK_THREADS if descriptor["platform"] == "iluvatar"
                    else int(descriptor["num_warps"]) * int(capability.warp_size))
     if threads <= 0 or threads % capability.warp_size or threads > capability.max_threads_per_block:
         raise CodegenError(

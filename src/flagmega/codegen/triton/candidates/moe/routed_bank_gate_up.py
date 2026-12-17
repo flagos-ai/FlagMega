@@ -4,7 +4,7 @@
 
 from math import lcm
 
-from flagmega.abi.routed_q4_layout import planar_routed_q4_bindings
+from flagmega.abi.formats.q4_0.routed_layout import planar_routed_q4_bindings
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir.distributed_inference import tensor_of

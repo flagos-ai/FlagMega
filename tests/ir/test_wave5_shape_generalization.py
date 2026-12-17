@@ -13,24 +13,24 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.codegen.triton import render_triton_package
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
-from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import mlp_down as down
+from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp
+from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
 from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.evaluator.iq4_q8 import evaluate_prepare
-from flagmega.ir.block_formats import require_block_format_trait
+from flagmega.evaluator.math_ref.quantized.iq4_xs_q8_1 import evaluate_prepare
+from flagmega.ir.formats.block_formats import require_block_format_trait
 from flagmega.runtime.states.gdn import GatedDeltaNetState
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig, GatedDeltaNetStateKind
 from flagmega.runtime.states.paged_attention import PagedAttentionState
 from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
-from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
-from flagmega.dialects.quantized_hw.ops.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import AddRMSNormQ8Prepare
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import DualRMSNormQ8Prepare
 from flagmega.ir.ops.nn.moe.fp32_router_logits import Fp32RouterLogits
-from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.gdn_fused_q8 import GdnFusedQ8, GdnGeometry
 from flagmega.ir.ops.nn.attention.gqa_decode_attn import GqaDecodeAttention, operands_for_rows
-from flagmega.dialects.quantized_hw.ops.iq4_xs_q8_1_interleaved_projection import IQ4XSQ8_1InterleavedProjection
-from flagmega.dialects.quantized_hw.ops.norm_apply_q8_prepare import NormApplyQ8Prepare
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.interleaved_projection import IQ4XSQ8_1InterleavedProjection
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.norm_apply_q8_prepare import NormApplyQ8Prepare
 from flagmega.options import CompileOptions
 from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_DIRECT32, SM90_PHASED_V5, matches_sm90_direct_kernel, sm90_direct_views_for
 

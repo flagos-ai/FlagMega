@@ -287,7 +287,7 @@ def test_compact_local_glu_weights_with_full_k_rows_on_every_owner_are_accepted(
 
 @pytest.mark.parametrize("encoding", ["IQ4_XS", "Q4_K"])
 def test_native_glu_template_reads_up_through_its_own_rows(encoding):
-    from flagmega.codegen.triton.renderers.quantized.quantized import _MATMUL_GLU_LOCALS
+    from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import _MATMUL_GLU_LOCALS
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
     # Gate and up may live in different owner-local layouts; the up dot product

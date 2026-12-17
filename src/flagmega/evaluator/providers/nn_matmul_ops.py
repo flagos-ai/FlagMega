@@ -7,9 +7,9 @@ from __future__ import annotations
 from math import prod
 
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.model import DType
 from flagmega.ir.ops._compute_profile import require_host_reference
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear
 from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import _project
 from flagmega.ir.ops.tensors._k_major import unpack_k_major_weight
 

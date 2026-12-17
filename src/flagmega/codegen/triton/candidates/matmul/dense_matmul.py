@@ -19,7 +19,7 @@ from flagmega.abi.vectorization import (
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
 from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     _supports_local_rows,
     _supports_reduction_order,
     supports_descriptor_weight_storage,

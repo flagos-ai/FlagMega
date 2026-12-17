@@ -7,7 +7,7 @@ from __future__ import annotations
 from math import prod
 
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear
+from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 
 

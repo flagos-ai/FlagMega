@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.model import SBP, DistributedType, DType, IRType, Node, NoneType, TensorType, TupleType, tensor_type
 from flagmega.ir.ops._compute_profile import normalize_compute_profile
 from flagmega.ir.ops.core import (
@@ -17,7 +18,6 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
 from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
 

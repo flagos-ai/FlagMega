@@ -8,9 +8,9 @@ from dataclasses import replace
 
 from flagmega.evaluator.providers.tensor_helpers import scaled_projection
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.formats.block_scaled import block_scaled_linear, ggml_q8_1_dequantize
+from flagmega.ir.formats.quantized import block_elements, native_linear
 from flagmega.ir.model import Node
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear, ggml_q8_1_dequantize
-from flagmega.ir.ops.math._quantized import block_elements, native_linear
 from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.nn.moe._sparse_experts import element_type, pack_result, unpack_value, validate_expert_ids
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import evaluate_combine

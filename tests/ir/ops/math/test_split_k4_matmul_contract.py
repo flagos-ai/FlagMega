@@ -211,7 +211,7 @@ def test_actual_distribution_provider_keeps_complete_k(packed):
     from flagmega.passes.auto_distributed import DistributedCandidateContext
     from flagmega.passes.auto_distributed.providers import MatMulCandidateProvider
     from flagmega.passes.auto_distributed.packed_matmul_provider import PackedMatMulCandidateProvider
-    from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
+    from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
     args = operands(packed=packed)
     definition = PackedMatMul if packed else MatMul
     prepared = definition.prepare(args, {"reduction_order": ORDER, **({} if packed else {"transpose_b": True})})

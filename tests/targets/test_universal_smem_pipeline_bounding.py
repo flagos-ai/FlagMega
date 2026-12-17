@@ -6,7 +6,7 @@ import pytest
 
 from flagmega.targets import AmdGfx1100Target, AmdGfx1201Target, NvidiaSm89Target, NvidiaSm120Target
 from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
-from flagmega.targets.topology import bound_transfer_pipeline_to_shared_memory
+from flagmega.targets.core.topology import bound_transfer_pipeline_to_shared_memory
 
 
 @pytest.mark.parametrize("target_type", [NvidiaSm89Target, NvidiaSm120Target, AmdGfx1100Target, AmdGfx1201Target])

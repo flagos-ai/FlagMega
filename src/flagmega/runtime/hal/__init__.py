@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Device HALs for shipped runtime targets."""
 
-from flagmega.runtime.hal.amd import AmdDeviceHal
-from flagmega.runtime.hal.ascend import AscendDeviceHal
+from flagmega.runtime.hal.amd.hal import AmdDeviceHal
+from flagmega.runtime.hal.ascend.hal import AscendDeviceHal
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceHal
 from flagmega.runtime.hal.base import DeviceProperties as DeviceProperties
-from flagmega.runtime.hal.iluvatar import IluvatarDeviceHal
-from flagmega.runtime.hal.nvidia import NvidiaDeviceHal
+from flagmega.runtime.hal.iluvatar.hal import IluvatarDeviceHal
+from flagmega.runtime.hal.nvidia.hal import NvidiaDeviceHal
 
 
 def builtin_device_hals() -> tuple[DeviceHal, ...]:

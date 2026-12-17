@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.abi.routed_q4_layout import (
+from flagmega.abi.formats.q4_0.routed_layout import (
     F16_CODE_BLOCK_BYTES,
     Q4_BLOCK_BYTES,
     routed_planar_tile_n,

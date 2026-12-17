@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime import amd_launch
-from flagmega.runtime.amd_launch import RDNA_LDS_BYTES_PER_WGP, rdna_resident_launch
+from flagmega.runtime.hal.amd import launch as amd_launch
+from flagmega.runtime.hal.amd.launch import RDNA_LDS_BYTES_PER_WGP, rdna_resident_launch
 
 torch = pytest.importorskip("torch")
 

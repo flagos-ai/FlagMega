@@ -15,8 +15,11 @@ class DialectSpec:
 
 BUILTIN_DIALECTS = (
     DialectSpec("ftt", "flagmega.dialects.ftt.ops", "flagmega.dialects.ftt.rules"),
-    DialectSpec("nvidia_sm90", "flagmega.dialects.nvidia_sm90.ops"),
-    DialectSpec("quantized_hw", "flagmega.dialects.quantized_hw.ops"),
+    DialectSpec("nvidia_sm90", "flagmega.dialects.hardware.nvidia.sm90.ops"),
+    DialectSpec("nvidia_sm120", "flagmega.dialects.hardware.nvidia.sm120.ops"),
+    DialectSpec("iq4_xs_q8_1", "flagmega.dialects.quantized.iq4_xs_q8_1.ops"),
+    DialectSpec("q6_k_q8_1", "flagmega.dialects.quantized.q6_k_q8_1.ops"),
+    DialectSpec("nvfp4", "flagmega.dialects.quantized.nvfp4.ops"),
     DialectSpec("models", "flagmega.dialects.models.ops"),
 )
 

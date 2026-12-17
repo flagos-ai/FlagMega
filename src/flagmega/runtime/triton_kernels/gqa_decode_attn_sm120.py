@@ -10,12 +10,12 @@ import triton.language as tl
 from triton.experimental.tle import language as tle
 from triton.language.extra.cuda import libdevice
 
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     DEFAULT_DECODE_PARAMETERS,
     MultiRowDecodeConfig,
     multirow_config,
 )
-from flagmega.abi.gqa_decode_config import (
+from flagmega.abi.platforms.nvidia.gqa_decode_config import (
     MULTIROW_CONFIGS as _MULTIROW_CONFIGS,
 )
 

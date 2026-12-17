@@ -1618,13 +1618,13 @@ def _norm_stats_call(raw) -> dict[str, object]:
 def _sm120_norm_q8_call(raw):
     from math import isfinite
 
-    from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
+    from flagmega.dialects.quantized.iq4_xs_q8_1.ops.add_rms_norm_q8_prepare import (
         activation_types,
         q8_type,
         scale_types,
         stats_type,
     )
-    from flagmega.dialects.quantized_hw.ops.dual_rms_norm_q8_prepare import dual_q8_type
+    from flagmega.dialects.quantized.iq4_xs_q8_1.ops.dual_rms_norm_q8_prepare import dual_q8_type
     from flagmega.ir import VectorType
 
     params = raw["parameters"]

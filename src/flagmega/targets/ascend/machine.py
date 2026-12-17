@@ -4,11 +4,11 @@
 
 from dataclasses import replace
 
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_inline_f16_projection_geometry,
     ascend_split_k_vocab_geometry,
 )
-from flagmega.abi.ascend_geometry import (
+from flagmega.abi.platforms.ascend.geometry import (
     ascend_planar_q4_parameters as ascend_planar_q4_parameters,
 )
 from flagmega.contracts.tir_backend import default_tir_backend
@@ -18,19 +18,19 @@ from flagmega.ir.distributed_inference import tensor_of
 from flagmega.passes.auto_distributed.realization import SameChipParameterViewReshardRealizationPolicy
 from flagmega.passes.auto_distributed.reshard_cost import DistributedReshardCostModel
 from flagmega.targets.ascend.capability import Ascend910Capability
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.nvidia.memory import sm90_bufferization_options
-from flagmega.targets.nvidia.package import sm90_codegen_package_plan
-from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
-from flagmega.targets.nvidia.verifier import verify_sm90_module
-from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.targets.topology import (
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.topology import (
     ASCEND_910C_24AIC,
     cost_model_from_topology,
     default_cooperative_placement,
     resolve_device_topology,
 )
+from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.nvidia.memory import sm90_bufferization_options
+from flagmega.targets.nvidia.package import sm90_codegen_package_plan
+from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
+from flagmega.targets.nvidia.verifier import verify_sm90_module
+from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
 
 
 class AscendSelectionPolicy(CapabilitySelectionPolicy):

@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.targets.execution_programs import plan_execution_programs, selected_task_recipe
+from flagmega.targets.core.execution_programs import plan_execution_programs, selected_task_recipe
 from flagmega.abi.kernel_dispatch import selected_kernel_nodes
 from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 from flagmega.errors import IRSchemaError, IRVerificationError

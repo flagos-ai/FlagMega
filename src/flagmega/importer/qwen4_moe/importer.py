@@ -24,7 +24,7 @@ from flagmega.importer.qwen4_moe.decoder import (
 from flagmega.importer.qwen4_moe.ple_staging import build_ple_host_staging_metadata, packed_ple_row_bytes
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, effect, tensor_type, verify_module
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES
+from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 

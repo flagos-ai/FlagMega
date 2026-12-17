@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.common import OPS
 from flagmega.errors import CodegenError
 from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
 

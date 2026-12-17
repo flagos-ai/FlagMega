@@ -428,7 +428,7 @@ def main():
         "files": [
             "src/flagmega/passes/tir/canonicalize_planar_q4_weights.py",
             "src/flagmega/runtime/triton_kernels/ascend_shared_expert_planar.py",
-            "src/flagmega/codegen/triton/renderers/quantized/swiglu_block_scaled_matmul_renderer.py",
+            "src/flagmega/codegen/triton/renderers/quantized/block_fp8/swiglu.py",
             "src/flagmega/codegen/triton/kernels/quantized/swiglu_block_scaled_matmul/platforms/ascend/c220/q4_0_planar.py.jinja",
             "src/flagmega/codegen/triton/renderers/residual/gated_residual_inject_renderer.py",
             "src/flagmega/codegen/triton/kernels/residual/gated_residual_inject/platforms/ascend/c220/q4_0_planar.py.jinja",

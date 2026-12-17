@@ -9,7 +9,7 @@ from math import prod
 from flagmega.errors import EvaluationError
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear
+from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.ir.ops.math.matmul import matmul_value
 from flagmega.ir.ops.math.vectorized_binary import operand_pack_axes
 from flagmega.ir.ops.tensors._k_major import unpack_k_major_weight

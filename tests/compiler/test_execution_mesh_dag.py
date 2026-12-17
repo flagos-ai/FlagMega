@@ -11,7 +11,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
-from flagmega.targets.execution_programs import plan_execution_programs
+from flagmega.targets.core.execution_programs import plan_execution_programs
 from flagmega.abi.kernel_dispatch import selected_kernel_nodes
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError

@@ -9,8 +9,8 @@ import pytest
 
 from flagmega import ir
 from flagmega.evaluator.torch_backend import DictWeightResolver, TorchEvaluator
-from flagmega.dialects.quantized_hw.ops.nvfp4 import decode_operands, quantize_activation
-from flagmega.dialects.quantized_hw.ops.nvfp4_packing import SwapNibbles, UnswizzleBlockScale
+from flagmega.dialects.quantized.nvfp4.ops.ops import decode_operands, quantize_activation
+from flagmega.dialects.quantized.nvfp4.ops.packing import SwapNibbles, UnswizzleBlockScale
 
 BENCHMARK = (Path(__file__).resolve().parents[3] /
              "examples/05-qwen-image-2.1-nvfp4/nvidia-rtx5060ti/benchmark/kernels")
@@ -315,8 +315,8 @@ def test_producer_amax_partition_exact(family, rows, width, partials):
 @pytest.mark.parametrize("family", ("row_norm_scale", "gated_residual_norm_scale", "strided_swiglu"))
 @pytest.mark.parametrize("rows,width,expected_partials", [(17, 128, 128), (512, 8192, 1024)])
 def test_lower_fuses_producer_and_preserves_shared_activation(family, rows, width, expected_partials):
-    from flagmega.targets.nvidia.passes.lower_sm120_nvfp4 import lower_sm120_nvfp4
-    from flagmega.targets.base import get_target
+    from flagmega.targets.nvidia.sm120.passes.lower_nvfp4 import lower_sm120_nvfp4
+    from flagmega.targets.core.base import get_target
 
     module = _producer_graph(family, rows, width)
     target = get_target("nvidia-sm120")
@@ -339,8 +339,8 @@ def test_lower_fuses_producer_and_preserves_shared_activation(family, rows, widt
 
 
 def test_lower_preserves_returned_residual_tuple():
-    from flagmega.targets.nvidia.passes.lower_sm120_nvfp4 import lower_sm120_nvfp4
-    from flagmega.targets.base import get_target
+    from flagmega.targets.nvidia.sm120.passes.lower_nvfp4 import lower_sm120_nvfp4
+    from flagmega.targets.core.base import get_target
 
     module = _producer_graph("gated_residual_norm_scale", 17, 128, return_tuple=True)
     fused = lower_sm120_nvfp4(module, get_target("nvidia-sm120"))

@@ -16,16 +16,8 @@ from flagmega.ir import IRModule
 from flagmega.passes.auto_distributed.reshard_cost import (
     DistributedReshardCostModel,
 )
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
-from flagmega.targets.nvidia.launch import sm90_launch_parameters
-from flagmega.targets.nvidia.memory import sm90_bufferization_options
-from flagmega.targets.nvidia.package import sm90_codegen_package_plan
-from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
-from flagmega.targets.nvidia.verifier import verify_sm90_module
-from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.selection import CapabilitySelectionPolicy
-from flagmega.targets.topology import (
+from flagmega.targets.core.selection import CapabilitySelectionPolicy
+from flagmega.targets.core.topology import (
     H800_SXM_132SM,
     RTX_4090_128SM,
     DeviceTopologyProfile,
@@ -34,6 +26,14 @@ from flagmega.targets.topology import (
     default_cooperative_placement,
     resolve_device_topology,
 )
+from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
+from flagmega.targets.nvidia.launch import sm90_launch_parameters
+from flagmega.targets.nvidia.memory import sm90_bufferization_options
+from flagmega.targets.nvidia.package import sm90_codegen_package_plan
+from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
+from flagmega.targets.nvidia.verifier import verify_sm90_module
+from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
 
 
 class NvidiaSm90Machine:

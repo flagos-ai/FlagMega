@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
+from flagmega.targets.nvidia.sm120.target import NvidiaSm120Machine
 
 BENCHMARK = (
     Path(__file__).resolve().parents[4]
@@ -123,7 +123,7 @@ def _attention_graph(rows, *, q=24, kv=4, d=256, rotary=64, block_size=256, prob
     (4, "online_bf16"),
 ])
 def test_generalized_gqa_fusion_respects_probability_rounding(rows, rounding):
-    from flagmega.targets.nvidia.passes.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
+    from flagmega.targets.nvidia.sm120.passes.fuse_gqa_decode import fuse_sm120_gqa_decode
 
     original = _attention_graph(rows, q=16, kv=2, d=64, rotary=32, probability_rounding=rounding)
     module = fuse_sm120_gqa_decode(original)
@@ -133,7 +133,7 @@ def test_generalized_gqa_fusion_respects_probability_rounding(rows, rounding):
 
 @pytest.mark.parametrize("rows", [1, 2])
 def test_gqa_fusion_preserves_rounding_with_nonlegacy_page_size(rows):
-    from flagmega.targets.nvidia.passes.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
+    from flagmega.targets.nvidia.sm120.passes.fuse_gqa_decode import fuse_sm120_gqa_decode
 
     original = _attention_graph(rows, block_size=128, probability_rounding="normalized")
     module = fuse_sm120_gqa_decode(original)
@@ -145,7 +145,7 @@ def test_gqa_fusion_preserves_rounding_with_nonlegacy_page_size(rows):
 def test_sm120_gqa_fusion_and_selection(rows):
     from flagmega.codegen.triton.candidates.core import TritonCandidateContext
     from flagmega.codegen.triton.candidates.attention.gqa_decode_attn import MULTIROW_CONFIGS, GqaDecodeCandidateProvider
-    from flagmega.targets.nvidia.passes.fuse_sm120_gqa_decode import fuse_sm120_gqa_decode
+    from flagmega.targets.nvidia.sm120.passes.fuse_gqa_decode import fuse_sm120_gqa_decode
 
     module = fuse_sm120_gqa_decode(_attention_graph(rows))
     fm.verify_module(module)

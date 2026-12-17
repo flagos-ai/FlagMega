@@ -68,7 +68,10 @@ from flagmega.codegen.source_package import (
     default_source_services,
     project_source_package,
 )
-from flagmega.codegen.triton.layout.amd_uniform_parameters import add_uniform_parameter_prologue, skipped_symbols
+from flagmega.codegen.triton.layout.platforms.amd.uniform_parameters import (
+    add_uniform_parameter_prologue,
+    skipped_symbols,
+)
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry, module_template_target
 from flagmega.ir import IRModule
 

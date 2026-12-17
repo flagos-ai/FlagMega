@@ -27,10 +27,10 @@ from flagmega.runtime.triton_kernels.ascend_small_block_proj import (
 {% if platform | default("") == "nvidia" %}
 {% set iq4_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | selectattr("iq4_xs_dp4a", "defined") | list %}
 {% if iq4_calls | rejectattr("iq4_xs_dp4a_v2", "defined") | rejectattr("iq4_schedule", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_iq4_xs_dp4a.py.jinja" %}
+{% include "kernels/_shared/ggml/_iq4_xs_dp4a.py.jinja" %}
 {% endif %}
 {% if iq4_calls | selectattr("iq4_xs_dp4a_v2", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_iq4_xs_dp4a_v2.py.jinja" %}
+{% include "kernels/_shared/ggml/_iq4_xs_dp4a_v2.py.jinja" %}
 {% endif %}
 {% endif %}
 {% set native_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | list %}
@@ -43,27 +43,27 @@ from flagmega.runtime.triton_kernels.ascend_small_block_proj import (
 {% endif %}
 {% if platform | default("") == "nvidia" %}
 {% if render_calls | default(()) | selectattr("q6_k_dp4a_prequantized", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q6_k_dp4a_q8.py.jinja" %}
+{% include "kernels/_shared/ggml/_q6_k_dp4a_q8.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q6_k_dp4a", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q6_k_dp4a.py.jinja" %}
+{% include "kernels/_shared/ggml/_q6_k_dp4a.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q5_k_dp4a", "defined") | list
       or render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list
       or render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list
       or render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q5_k_dp4a.py.jinja" %}
+{% include "kernels/_shared/ggml/_q5_k_dp4a.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q5_k_dp4a_v2", "defined") | list
       or render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list
       or render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q5_k_dp4a_v2.py.jinja" %}
+{% include "kernels/_shared/ggml/_q5_k_dp4a_v2.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q5_k_dp4a_v3", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q5_k_dp4a_v3.py.jinja" %}
+{% include "kernels/_shared/ggml/_q5_k_dp4a_v3.py.jinja" %}
 {% endif %}
 {% if render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | list %}
-{% include "kernels/quantized/block_fp8/_q5_k_dp4a_v4.py.jinja" %}
+{% include "kernels/_shared/ggml/_q5_k_dp4a_v4.py.jinja" %}
 {% endif %}
 {% endif %}
 {% if platform | default("") == "ascend" %}
@@ -88,7 +88,7 @@ from flagmega.runtime.triton_kernels.ggml_quantization import q8_1_quantize as _
 {% endif %}
 {% endfor %}
 {% if generic_iq4.required %}
-{% include "kernels/quantized/block_fp8/_iq4_xs_simt.py.jinja" %}
+{% include "kernels/_shared/ggml/_iq4_xs_simt.py.jinja" %}
 {% endif %}
 
 {% set q45_calls = render_calls | default(()) | selectattr("family", "equalto", "block_fp8") | selectattr("weight_encoding", "in", ("Q4_K", "Q5_K")) | list %}

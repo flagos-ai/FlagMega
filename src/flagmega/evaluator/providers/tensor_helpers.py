@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from flagmega.errors import EvaluationError
-from flagmega.ir.ops.math._quantized import decode_native_rows
+from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
 
 
@@ -89,7 +89,7 @@ def scaled_projection(value, weight, input_scale, projection_scale, *, block_n=1
     # Rank-2 scales are the historical nncase per-expert contract. Rank-3
     # scales are native FP8 inverse scales laid out as [expert, N-block, K-block].
     if projection_scale.ndim == 2:
-        from flagmega.ir.ops.math._block_scaled import block_scaled_linear
+        from flagmega.ir.formats.block_scaled import block_scaled_linear
         result = block_scaled_linear(value.unsqueeze(0), weight, projection_scale,
                                      block_n=block_n, block_k=block_k,
                                      # Projection rounding belongs to the stage's

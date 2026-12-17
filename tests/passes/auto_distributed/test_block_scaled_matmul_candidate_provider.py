@@ -5,7 +5,7 @@ from flagmega import ir as fm
 from flagmega.ir.distributed_type import scale_split_units
 from flagmega.passes.auto_distributed import DistributedCandidateContext
 from flagmega.passes.auto_distributed.providers import MatMulCandidateProvider
-from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
 
 from .helpers import packed_matmul_module
 

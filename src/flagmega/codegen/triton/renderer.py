@@ -104,7 +104,7 @@ def render_triton_package(
         **program_sources,
     }
     if readonly_layout_policy is not None:
-        from .layout.nvidia_readonly_layout import write_layout_manifest
+        from flagmega.codegen.triton.layout.platforms.nvidia.readonly_layout import write_layout_manifest
         write_layout_manifest(destination, package)
     if triton_trace is not None:
         trace = package["triton_trace"]

@@ -19,7 +19,7 @@ from flagmega.importer.qwen4_moe.config import Qwen4MoeConfig
 from flagmega.importer.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.importer.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import DType, load_module
-from flagmega.ir.ops.math._quantized import decode_native_rows
+from flagmega.ir.formats.quantized import decode_native_rows
 from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.runtime.states.paged_attention import create_paged_attention_state
 

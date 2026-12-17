@@ -3,7 +3,7 @@
 """Editable decoder construction; no model-specific behavior in codegen."""
 
 from flagmega.ir import DType, F, tensor_type
-from flagmega.ir.ops.math._quantized import block_elements
+from flagmega.ir.formats.quantized import block_elements
 
 
 def linear(value, weight, *, name=None, output_dtype=None):

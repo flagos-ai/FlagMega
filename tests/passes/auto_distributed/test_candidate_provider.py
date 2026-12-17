@@ -8,7 +8,7 @@ from flagmega.passes.auto_distributed.providers import (
     GdnRecurrentCandidateProvider,
     MatMulCandidateProvider,
 )
-from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
+from flagmega.targets.ftt.pyftt_split import PyFttDistributedSplitCandidateProvider
 
 from .helpers import packed_matmul_module
 

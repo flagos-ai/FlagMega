@@ -3,7 +3,7 @@
 """Common construction rules for portable catalog entries."""
 
 from flagmega.codegen.triton.implementation import TritonImplementation, TritonImplementationModel
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
+from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import align_shared_workspaces
 
 
 def _implementation(

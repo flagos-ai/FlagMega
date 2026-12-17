@@ -27,10 +27,10 @@ def test_hygiene_reports_new_source_even_in_legacy_mode(tmp_path, suffix):
 
 
 def test_frozen_wire_literals_allow_only_the_exact_schema(tmp_path):
-    from flagmega.abi.iq4_q8_launch_recipes import PERSISTENT_ROW_SCHEMA
+    from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import PERSISTENT_ROW_SCHEMA
     from flagmega.optimize.generalization_gate import scan_source_hygiene
 
-    source = tmp_path / "src/flagmega/abi/iq4_q8_launch_recipes.py"
+    source = tmp_path / "src/flagmega/abi/formats/iq4_xs_q8_1/launch_recipes.py"
     source.parent.mkdir(parents=True)
     source.write_text(f"SCHEMA = {PERSISTENT_ROW_SCHEMA!r}\n")
     assert scan_source_hygiene(tmp_path)["ok"]

@@ -7,6 +7,7 @@ from math import prod
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import local_tensor_type
+from flagmega.ir.formats.block_scaled import normalize_output_lanes
 from flagmega.ir.local_shard import max_chip_active_elements
 from flagmega.ir.model import SBP, DistributedType, tensor_type
 from flagmega.ir.ops.core import (
@@ -18,7 +19,6 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._block_scaled import normalize_output_lanes
 from flagmega.ir.ops.nn.moe._sparse_experts import (
     EXPERT_SCALE,
     ROUTER_IDS,

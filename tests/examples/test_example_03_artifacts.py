@@ -412,8 +412,8 @@ def test_generated_execution_and_offset_tables_are_coherent(
 
 
 def test_sm120_mtp_projection_uses_ordinary_warp_row_variant() -> None:
-    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import MULTIROW_VARIANT, VARIANT
+    from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import MULTIROW_VARIANT, VARIANT
 
     for rows, expected in ((1, VARIANT), (6, MULTIROW_VARIANT)):
         assert variant("iq4_q8_projection", 10240, 5120, "bfloat16", rows=rows) == expected
@@ -423,7 +423,7 @@ def test_sm120_mtp_projection_uses_ordinary_warp_row_variant() -> None:
 
 @pytest.mark.parametrize("rows", range(1, 7))
 def test_sm120_mtp_vocab_projection_selects_the_lm_head(rows):
-    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
+    from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
 
     expected = "lm_head_warp_row_v1" if rows == 1 else "lm_head_warp_row_m_v1"
     assert variant("iq4_q8_projection", 5120, 248320, "float32", rows=rows) == expected
@@ -434,7 +434,7 @@ def test_sm120_mtp_vocab_projection_selects_the_lm_head(rows):
 def test_sm120_draft_norm_candidates_are_scoped_to_ordinary_decode(ordinary):
     from flagmega.codegen.triton.candidates.core import TritonCandidateContext
     from flagmega.ir import IRBuilder, Placement, tensor_type
-    from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
+    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
 
     builder = IRBuilder(dialect="high_level", stage="imported", metadata=dict(
         scope="mtp-draft", mode="mtp-1" if ordinary else "prefill",
@@ -662,7 +662,7 @@ def test_gdn_g002_snapshot_resolves_relative_import(kernel_benchmarks, tmp_path)
 
 
 def test_lm_head_mtp_sampler_template_resolves(kernel_benchmarks, tmp_path) -> None:
-    module = import_module("bench_iq4_q8_lm_head_mtp_m6")
+    module = import_module("bench_iq4_xs_q8_1_lm_head_mtp_m6")
     sampler = module.greedy_jit(tmp_path, rows=6)
     assert Path(sampler.__file__).is_file()
     assert sampler.partials and sampler.finalize

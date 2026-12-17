@@ -4,7 +4,7 @@
 
 from dataclasses import replace
 
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
+from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import align_shared_workspaces
 from flagmega.ir import T, tensor_type
 
 

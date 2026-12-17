@@ -49,7 +49,7 @@ class SourcePackageServices:
     trace_plan: Callable
     plan_readonly_layout: Callable
     finish_layout_data: Callable
-    select_corex_readonly_layouts: Callable
+    select_iluvatar_readonly_layouts: Callable
 
 
 def default_source_services() -> SourcePackageServices:
@@ -153,10 +153,10 @@ def project_source_package(
                 call["partial_owner_index"] = "0"
 
     readonly_layout = None if nvidia_readonly_plan is None else dict(nvidia_readonly_plan.data["device_layout"])
-    if platform == "corex" and architecture == "bi_v150" and int(plan_launch["num_warps"]) == 16:
+    if platform == "iluvatar" and architecture == "bi_v150" and int(plan_launch["num_warps"]) == 16:
         services.attach_flat_sme_calls(encoded_calls, source_schedule)
         if specialize_readonly_layout:
-            readonly_layout = services.select_corex_readonly_layouts(module, wrappers)
+            readonly_layout = services.select_iluvatar_readonly_layouts(module, wrappers)
     amd_prefetch = services.add_next_invocation_qkv_prefetch(
         source_schedule["device_functions"] if source_schedule else (),
         encoded_calls,

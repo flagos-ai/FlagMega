@@ -12,18 +12,18 @@ from flagmega.codegen.triton.layout.physical_access import (
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, type_from_data
 from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit, scale_split_units
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 
 def interleaved(raw):
-    from flagmega.codegen.triton.renderers.quantized.iq4_streaming_renderer import SCHEMA
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.streaming import SCHEMA
 
     return {"schema": SCHEMA, **interleaved_projection_call(raw)}
 
 
 def interleaved_projection_call(raw):
     from flagmega.codegen.triton.renderers.common import _MAX_OWNER_LOCAL_ROWS, _buffer, _pointer, _static_shape
-    from flagmega.codegen.triton.renderers.quantized.quantized import (
+    from flagmega.codegen.triton.renderers.quantized.block_fp8.matmul import (
         _iq4_projection_alignment,
         _iq4_schedule_context,
     )

@@ -8,16 +8,16 @@ from functools import cache
 from math import prod
 
 from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
-from flagmega.ir.block_formats import (
-    get_block_format_trait,
-    iq4_schedule_supports_k,
-    q5_v4_geometry_supports_k,
-)
 from flagmega.ir.execution_mesh import (
     ExecutionMesh,
     effective_execution_mesh,
     node_execution_mesh,
     with_execution_mesh,
+)
+from flagmega.ir.formats.block_formats import (
+    get_block_format_trait,
+    iq4_schedule_supports_k,
+    q5_v4_geometry_supports_k,
 )
 from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.graph_walk import function_nodes

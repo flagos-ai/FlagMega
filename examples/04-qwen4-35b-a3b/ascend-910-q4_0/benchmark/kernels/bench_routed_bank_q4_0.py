@@ -23,7 +23,7 @@ from time import perf_counter
 
 from flagmega import ir
 from flagmega.ir.ops.core import construction_scope
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 
 PRIMARY = (256, 512, 2048, 8), (256, 2048, 512, 8)

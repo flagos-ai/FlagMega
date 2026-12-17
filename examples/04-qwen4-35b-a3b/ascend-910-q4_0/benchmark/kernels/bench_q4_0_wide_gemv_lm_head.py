@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Compile, verify, and profile the batch-one Q4_0 output projection."""
 
 import argparse
@@ -23,7 +25,7 @@ import torch
 import torch_npu
 
 from flagmega import ir
-from flagmega.ir.ops.math._quantized import native_linear
+from flagmega.ir.formats.quantized import native_linear
 from flagmega.runtime import load
 
 N, K = 248320, 2048

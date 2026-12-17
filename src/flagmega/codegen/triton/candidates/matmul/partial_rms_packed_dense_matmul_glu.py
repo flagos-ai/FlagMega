@@ -6,7 +6,7 @@ from math import copysign
 
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import composition_nodes
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.dense_projection import (
     supports_rms_partial_placement,
 )
 from flagmega.ir.distributed_inference import tensor_of

@@ -11,6 +11,11 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import equivalent_dim, try_div_exactly
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
 from flagmega.ir.distributed_type import SBP, SBPPartial, scale_split_units
+from flagmega.ir.formats.block_scaled import (
+    normalize_block_scaled_precision,
+    normalize_output_lanes,
+    verify_block_scaled_precision_inputs,
+)
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -19,11 +24,6 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
     tensor_nbytes,
-)
-from flagmega.ir.ops.math._block_scaled import (
-    normalize_block_scaled_precision,
-    normalize_output_lanes,
-    verify_block_scaled_precision_inputs,
 )
 from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
 from flagmega.ir.type_pattern import has_rank, is_tensor

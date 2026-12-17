@@ -26,7 +26,7 @@ from bench_fused_norm_q8_prepare import (
 )
 from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
 from flagmega.runtime.triton_kernels.norm_q8_sm120 import add_norm_stats_sm120_fast, add_rms_norm_q8_sm120, norm_apply_q8_sm120, norm_apply_sm120_fast, norm_stats_sm120_fast
-from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import norm_geometry
+from flagmega.codegen.triton.candidates.norm.platforms.nvidia.sm120.norm_q8 import norm_geometry
 
 BOUNDARY = (
     "64-layer + final_norm multi-row T={rows} residual-add + RMSNorm + Q8_1 quantization total "

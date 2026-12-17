@@ -221,7 +221,7 @@ def capture_bindings(artifact, inputs, widths):
 
 def reference(weights, streams, residual=None):
     import torch
-    from flagmega.ir.ops.math._quantized import decode_native_rows
+    from flagmega.ir.formats.quantized import decode_native_rows
 
     updated = streams if residual is None else streams + residual
     grouped = updated.reshape(1, COUNT, WIDTH)

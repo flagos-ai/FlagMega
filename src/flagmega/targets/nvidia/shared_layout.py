@@ -9,10 +9,12 @@ can be rebound at any legal SAT offset, so an index XOR cannot substitute
 for this physical storage invariant.
 """
 
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import NVMMA_SHARED_ALIGNMENT_BYTES as NVMMA_SHARED_ALIGNMENT_BYTES
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import (
+    NVMMA_SHARED_ALIGNMENT_BYTES as NVMMA_SHARED_ALIGNMENT_BYTES,
+)
+from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import (
     align_shared_workspaces as align_shared_workspaces,
 )
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import (
+from flagmega.dialects.hardware.nvidia.sm90.ops.shared_layout import (
     verify_shared_workspaces as verify_shared_workspaces,
 )

@@ -219,7 +219,7 @@ def check_artifact(artifact, shapes):
     import torch
     import torch_npu  # noqa: F401
 
-    from flagmega.ir.ops.math._quantized import decode_native_rows
+    from flagmega.ir.formats.quantized import decode_native_rows
     from flagmega.runtime import load
 
     torch.npu.set_device(DEVICE)
@@ -459,7 +459,7 @@ def sweep_worker(evidence):
     import triton.language as tl
 
     from flagmega.runtime.triton_kernels.ascend_vocab_gemv import inline_f16_q4_0_gemv, reduce_inline_f16_q4_0_gemv
-    from flagmega.ir.ops.math._quantized import decode_native_rows
+    from flagmega.ir.formats.quantized import decode_native_rows
 
     @triton.jit
     def wide_f16_sweep(x, w, y, K: tl.constexpr, N: tl.constexpr, TILE: tl.constexpr,

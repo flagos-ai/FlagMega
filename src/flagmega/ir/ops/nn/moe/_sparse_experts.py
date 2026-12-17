@@ -14,10 +14,10 @@ from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.distributed_type import BlockCyclicSplit, SBPSplit, scale_split_units
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.model import SBP, DistributedType, tensor_type
 from flagmega.ir.ops.core import get_evaluation_helper
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import TypePattern, has_rank, is_tensor

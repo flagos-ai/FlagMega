@@ -9,7 +9,7 @@ from pathlib import Path
 
 from flagmega.errors import ImporterError
 from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
-from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
+from flagmega.ir.formats.quantized import BLOCK_BYTES, block_elements
 
 HOST_STAGING_DIMENSIONS = ("vocab_size", "eos_token_id", "ngram_size", "ngram_heads", "heads_per_ngram")
 HOST_STAGING_INDEX_FIELDS = ("rows_parameter_index", "history_parameter_index", "next_history_output_index")

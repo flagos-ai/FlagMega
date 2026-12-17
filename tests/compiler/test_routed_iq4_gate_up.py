@@ -161,7 +161,7 @@ def test_routed_gate_up_fp32_q8_1_codes():
     import triton.language as tl
 
     from flagmega.runtime.triton_kernels.routed_bank_gate_up import _quantize_q8_1
-    from flagmega.ir.ops.math._block_scaled import _ggml_q8_1_quantize
+    from flagmega.ir.formats.block_scaled import _ggml_q8_1_quantize
 
     @triton.jit
     def quantize(source, codes, scales):
@@ -196,7 +196,7 @@ def _simt_iq4_projection(tmp_path):
 
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
-    template = TritonTemplateRegistry().environment.get_template("kernels/quantized/block_fp8/_iq4_xs_simt.py.jinja")
+    template = TritonTemplateRegistry().environment.get_template("kernels/_shared/ggml/_iq4_xs_simt.py.jinja")
     source = template.render(tn=16, gated_iq4=False)
     path = tmp_path / "simt_iq4_projection.py"
     path.write_text(
@@ -234,8 +234,8 @@ def test_routed_gate_up_gpu_matches_iq4_reference(k, offset, variant, tmp_path):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.runtime.triton_kernels.routed_bank_gate_up import routed_gate_up_v2, routed_gate_up_v3, routed_gate_up_v4
-    from flagmega.ir.ops.math._block_scaled import ggml_q8_1_dequantize
-    from flagmega.ir.ops.math._quantized import decode_native_rows
+    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize
+    from flagmega.ir.formats.quantized import decode_native_rows
 
     rng = torch.Generator().manual_seed(621)
     n, routes = 512, 8

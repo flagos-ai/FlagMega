@@ -15,7 +15,7 @@ from flagmega.compiler import Compiler
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.runtime import load
 from flagmega.targets import NvidiaSm90Target
-from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
+from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
 
 # Unmodified vLLM 0.31.0 SM90 tf32_hc_prenorm_gemm + mhc_pre_tilelang,
 # H64/HC4/split1/20 Sinkhorn sweeps; deterministic integer/power-of-two inputs.

@@ -91,7 +91,7 @@ def _configure_gdn(implementation, node, context):
 
 
 def _gdn_applicable(node, context, implementation):
-    from . import gdn_sm120
+    from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as gdn_sm120
     if implementation.variant in gdn_sm120.VARIANTS:
         return gdn_sm120.applicable(node, context, implementation.variant)
 

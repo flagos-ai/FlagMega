@@ -45,7 +45,7 @@ _register_default_tir_backend(_load_tir_backend_services)
 
 
 def _bootstrap_builtin_launch_recipes() -> None:
-    from flagmega.abi.iq4_q8_launch_recipes import register_iq4_q8_launch_recipes
+    from flagmega.abi.formats.iq4_xs_q8_1.launch_recipes import register_iq4_q8_launch_recipes
 
     register_iq4_q8_launch_recipes()
 
@@ -57,7 +57,7 @@ _register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 def _bootstrap_builtin_dialect_ops() -> None:
     from flagmega.dialects import register_builtin_dialect_ops
-    from flagmega.dialects.nvidia_sm90.ops.quantization import sm90_bf16_quantize
+    from flagmega.dialects.hardware.nvidia.sm90.ops.quantization import sm90_bf16_quantize
     from flagmega.ir.ops.core import register_evaluation_helper
 
     register_builtin_dialect_ops()

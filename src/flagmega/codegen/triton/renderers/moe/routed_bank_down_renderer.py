@@ -4,7 +4,7 @@
 
 from math import prod
 
-from flagmega.abi.routed_q4_layout import routed_planar_tile_n
+from flagmega.abi.formats.q4_0.routed_layout import routed_planar_tile_n
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 

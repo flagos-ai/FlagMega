@@ -49,7 +49,7 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
     attrs = raw.get("semantic_attrs", {})
     kernel = int(attrs["conv_kernel_size"])
     if raw["variant"] == "sm120_conv_l2":
-        from flagmega.codegen.triton.candidates.recurrent import gdn_sm120 as contract
+        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as contract
         weight_shape = _static_shape(weight["abi"], "logical_shape")
         weight_spec = next((spec for spec in contract.CONV_WEIGHTS if spec[1] == weight_shape), None)
         if kernel != 4 or weight_spec is None:
@@ -118,7 +118,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
     result = _buffer(raw, "outputs", "result_0")
     if raw["variant"] == "sm120_v4_split":
         scratch = _buffer(raw, "workspaces", "core_scratch")
-        from flagmega.codegen.triton.candidates.recurrent import gdn_sm120 as contract
+        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as contract
         from flagmega.ir import DType
         views = {name: (_buffer(raw, "inputs", name), spec)
                  for name, spec in contract.RECURRENT_INPUTS.items()}
@@ -547,7 +547,7 @@ def _gdn_fused_q8_call(raw):
         native_geometry_supported,
         workspaces_for,
     )
-    from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import BF16_F32, geometry_from_shapes
+    from flagmega.dialects.quantized.iq4_xs_q8_1.ops.gdn_fused_q8 import BF16_F32, geometry_from_shapes
     from flagmega.errors import IRSchemaError
 
     def shape(binding):

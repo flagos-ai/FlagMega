@@ -99,7 +99,7 @@ def materialize_kernel_definitions(module: IRModule, *, module_kind: str = _LEGA
 
 def _native_formal_alignment(node, name):
     """Declared scalar access requirements propagate through caller aliases."""
-    from flagmega.abi.iq4_q8_contract import OPS, selected_parameter_alignments
+    from flagmega.abi.formats.iq4_xs_q8_1.contract import OPS, selected_parameter_alignments
     from flagmega.ir.ops.nn.moe.fp32_router_logits import INPUT_ALIGNMENT, Fp32RouterLogits
     op=node.attrs.get("semantic_op")
     if op == "nn.dual_rms_norm_q8_prepare":
@@ -166,7 +166,7 @@ def _kernel_definition(
             parameter_effects, node.inputs, strict=True
         )
     )
-    from flagmega.abi.iq4_q8_contract import OPS as Q8_OPS
+    from flagmega.abi.formats.iq4_xs_q8_1.contract import OPS as Q8_OPS
     if definition.op_name in Q8_OPS:
         # Keep placeholder pointer identity in the formal ABI without READ effects.
         roles = tuple(PrimParameterRole.INPUT if name.endswith("_scale") else role

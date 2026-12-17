@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega.runtime import graph_trace, host_staging
-from flagmega.runtime.nvidia_launch import compilation_options
+from flagmega.runtime.hal.nvidia.launch import compilation_options
 
 
 def test_ascend_launch_options_omit_ptx_options():

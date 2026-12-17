@@ -22,7 +22,7 @@ _PROBE_MODULE = 'tests.codegen.triton.distribution.test_context_handle_abi'
 def _compile_context(package_path, memory, communication, mode_token):
     import torch
     from flagmega.runtime.module import _torch_dtype
-    from flagmega.runtime.nvidia_launch import compilation_options
+    from flagmega.runtime.hal.nvidia.launch import compilation_options
     from flagmega.runtime.prepared import ResourceContract
 
     path = Path(package_path)

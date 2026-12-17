@@ -29,7 +29,7 @@ from flagmega.ir.distributed_inference import (
     broadcast_type,
     tensor_of,
 )
-from flagmega.ir.ops.math._quantized import matrix_width
+from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.partial_materialization import can_materialize_packed_qkv
 from flagmega.passes.auto_distributed._providers_core import (
     _candidate_id as _candidate_id,

@@ -5,7 +5,7 @@
 from dataclasses import replace
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import (
+from flagmega.dialects.quantized.iq4_xs_q8_1.ops.gdn_fused_q8 import (
     GdnGeometry,
     geometry_from_types,
     native_geometry_supported,

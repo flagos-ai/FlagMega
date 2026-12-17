@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Regression coverage for independent format, launch, and transport dimensions."""
 
 from pathlib import Path
@@ -27,7 +29,7 @@ def test_block_format_traits(encoding, k, size, alignment):
 ])
 def test_gdn_slice_planner(profile, heads, slices):
     from flagmega.codegen.triton.families.adaptive_gdn_recurrent import adaptive_gdn_recurrent_family
-    from flagmega.targets.topology import resolve_device_topology
+    from flagmega.targets.core.topology import resolve_device_topology
 
     plan = adaptive_gdn_recurrent_family(resolve_device_topology(profile), heads, 128)
     assert plan.value_slices == slices

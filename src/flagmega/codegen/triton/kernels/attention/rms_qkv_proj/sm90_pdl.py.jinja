@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-{% import "entrypoints/_pdl.py.jinja" as pdl %}
+{% import "entrypoints/platforms/nvidia/_pdl.py.jinja" as pdl %}
 
 {% macro tile_pointers(call, tile, indent) %}
 {{ indent }}row = {{ tile }} * TILE_N

@@ -8,6 +8,7 @@ import hashlib
 from collections.abc import Mapping
 from pathlib import Path
 
+from flagmega.abi.formats.q8_0.schedule import verify_q8_schedule
 from flagmega.abi.launch_attestation import (
     DIGEST_FIELD,
     SECTION_KIND,
@@ -20,7 +21,6 @@ from flagmega.abi.native_program_validation import verify_native_programs
 from flagmega.abi.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
 from flagmega.abi.package_plan import plain_package_value
 from flagmega.abi.program_validation import verify_launch_resources, verify_triton_programs
-from flagmega.abi.q8_schedule import verify_q8_schedule
 from flagmega.abi.readonly_layout import validate_layout_section
 from flagmega.artifacts.host_staging import (
     HOST_STAGING_SOURCE_KIND,

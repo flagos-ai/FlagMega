@@ -40,7 +40,7 @@ def test_ascend_contiguous_recurrence_has_affine_state_and_no_core_workspace(tmp
 
 def test_ascend_checked_compile_options_validate_pipeline_depth():
     from flagmega.errors import ArtifactError
-    from flagmega.runtime.hal.ascend import verify_ascend_compile_options
+    from flagmega.runtime.hal.ascend.hal import verify_ascend_compile_options
 
     declared = {"num_stages": 2}
     verify_ascend_compile_options(declared, {"num_stages": 2})

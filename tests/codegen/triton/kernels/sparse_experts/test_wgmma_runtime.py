@@ -11,7 +11,7 @@ import torch
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.ir.ops.math._ue8m0_quantization import ue8m0_quantize
+from flagmega.ir.formats.ue8m0 import ue8m0_quantize
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
 from flagmega.runtime import load
@@ -68,8 +68,8 @@ def test_wgmma_candidate_requires_its_block_quantization_contract(family, mode, 
 
 
 def test_expert_wgmma_requires_hopper_mma_capability():
-    from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target
-    from flagmega.targets.nvidia_sm120 import NvidiaSm120Target
+    from flagmega.targets.iluvatar.bi_v150.target import IluvatarBiV150Target
+    from flagmega.targets.nvidia.sm120.target import NvidiaSm120Target
 
     for family in ("sparse_experts_gate_up", "partitioned_sparse_experts_down"):
         identity = f"tir.{family}.wgmma"

@@ -8,6 +8,8 @@ from math import prod
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, tensor_of
 from flagmega.ir.distributed_type import SBP, SBPBroadCast, SBPSplit, scale_split_units
+from flagmega.ir.formats.block_scaled import normalize_output_lanes
+from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.model import DistributedType, DType, TupleType, VectorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -19,8 +21,6 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.math._block_scaled import normalize_output_lanes
-from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.type_pattern import has_rank, is_tensor
 
 

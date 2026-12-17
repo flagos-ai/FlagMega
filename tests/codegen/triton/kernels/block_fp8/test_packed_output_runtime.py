@@ -10,7 +10,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.ops.math._block_scaled import block_scaled_linear
+from flagmega.ir.formats.block_scaled import block_scaled_linear
 from flagmega.options import CompileOptions, parse_placement
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule

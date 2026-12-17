@@ -92,7 +92,7 @@ def test_retired_module_paths_are_rejected(module_name):
 
 def test_no_legacy_module_relocation_system_or_meta_path_hooks():
     assert not (SOURCE / "_module_relocations.py").exists()
-    assert not (SOURCE / "dialects/quantized_hw/ops/_legacy_norm_q8_contract.py").exists()
+    assert not (SOURCE / "dialects/quantized/iq4_xs_q8_1/ops/_legacy_norm_q8_contract.py").exists()
     assert all(not type(finder).__module__.startswith("flagmega") for finder in sys.meta_path)
 
 
@@ -149,7 +149,7 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
 
 
 def test_iq4_streaming_registers_its_encoders():
-    from flagmega.codegen.triton.renderers.quantized import iq4_streaming_renderer as streaming
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import streaming as streaming
     from flagmega.codegen.triton.renderers.common import _FAMILY_ENCODERS, _LOCAL_FAMILY_ENCODERS
 
     from flagmega.codegen.triton.renderers.matmul.interleaved_projection_renderer import interleaved
@@ -168,7 +168,7 @@ def test_iq4_streaming_registers_its_encoders():
 
 
 def test_iq4_streaming_default_encoding(monkeypatch):
-    from flagmega.codegen.triton.renderers.quantized import iq4_streaming_renderer as streaming
+    from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import streaming as streaming
     from flagmega.codegen.triton.renderers.matmul import interleaved_projection_renderer
 
     raw = {
@@ -458,9 +458,9 @@ def test_op_categorized_directory_taxonomy():
         set("""__init__.py backend.py cost_model.py implementation.py kernel_call_renderers.py lowering.py
         module.py.jinja programs.py.jinja
         registry.py renderer.py selection.py templates.py tir_package.py""".split()),
-        allowed_dirs=set("candidates catalogs descriptors entrypoints families formats kernels layout microkernels programs renderers".split()),
+        allowed_dirs=set("assets candidates catalogs descriptors entrypoints families formats kernels layout microkernels programs renderers".split()),
     )
-    assert len(dirs) == 11
+    assert len(dirs) == 12
     assert not _has_live_files(SOURCE / "codegen/triton/abi")
 
     triton_kernels = f"{triton}/kernels"
@@ -478,23 +478,24 @@ def test_op_categorized_directory_taxonomy():
                     families[family] = category
     assert families == KERNEL_FAMILY_CATEGORIES
 
-    categorized(f"{triton}/renderers", {"__init__.py", "common.py"})
-    categorized(f"{triton}/candidates", {"__init__.py", "core.py", "nvidia_decode.py", "workspaces.py"})
+    triton_categories = OP_CATEGORY_SET | {"platforms"}
+    categorized(f"{triton}/renderers", {"__init__.py", "common.py"}, allowed_dirs=triton_categories)
+    categorized(f"{triton}/candidates", {"__init__.py", "core.py", "workspaces.py"}, allowed_dirs=triton_categories)
     catalog_dirs = categorized(f"{triton}/catalogs", {
         "__init__.py", "core.py", "portable.py", "specification.py",
-        "ascend_model.py", "corex_model.py", "nvidia_models.py", "sm120_model.py",
-    })
+    }, allowed_dirs=triton_categories)
     assert catalog_dirs == {
         "attention", "distributed", "elementwise", "embedding", "matmul", "moe",
-        "norm", "quantized", "recurrent", "residual", "sampling", "tensor",
+        "norm", "quantized", "recurrent", "residual", "sampling", "tensor", "platforms",
     }
     for module in (SOURCE / triton / "catalogs").rglob("*.py"):
         assert len(module.read_text().splitlines()) < 400, module
-    categorized(f"{triton}/microkernels", {"__init__.py", "core.py", "materialization.py", "selection.py"})
+    categorized(f"{triton}/microkernels", {"__init__.py", "core.py", "materialization.py", "selection.py"},
+                allowed_dirs=triton_categories)
     categorized("ir/ops/nn", {"__init__.py"})
     assert not _has_live_files(SOURCE / "ir/ops/ftt")
     assert not _has_live_files(SOURCE / "rules/ftt")
-    assert contents("dialects") == ({"ftt", "models", "nvidia_sm90", "quantized_hw"}, {"__init__.py"})
+    assert contents("dialects") == ({"ftt", "models", "hardware", "quantized"}, {"__init__.py"})
     dialect_ops = {
         "ftt": """
             _matmul_promotion _paged_attention_split add_norm_stats gather_reduce_add_norm_apply
@@ -506,34 +507,39 @@ def test_op_categorized_directory_taxonomy():
             vectorized_cast vectorized_rope
         """,
         "models": "packed_qwen3_paged_attention qwen3_paged_attention qwen4_hc_pre",
-        "nvidia_sm90": "dense_projection quantization shared_layout sm90_pdl_backend sm90_pdl_frontend",
-        "quantized_hw": """
-            add_rms_norm_q8_prepare dual_rms_norm_q8_prepare gdn_fused_q8
-            gdn_programs iq4_q8_common iq4_xs_q8_1_glu
-            iq4_xs_q8_1_interleaved_projection iq4_xs_q8_1_matmul norm_apply_q8_prepare nvfp4
-            norm_q8_symbols norm_q8_types nvfp4_layout nvfp4_packing q6_k_q8_1_prepare q8_1_prepare
+        "hardware/nvidia/sm90": "dense_projection quantization shared_layout pdl_backend pdl_frontend",
+        "hardware/nvidia/sm120": "gdn_programs norm_q8_symbols",
+        "quantized/iq4_xs_q8_1": """
+            add_rms_norm_q8_prepare common dual_rms_norm_q8_prepare gdn_fused_q8 glu
+            interleaved_projection matmul norm_apply_q8_prepare norm_q8_types q8_1_prepare
         """,
+        "quantized/q6_k_q8_1": "prepare",
+        "quantized/nvfp4": "layout ops packing",
     }
     for dialect, modules in dialect_ops.items():
         assert contents(f"dialects/{dialect}/ops") == (set(), {"__init__.py", *(f"{name}.py" for name in modules.split())})
     dirs, files = contents("targets/nvidia")
-    assert dirs == {"passes"}
+    assert dirs == {"sm89", "sm90", "sm120"}
     assert files == {
         "__init__.py", "capability.py", "launch.py", "machine.py", "memory.py",
-        "distributed_providers.py", "package.py", "shared_layout.py", "sm120_decode_policy.py", "sm90_pdl_policy.py", "verifier.py", "workspaces.py",
+        "distributed_providers.py", "package.py", "shared_layout.py", "verifier.py", "workspaces.py",
     }
     assert not _has_live_files(SOURCE / "targets/nvidia/ops")
-    assert contents("targets/nvidia/passes") == (set(), {
-        "__init__.py", "form_sm90_pdl_frontend.py", "form_sm90_pdl_backend.py",
-        "fuse_sm120_gdn_q8.py", "fuse_sm120_gqa_decode.py", "fuse_sm120_norm_q8.py",
-        "insert_iq4_q8_preparation.py", "lower_sm120_nvfp4.py",
-        "sm90_distributed_fusion.py", "split_k_dense_glu.py",
+    assert contents("targets/nvidia/sm89") == (set(), {"__init__.py", "target.py"})
+    assert contents("targets/nvidia/sm90") == ({"passes"}, {"__init__.py", "target.py", "pdl_policy.py"})
+    assert contents("targets/nvidia/sm120") == ({"passes"}, {"__init__.py", "target.py", "decode_policy.py"})
+    assert contents("targets/nvidia/sm90/passes") == (set(), {
+        "__init__.py", "form_pdl_frontend.py", "form_pdl_backend.py", "fuse_distributed.py", "split_k_dense_glu.py",
+    })
+    assert contents("targets/nvidia/sm120/passes") == (set(), {
+        "__init__.py", "fuse_gdn_q8.py", "fuse_gqa_decode.py", "fuse_norm_q8.py",
+        "insert_iq4_xs_q8_1_preparation.py", "lower_nvfp4.py",
     })
     categorized("passes/graph", {"__init__.py"})
     _, files = contents("passes")
     assert not {name for name in files if name.startswith(("form_", "fuse_", "routed_bank_"))}
     assert files.isdisjoint({
-        "gated_delta_net.py", "insert_iq4_q8_preparation.py", "interleaved_projection.py",
+        "gated_delta_net.py", "insert_iq4_xs_q8_1_preparation.py", "interleaved_projection.py",
         "norm_stats.py", "packed_qkv_combine.py", "lower_sm120_nvfp4.py",
     })
 

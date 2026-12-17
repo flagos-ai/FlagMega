@@ -9,20 +9,20 @@ import pytest
 from flagmega import ir
 from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import RmsQkvProjCandidateProvider
+from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_frontend import RmsQkvProjCandidateProvider
 from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.targets.nvidia.sm90_pdl_policy import supports_sm90_pdl_ordinary_decode
+from flagmega.targets.nvidia.sm90.pdl_policy import supports_sm90_pdl_ordinary_decode
 from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 from flagmega.runtime.states.paged_attention import create_paged_attention_state
-from flagmega.dialects.nvidia_sm90.ops.sm90_pdl_frontend import RmsQkvProj, RopeKvCacheGqaDecode
-from flagmega.targets.nvidia.passes.form_sm90_pdl_frontend import form_sm90_pdl_frontend
+from flagmega.dialects.hardware.nvidia.sm90.ops.pdl_frontend import RmsQkvProj, RopeKvCacheGqaDecode
+from flagmega.targets.nvidia.sm90.passes.form_pdl_frontend import form_sm90_pdl_frontend
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral.decompose_rms_norm import decompose_rms_norm_rule
-from flagmega.runtime.nvidia_launch import compilation_options
+from flagmega.runtime.hal.nvidia.launch import compilation_options
 from flagmega.runtime.prepared import ResourceContract
 from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
-from flagmega.targets.nvidia_sm90 import NvidiaSm90Target
+from flagmega.targets.nvidia.sm90.target import NvidiaSm90Target
 
 
 def test_pdl_capability_round_trip():
@@ -421,7 +421,7 @@ def test_gqa_renderer_rejects_invalid_chunk_parameters(monkeypatch, parameters):
 
 
 def _render_gqa_call(monkeypatch, parameters):
-    from flagmega.codegen.triton.renderers.attention import sm90_pdl_frontend
+    from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90 import pdl_frontend as sm90_pdl_frontend
 
     monkeypatch.setattr(sm90_pdl_frontend, "_parameter", lambda *_: {})
     monkeypatch.setattr(sm90_pdl_frontend, "_buffer", lambda *args: args[-1])
@@ -736,7 +736,7 @@ def test_program_0_embedding_store_policy(launch_pdl):
 
 @pytest.mark.parametrize("sm_count", (37, 78))
 def test_rope_gqa_candidate_preserves_target_sm_count(sm_count):
-    from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import RopeKvCacheGqaDecodeCandidateProvider
+    from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_frontend import RopeKvCacheGqaDecodeCandidateProvider
 
     module, _ = _frontend()
     module = form_sm90_pdl_frontend(module)
@@ -1234,7 +1234,7 @@ def test_sm90_pdl_attention_decode_defaults():
 
 @pytest.mark.parametrize("strict", (False, True))
 def test_single_round_qkv_respects_fp_contract(monkeypatch, strict):
-    from flagmega.codegen.triton.renderers.attention import sm90_pdl_frontend as frontend
+    from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90 import pdl_frontend as frontend
 
     module, _ = _frontend()
     module = form_sm90_pdl_frontend(module)
