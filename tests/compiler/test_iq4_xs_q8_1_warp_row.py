@@ -204,7 +204,7 @@ def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
 
 @pytest.mark.parametrize("rows", [1, 4])
 def test_large_warp_row_weight_offsets(rows):
-    from flagmega.runtime.triton_kernels import iq4_q8_warp_row as kernels
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import warp_row as kernels
     from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import warp_row as warp
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 

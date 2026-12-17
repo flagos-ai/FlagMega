@@ -107,7 +107,7 @@ def run(args):
         ))
     else:
         files.extend(str(repo / name) for name in (
-            "src/flagmega/runtime/triton_kernels/gdn_sm120_kernels.py",
+            "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py",
             "tests/codegen/triton/candidates/test_gdn_fused_2launch_q8.py",
         ))
     files.extend(map(str, (suite / "suite.json", args.runs_json, args.detail_json, result_path)))

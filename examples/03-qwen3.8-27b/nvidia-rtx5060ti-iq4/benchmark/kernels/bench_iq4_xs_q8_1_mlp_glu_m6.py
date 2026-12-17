@@ -21,7 +21,7 @@ from bench_iq4_xs_q8_1_mlp_glu import (
     dp4a_single_row, environment, kernel_stats, packed_weight, q8_prepare, swiglu,
     time_graph, unpack_iq4, unpack_q8, write_json,
 )
-from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import iq4_q8_glu_wpr, iq4_q8_glu_wpr_m, q8_prepare_w8
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import iq4_q8_glu_wpr, iq4_q8_glu_wpr_m, q8_prepare_w8
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.glu_wpr import GLU_CONFIG, GLU_MULTIROW_CONFIG
 
 BOUNDARY = (

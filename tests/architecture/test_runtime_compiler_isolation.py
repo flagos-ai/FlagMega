@@ -121,7 +121,7 @@ if sys.argv[3] == "cpp":
     assert library.argument_count == len(runtime.runtime_binding["signature"])
 elif sys.argv[2] == "True":
     assert runtime._kernel_launch_specs()
-    assert any(name.startswith("flagmega.runtime.triton_kernels.") for name in sys.modules)
+    assert any(name.startswith("flagmega.runtime.backends.triton.kernels.") for name in sys.modules)
 else:
     assert len(runtime.prepare_arguments) == 1
 try:

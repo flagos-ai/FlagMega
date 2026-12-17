@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 import torch
-from flagmega.runtime.triton_kernels import iq4_q8_mlp_down_kernels as kernels
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import mlp_down as kernels
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.mlp_down import prepare_geometry, projection_geometry
 
 N, K, LAYERS, SLOTS = 5120, 17408, 64, 4

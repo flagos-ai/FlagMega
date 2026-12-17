@@ -22,8 +22,8 @@ from bench_gdn_layer_core import (
     BOUNDARY, CHANNELS, DIM, EPS, HEADS, LAYERS,
     SotaInputs, audit_ptx, command_output, graph_kernel_count, numerical_gate, write_json,
 )
-from flagmega.runtime.triton_kernels.gdn_sm120_kernels import _ab_gates, _gdn_conv_l2_kernel, _gdn_prep_fused_q8_kernel, _gdn_rms_silu_out_kernel, _gdn_state_core_kernel, _gdn_state_core_q8_kernel, _normalize_qk
-from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _ab_gates, _gdn_conv_l2_kernel, _gdn_prep_fused_q8_kernel, _gdn_rms_silu_out_kernel, _gdn_state_core_kernel, _gdn_state_core_q8_kernel, _normalize_qk
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import q8_prepare_w8
 from flagmega.runtime.states.gdn import GatedDeltaNetState
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
@@ -38,10 +38,10 @@ FILES = (
     "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/benchmark/kernels/bench_gdn_layer_core.py",
     "examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/benchmark/kernels/bench_gdn_fused_2launch_q8.py",
     "src/flagmega/targets/core/execution_programs.py",
-    "src/flagmega/runtime/triton_kernels/gdn_sm120_kernels.py",
+    "src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py",
     "src/flagmega/codegen/triton/candidates/recurrent/gdn_fused_q8.py",
     "src/flagmega/codegen/triton/kernel_call_renderers.py",
-    "src/flagmega/codegen/triton/kernels/recurrent/gdn_fused_q8/sm120_2launch_q8.py.jinja",
+    "src/flagmega/codegen/triton/kernels/recurrent/gdn_fused_q8/platforms/nvidia/sm120/two_launch_q8.py.jinja",
     "src/flagmega/codegen/triton/programs/structured_programs.py",
     "src/flagmega/ir/functional.py",
     "src/flagmega/ir/ops/nn/__init__.py",

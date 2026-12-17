@@ -93,10 +93,14 @@ def test_r047_explicit_split_render_and_validation():
 
 
 def _prior_source_sha256(source):
-    for module in ("iq4_q8_kernels", "iq4_q8_batch_reduce", "iq4_q8_persistent_reduce"):
-        relocated = f"from flagmega.runtime.triton_kernels.{module} import "
+    for module, prior_module in (
+        ("common", "iq4_q8_kernels"),
+        ("batch_reduce", "iq4_q8_batch_reduce"),
+        ("persistent_reduce", "iq4_q8_persistent_reduce"),
+    ):
+        relocated = f"from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.{module} import "
         assert source.count(relocated) == 1
-        source = source.replace(relocated, f"from flagmega.codegen.triton.{module} import ", 1)
+        source = source.replace(relocated, f"from flagmega.codegen.triton.{prior_module} import ", 1)
     return hashlib.sha256(source.encode()).hexdigest()
 
 

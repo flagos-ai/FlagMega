@@ -24,7 +24,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 
 from bench_gdn_layer_core import graph_kernel_count
 from bench_gqa_decode_attn import loop_barriers, time_replays
-from flagmega.runtime.triton_kernels.gqa_decode_attn_sm120 import DEFAULT_CONFIG, MULTIROW_DEFAULT_CONFIGS, MultiRowDecodeConfig, launch_decode_layer, launch_decode_layer_m
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gqa_decode import DEFAULT_CONFIG, MULTIROW_DEFAULT_CONFIGS, MultiRowDecodeConfig, launch_decode_layer, launch_decode_layer_m
 from flagmega.ir import tensor_type
 from flagmega.runtime.states.paged_attention import PagedAttentionState
 from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig

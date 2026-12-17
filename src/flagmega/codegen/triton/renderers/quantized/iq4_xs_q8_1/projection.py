@@ -46,7 +46,7 @@ def implementation_parameters(family):
                 ptx_options="--minnctapersm=1")
 
 VARIANT = "q8_r003_v2"
-JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_kernels"
+JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common"
 JIT_SOURCE_SHA256 = "5f9dd5a6370273f62d8b4906754b252f634d7e63083912e89ba455d4931885eb"
 
 

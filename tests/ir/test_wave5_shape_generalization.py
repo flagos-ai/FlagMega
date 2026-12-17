@@ -98,7 +98,7 @@ def test_sm120_router_large_weight_rows_use_64_bit_offsets():
     from triton.backends.compiler import GPUTarget
     from triton.compiler import ASTSource
 
-    from flagmega.runtime.triton_kernels.fp32_router_logits_nvidia import router_row_k256
+    from flagmega.runtime.backends.triton.kernels.nvidia.common.fp32_router_logits import router_row_k256
 
     # At 65,537 experts the last row is 2**31 FP32 elements into the weights.
     source = ASTSource(
@@ -463,5 +463,5 @@ def test_shared_preparation_accepts_unseen_projections(tmp_path, rows):
     module = graph(build, rows=rows)
     module = replace(module, metadata={**module.metadata, "iq4_q8_share_same_source": True})
     package, source = render(module, tmp_path)
-    assert "iq4_q8_warp_row" in source
+    assert "from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row import " in source
     assert len(package["kernels"]) == 3

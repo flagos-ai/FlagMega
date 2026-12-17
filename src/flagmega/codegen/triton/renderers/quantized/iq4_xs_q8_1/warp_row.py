@@ -79,7 +79,7 @@ from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import projection a
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
-JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_warp_row"
+JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row"
 
 
 def token_rows(raw):
@@ -152,10 +152,9 @@ def materialize(raw):
             constants.update(ROWS=rows, **config.constexprs())
             entry = config.entry
     recipe = TaskLaunchRecipe.from_data(p["task_mapping"])
+    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/warp_row.py"
     return {**previous, "jit_module": JIT_MODULE, "jit_entry": entry,
-            "jit_source_sha256": sha256(
-                (Path(__file__).parents[5] / "runtime/triton_kernels/iq4_q8_warp_row.py").read_bytes()
-            ).hexdigest(),
+            "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
             "constexprs": constants, "pointers": pointers, "grid": list(recipe.grid_upper_bound),
             "compile_options": {key: p[key] for key in previous["compile_options"]},
             "logical_static_shared_bytes": config.shared_bytes}

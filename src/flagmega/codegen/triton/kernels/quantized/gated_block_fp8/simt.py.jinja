@@ -1,6 +1,6 @@
 # flagmega-kernel: gated_block_fp8/simt platform=generic
 {% if render_calls | selectattr("family", "equalto", "gated_block_fp8") | selectattr("weight_encoding", "in", ("Q4_0", "Q8_0")) | list %}
-from flagmega.runtime.triton_kernels.ggml_quantization import small_block_dot as _flagmega_small_block_dot
+from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import small_block_dot as _flagmega_small_block_dot
 {% endif %}
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 {% if platform | default("") == "nvidia" %}
@@ -17,9 +17,9 @@ from flagmega.runtime.triton_kernels.ggml_quantization import small_block_dot as
 {% set warps = num_warps | default(4) %}
 {% set use_iq4_tle = platform | default("") == "nvidia" and use_tle | default(false) and warps >= 4 and warps % 4 == 0 %}
 {% if platform | default("") == "ascend" %}
-from flagmega.runtime.triton_kernels.ggml_quantization import ascend_q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
+from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import ascend_q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
 {% else %}
-from flagmega.runtime.triton_kernels.ggml_quantization import q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
+from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import q8_1_dequantize as _flagmega_ggml_q8_1_dequantize
 {% endif %}
 {% include "kernels/_shared/ggml/_iq4_xs_simt.py.jinja" %}
 

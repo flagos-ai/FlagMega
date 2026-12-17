@@ -175,7 +175,7 @@ def _k128_reference(value, bank, ids, scores, encoding):
 @pytest.mark.parametrize("tile", [4, 8, 16])
 def test_routed_bank_down_k128_order(encoding, cap, width, tile):
     require_nvidia_sm90()
-    from flagmega.runtime.triton_kernels.routed_bank_down import routed_down
+    from flagmega.runtime.backends.triton.kernels.portable.routed_bank_down import routed_down
 
     rng = torch.Generator(device="cuda").manual_seed(591)
     q5 = encoding == "Q5_K"
@@ -275,7 +275,7 @@ def test_routed_bank_down_structured_program(encoding, variant, tile, cap, cache
 ])
 def test_routed_bank_down_v4_order(encoding, width, warps, tile, aligned, vector_source, pre_load):
     require_nvidia_sm90()
-    from flagmega.runtime.triton_kernels.routed_bank_down import routed_down_v4
+    from flagmega.runtime.backends.triton.kernels.portable.routed_bank_down import routed_down_v4
 
     rng = torch.Generator(device="cuda").manual_seed(591)
     q5 = encoding == "Q5_K"
@@ -342,7 +342,7 @@ def test_gated_residual_inject_vectorization(k, d, ctas, warps, vector, apply_sc
     require_nvidia_sm90()
     from triton import next_power_of_2
 
-    from flagmega.runtime.triton_kernels.gated_residual_inject import gated_residual_inject
+    from flagmega.runtime.backends.triton.kernels.portable.residual_inject import gated_residual_inject
 
     rng = torch.Generator(device="cuda").manual_seed(82)
     streams, activation, gate_weight, down, routed, gate = (

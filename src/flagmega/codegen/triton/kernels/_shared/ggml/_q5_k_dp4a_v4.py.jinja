@@ -1,6 +1,6 @@
 {% set q5_has_down_gate = render_calls | default(()) | selectattr("q5_k_dp4a_v4", "defined") | selectattr("fused_down_gate", "defined") | list %}
 {% if q5_has_down_gate %}
-from flagmega.runtime.triton_kernels.iq4_xs_dp4a import _hc_down_gate_store
+from flagmega.runtime.backends.triton.kernels.nvidia.common.iq4_xs_dp4a import _hc_down_gate_store
 {% endif %}
 {% raw %}
 @triton.jit

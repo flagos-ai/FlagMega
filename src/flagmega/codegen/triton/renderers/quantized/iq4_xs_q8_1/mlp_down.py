@@ -241,10 +241,10 @@ def materialize(raw):
         # The projection op has no residual operand. H003-N-v2 rounds its
         # output to the declared dtype before any downstream residual op.
         pointers = [q, weight, y, y]
-    source = Path(__file__).parents[5] / "runtime/triton_kernels/iq4_q8_mlp_down_kernels.py"
+    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/mlp_down.py"
     return {
         **old,
-        "jit_module": "flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels",
+        "jit_module": "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.mlp_down",
         "jit_entry": entry,
         "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
         "pointers": pointers,

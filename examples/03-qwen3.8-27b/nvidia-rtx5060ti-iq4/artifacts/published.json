@@ -1,10 +1,10 @@
 {
   "entries": {
     ".": {
-      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/v2-clean-republish/decode1",
-      "artifact_sha256": "02b1327836fbe8b4f6bd6fa73a163ed6604c865f5d689a745176bdf73f6a0ce6",
+      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/taxonomy-t3-republish/decode1",
+      "artifact_sha256": "2b56fc2e6dbae88e84eab2ed2e6800ed85064d01a801573767f0a039e15af1dd",
       "files": {
-        "generated/generated_kernels.py": "cdd7cdee7bf1d66ec1c5da74f88c8611f0c74e81a2857ddab722329fbd0b60e0",
+        "generated/generated_kernels.py": "c2803c3bb51dbab802ea13c9711bef04f380aad0fdd5df0eea07cd2b4411cadd",
         "ir/bufferized_tir/final.script": "3d63d15ee653e1d9c3aed23a2b2849272cb7dea6b8e9a37b13760775161222b1",
         "ir/unused_functions_removed/final.il": "78a8133b6f9c7a0af86df45af4f1fbbbbfd50013057d0521bac1a462ab33d747",
         "ir/unused_functions_removed/final.py": "785eae4d6a6686983750f91c9fd78b60e1809423f92db9be931c42dd3b47511a"
@@ -12,10 +12,10 @@
       "target": "nvidia-sm120"
     },
     "mtp/draft_kv_t6": {
-      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/v2-clean-republish/draft_kv_t6",
-      "artifact_sha256": "d6b06c7c8fc4e5364d544842b041d01bd4650918cc61fb944eadc6c079fdcd95",
+      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/taxonomy-t3-republish/draft_kv_t6",
+      "artifact_sha256": "90e7eb1dd61ec48a98705444d6c446347c43756bc7f974cbc4fa53a2fc1389ea",
       "files": {
-        "mtp/draft_kv_t6/generated/generated_kernels.py": "ee7f6d64c7ab32089e8017aefb2d689249b20ed8d93f908f053ac1c430d30e30",
+        "mtp/draft_kv_t6/generated/generated_kernels.py": "56b0b304d867733770f30a1f31b7c82452c956fa4bab4fbdb0af46a38ae451b6",
         "mtp/draft_kv_t6/ir/bufferized_tir/final.script": "d1fbef22b2609c3165db551d2b66045318029d0a0e0bb392d2b7020fcee0fcff",
         "mtp/draft_kv_t6/ir/unused_functions_removed/final.il": "3dba519c5aaf6f7c8331ead89a36211c2be42b1ae01a6b4a98bfef53db4e023a",
         "mtp/draft_kv_t6/ir/unused_functions_removed/final.py": "07c18bfb0fcbd01666775402638101a726b5b06b8efacc1cd195ca27666623fb"
@@ -23,10 +23,10 @@
       "target": "nvidia-sm120"
     },
     "mtp/draft_mtp1": {
-      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/v2-clean-republish/draft_mtp1",
-      "artifact_sha256": "0772eaad8304f7c4e7f47676e18a6ed9751928925255429b59a7cb04294ec348",
+      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/taxonomy-t3-republish/draft_mtp1",
+      "artifact_sha256": "74c8a9997ee4da316519ac26976b59acd2d0b2f2fb0b8a579325cae8ca84c81e",
       "files": {
-        "mtp/draft_mtp1/generated/generated_kernels.py": "e15d361331268151f857d8da50d04510a0b8569c53cd6b51f908a06701052b86",
+        "mtp/draft_mtp1/generated/generated_kernels.py": "937eeaf1376a41aca771292baca3dd8af583d7e74aa93c2573fd7e626f59cd5d",
         "mtp/draft_mtp1/ir/bufferized_tir/final.script": "be5fc5048069778910cb7954fbd349a8bdfb9ecf02bc60fe63ea877e18c33de4",
         "mtp/draft_mtp1/ir/unused_functions_removed/final.il": "6ec11f7b8c7b183a3c7997e38cc606eacd568df90ab974796ef7b61de98acd87",
         "mtp/draft_mtp1/ir/unused_functions_removed/final.py": "de68e91d6a738711f24060ad3792723ba715af1b2597178b42337ac2447fff08"
@@ -34,10 +34,10 @@
       "target": "nvidia-sm120"
     },
     "mtp/verify_t6": {
-      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/v2-clean-republish/verify_t6",
-      "artifact_sha256": "877dd83296effde6da091ec67b232fffff32fde59c4610ee4c433350e8679573",
+      "artifact_path": "/root/repos/FlagMega/examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/.local/cache/taxonomy-t3-republish/verify_t6",
+      "artifact_sha256": "c9e41ba927ba72eeeceaf8bb8988d5ba470f80a4a237c50629f6d4ed4639b725",
       "files": {
-        "mtp/verify_t6/generated/generated_kernels.py": "7420cf2e8ee942a5a938dc1a493cc316c63f00210301bc79d3053cddc2497cec",
+        "mtp/verify_t6/generated/generated_kernels.py": "d810cc37965147263eabff63588863d8100cea782f04b912ddac85519361846b",
         "mtp/verify_t6/ir/bufferized_tir/final.script": "481cb04580735ff7f68bdc730d463fb0cac51d76bb71fbcfa2b3c777f2df14cd",
         "mtp/verify_t6/ir/unused_functions_removed/final.il": "118f786b882a04b4f9c748b32d16d00497955446afb8424c6af347661e20b555",
         "mtp/verify_t6/ir/unused_functions_removed/final.py": "e2e4883f5cc30b63e85b3938fe7049c47353d7d2e756ee300b38249e44b68644"

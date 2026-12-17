@@ -19,7 +19,7 @@ import torch
 import triton
 from triton.runtime.errors import OutOfResources
 
-from flagmega.runtime.triton_kernels.gqa_decode_attn_sm120 import DEFAULT_CONFIG, DecodeConfig, launch_decode_layer
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gqa_decode import DEFAULT_CONFIG, DecodeConfig, launch_decode_layer
 from flagmega.ir import tensor_type
 from flagmega.ir.ops.nn.norm._norm import norm_apply_value, norm_stats_value
 from flagmega.runtime.states.paged_attention import PagedAttentionState

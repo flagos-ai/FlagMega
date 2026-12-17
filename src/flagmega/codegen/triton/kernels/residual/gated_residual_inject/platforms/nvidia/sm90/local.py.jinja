@@ -1,6 +1,6 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
 # flagmega-kernel: gated_residual_inject/local platform=nvidia architecture=sm90
-from flagmega.runtime.triton_kernels.gated_residual_inject import gated_residual_inject
+from flagmega.runtime.backends.triton.kernels.portable.residual_inject import gated_residual_inject
 
 {% for call in render_calls if call.family == "gated_residual_inject" %}
 @triton.jit

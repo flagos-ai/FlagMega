@@ -83,7 +83,7 @@ max-complexity = 18
 "src/flagmega/ir/functional.py" = ["N801", "N804"]
 "src/flagmega/pattern_match/functional.py" = ["N801"]
 # @triton.jit kernels follow the uppercase tl.constexpr / matrix-pointer launch ABI convention.
-"src/flagmega/runtime/triton_kernels/**/*.py" = ["N803", "N806"]
+"src/flagmega/runtime/backends/triton/kernels/**/*.py" = ["N803", "N806"]
 "src/flagmega/codegen/triton/microkernels/**/*.py" = ["N803", "N806"]
 "src/flagmega/runtime/source_rdata_kernel.py" = ["N803", "N806"]
 # GGML Q8_1 quantization dtype names contain a canonical underscore (e.g. IQ4XSQ8_1MatMul).

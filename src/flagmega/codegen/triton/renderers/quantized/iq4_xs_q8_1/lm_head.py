@@ -12,7 +12,7 @@ from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 VARIANT = "lm_head_warp_row_v1"
 FAMILY = "iq4_q8_projection"
-JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_lm_head"
+JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.lm_head"
 JIT_ENTRY = "iq4_q8_lm_head_warp_row"
 PTX_OPTIONS = "--minnctapersm=1"
 DEFAULT_CONFIG = (4, 2, 1, 0, 128, "no_allocate")
@@ -193,7 +193,7 @@ def materialize(raw):
     variant = raw["variant"]
     warps, registers = _geometry(params, variant)
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
-    source = Path(__file__).parents[5] / "runtime/triton_kernels/iq4_q8_lm_head.py"
+    source = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/lm_head.py"
     source_hash = sha256(source.read_bytes()).hexdigest()
     if variant == MULTIROW_VARIANT:
         config = replace(MULTIROW_CONFIG, warps=warps, registers=registers)

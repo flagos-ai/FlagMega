@@ -509,7 +509,7 @@ def test_published_mtp_readonly_spans_share_one_layout() -> None:
 def test_publication_matches_canonical_verify_t6_digest(published_bundle) -> None:
     from flagmega.optimize import artifacts as artifacts_mod
 
-    verify_t6_digest = "877dd83296effde6da091ec67b232fffff32fde59c4610ee4c433350e8679573"
+    verify_t6_digest = "c9e41ba927ba72eeeceaf8bb8988d5ba470f80a4a237c50629f6d4ed4639b725"
     assert artifacts_mod.verify_published(
         published_bundle, expected_best_sha256=verify_t6_digest, allow_superseded=False,
     ) == []
@@ -524,17 +524,20 @@ def test_published_artifact_paths_are_outside_tmp() -> None:
 def test_published_kernel_helper_imports_resolve_to_canonical_objects(published_bundle, subdir) -> None:
     path = published_bundle / subdir / "generated" / "generated_kernels.py"
     tree = ast.parse(path.read_bytes(), filename=str(path))
-    imports = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.level == 0
-        and node.module and (node.module == "flagmega" or node.module.startswith("flagmega."))
-    ]
+    imports = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imports.extend((alias.name, (), node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            imports.append((node.module, tuple(alias.name for alias in node.names), node.lineno))
+    imports = [(module, symbols, line) for module, symbols, line in imports
+               if module == "flagmega" or module.startswith("flagmega.")]
     assert imports
-    for node in imports:
-        assert node.module.startswith("flagmega.runtime.triton_kernels."), (path, node.lineno, node.module)
-        canonical = import_module(node.module)
-        for symbol in node.names:
-            assert getattr(canonical, symbol.name) is not None, (path, node.lineno, node.module, symbol.name)
+    for module, symbols, line in imports:
+        assert module.startswith("flagmega.runtime.backends.triton.kernels."), (path, line, module)
+        canonical = import_module(module)
+        for symbol in symbols:
+            assert getattr(canonical, symbol) is not None, (path, line, module, symbol)
 
 
 def test_published_artifacts_manifest_and_mtp_suite_checkpoints(published_bundle) -> None:
@@ -645,19 +648,19 @@ def test_gdn_prefix_commit_provenance_paths_resolve(kernel_benchmarks) -> None:
                     if relative.is_relative_to("src/flagmega") else REPO / relative)
         assert path == expected
         assert path.is_file(), path
-    assert protected == package / "runtime/triton_kernels/iq4_q8_kernels.py"
+    assert protected == package / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/common.py"
     assert protected.is_file()
 
 
 def test_gdn_g002_snapshot_resolves_relative_import(kernel_benchmarks, tmp_path) -> None:
-    from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import _packets
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import _packets
 
     module = import_module("bench_gdn_prefix_commit_and_draft_proj_m6")
-    rel_path = Path("src/flagmega/runtime/triton_kernels/gdn_sm120_kernels.py")
+    rel_path = Path("src/flagmega/runtime/backends/triton/kernels/nvidia/sm120/gdn_q8.py")
     assert (REPO / rel_path).is_file()
-    (tmp_path / rel_path.name).write_text("from .iq4_q8_glu_wpr import _packets\n", encoding="utf-8")
+    (tmp_path / rel_path.name).write_text("from .iq4_xs_q8_1.glu_wpr import _packets\n", encoding="utf-8")
     snapshot = module.snapshot_module(tmp_path, rel_path)
-    assert snapshot.__package__ == "flagmega.runtime.triton_kernels"
+    assert snapshot.__package__ == "flagmega.runtime.backends.triton.kernels.nvidia.sm120"
     assert snapshot._packets is _packets
 
 

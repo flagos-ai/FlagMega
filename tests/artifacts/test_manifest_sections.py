@@ -202,12 +202,12 @@ def test_triton_artifact_imports_require_canonical_jit_helpers(tmp_path, capsys,
     manifest = _manifest(root)
     codegen = manifest["codegen"]
     helpers = (
-        ("ggml_quantization", "ggml_quantization", "q8_1_quantize"),
+        ("ggml_quantization", "portable.ggml_dequant", "q8_1_quantize"),
         ("kernels.gdn_recurrent.whole_head_sm90_phased",
-         "whole_head_sm90_phased", "whole_head_sm90_prep_v4"),
-        ("iq4_q8_warp_row", "iq4_q8_warp_row", "iq4_q8_gemv_warp_row"),
+         "nvidia.sm90.gdn_whole_head_phased", "whole_head_sm90_prep_v4"),
+        ("iq4_q8_warp_row", "nvidia.sm120.iq4_xs_q8_1.warp_row", "iq4_q8_gemv_warp_row"),
     )
-    prefix = "flagmega.codegen.triton." if retired_paths else "flagmega.runtime.triton_kernels."
+    prefix = "flagmega.codegen.triton." if retired_paths else "flagmega.runtime.backends.triton.kernels."
     imports = "".join(
         f"from {prefix}{legacy if retired_paths else canonical} import {name}\n"
         for legacy, canonical, name in helpers
@@ -324,7 +324,7 @@ def test_verify_vectorized_q8_artifact_rejects_tampering(tmp_path, capsys, tampe
     schedule = codegen["q8_schedule"]
     assert schedule["resolved"] == "vectorized"
     [launch] = [kernel for kernel in codegen["kernels"] if kernel["calls"] == schedule["vectorized_calls"]]
-    current_import = b"from flagmega.runtime.triton_kernels.ggml_quantization import "
+    current_import = b"from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import "
     [program] = [record for record in codegen["program_sources"] if record["symbol"] == launch["symbol"]]
     assert (root / program["source"]).read_bytes().count(current_import) >= 2
 

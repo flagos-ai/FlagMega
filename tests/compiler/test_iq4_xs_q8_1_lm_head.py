@@ -293,7 +293,7 @@ def _greedy_jit(tmp_path, rows):
         tile=1024, partials=243, finalize_tile=256, batch=rows,
     )
     source = TritonTemplateRegistry().render_kernel(
-        KernelTemplateSpec("greedy_sample", "sm120_two_pass"),
+        KernelTemplateSpec("greedy_sample", "sm120_two_pass", "nvidia", "sm120"),
         {"render_calls": [dict(fields, native_phase=phase, symbol=phase)
                           for phase in ("partials", "finalize")]},
     ).source
@@ -314,8 +314,8 @@ def _greedy_jit(tmp_path, rows):
 ])
 def test_no_allocate_matches_g002(sm120, rows, n, grid, loop_mode):
     import triton
-    from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
-    from flagmega.runtime.triton_kernels.iq4_q8_lm_head import iq4_q8_lm_head_warp_row, iq4_q8_lm_head_warp_row_m
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import q8_prepare_w8
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.lm_head import iq4_q8_lm_head_warp_row, iq4_q8_lm_head_warp_row_m
 
     torch = sm120
     rng = torch.Generator(device="cuda").manual_seed(13)
@@ -400,8 +400,8 @@ def test_greedy_two_pass_matches_argmax(tmp_path, monkeypatch, sm120, rows):
 @pytest.mark.parametrize("rows", (1, 6))
 def test_cli_synthetic_lm_head_artifact(tmp_path, monkeypatch, sm120, rows):
     import triton
-    from flagmega.runtime.triton_kernels import iq4_q8_lm_head as kernels
-    from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1 import lm_head as kernels
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import q8_prepare_w8
 
     torch = sm120
     n, k = 131072, 5120

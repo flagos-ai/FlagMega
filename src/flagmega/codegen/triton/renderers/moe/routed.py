@@ -19,7 +19,7 @@ from flagmega.ir.ops.nn.moe.routed_experts import (
 )
 
 SCHEMA = "flagmega.routed-expert-program/v1"
-JIT_MODULE = "flagmega.runtime.triton_kernels.routed_kernels"
+JIT_MODULE = "flagmega.runtime.backends.triton.kernels.portable.routed_experts"
 NATIVE_FAMILIES = {op.removeprefix("nn."): stage for op, stage in ROUTED_STAGES.items()}
 
 PROGRAMS = {

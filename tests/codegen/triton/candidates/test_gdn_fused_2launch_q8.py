@@ -175,7 +175,7 @@ def test_gdn_prefix_commit_history_stride_multilayer(count):
 
     import triton.language as tl
 
-    from flagmega.runtime.triton_kernels.gdn_sm120_kernels import _gdn_commit_prefix_prep_kernel
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_commit_prefix_prep_kernel
 
     layers, rows = 4, 6
     channels, hidden = 10240, 5120
@@ -320,7 +320,7 @@ def test_gdn_prep_vectorized_rows_match_original_reductions(monkeypatch, rows, p
     monkeypatch.syspath_prepend(str(EXAMPLE / "benchmark/kernels"))
     import bench_gdn_fused_2launch_q8 as bench
     from bench_gdn_layer_core_m6 import Layer
-    from flagmega.runtime.triton_kernels.gdn_sm120_kernels import _gdn_prep_fused_kernel, _gdn_prep_fused_q8_kernel
+    from flagmega.runtime.backends.triton.kernels.nvidia.sm120.gdn_q8 import _gdn_prep_fused_kernel, _gdn_prep_fused_q8_kernel
 
     layer = Layer(bench.SotaInputs(), rows, quantized_output=True)
     projection = layer.x.to(getattr(torch, projection_dtype))

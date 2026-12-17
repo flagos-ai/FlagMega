@@ -12,7 +12,7 @@ from triton.compiler import ASTSource
 
 from flagmega import ir
 from flagmega.codegen.triton import render_triton_package
-from flagmega.runtime.triton_kernels.iq4_xs_dp4a import iq4_xs_dp4a_rows
+from flagmega.runtime.backends.triton.kernels.nvidia.common.iq4_xs_dp4a import iq4_xs_dp4a_rows
 from flagmega.compiler import Compiler
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.execution_mesh import ExecutionMesh

@@ -272,7 +272,7 @@ def test_paired_qkv_prefetches_two_vector_tiles_before_wait(load_policy, load_in
         epsilon=1e-5, round_before_scale=True,
         parameters=dict(tile_n=4, block_k=512, prefetch_k=2, load_policy=load_policy, release_early=False),
     )
-    source = TritonTemplateRegistry().render("kernels/attention/rms_qkv_proj/sm90_pdl.py.jinja",
+    source = TritonTemplateRegistry().render("kernels/attention/rms_qkv_proj/platforms/nvidia/sm90/pdl.py.jinja",
                                              dict(render_calls=[call], launch_pdl=True, num_warps=2))
     before_wait, after_wait = source.split("griddepcontrol.wait;")
     assert "BlockEncoding([1, 8], [1, 32], [2, 1], [1, 0])" in before_wait
@@ -298,7 +298,7 @@ def test_paired_qkv_distributes_four_warps_across_rows_and_columns():
         epsilon=1e-5, round_before_scale=True,
         parameters=dict(tile_n=4, block_k=512, load_policy="no_alloc_l2_256b"),
     )
-    source = TritonTemplateRegistry().render("kernels/attention/rms_qkv_proj/sm90_pdl.py.jinja",
+    source = TritonTemplateRegistry().render("kernels/attention/rms_qkv_proj/platforms/nvidia/sm90/pdl.py.jinja",
                                              dict(render_calls=[call], launch_pdl=True, num_warps=4))
     before_wait, after_wait = source.split("griddepcontrol.wait;")
     assert "BlockEncoding([1, 8], [1, 32], [2, 2], [1, 0])" in before_wait
@@ -323,7 +323,7 @@ def test_gqa_decouples_history_tiles_with_one_dimensional_state(q_heads_per_cta,
         block_n=32, prefetch_n=256, scale=0.125, pre_rotated=pre_rotated, advance=False,
         parameters=dict(num_stages=1, issue_v_with_k=True),
     )
-    source = TritonTemplateRegistry().render("kernels/attention/rope_kv_cache_gqa_decode/sm90_pdl.py.jinja",
+    source = TritonTemplateRegistry().render("kernels/attention/rope_kv_cache_gqa_decode/platforms/nvidia/sm90/pdl.py.jinja",
                                              dict(render_calls=[call], launch_pdl=True, num_warps=8))
     body = source.split("def gqa(", 1)[1]
     assert "BLOCK_N: tl.constexpr = 32" in body
@@ -341,7 +341,7 @@ def _render_pdl_family(family, warps, **call):
     from flagmega.codegen.triton.templates import TritonTemplateRegistry
 
     source = TritonTemplateRegistry().render(
-        f"kernels/attention/{family}/sm90_pdl.py.jinja",
+        f"kernels/attention/{family}/platforms/nvidia/sm90/pdl.py.jinja",
         dict(render_calls=[dict(call, family=family)], launch_pdl=True, num_warps=warps),
     )
     return textwrap.dedent(source)

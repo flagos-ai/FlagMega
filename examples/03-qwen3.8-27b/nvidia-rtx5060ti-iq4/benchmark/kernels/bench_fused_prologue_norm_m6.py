@@ -33,12 +33,12 @@ from bench_iq4_xs_q8_1_attn_proj import Config, LUT, accepted_prepare, activatio
 from bench_iq4_xs_q8_1_attn_proj_m6 import project, projection
 from bench_iq4_xs_q8_1_mlp_glu import kernel_stats
 from flagmega.codegen.triton import templates
-from flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels import iq4_xs_q8_mlp_down_wpr_dp4a
-from flagmega.runtime.triton_kernels.iq4_q8_warp_row import iq4_q8_gemm_warp_row
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.mlp_down import iq4_xs_q8_mlp_down_wpr_dp4a
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.warp_row import iq4_q8_gemm_warp_row
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1.warp_row import (
     MULTIROW_PROJECTION_CONFIGS, PROJECTION_CONFIGS, MultirowConfig,
 )
-from flagmega.runtime.triton_kernels.norm_q8_sm120 import dual_rms_norm_q8_sm120
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.norm_q8 import dual_rms_norm_q8_sm120
 
 MTP = (5120, 10240, 0)
 G001_NORMS = {

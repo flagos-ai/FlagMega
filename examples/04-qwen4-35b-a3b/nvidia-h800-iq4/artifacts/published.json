@@ -1,10 +1,10 @@
 {
   "entries": {
     ".": {
-      "artifact_path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b/nvidia-h800-iq4/.local/optimize/artifacts/iq4-decode-g005-v2-clean",
-      "artifact_sha256": "f9aba8eca6c0017b6a91a4a86ed44f1ecf7aaed121cd3e50e9177fc36ca8670d",
+      "artifact_path": "/root/repos/FlagMega/examples/04-qwen4-35b-a3b/nvidia-h800-iq4/.local/optimize/artifacts/iq4-decode-g005-taxonomy-t3",
+      "artifact_sha256": "f5f9afa467952f1f93d15e47618aee9f5d1465130a71ed0273a8c6e675a037c7",
       "files": {
-        "generated/generated_kernels.py": "81338b2a6fb89548c850dc4de593d62400d87d9c6edde23fa8c6a1cee8052d12",
+        "generated/generated_kernels.py": "94c2a5b95f1b5e6eb293279e1971a36b0108911eef79af148f592c37bf3fad19",
         "ir/bufferized_tir/final.script": "300357ddf7dcbd8728702b9042db2a232b62a6537c78c66b0cba87e037f2e985",
         "ir/unused_functions_removed/final.il": "5a5cf04c4e04a05fea49fa9046d25d0eaf43a5a7eeef7575cbdf577e03775a3a",
         "ir/unused_functions_removed/final.py": "2877939c093eba1f971b2edc3e00630ca6bcb4709ef270a09b0fa536b5ba38d2"

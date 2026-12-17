@@ -53,8 +53,8 @@ from flagmega.ir.distributed_inference import tensor_of
 
 # Warps, pipeline, output rows per warp, weight eviction, maxnreg,
 # minimum CTAs per SM, LD256, Q8 shared staging.
-JIT_MODULE = "flagmega.runtime.triton_kernels.iq4_q8_glu_wpr"
-_JIT_SOURCE = Path(__file__).parents[5] / "runtime/triton_kernels/iq4_q8_glu_wpr.py"
+JIT_MODULE = "flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr"
+_JIT_SOURCE = Path(__file__).parents[5] / "runtime/backends/triton/kernels/nvidia/sm120/iq4_xs_q8_1/glu_wpr.py"
 JIT_SOURCE_SHA256 = hashlib.sha256(_JIT_SOURCE.read_bytes()).hexdigest()
 
 

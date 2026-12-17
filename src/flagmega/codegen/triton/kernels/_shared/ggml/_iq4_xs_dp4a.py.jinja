@@ -1,6 +1,6 @@
-from flagmega.runtime.triton_kernels.ggml_quantization import q8_1_quantize as _flagmega_iq4_quantize
-from flagmega.runtime.triton_kernels.iq4_q8_kernels import packets_cached_tables as _flagmega_iq4_packets
-from flagmega.runtime.triton_kernels.routed_kernels import dp4a as _flagmega_iq4_dp4a
+from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import q8_1_quantize as _flagmega_iq4_quantize
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import packets_cached_tables as _flagmega_iq4_packets
+from flagmega.runtime.backends.triton.kernels.portable.routed_experts import dp4a as _flagmega_iq4_dp4a
 
 
 @triton.jit

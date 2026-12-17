@@ -19,8 +19,8 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
-from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import dp4a_single_row, q8_prepare
 
 N, K, LAYERS, SLOTS = 17408, 5120, 64, 3
 ROW_BYTES = K // 256 * 136

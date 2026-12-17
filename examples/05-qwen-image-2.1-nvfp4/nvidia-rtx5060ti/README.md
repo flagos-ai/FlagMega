@@ -84,7 +84,7 @@ End-to-end and per-operator compiler/kernel optimization of **`BennyDaBall/Qwen-
 2. **Compound DiT Tensor Block Fusion (`fuse_static_tensor_blocks.py`) & Implicit-GEMM VAE Conv (`implicit_gemm_conv.py`)**:
    - Fused DiT LayerNorm+AdaLN scale/shift/gate+residual chains (`nn.row_norm_scale`, `nn.gated_residual_norm_scale`, `nn.gated_residual_add`), dual-stream Q/K RMSNorm + 3-axis `(t, h, w)` RoPE (`nn.qk_rms_norm_rope`), and interleaved gate/up `nn.strided_swiglu` (`37.01 ms` vs `53.91 ms` LightX2V).
    - Lowered 3D causal VAE `hwio` convolutions to `tl.dot` implicit-GEMM tiles (`454.12 ms` vs `724.67 ms` LightX2V cuDNN) with device-window readonly `rdata` staging (`source_rdata.py`).
-3. **Zero-Concat Dual-Stream `[prefix_kv, image_kv]` SM120 FlashAttention & Exact Short-Sequence Prefill (`sm120_flash.py.jinja`)**:
+3. **Zero-Concat Dual-Stream `[prefix_kv, image_kv]` SM120 FlashAttention & Exact Short-Sequence Prefill (`platforms/nvidia/sm120/flash.py.jinja`)**:
    - Eliminated LightX2V's 64 per-step `torch.cat([cond_kv, img_kv])` global-memory allocations by streaming cached `[90, 32, 128]` condition K/V and live `[4096, 32, 128]` image K/V across two in-register online-softmax phases (`0` `ttg.convert_layout`), while preserving exact short-sequence causal GQA (`M=104`, `BN=64`, reverse-K/V traversal: `0` differing BF16 elements on Layer 0) and non-causal MHA condition prefill (`M=90`, `BN=128`, natural `tl.exp`: `cond_v_layer0` exact `0.0`, `cond_k_layer0` `138.98 dB`).
 
 ### 3.3 Stage 2 (`g002`): Producer-Fused Zero-Atomic `amax` + High-Occupancy `BN=64` FlashAttention-2 & Serial `ProgramDAG` Carveout Fix (`106.89%` -> `115.72%`)

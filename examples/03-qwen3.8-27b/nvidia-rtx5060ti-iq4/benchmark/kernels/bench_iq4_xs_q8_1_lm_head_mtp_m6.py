@@ -28,7 +28,7 @@ from bench_iq4_xs_q8_1_lm_head import (
 )
 from bench_iq4_xs_q8_1_lm_head_m6 import parity, prepare, project, resource_gate
 from flagmega.codegen.triton.renderers.quantized.iq4_xs_q8_1 import lm_head as renderer
-from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.runtime.backends.triton.kernels.nvidia.sm120.iq4_xs_q8_1.common import dp4a_single_row, q8_prepare
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 BOUNDARY = (
@@ -73,7 +73,7 @@ def greedy_jit(directory, rows):
         tile=1024, partials=PARTIALS, finalize_tile=256, batch=rows,
     )
     source = TritonTemplateRegistry().render_kernel(
-        KernelTemplateSpec("greedy_sample", "sm120_two_pass"),
+        KernelTemplateSpec("greedy_sample", "sm120_two_pass", "nvidia", "sm120"),
         {"render_calls": [dict(fields, native_phase=phase, symbol=phase)
                           for phase in ("partials", "finalize")]},
     ).source
