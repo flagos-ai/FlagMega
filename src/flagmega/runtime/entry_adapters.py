@@ -6,6 +6,8 @@ from flagmega.runtime.backends.triton_runtime import TritonCallGraphRuntime
 from flagmega.runtime.composite_entry import CompositeModelEntry
 from flagmega.runtime.entry_selection import (
     _is_host_staged_decode_entry as _is_host_staged_decode_entry,
+)
+from flagmega.runtime.entry_selection import (
     entry_interface as entry_interface,
 )
 from flagmega.runtime.host_staging import HostStagedDecodeEntry

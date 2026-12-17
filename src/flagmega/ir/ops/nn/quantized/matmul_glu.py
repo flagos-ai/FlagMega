@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fused block-scaled MatMulGlu definition and its local behaviors."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, split_policy, tensor_of
@@ -19,8 +19,8 @@ from flagmega.ir.ops.math._block_scaled import (
     normalize_glu_activation_quantization,
     verify_block_scaled_precision_inputs,
 )
-from flagmega.ir.ops.math._quantized import matrix_width, verify_native_scale_type
 from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.ops.math._quantized import matrix_width, verify_native_scale_type
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -99,10 +99,19 @@ class MatMulGlu(OpDefinition):
             raise IRSchemaError("MatMulGlu gate/up weight types must match.")
         if value.shape[1] != matrix_width(gate, attrs.get("gate_weight_encoding")):
             raise IRSchemaError("MatMulGlu value/weight K dimensions must match.")
-        for weight, scale, encoding in ((gate, tensor_of(gate_scale_type), attrs.get("gate_weight_encoding")),
-                                        (up, tensor_of(up_scale_type), attrs.get("up_weight_encoding"))):
-            verify_native_scale_type(value, weight, scale, encoding=encoding,
-                                     block_n=attrs["weight_block_n"], block_k=attrs["weight_block_k"], opname="MatMulGlu")
+        for weight, scale, encoding in (
+            (gate, tensor_of(gate_scale_type), attrs.get("gate_weight_encoding")),
+            (up, tensor_of(up_scale_type), attrs.get("up_weight_encoding")),
+        ):
+            verify_native_scale_type(
+                value,
+                weight,
+                scale,
+                encoding=encoding,
+                block_n=attrs["weight_block_n"],
+                block_k=attrs["weight_block_k"],
+                opname="MatMulGlu",
+            )
         output = tensor_type(value.dtype, (value.shape[0], gate.shape[0]))
         placement = placement_of(*input_types)
         if placement is None:

@@ -3,12 +3,13 @@
 """Owner-contiguous readonly K walks for proven BI-V150 packed weights."""
 
 from flagmega.codegen.readonly_layout import (
-    READONLY_DEVICE_LAYOUT_SCHEMA, readonly_roots, owner_major_weight_records,
+    READONLY_DEVICE_LAYOUT_SCHEMA,
+    owner_major_weight_records,
+    readonly_roots,
 )
 from flagmega.codegen.triton.layout.physical_access import emit_buffer_pointer
 from flagmega.errors import CodegenError
 from flagmega.ir import verify_buffer_plan
-
 
 _weight_layout_records = owner_major_weight_records
 

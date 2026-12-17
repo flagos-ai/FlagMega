@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Joint costs for private candidate regions realized by ordinary graph rules."""
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import dataclass, replace
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.ir import Node, get_definition
 
 
@@ -73,8 +73,12 @@ def candidate_fusions(graph):
                 canonical = True
                 for typed, candidate in ((typed_producer, pc), (typed_consumer, cc)):
                     own = get_definition(typed.op).cost_factors(
-                        tuple(region.node_map[n] for n in typed.inputs), typed.attrs, typed.type)
-                    if own is None or graph.operation_cost_model.get_latency(own, typed.type) != candidate.operation_cost:
+                        tuple(region.node_map[n] for n in typed.inputs), typed.attrs, typed.type
+                    )
+                    if (
+                        own is None
+                        or graph.operation_cost_model.get_latency(own, typed.type) != candidate.operation_cost
+                    ):
                         canonical = False
                         break
                 if canonical:
@@ -92,8 +96,8 @@ def _expert_candidate_fusions(graph, users, exported):
     from flagmega.ir.op_fusion import has_ops
     from flagmega.ir.ops.core import get_definition
 
-    DispatchedExpertsGateUp = get_definition("ftt.dispatched_experts_gate_up")
-    SparseExpertsDownCombine = get_definition("ftt.sparse_experts_down_combine")
+    dispatched_gate_up = get_definition("ftt.dispatched_experts_gate_up")
+    down_combine = get_definition("ftt.sparse_experts_down_combine")
     from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsWeightedSum
 
     nodes = graph.module.node_map
@@ -129,18 +133,21 @@ def _expert_candidate_fusions(graph, users, exported):
                     if consumer.op == "nn.sparse_experts_gate_up":
                         if producer.inputs[1] != consumer.inputs[1] or pc.input_types[1] != cc.input_types[1]:
                             continue
-                        definition = DispatchedExpertsGateUp
+                        definition = dispatched_gate_up
                         arguments, attrs = (pinputs[0], *cinputs[1:]), consumer.attrs
                         prepared = definition.prepare(arguments, attrs)
                         if prepared.result_type != cc.return_type:
                             continue
                         factors = definition.cost_factors(arguments, prepared.attrs, prepared.result_type)
                     else:
-                        definition = SparseExpertsDownCombine
+                        definition = down_combine
                         arguments = (*pinputs, cinputs[1])
                         attrs = {**producer.attrs, **consumer.attrs}
                         prepared = definition.prepare(arguments, attrs)
-                        materialized = not isinstance(prepared.result_type, DistributedType) or prepared.result_type.partial is None
+                        materialized = (
+                            not isinstance(prepared.result_type, DistributedType)
+                            or prepared.result_type.partial is None
+                        )
                         if materialized:
                             prepared = definition.prepare(arguments, {**attrs, "cast_output": True})
                         fused = definition.cost_factors(arguments, prepared.attrs, prepared.result_type)

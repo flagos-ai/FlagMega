@@ -10,15 +10,23 @@ from copy import deepcopy
 from math import prod
 
 from flagmega.abi.trace_schema import (
-    CENSUS_LAYER_ARGUMENT, CENSUS_SCHEMA, LAYER_ARGUMENT,
-    TRITON_TRACE_SCHEMA as SCHEMA, validate_triton_trace_option as validate_option,
+    CENSUS_LAYER_ARGUMENT,
+    CENSUS_SCHEMA,
+    LAYER_ARGUMENT,
+)
+from flagmega.abi.trace_schema import (
+    TRITON_TRACE_SCHEMA as SCHEMA,
+)
+from flagmega.abi.trace_schema import (
+    validate_triton_trace_option as validate_option,
 )
 from flagmega.errors import CodegenError
 
 
-
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
 
 
 class _ExecutionDomains:
@@ -33,8 +41,8 @@ class _ExecutionDomains:
         self.entries = {}
 
     def _invocation_context(self, function, role, descriptor, coordinates):
-        from flagmega.codegen.triton.programs.function_programs import _constant
         from flagmega.codegen.triton.layout.physical_access import emit_scalar_immediate
+        from flagmega.codegen.triton.programs.function_programs import _constant
         from flagmega.ir.tir.execution import execution_calls_of
 
         context = {'root': self.module.entry, 'function': function,
@@ -59,68 +67,107 @@ class _ExecutionDomains:
         if len(layer_arguments) != 1 or layer_arguments[0]['name'] not in signature:
             raise CodegenError('Nonuniform owner layer formal differs from the actual source ABI.')
         for parent, body in self.module.execution_function_map.items():
-            for call in execution_calls_of(body):
-                if call.callee != function:
+            self._collect_invocation_bindings(
+                execution_calls_of,
+                body,
+                function,
+                parent,
+                context,
+                arguments,
+                signature,
+                _constant,
+                specification,
+                descriptor,
+                emit_scalar_immediate,
+                role,
+            )
+        if not context["invocations"]:
+            raise CodegenError("Nonuniform owner has no actual typed root invocation.")
+        context["invocations"].sort(key=lambda row: row["call"])
+        return context
+
+    def _collect_invocation_bindings(
+        self,
+        execution_calls_of,
+        body,
+        function,
+        parent,
+        context,
+        arguments,
+        signature,
+        _constant,
+        specification,
+        descriptor,
+        emit_scalar_immediate,
+        role,
+    ):
+        for call in execution_calls_of(body):
+            if call.callee != function:
+                continue
+            if parent != self.module.entry:
+                raise CodegenError('Nonuniform owner context requires direct static root invocations.')
+            edges = {edge.formal: edge for edge in call.arguments}
+            if len(edges) != len(call.arguments) or any(
+                row.get("call") == call.call_id for row in context["invocations"]
+            ):
+                raise CodegenError("Nonuniform owner has duplicate typed invocation bindings or identities.")
+            values = []
+            values = self._read_trace_call_immediates(arguments, edges, signature, _constant, values)
+            layer = next((v['value'] for v in values if v['formal'] == specification['formal']), None)
+            if layer is None or ('values' in specification and layer not in specification['values']):
+                raise CodegenError('Nonuniform owner lacks a proven layer invocation value.')
+            projected_roles = []
+            for invocation_role in ('consumer', 'producer', 'auxiliary'):
+                events = descriptor['pipeline_schedule'].get(invocation_role + '_events', ())
+                projected = [e for e in events if e['kind'] == 'function_call' and e['call'] == call.call_id]
+                if not projected:
                     continue
-                if parent != self.module.entry:
-                    raise CodegenError('Nonuniform owner context requires direct static root invocations.')
-                edges = {edge.formal: edge for edge in call.arguments}
-                if len(edges) != len(call.arguments) or any(row.get('call') == call.call_id for row in context['invocations']):
-                    raise CodegenError('Nonuniform owner has duplicate typed invocation bindings or identities.')
-                values = []
+                if len(projected) != 1:
+                    raise CodegenError('Nonuniform owner context has a repeated source invocation.')
+                event = projected[0]
+                projected_roles.append(invocation_role)
+                actuals = event['argument_expressions']
+                prefix = len(actuals) - len(signature)
+                if (event.get('participation_active', 'True') not in ('True', True)
+                        or event['callee'] != function or prefix < 0):
+                    raise CodegenError('Nonuniform function invocation context is not supported.')
                 for argument in arguments:
                     if argument.get('runtime_value_kind') != 'scalar':
                         continue
-                    dtype = argument.get('scalar_dtype')
-                    if dtype not in {'int32', 'bool'} or argument['buffer'] not in edges:
-                        raise CodegenError('Nonuniform owner has an unbound scalar invocation context.')
-                    if argument['name'] not in signature:
-                        raise CodegenError('Nonuniform owner scalar formal is missing from its source ABI.')
-                    edge = edges[argument['buffer']]
-                    value = _constant(self.module, edge.actual)
-                    if not ((dtype == 'int32' and type(value) is int and -(1 << 31) <= value < (1 << 31))
-                            or (dtype == 'bool' and type(value) is bool)):
-                        raise CodegenError('Nonuniform owner context is not an exact typed static scalar.')
-                    values.append({'formal': edge.formal, 'actual': edge.actual, 'value': value, 'dtype': dtype})
-                layer = next((v['value'] for v in values if v['formal'] == specification['formal']), None)
-                if layer is None or ('values' in specification and layer not in specification['values']):
-                    raise CodegenError('Nonuniform owner lacks a proven layer invocation value.')
-                projected_roles = []
-                for invocation_role in ('consumer', 'producer', 'auxiliary'):
-                    events = descriptor['pipeline_schedule'].get(invocation_role + '_events', ())
-                    projected = [e for e in events if e['kind'] == 'function_call' and e['call'] == call.call_id]
-                    if not projected:
-                        continue
-                    if len(projected) != 1:
-                        raise CodegenError('Nonuniform owner context has a repeated source invocation.')
-                    event = projected[0]
-                    projected_roles.append(invocation_role)
-                    actuals = event['argument_expressions']
-                    prefix = len(actuals) - len(signature)
-                    if (event.get('participation_active', 'True') not in ('True', True)
-                            or event['callee'] != function or prefix < 0):
-                        raise CodegenError('Nonuniform function invocation context is not supported.')
-                    for argument in arguments:
-                        if argument.get('runtime_value_kind') != 'scalar':
-                            continue
-                        bound = next(v for v in values if v['formal'] == argument['buffer'])
-                        expression = emit_scalar_immediate({'storage': 'scalar', 'scalar_dtype': bound['dtype']}, str(bound['value']))
-                        if actuals[prefix + signature.index(argument['name'])] != expression:
-                            raise CodegenError('Nonuniform owner context changed during source ABI projection.')
-                if role not in projected_roles:
-                    raise CodegenError('Nonuniform owner has no actual source invocation for its role.')
-                context['invocations'].append({'call': call.call_id, 'callee': function,
-                    'layer': layer, 'formal_bindings': values, 'source_roles': projected_roles})
-        if not context['invocations']:
-            raise CodegenError('Nonuniform owner has no actual typed root invocation.')
-        context['invocations'].sort(key=lambda row: row['call'])
-        return context
+                    bound = next(v for v in values if v["formal"] == argument["buffer"])
+                    expression = emit_scalar_immediate(
+                        {"storage": "scalar", "scalar_dtype": bound["dtype"]}, str(bound["value"])
+                    )
+                    if actuals[prefix + signature.index(argument["name"])] != expression:
+                        raise CodegenError("Nonuniform owner context changed during source ABI projection.")
+            if role not in projected_roles:
+                raise CodegenError('Nonuniform owner has no actual source invocation for its role.')
+            context['invocations'].append({'call': call.call_id, 'callee': function,
+                'layer': layer, 'formal_bindings': values, 'source_roles': projected_roles})
+
+    def _read_trace_call_immediates(self, arguments, edges, signature, _constant, values):
+        for argument in arguments:
+            if argument.get('runtime_value_kind') != 'scalar':
+                continue
+            dtype = argument.get('scalar_dtype')
+            if dtype not in {'int32', 'bool'} or argument['buffer'] not in edges:
+                raise CodegenError('Nonuniform owner has an unbound scalar invocation context.')
+            if argument['name'] not in signature:
+                raise CodegenError('Nonuniform owner scalar formal is missing from its source ABI.')
+            edge = edges[argument['buffer']]
+            value = _constant(self.module, edge.actual)
+            if not ((dtype == 'int32' and type(value) is int and -(1 << 31) <= value < (1 << 31))
+                    or (dtype == 'bool' and type(value) is bool)):
+                raise CodegenError('Nonuniform owner context is not an exact typed static scalar.')
+            values.append({'formal': edge.formal, 'actual': edge.actual, 'value': value, 'dtype': dtype})
+        return values
 
     def prove(self, function, role, event, descriptor):
         import ast
         from pathlib import Path
+
         from flagmega.codegen.triton import kernel_call_renderers as renderers
-        from flagmega.codegen.triton.tir_package import _mesh_context, _kernel_source_event
+        from flagmega.codegen.triton.tir_package import _kernel_source_event, _mesh_context
 
         if event['kind'] not in {'tir.kernel_call', 'kernel_call'} or 'trace_execution_domain' in event:
             raise CodegenError('Nonuniform caller lacks a checked leaf execution-domain proof.')
@@ -152,7 +199,11 @@ class _ExecutionDomains:
         definitions = [d for d in descriptor['device_functions'] if d['function'] == function]
         if definitions and definitions[0].get('function_pool_abi') is not None:
             from flagmega.abi.function_pool_abi import (
-                bank_row_strides, function_pool_aliases, plan_function_pool_abis, OFFSET_TABLE)
+                OFFSET_TABLE,
+                bank_row_strides,
+                function_pool_aliases,
+                plan_function_pool_abis,
+            )
             from flagmega.ir import verify_buffer_plan
             pool_abis, tables = plan_function_pool_abis(self.bindings,
                 bank_row_strides(self.module, verify_buffer_plan(self.module)), entry=self.module.entry)
@@ -162,49 +213,24 @@ class _ExecutionDomains:
             actuals.update(function_pool_aliases(pool))
             if tables:
                 actuals[OFFSET_TABLE] = OFFSET_TABLE
-        projected = _kernel_source_event(prepared, actuals,
-            {name: (name, 0) for name in signature}, [], (), memory_dependencies=())
-        try:
-            expected = ast.dump(ast.parse(projected['arguments'], mode='eval'), include_attributes=False)
-            actual = ast.dump(ast.parse(event['arguments'], mode='eval'), include_attributes=False)
-        except (SyntaxError, TypeError) as error:
-            raise CodegenError('Nonuniform owner has invalid projected source arguments.') from error
-        if actual != expected:
-            raise CodegenError('Nonuniform owner projected arguments differ from its typed source call.')
-        abis = [raw[section][0]['buffers'][0]['abi'] for section in ('inputs', 'outputs')]
-        placement = deepcopy(abis[0]['distributed_type']['placement'])
-        hierarchy = placement['hierarchy']
-        levels = placement.get('hierarchy_levels') or 'b' * len(hierarchy)
-        placement['hierarchy_levels'] = levels
-        if (descriptor.get('distributed_entry') is not True or descriptor.get('dynamic_execution', False) is not False
-                or type(descriptor.get('tasks_per_owner', 1)) is not int or descriptor.get('tasks_per_owner', 1) != 1):
-            raise CodegenError('Nonuniform owner requires a static placement-to-grid mapping.')
-        if any(level != 'b' and extent != 1 for extent, level in zip(hierarchy, levels)):
-            raise CodegenError('Nonuniform owner chip/node context is not statically bound.')
-        expected_mesh = _mesh_context(placement)
-        for name in ('grid_mesh', 'mesh_hierarchy', 'mesh_axis_names', 'mesh_levels',
-                     'mesh_axis_sources', 'mesh_coordinate_strides'):
-            if digest(descriptor.get(name)) != digest(expected_mesh[name]):
-                raise CodegenError('Nonuniform owner placement differs from the actual grid/shard mapping.')
-        count = prod(extent for extent, level in zip(hierarchy, levels) if level == 'b')
-        if not 0 < count <= 0x7fffffff:
-            raise CodegenError('Nonuniform owner CTA grid is outside its native i32 domain.')
-        grid = descriptor['grid']
-        if (not isinstance(grid, (tuple, list)) or any(type(v) is not int for v in grid)
-                or list(grid) != [count, 1, 1]):
-            raise CodegenError('Nonuniform owner placement does not cover the actual CTA grid.')
+        projected = _kernel_source_event(
+            prepared, actuals, {name: (name, 0) for name in signature}, [], (), memory_dependencies=()
+        )
+        hierarchy, levels, count, abis, placement, grid = _verify_trace_owner_mapping(
+            ast, projected, event, raw, descriptor, _mesh_context
+        )
         axis_bindings = []
-        for axis, (extent, level) in enumerate(zip(hierarchy, levels)):
-            stride = prod(v for v, l in zip(hierarchy[axis + 1:], levels[axis + 1:]) if l == 'b')
+        for axis, (extent, level) in enumerate(zip(hierarchy, levels, strict=True)):
+            stride = prod(v for v, level in zip(hierarchy[axis + 1:], levels[axis + 1:], strict=True) if level == 'b')
             axis_bindings.append({'axis': axis, 'extent': extent, 'level': level,
                                   'source': 'CTA' if level == 'b' else 'static',
                                   'stride': stride if level == 'b' else 0,
                                   'static_coordinate': None if level == 'b' else 0})
         exclusive = {}
-        for name, abi in zip(('input', 'result'), abis):
+        for name, abi in zip(('input', 'result'), abis, strict=True):
             value = abi['distributed_type'].get('exclusive')
             pairs = [] if value is None else sorted(zip(value['axes'],
-                value.get('owner_coordinates') or [0] * len(value['axes'])))
+                value.get('owner_coordinates') or [0] * len(value['axes']), strict=True))
             exclusive[name] = {'axes': [axis for axis, _ in pairs],
                                'owner_coordinates': [owner for _, owner in pairs]}
         ctas = []
@@ -213,7 +239,7 @@ class _ExecutionDomains:
                            for axis in axis_bindings]
             writer = all(coordinates[i] == 0 for i, level in enumerate(levels) if level == 'b')
             owned = all(coordinates[axis] == owner for value in exclusive.values()
-                        for axis, owner in zip(value['axes'], value['owner_coordinates']))
+                        for axis, owner in zip(value['axes'], value['owner_coordinates'], strict=True))
             if writer and owned:
                 ctas.append(cta)
         if not ctas:
@@ -245,6 +271,39 @@ class _ExecutionDomains:
         if self.entries:
             dictionary['execution_domains'] = {'schema': 'flagmega.trace-execution-domains/v1',
                 'entries': [self.entries[key] for key in sorted(self.entries)]}
+
+
+def _verify_trace_owner_mapping(ast, projected, event, raw, descriptor, _mesh_context):
+    try:
+        expected = ast.dump(ast.parse(projected['arguments'], mode='eval'), include_attributes=False)
+        actual = ast.dump(ast.parse(event['arguments'], mode='eval'), include_attributes=False)
+    except (SyntaxError, TypeError) as error:
+        raise CodegenError('Nonuniform owner has invalid projected source arguments.') from error
+    if actual != expected:
+        raise CodegenError('Nonuniform owner projected arguments differ from its typed source call.')
+    abis = [raw[section][0]['buffers'][0]['abi'] for section in ('inputs', 'outputs')]
+    placement = deepcopy(abis[0]['distributed_type']['placement'])
+    hierarchy = placement['hierarchy']
+    levels = placement.get('hierarchy_levels') or 'b' * len(hierarchy)
+    placement['hierarchy_levels'] = levels
+    if (descriptor.get('distributed_entry') is not True or descriptor.get('dynamic_execution', False) is not False
+            or type(descriptor.get('tasks_per_owner', 1)) is not int or descriptor.get('tasks_per_owner', 1) != 1):
+        raise CodegenError('Nonuniform owner requires a static placement-to-grid mapping.')
+    if any(level != 'b' and extent != 1 for extent, level in zip(hierarchy, levels, strict=True)):
+        raise CodegenError('Nonuniform owner chip/node context is not statically bound.')
+    expected_mesh = _mesh_context(placement)
+    for name in ('grid_mesh', 'mesh_hierarchy', 'mesh_axis_names', 'mesh_levels',
+                 'mesh_axis_sources', 'mesh_coordinate_strides'):
+        if digest(descriptor.get(name)) != digest(expected_mesh[name]):
+            raise CodegenError('Nonuniform owner placement differs from the actual grid/shard mapping.')
+    count = prod(extent for extent, level in zip(hierarchy, levels, strict=True) if level == 'b')
+    if not 0 < count <= 0x7fffffff:
+        raise CodegenError('Nonuniform owner CTA grid is outside its native i32 domain.')
+    grid = descriptor['grid']
+    if (not isinstance(grid, (tuple, list)) or any(type(v) is not int for v in grid)
+            or list(grid) != [count, 1, 1]):
+        raise CodegenError('Nonuniform owner placement does not cover the actual CTA grid.')
+    return hierarchy, levels, count, abis, placement, grid
 
 
 class TracePlan:
@@ -345,10 +404,12 @@ class TracePlan:
 
         def walk(events, function, role):
             for event in events:
-                kind = event['kind']
-                if kind == 'loop':
-                    raise CodegenError('Trace v1 requires explicit invocation bindings; structured-loop support is not proven.')
-                if kind not in {'function_call', 'pipeline_kernel_call', 'tir.kernel_call', 'kernel_call'}:
+                kind = event["kind"]
+                if kind == "loop":
+                    raise CodegenError(
+                        "Trace v1 requires explicit invocation bindings; structured-loop support is not proven."
+                    )
+                if kind not in {"function_call", "pipeline_kernel_call", "tir.kernel_call", "kernel_call"}:
                     continue
                 owner = None
                 if event.get('participation_active', 'True') not in ('True', True):
@@ -382,11 +443,13 @@ class TracePlan:
 
         for role in ('consumer', 'producer', 'auxiliary'):
             walk(schedule.get(role + '_events', ()), self.entry, role)
-        for function, definition in definitions.items():
-            for role in ('consumer', 'producer', 'auxiliary'):
-                walk(definition['schedule'].get(role + '_events', ()), function, role)
-        sites = {'schema': 'flagmega.trace-sites/v1', 'base_semantic_hash': self.config['base_semantic_hash'],
-                 'config_sha256': digest(self.config), 'sites': sorted(self.sites.values(), key=lambda row: row['site_id'])}
+        _annotate_function_trace_events(definitions, walk)
+        sites = {
+            "schema": "flagmega.trace-sites/v1",
+            "base_semantic_hash": self.config["base_semantic_hash"],
+            "config_sha256": digest(self.config),
+            "sites": sorted(self.sites.values(), key=lambda row: row["site_id"]),
+        }
         self._execution_domains.attach(sites)
         descriptor['triton_trace'] = {'schema': SCHEMA, 'config': self.config, 'config_sha256': digest(self.config),
                                     'dictionary': sites, 'dictionary_sha256': digest(sites),
@@ -396,6 +459,12 @@ class TracePlan:
                                                         'capacity': self.config['capacity'],
                                                         'runtime_stream_filtering': False}}
         return descriptor
+
+
+def _annotate_function_trace_events(definitions, walk):
+    for function, definition in definitions.items():
+        for role in ("consumer", "producer", "auxiliary"):
+            walk(definition["schedule"].get(role + "_events", ()), function, role)
 
 
 
@@ -522,21 +591,83 @@ class CensusPlan:
                         signature = definition['signature_arguments']
                         actuals = event['argument_expressions']
                         prefix = len(actuals) - len(signature)
-                        if (formal not in signature or prefix < 0
-                                or actuals[prefix + signature.index(formal)] != f"tl.full((), {expected['value']}, tl.int32)"):
-                            raise CodegenError('Census layer actual changed during normal ABI projection.')
-                        observed.append(event['call'])
-                    if event['kind'] != 'barrier' or event['scope'] != 'grid':
+                        if (
+                            formal not in signature
+                            or prefix < 0
+                            or actuals[prefix + signature.index(formal)]
+                            != f"tl.full((), {expected['value']}, tl.int32)"
+                        ):
+                            raise CodegenError("Census layer actual changed during normal ABI projection.")
+                        observed.append(event["call"])
+                    if event["kind"] != "barrier" or event["scope"] != "grid":
                         continue
                     base = len(rows)
-                    identity = {'function': function, 'role': role, 'schedule_index': index,
-                                **{k: deepcopy(event.get(k)) for k in ('scope', 'axis_group_axes', 'after', 'before', 'ranges')}}
-                    for layer in self.layers[function]['values']:
-                        row = {'kind': 'barrier', **identity, 'layer': layer, 'points': [0, 1, 2]}
-                        rows.append({'occurrence': len(rows), 'identity_sha256': digest(row), **row})
-                    event['census_occurrence'] = self._expression(function, base)
+                    identity = {
+                        "function": function,
+                        "role": role,
+                        "schedule_index": index,
+                        **{
+                            k: deepcopy(event.get(k)) for k in ("scope", "axis_group_axes", "after", "before", "ranges")
+                        },
+                    }
+                    for layer in self.layers[function]["values"]:
+                        row = {"kind": "barrier", **identity, "layer": layer, "points": [0, 1, 2]}
+                        rows.append({"occurrence": len(rows), "identity_sha256": digest(row), **row})
+                    event["census_occurrence"] = self._expression(function, base)
                 if function == self.entry and sorted(observed) != sorted(self.invocations):
                     raise CodegenError('Census must observe each typed invocation once in both roles.')
+        self._validate_census_occurrences(schedules, rows, descriptor)
+        if len(rows) != self.config['expected_occurrences']:
+            raise CodegenError('Census actual occurrence count differs from its explicit configuration.')
+        count, ctas = len(rows), self.config['ctas']
+        timestamps = count * ctas * 4 * 8
+        mapping = 2 * ctas * 2 * 4
+        logical = 64 + timestamps + mapping
+        per_cta = ((logical + ctas - 1) // ctas + 63) // 64 * 64
+        dictionary = {'schema': 'flagmega.census-sites/v1', 'base_semantic_hash': self.config['base_semantic_hash'],
+                      'config_sha256': digest(self.config), 'occurrences': rows}
+        self._execution_domains.attach(dictionary)
+        descriptor["triton_trace"] = {
+            "schema": CENSUS_SCHEMA,
+            "config": self.config,
+            "config_sha256": digest(self.config),
+            "dictionary": dictionary,
+            "dictionary_sha256": digest(dictionary),
+            "accepted_timing_eligible": False,
+            "native_contract": {
+                "occurrences": count,
+                "ctas": ctas,
+                "points": 4,
+                "header_bytes": 64,
+                "timestamps_offset": 64,
+                "timestamp_bytes": timestamps,
+                "mapping_offset": 64 + timestamps,
+                "mapping_bytes": mapping,
+                "logical_bytes": logical,
+                "scratch_bytes_per_cta": per_cta,
+                "allocated_bytes": per_cta * ctas,
+                "scratch_alignment_bytes": 64,
+                "expected_timestamp_writes": ctas * sum(len(r["points"]) for r in rows),
+                "timestamp_sentinel": "18446744073709551615",
+                "mapping_sentinel": 4294967295,
+                "leader_only": True,
+                "automatic_runtime_records": False,
+                "clock": "globaltimer",
+                "coverage": "scheduled grid barriers and selected service; excludes internal native barriers",
+                "header_fields": {"enable_u32": 0, "version_u32": 4, "occurrences_u32": 8, "ctas_u32": 12},
+                "profile_addressing": "global allocation base; do not add CTA scratch stride",
+                "barrier_points": [
+                    "after_role_prebar_before_arrival",
+                    "after_successful_acquire",
+                    "after_role_postbar",
+                ],
+                "service_point3": "return from original full drain",
+                "consumer_point2": "final release; before final arithmetic and output store",
+            },
+        }
+        return descriptor
+
+    def _validate_census_occurrences(self, schedules, rows, descriptor):
         for (function, identity), call in self.calls.items():
             context = {'layer_parameter': CENSUS_LAYER_ARGUMENT}
             for role in ('consumer', 'producer'):
@@ -559,42 +690,27 @@ class CensusPlan:
                         or [field['name'] for field in channels[0]['fields']] != ['gate', 'up']):
                     raise CodegenError('Census service requires the actual two-slot paired gate/up resource.')
                 base = len(rows)
-                context[role + '_base'] = base
-                for layer in self.layers[function]['values']:
-                    row = {'kind': 'service', 'function': function, 'role': role, 'call': identity,
-                           'schedule_index': index, 'layer': layer, 'points': [0, 1, 2, 3],
-                           'epochs': event['pipeline_commits_per_invocation'], 'slots': channels[0]['capacity'],
-                           'drain_schedule_index': index + 1, 'drain_endpoints': events[index + 1]['endpoints']}
-                    rows.append({'occurrence': len(rows), 'identity_sha256': digest(row), **row})
-                events[index + 1]['census_occurrence'] = self._expression(function, base)
-            call['census'] = context
-            rendered = [c for c in descriptor['render_calls'] if c['call'] == identity and c['symbol'] == call['symbol']]
+                context[role + "_base"] = base
+                for layer in self.layers[function]["values"]:
+                    row = {
+                        "kind": "service",
+                        "function": function,
+                        "role": role,
+                        "call": identity,
+                        "schedule_index": index,
+                        "layer": layer,
+                        "points": [0, 1, 2, 3],
+                        "epochs": event["pipeline_commits_per_invocation"],
+                        "slots": channels[0]["capacity"],
+                        "drain_schedule_index": index + 1,
+                        "drain_endpoints": events[index + 1]["endpoints"],
+                    }
+                    rows.append({"occurrence": len(rows), "identity_sha256": digest(row), **row})
+                events[index + 1]["census_occurrence"] = self._expression(function, base)
+            call["census"] = context
+            rendered = [
+                c for c in descriptor["render_calls"] if c["call"] == identity and c["symbol"] == call["symbol"]
+            ]
             if len(rendered) != 1:
                 raise CodegenError('Census service has no unique normal rendered helper.')
             rendered[0]['census'] = context
-        if len(rows) != self.config['expected_occurrences']:
-            raise CodegenError('Census actual occurrence count differs from its explicit configuration.')
-        count, ctas = len(rows), self.config['ctas']
-        timestamps = count * ctas * 4 * 8
-        mapping = 2 * ctas * 2 * 4
-        logical = 64 + timestamps + mapping
-        per_cta = ((logical + ctas - 1) // ctas + 63) // 64 * 64
-        dictionary = {'schema': 'flagmega.census-sites/v1', 'base_semantic_hash': self.config['base_semantic_hash'],
-                      'config_sha256': digest(self.config), 'occurrences': rows}
-        self._execution_domains.attach(dictionary)
-        descriptor['triton_trace'] = {
-            'schema': CENSUS_SCHEMA, 'config': self.config, 'config_sha256': digest(self.config),
-            'dictionary': dictionary, 'dictionary_sha256': digest(dictionary), 'accepted_timing_eligible': False,
-            'native_contract': {'occurrences': count, 'ctas': ctas, 'points': 4, 'header_bytes': 64,
-                'timestamps_offset': 64, 'timestamp_bytes': timestamps, 'mapping_offset': 64 + timestamps,
-                'mapping_bytes': mapping, 'logical_bytes': logical, 'scratch_bytes_per_cta': per_cta,
-                'allocated_bytes': per_cta * ctas, 'scratch_alignment_bytes': 64, 'expected_timestamp_writes': ctas * sum(len(r['points']) for r in rows),
-                'timestamp_sentinel': '18446744073709551615', 'mapping_sentinel': 4294967295,
-                'leader_only': True, 'automatic_runtime_records': False, 'clock': 'globaltimer',
-                'coverage': 'scheduled grid barriers and selected service; excludes internal native barriers',
-                'header_fields': {'enable_u32': 0, 'version_u32': 4, 'occurrences_u32': 8, 'ctas_u32': 12},
-                'profile_addressing': 'global allocation base; do not add CTA scratch stride',
-                'barrier_points': ['after_role_prebar_before_arrival', 'after_successful_acquire', 'after_role_postbar'],
-                'service_point3': 'return from original full drain',
-                'consumer_point2': 'final release; before final arithmetic and output store'}}
-        return descriptor

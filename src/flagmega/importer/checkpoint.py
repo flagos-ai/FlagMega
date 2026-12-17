@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Protocol
+from typing import Any, Protocol
 
 from flagmega.errors import ImporterError
 from flagmega.io.checkpoint_storage import (
@@ -15,6 +16,8 @@ from flagmega.io.checkpoint_storage import (
     GgufStorage,
     RawTensorMeta,
     SafetensorsStorage,
+)
+from flagmega.io.checkpoint_storage import (
     TensorByteRange as TensorByteRange,
 )
 from flagmega.ir import DType, tensor_type
@@ -114,7 +117,11 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
                         self._aliases[alias] = name
                         self._row_slices[alias] = rowslice
         for canonical, raw in self._aliases.items():
-            if architecture == "qwen4exp" or not canonical.endswith(".weight") or canonical.endswith("embed_tokens.weight"):
+            if (
+                architecture == "qwen4exp"
+                or not canonical.endswith(".weight")
+                or canonical.endswith("embed_tokens.weight")
+            ):
                 continue
             raw_tensor = self._raw.get(raw)
             if raw_tensor is not None and str(raw_tensor.tensor_type.name) in self._QUANTIZED:
@@ -160,7 +167,8 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
             return config_from_gguf(self)
         if arch not in {"qwen35", "qwen3next"}:
             raise ImporterError(
-                f"Unsupported GGUF checkpoint architecture {arch!r}; expected qwen3, qwen35, qwen3next, qwen4exp or dflash."
+                f"Unsupported GGUF checkpoint architecture {arch!r}; expected qwen3, qwen35, qwen3next, qwen4exp or "
+                f"dflash."
             )
         hidden = _gguf_positive_int(self._metadata(f"{arch}.embedding_length"), "embedding_length")
         intermediate = _gguf_positive_int(self._metadata(f"{arch}.feed_forward_length"), "feed_forward_length")

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 # R003-P0R repository-owned kernel; deliberately not registered for model rollout.
 # Arithmetic/mapping translated from the retained P0 typed source / llama.cpp 5ce06fc.
 # Normal gpu.alloc/local_ptr lowering owns the shared backing, never inline PTX.
@@ -245,7 +244,7 @@ def dp4a_single_row(Q,W,U,Y,Z,N:tl.constexpr,K:tl.constexpr,MODE:tl.constexpr,RO
                     pack=1,
                 )
                 u=tl.where(active,un,u)
-        tl.static_assert(K % 256 == 0, "R003 requires complete original K256 blocks")
+        tl.static_assert(K % 256 == 0, "IQ4/Q8 kernel requires complete original K256 blocks")
         p,u=typed_reduce(p,u,w,lane_index,MODE==1)
         if MODE==1:
             p=(p/(1.+tl.exp(-p)))*u
@@ -310,7 +309,7 @@ def dp4a_m1(Q, W, U, Y, Z, N: tl.constexpr, K: tl.constexpr,
     if ROWS == 1:
         dp4a_single_row(Q, W, U, Y, Z, N, K, MODE, ROWS)
     else:
-        tl.static_assert(K % 256 == 0, "R003 requires complete original K256 blocks")
+        tl.static_assert(K % 256 == 0, "IQ4/Q8 kernel requires complete original K256 blocks")
         w = gpu.set_layout(tl.broadcast_to(tl.arange(0, 4)[:, None], (4, 32)), E)
         lane_index = gpu.set_layout(tl.broadcast_to(tl.arange(0, 32)[None, :], (4, 32)), E)
         tid = w * 32 + lane_index

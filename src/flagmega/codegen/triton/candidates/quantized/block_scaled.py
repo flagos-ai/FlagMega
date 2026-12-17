@@ -4,17 +4,22 @@
 from __future__ import annotations
 
 from math import prod
-from flagmega.errors import CodegenError
-from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
-from flagmega.ir.distributed_inference import tensor_of
+
 from flagmega.abi.ascend_geometry import ascend_planar_q4_parameters
 from flagmega.abi.planar_q4_layout import is_planar_q4_weight_candidate, planar_q4_0_weight_layout
 from flagmega.codegen.block_scaled_precision import block_scaled_precision_supports_target
+from flagmega.codegen.triton.candidates.core import (
+    TritonCandidateContext,
+    TritonCandidateProposal,
+    _default_proposal,
+    _proposal,
+)
+from flagmega.errors import CodegenError
+from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.math._block_scaled import (
     block_scaled_mma_supports_precision,
 )
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.codegen.triton.candidates.core import _proposal, _default_proposal
 
 
 def _is_gguf_block_scaled(attrs):
@@ -75,31 +80,57 @@ class BlockFp8CandidateProvider:
                     wide_parameters if implementation.parameters.get("wide_schedule") == "proj" else
                     {"planar_q4_0_layout": planar_layout} if implementation.parameters.get("planar_q4_0") else None
                 ),
-                facts={"explicit_only": True} if gguf and implementation.contract.get("weight_storage") == "fp8" else None,
+                facts={"explicit_only": True}
+                if gguf and implementation.contract.get("weight_storage") == "fp8"
+                else None,
             )
             for implementation in context.implementations("block_fp8")
             if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
-            and ("min_output_width" not in implementation.contract
-                 or width is not None and width >= implementation.contract["min_output_width"])
-            and ("max_output_width" not in implementation.contract
-                 or width is not None and width <= implementation.contract["max_output_width"])
-            and (implementation.parameters.get("wide_schedule") != "vocab"
-                 or _supports_ascend_vocab_gemv(node, context))
-            and (not implementation.parameters.get("planar_q4_0_split_k") or (
-                value_dtype in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
-                and output.dtype == DType.FLOAT32
-                and k is not None and k >= 256 and k & (k - 1) == 0
-                and width is not None and width // implementation.parameters["tile_n"] >= context.target.capability.vector_core_num
-            ))
-            and (not implementation.parameters.get("planar_q4_0")
-                 or (node.op == "math.block_scaled_matmul" and encoding == "Q4_0"
-                     and value_dtype in (DType.FLOAT32, DType.FLOAT16, DType.BFLOAT16)
-                     and k is not None and k % 32 == 0
-                     and (planar_layout := planar_q4_0_weight_layout(
-                         context.module, node.inputs[1], implementation.contract.get("weight_layout", "row"),
-                         implementation.parameters["tile_n"],
-                     )) is not None
-                     and planar_layout == implementation.contract.get("weight_layout", "row")))
+            and (
+                "min_output_width" not in implementation.contract
+                or width is not None
+                and width >= implementation.contract["min_output_width"]
+            )
+            and (
+                "max_output_width" not in implementation.contract
+                or width is not None
+                and width <= implementation.contract["max_output_width"]
+            )
+            and (
+                implementation.parameters.get("wide_schedule") != "vocab" or _supports_ascend_vocab_gemv(node, context)
+            )
+            and (
+                not implementation.parameters.get("planar_q4_0_split_k")
+                or (
+                    value_dtype in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
+                    and output.dtype == DType.FLOAT32
+                    and k is not None
+                    and k >= 256
+                    and k & (k - 1) == 0
+                    and width is not None
+                    and width // implementation.parameters["tile_n"] >= context.target.capability.vector_core_num
+                )
+            )
+            and (
+                not implementation.parameters.get("planar_q4_0")
+                or (
+                    node.op == "math.block_scaled_matmul"
+                    and encoding == "Q4_0"
+                    and value_dtype in (DType.FLOAT32, DType.FLOAT16, DType.BFLOAT16)
+                    and k is not None
+                    and k % 32 == 0
+                    and (
+                        planar_layout := planar_q4_0_weight_layout(
+                            context.module,
+                            node.inputs[1],
+                            implementation.contract.get("weight_layout", "row"),
+                            implementation.parameters["tile_n"],
+                        )
+                    )
+                    is not None
+                    and planar_layout == implementation.contract.get("weight_layout", "row")
+                )
+            )
             and (implementation.variant != "mma" or mma_legal)
             and (not implementation.parameters.get("iq4_xs_dp4a")
                  or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
@@ -280,7 +311,9 @@ class MatmulGluCandidateProvider:
         candidates = tuple(
             context.configure_implementation(
                 implementation,
-                facts={"explicit_only": True} if gguf and implementation.contract.get("weight_storage") == "fp8" else None,
+                facts={"explicit_only": True}
+                if gguf and implementation.contract.get("weight_storage") == "fp8"
+                else None,
             )
             for implementation in context.implementations("matmul_glu")
             if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)

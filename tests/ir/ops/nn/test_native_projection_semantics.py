@@ -98,7 +98,8 @@ def test_native_glu_rounding_witness():
 
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K'])
 def test_native_recurrent_projections_round_before_gates_with_nonzero_state(encoding):
-    from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
+    from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+    from flagmega.runtime.states.gdn import create_gdn_state
     from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
     config = GatedDeltaNetStateConfig(1, 2, 4, 8, 8, 4, 256)
     left, right = create_gdn_state(config), create_gdn_state(config)
@@ -175,7 +176,8 @@ def test_packed_fp8_storage_cannot_claim_native_byte_encoding():
 
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K'])
 def test_coarse_native_gdn_projects_qkv_z_and_output_from_native_bytes(encoding):
-    from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
+    from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+    from flagmega.runtime.states.gdn import create_gdn_state
     from flagmega.ir.ops.nn.recurrent.gated_delta_net import gated_delta_net
     from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
     from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core

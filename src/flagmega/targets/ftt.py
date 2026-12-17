@@ -13,13 +13,13 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 
 from flagmega.contracts.target import ImplementationCatalog
+from flagmega.dialects.ftt.rules.vectorize import VectorizeRuleRegistry
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, LaunchGeometry, Placement, SelectionPoint, TaskLaunchRecipe
 from flagmega.passes.auto_distributed import DistributedCandidateProviderRegistry
 from flagmega.passes.auto_distributed.auto_distributed import AutoDistributedPass
 from flagmega.passes.auto_distributed.realization import DistributedReshardRealizationPolicy
 from flagmega.passes.auto_vectorize import AutoVectorizePass
-from flagmega.dialects.ftt.rules.vectorize import VectorizeRuleRegistry
 from flagmega.targets.ftt_options import FttTargetOptions
 
 

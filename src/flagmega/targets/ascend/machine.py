@@ -5,8 +5,11 @@
 from dataclasses import replace
 
 from flagmega.abi.ascend_geometry import (
-    ascend_inline_f16_projection_geometry, ascend_planar_q4_parameters as ascend_planar_q4_parameters,
+    ascend_inline_f16_projection_geometry,
     ascend_split_k_vocab_geometry,
+)
+from flagmega.abi.ascend_geometry import (
+    ascend_planar_q4_parameters as ascend_planar_q4_parameters,
 )
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRVerificationError
@@ -23,7 +26,10 @@ from flagmega.targets.nvidia.verifier import verify_sm90_module
 from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
 from flagmega.targets.selection import CapabilitySelectionPolicy
 from flagmega.targets.topology import (
-    ASCEND_910C_24AIC, cost_model_from_topology, default_cooperative_placement, resolve_device_topology,
+    ASCEND_910C_24AIC,
+    cost_model_from_topology,
+    default_cooperative_placement,
+    resolve_device_topology,
 )
 
 
@@ -50,7 +56,7 @@ class AscendSelectionPolicy(CapabilitySelectionPolicy):
 
 
 def _ascend_f16_projection_parameters(value_type, result_type, cores):
-    from flagmega.ir import DType, DistributedType, TensorLayout
+    from flagmega.ir import DistributedType, DType, TensorLayout
 
     value, output = tensor_of(value_type), tensor_of(result_type)
     if (value.rank != 2 or output.rank != 2

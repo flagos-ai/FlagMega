@@ -8,11 +8,6 @@ from functools import lru_cache
 from itertools import product
 from math import prod
 
-from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
-    _supports_local_rows,
-    supports_descriptor_weight_storage,
-    _supports_reduction_order,
-)
 from flagmega.abi.distribution import (
     dense_matmul_distribution_contract,
 )
@@ -20,6 +15,14 @@ from flagmega.abi.vectorization import (
     configured_vector_schedule,
     consumed_vector_contracts,
     vectorization_contract,
+)
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
+from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+    _supports_local_rows,
+    _supports_reduction_order,
+    supports_descriptor_weight_storage,
 )
 from flagmega.ir import (
     Candidate,
@@ -32,24 +35,20 @@ from flagmega.ir import (
     VectorType,
     logical_type,
 )
+from flagmega.ir.distributed_inference import all_broadcast
 from flagmega.ir.distributed_type import (
     ReduceOp,
     SBPBroadCast,
     SBPSplit,
     local_shape,
 )
-from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.ops.math.matmul import MatMul
-from flagmega.ir.distributed_inference import all_broadcast
+from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.op_fusion import has_ops
-from flagmega.ir.projection_logits_argmax import is_projection_view, scalar_row
-from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
-from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
+from flagmega.ir.ops.math.matmul import MatMul
 from flagmega.ir.ops.tensors._k_major import k_major_layout_name
-
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
+from flagmega.ir.projection_logits_argmax import is_projection_view, scalar_row
 
 
 class DenseMatmulCandidateProvider:
@@ -303,9 +302,12 @@ class DenseMatmulCandidateProvider:
                 or input_type.dtype != rhs_type.dtype
                 or output_type.dtype not in (input_type.dtype, DType.FLOAT32)
                 or implementation.contract.get("required_input_dtype", input_type.dtype.value) != input_type.dtype.value
-                or implementation.contract.get("required_output_dtype", output_type.dtype.value) != output_type.dtype.value
-                or input_type.shape[0].fixed_value != 1 or reduction_extent < 64
-                or local_output_extent is None or local_output_extent < implementation.parameters["tile_n"]
+                or implementation.contract.get("required_output_dtype", output_type.dtype.value)
+                != output_type.dtype.value
+                or input_type.shape[0].fixed_value != 1
+                or reduction_extent < 64
+                or local_output_extent is None
+                or local_output_extent < implementation.parameters["tile_n"]
                 or node.metadata.get("kernel_program_kind", "ordinary") != "ordinary"
             ):
                 return False
@@ -859,68 +861,9 @@ class MatMulNormStatsCandidateProvider:
             == tuple(range(matmul_type.placement.rank))
         )
 
-        def applicable(implementation) -> bool:
-            if (not _supports_reduction_order(implementation, node.attrs)
-                    or not _supports_local_rows(implementation, lhs.type)):
-                return False
-            if not _supports_lhs_staging(implementation, lhs.type):
-                return False
-            if implementation.parameters.get("lhs_copy_kind") == "prefer_async":
-                backing = lhs
-                while backing.op == "distributed.sharded_view":
-                    backing = context.module.node_map[backing.inputs[0]]
-                if backing.op == "builtin.var":
-                    return False
-            # This op fuses a projection, so it reaches the same
-            # `host_tensor_descriptor` implementations the plain dense_matmul
-            # provider does and owes the weight the same storage rule: a single
-            # canonical map would oblige every chip to hold the whole weight.
-            if not supports_descriptor_weight_storage(
-                implementation, context.module.node_map[node.inputs[1]].type
-            ):
-                return False
-            statistics_kind = implementation.contract.get("statistics_kind")
-            if statistics_kind == "owner_partial":
-                if not owner_partial_fast_path:
-                    return False
-            elif statistics_kind != "local_shard":
-                return False
-            block_k = implementation.parameters.get("block_k")
-            tile_n = implementation.parameters.get("tile_n")
-            full_tiles = (
-                reduction_extent is not None
-                and isinstance(block_k, int)
-                and reduction_extent % block_k == 0
-                and output_extent is not None
-                and isinstance(tile_n, int)
-                and output_extent % tile_n == 0
-            )
-            if not implementation.contract.get(
-                "requires_full_reduction_tiles", False
-            ):
-                full_tiles = True
-            if not full_tiles:
-                return False
-            min_reduction_tiles = implementation.contract.get("min_reduction_tiles")
-            if min_reduction_tiles is not None and (
-                reduction_extent is None or reduction_extent < block_k * min_reduction_tiles
-            ):
-                return False
-            affine_rhs = implementation.contract.get("requires_affine_local_tiles", False)
-            if not (implementation.contract.get("requires_contiguous_local_tiles", False) or affine_rhs):
-                return True
-            descriptor_proof = (
-                _supports_packed_descriptor_tiles
-                if input_kind == "packed"
-                else _supports_contiguous_descriptor_tiles
-            )
-            return descriptor_proof(
-                synthetic,
-                context.module,
-                block_k=block_k,
-                tile_n=tile_n,
-                **({"affine_rhs": affine_rhs} if input_kind == "packed" else {}),
-            )
+        applicable = _dense_statistics_predicate(
+            node, lhs, context, owner_partial_fast_path, reduction_extent, output_extent, input_kind, synthetic
+        )
 
         candidates = tuple(
             _configure_dense_implementation(
@@ -970,6 +913,75 @@ class MatMulNormStatsCandidateProvider:
             candidates,
             context.choose_default("dense_matmul", candidates, node=node),
         )
+
+
+def _dense_statistics_predicate(
+    node, lhs, context, owner_partial_fast_path, reduction_extent, output_extent, input_kind, synthetic
+):
+    def applicable(implementation) -> bool:
+        if (not _supports_reduction_order(implementation, node.attrs)
+                or not _supports_local_rows(implementation, lhs.type)):
+            return False
+        if not _supports_lhs_staging(implementation, lhs.type):
+            return False
+        if implementation.parameters.get("lhs_copy_kind") == "prefer_async":
+            backing = lhs
+            while backing.op == "distributed.sharded_view":
+                backing = context.module.node_map[backing.inputs[0]]
+            if backing.op == "builtin.var":
+                return False
+        # This op fuses a projection, so it reaches the same
+        # `host_tensor_descriptor` implementations the plain dense_matmul
+        # provider does and owes the weight the same storage rule: a single
+        # canonical map would oblige every chip to hold the whole weight.
+        if not supports_descriptor_weight_storage(
+            implementation, context.module.node_map[node.inputs[1]].type
+        ):
+            return False
+        statistics_kind = implementation.contract.get("statistics_kind")
+        if statistics_kind == "owner_partial":
+            if not owner_partial_fast_path:
+                return False
+        elif statistics_kind != "local_shard":
+            return False
+        block_k = implementation.parameters.get("block_k")
+        tile_n = implementation.parameters.get("tile_n")
+        full_tiles = (
+            reduction_extent is not None
+            and isinstance(block_k, int)
+            and reduction_extent % block_k == 0
+            and output_extent is not None
+            and isinstance(tile_n, int)
+            and output_extent % tile_n == 0
+        )
+        if not implementation.contract.get(
+            "requires_full_reduction_tiles", False
+        ):
+            full_tiles = True
+        if not full_tiles:
+            return False
+        min_reduction_tiles = implementation.contract.get("min_reduction_tiles")
+        if min_reduction_tiles is not None and (
+            reduction_extent is None or reduction_extent < block_k * min_reduction_tiles
+        ):
+            return False
+        affine_rhs = implementation.contract.get("requires_affine_local_tiles", False)
+        if not (implementation.contract.get("requires_contiguous_local_tiles", False) or affine_rhs):
+            return True
+        descriptor_proof = (
+            _supports_packed_descriptor_tiles
+            if input_kind == "packed"
+            else _supports_contiguous_descriptor_tiles
+        )
+        return descriptor_proof(
+            synthetic,
+            context.module,
+            block_k=block_k,
+            tile_n=tile_n,
+            **({"affine_rhs": affine_rhs} if input_kind == "packed" else {}),
+        )
+
+    return applicable
 
 
 

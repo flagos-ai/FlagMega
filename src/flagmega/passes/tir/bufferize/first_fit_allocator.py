@@ -4,6 +4,7 @@
 
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.bufferization import MemorySpace
+
 from .allocation import AllocationResult, BufferLifetime, align_up, reuse_conflicts, validate_problem, verify_allocation
 
 

@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 """Warp-owned Q8_1 records and single-CTA residual statistics for SM120."""
 
 import triton

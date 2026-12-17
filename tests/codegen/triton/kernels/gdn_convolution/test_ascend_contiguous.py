@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir
 from flagmega.cli import main
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 
 
 @pytest.mark.parametrize(("topology", "channels", "tasks"), [

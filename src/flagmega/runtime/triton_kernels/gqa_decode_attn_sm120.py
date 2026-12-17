@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 """Batch-one GQA decode with a paged KV cache."""
 
 from dataclasses import dataclass
@@ -322,9 +321,33 @@ def _epilogue_store(state, gate, out, dim, ROUND_INTERMEDIATES: tl.constexpr):
     tl.store(out + dim, attn * sigmoid)
 
 
+@triton.jit
+def _prepare_query_tile(
+    q_raw, q_weight, cosine, sine, dim, row_base, q_head_base,
+    ROWS: tl.constexpr, ROWS_PER_CTA: tl.constexpr, HEADS_PER_CTA: tl.constexpr,
+    NUM_Q_HEADS: tl.constexpr, HEAD_DIM: tl.constexpr, ROTARY_DIM: tl.constexpr,
+    EPSILON: tl.constexpr, ROUND_INTERMEDIATES: tl.constexpr, Q_IN_BF16: tl.constexpr,
+):
+    q_scale = tl.load(q_weight + dim)
+    q_partner_scale = tl.load(q_weight + (dim ^ (ROTARY_DIM // 2)), dim < ROTARY_DIM, 0)
+    queries = ()
+    for r in tl.static_range(ROWS_PER_CTA):
+        t = row_base + r
+        active = t < ROWS
+        cos = tl.load(cosine + t * ROTARY_DIM + dim, active & (dim < ROTARY_DIM), 0)
+        sin = tl.load(sine + t * ROTARY_DIM + dim, active & (dim < ROTARY_DIM), 0)
+        for h in tl.static_range(HEADS_PER_CTA):
+            offset = (t * NUM_Q_HEADS + q_head_base + h) * HEAD_DIM
+            q = _norm_rope_hoisted(q_raw + offset, q_scale, q_partner_scale, cos, sin,
+                                   dim, active, ROUND_INTERMEDIATES, HEAD_DIM, ROTARY_DIM, EPSILON)
+            if Q_IN_BF16 and ROUND_INTERMEDIATES:
+                q = q.to(tl.bfloat16)
+            queries += (q,)
+    return queries
+
+
 @triton.jit(do_not_specialize=["layer_id"])
-# Keep the constexpr branches in one JIT entry to preserve scheduling.
-def flagmega_main_gqa_decode_attn_fused_m(  # noqa: C901
+def flagmega_main_gqa_decode_attn_fused_m(
     q_raw, gate, k_raw, v_raw, q_weight, k_weight, cosine, sine,
     cache, seq_lens, slot_mapping, table, out, layer_id,
     NUM_PAGES: tl.constexpr, NUM_LAYERS: tl.constexpr, ROWS: tl.constexpr,
@@ -358,21 +381,11 @@ def flagmega_main_gqa_decode_attn_fused_m(  # noqa: C901
             tl.store(query_start_loc, 0)
             tl.store(query_start_loc + 1, ROWS)
 
-    q_scale = tl.load(q_weight + dim)
-    q_partner_scale = tl.load(q_weight + (dim ^ (ROTARY_DIM // 2)), dim < ROTARY_DIM, 0)
-    queries = ()
-    for r in tl.static_range(ROWS_PER_CTA):
-        t = row_base + r
-        active = t < ROWS
-        cos = tl.load(cosine + t * ROTARY_DIM + dim, active & (dim < ROTARY_DIM), 0)
-        sin = tl.load(sine + t * ROTARY_DIM + dim, active & (dim < ROTARY_DIM), 0)
-        for h in tl.static_range(HEADS_PER_CTA):
-            offset = (t * NUM_Q_HEADS + q_head_base + h) * HEAD_DIM
-            q = _norm_rope_hoisted(q_raw + offset, q_scale, q_partner_scale, cos, sin,
-                                   dim, active, ROUND_INTERMEDIATES, HEAD_DIM, ROTARY_DIM, EPSILON)
-            if Q_IN_BF16 and ROUND_INTERMEDIATES:
-                q = q.to(tl.bfloat16)
-            queries += (q,)
+    queries = _prepare_query_tile(
+        q_raw, q_weight, cosine, sine, dim, row_base, q_head_base,
+        ROWS, ROWS_PER_CTA, HEADS_PER_CTA, NUM_Q_HEADS, HEAD_DIM, ROTARY_DIM,
+        EPSILON, ROUND_INTERMEDIATES, Q_IN_BF16,
+    )
 
     empty_max = tle.gpu.set_layout(tl.full((NUM_WARPS,), -float("inf"), tl.float32), row_layout)
     empty_sum = tle.gpu.set_layout(tl.full((NUM_WARPS,), 0.0, tl.float32), row_layout)

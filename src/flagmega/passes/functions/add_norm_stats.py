@@ -6,18 +6,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from flagmega.ir import IRModule, Node, PURE, verify_module
+from flagmega.ir import PURE, IRModule, Node, verify_module
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
 from flagmega.ir.projection_promotion import is_projection_promotion
-from flagmega.ir.ops.core import get_definition
 
 FttAddNormStats = get_definition("ftt.add_norm_stats")
 from flagmega.ir.ops.tensors.pack import Pack
 from flagmega.passes.tir.projection_residual_norm import (
     find_projection_residual_norm_matches,
 )
-
 
 _PARTIAL_CAPABLE_PRODUCERS = frozenset({
     "math.matmul",

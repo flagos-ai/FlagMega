@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_type import Placement, SBP, SBPBroadCast, SBPSplit
+from flagmega.ir.distributed_type import SBP, Placement, SBPBroadCast, SBPSplit
 from flagmega.ir.model import DistributedType, IRType, TensorType, TupleType
 
 

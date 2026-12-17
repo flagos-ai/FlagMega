@@ -14,10 +14,9 @@ Only the final updating layer advances ``seq_lens`` by the chunk length.
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-from flagmega.errors import IRSchemaError
 from math import prod
 
+from flagmega.errors import IRSchemaError
 from flagmega.ir.model import IRType, RefType, TensorType, tensor_type
 from flagmega.ir.types import DType, VectorType
 

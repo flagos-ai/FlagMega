@@ -35,8 +35,12 @@ class HyperInject(OpDefinition):
         placement = placement_of(stream_type, value_type, injection_type)
         if placement is None:
             return streams
-        if (not all(isinstance(t, DistributedType) for t in (stream_type, value_type, injection_type))
-                or stream_type.partial is not None or not all_broadcast(value_type) or not all_broadcast(injection_type)):
+        if (
+            not all(isinstance(t, DistributedType) for t in (stream_type, value_type, injection_type))
+            or stream_type.partial is not None
+            or not all_broadcast(value_type)
+            or not all_broadcast(injection_type)
+        ):
             raise IRSchemaError("HyperInject requires replicated value and gate operands with complete streams.")
         return stream_type
 

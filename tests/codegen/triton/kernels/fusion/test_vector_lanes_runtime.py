@@ -10,7 +10,7 @@ from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.ops.ftt.vectorized_cast import cast_vector_axes
+from flagmega.dialects.ftt.ops.vectorized_cast import cast_vector_axes
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule
 from tests.devices import require_nvidia_sm90

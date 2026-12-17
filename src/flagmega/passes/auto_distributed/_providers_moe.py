@@ -7,20 +7,21 @@ Token, route, reduction and output features are separate placement roles. Op inf
 authority, including explicit per-route rounding that forbids split-K.
 """
 
+import contextlib
 from itertools import combinations, product
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import SBP, DistributedType, Node
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
-from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
-from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp
 from flagmega.ir.ops.nn.moe._sparse_experts import lanes, role_axes, scale_policy
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
+from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown
+from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
 from flagmega.ir.ops.nn.moe.sparse_experts_dispatch import SparseExpertsDispatch
 from flagmega.ir.ops.nn.moe.sparse_experts_down import SparseExpertsDown
 from flagmega.ir.ops.nn.moe.sparse_experts_gate_up import SparseExpertsGateUp
+from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
 from flagmega.passes.auto_distributed.candidates import DistributedCandidate, DistributedCandidateProviderBase
 from flagmega.passes.auto_distributed.inference_providers import memory_cost_factors
 
@@ -48,7 +49,9 @@ def _candidate(context, definition, tensors, policies, partials=None):
                         partial=(partials or {}).get(parameter.name))
         for parameter in definition.input_parameters)
     typed_inputs = tuple(
-        Node(parameter.name, "builtin.var", (), value) for parameter, value in zip(definition.input_parameters, inputs))
+        Node(parameter.name, "builtin.var", (), value)
+        for parameter, value in zip(definition.input_parameters, inputs, strict=True)
+    )
     output = definition.infer_type(typed_inputs, context.source_call.attrs)
     factors = definition.cost_factors(typed_inputs, context.source_call.attrs, output)
     return DistributedCandidate(
@@ -141,10 +144,8 @@ class SparseExpertsGateUpCandidateProvider(DistributedCandidateProviderBase):
             # on the scale grid.  A fully replicated stage remains a valid
             # semantic candidate; the scale-aware lowering owns the local
             # dequantization rather than forcing an invalid expert-axis split.
-            try:
+            with contextlib.suppress(IRSchemaError):
                 results.append(_candidate(context, definition, tensors, {}))
-            except IRSchemaError:
-                pass
         return tuple(results)
 
 
@@ -166,7 +167,9 @@ class SparseExpertsDownCandidateProvider(DistributedCandidateProviderBase):
         output_policies = _axis_policies(context, output, 2, ((definition.down_weight, 1, 1, lanes(output.dtype)), ))
         broadcast = SBP.broadcast()
         results = []
-        for token, route, intermediate, output_policy in product(token_policies, route_policies, intermediate_policies, output_policies):
+        for token, route, intermediate, output_policy in product(
+            token_policies, route_policies, intermediate_policies, output_policies
+        ):
             try:
                 role_axes(token, route, intermediate, output_policy)
                 scalar_intermediate = scale_policy(intermediate, lanes(activation.dtype), 1)
@@ -181,10 +184,8 @@ class SparseExpertsDownCandidateProvider(DistributedCandidateProviderBase):
             except IRSchemaError:
                 continue
         if not results:
-            try:
+            with contextlib.suppress(IRSchemaError):
                 results.append(_candidate(context, definition, tensors, {}))
-            except IRSchemaError:
-                pass
         return tuple(results)
 
 
@@ -205,7 +206,9 @@ class SparseExpertsDispatchCandidateProvider(DistributedCandidateProviderBase):
         for token, route, hidden in product(*policies):
             try:
                 role_axes(token, route, hidden)
-                result.append(_candidate(context, d, tensors, {"value": (token, hidden), "router_expert_ids": (token, route)}))
+                result.append(
+                    _candidate(context, d, tensors, {"value": (token, hidden), "router_expert_ids": (token, route)})
+                )
             except IRSchemaError:
                 continue
         return tuple(result)
@@ -259,9 +262,15 @@ class SparseExpertsCombineCandidateProvider(DistributedCandidateProviderBase):
                 if not context.source_call.attrs["round_weighted_output"]:
                     partials.extend(axes for count in range(1, len(unused) + 1) for axes in combinations(unused, count))
                 for axes in partials:
-                    result.append(_candidate(context, d, tensors,
-                                             {"projections": (token, route, hidden), "router_expert_weights": (token, route)},
-                                             {"projections": SBP.partial(axes) if axes else None}))
+                    result.append(
+                        _candidate(
+                            context,
+                            d,
+                            tensors,
+                            {"projections": (token, route, hidden), "router_expert_weights": (token, route)},
+                            {"projections": SBP.partial(axes) if axes else None},
+                        )
+                    )
             except IRSchemaError:
                 continue
         return tuple(result)

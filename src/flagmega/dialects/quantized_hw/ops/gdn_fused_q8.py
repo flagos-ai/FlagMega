@@ -10,10 +10,15 @@ from flagmega.ir.block_formats import require_block_format_trait
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, TupleType, effect, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, variadic_input_parameter
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.type_pattern import is_ref, is_tensor
 from flagmega.ir.types import VectorType
-
 
 BF16_F32 = (DType.BFLOAT16, DType.FLOAT32)
 STATE_VIEWS = {

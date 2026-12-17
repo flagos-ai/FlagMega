@@ -21,6 +21,7 @@ def scratch_runtime(monkeypatch):
     runtime._function_offset_specs = ()
     runtime._mark_loaded = lambda device: None
     runtime.hal = SimpleNamespace(prepare_process_environment=lambda *args: None,
+                                  minimum_workspace_bytes=lambda codegen: 0,
                                   validate_device=lambda *args: None)
     return runtime
 

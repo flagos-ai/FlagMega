@@ -9,7 +9,6 @@ from flagmega.ir.types import data_type_to_data
 from flagmega.pattern_match import F, MatchResult, wildcard
 from flagmega.rules import RewriteRule
 
-
 _INPUT = wildcard("input")
 _PATTERN = F.tensors.is_unpack(_INPUT, call_name="unpack")
 

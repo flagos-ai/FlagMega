@@ -48,5 +48,5 @@ def evaluate_fused_op(cls, node, arguments, context):
     if post:
         fields = tuple(
             body.evaluate(value, context, value_type) if body is not None else value
-            for body, value, value_type in zip(post, fields, result_fields(bare.type)))
+            for body, value, value_type in zip(post, fields, result_fields(bare.type), strict=True))
     return fields if isinstance(bare.type, TupleType) else fields[0]

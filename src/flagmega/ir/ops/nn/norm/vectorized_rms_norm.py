@@ -4,12 +4,22 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_type, placement_of, tensor_of
-from flagmega.ir.model import DistributedType, IRType, Node, SBP, TensorType
-from flagmega.ir.ops.core import OpCost, OpCostFactors, OpDefinition, _local_cost_type, tensor_elements, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.model import SBP, DistributedType, IRType, Node, TensorType
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    _local_cost_type,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_elements,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
 
@@ -83,7 +93,9 @@ class VectorizedRMSNorm(OpDefinition):
     @classmethod
     def cost(cls, node: Node) -> OpCost:
         assert isinstance(node.type, TensorType)
-        return OpCost(flops=None, bytes_read=None, bytes_written=tensor_nbytes(node.type), notes=("vectorized-rms-norm",))
+        return OpCost(
+            flops=None, bytes_read=None, bytes_written=tensor_nbytes(node.type), notes=("vectorized-rms-norm",)
+        )
 
 
 __all__ = ["VectorizedRMSNorm"]

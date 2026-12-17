@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Staged MoE routing: scoring -> bias-corrected stable TopK -> weight normalization.
 
-Promoted from tutorial 02's ``local.staged_routing`` (Qwen softmax routing)
-and generalized for the DeepSeek/GLM ``noaux_tc`` family: scoring is softmax
+Supports routed-expert MoE models, including the ``noaux_tc`` family. Scoring is softmax
 or sigmoid, selection runs on ``scores + bias`` (optional), the emitted
 weights are the **unbiased** scores at the selected ids (optionally
 normalized over the selected set and scaled by a constant), and ties resolve

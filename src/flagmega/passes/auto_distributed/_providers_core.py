@@ -3,9 +3,11 @@
 """Shared candidate construction, cost, and mesh helpers."""
 
 from __future__ import annotations
+
 from dataclasses import replace
 from itertools import combinations
 from math import prod
+
 from flagmega.ir import (
     IRType,
     Node,

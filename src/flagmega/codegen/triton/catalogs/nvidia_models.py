@@ -10,8 +10,8 @@ from flagmega.ir import tensor_type
 
 
 def _ordinary_decode_implementations():
-    from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.codegen.triton.catalogs.matmul.split_n_gemv import split_n_lowp_gemv_implementations
+    from flagmega.codegen.triton.implementation import TritonImplementation
 
     return (
         *split_n_lowp_gemv_implementations(),
@@ -48,29 +48,46 @@ def _ordinary_portable_model():
 @lru_cache(maxsize=2)
 def _sm90_implementation_model(*, hopper_decode=True):
     from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
-        SM90_PDL_RMS_QKV_IMPLEMENTATION, SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
+        SM90_PDL_RMS_QKV_IMPLEMENTATION,
+        SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
     )
-    from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.codegen.triton.candidates.moe.routed_bank_gate_up import SM90_IMPLEMENTATIONS as ROUTED_GATE_UP
-    from flagmega.codegen.triton.catalogs.quantized.block_fp8 import (
-        Q5_K_DP4A, Q5_K_DP4A_ROW4, Q5_K_DP4A_V3, Q5_K_DP4A_V4, Q5_K_DP4A_WARP,
-        Q6_K_DP4A, Q6_K_DP4A_Q8, Q6_K_Q8_PREPARE, iq4_xs_dp4a_implementations,
-        iq4_xs_row_task_implementations,
-    )
-    from flagmega.codegen.triton.catalogs.moe.routed_bank_down import ROUTED_BANK_DOWN
-    from flagmega.codegen.triton.catalogs.residual.gated_residual_inject import INJECT_IMPLEMENTATIONS
-    from flagmega.codegen.triton.catalogs.quantized.swiglu_block_scaled_matmul import SWIGLU_IMPLEMENTATIONS
-    from flagmega.codegen.triton.catalogs.matmul.split_k_dense_glu import split_k_dense_glu_implementations
-    from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import sm90_pdl_gemv_implementations
-    from flagmega.codegen.triton.catalogs.recurrent.delta_rule import resident_delta_rule_implementations
-    from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, SM90_PHASED_IMPLEMENTATIONS, SM90_DIRECT_IMPLEMENTATIONS
     from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import SM90_DSA_GQA_SPLIT_KV, SM90_RMS_NORM_ROPE
-    from flagmega.codegen.triton.catalogs.moe.sparse_experts_ordered import ordered_sparse_experts_implementations
-    from flagmega.codegen.triton.catalogs.matmul.split_n_gemv import split_n_fp32_gemv_implementations, staged_routing_warp_implementations
     from flagmega.codegen.triton.catalogs.matmul.dense_matmul import (
-        packed_mma_accumulator_implementations, packed_mma_norm_stats_implementations, ordered_mma_glu_implementations,
+        ordered_mma_glu_implementations,
+        packed_mma_accumulator_implementations,
+        packed_mma_norm_stats_implementations,
         packed_projection_argmax_implementations,
     )
+    from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import sm90_pdl_gemv_implementations
+    from flagmega.codegen.triton.catalogs.matmul.split_k_dense_glu import split_k_dense_glu_implementations
+    from flagmega.codegen.triton.catalogs.matmul.split_n_gemv import (
+        split_n_fp32_gemv_implementations,
+        staged_routing_warp_implementations,
+    )
+    from flagmega.codegen.triton.catalogs.moe.routed_bank_down import ROUTED_BANK_DOWN
+    from flagmega.codegen.triton.catalogs.moe.sparse_experts_ordered import ordered_sparse_experts_implementations
+    from flagmega.codegen.triton.catalogs.quantized.block_fp8 import (
+        Q5_K_DP4A,
+        Q5_K_DP4A_ROW4,
+        Q5_K_DP4A_V3,
+        Q5_K_DP4A_V4,
+        Q5_K_DP4A_WARP,
+        Q6_K_DP4A,
+        Q6_K_DP4A_Q8,
+        Q6_K_Q8_PREPARE,
+        iq4_xs_dp4a_implementations,
+        iq4_xs_row_task_implementations,
+    )
+    from flagmega.codegen.triton.catalogs.quantized.swiglu_block_scaled_matmul import SWIGLU_IMPLEMENTATIONS
+    from flagmega.codegen.triton.catalogs.recurrent.delta_rule import resident_delta_rule_implementations
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
+        SM90_DIRECT_IMPLEMENTATIONS,
+        SM90_PHASED_IMPLEMENTATIONS,
+        SM90_WHOLE_HEAD_IMPLEMENTATIONS,
+    )
+    from flagmega.codegen.triton.catalogs.residual.gated_residual_inject import INJECT_IMPLEMENTATIONS
+    from flagmega.codegen.triton.implementation import TritonImplementation
     base = _ordinary_portable_model()
     pdl_gemv = sm90_pdl_gemv_implementations() if hopper_decode else ()
     pdl_embedding = (replace(
@@ -134,7 +151,9 @@ def _sm90_implementation_model(*, hopper_decode=True):
             replace(weight_stage, type=tensor_type("bfloat16", (4, 32, 2, 2, 64))),
             staged_norm_stats.shared_workspaces[1],
         ),
-        transfer_pipeline=replace(norm_stats_three_stage.transfer_pipeline, capacity=4, consumer_shared_workspace_indices=(1,)),
+        transfer_pipeline=replace(
+            norm_stats_three_stage.transfer_pipeline, capacity=4, consumer_shared_workspace_indices=(1,)
+        ),
     )
     short_norm_stats = base.implementation(norm_stats.id + "_bk512_lhs2048")
     short_norm_stats_async = replace(

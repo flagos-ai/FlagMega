@@ -4,12 +4,12 @@
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.types import DType
 from flagmega.ir.tir.base import TIRStmt, TIRValue, tir_node
 from flagmega.ir.tir.buffer import Buffer
 from flagmega.ir.tir.buffer_region import BufferRegion
 from flagmega.ir.tir.scalar_var import ScalarVar
 from flagmega.ir.tir.sequential import Sequential
+from flagmega.ir.types import DType
 
 
 @tir_node("block")

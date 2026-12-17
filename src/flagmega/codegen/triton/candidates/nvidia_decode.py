@@ -5,7 +5,8 @@
 def sm90_pdl_selection_policy(workspace_annotator):
     from flagmega.codegen.triton.candidates import default_triton_candidate_registry
     from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
-        RmsQkvProjCandidateProvider, RopeKvCacheGqaDecodeCandidateProvider,
+        RmsQkvProjCandidateProvider,
+        RopeKvCacheGqaDecodeCandidateProvider,
     )
     from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 
@@ -17,14 +18,14 @@ def sm90_pdl_selection_policy(workspace_annotator):
 
 def sm120_selection_policy(workspace_annotator, *, ordinary, has_fused_norm, has_gqa, has_gdn_fused):
     from flagmega.codegen.triton.candidates import default_triton_candidate_registry
-    from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import GdnFusedQ8CandidateProvider
     from flagmega.codegen.triton.candidates.attention.gqa_decode_attn import GqaDecodeCandidateProvider
-    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
     from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import (
         Sm120NormApplyCandidateProvider,
         Sm120NormQ8CandidateProvider,
         Sm120NormStatsCandidateProvider,
     )
+    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
+    from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import GdnFusedQ8CandidateProvider
     from flagmega.codegen.triton.selection import TritonTirSelectionPolicy
 
     registry = default_triton_candidate_registry(

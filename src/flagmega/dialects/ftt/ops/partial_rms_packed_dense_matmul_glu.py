@@ -4,18 +4,26 @@
 from dataclasses import replace
 from math import prod
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.distributed_type import ReduceOp, chip_data_type, local_tensor_type
-from flagmega.ir.model import DistributedType, Node
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.ops.core import OpCost, OpCostFactors, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
-from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.dialects.ftt.ops.rms_packed_dense_matmul_glu import (
     RmsPackedDenseMatMulGlu,
     composition_nodes,
     evaluate_rms,
 )
+from flagmega.errors import IRSchemaError
+from flagmega.ir.distributed_inference import all_broadcast, tensor_of
+from flagmega.ir.distributed_type import ReduceOp, chip_data_type, local_tensor_type
+from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.model import DistributedType, Node
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
+from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -84,7 +92,8 @@ class PartialRmsPackedDenseMatMulGlu(OpDefinition):
                 or partial.exclusive is not None or not all_broadcast(replace(partial, partial=None))
                 or not _compatible_statistics_domain(partial, stats.type)):
             raise IRSchemaError(
-                'PartialRmsPackedDenseMatMulGlu requires scalar FP32 Sum-partial broadcast statistics with a compatible chip domain and RMS shape.'
+                "PartialRmsPackedDenseMatMulGlu requires scalar FP32 Sum-partial broadcast statistics with a "
+                "compatible chip domain and RMS shape."
             )
         owners = prod(partial.placement.hierarchy[axis] for axis in partial.partial.axes)
         k = tensor_of(raw).shape[-1].fixed_value
@@ -112,7 +121,8 @@ class PartialRmsPackedDenseMatMulGlu(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        local = lambda t: local_tensor_type(t) if isinstance(t, DistributedType) else tensor_of(t)
+        def local(t):
+            return local_tensor_type(t) if isinstance(t, DistributedType) else tensor_of(t)
         tensors = tuple(local(value.type) for value in inputs)
         output = local(return_type)
         if any(not d.is_fixed for t in (*tensors, output) for d in t.shape):

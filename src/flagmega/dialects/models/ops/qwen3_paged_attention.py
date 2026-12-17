@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
@@ -104,11 +104,44 @@ class Qwen3PagedAttention(OpDefinition):
         return OpCost(flops=None, bytes_read=None, bytes_written=None, notes=("stateful-qwen3-paged-attention",))
 
 
-def qwen3_paged_attention(hidden, state, q_weight, k_weight, v_weight, q_norm_weight, k_norm_weight, output_weight, *, layer_id: int, num_attention_heads: int, num_key_value_heads: int, head_dim: int, epsilon: float, rope_theta: float, advance_sequence: bool=True, torch=None):
+def qwen3_paged_attention(
+    hidden,
+    state,
+    q_weight,
+    k_weight,
+    v_weight,
+    q_norm_weight,
+    k_norm_weight,
+    output_weight,
+    *,
+    layer_id: int,
+    num_attention_heads: int,
+    num_key_value_heads: int,
+    head_dim: int,
+    epsilon: float,
+    rope_theta: float,
+    advance_sequence: bool = True,
+    torch=None,
+):
     from flagmega.ir.ops.core import get_evaluation_helper
 
     return get_evaluation_helper("qwen3_paged_attention")(
-        hidden, state, q_weight, k_weight, v_weight, q_norm_weight, k_norm_weight, output_weight, layer_id=layer_id, num_attention_heads=num_attention_heads, num_key_value_heads=num_key_value_heads, head_dim=head_dim, epsilon=epsilon, rope_theta=rope_theta, advance_sequence=advance_sequence, torch=torch,
+        hidden,
+        state,
+        q_weight,
+        k_weight,
+        v_weight,
+        q_norm_weight,
+        k_norm_weight,
+        output_weight,
+        layer_id=layer_id,
+        num_attention_heads=num_attention_heads,
+        num_key_value_heads=num_key_value_heads,
+        head_dim=head_dim,
+        epsilon=epsilon,
+        rope_theta=rope_theta,
+        advance_sequence=advance_sequence,
+        torch=torch,
     )
 
 

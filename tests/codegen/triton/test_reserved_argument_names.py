@@ -134,7 +134,7 @@ def _sample(template_name):
 
 
 def test_every_prologue_local_is_reserved():
-    from flagmega.codegen.triton.runtime_binding import _reserved_argument_name
+    from flagmega.abi.runtime_binding import _reserved_argument_name
 
     codegen = Path(__file__).parents[3] / "src" / "flagmega" / "codegen"
     triton_prologue = _macro(codegen / "triton" / "entrypoints" / "_common.py.jinja", "mesh_coordinates")
@@ -149,7 +149,7 @@ def test_every_prologue_local_is_reserved():
 
 
 def test_every_imported_module_name_is_reserved():
-    from flagmega.codegen.triton.runtime_binding import _reserved_argument_name
+    from flagmega.abi.runtime_binding import _reserved_argument_name
 
     root = Path(__file__).parents[3] / "src" / "flagmega" / "codegen" / "triton"
     names = set()
@@ -488,7 +488,7 @@ def test_cpp_native_program_argument_names_keep_one_type(tmp_path, seed, monkeyp
 
 
 def _pool_names_by_function(lowered):
-    from flagmega.codegen.triton.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.runtime_binding import describe_function_runtime_binding
 
     return {function: [(pool["name"], pool["storage"])
                        for pool in describe_function_runtime_binding(lowered, function_name=function)["pools"]]
@@ -580,7 +580,7 @@ def test_package_descriptor_names_each_pool_by_its_assigned_argument(target, ren
 
 @pytest.mark.parametrize("argument", ["workspace", "workspace_pool", "scratch_7"])
 def test_paged_attention_mesh_identifies_the_workspace_pool_by_storage_not_by_spelling(argument):
-    from flagmega.codegen.triton.paged_attention_mesh import _workspace_view
+    from flagmega.codegen.triton.renderers.attention.paged_attention_mesh import _workspace_view
 
     binding = {"runtime_argument": argument,
                "abi": {"memory_sharing_scope": "chip", "storage": "workspace", "pool_byte_offset": 64,

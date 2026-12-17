@@ -301,7 +301,7 @@ def sweep(output):
     import torch
     import torch_npu  # Registers the NPU device.
     import triton
-    from flagmega.codegen.triton.renderers.moe.ascend_q4_0_routed import q4_0_down, q4_0_gate_up
+    from flagmega.runtime.triton_kernels.ascend_q4_0_routed import q4_0_down, q4_0_gate_up
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.targets import Ascend910Target
 

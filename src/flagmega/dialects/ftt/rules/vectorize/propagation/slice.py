@@ -2,6 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """reference aligned Slice/Pack propagation, in both boundary directions."""
 
+from flagmega.dialects.ftt.rules.vectorize.utility import (
+    propagation_helper_metadata,
+    propagation_result_metadata,
+)
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import axis_lane_products, normalize_axes
@@ -9,10 +13,6 @@ from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.ir.types import VectorType
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.utility import (
-    propagation_helper_metadata,
-    propagation_result_metadata,
-)
 
 
 def _scaled_ranges(source, attrs, axes, lanes):

@@ -3,8 +3,10 @@
 """Tensor allocation, validation, and device lookup for generated packages."""
 
 from __future__ import annotations
-from collections.abc import Mapping
+
 import os
+from collections.abc import Mapping
+
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import DType, RefType, TensorType, VectorType, logical_type
 from flagmega.ir.types import data_type_from_data

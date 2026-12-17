@@ -19,8 +19,15 @@ def portable_sparse_experts_implementations() -> tuple[TritonImplementation, ...
             {"block_n": 8, "block_k": 128},
             {"indexing": "local", "rounding": "explicit"},
             facts={"portable_triton": True},
-        ) for family in ("sparse_experts_gate_up", "sparse_experts_down", "sparse_experts_dispatch", "sparse_experts_weighted_sum",
-                         "partitioned_sparse_experts_down"))
+        )
+        for family in (
+            "sparse_experts_gate_up",
+            "sparse_experts_down",
+            "sparse_experts_dispatch",
+            "sparse_experts_weighted_sum",
+            "partitioned_sparse_experts_down",
+        )
+    )
 
 
 def portable_staged_routing_implementations() -> tuple[TritonImplementation, ...]:

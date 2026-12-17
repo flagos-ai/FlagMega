@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import ClassVar, Iterable, Mapping
+from typing import ClassVar
 
 from flagmega.errors import IRSchemaError
 
@@ -186,8 +187,17 @@ class Sm89Capability:
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise IRSchemaError(f"Sm89Capability {name} must be positive.")
-        for name in ("supports_fp8_mma", "supports_async_copy", "supports_cooperative_grid",
-                     "supports_tma", "supports_warp_specialize", "supports_grid_sync", "supports_mma_v3", "supports_wmma", "supports_pdl"):
+        for name in (
+            "supports_fp8_mma",
+            "supports_async_copy",
+            "supports_cooperative_grid",
+            "supports_tma",
+            "supports_warp_specialize",
+            "supports_grid_sync",
+            "supports_mma_v3",
+            "supports_wmma",
+            "supports_pdl",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise IRSchemaError(f"Sm89Capability {name} must be bool.")
 
@@ -239,7 +249,7 @@ class Sm89Capability:
         return self.to_data()
 
     @classmethod
-    def from_data(cls, data: Mapping[str, object]) -> "Sm89Capability":
+    def from_data(cls, data: Mapping[str, object]) -> Sm89Capability:
         if data.get("schema") != "flagmega.nvidia-sm89-capability/v1":
             raise IRSchemaError(f"Unsupported SM89 capability schema {data.get('schema')!r}.")
         fields = {k: v for k, v in data.items() if k != "schema"}

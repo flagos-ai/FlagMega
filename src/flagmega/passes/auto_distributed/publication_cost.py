@@ -5,9 +5,12 @@
 from dataclasses import replace
 
 from flagmega.ir import get_definition
+
 from .realization import (
-    DistributedReshardRealization, DistributedReshardRealizationContext,
-    DistributedReshardSourceKind, DistributedReshardUsageKind,
+    DistributedReshardRealization,
+    DistributedReshardRealizationContext,
+    DistributedReshardSourceKind,
+    DistributedReshardUsageKind,
 )
 
 
@@ -25,9 +28,11 @@ def publication_origin(graph, node_id, path=()):
         indexes = set()
         for candidate in graph.bucket_map[node_id].candidates:
             inputs = tuple(replace(graph.module.node_map[value], type=value_type)
-                           for value, value_type in zip(node.inputs, candidate.input_types))
+                           for value, value_type in zip(node.inputs, candidate.input_types, strict=True))
             index = definition.zero_copy_input_index(inputs, node.attrs, candidate.return_type)
-            if index is not None and not _input_preserves_publication(graph, node.inputs[index], candidate.input_types[index]):
+            if index is not None and not _input_preserves_publication(
+                graph, node.inputs[index], candidate.input_types[index]
+            ):
                 index = None
             indexes.add(index)
         if len(indexes) == 1 and None not in indexes:

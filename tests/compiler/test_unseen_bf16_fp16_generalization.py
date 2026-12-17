@@ -10,7 +10,7 @@ from flagmega import ir
 from flagmega.codegen.triton import render_triton_package
 from flagmega.compiler import Compiler
 from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 from flagmega.targets import NvidiaSm89Target, NvidiaSm90Target, NvidiaSm120Target
 
 
@@ -265,7 +265,8 @@ def test_sm90_float16_decode_replays_a_numerically_valid_graph(tmp_path):
     from flagmega.artifacts import write_artifact
     from flagmega.evaluator import DictWeightResolver, TorchEvaluator
     from flagmega.importer import MemoryCheckpoint
-    from flagmega.ir.ops.nn.attention._paged_attention_state import create_paged_attention_state, paged_attention_state_config_from_type
+    from flagmega.runtime.states.paged_attention import create_paged_attention_state
+    from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
     from flagmega.runtime import GeneratedTirCallGraphModule, load
     from tests.devices import is_nvidia_sm90
 

@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 from math import prod
+
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _proposal
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPSplit, is_fully_sharded_across_placement
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.codegen.triton.candidates.core import _proposal
 
 
 class GdnCandidateProvider:
@@ -98,7 +98,10 @@ def _gdn_applicable(node, context, implementation):
     if implementation.family == "gdn_convolution" and implementation.variant == "contiguous":
         return _contiguous_gdn_applicable(node, context, implementation.parameters["tile_channels"])
 
-    from flagmega.codegen.triton.catalogs.recurrent.gdn import SM90_WHOLE_HEAD_IMPLEMENTATIONS, matches_sm90_direct_kernel
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
+        SM90_WHOLE_HEAD_IMPLEMENTATIONS,
+        matches_sm90_direct_kernel,
+    )
 
     if implementation in SM90_WHOLE_HEAD_IMPLEMENTATIONS:
         if context.codegen_backend != "triton" or not matches_sm90_direct_kernel(node, context.module, implementation):
@@ -133,9 +136,11 @@ def _gdn_applicable(node, context, implementation):
             # CANN's automatic multibuffering is opt-in for this recurrence.
             and (stages == 1 or context.module.metadata.get("gdn_recurrent_autobuffer") is True)
         )
-    if node.op == "nn.gdn_recurrent_core" and node.attrs.get("b_weight_encoding") is not None:
-        if implementation.variant not in ("persistent", "contiguous"):
-            return False
+    if (
+        (node.op == "nn.gdn_recurrent_core" and node.attrs.get("b_weight_encoding") is not None)
+        and (implementation.variant not in ("persistent", "contiguous"))
+    ):
+        return False
     if (node.op == "nn.gdn_recurrent_core"
             and int(node.attrs["key_head_dim"]) > implementation.parameters["tile_state"][0]):
         return False

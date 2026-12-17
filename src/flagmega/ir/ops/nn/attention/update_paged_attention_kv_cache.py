@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
@@ -63,10 +63,9 @@ class UpdatePagedAttentionKVCache(OpDefinition):
         # layer_id/advance_sequence are nncase-style Attribute operands.  They
         # remain scalar values at the launch ABI and do not participate in the
         # distributed type relation.
-        if isinstance(slots_type, DistributedType):
-            if slots_type.partial is not None:
-                raise IRSchemaError(
-                    "UpdatePagedAttentionKVCache requires materialized slots.")
+        if isinstance(slots_type, DistributedType) and slots_type.partial is not None:
+            raise IRSchemaError(
+                "UpdatePagedAttentionKVCache requires materialized slots.")
         return cls.state.type_of(inputs)
 
     @classmethod

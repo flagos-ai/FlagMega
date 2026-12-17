@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import triton
-import triton.language as tl
 import triton.experimental.tle.language as tle
+import triton.language as tl
 
 
 @triton.jit
-def nvfp4_dot_scaled_matmul(A, AS, AG, B, BS, BG, O,
+def nvfp4_dot_scaled_matmul(A, AS, AG, B, BS, BG, OUTPUT,
                            M: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
                            BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
                            WM: tl.constexpr, WN: tl.constexpr, STAGES: tl.constexpr,
@@ -18,10 +18,7 @@ def nvfp4_dot_scaled_matmul(A, AS, AG, B, BS, BG, O,
     tiles_m: tl.constexpr = (M + BM - 1) // BM
     tiles_n: tl.constexpr = (N + BN - 1) // BN
     first_m = (pid // (GROUP_M * tiles_n)) * GROUP_M
-    if tiles_m % GROUP_M:
-        group_m = tl.minimum(tiles_m - first_m, GROUP_M)
-    else:
-        group_m = GROUP_M
+    group_m = tl.minimum(tiles_m - first_m, GROUP_M) if tiles_m % GROUP_M else GROUP_M
     inner = pid % (GROUP_M * tiles_n)
     pid_m = first_m + inner % group_m
     pid_n = inner // group_m
@@ -56,9 +53,6 @@ def nvfp4_dot_scaled_matmul(A, AS, AG, B, BS, BG, O,
     layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WM, WN], [16, 8])
     mo = pid_m * BM + tle.gpu.set_layout(tl.arange(0, BM), tle.gpu.SlicedEncoding(1, layout))
     no = pid_n * BN + tle.gpu.set_layout(tl.arange(0, BN), tle.gpu.SlicedEncoding(0, layout))
-    if ACTIVATION_SCALE_IS_MULTIPLIER:
-        alpha = tl.div_rn(tl.load(BG), tl.load(AG))
-    else:
-        alpha = tl.load(AG) * tl.load(BG)
+    alpha = tl.div_rn(tl.load(BG), tl.load(AG)) if ACTIVATION_SCALE_IS_MULTIPLIER else tl.load(AG) * tl.load(BG)
     result = acc * alpha
-    tl.store(O + mo[:, None] * N + no[None, :], result, (mo[:, None] < M) & (no[None, :] < N))
+    tl.store(OUTPUT + mo[:, None] * N + no[None, :], result, (mo[:, None] < M) & (no[None, :] < N))

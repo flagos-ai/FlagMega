@@ -4,15 +4,12 @@
 
 from __future__ import annotations
 
-from flagmega.codegen.triton.renderers.moe.routed_bank_down_renderer import routed_bank_down_call
-from flagmega.codegen.triton.renderers.moe.routed_bank_gate_up_renderer import routed_bank_gate_up_call
-from flagmega.codegen.triton.renderers.moe.routing_renderer import routing_call
 from flagmega.codegen.triton.renderers.moe.down import sparse_experts_down_call
 from flagmega.codegen.triton.renderers.moe.gate_up import sparse_experts_gate_up_call
+from flagmega.codegen.triton.renderers.moe.routed_bank_down_renderer import routed_bank_down_call
+from flagmega.codegen.triton.renderers.moe.routed_bank_gate_up_renderer import routed_bank_gate_up_call
 from flagmega.codegen.triton.renderers.moe.routes import sparse_experts_routes_call
-
-
-
+from flagmega.codegen.triton.renderers.moe.routing_renderer import routing_call
 
 from .fp32_router_logits_renderer import fp32_router_logits_call
 

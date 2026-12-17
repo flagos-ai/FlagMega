@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shape, ownership and arithmetic contracts for the SM120 GDN templates."""
 
-from flagmega.ir import DType, DistributedType, RefType, TensorType, VectorType
+from flagmega.dialects.quantized_hw.ops.gdn_programs import CONVOLUTION
+from flagmega.dialects.quantized_hw.ops.gdn_programs import RECURRENT as RECURRENT
+from flagmega.dialects.quantized_hw.ops.gdn_programs import VARIANTS as VARIANTS
+from flagmega.ir import DistributedType, DType, RefType, TensorType, VectorType
 from flagmega.ir.execution_mesh import effective_execution_mesh
-
-from flagmega.dialects.quantized_hw.ops.gdn_programs import CONVOLUTION, RECURRENT as RECURRENT, VARIANTS as VARIANTS
-
 
 HISTORY = (VectorType(DType.BFLOAT16, (8,)), (1, 1280, 3))
 STATE = (VectorType(DType.FLOAT32, (4,)), (1, 48, 128, 32))
@@ -36,7 +36,7 @@ def _matches(value, spec):
     dtypes = dtype if isinstance(dtype, tuple) else (dtype,)
     return (isinstance(value, TensorType) and value.dtype in dtypes
             and len(value.shape) == len(shape)
-            and all(dim.is_fixed and dim.fixed_value == n for dim, n in zip(value.shape, shape)))
+            and all(dim.is_fixed and dim.fixed_value == n for dim, n in zip(value.shape, shape, strict=True)))
 
 
 def applicable(node, context, variant):

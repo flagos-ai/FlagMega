@@ -12,7 +12,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenBackend, CodegenRenderRequest, load_codegen_backend_registry
 from flagmega.artifacts.host_staging import (
     pack_host_staging,
 )
@@ -27,6 +26,12 @@ from flagmega.artifacts.manifest import (
     write_json_atomic,
 )
 from flagmega.artifacts.rdata import pack_rdata
+from flagmega.contracts.codegen import (
+    ArtifactSectionSpec,
+    CodegenBackend,
+    CodegenRenderRequest,
+    load_codegen_backend_registry,
+)
 from flagmega.errors import ArtifactError, IRSchemaError
 from flagmega.ir import (
     IRModule,
@@ -42,11 +47,18 @@ if TYPE_CHECKING:
     from flagmega.io.checkpoint_storage import CheckpointStorage
 
 
+from flagmega.abi.launch_attestation import DIGEST_FIELD, SECTION_KIND, SECTION_NAME, launch_facts, launch_identity
+from flagmega.abi.program_contracts import program_source_records
 from flagmega.artifacts.reader import (
-    ARTIFACT_VERSION as ARTIFACT_VERSION, _image_kind, verify_executable,
+    ARTIFACT_VERSION as ARTIFACT_VERSION,
+)
+from flagmega.artifacts.reader import (
+    _image_kind,
+    verify_executable,
+)
+from flagmega.artifacts.reader import (
     load_artifact as load_artifact,
 )
-from flagmega.abi.launch_attestation import DIGEST_FIELD, SECTION_KIND, SECTION_NAME, launch_facts, launch_identity
 
 
 def _registered_codegen_backend(name: str, backend: CodegenBackend | None = None) -> CodegenBackend:
@@ -67,6 +79,7 @@ def write_artifact(
     target: str,
     checkpoint: CheckpointStorage | None = None,
     emit_executable: bool = False,
+    emit_source: bool = False,
     codegen_backend: str = "triton",
     backend: CodegenBackend | None = None,
     backend_options: Mapping[str, object] | None = None,
@@ -104,6 +117,10 @@ def write_artifact(
         from flagmega.ir import verify_buffer_plan
 
         plan = verify_buffer_plan(module)
+    if emit_source and (
+        emit_executable or checkpoint is not None or backend.name != "triton" or module.stage != "bufferized_tir"
+    ):
+        raise ArtifactError("Source-only emission requires bufferized Triton IR and no executable or checkpoint.")
     if checkpoint is not None and module.stage != "bufferized_tir":
         raise ArtifactError("Readonly data can only be packed from bufferized_tir.")
     if emit_executable and plan is not None and plan.rdata_bytes and checkpoint is None:
@@ -111,7 +128,7 @@ def write_artifact(
             "Executable artifacts with readonly-data buffers require a checkpoint to materialize rdata; "
             "pass --checkpoint when compiling or resuming edited Python IR.")
     if (emit_executable and checkpoint is None and
-            (module.metadata.get("host_staging_tables") is not None or module.metadata.get("ple_layer_ids"))):
+            (module.metadata.get("host_staging_tables") is not None)):
         raise ArtifactError("Executable artifacts with host staging require a checkpoint to snapshot lookup tables.")
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=expert_bank_pins is None)
@@ -145,10 +162,10 @@ def write_artifact(
             if checkpoint is not None else None
         )
         final_ir = emit_module(module, ir_dir / "final.py")
-        codegen, extra_sections = (
+        rendered, extra_sections = (
             backend.render_artifact(CodegenRenderRequest(
                 module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
-            )) if emit_executable else (None, ())
+            )) if emit_executable or emit_source else (None, ())
         )
         rdata = rdata_future.result() if rdata_future is not None else None
     if plan is not None and not emit_executable:
@@ -185,12 +202,15 @@ def write_artifact(
                 name=f"rdata.source.{index}", kind="rdata.source/v1",
                 known_sha256=source["sha256"], known_nbytes=source["nbytes"],
             ))
+    codegen = rendered if emit_executable else None
     abi_section = None
     if codegen is not None:
         abi_section = _write_package_abi(destination, module, backend)
         if abi_section is not None:
             sections.append(abi_section)
-        sections.extend(_record_codegen_sections(destination, backend, codegen, extra_sections))
+    if rendered is not None:
+        sections.extend(_record_codegen_sections(destination, backend, rendered, extra_sections))
+    if codegen is not None:
         launch_section = _write_launch_abi(destination, module, codegen)
         if launch_section is not None:
             sections.append(launch_section)
@@ -247,9 +267,9 @@ def _write_launch_abi(destination, module, codegen, *, relative="program_abi.jso
     path = destination / relative
     facts = launch_facts(codegen, module.semantic_hash)
     if codegen.get("q8_schedule") is not None:
-        from flagmega.artifacts.reader import _q8_source_identities
-
-        facts["q8_sources"] = _q8_source_identities(destination, codegen)
+        facts["q8_sources"] = {
+            record["symbol"]: record["source_sha256"] for record in program_source_records(codegen)
+        }
     write_json_atomic(path, facts)
     return record_section(destination, path, name=SECTION_NAME, kind=SECTION_KIND)
 
@@ -285,7 +305,7 @@ def refresh_artifact_codegen(
     if (manifest.get("status") != "executable"
             or manifest.get("flagmega_artifact_version") != ARTIFACT_VERSION):
         raise ArtifactError("Codegen refresh requires a current executable artifact.")
-    backend = _registered_codegen_backend(str(manifest.get("codegen_backend", "triton")), backend)
+    backend = _registered_codegen_backend(str(manifest["codegen_backend"]), backend)
     validate_refresh = getattr(backend, "validate_refresh", None)
     if validate_refresh is not None:
         validate_refresh(manifest)
@@ -321,7 +341,7 @@ def refresh_artifact_codegen(
             manifest = {**manifest, "semantic_hash": module.semantic_hash,
                         "final_ir": replacement_sections["ir.python"]["path"],
                         "final_text": replacement_sections["ir.text"]["path"]}
-        if module.semantic_hash != original_hash or "package_abi" not in manifest:
+        if module.semantic_hash != original_hash:
             abi_section = _write_package_abi(
                 artifact, module, backend, relative=f"package_abi-{module.semantic_hash}.json",
             )

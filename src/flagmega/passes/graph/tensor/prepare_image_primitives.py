@@ -53,11 +53,19 @@ def prepare_image_primitives(module):
         elif (node.op == "math.silu" and node.attrs.get("math_mode", "fast") == "fast"
               and not has_ops(node.attrs)):
             norm, = inputs
-            if norm.op == "nn.row_normalize" and norm.attrs["mode"] == "l2_scaled" and not norm.attrs.get("apply_silu"):
-                if _can_fuse(module, norm, node, uses, protected):
-                    node = make_node(norm.op, node.id, tuple(nodes[value] for value in norm.inputs),
-                                     {**norm.attrs, "apply_silu": True}, node.metadata)
-                    removed.add(norm.id)
+            if (
+                norm.op == "nn.row_normalize"
+                and norm.attrs["mode"] == "l2_scaled"
+                and (not norm.attrs.get("apply_silu"))
+            ) and (_can_fuse(module, norm, node, uses, protected)):
+                node = make_node(
+                    norm.op,
+                    node.id,
+                    tuple(nodes[value] for value in norm.inputs),
+                    {**norm.attrs, "apply_silu": True},
+                    node.metadata,
+                )
+                removed.add(norm.id)
         elif node.op == "math.add" and len(inputs) == 2 and not has_ops(node.attrs):
             for conv, residual in (inputs, inputs[::-1]):
                 if (conv.op == "nn.causal_conv_frame" and len(conv.inputs) == 3

@@ -7,10 +7,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from flagmega.dialects.ftt.ops.paged_attention_partial import PagedAttentionPartial
 from flagmega.ir import IRModule, Node
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.dialects.ftt.ops.paged_attention_partial import PagedAttentionPartial
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import (
     RewriteEffectPolicy,

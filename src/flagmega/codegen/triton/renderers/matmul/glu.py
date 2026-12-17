@@ -3,7 +3,11 @@
 """Glu."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+from math import prod
+
+from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import packed_distributed_tensor_map_table_request
 from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_storage_pointer,
@@ -21,9 +25,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _canonical_writer_active,
     _partial_group_owner_expression_for_axes,
 )
-from flagmega.codegen.triton.descriptors.tensor_descriptor_planner import packed_distributed_tensor_map_table_request
-from flagmega.errors import CodegenError
-from math import prod
 from flagmega.codegen.triton.renderers.matmul.gemv import (
     _bf16_row_vector_width as _bf16_row_vector_width,
 )
@@ -32,15 +33,21 @@ from flagmega.codegen.triton.renderers.matmul.gemv import (
 )
 from flagmega.codegen.triton.renderers.matmul.weight_access import (
     _dense_weight_access as _dense_weight_access,
+)
+from flagmega.codegen.triton.renderers.matmul.weight_access import (
     _verify_k_major_n8_k16_weight as _verify_k_major_n8_k16_weight,
 )
+from flagmega.errors import CodegenError
 
 
 def _dense_matmul_glu_call(raw) -> dict[str, object]:
     variant = str(raw["variant"])
     if variant == "split_n_gemv":
         return _split_n_gemv_call(raw)
-    explicit_rms = raw.get("semantic_op") in {'ftt.partial_rms_packed_dense_matmul_glu', 'ftt.rms_packed_dense_matmul_glu'}
+    explicit_rms = raw.get("semantic_op") in {
+        "ftt.partial_rms_packed_dense_matmul_glu",
+        "ftt.rms_packed_dense_matmul_glu",
+    }
     source = _buffer(raw, "inputs", "raw" if explicit_rms else "value")
     gate_weight = _buffer(raw, "inputs", "gate_weight")
     up_weight = _buffer(raw, "inputs", "up_weight")
@@ -162,120 +169,20 @@ def _dense_matmul_glu_call(raw) -> dict[str, object]:
         "output_type": _triton_dtype(str(result_abi["scalar_dtype"])),
     }
     if variant == "packed_tensor_descriptor_smem_pipeline_gemv":
-        if packed_layout != "k_major_n8_k16":
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu requires k_major_n8_k16 weights."
-            )
-        descriptor_shape = None
-        descriptor_strides = None
-        descriptor_requests = []
-        descriptor_block_shape = (block_k // 16, tile_n // 8, 2, 64)
-        descriptor_kind = str(
-            raw["parameters"].get("descriptor_kind", "single")
+        descriptor_shape, descriptor_strides, descriptor_requests, descriptor_block_shape, descriptor_kind = (
+            _glu_weight_descriptor_geometry(packed_layout, block_k, tile_n, raw)
         )
-        if descriptor_kind not in {"single", "table"}:
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu has unsupported descriptor "
-                f"kind {descriptor_kind!r}."
-            )
-        for parameter, binding in (
-            ("gate_weight_descriptor", gate_weight),
-            ("up_weight_descriptor", up_weight),
-        ):
-            abi = binding["abi"]
-            device_view = raw.get("readonly_device_views", {}).get(parameter.removesuffix("_descriptor"))
-            if device_view is not None:
-                from flagmega.codegen.triton.layout.nvidia_readonly_layout import OwnerMajorWeightView
-                if not isinstance(device_view, OwnerMajorWeightView):
-                    raise CodegenError("Readonly descriptor requires a validated typed device view.")
-                abi = device_view.resolve(abi)
-                result.setdefault("device_weight_layouts", {})[parameter] = device_view.to_data()
-            # Same contract the DenseMatMul descriptor path states: a table
-            # names one resident owner component per entry, so it describes the
-            # local shape of whatever storage the weight has, while a single map
-            # spans the canonical tensor and needs canonical storage.
-            chip_local_table = (
-                descriptor_kind == "table"
-                and str(abi.get("storage_kind"))
-                in {"compact_per_chip", "compact_per_owner"}
-            )
-            if (
-                not chip_local_table
-                and str(abi.get("coordinate_space")) != "canonical_global"
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu requires canonical-global "
-                    "weight storage."
-                )
-            weight_shape = _static_shape(
-                abi,
-                "local_capacity_shape" if chip_local_table else "logical_shape",
-            )
-            weight_strides = _static_shape(abi, "scalar_storage_strides")
-            lane_shape = tuple(abi.get("scalar_lane_shape", ()))
-            if lane_shape == (8, 2, 8) and len(weight_shape) == 2:
-                expected_strides = (weight_shape[1] * 128, 128)
-                current_shape = (*weight_shape, 2, 64)
-                current_strides = (*weight_strides, 64, 1)
-            elif (
-                not lane_shape
-                and len(weight_shape) == 4
-                and weight_shape[-2:] == (2, 64)
-            ):
-                expected_strides = (weight_shape[1] * 128, 128, 64, 1)
-                current_shape = weight_shape
-                current_strides = weight_strides
-            else:
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu requires either typed "
-                    "VectorType(N8,KPack2,KVector8) weights or canonical "
-                    "physical [K/16,N/8,2,64] weights."
-                )
-            if weight_strides != expected_strides:
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu requires contiguous "
-                    "[K/16,N/8,2,64] scalar backing."
-                )
-            if descriptor_shape is not None and (
-                current_shape != descriptor_shape
-                or current_strides != descriptor_strides
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu gate/up weights must have "
-                    "identical physical geometry."
-                )
-            descriptor_shape = current_shape
-            descriptor_strides = current_strides
-            offset_bytes = (
-                int(abi["pool_byte_offset"])
-                if str(abi.get("storage")) in {"rdata", "workspace"}
-                else 0
-            )
-            if descriptor_kind == "table":
-                descriptor_requests.append(
-                    packed_distributed_tensor_map_table_request(
-                        abi,
-                        parameter=parameter,
-                        source=str(binding["runtime_argument"]),
-                        offset_bytes=offset_bytes,
-                        descriptor_shape=current_shape,
-                        descriptor_strides=current_strides,
-                        block_shape=descriptor_block_shape,
-                    )
-                )
-            else:
-                descriptor_requests.append({
-                    "parameter": parameter,
-                    "source": str(binding["runtime_argument"]),
-                    "kind": "single",
-                    "offset_bytes": offset_bytes,
-                    "dtype": str(abi["scalar_dtype"]),
-                    "shape": current_shape,
-                    "strides": current_strides,
-                    "block_shape": descriptor_block_shape,
-                    "source_shape_axes": tuple(() for _ in current_shape),
-                    "padding": "zero",
-                })
+        descriptor_shape, descriptor_strides = _bind_glu_weight_descriptors(
+            gate_weight,
+            up_weight,
+            raw,
+            result,
+            descriptor_kind,
+            descriptor_shape,
+            descriptor_strides,
+            descriptor_requests,
+            descriptor_block_shape,
+        )
         if tile_n % 8 or block_k % 16:
             raise CodegenError(
                 "Packed descriptor DenseMatMulGlu tile does not preserve N8/K16 atoms."
@@ -294,178 +201,27 @@ def _dense_matmul_glu_call(raw) -> dict[str, object]:
                 "dense_glu_local_k_start",
                 owner="DenseMatMulGlu descriptor input",
             )["global_scalar"]
-        pipeline = raw.get("transfer_pipeline")
-        workspaces = raw.get("shared_workspaces")
-        if not isinstance(pipeline, Mapping) or not isinstance(
-            workspaces, (tuple, list)
-        ):
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu requires typed transfer-pipeline "
-                "and Shared workspace ABI metadata."
-            )
-        parameters = raw["parameters"]
-        reduction_group = int(parameters["reduction_group"])
-        consumer_warps = int(parameters["consumer_warps"])
-        worker_width = int(parameters["worker_width"])
-        if (
-            reduction_group <= 0
-            or reduction_group & (reduction_group - 1)
-            or block_k % reduction_group
-            or consumer_warps <= 0
-            or tile_n % consumer_warps
-        ):
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu has an invalid reduction/"
-                "consumer partition."
-            )
-        threads_per_warp_n = tile_n // consumer_warps
-        if threads_per_warp_n <= 0 or worker_width % threads_per_warp_n:
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu cannot partition its output tile."
-            )
-        threads_per_warp_k = worker_width // threads_per_warp_n
-        if reduction_group % threads_per_warp_k:
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu cannot partition its reduction."
-            )
-        reduction_groups = block_k // reduction_group
-        reduction_unroll = parameters.get("reduction_unroll", reduction_groups)
-        if (
-            not isinstance(reduction_unroll, int)
-            or isinstance(reduction_unroll, bool)
-            or reduction_unroll <= 0
-            or reduction_groups % reduction_unroll
-        ):
-            raise CodegenError(
-                "Packed descriptor DenseMatMulGlu reduction unroll must be a "
-                "positive integer divisor of its reduction groups."
-            )
-        result.update({
-            "host_tensor_descriptor_requests": tuple(descriptor_requests),
-            "gate_weight_descriptor": "gate_weight_descriptor",
-            "up_weight_descriptor": "up_weight_descriptor",
-            "descriptor_offsets": (
-                "tl.full((), "
-                f"(({descriptor_k_offset}) // 16), tl.int32)",
-                "tl.full((), "
-                f"(({descriptor_n_offset}) // 8), tl.int32)",
-                "tl.full((), 0, tl.int32)",
-                "tl.full((), 0, tl.int32)",
-            ),
-            "descriptor_block_shape": descriptor_block_shape,
-            "descriptor_kind": descriptor_kind,
-            "pipeline_contract": dict(pipeline),
-            "shared_workspaces": tuple(workspaces),
-            "num_stages": int(parameters["num_stages"]),
-            "producer_warps": int(parameters["producer_warps"]),
-            "producer_registers": int(parameters["producer_registers"]),
-            "reduction_group": reduction_group,
-            "reduction_groups_per_stage": reduction_groups,
-            "reduction_unroll": reduction_unroll,
-            "consumer_size_per_thread": (
-                1,
-                reduction_group // threads_per_warp_k,
-            ),
-            "consumer_threads_per_warp": (
-                threads_per_warp_n,
-                threads_per_warp_k,
-            ),
-            "consumer_warps_per_cta": (consumer_warps, 1),
-            "consumer_warps": consumer_warps,
-            "worker_width": worker_width,
-            "paired_weight_fields": bool(
-                parameters.get("paired_weight_fields", False)
-            ),
-        })
-        lhs_stage_extent = parameters.get("lhs_stage_extent")
-        if result["paired_weight_fields"]:
-            capacity = pipeline.get("capacity")
-            if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
-                raise CodegenError("Packed descriptor DenseMatMulGlu requires a positive integer pipe capacity.")
-            expected_stage_shape = (capacity, *descriptor_block_shape)
-            channels = pipeline.get("channels", ())
-            consumer_indices = tuple(
-                pipeline.get("consumer_shared_workspace_indices", ())
-            )
-            expected_consumer_indices = (
-                (2,) if lhs_stage_extent is not None else ()
-            )
-            expected_workspace_count = 2 + int(lhs_stage_extent is not None)
-            if (
-                len(workspaces) != expected_workspace_count
-                or len(channels) != 1
-                or tuple(channels[0].get("shared_workspace_indices", ()))
-                != (0, 1)
-                or consumer_indices != expected_consumer_indices
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu paired transfer requires "
-                    "one two-field channel with the selected capacity and any complete "
-                    "LHS workspace owned by the consumer."
-                )
-            if tuple(
-                (value.get("name"), tuple(value.get("shape", ())))
-                for value in workspaces[:2]
-            ) != (
-                ("gate_stage", expected_stage_shape),
-                ("up_stage", expected_stage_shape),
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu paired transfer Shared "
-                    "workspaces do not match its two descriptor tiles."
-                )
-            result["pipeline_channel_field_names"] = {
-                "weight": ("gate", "up")
-            }
-        if lhs_stage_extent is not None:
-            if (
-                isinstance(lhs_stage_extent, bool)
-                or not isinstance(lhs_stage_extent, int)
-                or lhs_stage_extent != source_domain["capacity"]
-                or lhs_stage_extent & (lhs_stage_extent - 1)
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu complete LHS staging "
-                    "requires a power-of-two extent equal to the local input "
-                    "capacity."
-                )
-            consumer_indices = tuple(
-                pipeline.get("consumer_shared_workspace_indices", ())
-            )
-            lhs_workspace_index = (
-                2 if result["paired_weight_fields"] else 1
-            )
-            if (
-                consumer_indices != (lhs_workspace_index,)
-                or len(workspaces) != lhs_workspace_index + 1
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu complete LHS staging "
-                    "requires one consumer-owned workspace after the weight stage."
-                )
-            lhs_workspace = workspaces[lhs_workspace_index]
-            if (
-                not isinstance(lhs_workspace, Mapping)
-                or lhs_workspace.get("name") != "lhs_stage"
-                or tuple(lhs_workspace.get("shape", ()))
-                != (1, lhs_stage_extent)
-            ):
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu LHS workspace does not "
-                    "match its selected staging extent."
-                )
-            copy_denominator = consumer_warps * worker_width * 2
-            if lhs_stage_extent % copy_denominator:
-                raise CodegenError(
-                    "Packed descriptor DenseMatMulGlu LHS copy cannot be evenly "
-                    "partitioned across its consumer warps."
-                )
-            result.update({
-                "lhs_stage_extent": lhs_stage_extent,
-                "input_copy_size_per_thread": (
-                    lhs_stage_extent // copy_denominator
-                ),
-            })
+        lhs_stage_extent, pipeline, workspaces, consumer_warps, worker_width = _configure_glu_pipeline(
+            raw,
+            block_k,
+            tile_n,
+            result,
+            descriptor_requests,
+            descriptor_k_offset,
+            descriptor_n_offset,
+            descriptor_block_shape,
+            descriptor_kind,
+        )
+        _configure_glu_staged_workspaces(
+            result,
+            pipeline,
+            descriptor_block_shape,
+            lhs_stage_extent,
+            workspaces,
+            source_domain,
+            consumer_warps,
+            worker_width,
+        )
     if explicit_rms:
         result["norm_stage"] = _explicit_rms_glu_stage(raw, source, result)
         # Keep the reshape-based reduction order of the direct RMS ABI.
@@ -476,6 +232,329 @@ def _dense_matmul_glu_call(raw) -> dict[str, object]:
             else 1
         )
     return result
+
+
+def _glu_weight_descriptor_geometry(packed_layout, block_k, tile_n, raw):
+    if packed_layout != "k_major_n8_k16":
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu requires k_major_n8_k16 weights."
+        )
+    descriptor_shape = None
+    descriptor_strides = None
+    descriptor_requests = []
+    descriptor_block_shape = (block_k // 16, tile_n // 8, 2, 64)
+    descriptor_kind = str(
+        raw["parameters"].get("descriptor_kind", "single")
+    )
+    if descriptor_kind not in {"single", "table"}:
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu has unsupported descriptor "
+            f"kind {descriptor_kind!r}."
+        )
+    return descriptor_shape, descriptor_strides, descriptor_requests, descriptor_block_shape, descriptor_kind
+
+
+def _bind_glu_weight_descriptors(
+    gate_weight,
+    up_weight,
+    raw,
+    result,
+    descriptor_kind,
+    descriptor_shape,
+    descriptor_strides,
+    descriptor_requests,
+    descriptor_block_shape,
+):
+    for parameter, binding in (
+        ("gate_weight_descriptor", gate_weight),
+        ("up_weight_descriptor", up_weight),
+    ):
+        abi = binding["abi"]
+        device_view = raw.get("readonly_device_views", {}).get(parameter.removesuffix("_descriptor"))
+        if device_view is not None:
+            from flagmega.codegen.triton.layout.nvidia_readonly_layout import OwnerMajorWeightView
+            if not isinstance(device_view, OwnerMajorWeightView):
+                raise CodegenError("Readonly descriptor requires a validated typed device view.")
+            abi = device_view.resolve(abi)
+            result.setdefault("device_weight_layouts", {})[parameter] = device_view.to_data()
+        # Same contract the DenseMatMul descriptor path states: a table
+        # names one resident owner component per entry, so it describes the
+        # local shape of whatever storage the weight has, while a single map
+        # spans the canonical tensor and needs canonical storage.
+        chip_local_table = (
+            descriptor_kind == "table"
+            and str(abi.get("storage_kind"))
+            in {"compact_per_chip", "compact_per_owner"}
+        )
+        if (
+            not chip_local_table
+            and str(abi.get("coordinate_space")) != "canonical_global"
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu requires canonical-global "
+                "weight storage."
+            )
+        weight_shape = _static_shape(
+            abi,
+            "local_capacity_shape" if chip_local_table else "logical_shape",
+        )
+        weight_strides = _static_shape(abi, "scalar_storage_strides")
+        lane_shape = tuple(abi.get("scalar_lane_shape", ()))
+        if lane_shape == (8, 2, 8) and len(weight_shape) == 2:
+            expected_strides = (weight_shape[1] * 128, 128)
+            current_shape = (*weight_shape, 2, 64)
+            current_strides = (*weight_strides, 64, 1)
+        elif (
+            not lane_shape
+            and len(weight_shape) == 4
+            and weight_shape[-2:] == (2, 64)
+        ):
+            expected_strides = (weight_shape[1] * 128, 128, 64, 1)
+            current_shape = weight_shape
+            current_strides = weight_strides
+        else:
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu requires either typed "
+                "VectorType(N8,KPack2,KVector8) weights or canonical "
+                "physical [K/16,N/8,2,64] weights."
+            )
+        if weight_strides != expected_strides:
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu requires contiguous "
+                "[K/16,N/8,2,64] scalar backing."
+            )
+        if descriptor_shape is not None and (
+            current_shape != descriptor_shape
+            or current_strides != descriptor_strides
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu gate/up weights must have "
+                "identical physical geometry."
+            )
+        descriptor_shape = current_shape
+        descriptor_strides = current_strides
+        offset_bytes = (
+            int(abi["pool_byte_offset"])
+            if str(abi.get("storage")) in {"rdata", "workspace"}
+            else 0
+        )
+        if descriptor_kind == "table":
+            descriptor_requests.append(
+                packed_distributed_tensor_map_table_request(
+                    abi,
+                    parameter=parameter,
+                    source=str(binding["runtime_argument"]),
+                    offset_bytes=offset_bytes,
+                    descriptor_shape=current_shape,
+                    descriptor_strides=current_strides,
+                    block_shape=descriptor_block_shape,
+                )
+            )
+        else:
+            descriptor_requests.append({
+                "parameter": parameter,
+                "source": str(binding["runtime_argument"]),
+                "kind": "single",
+                "offset_bytes": offset_bytes,
+                "dtype": str(abi["scalar_dtype"]),
+                "shape": current_shape,
+                "strides": current_strides,
+                "block_shape": descriptor_block_shape,
+                "source_shape_axes": tuple(() for _ in current_shape),
+                "padding": "zero",
+            })
+    return descriptor_shape, descriptor_strides
+
+
+def _configure_glu_pipeline(
+    raw,
+    block_k,
+    tile_n,
+    result,
+    descriptor_requests,
+    descriptor_k_offset,
+    descriptor_n_offset,
+    descriptor_block_shape,
+    descriptor_kind,
+):
+    pipeline = raw.get("transfer_pipeline")
+    workspaces = raw.get("shared_workspaces")
+    if not isinstance(pipeline, Mapping) or not isinstance(
+        workspaces, (tuple, list)
+    ):
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu requires typed transfer-pipeline "
+            "and Shared workspace ABI metadata."
+        )
+    parameters = raw["parameters"]
+    reduction_group = int(parameters["reduction_group"])
+    consumer_warps = int(parameters["consumer_warps"])
+    worker_width = int(parameters["worker_width"])
+    if (
+        reduction_group <= 0
+        or reduction_group & (reduction_group - 1)
+        or block_k % reduction_group
+        or consumer_warps <= 0
+        or tile_n % consumer_warps
+    ):
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu has an invalid reduction/"
+            "consumer partition."
+        )
+    threads_per_warp_n = tile_n // consumer_warps
+    if threads_per_warp_n <= 0 or worker_width % threads_per_warp_n:
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu cannot partition its output tile."
+        )
+    threads_per_warp_k = worker_width // threads_per_warp_n
+    if reduction_group % threads_per_warp_k:
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu cannot partition its reduction."
+        )
+    reduction_groups = block_k // reduction_group
+    reduction_unroll = parameters.get("reduction_unroll", reduction_groups)
+    if (
+        not isinstance(reduction_unroll, int)
+        or isinstance(reduction_unroll, bool)
+        or reduction_unroll <= 0
+        or reduction_groups % reduction_unroll
+    ):
+        raise CodegenError(
+            "Packed descriptor DenseMatMulGlu reduction unroll must be a "
+            "positive integer divisor of its reduction groups."
+        )
+    result.update({
+        "host_tensor_descriptor_requests": tuple(descriptor_requests),
+        "gate_weight_descriptor": "gate_weight_descriptor",
+        "up_weight_descriptor": "up_weight_descriptor",
+        "descriptor_offsets": (
+            "tl.full((), "
+            f"(({descriptor_k_offset}) // 16), tl.int32)",
+            "tl.full((), "
+            f"(({descriptor_n_offset}) // 8), tl.int32)",
+            "tl.full((), 0, tl.int32)",
+            "tl.full((), 0, tl.int32)",
+        ),
+        "descriptor_block_shape": descriptor_block_shape,
+        "descriptor_kind": descriptor_kind,
+        "pipeline_contract": dict(pipeline),
+        "shared_workspaces": tuple(workspaces),
+        "num_stages": int(parameters["num_stages"]),
+        "producer_warps": int(parameters["producer_warps"]),
+        "producer_registers": int(parameters["producer_registers"]),
+        "reduction_group": reduction_group,
+        "reduction_groups_per_stage": reduction_groups,
+        "reduction_unroll": reduction_unroll,
+        "consumer_size_per_thread": (
+            1,
+            reduction_group // threads_per_warp_k,
+        ),
+        "consumer_threads_per_warp": (
+            threads_per_warp_n,
+            threads_per_warp_k,
+        ),
+        "consumer_warps_per_cta": (consumer_warps, 1),
+        "consumer_warps": consumer_warps,
+        "worker_width": worker_width,
+        "paired_weight_fields": bool(
+            parameters.get("paired_weight_fields", False)
+        ),
+    })
+    lhs_stage_extent = parameters.get("lhs_stage_extent")
+    return lhs_stage_extent, pipeline, workspaces, consumer_warps, worker_width
+
+
+def _configure_glu_staged_workspaces(
+    result, pipeline, descriptor_block_shape, lhs_stage_extent, workspaces, source_domain, consumer_warps, worker_width
+):
+    if result["paired_weight_fields"]:
+        capacity = pipeline.get("capacity")
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity <= 0:
+            raise CodegenError("Packed descriptor DenseMatMulGlu requires a positive integer pipe capacity.")
+        expected_stage_shape = (capacity, *descriptor_block_shape)
+        channels = pipeline.get("channels", ())
+        consumer_indices = tuple(
+            pipeline.get("consumer_shared_workspace_indices", ())
+        )
+        expected_consumer_indices = (
+            (2,) if lhs_stage_extent is not None else ()
+        )
+        expected_workspace_count = 2 + int(lhs_stage_extent is not None)
+        if (
+            len(workspaces) != expected_workspace_count
+            or len(channels) != 1
+            or tuple(channels[0].get("shared_workspace_indices", ()))
+            != (0, 1)
+            or consumer_indices != expected_consumer_indices
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu paired transfer requires "
+                "one two-field channel with the selected capacity and any complete "
+                "LHS workspace owned by the consumer."
+            )
+        if tuple(
+            (value.get("name"), tuple(value.get("shape", ())))
+            for value in workspaces[:2]
+        ) != (
+            ("gate_stage", expected_stage_shape),
+            ("up_stage", expected_stage_shape),
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu paired transfer Shared "
+                "workspaces do not match its two descriptor tiles."
+            )
+        result["pipeline_channel_field_names"] = {
+            "weight": ("gate", "up")
+        }
+    if lhs_stage_extent is not None:
+        if (
+            isinstance(lhs_stage_extent, bool)
+            or not isinstance(lhs_stage_extent, int)
+            or lhs_stage_extent != source_domain["capacity"]
+            or lhs_stage_extent & (lhs_stage_extent - 1)
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu complete LHS staging "
+                "requires a power-of-two extent equal to the local input "
+                "capacity."
+            )
+        consumer_indices = tuple(
+            pipeline.get("consumer_shared_workspace_indices", ())
+        )
+        lhs_workspace_index = (
+            2 if result["paired_weight_fields"] else 1
+        )
+        if (
+            consumer_indices != (lhs_workspace_index,)
+            or len(workspaces) != lhs_workspace_index + 1
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu complete LHS staging "
+                "requires one consumer-owned workspace after the weight stage."
+            )
+        lhs_workspace = workspaces[lhs_workspace_index]
+        if (
+            not isinstance(lhs_workspace, Mapping)
+            or lhs_workspace.get("name") != "lhs_stage"
+            or tuple(lhs_workspace.get("shape", ()))
+            != (1, lhs_stage_extent)
+        ):
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu LHS workspace does not "
+                "match its selected staging extent."
+            )
+        copy_denominator = consumer_warps * worker_width * 2
+        if lhs_stage_extent % copy_denominator:
+            raise CodegenError(
+                "Packed descriptor DenseMatMulGlu LHS copy cannot be evenly "
+                "partitioned across its consumer warps."
+            )
+        result.update({
+            "lhs_stage_extent": lhs_stage_extent,
+            "input_copy_size_per_thread": (
+                lhs_stage_extent // copy_denominator
+            ),
+        })
 
 
 def _explicit_rms_glu_stage(raw, source, call):
@@ -522,16 +601,21 @@ def _explicit_rms_glu_stage(raw, source, call):
         expected_shape = (1, extent) if role == "raw" else (extent,)
         allowed_dtypes = {"float32": 4, "bfloat16": 2} if role == "raw" else {"bfloat16": 2}
         dtype = abi.get("scalar_dtype")
-        if (dtype not in allowed_dtypes or abi.get("scalar_itemsize") != allowed_dtypes[dtype]
-                or abi.get("scalar_lane_count", 1) != 1
-                or _static_shape(abi, "logical_shape") != expected_shape
-                or _static_shape(abi, "local_capacity_shape") != expected_shape
-                or tuple(abi.get("scalar_storage_strides", ())) != ((extent, 1) if role == "raw" else (1,))
-                or abi.get("coordinate_space") != "canonical_global"
-                or abi.get("storage_kind") != "canonical_global"
-                or abi.get("memory_sharing_scope") != "chip"
-                or abi.get("pool_scope_local", False)):
-            raise CodegenError(f"Explicit RMS GLU {role} must expose a scalar, complete canonical row in shared global storage.")
+        if (
+            dtype not in allowed_dtypes
+            or abi.get("scalar_itemsize") != allowed_dtypes[dtype]
+            or abi.get("scalar_lane_count", 1) != 1
+            or _static_shape(abi, "logical_shape") != expected_shape
+            or _static_shape(abi, "local_capacity_shape") != expected_shape
+            or tuple(abi.get("scalar_storage_strides", ())) != ((extent, 1) if role == "raw" else (1,))
+            or abi.get("coordinate_space") != "canonical_global"
+            or abi.get("storage_kind") != "canonical_global"
+            or abi.get("memory_sharing_scope") != "chip"
+            or abi.get("pool_scope_local", False)
+        ):
+            raise CodegenError(
+                f"Explicit RMS GLU {role} must expose a scalar, complete canonical row in shared global storage."
+            )
         domain = _scalar_last_axis_domain(abi, "dense_glu_norm_k", owner=f"Explicit RMS GLU {role}")
         result[role] = _pointer(binding)
         result[role + "_offset"] = domain["offset"]
@@ -546,26 +630,33 @@ def _explicit_rms_glu_stage(raw, source, call):
         owners = extent // tree_group
         placement_owners = prod(hierarchy)
         source_placement = source["abi"].get("distributed_type", {}).get("placement")
-        if (abi.get("scalar_dtype") != "float32" or abi.get("scalar_itemsize") != 4
-                or abi.get("scalar_lane_count", 1) != 1
-                or _static_shape(abi, "logical_shape") != (1, 1, 1)
-                or _static_shape(abi, "local_capacity_shape") != (1, 1, 1)
-                or abi.get("coordinate_space") != "local"
-                or abi.get("storage_kind") != "compact_per_owner"
-                or abi.get("component_stride_scalar_elements") != 1
-                or abi.get("owner_count") != placement_owners
-                or abi.get("placement_owner_count") != placement_owners
-                or abi.get("memory_sharing_scope") != "chip"
-                or abi.get("pool_scope_local", False)
-                or tuple(abi.get("scalar_storage_strides", ())) != (1, 1, 1)
-                or description.get("reduce_op") != "sum"
-                or not axes or tuple(sorted(set(axes))) != axes
-                or any(axis < 0 or axis >= len(hierarchy) for axis in axes)
-                or prod(hierarchy[axis] for axis in axes) != owners
-                or (axes != tuple(range(len(hierarchy))) and placement != source_placement)
-                or placement.get("hierarchy_levels") != "b" * len(hierarchy)
-                or tuple(p.get("kind") for p in distributed.get("axis_policies", ())) != ("broadcast",) * 3):
-            raise CodegenError("Explicit RMS GLU partial statistics require one compact FP32 Sum value per owner in chip-visible storage.")
+        if (
+            abi.get("scalar_dtype") != "float32"
+            or abi.get("scalar_itemsize") != 4
+            or abi.get("scalar_lane_count", 1) != 1
+            or _static_shape(abi, "logical_shape") != (1, 1, 1)
+            or _static_shape(abi, "local_capacity_shape") != (1, 1, 1)
+            or abi.get("coordinate_space") != "local"
+            or abi.get("storage_kind") != "compact_per_owner"
+            or abi.get("component_stride_scalar_elements") != 1
+            or abi.get("owner_count") != placement_owners
+            or abi.get("placement_owner_count") != placement_owners
+            or abi.get("memory_sharing_scope") != "chip"
+            or abi.get("pool_scope_local", False)
+            or tuple(abi.get("scalar_storage_strides", ())) != (1, 1, 1)
+            or description.get("reduce_op") != "sum"
+            or not axes
+            or tuple(sorted(set(axes))) != axes
+            or any(axis < 0 or axis >= len(hierarchy) for axis in axes)
+            or prod(hierarchy[axis] for axis in axes) != owners
+            or (axes != tuple(range(len(hierarchy))) and placement != source_placement)
+            or placement.get("hierarchy_levels") != "b" * len(hierarchy)
+            or tuple(p.get("kind") for p in distributed.get("axis_policies", ())) != ("broadcast",) * 3
+        ):
+            raise CodegenError(
+                "Explicit RMS GLU partial statistics require one compact FP32 Sum value per owner in chip-visible "
+                "storage."
+            )
         owner = _partial_group_owner_expression_for_axes(abi, axes, "dense_glu_norm_partial_lane")
         local = emit_local_scalar_offset(abi, ("0", "0", "0"))
         result.update(schema="flagmega.rms-glu-stage/v2", statistics_source="partial_owners",

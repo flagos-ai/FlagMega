@@ -3,18 +3,20 @@
 """Distribution candidates for embedding and packed QKV operations."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
 from dataclasses import replace
 from itertools import product as cartesian_product
 from math import prod
+
 from flagmega.ir import (
+    SBP,
     BlockCyclicSplit,
     ContiguousSplit,
     DistributedType,
     IRType,
     NoneType,
     Placement,
-    SBP,
     SBPPartial,
     SBPSplit,
     TupleType,
@@ -29,21 +31,33 @@ from flagmega.ir.distributed_inference import (
 )
 from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.partial_materialization import can_materialize_packed_qkv
+from flagmega.passes.auto_distributed._providers_core import (
+    _candidate_id as _candidate_id,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _cost_candidate as _cost_candidate,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _matmul_work as _matmul_work,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _mesh_axis_combinations as _mesh_axis_combinations,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _replicated as _replicated,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _shard_count as _shard_count,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _tensor_bytes as _tensor_bytes,
+)
+from flagmega.passes.auto_distributed.candidate_identity import distributed_candidate_id
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
     DistributedCandidateTuple,
-)
-from flagmega.passes.auto_distributed.candidate_identity import distributed_candidate_id
-from flagmega.passes.auto_distributed._providers_core import (
-    _candidate_id as _candidate_id,
-    _cost_candidate as _cost_candidate,
-    _matmul_work as _matmul_work,
-    _mesh_axis_combinations as _mesh_axis_combinations,
-    _replicated as _replicated,
-    _shard_count as _shard_count,
-    _tensor_bytes as _tensor_bytes,
 )
 
 
@@ -72,8 +86,13 @@ class EmbeddingCandidateProvider(DistributedCandidateProviderBase):
         indices = tensor_of(module.node_map[node.inputs[0]].type)
         weight = tensor_of(module.node_map[node.inputs[1]].type)
         output = tensor_of(node.type)
-        if (weight.rank != 2 or output.rank != indices.rank + 1 or output.shape[:-1] != indices.shape
-                or output.shape[-1] * prod(node.attrs.get("output_lanes", ())) != matrix_width(weight, node.attrs.get("weight_encoding"))):
+        if (
+            weight.rank != 2
+            or output.rank != indices.rank + 1
+            or output.shape[:-1] != indices.shape
+            or output.shape[-1] * prod(node.attrs.get("output_lanes", ()))
+            != matrix_width(weight, node.attrs.get("weight_encoding"))
+        ):
             return ()
 
         replicated = _replicated(context, 0)
@@ -276,7 +295,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                             placement,
                         )
                         for output, weight, output_policy in zip(
-                            output_fields, weights, output_policies
+                            output_fields, weights, output_policies, strict=True
                         )
                     )
                 ):
@@ -290,7 +309,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                     (SBP.broadcast(), output_policy),
                     placement,
                 )
-                for output, output_policy in zip(output_fields, output_policies)
+                for output, output_policy in zip(output_fields, output_policies, strict=True)
             ))
             inputs = (
                 broadcast_type(input_tensor, placement),
@@ -300,7 +319,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                         (SBP.broadcast(), output_policy),
                         placement,
                     )
-                    for weight, output_policy in zip(weights, output_policies)
+                    for weight, output_policy in zip(weights, output_policies, strict=True)
                 ),
                 *_qkv_tail_types(
                     tails,
@@ -351,7 +370,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                             placement,
                         )
                         for weight, weight_k_policy in zip(
-                            weights, typed_weight_k_policies
+                            weights, typed_weight_k_policies, strict=True
                         )
                     ):
                         continue
@@ -386,7 +405,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                             placement,
                         )
                         for weight, weight_k_policy in zip(
-                            weights, weight_k_policies
+                            weights, weight_k_policies, strict=True
                         )
                     ),
                     *_qkv_tail_types(
@@ -432,7 +451,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                             partial=SBPPartial(reduction_axes),
                         )
                         for output, output_policy in zip(
-                            output_fields, output_policies
+                            output_fields, output_policies, strict=True
                         )
                     ))
                     hybrid_inputs = (
@@ -448,7 +467,7 @@ class PackedQKVParallelLinearCandidateProvider(DistributedCandidateProviderBase)
                                 placement,
                             )
                             for weight, weight_k_policy, output_policy in zip(
-                                weights, weight_k_policies, output_policies
+                                weights, weight_k_policies, output_policies, strict=True
                             )
                         ),
                         *_qkv_tail_types(
@@ -589,7 +608,7 @@ def _packed_qkv_combine_cost(
     if input_type == output_type:
         return 0
     total = 0
-    for input_field, output_field in zip(input_type.fields, output_type.fields):
+    for input_field, output_field in zip(input_type.fields, output_type.fields, strict=True):
         if (
             not isinstance(input_field, DistributedType)
             or not isinstance(output_field, DistributedType)
@@ -612,7 +631,7 @@ def _same_tuple_tensors(lhs: IRType, rhs: IRType) -> bool:
         return False
     return all(
         tensor_of(left) == tensor_of(right)
-        for left, right in zip(lhs.fields, rhs.fields)
+        for left, right in zip(lhs.fields, rhs.fields, strict=True)
     )
 
 
@@ -663,7 +682,7 @@ def _have_coupled_qkv_output_policies(
                 and isinstance(right.distribution, ContiguousSplit)
                 and left.distribution == right.distribution
             )
-            for left, right in zip(policy.stages, reference.stages)
+            for left, right in zip(policy.stages, reference.stages, strict=True)
         )
         for policy in policies[1:]
     )

@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """RMSNorm definition and its local behaviors."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast
 from flagmega.ir.model import DistributedType, IRType, Node
-from flagmega.ir.type_pattern import has_rank, is_tensor
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -19,6 +18,7 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
+from flagmega.ir.type_pattern import has_rank, is_tensor
 
 
 @op_definition(
@@ -36,7 +36,9 @@ class RMSNorm(OpDefinition):
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
-        if not {"epsilon"}.issubset(attributes) or not set(attributes).issubset({"epsilon", "weight_bias", "compute_profile"}):
+        if not {"epsilon"}.issubset(attributes) or not set(attributes).issubset(
+            {"epsilon", "weight_bias", "compute_profile"}
+        ):
             raise IRSchemaError("RMSNorm requires epsilon and optional weight_bias.")
         epsilon = float(attributes["epsilon"])
         if epsilon <= 0:

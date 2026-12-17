@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
+from flagmega.dialects.ftt.ops._paged_attention_split import create_partial_state_type
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
@@ -25,7 +26,6 @@ from flagmega.ir.ops.nn.attention.paged_attention import (
     normalize_paged_attention_attrs,
     paged_attention_scalar_value,
 )
-from flagmega.dialects.ftt.ops._paged_attention_split import create_partial_state_type
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 

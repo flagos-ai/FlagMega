@@ -20,6 +20,15 @@ def fuse_sm120_gqa_decode(module):
     positions = {node.id: i for i, node in enumerate(module.nodes)}
     replacements, removed = {}, set()
 
+    _match_sm120_gqa_producers(module, nodes, positions, users, replacements, removed)
+
+    if not replacements:
+        return module
+    return replace(module, nodes=tuple(new for node in module.nodes if node.id not in removed
+                                       for new in replacements.get(node.id, (node,))))
+
+
+def _match_sm120_gqa_producers(module, nodes, positions, users, replacements, removed):
     for gated in module.nodes:
         if gated.op != "math.mul":
             continue
@@ -59,27 +68,10 @@ def fuse_sm120_gqa_decode(module):
                 nodes[q_rope.inputs[0]], nodes[k_rope.inputs[0]])
         if any(users[node.id] != 1 for node in dead):
             continue
-        config = paged_attention_state_config_from_type(state.type)
-        shape = tensor_of(query.type).shape
-        if len(shape) != 3 or not all(dim.is_fixed for dim in shape):
+        match = _verify_sm120_gqa_geometry(state, query, cosine, rounding, q_rope, k_rope, attn)
+        if match is None:
             continue
-        _, query_heads, head_dim = (dim.fixed_value for dim in shape)
-        rotary_shape = tensor_of(cosine.type).shape
-        if len(rotary_shape) != 3 or not rotary_shape[-1].is_fixed:
-            continue
-        rotary_dim = rotary_shape[-1].fixed_value
-        # The fused kernels accumulate with FP32 probabilities. Preserve the
-        # BF16 rounding contract outside the legacy opted-in geometry.
-        geometry = (query_heads, config.num_kv_heads, head_dim, rotary_dim, config.block_size)
-        if rounding != "none" and geometry != (24, 4, 256, 64, 256):
-            continue
-        default_scale = head_dim ** -0.5 if head_dim else 0.0
-        if (config.lanes != 8 or config.block_size % 16
-                or q_rope.attrs["rotary_dim"] != k_rope.attrs["rotary_dim"]
-                or q_rope.attrs["rotary_dim"] != rotary_dim
-                or abs(attn.attrs["scale"] - default_scale) >= 1e-6
-                or attn.attrs["hidden_size"] != query_heads * head_dim):
-            continue
+        default_scale = match
         try:
             fused = make_node("nn.gqa_decode_attn", gated.id + ".gqa",
                               (query, gate, key, value, q_weight, k_weight, cosine, sine, state, layer, advance),
@@ -101,10 +93,30 @@ def fuse_sm120_gqa_decode(module):
             if users[stats.id] == 1:
                 removed.add(stats.id)
 
-    if not replacements:
-        return module
-    return replace(module, nodes=tuple(new for node in module.nodes if node.id not in removed
-                                       for new in replacements.get(node.id, (node,))))
+
+def _verify_sm120_gqa_geometry(state, query, cosine, rounding, q_rope, k_rope, attn):
+    config = paged_attention_state_config_from_type(state.type)
+    shape = tensor_of(query.type).shape
+    if len(shape) != 3 or not all(dim.is_fixed for dim in shape):
+        return
+    _, query_heads, head_dim = (dim.fixed_value for dim in shape)
+    rotary_shape = tensor_of(cosine.type).shape
+    if len(rotary_shape) != 3 or not rotary_shape[-1].is_fixed:
+        return
+    rotary_dim = rotary_shape[-1].fixed_value
+    # The fused kernels accumulate with FP32 probabilities. Preserve the
+    # BF16 rounding contract outside the legacy opted-in geometry.
+    geometry = (query_heads, config.num_kv_heads, head_dim, rotary_dim, config.block_size)
+    if rounding != "none" and geometry != (24, 4, 256, 64, 256):
+        return
+    default_scale = head_dim ** -0.5 if head_dim else 0.0
+    if (config.lanes != 8 or config.block_size % 16
+            or q_rope.attrs["rotary_dim"] != k_rope.attrs["rotary_dim"]
+            or q_rope.attrs["rotary_dim"] != rotary_dim
+            or abs(attn.attrs["scale"] - default_scale) >= 1e-6
+            or attn.attrs["hidden_size"] != query_heads * head_dim):
+        return
+    return default_scale
 
 
 def _cache_update(node, kind, layer):

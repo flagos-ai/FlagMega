@@ -10,7 +10,8 @@ from flagmega import pattern_match as pm
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 from tests.gdn.recurrent_helpers import recurrent_case, recurrent_module, recurrent_reference
 

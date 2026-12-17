@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from math import prod
+
 from flagmega.codegen.triton.layout.grouped_coordinates import tiles_stay_within_groups
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
@@ -13,8 +15,8 @@ from flagmega.codegen.triton.layout.physical_access import (
 from flagmega.codegen.triton.renderers.common import (
     _MAX_OWNER_LOCAL_ROWS,
     _buffer,
-    _checked_native_views,
     _buffers,
+    _checked_native_views,
     _next_power_of_two,
     _pointer,
     _static_shape,
@@ -23,7 +25,6 @@ from flagmega.codegen.triton.renderers.common import (
 from flagmega.codegen.triton.renderers.distributed.boxing import _distributed_unique_writer_active
 from flagmega.errors import CodegenError
 from flagmega.ir import type_from_data
-from math import prod
 
 
 def _gdn_sm120_views(raw, specs):
@@ -117,8 +118,8 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
     result = _buffer(raw, "outputs", "result_0")
     if raw["variant"] == "sm120_v4_split":
         scratch = _buffer(raw, "workspaces", "core_scratch")
-        from flagmega.ir import DType
         from flagmega.codegen.triton.candidates.recurrent import gdn_sm120 as contract
+        from flagmega.ir import DType
         views = {name: (_buffer(raw, "inputs", name), spec)
                  for name, spec in contract.RECURRENT_INPUTS.items()}
         views.update(state=(state, contract.STATE), result=(result, contract.Z),
@@ -196,7 +197,10 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
             ))
         )
     from flagmega.codegen.triton.catalogs.recurrent.gdn import (
-        SM90_DIRECT32, SM90_PHASED_IMPLEMENTATIONS, SM90_PHASED_SCRATCH, SM90_WHOLE_HEAD_IMPLEMENTATIONS,
+        SM90_DIRECT32,
+        SM90_PHASED_IMPLEMENTATIONS,
+        SM90_PHASED_SCRATCH,
+        SM90_WHOLE_HEAD_IMPLEMENTATIONS,
     )
 
     variant = raw.get("variant")
@@ -261,47 +265,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
         "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
     }
     if contiguous:
-        if (raw.get("platform") != "ascend" or result_abi.get("owner_count", 1) != 1
-                or local_shape != _static_shape(result_abi, "logical_shape")):
-            raise CodegenError("Contiguous GDN requires one owner with complete value heads.")
-        key_dim, value_dim = result_context["key_dim"], result_context["value_dim"]
-        value_block = _next_power_of_two(value_dim)
-        blocks = max(1, result_context["projection_dim"] // 32)
-        result_context.update(
-            head_block=_next_power_of_two(key_dim),
-            head_value_block=value_block,
-            value_tile=min(result_context["value_tile"], value_block),
-            projection_blocks=max(2, min(64, _next_power_of_two(blocks))),
-            num_stages=int(raw["parameters"]["num_stages"]),
-            paired_projection=b_encoding == a_encoding and b_encoding in (None, "Q4_0", "Q8_0"),
-        )
-        params = raw["parameters"]
-        if params.get("gdn_q4_gates"):
-            if local_m != 1 or b_encoding != "Q4_0" or a_encoding != "Q4_0" or blocks < 16:
-                raise CodegenError("Ascend packed GDN gates require one token and complete Q4_0 tiles.")
-            result_context["gdn_q4_gates"] = True
-        if params.get("gdn_split_v"):
-            from flagmega.codegen.triton.implementation import ASCEND_GDN_CORE_ROWS_PER_LINE, ascend_gdn_v_split_geometry
-
-            cores = params["gdn_vector_cores"]
-            geometry = ascend_gdn_v_split_geometry(result_context["value_heads"], value_dim, cores)
-            if (not result_context.get("gdn_q4_gates") or geometry is None
-                    or (params["gdn_v_splits"], params["gdn_split_tile"]) != (geometry[0], geometry[-1])):
-                raise CodegenError("Invalid Ascend split-V GDN geometry or projection encoding.")
-            splits, base_rows, extra_lines, tile = geometry
-            prepare = params["gdn_prepare_heads"]
-            result_context.update(
-                gdn_split_v=True, gdn_prepare_heads=prepare, gdn_v_splits=splits,
-                gdn_split_tile=tile, gdn_vector_cores=cores,
-                split_line_rows=base_rows, split_extra_lines=extra_lines,
-                split_rows_per_line=ASCEND_GDN_CORE_ROWS_PER_LINE,
-                split_core=_pointer(_buffer(raw, "workspaces", "split_core")),
-            )
-            if prepare:
-                result_context.update({
-                    name: _pointer(_buffer(raw, "workspaces", name))
-                    for name in ("head_gates", "head_qk")
-                })
+        _bind_contiguous_gdn_state(raw, result_abi, local_shape, result_context, b_encoding, a_encoding, local_m)
     if raw.get("implementation") == gdn_head_cta.SM120_IMPLEMENTATION.id:
         inputs = dict(zip(gdn_head_cta.INPUT_VIEWS,
                           (qkv, z, projection_input, b_weight, a_weight, a_log, dt_bias, norm_weight), strict=True))
@@ -327,14 +291,66 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
     return result_context
 
 
+def _bind_contiguous_gdn_state(raw, result_abi, local_shape, result_context, b_encoding, a_encoding, local_m):
+    if (raw.get("platform") != "ascend" or result_abi.get("owner_count", 1) != 1
+            or local_shape != _static_shape(result_abi, "logical_shape")):
+        raise CodegenError("Contiguous GDN requires one owner with complete value heads.")
+    key_dim, value_dim = result_context["key_dim"], result_context["value_dim"]
+    value_block = _next_power_of_two(value_dim)
+    blocks = max(1, result_context["projection_dim"] // 32)
+    result_context.update(
+        head_block=_next_power_of_two(key_dim),
+        head_value_block=value_block,
+        value_tile=min(result_context["value_tile"], value_block),
+        projection_blocks=max(2, min(64, _next_power_of_two(blocks))),
+        num_stages=int(raw["parameters"]["num_stages"]),
+        paired_projection=b_encoding == a_encoding and b_encoding in (None, "Q4_0", "Q8_0"),
+    )
+    params = raw["parameters"]
+    if params.get("gdn_q4_gates"):
+        if local_m != 1 or b_encoding != "Q4_0" or a_encoding != "Q4_0" or blocks < 16:
+            raise CodegenError("Ascend packed GDN gates require one token and complete Q4_0 tiles.")
+        result_context["gdn_q4_gates"] = True
+    if params.get("gdn_split_v"):
+        from flagmega.codegen.triton.implementation import (
+            ASCEND_GDN_CORE_ROWS_PER_LINE,
+            ascend_gdn_v_split_geometry,
+        )
+
+        cores = params["gdn_vector_cores"]
+        geometry = ascend_gdn_v_split_geometry(result_context["value_heads"], value_dim, cores)
+        if (not result_context.get("gdn_q4_gates") or geometry is None
+                or (params["gdn_v_splits"], params["gdn_split_tile"]) != (geometry[0], geometry[-1])):
+            raise CodegenError("Invalid Ascend split-V GDN geometry or projection encoding.")
+        splits, base_rows, extra_lines, tile = geometry
+        prepare = params["gdn_prepare_heads"]
+        result_context.update(
+            gdn_split_v=True, gdn_prepare_heads=prepare, gdn_v_splits=splits,
+            gdn_split_tile=tile, gdn_vector_cores=cores,
+            split_line_rows=base_rows, split_extra_lines=extra_lines,
+            split_rows_per_line=ASCEND_GDN_CORE_ROWS_PER_LINE,
+            split_core=_pointer(_buffer(raw, "workspaces", "split_core")),
+        )
+        if prepare:
+            result_context.update({
+                name: _pointer(_buffer(raw, "workspaces", name))
+                for name in ("head_gates", "head_qk")
+            })
+
+
 def _bind_gdn_whole_head_sm90(raw, views, implementation):
+    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
+        SM90_DIRECT_V3,
+        SM90_PHASED_IMPLEMENTATIONS,
+        SM90_PHASED_V5,
+        matches_sm90_direct_arithmetic,
+        sm90_direct_views_for,
+        sm90_head_geometry,
+        sm90_phased_scratch_for,
+        sm90_value_tile,
+    )
     from flagmega.ir import VectorType
     from flagmega.ir.dim_expr import Dimension, try_div_exactly
-    from flagmega.codegen.triton.catalogs.recurrent.gdn import (
-        SM90_DIRECT_V3, SM90_PHASED_IMPLEMENTATIONS,
-        SM90_PHASED_V5, matches_sm90_direct_arithmetic, sm90_direct_views_for,
-        sm90_head_geometry, sm90_phased_scratch_for, sm90_value_tile,
-    )
 
     params = raw["parameters"]
     attrs = raw["semantic_attrs"]
@@ -473,22 +489,37 @@ def _bind_gdn_head_cta(raw, context, views):
         identity = tuple(f"local_coord_{axis}" for axis in range(len(shape)))
         abi = binding["abi"]
         offset = abi["pool_byte_offset"]
-        if (_static_shape(abi, "local_capacity_shape") != shape or _static_shape(abi, "logical_shape") != shape
-                or tuple(map(str, abi["active_shape_expressions"])) != tuple(map(str, shape))
-                or tuple(abi["scalar_storage_strides"]) != strides
-                or tuple(abi["storage_coordinate_expressions"]) != identity
-                or tuple(abi["logical_coordinate_expressions"]) != identity
-                or abi["scalar_dtype"] != scalar.value or abi["scalar_itemsize"] != scalar.itemsize
-                or tuple(abi["scalar_lane_shape"]) != lanes or abi["scalar_lane_count"] != prod(lanes)
-                or abi["memory_sharing_scope"] != "chip" or abi["owner_count"] != 1
-                or abi.get("placement_owner_count", 1) != 1 or abi["component_stride_scalar_elements"]
-                or abi.get("pool_scope_stride_bytes", 0) or "view_byte_offset" in abi or binding.get("address_arguments")
-                or offset < 0 or offset % scalar.itemsize):
+        if (
+            _static_shape(abi, "local_capacity_shape") != shape
+            or _static_shape(abi, "logical_shape") != shape
+            or tuple(map(str, abi["active_shape_expressions"])) != tuple(map(str, shape))
+            or tuple(abi["scalar_storage_strides"]) != strides
+            or tuple(abi["storage_coordinate_expressions"]) != identity
+            or tuple(abi["logical_coordinate_expressions"]) != identity
+            or abi["scalar_dtype"] != scalar.value
+            or abi["scalar_itemsize"] != scalar.itemsize
+            or tuple(abi["scalar_lane_shape"]) != lanes
+            or abi["scalar_lane_count"] != prod(lanes)
+            or abi["memory_sharing_scope"] != "chip"
+            or abi["owner_count"] != 1
+            or abi.get("placement_owner_count", 1) != 1
+            or abi["component_stride_scalar_elements"]
+            or abi.get("pool_scope_stride_bytes", 0)
+            or "view_byte_offset" in abi
+            or binding.get("address_arguments")
+            or offset < 0
+            or offset % scalar.itemsize
+        ):
             raise CodegenError(f"Whole-head GDN requires a complete contiguous CHIP view for {name!r}.")
         ranges[name] = (binding["runtime_argument"], offset, offset + prod(shape) * dtype.itemsize)
 
-    if any(_pointer(source) != _pointer(destination) or source["abi"]["physical_buffer"] != destination["abi"]["physical_buffer"]
-           for source, destination in zip(_buffers(raw, "inputs", "state"), _buffers(raw, "outputs", "result_1"), strict=True)):
+    if any(
+        _pointer(source) != _pointer(destination)
+        or source["abi"]["physical_buffer"] != destination["abi"]["physical_buffer"]
+        for source, destination in zip(
+            _buffers(raw, "inputs", "state"), _buffers(raw, "outputs", "result_1"), strict=True
+        )
+    ):
         raise CodegenError("Whole-head GDN requires the existing convolution and recurrent state aliases.")
     for name in ("recurrent", "core_scratch", "result"):
         base, start, end = ranges[name]
@@ -501,18 +532,23 @@ def _bind_gdn_head_cta(raw, context, views):
         "local_capacity": attrs["value_head_dim"],
         "global_projection_value": "recurrent_head_start + recurrent_start",
         "task_partition": {
-            "tasks_per_owner": attrs["num_value_heads"], "owner_extent": attrs["num_value_heads"] * attrs["value_head_dim"],
-            "task_extent": attrs["value_head_dim"], "disjoint_writes": True,
+            "tasks_per_owner": attrs["num_value_heads"],
+            "owner_extent": attrs["num_value_heads"] * attrs["value_head_dim"],
+            "task_extent": attrs["value_head_dim"],
+            "disjoint_writes": True,
         },
     }
 
 
 def _gdn_fused_q8_call(raw):
     from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import (
-        conv_heads_per_cta, convolution_tasks, native_geometry_supported, workspaces_for,
+        conv_heads_per_cta,
+        convolution_tasks,
+        native_geometry_supported,
+        workspaces_for,
     )
-    from flagmega.errors import IRSchemaError
     from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import BF16_F32, geometry_from_shapes
+    from flagmega.errors import IRSchemaError
 
     def shape(binding):
         return _static_shape(binding["abi"], "logical_shape")

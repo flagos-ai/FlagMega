@@ -7,7 +7,8 @@ import pytest
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.compiler import Compiler
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.runtime.states.gdn import create_gdn_state
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.runtime import load
 from flagmega.runtime.module import GeneratedTirCallGraphModule

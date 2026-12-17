@@ -8,13 +8,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Protocol
 
-from flagmega.errors import CodegenError
-from flagmega.ir import Candidate, IRModule, Node
-from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 from flagmega.codegen.triton.implementation import (
     TritonImplementation,
     TritonImplementationModel,
 )
+from flagmega.errors import CodegenError
+from flagmega.ir import Candidate, IRModule, Node
 from flagmega.ir.norm_consumer import NormConsumerMatch
 from flagmega.ir.projection_logits_argmax import (
     ProjectionLogitsArgmaxMatch,
@@ -22,6 +21,7 @@ from flagmega.ir.projection_logits_argmax import (
 from flagmega.ir.projection_residual_norm import (
     ProjectionResidualNormMatch,
 )
+from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,11 @@ class TritonCandidateContext:
     ) -> str:
         from flagmega.codegen.triton.cost_model import CostContext
 
-        cost_context = CostContext(self.module, self.target, node, candidates) if node is not None and self.target is not None else None
+        cost_context = (
+            CostContext(self.module, self.target, node, candidates)
+            if node is not None and self.target is not None
+            else None
+        )
         return self.implementation_model.choose_default(
             family,
             tuple(candidate.id for candidate in candidates),

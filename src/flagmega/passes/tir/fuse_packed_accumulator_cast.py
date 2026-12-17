@@ -4,8 +4,8 @@
 
 from flagmega.ir.fusion_contracts import can_fuse
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.neutral.pre_post_ops import pre_post_ops_rules
 from flagmega.rules.neutral.post_ops_view import post_ops_through_view_rules
+from flagmega.rules.neutral.pre_post_ops import pre_post_ops_rules
 
 
 def fuse_packed_accumulator_casts(module, *, predicate=None):

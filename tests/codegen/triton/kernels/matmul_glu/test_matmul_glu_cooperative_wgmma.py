@@ -250,7 +250,7 @@ def test_glu_complete_stage_bitwise(tmp_path, n, k, warps, distributed, limits):
 
 @pytest.fixture(scope="module", params=(("cbb", True), ("bcb", True), ("cbb", False)))
 def glu_raw(request):
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
 
     levels, readonly = request.param
     placement = fm.Placement((4, 8, 16), "cyx", "cbb") if levels == "cbb" else fm.Placement((8, 4, 16), "ycx", "bcb")

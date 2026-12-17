@@ -4,9 +4,8 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP
-from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.distributed_type import scale_split_units
+from flagmega.ir.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.model import SBP, DistributedType
 from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
 from flagmega.ir.ops.math._quantized import aligned_quantized_split
 

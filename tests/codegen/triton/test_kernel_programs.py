@@ -13,7 +13,7 @@ from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
 from flagmega.codegen.triton import render_triton_package
 from flagmega.codegen.triton.tir_package import describe_tir_package
-from flagmega.codegen.triton.package_plan import plain_package_value
+from flagmega.abi.package_plan import plain_package_value
 from flagmega.compiler import Compiler
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.runtime import load

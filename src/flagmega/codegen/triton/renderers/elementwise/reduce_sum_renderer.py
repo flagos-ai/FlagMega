@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """FP32 sum over local axes, retaining distributed partial components."""
 
+from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.codegen.triton.layout.reduction_domain import local_reduction_domain
-from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.renderers.common import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.math.reduce_sum import ReduceSum
 from flagmega.ir.types import VectorType
-from flagmega.ir.op_fusion import has_ops
 
 
 def reduce_sum_call(raw):
@@ -23,7 +23,9 @@ def reduce_sum_call(raw):
     result = _buffer(raw, "outputs", "result")
     input_type = _tensor_type(source["abi"])
     attrs = decode_fusion_attrs(raw["semantic_attrs"])
-    if ReduceSum.infer_call_type((Node("source", "builtin.var", (), input_type), ), attrs) != _tensor_type(result["abi"]):
+    if ReduceSum.infer_call_type((Node("source", "builtin.var", (), input_type),), attrs) != _tensor_type(
+        result["abi"]
+    ):
         raise CodegenError("ReduceSum result ABI disagrees with its local/partial reduction contract.")
     rank = len(source["abi"]["local_capacity_shape"])
     axes = tuple(normalize_axis(axis, rank) for axis in attrs["axes"])

@@ -3,8 +3,9 @@
 """Runtime launch recipes for independent tasks over one chip-local value."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from threading import RLock
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.execution_mesh import KernelProgramKind
@@ -70,8 +71,13 @@ class TaskLaunchRecipe:
         schema = data.get('schema') if isinstance(data, Mapping) else None
         if schema == STAGED_TASK_LAUNCH_SCHEMA:
             return StagedTaskLaunchRecipe.from_data(data)
-        if isinstance(schema, str) and schema in LEGACY_LAUNCH_RECIPES:
-            return LEGACY_LAUNCH_RECIPES[schema].from_data(data)
+        if isinstance(schema, str) and schema != TASK_LAUNCH_SCHEMA:
+            recipe_cls = _LAUNCH_RECIPE_SCHEMAS.get(schema)
+            if recipe_cls is None:
+                _ensure_launch_recipes()
+                recipe_cls = _LAUNCH_RECIPE_SCHEMAS.get(schema)
+            if recipe_cls is not None:
+                return recipe_cls.from_data(data)
         fields = {'schema', 'work_size', 'tile_size', 'program_kind', 'max_ctas', 'ctas_per_sm'}
         if not isinstance(data, Mapping) or set(data) != fields or data.get('schema') != TASK_LAUNCH_SCHEMA:
             raise IRSchemaError('Invalid or unsupported independent-task launch recipe.')
@@ -167,28 +173,28 @@ class StagedTaskLaunchRecipe(TaskLaunchRecipe):
         return cls(**{name: value for name, value in data.items() if name != "schema"})
 
 
-# Import the adapters after defining the base class they inherit.
-from flagmega.ir._legacy_launch_recipes import (  # noqa: E402
-    LEGACY_LAUNCH_RECIPES,
-    PERSISTENT_ROW_PROTOCOL,
-    PERSISTENT_ROW_SCHEMA,
-    STATIC_PREFETCH_QUALIFICATIONS,
-    OccupancyStagingRowLaunchRecipe,
-    PersistentRowLaunchRecipe,
-    StaticGlobalPrefetchLaunchRecipe,
-    TransportRowLaunchRecipe,
-)
+_LAUNCH_RECIPE_SCHEMAS: dict[str, type[TaskLaunchRecipe]] = {}
+_LAUNCH_RECIPE_BOOTSTRAPPER: Callable[[], None] | None = None
+_LAUNCH_RECIPE_BOOTSTRAPPED = False
+_LAUNCH_RECIPE_LOCK = RLock()
 
-__all__ = [
-    "TASK_LAUNCH_SCHEMA",
-    "STAGED_TASK_LAUNCH_SCHEMA",
-    "TaskLaunchRecipe",
-    "StagedTaskLaunchRecipe",
-    "PERSISTENT_ROW_PROTOCOL",
-    "PERSISTENT_ROW_SCHEMA",
-    "STATIC_PREFETCH_QUALIFICATIONS",
-    "OccupancyStagingRowLaunchRecipe",
-    "PersistentRowLaunchRecipe",
-    "StaticGlobalPrefetchLaunchRecipe",
-    "TransportRowLaunchRecipe",
-]
+
+def register_launch_recipe_bootstrapper(loader: Callable[[], None]) -> None:
+    global _LAUNCH_RECIPE_BOOTSTRAPPER
+    _LAUNCH_RECIPE_BOOTSTRAPPER = loader
+
+
+def register_launch_recipe_schema(schema: str, recipe_cls: type[TaskLaunchRecipe]) -> None:
+    with _LAUNCH_RECIPE_LOCK:
+        existing = _LAUNCH_RECIPE_SCHEMAS.get(schema)
+        if existing is not None and existing is not recipe_cls:
+            raise ValueError(f"Launch recipe schema {schema!r} is already registered to {existing}.")
+        _LAUNCH_RECIPE_SCHEMAS[schema] = recipe_cls
+
+
+def _ensure_launch_recipes() -> None:
+    global _LAUNCH_RECIPE_BOOTSTRAPPED
+    with _LAUNCH_RECIPE_LOCK:
+        if not _LAUNCH_RECIPE_BOOTSTRAPPED and _LAUNCH_RECIPE_BOOTSTRAPPER is not None:
+            _LAUNCH_RECIPE_BOOTSTRAPPER()
+            _LAUNCH_RECIPE_BOOTSTRAPPED = True

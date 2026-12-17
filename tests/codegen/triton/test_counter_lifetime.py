@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from flagmega.codegen.triton.counter_lifetime import counter_call_is_grid_fenced
+from flagmega.abi.counter_lifetime import counter_call_is_grid_fenced
 from flagmega.ir.dim_expr import DimVar, dim
 from flagmega.ir.tir.barrier import Barrier
 from flagmega.ir.tir.execution_function import ExecutionFunction
@@ -89,7 +89,7 @@ def test_an_unknown_function_or_call_is_not_fenced():
 
 
 def _published(body, function="layer"):
-    from flagmega.codegen.triton.counter_lifetime import call_writes_published_before_next_statement
+    from flagmega.abi.counter_lifetime import call_writes_published_before_next_statement
 
     return call_writes_published_before_next_statement(_module(body, function=function), function, "glu")
 

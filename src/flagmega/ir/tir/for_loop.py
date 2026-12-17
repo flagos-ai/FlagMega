@@ -5,12 +5,12 @@ from dataclasses import dataclass
 from enum import Enum
 
 from flagmega.ir.dim_expr import DimVar
+from flagmega.ir.tir.barrier import BarrierScope
 from flagmega.ir.tir.base import TIRStmt, tir_node
+from flagmega.ir.tir.loop_carry import LoopCarry
 from flagmega.ir.tir.range import Range
 from flagmega.ir.tir.sequential import Sequential
 from flagmega.ir.tir.value_ref import ValueRef
-from flagmega.ir.tir.loop_carry import LoopCarry
-from flagmega.ir.tir.barrier import BarrierScope
 
 
 class LoopMode(str, Enum):

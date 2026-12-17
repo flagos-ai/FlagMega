@@ -3,31 +3,32 @@
 """Shared call-graph storage, validation, and execution lifecycle."""
 
 from __future__ import annotations
+
+import os
 from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
-import os
-from flagmega.runtime.scalar import validate_scalar_argument
 from pathlib import Path
 from threading import RLock
 from typing import NamedTuple
-from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
+
 from flagmega.abi.runtime_binding import DEVICE_CONTEXT_ABI, DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES
+from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
 from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
 from flagmega.ir import VectorType, verify_buffer_plan
-from flagmega.runtime import _legacy_residency as legacy_residency
 from flagmega.runtime._device_backend import device_namespace
+from flagmega.runtime.function_offsets import materialize_function_offset_tables, validate_function_offset_tables
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import DeviceHal
 from flagmega.runtime.lifecycle import RuntimeModule, RuntimeState
-from flagmega.runtime.tensor_descriptor import TensorDescriptorCache
-from flagmega.runtime.function_offsets import materialize_function_offset_tables, validate_function_offset_tables
-from flagmega.runtime.workspace_diagnostics import materialize_memory_pool_views, memory_pool_view_specs
+from flagmega.runtime.scalar import validate_scalar_argument
 from flagmega.runtime.tensor_abi import (
     _resolve_runtime_device,
     _runtime_chip_index,
     _torch,
 )
+from flagmega.runtime.tensor_descriptor import TensorDescriptorCache
+from flagmega.runtime.workspace_diagnostics import materialize_memory_pool_views, memory_pool_view_specs
 
 
 class _CapturedCallGraph(NamedTuple):
@@ -80,8 +81,8 @@ class BaseCallGraphRuntime(RuntimeModule):
         persistent_request = ir_module.metadata.get("persistent_window_resources")
         persistent_plan = self.codegen.get("persistent_window_resources")
         if persistent_request is not None or persistent_plan is not None:
-            from flagmega.ir.persistent_window import plan_window_resources
             from flagmega.abi.package_plan import plain_package_value
+            from flagmega.ir.persistent_window import plan_window_resources
 
             try:
                 expected_persistent = plan_window_resources(
@@ -220,7 +221,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         """
         return self.external_arguments
 
-    def load(self, device: str = "cuda:0", *, shared_rdata=None, workspace=None) -> "BaseCallGraphRuntime":
+    def load(self, device: str = "cuda:0", *, shared_rdata=None, workspace=None) -> BaseCallGraphRuntime:
         """Load weights and scratch, optionally binding caller-owned invocation scratch.
 
         The caller must order all users of shared scratch on the same stream
@@ -277,11 +278,12 @@ class BaseCallGraphRuntime(RuntimeModule):
         zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
         zeroed_spaces = {value.storage for value in getattr(self.buffer_plan, "buffers", ())
                          if value.role == zeroed_role}
+        min_workspace_bytes = hal.minimum_workspace_bytes(self.codegen)
         if workspace is not None and (
             self._needs_device_dptr or window_storage is not None or persistent is not None
             or getattr(self, "_phase_binding", False)
             or self.codegen.get("continuous_stream_contract")
-            or legacy_residency.needs_trace_workspace(self.codegen)
+            or min_workspace_bytes > 0
             or "workspace" in zeroed_spaces
             or sum(pool["storage"] == "workspace" for pool in self.runtime_binding["pools"]) != 1
         ):
@@ -298,64 +300,31 @@ class BaseCallGraphRuntime(RuntimeModule):
                 if nbytes > aligned_contract['q8_storage_base']:
                     raise ArtifactError('Q8 extension overlaps original workspace')
                 nbytes=aligned_contract['q8_storage_base']+aligned_contract['q8_storage_bytes']
-            if storage == "workspace" and legacy_residency.needs_trace_workspace(self.codegen):
-                nbytes=max(nbytes,32768)
-            packet_lut = storage == 'workspace' and any(c.get('parameters', {}).get('packet_mode') == 'global_lut' for c in self.runtime_binding.get('call_abi', {}).get('kernel_calls', ()))
+            if storage == "workspace":
+                nbytes = max(nbytes, min_workspace_bytes)
+            packet_lut = storage == "workspace" and any(
+                c.get("parameters", {}).get("packet_mode") == "global_lut"
+                for c in self.runtime_binding.get("call_abi", {}).get("kernel_calls", ())
+            )
             if packet_lut:
                 nbytes = max(nbytes, 8192)
-            if storage == "workspace" and workspace is not None:
-                if (packet_lut or not isinstance(workspace, torch.Tensor) or workspace.dtype != torch.uint8
-                        or workspace.device != torch.device(device) or workspace.ndim != 1
-                        or not workspace.is_contiguous() or workspace.numel() < nbytes
-                        or workspace.data_ptr() % self.buffer_plan.alignment):
-                    raise RuntimeContractError("Shared workspace must be an aligned, matching device byte tensor.")
-                pools[name] = workspace[:nbytes]
-            elif storage == "rdata":
-                pools[name] = self._load_rdata(torch, device, nbytes, shared_rdata=shared_rdata)
-            elif storage == "workspace" or storage in self.buffer_plan.memory_space_map:
-                space = self.buffer_plan.memory_space_map[storage]
-                if space.kind == "shared" or space.allocation_scope.value == "external":
-                    raise ArtifactError(
-                        f"Unsupported TIR runtime pool storage {storage!r}."
-                    )
-                pools[name] = (
-                    self._allocate_device_window(
-                        torch, device, persistent["allocation_nbytes"] if persistent else nbytes
-                    )
-                    if storage == window_storage
-                    else (torch.zeros if q8_extension else torch.empty)((nbytes,), dtype=torch.uint8, device=device)
-                )
-                if packet_lut:
-                    table = (-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113)
-                    raw = b''.join(bytes((table[i & 15] & 255, table[i >> 4] & 255)) for i in range(256))
-                    pools[name][7168:7680].copy_(torch.tensor(list(raw), dtype=torch.uint8, device=device))
-                if persistent and storage == window_storage:
-                    for resource in persistent["resources"]:
-                        begin = resource["offset"]
-                        self._device_window[begin:begin + resource["nbytes"]].zero_()
-                    # Consumers bind only the ordinary scratch extent. The
-                    # registered allocation owns the channel for module life.
-                    pools[name] = self._device_window[:nbytes]
-                    namespace = device_namespace(torch, device)
-                    if namespace is not None:
-                        namespace.current_stream(device).synchronize()
-                if storage in zeroed_spaces:
-                    views = memory_pool_view_specs(
-                        self.buffer_plan, entry=self.ir_module.entry, memory_space=storage, role=zeroed_role,
-                    )
-                    scope_bytes = int(pool.get("scope_nbytes", nbytes))
-                    scope_count = int(pool.get("scope_count", 1))
-                    scopes = pools[name][:scope_count * scope_bytes].view(scope_count, scope_bytes)
-                    for view in views:
-                        begin = view.byte_offset
-                        scopes[:, begin:begin + view.byte_size].zero_()
-                    namespace = device_namespace(torch, device)
-                    if namespace is not None:
-                        namespace.current_stream(device).synchronize()
-            else:
-                raise ArtifactError(
-                    f"Unsupported TIR runtime pool storage {storage!r}."
-                )
+            self._allocate_bound_pool(
+                storage,
+                workspace,
+                packet_lut,
+                torch,
+                device,
+                nbytes,
+                pools,
+                name,
+                shared_rdata,
+                persistent,
+                window_storage,
+                q8_extension,
+                zeroed_spaces,
+                zeroed_role,
+                pool,
+            )
         if window_storage is not None and self._device_window is None:
             raise ArtifactError(
                 f"Cross-chip reads require the {window_storage!r} pool, which "
@@ -376,7 +345,79 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._mark_loaded(device)
         return self
 
-    def prepare(self, *external_arguments) -> "BaseCallGraphRuntime":
+    def _allocate_bound_pool(
+        self,
+        storage,
+        workspace,
+        packet_lut,
+        torch,
+        device,
+        nbytes,
+        pools,
+        name,
+        shared_rdata,
+        persistent,
+        window_storage,
+        q8_extension,
+        zeroed_spaces,
+        zeroed_role,
+        pool,
+    ):
+        if storage == "workspace" and workspace is not None:
+            if (packet_lut or not isinstance(workspace, torch.Tensor) or workspace.dtype != torch.uint8
+                    or workspace.device != torch.device(device) or workspace.ndim != 1
+                    or not workspace.is_contiguous() or workspace.numel() < nbytes
+                    or workspace.data_ptr() % self.buffer_plan.alignment):
+                raise RuntimeContractError("Shared workspace must be an aligned, matching device byte tensor.")
+            pools[name] = workspace[:nbytes]
+        elif storage == "rdata":
+            pools[name] = self._load_rdata(torch, device, nbytes, shared_rdata=shared_rdata)
+        elif storage == "workspace" or storage in self.buffer_plan.memory_space_map:
+            space = self.buffer_plan.memory_space_map[storage]
+            if space.kind == "shared" or space.allocation_scope.value == "external":
+                raise ArtifactError(
+                    f"Unsupported TIR runtime pool storage {storage!r}."
+                )
+            pools[name] = (
+                self._allocate_device_window(
+                    torch, device, persistent["allocation_nbytes"] if persistent else nbytes
+                )
+                if storage == window_storage
+                else (torch.zeros if q8_extension else torch.empty)((nbytes,), dtype=torch.uint8, device=device)
+            )
+            if packet_lut:
+                table = (-127,-104,-83,-65,-49,-35,-22,-10,1,13,25,38,53,69,89,113)
+                raw = b''.join(bytes((table[i & 15] & 255, table[i >> 4] & 255)) for i in range(256))
+                pools[name][7168:7680].copy_(torch.tensor(list(raw), dtype=torch.uint8, device=device))
+            if persistent and storage == window_storage:
+                for resource in persistent["resources"]:
+                    begin = resource["offset"]
+                    self._device_window[begin:begin + resource["nbytes"]].zero_()
+                # Consumers bind only the ordinary scratch extent. The
+                # registered allocation owns the channel for module life.
+                pools[name] = self._device_window[:nbytes]
+                namespace = device_namespace(torch, device)
+                if namespace is not None:
+                    namespace.current_stream(device).synchronize()
+            if storage in zeroed_spaces:
+                views = memory_pool_view_specs(
+                    self.buffer_plan, entry=self.ir_module.entry, memory_space=storage, role=zeroed_role,
+                )
+                scope_bytes = int(pool.get("scope_nbytes", nbytes))
+                scope_count = int(pool.get("scope_count", 1))
+                scopes = pools[name][:scope_count * scope_bytes].view(scope_count, scope_bytes)
+                for view in views:
+                    begin = view.byte_offset
+                    scopes[:, begin:begin + view.byte_size].zero_()
+                namespace = device_namespace(torch, device)
+                if namespace is not None:
+                    namespace.current_stream(device).synchronize()
+        else:
+            raise ArtifactError(
+                f"Unsupported TIR runtime pool storage {storage!r}."
+            )
+
+    def prepare(self, *external_arguments) -> BaseCallGraphRuntime:
         self._prepare_external(tuple(external_arguments))
         return self
 
@@ -713,7 +754,9 @@ class BaseCallGraphRuntime(RuntimeModule):
                 dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
                 extent = buffer.physical_access_span.nbytes
                 if value.dtype != getattr(torch, dtype.value) or value.numel() * value.element_size() < extent:
-                    raise RuntimeContractError(f"Expert bank external buffer {buffer.id!r} has an invalid dtype or extent.")
+                    raise RuntimeContractError(
+                        f"Expert bank external buffer {buffer.id!r} has an invalid dtype or extent."
+                    )
                 if extent:
                     begin = value.data_ptr()
                     spans.append((begin, begin + extent, index in self._bank_external_writes))

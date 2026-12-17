@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.ir import Placement
 from flagmega.targets.amd.machine import AmdGfx1100Machine
+from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.targets.pyftt import PyFttTarget
 
 
 class AmdGfx1100Target(PyFttTarget):
@@ -31,7 +31,7 @@ class AmdGfx1100Target(PyFttTarget):
             **policies,
         )
 
-    def with_placement(self, placement: Placement) -> "AmdGfx1100Target":
+    def with_placement(self, placement: Placement) -> AmdGfx1100Target:
         """Return the same RDNA policy with one explicit block placement.
 
         Used by the compiler's ``--placement`` option; the default placement is

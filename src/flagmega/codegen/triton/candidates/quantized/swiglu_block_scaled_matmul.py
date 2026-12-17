@@ -3,10 +3,10 @@
 
 from math import ceil
 
+from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
-from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 
 
 class SwigluBlockScaledMatMulCandidateProvider:

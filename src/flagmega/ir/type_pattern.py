@@ -9,23 +9,22 @@ pattern matching and diagnostics share one type contract.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import (
     AnyType,
     CallableType,
     DistributedType,
-    IRType,
     InvalidType,
+    IRType,
     NoneType,
     RefType,
     TensorType,
     TupleType,
 )
-from flagmega.ir.types import MaskVectorType, PointerType, VectorType, DataType, data_type
-
+from flagmega.ir.types import DataType, MaskVectorType, PointerType, VectorType, data_type
 
 TypeCondition = Callable[[IRType], bool]
 

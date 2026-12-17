@@ -3,7 +3,9 @@
 """Derive recurrent and cache configurations from typed entry signatures."""
 
 from __future__ import annotations
+
 from math import prod
+
 from flagmega.errors import ArtifactError
 from flagmega.ir import RefType, TensorType, VectorType
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig

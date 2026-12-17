@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import AliasKind, MemSpan, PhysicalBuffer
 from flagmega.ir.dim_expr import DimensionLike, dim

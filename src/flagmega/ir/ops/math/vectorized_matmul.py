@@ -4,18 +4,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, split_policy, tensor_of
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    _local_cost_type,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.ops.math._matmul_cost import matmul_cost_factors
-from flagmega.ir.ops.core import _local_cost_type
+from flagmega.ir.ops.math.matmul import normalize_output_data_type, normalize_reduction_order, validate_reduction_order
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
-from flagmega.ir.ops.math.matmul import normalize_output_data_type, normalize_reduction_order, validate_reduction_order
 
 
 @op_definition(
@@ -42,7 +49,9 @@ class VectorizedMatMul(OpDefinition):
         attrs = super().normalize_attrs(attributes)
         for name in ("lhs_axes", "rhs_axes", "output_axes", "output_lanes"):
             value = attrs[name]
-            if not isinstance(value, (tuple, list)) or any(isinstance(item, bool) or not isinstance(item, int) for item in value):
+            if not isinstance(value, (tuple, list)) or any(
+                isinstance(item, bool) or not isinstance(item, int) for item in value
+            ):
                 raise IRSchemaError(f"F.math.vectorized_matmul {name} must be an integer sequence.")
             attrs[name] = tuple(value)
         if len(attrs["output_axes"]) != len(attrs["output_lanes"]):
@@ -60,13 +69,15 @@ class VectorizedMatMul(OpDefinition):
         rk, rn = (rhs_logical.shape[1], rhs_logical.shape[0]) if attrs["transpose_b"] else rhs_logical.shape
         if lk != rk or lhs_logical.dtype != rhs_logical.dtype:
             raise IRSchemaError("VectorizedMatMul logical input types are incompatible.")
-        scalar_result = tensor_type(DType(attrs.get("output_data_type") or lhs_logical.dtype), (lm, rn), layout=lhs.layout)
+        scalar_result = tensor_type(
+            DType(attrs.get("output_data_type") or lhs_logical.dtype), (lm, rn), layout=lhs.layout
+        )
         axes = tuple(int(value) for value in attrs["output_axes"])
         lanes = tuple(int(value) for value in attrs["output_lanes"])
         result = scalar_result
         if lanes:
             shape = list(scalar_result.shape)
-            for axis, lane in zip(axes, lanes):
+            for axis, lane in zip(axes, lanes, strict=True):
                 shape[axis] = shape[axis] // lane
             result = tensor_type(VectorType(scalar_result.dtype, lanes), shape, layout=scalar_result.layout)
         if not isinstance(lhs_type, DistributedType) and not isinstance(rhs_type, DistributedType):
@@ -105,7 +116,9 @@ class VectorizedMatMul(OpDefinition):
     @classmethod
     def cost(cls, node: Node) -> OpCost:
         output_type = tensor_of(node.type)
-        return OpCost(flops=None, bytes_read=None, bytes_written=tensor_nbytes(output_type), notes=("vectorized-matmul",))
+        return OpCost(
+            flops=None, bytes_read=None, bytes_written=tensor_nbytes(output_type), notes=("vectorized-matmul",)
+        )
 
 
 def _logical_type(value: TensorType, axes: tuple[int, ...]) -> TensorType:
@@ -116,7 +129,7 @@ def _logical_type(value: TensorType, axes: tuple[int, ...]) -> TensorType:
     if len(axes) != len(value.dtype.lanes):
         raise IRSchemaError("VectorizedMatMul axes must describe every input vector lane.")
     shape = list(value.shape)
-    for axis, lane in zip(axes, value.dtype.lanes):
+    for axis, lane in zip(axes, value.dtype.lanes, strict=True):
         shape[axis] = shape[axis] * lane
     return tensor_type(value.dtype.elem_type, shape, layout=value.layout)
 

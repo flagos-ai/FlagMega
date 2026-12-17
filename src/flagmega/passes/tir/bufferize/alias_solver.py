@@ -3,11 +3,13 @@
 """Solve physical view aliases, ownership, and in-place reuse."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
 from dataclasses import replace
 from math import (
     prod,
 )
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (
     AliasKind,
@@ -33,12 +35,20 @@ from flagmega.ir.model import (
 )
 from flagmega.passes.tir.bufferize.arena_allocator import (
     _component_shape as _component_shape,
+)
+from flagmega.passes.tir.bufferize.arena_allocator import (
     _dense_strides as _dense_strides,
 )
 from flagmega.passes.tir.bufferize.liveness import (
     _descriptor_matches_type as _descriptor_matches_type,
+)
+from flagmega.passes.tir.bufferize.liveness import (
     _leaf_types as _leaf_types,
+)
+from flagmega.passes.tir.bufferize.liveness import (
     _maximum_shape as _maximum_shape,
+)
+from flagmega.passes.tir.bufferize.liveness import (
     _tensor_type as _tensor_type,
 )
 
@@ -167,7 +177,9 @@ class AliasSolver:
                     offset += dense_subspan_offset(aliases_by_id[parent_id].shape, descriptor.shape,
                                                     node.attrs["offsets"], descriptor.dtype.itemsize)
                 elif descriptor.mem_span.start != aliases_by_id[parent_id].mem_span.start:
-                    raise IRVerificationError("Canonical promotion requires a typed subspan offset.", node_id=use_node_id)
+                    raise IRVerificationError(
+                        "Canonical promotion requires a typed subspan offset.", node_id=use_node_id
+                    )
             else:
                 offset = descriptor.byte_offset
             canonical_offsets[buffer_id] = offset
@@ -383,18 +395,16 @@ class AliasSolver:
                 ):
                     continue
                 source_space = self.function_pool_spaces.get(source.storage)
-                if requested_space is None and source_space is not None:
-                    # An unannotated result still requires the default pool's
-                    # physical domain. Optional in-place reuse cannot inherit
-                    # a private operand's scope: later ShardedViews may expose
-                    # this result to other owners. Equal-domain pools remain
-                    # reusable; parameter ownership is proved independently.
-                    if (
-                        source_space.kind != self.workspace_space.kind
-                        or source_space.sharing_scope
-                        is not self.workspace_space.sharing_scope
-                    ):
-                        continue
+                # An unannotated result still requires the default pool's
+                # physical domain. Optional in-place reuse cannot inherit
+                # a private operand's scope: later ShardedViews may expose
+                # this result to other owners. Equal-domain pools remain
+                # reusable; parameter ownership is proved independently.
+                if (requested_space is None and source_space is not None) and (
+                    source_space.kind != self.workspace_space.kind
+                    or source_space.sharing_scope is not self.workspace_space.sharing_scope
+                ):
+                    continue
                 writable = self._is_function_pool_storage(source.storage) or (
                     function.name != self.module.entry
                     and source.storage == "parameter"
@@ -501,7 +511,9 @@ class AliasSolver:
         if not isinstance(logical_type(field_type), RefType):
             return None
         candidates = [
-            input_id for input_id in node.inputs if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
+            input_id
+            for input_id in node.inputs
+            if isinstance(logical_type(self.module.node_map[input_id].type), RefType)
         ]
         if len(candidates) == 2 and self._semantic_op(node) in {
             "nn.gdn_convolution", "nn.gdn_recurrent_core", "nn.gdn_fused_q8",

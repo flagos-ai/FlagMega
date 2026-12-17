@@ -9,24 +9,27 @@ does not relax transfer-source declarations, publication barriers or drains.
 from collections import Counter
 from dataclasses import replace
 
-from flagmega.ir.tir.pipeline_readiness import (
-    _region,
-    _readonly_buffers,
-    _target,
-    _publication,
-    _arena_predecessor,
-    _arena_disjoint,
-    _arena_consumer_path,
-    _arena_fence,
-    verify_pipeline_readiness,
-)
 from flagmega.errors import IRVerificationError
+from flagmega.ir.bufferization import BufferPlan
 from flagmega.ir.tir import (
-    PipelineHandoff, PipelineReadiness,
-    PipelineStage, ProducerConsumerRegion, Sequential,
+    PipelineHandoff,
+    PipelineReadiness,
+    PipelineStage,
+    ProducerConsumerRegion,
+    Sequential,
     execution_calls_of,
 )
-from flagmega.ir.bufferization import BufferPlan
+from flagmega.ir.tir.pipeline_readiness import (
+    _arena_consumer_path,
+    _arena_disjoint,
+    _arena_fence,
+    _arena_predecessor,
+    _publication,
+    _readonly_buffers,
+    _region,
+    _target,
+    verify_pipeline_readiness,
+)
 
 
 def route_pipeline_source_readiness(module, *, callees=()):

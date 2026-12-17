@@ -197,9 +197,7 @@ def _static_pipe_commits(call) -> int:
     return tiles if known else 0
 
 
-def _bind_transfer_pipeline_parameters(
-    call: dict[str, object], raw: Mapping[str, object]
-) -> None:
+def _bind_transfer_pipeline_parameters(call: dict[str, object], raw: Mapping[str, object]) -> None:
     """Describe role-local formals from the typed transfer contract.
 
     Pipe endpoints and consumer-owned Shared buffers are device-function
@@ -231,18 +229,7 @@ def _bind_transfer_pipeline_parameters(
             raise CodegenError(f"Transfer-pipeline parameter {name!r} must be a positive integer.")
         call[name] = value
 
-    def workspace(index: object, owner: str) -> Mapping[str, object]:
-        if isinstance(index, bool) or not isinstance(index, int):
-            raise CodegenError(f"{owner} workspace index must be an integer.")
-        try:
-            value = workspaces[index]
-        except IndexError as error:
-            raise CodegenError(f"{owner} workspace index {index} is outside the Shared ABI.") from error
-        if not isinstance(value, Mapping):
-            raise CodegenError(f"{owner} Shared workspace must be a mapping.")
-        name = str(value.get("name", ""))
-        _require_pipeline_identifier(name, f"{owner} Shared workspace")
-        return value
+    workspace = _pipeline_workspace_lookup(workspaces)
 
     encoded_channels = []
     consumer_parameters = []
@@ -304,6 +291,48 @@ def _bind_transfer_pipeline_parameters(
         })
         consumer_parameters.append(parameter)
 
+    encoded_auxiliary = _bind_pipeline_auxiliary(
+        pipeline, encoded_channels, encoded_consumer_workspaces, workspace, consumer_parameters
+    )
+
+    call["pipeline_contract"] = dict(pipeline)
+    call["shared_workspaces"] = tuple(workspaces)
+    call["pipeline_channels"] = tuple(encoded_channels)
+    # A counted loop reuses one pipe instance for every trip, so it must know
+    # how many iterations a single invocation consumes to keep the iteration
+    # stream gap-free across trips.  Only the renderer knows the tile counts
+    # that decide it, so publish the product on the encoded call.
+    # Only a stage whose tile counts are known publishes a commit count. A
+    # stage whose stream length is decided at run time (paged attention closes
+    # at a dynamic `sequence`) must report nothing rather than a wrong guess:
+    # a counted loop can only reuse one pipe instance when it can advance the
+    # iteration base by exactly the number of commits each trip issues.
+    call["pipeline_commits_per_invocation"] = _static_pipe_commits(call)
+    call["pipeline_consumer_workspaces"] = tuple(
+        encoded_consumer_workspaces
+    )
+    call["pipeline_consumer_parameters"] = tuple(consumer_parameters)
+    call["pipeline_producer_parameters"] = tuple(producer_parameters)
+    call["pipeline_auxiliary_consumer"] = encoded_auxiliary
+
+
+def _pipeline_workspace_lookup(workspaces):
+    def workspace(index: object, owner: str) -> Mapping[str, object]:
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise CodegenError(f"{owner} workspace index must be an integer.")
+        try:
+            value = workspaces[index]
+        except IndexError as error:
+            raise CodegenError(f"{owner} workspace index {index} is outside the Shared ABI.") from error
+        if not isinstance(value, Mapping):
+            raise CodegenError(f"{owner} Shared workspace must be a mapping.")
+        name = str(value.get("name", ""))
+        _require_pipeline_identifier(name, f"{owner} Shared workspace")
+        return value
+    return workspace
+
+
+def _bind_pipeline_auxiliary(pipeline, encoded_channels, encoded_consumer_workspaces, workspace, consumer_parameters):
     auxiliary = pipeline.get("auxiliary_consumer")
     encoded_auxiliary = None
     if auxiliary is not None:
@@ -348,26 +377,7 @@ def _bind_transfer_pipeline_parameters(
             "parameters": auxiliary_parameters,
         }
         consumer_parameters.extend(primary_parameters)
-
-    call["pipeline_contract"] = dict(pipeline)
-    call["shared_workspaces"] = tuple(workspaces)
-    call["pipeline_channels"] = tuple(encoded_channels)
-    # A counted loop reuses one pipe instance for every trip, so it must know
-    # how many iterations a single invocation consumes to keep the iteration
-    # stream gap-free across trips.  Only the renderer knows the tile counts
-    # that decide it, so publish the product on the encoded call.
-    # Only a stage whose tile counts are known publishes a commit count. A
-    # stage whose stream length is decided at run time (paged attention closes
-    # at a dynamic `sequence`) must report nothing rather than a wrong guess:
-    # a counted loop can only reuse one pipe instance when it can advance the
-    # iteration base by exactly the number of commits each trip issues.
-    call["pipeline_commits_per_invocation"] = _static_pipe_commits(call)
-    call["pipeline_consumer_workspaces"] = tuple(
-        encoded_consumer_workspaces
-    )
-    call["pipeline_consumer_parameters"] = tuple(consumer_parameters)
-    call["pipeline_producer_parameters"] = tuple(producer_parameters)
-    call["pipeline_auxiliary_consumer"] = encoded_auxiliary
+    return encoded_auxiliary
 
 
 def _require_pipeline_identifier(value: str, owner: str) -> None:

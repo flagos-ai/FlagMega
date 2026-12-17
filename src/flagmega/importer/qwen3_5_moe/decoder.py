@@ -35,7 +35,8 @@ def gdn_output_projection(value, weight, *, name):
 
 
 def build_linear_attention(value, state, layer_id, weights, config, *, prefix, value_head_order="grouped"):
-    w = lambda name: weights[f"linear_attn.{name}"]
+    def w(name):
+        return weights[f"linear_attn.{name}"]
     layer_state = F.nn.gated_delta_net_state_slice(state, layer_id, name=f"{prefix}_state_view")
     qkv = linear(value, w("in_proj_qkv.weight"), name=f"{prefix}_qkv")
     z = linear(value, w("in_proj_z.weight"), name=f"{prefix}_z")
@@ -61,7 +62,8 @@ def partial_rope(value, cosine, sine, config, *, name):
 
 def build_full_attention(value, state, layer_id, advance, cosine, sine, weights, config, *, prefix,
                          fused_projection=False):
-    w = lambda name: weights[f"self_attn.{name}"]
+    def w(name):
+        return weights[f"self_attn.{name}"]
     c = config
     tokens = value.type.shape[0].fixed_value
     heads = c.num_attention_heads
@@ -122,7 +124,9 @@ def build_full_attention(value, state, layer_id, advance, cosine, sine, weights,
 def build_moe(value, weights, config, *, prefix, build_shared_expert=None, router_output_dtype="float32"):
     c = config
     tokens = value.type.shape[0].fixed_value
-    router_logits = linear(value, weights["mlp.gate.weight"], output_dtype=router_output_dtype, name=f"{prefix}_router_logits")
+    router_logits = linear(
+        value, weights["mlp.gate.weight"], output_dtype=router_output_dtype, name=f"{prefix}_router_logits"
+    )
     if router_output_dtype != "float32":
         router_logits = F.tensors.cast(router_logits, "float32")
     probabilities = F.nn.softmax(router_logits, axis=-1, name=f"{prefix}_router_softmax")
@@ -142,8 +146,10 @@ def build_moe(value, weights, config, *, prefix, build_shared_expert=None, route
     shared_ids = F.builtin.splat_const(tensor_type("int32", (tokens, 1)), 0)
     shared_scales = F.builtin.splat_const(tensor_type("float32", (1, 1)), 1.0)
     shared_weights = {
-        stage: F.tensors.reshape(weights[f"mlp.shared_expert.{stage}_proj.weight"],
-                                 shape=(1, *(d.fixed_value for d in weights[f"mlp.shared_expert.{stage}_proj.weight"].type.shape)))
+        stage: F.tensors.reshape(
+            weights[f"mlp.shared_expert.{stage}_proj.weight"],
+            shape=(1, *(d.fixed_value for d in weights[f"mlp.shared_expert.{stage}_proj.weight"].type.shape)),
+        )
         for stage in ("gate", "up", "down")
     }
     # Always active and independently gated, never part of TopK normalization.

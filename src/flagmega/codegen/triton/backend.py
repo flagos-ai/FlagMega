@@ -7,8 +7,8 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from flagmega.abi.program_contracts import PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name
 from flagmega.abi.package_descriptor import describe_execution_package
+from flagmega.abi.program_contracts import PROGRAM_SOURCE_KIND, program_source_records, program_source_section_name
 from flagmega.codegen.artifact_sections import program_source_sections, verify_program_source_sections
 from flagmega.codegen.backend_options import validate_builtin_options
 from flagmega.codegen.package_diagnostics import dump_schedules
@@ -37,7 +37,9 @@ class TritonCodegenBackend:
         return target.plan_execution_programs(module, kernels)
 
     def describe_package_abi(self, module):
-        return describe_execution_package(module, pool_function_arguments=module.metadata["codegen_template_target"]["platform"] != "ascend").to_data()
+        return describe_execution_package(
+            module, pool_function_arguments=module.metadata["codegen_template_target"]["platform"] != "ascend"
+        ).to_data()
 
     def render_artifact(self, request: CodegenRenderRequest):
         codegen = render_triton_package(
@@ -75,12 +77,13 @@ class TritonCodegenBackend:
 
             verify_q8_schedule_export(
                 manifest, module, program_source_records(codegen),
-                read_source=lambda path: resolve_artifact_path(artifact, path).read_bytes(),
             )
 
     def validate_refresh(self, manifest):
         if manifest["codegen"].get("triton_trace") is not None:
-            raise ArtifactError("Diagnostic trace artifacts require fresh emission with an explicit trace configuration.")
+            raise ArtifactError(
+                "Diagnostic trace artifacts require fresh emission with an explicit trace configuration."
+            )
         if manifest["codegen"].get("triton_readonly_layout") is not None:
             raise ArtifactError("Readonly device-layout artifacts require fresh emission with an explicit policy.")
 

@@ -93,11 +93,13 @@ def ordered_mma_glu_implementations():
 
 def packed_projection_argmax_implementations():
     """SM90 descriptor pipelines with a full staged activation row."""
-    from flagmega.ir import (
-        TIRSharedWorkspaceDescriptor, TIRTransferPipelineChannel, TIRTransferPipelineContract, tensor_type,
-    )
-
     from flagmega.dialects.nvidia_sm90.ops.shared_layout import NVMMA_SHARED_ALIGNMENT_BYTES
+    from flagmega.ir import (
+        TIRSharedWorkspaceDescriptor,
+        TIRTransferPipelineChannel,
+        TIRTransferPipelineContract,
+        tensor_type,
+    )
 
     return tuple(
         TritonImplementation(

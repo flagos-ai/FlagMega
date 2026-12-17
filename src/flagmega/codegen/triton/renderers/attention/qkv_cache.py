@@ -3,7 +3,36 @@
 """Qkv cache."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _aligned_parameter_offset as _aligned_parameter_offset,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_layout as _attention_layout,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_result_access as _attention_result_access,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_scalar_domain as _attention_scalar_domain,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_scalar_shape as _attention_scalar_shape,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _normalized_axis as _normalized_axis,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _owner_slices as _owner_slices,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _paged_cache_scalar_offset as _paged_cache_scalar_offset,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _qkv_norm_rope_context as _qkv_norm_rope_context,
+)
 from flagmega.codegen.triton.renderers.attention.qkv_statistics_renderer import (
     _logical_view_abi,
     partial_qkv_access,
@@ -22,17 +51,6 @@ from flagmega.errors import CodegenError
 from flagmega.ir import (
     TupleType,
     type_from_data,
-)
-from flagmega.codegen.triton.renderers.attention.layout import (
-    _aligned_parameter_offset as _aligned_parameter_offset,
-    _attention_layout as _attention_layout,
-    _attention_result_access as _attention_result_access,
-    _attention_scalar_domain as _attention_scalar_domain,
-    _attention_scalar_shape as _attention_scalar_shape,
-    _normalized_axis as _normalized_axis,
-    _owner_slices as _owner_slices,
-    _paged_cache_scalar_offset as _paged_cache_scalar_offset,
-    _qkv_norm_rope_context as _qkv_norm_rope_context,
 )
 
 
@@ -137,7 +155,7 @@ def _encode_qkv_rope_with_cache(
                                      else "tl.float32")
 
     if partial_sources is not None:
-        for source, head, prefix in zip(partial_sources, (q_context, k_context), ("qkv_q", "qkv_k")):
+        for source, head, prefix in zip(partial_sources[:2], (q_context, k_context), ("qkv_q", "qkv_k"), strict=True):
             for name, domain in (("partial_reduce", "reduce_domain"), ("partial_input", "apply_domain"),
                                  ("partial_partner", "partner_domain")):
                 head[name] = partial_qkv_access(source, head[domain], qkv_layout, f"{prefix}_partial_member",

@@ -8,8 +8,8 @@ and scalar literals. Op-local const-evaluable/deterministic contracts govern
 propagation; no op-name heuristics, weight loading or evaluation are used.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 
 from flagmega.ir.constant_recipe import ConstantRecipe
 from flagmega.ir.model import DistributedType, IRModule, NoneType, TensorType, TupleType

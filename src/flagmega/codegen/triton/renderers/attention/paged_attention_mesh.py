@@ -4,11 +4,11 @@
 
 from itertools import combinations
 
+from flagmega.abi.attention_mesh import ATTENTION_HEADS, CONTEXT_SHARDS, HEAD_DIM
+from flagmega.abi.attention_mesh import ATTENTION_MESH as ATTENTION_MESH
 from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
 from flagmega.codegen.triton.layout.physical_access import emit_storage_pointer
 from flagmega.errors import CodegenError
-from flagmega.abi.attention_mesh import ATTENTION_HEADS, ATTENTION_MESH as ATTENTION_MESH, CONTEXT_SHARDS, HEAD_DIM
-
 
 _PARTIAL_FIELDS = ("partial_max", "partial_sum", "partial_accumulator")
 
@@ -144,11 +144,19 @@ def verify_attention_head_mesh(request, descriptor, calls, events):
 
     for pid in range(owners * tasks):
         s, h = divmod(pid, tasks)
-        coordinates = {"shard_coord0": s, "shard_index": s, "block_index": pid,
-                       "_flagmega_task_index": h, "attention_state_offsets": h}
-        _require(partial_active(coordinates) and (shard(coordinates), head(coordinates), token(coordinates)) == (s, h, 0)
-                 and q_address(coordinates) == query_span[0] + 2 * h * dim,
-                 "partial must read the full query head at token zero")
+        coordinates = {
+            "shard_coord0": s,
+            "shard_index": s,
+            "block_index": pid,
+            "_flagmega_task_index": h,
+            "attention_state_offsets": h,
+        }
+        _require(
+            partial_active(coordinates)
+            and (shard(coordinates), head(coordinates), token(coordinates)) == (s, h, 0)
+            and q_address(coordinates) == query_span[0] + 2 * h * dim,
+            "partial must read the full query head at token zero",
+        )
         for address, span, width in zip(write_addresses, spans, widths, strict=True):
             _require(address(coordinates) == span[0] + 4 * pid * width,
                      "partial must write exactly its shard/head slot")

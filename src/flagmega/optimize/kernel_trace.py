@@ -22,9 +22,10 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from flagmega.optimize.errors import StateError
 from flagmega.optimize.render import swimlane

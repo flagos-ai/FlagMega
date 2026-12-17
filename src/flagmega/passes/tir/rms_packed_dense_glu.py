@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from math import prod
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir import DistributedType, Node, SBP, TensorLayout, VectorType, verify_module
+from flagmega.ir import SBP, DistributedType, Node, TensorLayout, VectorType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import ReduceOp, SBPSplit, local_tensor_type
 from flagmega.ir.op_fusion import has_ops
@@ -78,17 +78,10 @@ def find_complete_rms_glu_matches(module, *, retain_partial=False):
             continue
         dependencies = list(removed)
         dependencies.append(norm.id)
-        if norm.op == 'nn.norm_apply':
-            raw, stats, scale, bias = (nodes[key] for key in norm.inputs)
-            materialized_type = stats.type
-            if stats.op == 'distributed.boxing':
-                if len(stats.inputs) != 1 or uses[stats.id] != 1 or has_ops(stats.attrs):
-                    continue
-                dependencies.append(stats.id)
-                stats = nodes[stats.inputs[0]]
-        else:
-            stats, raw, scale, bias = (nodes[key] for key in norm.inputs)
-            materialized_type = norm.attrs['materialized_stats_type']
+        match = _resolve_rms_stats_operands(norm, nodes, uses, dependencies)
+        if match is None:
+            continue
+        raw, stats, scale, bias, materialized_type = match
 
         raw_geometry = _scalar_geometry(raw.type)
         if raw_geometry is None:
@@ -139,6 +132,21 @@ def find_complete_rms_glu_matches(module, *, retain_partial=False):
     return tuple(matches)
 
 
+def _resolve_rms_stats_operands(norm, nodes, uses, dependencies):
+    if norm.op == 'nn.norm_apply':
+        raw, stats, scale, bias = (nodes[key] for key in norm.inputs)
+        materialized_type = stats.type
+        if stats.op == 'distributed.boxing':
+            if len(stats.inputs) != 1 or uses[stats.id] != 1 or has_ops(stats.attrs):
+                return
+            dependencies.append(stats.id)
+            stats = nodes[stats.inputs[0]]
+    else:
+        stats, raw, scale, bias = (nodes[key] for key in norm.inputs)
+        materialized_type = norm.attrs['materialized_stats_type']
+    return raw, stats, scale, bias, materialized_type
+
+
 def _is_rms_statistic(stats, raw, nodes, retain_partial):
     if has_ops(stats.attrs):
         return False
@@ -170,8 +178,10 @@ def fuse_rms_packed_dense_glu(module, *, partial_group_size=None, retain_partial
     ):
         raise IRSchemaError('RMS/GLU fusion requires a positive power-of-two partial group contract.')
     verify_module(module)
-    if module.dialect == 'semantic_tir' or any(key in module.metadata for key in ('buffer_plan', 'function_memory_placement')):
-        raise IRVerificationError('RMS/GLU fusion must resume before TIR and PlanFunctionMemory.', stage=module.stage)
+    if module.dialect == "semantic_tir" or any(
+        key in module.metadata for key in ("buffer_plan", "function_memory_placement")
+    ):
+        raise IRVerificationError("RMS/GLU fusion must resume before TIR and PlanFunctionMemory.", stage=module.stage)
     matches = find_complete_rms_glu_matches(module, retain_partial=retain_partial)
     if not matches:
         return module
@@ -199,19 +209,7 @@ def fuse_rms_packed_dense_glu(module, *, partial_group_size=None, retain_partial
         if admit is not None and not admit(glu, norm, partial):
             continue
         added, operands = [], []
-        for role, key in (('raw', match.raw), ('scale', match.scale), ('bias', match.bias)):
-            value = nodes[key]
-            if not isinstance(value.type, DistributedType) or value.type.partial is not None or value.type.exclusive is not None:
-                break
-            broad = replace(value.type, axis_policies=(SBP.broadcast(),) * tensor_of(value.type).rank)
-            if broad != value.type:
-                value = create('distributed.sharded_view', (value,), {'new_type': broad}, f'{glu.id}.rms_{role}.broadcast')
-                added.append(value)
-            dtype = tensor_of(value.type).dtype
-            if isinstance(dtype, VectorType):
-                value = create('tensors.bitcast', (value,), {'dtype': dtype.elem_type}, f'{glu.id}.rms_{role}.scalar')
-                added.append(value)
-            operands.append(value)
+        _adapt_rms_glu_inputs(match, nodes, create, glu, added, operands)
         if len(operands) != 3:
             continue
         operands.extend(nodes[key] for key in glu.inputs[1:])
@@ -250,6 +248,28 @@ def fuse_rms_packed_dense_glu(module, *, partial_group_size=None, retain_partial
     return verify_module(replace(module, nodes=tuple(rewritten),
         selection_points=tuple(p for p in module.selection_points if p.id not in invalid),
         selections=tuple(s for s in module.selections if s.point_id not in invalid)))
+
+
+def _adapt_rms_glu_inputs(match, nodes, create, glu, added, operands):
+    for role, key in (('raw', match.raw), ('scale', match.scale), ('bias', match.bias)):
+        value = nodes[key]
+        if (
+            not isinstance(value.type, DistributedType)
+            or value.type.partial is not None
+            or value.type.exclusive is not None
+        ):
+            break
+        broad = replace(value.type, axis_policies=(SBP.broadcast(),) * tensor_of(value.type).rank)
+        if broad != value.type:
+            value = create(
+                "distributed.sharded_view", (value,), {"new_type": broad}, f"{glu.id}.rms_{role}.broadcast"
+            )
+            added.append(value)
+        dtype = tensor_of(value.type).dtype
+        if isinstance(dtype, VectorType):
+            value = create('tensors.bitcast', (value,), {'dtype': dtype.elem_type}, f'{glu.id}.rms_{role}.scalar')
+            added.append(value)
+        operands.append(value)
 
 
 __all__ = ['CompleteRmsGluMatch', 'find_complete_rms_glu_matches', 'fuse_rms_packed_dense_glu']

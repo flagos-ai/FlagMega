@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """reference VectorizeSparseExpertsPropagation: absorb hidden-axis output Pack."""
 
+from flagmega.dialects.ftt.rules.vectorize.utility import propagation_result_metadata
 from flagmega.ir import TensorType, VectorType
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.pattern_match import F
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.utility import propagation_result_metadata
 
 
 def sparse_experts_propagation_rules() -> tuple[RewriteRule, ...]:

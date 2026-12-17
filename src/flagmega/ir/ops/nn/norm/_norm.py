@@ -6,13 +6,12 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import TensorType, tensor_type
+from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.types import DType, DataType, VectorType
-
+from flagmega.ir.types import DataType, DType, VectorType
 
 _FLOAT_DTYPES = frozenset({DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32, DType.FLOAT8_E4M3FN})
 

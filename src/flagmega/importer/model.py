@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from flagmega.importer.checkpoint import Checkpoint, checkpoint_from_path
 from flagmega.errors import ImporterError
+from flagmega.importer.checkpoint import Checkpoint, checkpoint_from_path
 from flagmega.importer.glm5_moe import Glm5MoeImporter, Glm5MoeModelImporter
 from flagmega.importer.llama3 import Llama3LayerImporter, Llama3ModelImporter
 from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3, VLLM_INDUCTOR_LEVEL3
-from flagmega.importer.numerics.qwen3 import apply_qwen3_vllm_profile
 from flagmega.importer.numerics.llama3 import apply_llama3_vllm_profile
+from flagmega.importer.numerics.qwen3 import apply_qwen3_vllm_profile
 from flagmega.importer.numerics.qwen3_5_moe import apply_qwen35_moe_vllm_profile
 from flagmega.importer.qwen3 import Qwen3LayerImporter, Qwen3ModelImporter
 from flagmega.importer.qwen3_5 import Qwen35Layer0Importer
@@ -177,4 +177,10 @@ def apply_numerical_profile(module: IRModule, profile: str) -> IRModule:
     return verify_module(transform(module))
 
 
-__all__ = ["apply_numerical_profile", "import_model", "import_model_layer", "importer_registry", "register_builtin_importers"]
+__all__ = [
+    "apply_numerical_profile",
+    "import_model",
+    "import_model_layer",
+    "importer_registry",
+    "register_builtin_importers",
+]

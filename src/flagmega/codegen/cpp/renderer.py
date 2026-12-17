@@ -9,22 +9,21 @@ selected kernel using its own template registry.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict
 import ast
 import hashlib
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING
 
 from flagmega.abi.cpp_config import CppCodegenConfig
 from flagmega.abi.cpp_program_abi import CPP_PACKAGE_DESCRIPTOR_SCHEMA, CPP_RENDERER_VERSION
+from flagmega.abi.package_descriptor import describe_execution_package
 from flagmega.abi.safe_expr import SafeExpressionError, parse_arithmetic_expr
-
 from flagmega.codegen.cpp.templates import (
     CppKernelTemplateSpec,
     CppTemplateRegistry,
 )
-from flagmega.abi.package_descriptor import describe_execution_package
 from flagmega.codegen.source_package import default_source_services, project_source_package
 from flagmega.contracts.codegen import resolve_capability_snapshot
 from flagmega.errors import CodegenError
@@ -208,7 +207,12 @@ def describe_cpp_package(
         raise CodegenError('Counter epoch plans require a serial NVIDIA program package.', stage=module.stage)
     if descriptor.get("programs"):
         from .programs import describe_cpp_programs
-        return describe_cpp_programs(module, descriptor, lambda m, d: _describe_cpp_entry(m, d, config=active, capability_snapshot=capability_snapshot))
+
+        return describe_cpp_programs(
+            module,
+            descriptor,
+            lambda m, d: _describe_cpp_entry(m, d, config=active, capability_snapshot=capability_snapshot),
+        )
     return _describe_cpp_entry(module, descriptor, config=active, capability_snapshot=capability_snapshot)
 
 
@@ -244,9 +248,10 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
     # Derive the per-call GEMV knobs first: the arena size below reads the
     # weight group stride this fills in.
     _gemv_k_streams(descriptor)
-    from flagmega.codegen.cpp.readonly_layout import select_readonly_layouts
     # The flat SME ISA and FIFO count waits are an ivcore11 capability.
     from types import SimpleNamespace
+
+    from flagmega.codegen.cpp.readonly_layout import select_readonly_layouts
 
     snapshot = capability_snapshot or module.metadata.get("target_capability")
     if not isinstance(snapshot, Mapping):
@@ -531,16 +536,9 @@ def _sme_arena_elems(
             continue
         # `config.sme_slots` ring slots per projection the kernel stages.
         projections = 2 if family == "dense_matmul_glu" else 1
-        if family == "dense_matmul" and tiles < warps:
-            # A site whose k-group holds fewer tiles than there are warps
-            # stages several groups at once instead, so that every warp owns a
-            # tile: `warps // tiles` groups concurrently, `warps` tiles in all.
-            # Sizing this from `tiles` alone would under-allocate the arena,
-            # and an undersized arena does not fail the launch -- it silently
-            # reads garbage.
-            staged = (warps // tiles) * tiles
-        else:
-            staged = tiles
+        # Dense sites with fewer tiles than warps stage several groups at once
+        # so every warp owns a tile and the arena covers all active groups.
+        staged = (warps // tiles) * tiles if family == "dense_matmul" and tiles < warps else tiles
         largest = max(
             largest,
             staged * slots * projections * (512 + config.sme_pad))
@@ -604,7 +602,7 @@ def _gemv_k_streams(descriptor: Mapping[str, object]) -> None:
     Four streams is the measured optimum for the vectorized GEMV form, where
     each iteration already issues two or three 16-byte loads, so the depth that
     eight scalar streams bought is reached with less register pressure. End to
-    end on the 28-layer Qwen3-1.7B batch-1 decode model at context 1:
+    end on a 28-layer batch-1 decode model at context 1:
 
         2 streams   24.01 ms/token
         4 streams   20.04
@@ -841,9 +839,9 @@ def _argument_types(
     default here, so there is none.
     """
 
-    from flagmega.codegen.cpp.expressions import cpp_scalar_type
     from flagmega.abi.call_abi import describe_local_buffer_abi
     from flagmega.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.codegen.cpp.expressions import cpp_scalar_type
     from flagmega.ir import verify_buffer_plan
 
     byte_pointer = "unsigned char"

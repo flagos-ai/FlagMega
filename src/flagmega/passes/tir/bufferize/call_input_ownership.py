@@ -40,7 +40,9 @@ def non_consumable_parameters(module) -> dict[str, frozenset[str]]:
             elif node.op in {"builtin.call", "tir.call"} and str(node.attrs.get("callee", "")) in summaries:
                 callee = module.function_map[str(node.attrs["callee"])]
                 parameters, returned = summaries[callee.name]
-                if len(returned) == 1 and logical_type(node.type) == logical_type(module.node_map[callee.outputs[0]].type):
+                if len(returned) == 1 and logical_type(node.type) == logical_type(
+                    module.node_map[callee.outputs[0]].type
+                ):
                     returned = returned[0]
                 substitutions = {}
                 for formal, actual in zip(callee.parameters, node.inputs, strict=True):
@@ -54,7 +56,9 @@ def non_consumable_parameters(module) -> dict[str, frozenset[str]]:
                 readonly.update(_roots(origin))
             # A tuple projection reads only its chosen field. Reading the
             # container here would conflate independent tensor lifetimes.
-            read_origins = (origin,) if node.op == "builtin.get_item" else tuple(origins[value] for value in node.inputs)
+            read_origins = (
+                (origin,) if node.op == "builtin.get_item" else tuple(origins[value] for value in node.inputs)
+            )
             for read_origin in read_origins:
                 for root in _roots(read_origin):
                     last_use[root] = index
@@ -77,6 +81,11 @@ def non_consumable_parameters(module) -> dict[str, frozenset[str]]:
     # A wrapper parameter can be borrowed by its caller, and must then remain
     # borrowed when forwarded to another reusable function. Iterate the finite
     # parameter set to a fixed point; no call cloning or retry allocation.
+    _propagate_non_consumable_formals(uses, protected, module, ancestors, program_by_call)
+    return {name: frozenset(values) for name, values in protected.items()}
+
+
+def _propagate_non_consumable_formals(uses, protected, module, ancestors, program_by_call):
     changed = True
     while changed:
         changed = False
@@ -105,7 +114,6 @@ def non_consumable_parameters(module) -> dict[str, frozenset[str]]:
                     if (roots & unavailable or borrowed) and formal not in protected[callee.name]:
                         protected[callee.name].add(formal)
                         changed = True
-    return {name: frozenset(values) for name, values in protected.items()}
 
 
 def _new_origins(prefix, value_type):

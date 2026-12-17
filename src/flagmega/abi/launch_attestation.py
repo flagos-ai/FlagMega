@@ -26,7 +26,7 @@ _FIELDS = (
 @dataclass(frozen=True)
 class VerifiedExecutionPackage:
     abi: ExecutionPackageDescriptor
-    launch_contract_sha256: str | None = None
+    launch_contract_sha256: str
 
 
 def launch_facts(codegen, semantic_hash):
@@ -41,8 +41,6 @@ def launch_identity(codegen, semantic_hash):
 def verify_launch_identity(codegen, module, *, package=None, message):
     digest = codegen.get(DIGEST_FIELD)
     expected = package.launch_contract_sha256 if package is not None else None
-    if expected is None and DIGEST_FIELD not in codegen:
-        # Pre-attestation v2 artifacts are still verified against typed IR and source.
-        return
-    if digest != launch_identity(codegen, module.semantic_hash) or (expected is not None and digest != expected):
+    if (not isinstance(digest, str) or digest != launch_identity(codegen, module.semantic_hash)
+            or (package is not None and digest != expected)):
         raise ArtifactError(message)

@@ -13,6 +13,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
+from flagmega.ir.state_schemas.gdn import GDN_STATE_REF_KIND
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 from flagmega.ir.types import VectorType
 
@@ -28,13 +29,16 @@ class GatedDeltaNetStateSlice(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         source = cls.state.type_of(inputs)
-        if source.name != "qwen3_5_gated_delta_net_state":
+        if source.name != GDN_STATE_REF_KIND:
             raise IRSchemaError("GatedDeltaNetStateSlice requires a configured GDN state reference.")
         fields = dict(source.fields)
         if set(fields) != {"convolution", "recurrent"}:
             raise IRSchemaError("GatedDeltaNetStateSlice requires convolution/recurrent fields.")
         result = []
-        for name, rank, dtype in (("convolution", 3, {DType.BFLOAT16, DType.FLOAT32}), ("recurrent", 4, {DType.FLOAT32})):
+        for name, rank, dtype in (
+            ("convolution", 3, {DType.BFLOAT16, DType.FLOAT32}),
+            ("recurrent", 4, {DType.FLOAT32}),
+        ):
             field = fields[name]
             if (not isinstance(field, TensorType) or field.rank != rank or not isinstance(field.dtype, VectorType)
                     or field.dtype.elem_type not in dtype

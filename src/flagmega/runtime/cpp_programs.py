@@ -42,27 +42,57 @@ class ProgramTrace(ctypes.Structure):
 
 
 def _hash_file(path, expected):
-    if not isinstance(expected, str) or len(expected) != 64 or hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
-        raise ArtifactError('Native source/library identity mismatch: '+str(path))
+    if (
+        not isinstance(expected, str)
+        or len(expected) != 64
+        or hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected
+    ):
+        raise ArtifactError("Native source/library identity mismatch: " + str(path))
 
 
 class CppProgramLibrary:
-    def __init__(self, path, manifest, *, library_sha256, source_path, source_sha256, library=None, profile=None, counter_epoch_plan=None):
+    def __init__(
+        self,
+        path,
+        manifest,
+        *,
+        library_sha256,
+        source_path,
+        source_sha256,
+        library=None,
+        profile=None,
+        counter_epoch_plan=None,
+    ):
         _hash_file(path, library_sha256)
         _hash_file(source_path, source_sha256)
         self.path = Path(path)
         self.manifest = json.loads(canonical_json(manifest))
-        if manifest.get('schema') != PROGRAM_SCHEMA or identity({k: v for k, v in manifest.items() if k != 'plan_sha256'}) != manifest.get('plan_sha256'):
-            raise ArtifactError('Invalid native program descriptor identity.')
-        self.identity = (library_sha256, source_sha256, manifest['plan_sha256'])
+        if manifest.get("schema") != PROGRAM_SCHEMA or identity(
+            {k: v for k, v in manifest.items() if k != "plan_sha256"}
+        ) != manifest.get("plan_sha256"):
+            raise ArtifactError("Invalid native program descriptor identity.")
+        self.identity = (library_sha256, source_sha256, manifest["plan_sha256"])
         self._library = ctypes.CDLL(str(path)) if library is None else library
         for name, result, args in (
-            ('flagmega_program_count_v3', ctypes.c_uint32, []),
-            ('flagmega_program_manifest_v3', ctypes.c_char_p, []),
-            ('flagmega_program_resource_info_v3', ctypes.c_int,
-             [ctypes.c_uint32, ctypes.POINTER(ResourceRecord), ctypes.c_uint32]),
-            ('flagmega_launch_program_v3', ctypes.c_int,
-             [ctypes.c_uint32, ctypes.POINTER(ArgSlot), ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]),
+            ("flagmega_program_count_v3", ctypes.c_uint32, []),
+            ("flagmega_program_manifest_v3", ctypes.c_char_p, []),
+            (
+                "flagmega_program_resource_info_v3",
+                ctypes.c_int,
+                [ctypes.c_uint32, ctypes.POINTER(ResourceRecord), ctypes.c_uint32],
+            ),
+            (
+                "flagmega_launch_program_v3",
+                ctypes.c_int,
+                [
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ArgSlot),
+                    ctypes.c_uint32,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_uint64,
+                ],
+            ),
         ):
             try:
                 fn = getattr(self._library, name)
@@ -127,7 +157,9 @@ class CppProgramLibrary:
         try:
             for entry in self.manifest['entries']:
                 record = ResourceRecord()
-                status = self._library.flagmega_program_resource_info_v3(entry['entry_id'], ctypes.byref(record), ctypes.sizeof(record))
+                status = self._library.flagmega_program_resource_info_v3(
+                    entry["entry_id"], ctypes.byref(record), ctypes.sizeof(record)
+                )
                 if status:
                     raise RuntimeContractError(f"Native entry {entry['entry_id']} resource query failed: {status}.")
                 self._admit(entry, record, device)
@@ -155,14 +187,21 @@ class CppProgramLibrary:
         self.admitted[entry['entry_id']] = (self.identity, device, identity(entry))
 
     def launch(self, entry, slots, stream, *, device, scratch=0, scratch_bytes=0, trace=None):
-        if self.admitted.get(entry['entry_id']) != (self.identity, device, identity(entry)):
-            raise RuntimeContractError('Native entry is not admitted for this exact library/device/plan.')
-        validate_slots(slots, entry['signature'])
-        required = entry['scratch_nbytes']
-        if required and (not scratch or scratch % 4 or scratch_bytes != required) or not required and (scratch or scratch_bytes):
-            raise RuntimeContractError('Native entry scratch ABI mismatch.')
+        if self.admitted.get(entry["entry_id"]) != (self.identity, device, identity(entry)):
+            raise RuntimeContractError("Native entry is not admitted for this exact library/device/plan.")
+        validate_slots(slots, entry["signature"])
+        required = entry["scratch_nbytes"]
+        if (
+            required
+            and (not scratch or scratch % 4 or scratch_bytes != required)
+            or not required
+            and (scratch or scratch_bytes)
+        ):
+            raise RuntimeContractError("Native entry scratch ABI mismatch.")
         if trace is None:
-            status = self._library.flagmega_launch_program_v3(entry['entry_id'], slots, len(slots), stream, scratch, scratch_bytes)
+            status = self._library.flagmega_launch_program_v3(
+                entry["entry_id"], slots, len(slots), stream, scratch, scratch_bytes
+            )
         else:
             if self.profile is None or not trace.epoch:
                 raise RuntimeContractError('Program trace requires its prepared diagnostic library and epoch.')
@@ -222,17 +261,23 @@ def bind_slots(bindings, roots, signature, output):
     if len(bindings) != len(signature) or len(output) != len(signature):
         raise RuntimeContractError('Native binding count mismatch.')
     for i, (binding, formal) in enumerate(zip(bindings, signature, strict=True)):
-        kind = binding.get('kind')
-        fields = {'argument': {'kind', 'source'}, 'pointer': {'kind', 'source', 'dtype', 'byte_offset', 'scope_stride_bytes'},
-                  'immediate': {'kind', 'dtype', 'value'}, 'scalar_argument': {'kind', 'source', 'dtype', 'add'}}
+        kind = binding.get("kind")
+        fields = {
+            "argument": {"kind", "source"},
+            "pointer": {"kind", "source", "dtype", "byte_offset", "scope_stride_bytes"},
+            "immediate": {"kind", "dtype", "value"},
+            "scalar_argument": {"kind", "source", "dtype", "add"},
+        }
         if kind not in fields or set(binding) - fields[kind]:
-            raise RuntimeContractError('Unknown native binding schema/fields.')
-        if kind in {'immediate', 'scalar_argument'} and SCALAR_TAGS.get(binding.get('dtype')) != formal['tag']:
-            raise RuntimeContractError('Native binding scalar dtype differs from signature tag.')
-        if kind == 'pointer' and (type(binding.get('scope_stride_bytes', 0)) is not int or binding.get('scope_stride_bytes', 0) < 0):
-            raise RuntimeContractError('Invalid native pointer scope stride.')
-        if kind == 'immediate':
-            value = binding['value']
+            raise RuntimeContractError("Unknown native binding schema/fields.")
+        if kind in {"immediate", "scalar_argument"} and SCALAR_TAGS.get(binding.get("dtype")) != formal["tag"]:
+            raise RuntimeContractError("Native binding scalar dtype differs from signature tag.")
+        if kind == "pointer" and (
+            type(binding.get("scope_stride_bytes", 0)) is not int or binding.get("scope_stride_bytes", 0) < 0
+        ):
+            raise RuntimeContractError("Invalid native pointer scope stride.")
+        if kind == "immediate":
+            value = binding["value"]
         else:
             source = binding.get('source')
             if type(source) is not int or not 0 <= source < len(roots):
@@ -306,8 +351,13 @@ class CppProgramFrame:
         if self.stream is not None and self.stream != stream and (self.pending or self.captured):
             raise RuntimeContractError('Program frame reuse requires declared stream/graph completion.')
         if trace_epoch is not None:
-            if self.trace_cells is None or self.trace_pending or type(trace_epoch) is not int or not 0 < trace_epoch < 2**64:
-                raise RuntimeContractError('Program trace epoch/capacity is absent or still pending consumption.')
+            if (
+                self.trace_cells is None
+                or self.trace_pending
+                or type(trace_epoch) is not int
+                or not 0 < trace_epoch < 2**64
+            ):
+                raise RuntimeContractError("Program trace epoch/capacity is absent or still pending consumption.")
             for cell in self.trace_cells:
                 cell.epoch = trace_epoch
             self.trace_pending = True
@@ -323,7 +373,9 @@ class CppProgramFrame:
                     trace=self.trace_cells[index] if trace_epoch is not None else None)
             except BaseException as error:
                 self.poisoned = error
-                raise RuntimeContractError(f"Native invocation {invocation['ordinal']} path {invocation['call_path']} stopped: {error}") from error
+                raise RuntimeContractError(
+                    f"Native invocation {invocation['ordinal']} path {invocation['call_path']} stopped: {error}"
+                ) from error
 
     def complete(self, wait, *, graph_released=False):
         """Called only outside capture with the owned execution's completion wait."""
@@ -379,8 +431,12 @@ class CppCounterEpochFrame:
         self._bind(roots)
         with _epoch_registry_lock:
             for frame in list(_epoch_scratch_leases.values()):
-                if frame.device == device and scratch < frame.scratch + frame.scratch_bytes and frame.scratch < scratch + scratch_bytes:
-                    raise RuntimeContractError('Counter epoch scratch aliases another prepared frame.')
+                if (
+                    frame.device == device
+                    and scratch < frame.scratch + frame.scratch_bytes
+                    and frame.scratch < scratch + scratch_bytes
+                ):
+                    raise RuntimeContractError("Counter epoch scratch aliases another prepared frame.")
             _epoch_scratch_leases[id(self)] = self
 
     @contextmanager
@@ -396,7 +452,9 @@ class CppCounterEpochFrame:
 
     def _healthy(self):
         if self.poisoned is not None:
-            raise RuntimeContractError('Failed counter epoch frame is quarantined; prepare a fresh frame.') from self.poisoned
+            raise RuntimeContractError(
+                "Failed counter epoch frame is quarantined; prepare a fresh frame."
+            ) from self.poisoned
 
     def _own_stream(self, stream):
         handle = int(stream.cuda_stream)
@@ -428,8 +486,10 @@ class CppCounterEpochFrame:
     def _bind(self, roots):
         self._healthy()
         roots = tuple(roots)
-        if self._graphs and (len(roots) != len(self.roots) or any(a is not b for a, b in zip(roots, self.roots))):
-            raise RuntimeContractError('Captured frame roots remain pinned through graph retirement.')
+        if self._graphs and (
+            len(roots) != len(self.roots) or any(a is not b for a, b in zip(roots, self.roots, strict=True))
+        ):
+            raise RuntimeContractError("Captured frame roots remain pinned through graph retirement.")
         for root in roots:
             if callable(getattr(root, 'data_ptr', None)):
                 address, size = _pointer(root)
@@ -454,7 +514,9 @@ class CppCounterEpochFrame:
         with self._exclusive():
             self._healthy()
             if capturing:
-                raise RuntimeContractError('Use capture_cpp_programs; unmanaged graph capture is unsupported for counter epoch plans.')
+                raise RuntimeContractError(
+                    "Use capture_cpp_programs; unmanaged graph capture is unsupported for counter epoch plans."
+                )
             self._own_stream(stream)
             self._bind(roots)
             self._submit()
@@ -552,7 +614,9 @@ class CppCounterEpochFrame:
     def require_releasable(self):
         with self._exclusive():
             if self.pending or self._graphs or self._capture_in_progress:
-                raise RuntimeContractError('Counter epoch resources retained until actual completion and graph retirement.')
+                raise RuntimeContractError(
+                    "Counter epoch resources retained until actual completion and graph retirement."
+                )
 
     def release(self):
         with self._exclusive():

@@ -78,31 +78,36 @@ def kda_input_projection_call(raw):
                            f"{'if' if field['index'] == 0 else 'elif'} _fm_task < {field['end']}:")
     resources = {}
     if raw["variant"] == "wgmma_local":
-        workspaces = tuple(raw["shared_workspaces"])
-        if len(workspaces) != 2:
-            raise CodegenError("Local KDA WGMMA requires two typed Shared views.")
-        # Non-pipelined workspaces may have independent physical roots. Map
-        # each root into this invocation's frame without aliasing distinct
-        # allocations; preserve every within-root offset and alignment proof.
-        groups = {}
-        for workspace in workspaces:
-            groups.setdefault(workspace["physical_buffer"], []).append(workspace)
-        cursor, offsets = 0, {}
-        for group in groups.values():
-            alignment = max(w["alignment_bytes"] for w in group)
-            cursor = (cursor + alignment - 1) // alignment * alignment
-            base = min(w["offset_bytes"] for w in group)
-            for w in group:
-                offsets[w["name"]] = cursor + w["offset_bytes"] - base
-            cursor += max(w["offset_bytes"] + w["nbytes"] for w in group) - base
-        intervals = sorted((offsets[w["name"]], offsets[w["name"]] + w["nbytes"]) for w in workspaces)
-        if intervals[0][1] > intervals[1][0]:
-            raise CodegenError("Local KDA WGMMA weight and activation live simultaneously.")
-        resources = {"local_shared_bytes": cursor,
-                     "local_shared_alignment": max(w["alignment_bytes"] for w in workspaces),
-                     "local_weight_offset": offsets["weight"],
-                     "local_activation_offset": offsets["activation"]}
-        requests = tuple(device_descriptor_request(request, workspaces) for request in requests)
+        resources, requests = _bind_kda_wgmma_workspace(raw, requests)
     return {**resources, "source": f"({_pointer(x)} + ({origin(x)}))", "reduction": reduction,
             "block_k": reduction_tile, "tile_n": tile, "fields": tuple(fields), "tasks": start,
             "host_tensor_descriptor_requests": tuple(requests) if tma else ()}
+
+
+def _bind_kda_wgmma_workspace(raw, requests):
+    workspaces = tuple(raw["shared_workspaces"])
+    if len(workspaces) != 2:
+        raise CodegenError("Local KDA WGMMA requires two typed Shared views.")
+    # Non-pipelined workspaces may have independent physical roots. Map
+    # each root into this invocation's frame without aliasing distinct
+    # allocations; preserve every within-root offset and alignment proof.
+    groups = {}
+    for workspace in workspaces:
+        groups.setdefault(workspace["physical_buffer"], []).append(workspace)
+    cursor, offsets = 0, {}
+    for group in groups.values():
+        alignment = max(w["alignment_bytes"] for w in group)
+        cursor = (cursor + alignment - 1) // alignment * alignment
+        base = min(w["offset_bytes"] for w in group)
+        for w in group:
+            offsets[w["name"]] = cursor + w["offset_bytes"] - base
+        cursor += max(w["offset_bytes"] + w["nbytes"] for w in group) - base
+    intervals = sorted((offsets[w["name"]], offsets[w["name"]] + w["nbytes"]) for w in workspaces)
+    if intervals[0][1] > intervals[1][0]:
+        raise CodegenError("Local KDA WGMMA weight and activation live simultaneously.")
+    resources = {"local_shared_bytes": cursor,
+                 "local_shared_alignment": max(w["alignment_bytes"] for w in workspaces),
+                 "local_weight_offset": offsets["weight"],
+                 "local_activation_offset": offsets["activation"]}
+    requests = tuple(device_descriptor_request(request, workspaces) for request in requests)
+    return resources, requests

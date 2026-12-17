@@ -3,11 +3,11 @@
 """Lossless projection promotion with exact packed-coordinate preservation."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import Node
-from flagmega.ir.types import DType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.model import Node
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.tensors.cast import Cast
+from flagmega.ir.types import DType, VectorType
 
 
 def promoted_projection_type(source_type, result_type):
@@ -31,9 +31,9 @@ def promoted_projection_type(source_type, result_type):
     operand = Node("<projection>", "builtin.var", (), source_type, attrs={"name": "<projection>"})
     try:
         if isinstance(source.dtype, VectorType) and isinstance(result.dtype, VectorType):
-            VectorizedCast = get_definition("ftt.vectorized_cast")
-            attrs = VectorizedCast.normalize_attrs({"new_type": result.dtype, "vectorize_axes": (-1, )})
-            promoted = VectorizedCast.infer_type((operand, ), attrs)
+            vectorized_cast = get_definition("ftt.vectorized_cast")
+            attrs = vectorized_cast.normalize_attrs({"new_type": result.dtype, "vectorize_axes": (-1, )})
+            promoted = vectorized_cast.infer_type((operand, ), attrs)
         elif not isinstance(source.dtype, VectorType) and not isinstance(result.dtype, VectorType):
             promoted = Cast.infer_type((operand, ), Cast.normalize_attrs({"dtype": result.dtype}))
         else:

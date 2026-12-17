@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 """Hopper GDN preparation, state update, and normalization for IQ4_XS decode."""
 
 import triton

@@ -3,13 +3,11 @@
 """Schedule typed pipeline stages and nested producer and consumer events."""
 
 from __future__ import annotations
+
 import keyword
-from typing import (
-    Callable,
-    Mapping,
-)
+from collections.abc import Callable, Mapping
+
 from flagmega.abi.descriptor_resources import DescriptorResources
-from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
 from flagmega.abi.function_pool_abi import (
     ROW_INDEX,
     function_pool_actuals,
@@ -18,6 +16,64 @@ from flagmega.abi.function_pool_abi import (
 from flagmega.abi.pipeline_function_abi import (
     descriptor_requests,
     instantiate_resources,
+)
+from flagmega.codegen.triton.programs.function_call import emit_function_call_arguments
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    KernelEventFactory as KernelEventFactory,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    PipelineTransferEmitter as PipelineTransferEmitter,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _append_deferred_releases as _append_deferred_releases,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _collect_trip_closes as _collect_trip_closes,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _Context as _Context,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _execution_shared_buffers as _execution_shared_buffers,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _handoff_index as _handoff_index,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _identifier as _identifier,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _join_arguments as _join_arguments,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _post_loop_closes as _post_loop_closes,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _split_drains as _split_drains,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _stage_commits_per_trip as _stage_commits_per_trip,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _static_bound as _static_bound,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _substitute as _substitute,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _top_level_region as _top_level_region,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _trip_count as _trip_count,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _triton_dtype as _triton_dtype,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    _wrap_around_priming as _wrap_around_priming,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
+    function_call_storage_roots as function_call_storage_roots,
 )
 from flagmega.errors import (
     CodegenError,
@@ -37,27 +93,6 @@ from flagmega.ir import (
     kernel_dispatch_of,
     synchronization_scope_name,
     verify_buffer_plan,
-)
-from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
-    KernelEventFactory as KernelEventFactory,
-    PipelineTransferEmitter as PipelineTransferEmitter,
-    _Context as _Context,
-    _append_deferred_releases as _append_deferred_releases,
-    _collect_trip_closes as _collect_trip_closes,
-    _execution_shared_buffers as _execution_shared_buffers,
-    _handoff_index as _handoff_index,
-    _identifier as _identifier,
-    _join_arguments as _join_arguments,
-    _post_loop_closes as _post_loop_closes,
-    _split_drains as _split_drains,
-    _stage_commits_per_trip as _stage_commits_per_trip,
-    _static_bound as _static_bound,
-    _substitute as _substitute,
-    _top_level_region as _top_level_region,
-    _trip_count as _trip_count,
-    _triton_dtype as _triton_dtype,
-    _wrap_around_priming as _wrap_around_priming,
-    function_call_storage_roots as function_call_storage_roots,
 )
 
 
@@ -295,115 +330,7 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
                 self._visit_body(statement, role, context, region_path, output)
                 continue
             if isinstance(statement, For):
-                # A structured loop keeps its body as one region: emit the body
-                # once, nested inside a loop event, so the generated source
-                # repeats it per iteration instead of unrolling the schedule.
-                # The region marker's own body is empty: the loop's calls live
-                # in the body function's ExecutionFunction. Visit that body so
-                # the generated loop actually executes one iteration's work.
-                from .loop_carry import loop_copy
-                buffers = self.bindings[context.function_name]['call_abi'].get('loop_buffers', {})
-                def copies(source_field, result_field, statement=statement, buffers=buffers):
-                    events = []
-                    for carry in statement.carry_bindings:
-                        event = loop_copy(buffers[getattr(carry,source_field)], buffers[getattr(carry,result_field)])
-                        for key in ('source','source_offset','result','result_offset','active','writer_active','value'):
-                            if isinstance(event.get(key),str):
-                                event[key] = _substitute(event[key], context.actual_by_formal)
-                        events.append(event)
-                    return events
-                carry_barrier = {'kind':'barrier','scope':synchronization_scope_name(statement.carry_scope),
-                                 'axis_group_axes':(), 'loop_carry':True}
-                carry_prologue = [*copies('initial','current'), carry_barrier] if statement.carry_bindings else []
-                nested: list[dict[str, object]] = []
-                outer_in_loop = self.in_loop
-                outer_loop_variable = self.loop_variable
-                outer_loop_trips = self.loop_trips
-                self.in_loop = True
-                self.loop_variable = statement.loop_var.name
-                self.loop_trips = _trip_count(
-                    _static_bound(statement.domain.start),
-                    _static_bound(statement.domain.stop),
-                    _static_bound(statement.domain.step),
-                )
-                region_body = statement.body
-                if statement.body_function and not getattr(region_body, "fields", ()):
-                    callee = self.module.execution_function_map.get(statement.body_function)
-                    if callee is None:
-                        raise CodegenError(
-                            "A structured loop references unmaterialized "
-                            f"@{statement.body_function}."
-                        )
-                    region = _top_level_region(callee.body, callee.name) or callee.body
-                    if isinstance(region, ProducerConsumerRegion):
-                        # The body's own producer side belongs to its transfer
-                        # pipeline, which this loop does not re-establish.
-                        raise CodegenError(
-                            f"Structured loop body @{callee.name} owns a transfer "
-                            "pipeline; lower it to a callable region first."
-                        )
-                    region_body = region
-                try:
-                    self._visit_body(
-                        region_body, role, context,
-                        (*region_path, statement.loop_var.name), nested,
-                    )
-                finally:
-                    self.in_loop = outer_in_loop
-                    self.loop_variable = outer_loop_variable
-                    self.loop_trips = outer_loop_trips
-                if statement.carry_bindings:
-                    nested.append(carry_barrier)
-                    nested.extend(copies('yielded','staging'))
-                    nested.append(carry_barrier)
-                    nested.extend(copies('staging','current'))
-                    nested.append(carry_barrier)
-                # A trip-scoped stream closes once after the final trip, and
-                # `tle.pipe.drain` requires that close to precede it in the
-                # same async task, so the matching drain moves out with it.
-                trips = _trip_count(
-                    _static_bound(statement.domain.start),
-                    _static_bound(statement.domain.stop),
-                    _static_bound(statement.domain.step),
-                )
-                hoisted = (
-                    _collect_trip_closes(nested, trips)
-                    if role == "producer" else []
-                )
-                nested, hoisted_drains = _split_drains(nested)
-                for event in nested:
-                    hoisted_drains.extend(event.get("trip_scoped_drains") or ())
-                # A wrap-around handoff orders each trip's producer against
-                # the previous trip's consumer.  The first trip has no
-                # previous one, so prime the slot here: without it the loop
-                # cannot start, and with it every trip waits on a commit
-                # that has already happened.  The handoff may belong to a
-                # callee, which instantiates it into this schedule, so the
-                # instantiated registry is what names the endpoints.
-                if role == "consumer":
-                    output.extend(_wrap_around_priming(self.handoffs))
-
-                output.append({
-                    "kind": "loop",
-                    "loop_var": statement.loop_var.name,
-                    # The manifest is JSON, so publish plain bounds rather
-                    # than DimConst objects.
-                    "start": _static_bound(statement.domain.start),
-                    "stop": _static_bound(statement.domain.stop),
-                    "step": _static_bound(statement.domain.step),
-                    "body_function": statement.body_function,
-                    "iter_args": tuple(value.name for value in statement.iter_args),
-                    "yield_values": tuple(value.name for value in statement.yield_values),
-                    "events": nested,
-                    **({'prologue_events':carry_prologue,
-                        'epilogue_events':[*copies('current','result'),carry_barrier]}
-                       if statement.carry_bindings else {}),
-                })
-                # The loop ran every trip's acquire/commit on one pipe
-                # instance, so each trip-scoped writer closes exactly once,
-                # after the final trip, at the iteration the stream reached.
-                output.extend(hoisted)
-                output.extend(hoisted_drains)
+                self._visit_loop(context, statement, role, region_path, output)
                 continue
             if isinstance(statement, Barrier):
                 # A producer partition reads global arenas the consumer wrote,
@@ -492,58 +419,7 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
                     })
                 continue
             if isinstance(statement, PipelineStage):
-                if (role == "producer" and self.incoming_readiness is not None
-                        and statement.operation.call_id == self.incoming_readiness.before_call_id):
-                    output.append({
-                        "kind": "handoff", "endpoint": "_flagmega_incoming_source_reader",
-                        "action": "wait", "release": False, "deferred_release": False,
-                        "index": "0", "wrap_around": False, "acquire": False,
-                    })
-                    self.incoming_readiness_uses += 1
-                before = len(self.stages)
-                before_events = len(output)
-                self._visit_stage(
-                    statement, role, context, region_path, output
-                )
-                key = (*region_path, statement.stage_id)
-                if role == "consumer":
-                    leaves = tuple(
-                        str(value["id"]) for value in self.stages[before:]
-                    )
-                    if not leaves:
-                        # A nested stage may reference leaf stages already
-                        # registered by an equivalent path only in malformed IR.
-                        raise CodegenError(
-                            f"Pipeline stage {statement.stage_id!r} produced no "
-                            "leaf transfer stages."
-                        )
-                    # A nested pipeline function exports only pipe endpoints
-                    # whose lifetimes remain open at its boundary. Drains in
-                    # the callee have already consumed their endpoints and
-                    # must not be repeated when the caller drains the
-                    # enclosing PipelineStage. This matches nncase's
-                    # PipelineDeviceFunctionInterface residual drain ABI.
-                    internally_drained: set[str] = set()
-                    for event in output[before_events:]:
-                        internally_drained.update(event.get("drained_stages", ()))
-                        if event["kind"] != "drain":
-                            continue
-                        inner_key = tuple(
-                            str(value) for value in event["logical_stage"]
-                        )
-                        try:
-                            internally_drained.update(
-                                self.logical_stage_leaves[inner_key]
-                            )
-                        except KeyError as error:
-                            raise CodegenError(
-                                "Nested pipeline drain references an unknown "
-                                f"logical stage {inner_key}."
-                            ) from error
-                    self.logical_stage_leaves[key] = tuple(
-                        leaf for leaf in leaves
-                        if leaf not in internally_drained
-                    )
+                self._visit_pipeline_stage(role, statement, output, context, region_path)
                 continue
             if isinstance(statement, (PrimFunctionCall, KernelInvoke)):
                 if role != "consumer":
@@ -557,6 +433,171 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
                 f"Pipeline source generation does not support "
                 f"{type(statement).__name__} in @{context.function_name}; lower "
                 "structured task control flow to explicit source-schedule nodes."
+            )
+
+    def _visit_loop(self, context, statement, role, region_path, output):
+        # A structured loop keeps its body as one region: emit the body
+        # once, nested inside a loop event, so the generated source
+        # repeats it per iteration instead of unrolling the schedule.
+        # The region marker's own body is empty: the loop's calls live
+        # in the body function's ExecutionFunction. Visit that body so
+        # the generated loop actually executes one iteration's work.
+        from .loop_carry import loop_copy
+        buffers = self.bindings[context.function_name]['call_abi'].get('loop_buffers', {})
+        def copies(source_field, result_field, statement=statement, buffers=buffers):
+            events = []
+            for carry in statement.carry_bindings:
+                event = loop_copy(buffers[getattr(carry,source_field)], buffers[getattr(carry,result_field)])
+                for key in ('source','source_offset','result','result_offset','active','writer_active','value'):
+                    if isinstance(event.get(key),str):
+                        event[key] = _substitute(event[key], context.actual_by_formal)
+                events.append(event)
+            return events
+        carry_barrier = {'kind':'barrier','scope':synchronization_scope_name(statement.carry_scope),
+                         'axis_group_axes':(), 'loop_carry':True}
+        carry_prologue = [*copies('initial','current'), carry_barrier] if statement.carry_bindings else []
+        nested: list[dict[str, object]] = []
+        outer_in_loop = self.in_loop
+        outer_loop_variable = self.loop_variable
+        outer_loop_trips = self.loop_trips
+        self.in_loop = True
+        self.loop_variable = statement.loop_var.name
+        self.loop_trips = _trip_count(
+            _static_bound(statement.domain.start),
+            _static_bound(statement.domain.stop),
+            _static_bound(statement.domain.step),
+        )
+        region_body = statement.body
+        if statement.body_function and not getattr(region_body, "fields", ()):
+            callee = self.module.execution_function_map.get(statement.body_function)
+            if callee is None:
+                raise CodegenError(
+                    "A structured loop references unmaterialized "
+                    f"@{statement.body_function}."
+                )
+            region = _top_level_region(callee.body, callee.name) or callee.body
+            if isinstance(region, ProducerConsumerRegion):
+                # The body's own producer side belongs to its transfer
+                # pipeline, which this loop does not re-establish.
+                raise CodegenError(
+                    f"Structured loop body @{callee.name} owns a transfer "
+                    "pipeline; lower it to a callable region first."
+                )
+            region_body = region
+        try:
+            self._visit_body(
+                region_body, role, context,
+                (*region_path, statement.loop_var.name), nested,
+            )
+        finally:
+            self.in_loop = outer_in_loop
+            self.loop_variable = outer_loop_variable
+            self.loop_trips = outer_loop_trips
+        if statement.carry_bindings:
+            nested.append(carry_barrier)
+            nested.extend(copies('yielded','staging'))
+            nested.append(carry_barrier)
+            nested.extend(copies('staging','current'))
+            nested.append(carry_barrier)
+        # A trip-scoped stream closes once after the final trip, and
+        # `tle.pipe.drain` requires that close to precede it in the
+        # same async task, so the matching drain moves out with it.
+        trips = _trip_count(
+            _static_bound(statement.domain.start),
+            _static_bound(statement.domain.stop),
+            _static_bound(statement.domain.step),
+        )
+        hoisted = (
+            _collect_trip_closes(nested, trips)
+            if role == "producer" else []
+        )
+        nested, hoisted_drains = _split_drains(nested)
+        for event in nested:
+            hoisted_drains.extend(event.get("trip_scoped_drains") or ())
+        # A wrap-around handoff orders each trip's producer against
+        # the previous trip's consumer.  The first trip has no
+        # previous one, so prime the slot here: without it the loop
+        # cannot start, and with it every trip waits on a commit
+        # that has already happened.  The handoff may belong to a
+        # callee, which instantiates it into this schedule, so the
+        # instantiated registry is what names the endpoints.
+        if role == "consumer":
+            output.extend(_wrap_around_priming(self.handoffs))
+
+        output.append({
+            "kind": "loop",
+            "loop_var": statement.loop_var.name,
+            # The manifest is JSON, so publish plain bounds rather
+            # than DimConst objects.
+            "start": _static_bound(statement.domain.start),
+            "stop": _static_bound(statement.domain.stop),
+            "step": _static_bound(statement.domain.step),
+            "body_function": statement.body_function,
+            "iter_args": tuple(value.name for value in statement.iter_args),
+            "yield_values": tuple(value.name for value in statement.yield_values),
+            "events": nested,
+            **({'prologue_events':carry_prologue,
+                'epilogue_events':[*copies('current','result'),carry_barrier]}
+               if statement.carry_bindings else {}),
+        })
+        # The loop ran every trip's acquire/commit on one pipe
+        # instance, so each trip-scoped writer closes exactly once,
+        # after the final trip, at the iteration the stream reached.
+        output.extend(hoisted)
+        output.extend(hoisted_drains)
+
+    def _visit_pipeline_stage(self, role, statement, output, context, region_path):
+        if (role == "producer" and self.incoming_readiness is not None
+                and statement.operation.call_id == self.incoming_readiness.before_call_id):
+            output.append({
+                "kind": "handoff", "endpoint": "_flagmega_incoming_source_reader",
+                "action": "wait", "release": False, "deferred_release": False,
+                "index": "0", "wrap_around": False, "acquire": False,
+            })
+            self.incoming_readiness_uses += 1
+        before = len(self.stages)
+        before_events = len(output)
+        self._visit_stage(
+            statement, role, context, region_path, output
+        )
+        key = (*region_path, statement.stage_id)
+        if role == "consumer":
+            leaves = tuple(
+                str(value["id"]) for value in self.stages[before:]
+            )
+            if not leaves:
+                # A nested stage may reference leaf stages already
+                # registered by an equivalent path only in malformed IR.
+                raise CodegenError(
+                    f"Pipeline stage {statement.stage_id!r} produced no "
+                    "leaf transfer stages."
+                )
+            # A nested pipeline function exports only pipe endpoints
+            # whose lifetimes remain open at its boundary. Drains in
+            # the callee have already consumed their endpoints and
+            # must not be repeated when the caller drains the
+            # enclosing PipelineStage. This matches nncase's
+            # PipelineDeviceFunctionInterface residual drain ABI.
+            internally_drained: set[str] = set()
+            for event in output[before_events:]:
+                internally_drained.update(event.get("drained_stages", ()))
+                if event["kind"] != "drain":
+                    continue
+                inner_key = tuple(
+                    str(value) for value in event["logical_stage"]
+                )
+                try:
+                    internally_drained.update(
+                        self.logical_stage_leaves[inner_key]
+                    )
+                except KeyError as error:
+                    raise CodegenError(
+                        "Nested pipeline drain references an unknown "
+                        f"logical stage {inner_key}."
+                    ) from error
+            self.logical_stage_leaves[key] = tuple(
+                leaf for leaf in leaves
+                if leaf not in internally_drained
             )
 
     def _visit_stage(
@@ -599,104 +640,7 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
     ) -> None:
         primitive = self.module.kernel_callable_map.get(call.callee)
         if primitive is not None:
-            dispatch = kernel_dispatch_of(primitive)
-            if dispatch is None:
-                raise CodegenError(
-                    f"Pipeline call {call.call_id!r} references general TIR "
-                    f"PrimFunction @{call.callee}; only a selected kernel ABI is supported."
-                )
-            is_pipeline = (
-                dispatch.microkernel is not None
-                and dispatch.microkernel.transfer_pipeline is not None
-            )
-            if self.host_scope:
-                if role != 'consumer' or staged or source_readiness is not None:
-                    raise CodegenError('A host invocation cannot carry native pipeline endpoints.')
-                output.append(self._kernel_event(context, call))
-                return
-            if staged != is_pipeline:
-                raise CodegenError(
-                    f"Pipeline role structure for call {call.call_id!r} differs "
-                    "from its selected transfer contract."
-                )
-            event = self._kernel_event(context, call)
-            if not is_pipeline:
-                output.append(event)
-                return
-            stage_plan = self._leaf_stage(context, call, event)
-            endpoints = [
-                str(channel[
-                    "reader_name" if role == "consumer" else "writer_name"
-                ])
-                for channel in stage_plan["channels"]
-            ]
-            if role == "consumer":
-                endpoints.extend(
-                    str(workspace["variable"])
-                    for workspace in stage_plan["consumer_workspaces"]
-                )
-                auxiliary = stage_plan["auxiliary_consumer"]
-                if auxiliary is not None:
-                    endpoints.extend(
-                        str(value) for value in auxiliary["primary_endpoints"]
-                    )
-            expected = tuple(event[f"pipeline_{role}_parameters"])
-            if len(endpoints) != len(expected):
-                raise CodegenError(
-                    f"Pipeline stage {call.call_id!r} {role} endpoint arity "
-                    "differs from its prepared helper ABI."
-                )
-            arguments = _join_arguments(endpoints, str(event["arguments"]))
-            # A counted loop calls this stage once per trip against ONE pipe
-            # instance, where the straight-line schedule gave every call site
-            # its own instance.  One instance means one lifetime: `stage =
-            # iter % capacity` and `phase = (iter // capacity) % 2`, so the
-            # iteration stream has to keep advancing across trips and stay
-            # gap-free, or a later trip waits on a phase the pipe has already
-            # passed.  Pass the trip's base iteration so the stage offsets its
-            # own indices; `close` is emitted once after the loop instead.
-            # A stage whose commit count per invocation is not statically
-            # known (paged attention closes at a run-time `sequence`) cannot
-            # have its iteration base advanced by a fixed stride, so it keeps
-            # the per-trip lifecycle the straight-line schedule gives it.
-            commits = _stage_commits_per_trip(event) if self.in_loop else 0
-            # A stage whose commit count is decided at run time still issues
-            # the SAME count every trip (paged attention's stream length
-            # follows the context, not the layer), so it can scale its own
-            # base: give it the trip index and the trip count and let it do
-            # the arithmetic, including closing on the final trip.
-            dynamic = bool(self.in_loop) and not commits
-            if commits:
-                arguments = _join_arguments(
-                    (arguments,),
-                    f"({self.loop_variable}) * {commits}",
-                )
-            elif dynamic:
-                arguments = _join_arguments(
-                    (arguments,),
-                    f"({self.loop_variable}), {self.loop_trips}",
-                )
-            output.append({
-                **event,
-                "kind": "pipeline_kernel_call",
-                "role": role,
-                "symbol": f"{event['symbol']}__{role}",
-                "arguments": arguments,
-                **({"census_endpoint": endpoints[0]} if event.get("census_selected") else {}),
-                "trip_scoped_pipe": bool(commits),
-                "trip_scoped_dynamic": dynamic,
-                # Instantiated writer endpoints, so the enclosing loop can
-                # close this stage's stream once after the final trip.
-                "trip_scoped_writers": tuple(
-                    str(channel["writer_name"])
-                    for channel in stage_plan["channels"]
-                ) if commits and role == "producer" else (),
-            })
-            if role == "consumer":
-                self._append_auxiliary_event(
-                    (*context.call_path, call.call_id), event, stage_plan
-                )
-            return
+            return self._visit_primitive_call(primitive, call, role, staged, source_readiness, output, context)
 
         execution = self.module.execution_function_map.get(call.callee)
         if execution is None:
@@ -758,24 +702,140 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
             instance = {
                 "names": names,
                 "arguments": [*actuals, *descriptors, *pool_actuals],
-                "descriptor_argument_bindings": dict(zip(
-                    definition["host_tensor_descriptor_specs"].parameters(),
-                    self.descriptor_specs.argument_bindings[descriptor_binding_start:], strict=True)),
-                "drained_stages": () if self.host_scope else tuple(names[value] for value in definition["schedule"]["drained_stage_ids"]),
+                "descriptor_argument_bindings": dict(
+                    zip(
+                        definition["host_tensor_descriptor_specs"].parameters(),
+                        self.descriptor_specs.argument_bindings[descriptor_binding_start:],
+                        strict=True,
+                    )
+                ),
+                "drained_stages": ()
+                if self.host_scope
+                else tuple(names[value] for value in definition["schedule"]["drained_stage_ids"]),
             }
             self.function_instances[key] = instance
             self.drained_stage_ids.update(instance["drained_stages"])
             if not self.host_scope and definition["schedule"]["auxiliary_events"]:
                 self.auxiliary_events.append(self._function_event(call, definition, instance, "auxiliary"))
         if self.host_scope:
-            arguments = tuple(instance['arguments'])
-            output.append({'kind': 'function_call', 'call': call.call_id, 'callee': call.callee,
-                'symbol': definition['symbol'], 'arguments': ', '.join(arguments),
-                'argument_expressions': arguments, 'descriptor_argument_bindings': instance['descriptor_argument_bindings'],
-                'endpoint_bindings': {}, 'drained_stages': (), 'barrier_before': False,
-                'host_invocation': True})
+            arguments = tuple(instance["arguments"])
+            output.append(
+                {
+                    "kind": "function_call",
+                    "call": call.call_id,
+                    "callee": call.callee,
+                    "symbol": definition["symbol"],
+                    "arguments": ", ".join(arguments),
+                    "argument_expressions": arguments,
+                    "descriptor_argument_bindings": instance["descriptor_argument_bindings"],
+                    "endpoint_bindings": {},
+                    "drained_stages": (),
+                    "barrier_before": False,
+                    "host_invocation": True,
+                }
+            )
         else:
             output.append(self._function_event(call, definition, instance, role))
+
+    def _visit_primitive_call(self, primitive, call, role, staged, source_readiness, output, context):
+        dispatch = kernel_dispatch_of(primitive)
+        if dispatch is None:
+            raise CodegenError(
+                f"Pipeline call {call.call_id!r} references general TIR "
+                f"PrimFunction @{call.callee}; only a selected kernel ABI is supported."
+            )
+        is_pipeline = (
+            dispatch.microkernel is not None
+            and dispatch.microkernel.transfer_pipeline is not None
+        )
+        if self.host_scope:
+            if role != 'consumer' or staged or source_readiness is not None:
+                raise CodegenError('A host invocation cannot carry native pipeline endpoints.')
+            output.append(self._kernel_event(context, call))
+            return
+        if staged != is_pipeline:
+            raise CodegenError(
+                f"Pipeline role structure for call {call.call_id!r} differs "
+                "from its selected transfer contract."
+            )
+        event = self._kernel_event(context, call)
+        if not is_pipeline:
+            output.append(event)
+            return
+        stage_plan = self._leaf_stage(context, call, event)
+        endpoints = [
+            str(channel[
+                "reader_name" if role == "consumer" else "writer_name"
+            ])
+            for channel in stage_plan["channels"]
+        ]
+        if role == "consumer":
+            endpoints.extend(
+                str(workspace["variable"])
+                for workspace in stage_plan["consumer_workspaces"]
+            )
+            auxiliary = stage_plan["auxiliary_consumer"]
+            if auxiliary is not None:
+                endpoints.extend(
+                    str(value) for value in auxiliary["primary_endpoints"]
+                )
+        expected = tuple(event[f"pipeline_{role}_parameters"])
+        if len(endpoints) != len(expected):
+            raise CodegenError(
+                f"Pipeline stage {call.call_id!r} {role} endpoint arity "
+                "differs from its prepared helper ABI."
+            )
+        arguments = _join_arguments(endpoints, str(event["arguments"]))
+        # A counted loop calls this stage once per trip against ONE pipe
+        # instance, where the straight-line schedule gave every call site
+        # its own instance.  One instance means one lifetime: `stage =
+        # iter % capacity` and `phase = (iter // capacity) % 2`, so the
+        # iteration stream has to keep advancing across trips and stay
+        # gap-free, or a later trip waits on a phase the pipe has already
+        # passed.  Pass the trip's base iteration so the stage offsets its
+        # own indices; `close` is emitted once after the loop instead.
+        # A stage whose commit count per invocation is not statically
+        # known (paged attention closes at a run-time `sequence`) cannot
+        # have its iteration base advanced by a fixed stride, so it keeps
+        # the per-trip lifecycle the straight-line schedule gives it.
+        commits = _stage_commits_per_trip(event) if self.in_loop else 0
+        # A stage whose commit count is decided at run time still issues
+        # the SAME count every trip (paged attention's stream length
+        # follows the context, not the layer), so it can scale its own
+        # base: give it the trip index and the trip count and let it do
+        # the arithmetic, including closing on the final trip.
+        dynamic = bool(self.in_loop) and not commits
+        if commits:
+            arguments = _join_arguments(
+                (arguments,),
+                f"({self.loop_variable}) * {commits}",
+            )
+        elif dynamic:
+            arguments = _join_arguments(
+                (arguments,),
+                f"({self.loop_variable}), {self.loop_trips}",
+            )
+        output.append({
+            **event,
+            "kind": "pipeline_kernel_call",
+            "role": role,
+            "symbol": f"{event['symbol']}__{role}",
+            "arguments": arguments,
+            **({"census_endpoint": endpoints[0]} if event.get("census_selected") else {}),
+            "trip_scoped_pipe": bool(commits),
+            "trip_scoped_dynamic": dynamic,
+            # Instantiated writer endpoints, so the enclosing loop can
+            # close this stage's stream once after the final trip.
+            "trip_scoped_writers": tuple(
+                str(channel["writer_name"])
+                for channel in stage_plan["channels"]
+            ) if commits and role == "producer" else (),
+        })
+        if role == "consumer":
+            self._append_auxiliary_event(
+                (*context.call_path, call.call_id), event, stage_plan
+            )
+        return
 
     @staticmethod
     def _function_event(call, definition, instance, role):
@@ -947,91 +1007,9 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
         ordinal = len(self.stages)
         channel_plans = []
         owned_indices: set[int] = set()
-        for channel_index, channel in enumerate(channels):
-            if not isinstance(channel, Mapping):
-                raise CodegenError("Transfer-pipeline channel must be a mapping.")
-            channel_name = str(channel.get("name", ""))
-            if not channel_name.isidentifier() or keyword.iskeyword(channel_name):
-                raise CodegenError(
-                    f"Pipeline channel {channel_name!r} is not a Python identifier."
-                )
-            try:
-                indices = tuple(
-                    int(value) for value in channel["shared_workspace_indices"]
-                )
-            except (KeyError, TypeError, ValueError) as error:
-                raise CodegenError(
-                    f"Pipeline channel {channel_name!r} has invalid Shared indices."
-                ) from error
-            if not indices or any(
-                index < 0 or index >= len(workspaces) or index in owned_indices
-                for index in indices
-            ):
-                raise CodegenError(
-                    f"Pipeline channel {channel_name!r} has invalid or multiply "
-                    "owned Shared workspaces."
-                )
-            owned_indices.update(indices)
-            for index in indices:
-                workspace = workspaces[index]
-                if (
-                    not workspace["shape"]
-                    or int(workspace["shape"][0]) != capacity
-                ):
-                    raise CodegenError(
-                        f"Pipeline stage {call.call_id!r} capacity {capacity} "
-                        f"differs from Shared workspace {workspace['name']!r} "
-                        "leading dimension."
-                    )
-            channel_stem = (
-                stem if len(channels) == 1
-                else f"{stem}_{_identifier(channel_name)}"
-            )
-            prepared = prepared_channels[channel_index]
-            if (
-                not isinstance(prepared, Mapping)
-                or str(prepared.get("name", "")) != channel_name
-                or tuple(prepared.get("workspace_names", ()))
-                != tuple(workspaces[index]["name"] for index in indices)
-            ):
-                raise CodegenError(
-                    f"Pipeline channel {channel_name!r} prepared helper ABI "
-                    "differs from its typed workspace contract."
-                )
-            raw_fields = prepared.get("fields")
-            if not isinstance(raw_fields, (tuple, list)) or len(raw_fields) != len(indices):
-                raise CodegenError(
-                    f"Pipeline channel {channel_name!r} has no one-to-one pipe fields."
-                )
-            fields = []
-            for field, index in zip(raw_fields, indices, strict=True):
-                if (
-                    not isinstance(field, Mapping)
-                    or str(field.get("workspace_name", ""))
-                    != str(workspaces[index]["name"])
-                ):
-                    raise CodegenError(
-                        f"Pipeline channel {channel_name!r} pipe field differs "
-                        "from its Shared workspace binding."
-                    )
-                field_name = str(field.get("name", ""))
-                if not field_name.isidentifier() or keyword.iskeyword(field_name):
-                    raise CodegenError(
-                        f"Pipeline channel {channel_name!r} field {field_name!r} "
-                        "is not a Python identifier."
-                    )
-                fields.append({
-                    "name": field_name,
-                    "workspace": workspaces[index],
-                })
-            channel_plans.append({
-                "name": channel_name,
-                "pipe_name": f"_flagmega_{channel_stem}_pipe",
-                "reader_name": f"_flagmega_{channel_stem}_reader",
-                "writer_name": f"_flagmega_{channel_stem}_writer",
-                "capacity": capacity,
-                "fields": fields,
-            })
+        _materialize_leaf_channels(
+            channels, workspaces, owned_indices, capacity, call, stem, prepared_channels, channel_plans
+        )
         try:
             consumer_workspaces = [
                 workspaces[int(index)] for index in consumer_workspace_indices
@@ -1125,3 +1103,93 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
             shared_by_name,
             (*context.call_path, call.call_id),
         )
+
+
+def _materialize_leaf_channels(
+    channels, workspaces, owned_indices, capacity, call, stem, prepared_channels, channel_plans
+):
+    for channel_index, channel in enumerate(channels):
+        if not isinstance(channel, Mapping):
+            raise CodegenError("Transfer-pipeline channel must be a mapping.")
+        channel_name = str(channel.get("name", ""))
+        if not channel_name.isidentifier() or keyword.iskeyword(channel_name):
+            raise CodegenError(
+                f"Pipeline channel {channel_name!r} is not a Python identifier."
+            )
+        try:
+            indices = tuple(
+                int(value) for value in channel["shared_workspace_indices"]
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise CodegenError(
+                f"Pipeline channel {channel_name!r} has invalid Shared indices."
+            ) from error
+        if not indices or any(
+            index < 0 or index >= len(workspaces) or index in owned_indices
+            for index in indices
+        ):
+            raise CodegenError(
+                f"Pipeline channel {channel_name!r} has invalid or multiply "
+                "owned Shared workspaces."
+            )
+        owned_indices.update(indices)
+        for index in indices:
+            workspace = workspaces[index]
+            if (
+                not workspace["shape"]
+                or int(workspace["shape"][0]) != capacity
+            ):
+                raise CodegenError(
+                    f"Pipeline stage {call.call_id!r} capacity {capacity} "
+                    f"differs from Shared workspace {workspace['name']!r} "
+                    "leading dimension."
+                )
+        channel_stem = (
+            stem if len(channels) == 1
+            else f"{stem}_{_identifier(channel_name)}"
+        )
+        prepared = prepared_channels[channel_index]
+        if (
+            not isinstance(prepared, Mapping)
+            or str(prepared.get("name", "")) != channel_name
+            or tuple(prepared.get("workspace_names", ()))
+            != tuple(workspaces[index]["name"] for index in indices)
+        ):
+            raise CodegenError(
+                f"Pipeline channel {channel_name!r} prepared helper ABI "
+                "differs from its typed workspace contract."
+            )
+        raw_fields = prepared.get("fields")
+        if not isinstance(raw_fields, (tuple, list)) or len(raw_fields) != len(indices):
+            raise CodegenError(
+                f"Pipeline channel {channel_name!r} has no one-to-one pipe fields."
+            )
+        fields = []
+        for field, index in zip(raw_fields, indices, strict=True):
+            if (
+                not isinstance(field, Mapping)
+                or str(field.get("workspace_name", ""))
+                != str(workspaces[index]["name"])
+            ):
+                raise CodegenError(
+                    f"Pipeline channel {channel_name!r} pipe field differs "
+                    "from its Shared workspace binding."
+                )
+            field_name = str(field.get("name", ""))
+            if not field_name.isidentifier() or keyword.iskeyword(field_name):
+                raise CodegenError(
+                    f"Pipeline channel {channel_name!r} field {field_name!r} "
+                    "is not a Python identifier."
+                )
+            fields.append({
+                "name": field_name,
+                "workspace": workspaces[index],
+            })
+        channel_plans.append({
+            "name": channel_name,
+            "pipe_name": f"_flagmega_{channel_stem}_pipe",
+            "reader_name": f"_flagmega_{channel_stem}_reader",
+            "writer_name": f"_flagmega_{channel_stem}_writer",
+            "capacity": capacity,
+            "fields": fields,
+        })

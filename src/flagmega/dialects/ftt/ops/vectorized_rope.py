@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
@@ -19,8 +19,8 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention._rotary_distribution import has_remote_rotary_pairs
+from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
 from flagmega.ir.type_pattern import has_rank, is_tensor
@@ -64,20 +64,29 @@ class VectorizedRoPE(OpDefinition):
         if not isinstance(input_vector, VectorType) or len(input_vector.lanes) != 1:
             raise IRSchemaError("VectorizedRoPE input requires one final-axis VectorType lane group.")
         expected_table_lanes = (2, input_vector.lanes[0])
-        if (not isinstance(cos_type.dtype, VectorType) or not isinstance(sin_type.dtype, VectorType)
-                or cos_type.dtype.lanes != expected_table_lanes or sin_type.dtype.lanes != expected_table_lanes):
-            raise IRSchemaError("VectorizedRoPE cos and sin require rotary pair and lane groups "
-                                f"{expected_table_lanes}.")
-        if any(dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
-               for dtype in (cos_type.dtype.elem_type, sin_type.dtype.elem_type)):
-            raise IRSchemaError("VectorizedRoPE cos and sin require BF16, FP16, or FP32 elements; computation uses FP32.")
+        if (
+            not isinstance(cos_type.dtype, VectorType)
+            or not isinstance(sin_type.dtype, VectorType)
+            or cos_type.dtype.lanes != expected_table_lanes
+            or sin_type.dtype.lanes != expected_table_lanes
+        ):
+            raise IRSchemaError(
+                f"VectorizedRoPE cos and sin require rotary pair and lane groups {expected_table_lanes}."
+            )
+        if any(
+            dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
+            for dtype in (cos_type.dtype.elem_type, sin_type.dtype.elem_type)
+        ):
+            raise IRSchemaError(
+                "VectorizedRoPE cos and sin require BF16, FP16, or FP32 elements; computation uses FP32."
+            )
         if cos_type.shape != sin_type.shape:
             raise IRSchemaError("VectorizedRoPE cos and sin must have identical shapes.")
         logical_input_extent = input_type.shape[-1] * input_vector.lanes[0]
         logical_table_extent = cos_type.shape[-1] * (2 * input_vector.lanes[0])
         if RoPE.rotary_extent(logical_input_extent, attrs) != logical_table_extent:
             raise IRSchemaError("VectorizedRoPE rotary tables must match the scalar rotary dimension.")
-        for source, target in zip(cos_type.shape[:-1], input_type.shape[:-1]):
+        for source, target in zip(cos_type.shape[:-1], input_type.shape[:-1], strict=True):
             if source != target and source.value != 1:
                 raise IRSchemaError("VectorizedRoPE rotary tables are not broadcastable to the input.")
 

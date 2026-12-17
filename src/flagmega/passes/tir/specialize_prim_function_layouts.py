@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from flagmega.ir.tir.kernel_definition import replace_kernel_dispatch, replace_kernel_callables
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import BufferPlan, MemSpan
@@ -19,6 +18,7 @@ from flagmega.ir.model import (
     TupleType,
 )
 from flagmega.ir.tir import kernel_dispatch_of
+from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 
 
 def specialize_prim_functions_for_buffer_layouts(
@@ -142,7 +142,7 @@ def _call_bindings(function, node, values, kernel_calls):
             f"Kernel call {node.id!r} argument arity differs from @{function.name}."
         )
     bindings = {}
-    for parameter, input_id in zip(function.runtime_parameters, node.inputs):
+    for parameter, input_id in zip(function.runtime_parameters, node.inputs, strict=True):
         count = (
             0
             if parameter.role.value == "metadata"

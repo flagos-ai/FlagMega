@@ -8,7 +8,10 @@ import numpy as np
 
 from flagmega.errors import EvaluationError
 from flagmega.ir.ops.nn.moe.routed_experts import (
-    BLOCK_BYTES, ENCODING_IDS, STAGE_SLOT_BYTES, gather_extent,
+    BLOCK_BYTES,
+    ENCODING_IDS,
+    STAGE_SLOT_BYTES,
+    gather_extent,
 )
 
 _IQ4_CODES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.int32)
@@ -199,10 +202,7 @@ def project(resident, stage, descriptors, offsets, ids, packets, layer, *, gate_
 def _cuda_primitive(name):
     from torch.cuda.jiterator import _create_jit_fn
 
-    if name == "reciprocal":
-        body = 'asm("rcp.approx.ftz.f32 %0,%1;" : "=f"(out) : "f"(x));'
-    else:
-        body = r"""
+    body = 'asm("rcp.approx.ftz.f32 %0,%1;" : "=f"(out) : "f"(x));' if name == "reciprocal" else r"""
         float arg, exp2, den;
         asm("mul.rn.ftz.f32 %0,%1,0fBFB8AA3B;" : "=f"(arg) : "f"(x));
         asm("ex2.approx.ftz.f32 %0,%1;" : "=f"(exp2) : "f"(arg));

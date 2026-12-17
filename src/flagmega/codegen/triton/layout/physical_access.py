@@ -11,13 +11,12 @@ must first be mapped into canonical-global storage.
 from __future__ import annotations
 
 import ast
+import operator
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-import operator
 
 from flagmega.abi.dim_format import _TRITON_SCALAR_TYPES, emit_triton_scalar_type
 from flagmega.errors import CodegenError
-
 
 _INTEGER_OPERATORS = {
     ast.Add: operator.add,

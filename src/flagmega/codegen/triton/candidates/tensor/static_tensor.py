@@ -13,7 +13,6 @@ class StaticTensorCandidateProvider:
 
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-
         from flagmega.codegen.triton.families.sm120_projection import candidate_parameters
 
         family = node.op.removeprefix("nn.")

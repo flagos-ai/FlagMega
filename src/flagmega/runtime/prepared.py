@@ -8,15 +8,19 @@ call the compiled C launcher directly.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from contextlib import nullcontext
 from math import prod
-from collections.abc import Sequence
 
+from flagmega.abi.resources import ResourceContract
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime._device_backend import (
-    ACCELERATOR_TYPES, device_namespace, stream_handle, stream_pointer, synchronize_device,
+    ACCELERATOR_TYPES,
+    device_namespace,
+    stream_handle,
+    stream_pointer,
+    synchronize_device,
 )
-from flagmega.abi.resources import ResourceContract
 
 
 class PreparedKernel:
@@ -108,7 +112,7 @@ class PreparedKernel:
                 f"Prepared kernel expects {len(self._dynamic_indices)} dynamic arguments, "
                 f"got {len(dynamic_arguments)}.")
         arguments = list(self._arguments)
-        for index, value in zip(self._dynamic_indices, dynamic_arguments):
+        for index, value in zip(self._dynamic_indices, dynamic_arguments, strict=True):
             alignment = self._pointer_alignments.get(index, 1)
             if alignment > 1 and (
                 not callable(getattr(value, "data_ptr", None)) or value.data_ptr() % alignment
@@ -278,7 +282,9 @@ def _prepare_global_scratch(compiled, arguments: Sequence[object], grid: Sequenc
             raise RuntimeContractError("Compiler global scratch requires a CUDA or NPU allocation device.")
         device = torch.device(allocation_device)
     if device is None:
-        raise RuntimeContractError('Compiler global scratch requires an explicit allocation device or a CUDA or NPU tensor argument.')
+        raise RuntimeContractError(
+            "Compiler global scratch requires an explicit allocation device or a CUDA or NPU tensor argument."
+        )
     # TLE's grid barrier is a reusable sense-reversing counter.  Its atomic
     # protocol preserves the phase bit between barriers, but requires the
     # arrival-count low bits to start at zero.  An uninitialized CUDA
@@ -391,7 +397,7 @@ def _rdna_launch_admission(compiled, grid, allocation_device):
 
     if not torch.version.hip:
         return None
-    compiled.run  # materializes the module and function handle
+    _ = compiled.run  # materializes the module and function handle
     device = allocation_device if allocation_device is not None else torch.cuda.current_device()
     # The admission belongs to this prepared instance; launch() applies its mode
     # to the shared launcher only for its own calls.

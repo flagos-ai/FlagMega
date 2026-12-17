@@ -8,7 +8,7 @@ from dataclasses import replace
 from flagmega.abi.residency_contracts import SM120_MAX_SHARED_MEMORY_BYTES
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-from flagmega.runtime import _legacy_residency as legacy_residency
+from flagmega.runtime.hal import nvidia_residency
 from flagmega.runtime.hal.base import BaseDeviceHal
 
 
@@ -68,16 +68,19 @@ class NvidiaDeviceHal(BaseDeviceHal):
     def supports_triton_step_graph(self, device):
         return str(device).startswith("cuda")
 
+    def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int:
+        return 32768 if nvidia_residency.needs_trace_workspace(codegen) else 0
+
     def triton_program_context(self, module):
-        v2_calls = legacy_residency.four_row_calls(module)
+        v2_calls = nvidia_residency.four_row_calls(module)
         from flagmega.abi import warp_per_row as wpr
         planned_calls = module.metadata.get('codegen_package_plan', {}).get('calls', ())
         wpr_calls = {call["call"]: call for call in planned_calls if call.get("variant") in wpr.WPR_VARIANTS}
         from flagmega.abi import warp_row
         warp_row_calls = {call["call"]: call for call in planned_calls
                           if call.get("variant") in warp_row.VARIANTS}
-        from flagmega.abi.residency_contracts import MLP_DOWN_ALL_VARIANTS as down_variants
-        down_calls = {call["call"] for call in planned_calls if call.get("variant") in down_variants}
+        from flagmega.abi.residency_contracts import MLP_DOWN_ALL_VARIANTS
+        down_calls = {call["call"] for call in planned_calls if call.get("variant") in MLP_DOWN_ALL_VARIANTS}
         return v2_calls, wpr_calls, warp_row_calls, down_calls
 
     def _program_residency(self, module, target, spec, grid, contract, context):
@@ -85,7 +88,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
         from flagmega.abi import warp_row
 
         v2_calls, wpr_calls, warp_row_calls, down_calls = context
-        contract = legacy_residency.residency_contract(
+        contract = nvidia_residency.residency_contract(
             module, spec, target, grid, contract, v2_calls,
         )
         declared_occupancy = spec.get("compile_options", {})
@@ -186,7 +189,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
             contract = replace(contract, registers_per_thread_limit=min(
                 contract.registers_per_thread_limit, spec['maxnreg']))
             options['maxnreg'] = spec['maxnreg']
-        contract = legacy_residency.register_limit(spec, contract)
+        contract = nvidia_residency.register_limit(spec, contract)
         if 'enable_static_shared' in spec:
             if type(spec['enable_static_shared']) is not bool:
                 raise ArtifactError('enable_static_shared requires a strict bool and NVIDIA target.')
@@ -198,7 +201,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
                 and down_calls.intersection(spec["calls"])
                 and spec.get("compile_options", {}).get("ptx_options") == ""):
             options.pop("ptx_options", None)
-        legacy_residency.apply_program_compile_options(module, spec, target, options)
+        nvidia_residency.apply_program_compile_options(module, spec, target, options)
         return contract, options
 
     def _is_whole_head_gdn(self, module, target, spec):
@@ -215,7 +218,7 @@ class NvidiaDeviceHal(BaseDeviceHal):
         return False
 
     def verify_triton_program_resources(self, spec, instance, context):
-        legacy_residency.verify_prepared_residency(spec, instance)
+        nvidia_residency.verify_prepared_residency(spec, instance)
         if context[1].keys() & set(spec.get("calls", ())):
             resources = instance.resource_report
             compiled = instance.compiled_kernel

@@ -6,8 +6,9 @@ This plan preserves packed storage and explicitly reports the missing native
 noncausal decoder/injection lowering. It is not an executable IR artifact.
 """
 from pathlib import Path
+
 from flagmega.errors import ImporterError
-from flagmega.importer.checkpoint import checkpoint_from_path, GGUFCheckpoint
+from flagmega.importer.checkpoint import GGUFCheckpoint, checkpoint_from_path
 
 
 class DFlashImporter:
@@ -38,31 +39,48 @@ class DFlashImporter:
                 shapes[p+'attn_v.weight']=(kv*dim,h)
         selector = 'selector_hidden.weight' in c.keys
         if selector:
-            if any(d[k] <= 0 for k in ('block_size','conv_kernel_size','conv_group_size','selector_rank','selector_top_k')):
-                raise ImporterError('DFlash2 model is missing conv/selector metadata.')
-            if h % d['conv_group_size'] or h < d['selector_top_k']*(d['selector_top_k']+1):
-                raise ImporterError('DFlash2 hidden size is incompatible with conv groups or selector lattice.')
-            shapes['selector_hidden.weight']=(d['selector_rank'],h)
-            projected=2*d['conv_kernel_size']*(h//d['conv_group_size'])
-            for layer in range(t['block_count']):
-                for role in ('attn','ffn'):
-                    shapes[f'blk.{layer}.{role}_conv_base']=(2,d['conv_kernel_size'],h)
-                    shapes[f'blk.{layer}.{role}_conv_proj.weight']=(projected,h)
-            for key in ('selector_predecessor.weight','selector_successor.weight'):
-                info=c.tensor_info(key)
-                if len(info.shape)!=2 or info.shape[1]!=d['selector_rank']:
-                    raise ImporterError(f'DFlash2 invalid selector tensor {key!r}.')
-        for key,shape in shapes.items():
-            info=c.tensor_info(key)
-            if info.shape!=shape:
-                raise ImporterError(f'DFlash tensor {key!r} requires shape {shape}, got {info.shape}.')
-        return {'schema': 'flagmega.dflash-import-plan/v1', 'model_type': 'dflash',
-                'variant': 'dflash2' if selector else 'dflash1', 'target_layers': list(d['target_layers']),
-                'config': c.config, 'tensors': [{'key': k, 'shape': list(c.tensor_info(k).shape),
-                    'encoding': c.tensor_info(k).quant_type, 'source': c.tensor_info(k).source} for k in c.keys
-                    if k in getattr(c, '_raw', c.keys)],
-                'executable': False, 'required_target_bindings': ['token_embeddings', 'lm_head', 'target_hidden_features'],
-                'decoder_attention': 'noncausal', 'native_lowering': 'unavailable'}
+            if any(
+                d[k] <= 0
+                for k in ("block_size", "conv_kernel_size", "conv_group_size", "selector_rank", "selector_top_k")
+            ):
+                raise ImporterError("DFlash2 model is missing conv/selector metadata.")
+            if h % d["conv_group_size"] or h < d["selector_top_k"] * (d["selector_top_k"] + 1):
+                raise ImporterError("DFlash2 hidden size is incompatible with conv groups or selector lattice.")
+            shapes["selector_hidden.weight"] = (d["selector_rank"], h)
+            projected = 2 * d["conv_kernel_size"] * (h // d["conv_group_size"])
+            for layer in range(t["block_count"]):
+                for role in ("attn", "ffn"):
+                    shapes[f"blk.{layer}.{role}_conv_base"] = (2, d["conv_kernel_size"], h)
+                    shapes[f"blk.{layer}.{role}_conv_proj.weight"] = (projected, h)
+            for key in ("selector_predecessor.weight", "selector_successor.weight"):
+                info = c.tensor_info(key)
+                if len(info.shape) != 2 or info.shape[1] != d["selector_rank"]:
+                    raise ImporterError(f"DFlash2 invalid selector tensor {key!r}.")
+        for key, shape in shapes.items():
+            info = c.tensor_info(key)
+            if info.shape != shape:
+                raise ImporterError(f"DFlash tensor {key!r} requires shape {shape}, got {info.shape}.")
+        return {
+            "schema": "flagmega.dflash-import-plan/v1",
+            "model_type": "dflash",
+            "variant": "dflash2" if selector else "dflash1",
+            "target_layers": list(d["target_layers"]),
+            "config": c.config,
+            "tensors": [
+                {
+                    "key": k,
+                    "shape": list(c.tensor_info(k).shape),
+                    "encoding": c.tensor_info(k).quant_type,
+                    "source": c.tensor_info(k).source,
+                }
+                for k in c.keys
+                if k in getattr(c, "_raw", c.keys)
+            ],
+            "executable": False,
+            "required_target_bindings": ["token_embeddings", "lm_head", "target_hidden_features"],
+            "decoder_attention": "noncausal",
+            "native_lowering": "unavailable",
+        }
 
     def import_module(self):
         self.import_plan()  # Validate the real weights before reporting the execution gap.

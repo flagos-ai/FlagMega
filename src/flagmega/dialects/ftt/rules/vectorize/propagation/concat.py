@@ -4,13 +4,13 @@
 
 from __future__ import annotations
 
-from flagmega.ir import IRModule, Node, TensorType, VectorType, get_definition, try_div_exactly
-from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_helper_metadata,
     propagation_result_metadata,
 )
+from flagmega.ir import IRModule, Node, TensorType, VectorType, get_definition, try_div_exactly
+from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.rules import RewriteResult, RewriteRule
 
 
 def _make(node_id, op, inputs, attrs, metadata):
@@ -46,7 +46,7 @@ def _unpack_contract(node: Node, module: IRModule):
 
 def _packable(value: Node, axes: tuple[int, ...], lanes: tuple[int, ...]) -> bool:
     return isinstance(value.type, TensorType) and all(
-        try_div_exactly(value.type.shape[axis], lane) is not None for axis, lane in zip(axes, lanes))
+        try_div_exactly(value.type.shape[axis], lane) is not None for axis, lane in zip(axes, lanes, strict=True))
 
 
 def _pack_concat_matches(node: Node, module: IRModule) -> bool:

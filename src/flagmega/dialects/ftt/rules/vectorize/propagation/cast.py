@@ -4,16 +4,16 @@
 
 from __future__ import annotations
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir import DType, IRModule, Node, TensorType, VectorType, get_definition
-from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.ir.ops.tensors.cast import rounding_attrs
-from flagmega.ir.vector_layout import split_vector_lanes
-from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_helper_metadata,
     propagation_result_metadata,
 )
+from flagmega.errors import IRSchemaError
+from flagmega.ir import DType, IRModule, Node, TensorType, VectorType, get_definition
+from flagmega.ir.ops.tensors.cast import rounding_attrs
+from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.ir.vector_layout import split_vector_lanes
+from flagmega.rules import RewriteResult, RewriteRule
 
 
 def _make(node_id: str, op: str, inputs: tuple[Node, ...], attrs, metadata) -> Node:

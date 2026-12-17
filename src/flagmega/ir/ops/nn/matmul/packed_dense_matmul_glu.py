@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from math import isfinite
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import (
@@ -14,8 +14,8 @@ from flagmega.ir.distributed_inference import (
     split_policy,
     tensor_of,
 )
-from flagmega.ir.model import DistributedType, IRType, Node, SBP, tensor_type
 from flagmega.ir.distributed_type import scale_split_units
+from flagmega.ir.model import SBP, DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -24,14 +24,14 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
 from flagmega.ir.ops.tensors._k_major import (
     parse_k_major_layout,
     unpack_k_major_n8_k16_weight,
 )
-from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
-from flagmega.ir.types import DType
 from flagmega.ir.type_pattern import has_rank, is_tensor
-from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
+from flagmega.ir.types import DType
 
 
 @op_definition(

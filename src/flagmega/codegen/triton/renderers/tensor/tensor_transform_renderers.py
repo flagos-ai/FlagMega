@@ -42,7 +42,7 @@ def tensor_transform_call(raw):
     forward_slice = (raw["semantic_op"] in {"tensors.slice", "tensors.slice_to_shape"}
                      and all(step >= 1 for step in steps))
     masks = []
-    for axis, (start, step) in enumerate(zip(starts, steps)):
+    for axis, (start, step) in enumerate(zip(starts, steps, strict=True)):
         changed = input_tensor.shape[axis] != output_tensor.shape[axis] or start != 0 or step != 1
         if isinstance(source_type, DistributedType) or isinstance(result_type, DistributedType):
             if not isinstance(source_type, DistributedType) or not isinstance(result_type, DistributedType):
@@ -125,7 +125,7 @@ def vector_relayout_call(raw):
     coordinates = list(domain["local_coordinates"])
     output_lane = domain["lane_coordinate"] or "0"
     if packing:
-        for index, (axis, lane) in enumerate(zip(axes, lanes)):
+        for index, (axis, lane) in enumerate(zip(axes, lanes, strict=True)):
             stride = prod(output_lanes[index + 1:])
             digit = f"((({output_lane}) // {stride}) % {lane})"
             coordinates[axis] = f"(({coordinates[axis]}) * {lane} + {digit})"
@@ -137,7 +137,7 @@ def vector_relayout_call(raw):
             digits[index] = f"(({coordinates[axis]}) % {lane})"
             coordinates[axis] = f"(({coordinates[axis]}) // {lane})"
         source_lane = "0"
-        for digit, lane in zip(digits, lanes):
+        for digit, lane in zip(digits, lanes, strict=True):
             source_lane = f"(({source_lane}) * {lane} + ({digit}))"
         source_lane = f"(({source_lane}) * {prod(output_lanes)} + ({output_lane}))"
     return {

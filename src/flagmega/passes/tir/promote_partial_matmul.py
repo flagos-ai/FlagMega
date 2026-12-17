@@ -5,7 +5,7 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from flagmega.ir import DType, DistributedType, NoneType, TupleType, VectorType, logical_type, verify_module
+from flagmega.ir import DistributedType, DType, NoneType, TupleType, VectorType, logical_type, verify_module
 from flagmega.ir.op_fusion import has_ops
 from flagmega.rules.neutral._utility import make_node
 
@@ -98,13 +98,7 @@ def promote_partial_matmul(module):
     if not promoted:
         return module
     nodes = []
-    for node in module.nodes:
-        if node.id in promoted:
-            nodes.append(promoted[node.id])
-        elif node.id in reductions:
-            nodes.extend(reductions[node.id])
-        else:
-            nodes.append(node)
+    _redirect_promoted_partial_matmuls(module, promoted, nodes, reductions)
     changed = promoted.keys() | reductions.keys()
     invalid = {point.id for point in module.selection_points if point.owner in changed}
     return verify_module(replace(
@@ -112,3 +106,13 @@ def promote_partial_matmul(module):
         selection_points=tuple(point for point in module.selection_points if point.id not in invalid),
         selections=tuple(selection for selection in module.selections if selection.point_id not in invalid),
     ))
+
+
+def _redirect_promoted_partial_matmuls(module, promoted, nodes, reductions):
+    for node in module.nodes:
+        if node.id in promoted:
+            nodes.append(promoted[node.id])
+        elif node.id in reductions:
+            nodes.extend(reductions[node.id])
+        else:
+            nodes.append(node)

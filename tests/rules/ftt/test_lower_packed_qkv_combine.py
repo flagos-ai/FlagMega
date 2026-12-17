@@ -3,7 +3,7 @@
 
 from flagmega import ir as fm
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.ftt import lower_packed_qkv_parallel_linear_combine_rule
+from flagmega.dialects.ftt.rules import lower_packed_qkv_parallel_linear_combine_rule
 
 
 def _partial_module():

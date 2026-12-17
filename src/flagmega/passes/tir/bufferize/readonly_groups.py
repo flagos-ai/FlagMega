@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Physical readonly groups derived from typed, output-specific constant recipes."""
 
+from collections.abc import Mapping
 from dataclasses import replace
-from typing import Mapping
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.constant_recipe import constant_recipe_fingerprint

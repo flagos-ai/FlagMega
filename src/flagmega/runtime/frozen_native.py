@@ -8,13 +8,13 @@ binary rewrite, global driver replacement or alternative launch path occurs.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import lru_cache
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
@@ -133,56 +133,59 @@ def _validate(data):
         _pin(item)
     if type(data['entries']) is not list or len(data['entries']) != 1:
         _error('requires exactly the supported single entry, with no missing or extra specialization.')
-    for entry in data['entries']:
-        _object(entry, {'symbol', 'source_identity', 'native_key', 'ast', 'native_metadata_identity',
-                        'metadata_group', 'program_binding'}, 'entry')
-        if type(entry['symbol']) is not str or not entry['symbol'].isidentifier():
-            _error('invalid entry symbol.')
-        _sha(entry['native_key'])
-        _pin(entry['source_identity'])
-        _pin(entry['native_metadata_identity'])
-        ast = entry['ast']
-        _object(ast, {'hash', 'function_argument_names', 'signature', 'attrs', 'constexprs'}, 'AST')
-        _sha(ast['hash'])
-        names, signature = ast['function_argument_names'], ast['signature']
-        if (type(names) is not list or not names or any(type(name) is not str for name in names)
-                or len(set(names)) != len(names) or type(signature) is not dict or set(signature) != set(names)):
-            _error('AST argument names/signature must cover the complete source ABI.')
-        if any(type(value) is not str or not value.startswith('*') for value in signature.values()):
-            _error('the supported frozen entry requires the captured pointer ABI.')
-        for label in ['attrs', 'constexprs']:
-            records = ast[label]
-            if type(records) is not list:
-                _error(f'invalid AST {label}.')
-            seen = set()
-            for record in records:
-                _object(record, {'key', 'value'}, f'AST {label} record')
-                _indices(record['key'], f'AST {label} key')
-                key = tuple(record['key'])
-                if not key or key in seen or key[0] >= len(names):
-                    _error(f'invalid or duplicate AST {label} key.')
-                seen.add(key)
-        binding = entry['program_binding']
-        _object(binding, {'grid', 'dynamic_argument_indices', 'compute_num_warps'}, 'program binding')
-        _indices(binding['dynamic_argument_indices'], 'dynamic argument indices')
-        if any(index >= len(names) for index in binding['dynamic_argument_indices']):
-            _error('dynamic argument index exceeds the source ABI.')
-        if (type(binding['grid']) is not list or len(binding['grid']) != 3
-                or any(type(value) is not int or value <= 0 for value in binding['grid'])):
-            _error('requires three positive grid dimensions.')
-        if type(binding['compute_num_warps']) is not int or binding['compute_num_warps'] <= 0:
-            _error('compute warps must be a positive integer.')
-        group = entry['metadata_group']
-        extensions = {'source', 'ttir', 'ttgir', 'llir', 'ptx', 'cubin', 'json'}
-        required = {entry['symbol'] + '.' + extension for extension in extensions}
-        if type(group) is not dict or set(group) != required:
-            _error('metadata group must contain the complete exact source/assembly membership.')
-        for name, item in group.items():
-            _pin(item)
-            if Path(item['path']).name != name:
-                _error('metadata group member filename differs from its identity.')
-        if group[entry['symbol'] + '.json'] != entry['native_metadata_identity']:
-            _error('raw metadata identity differs from the group member.')
+    _validate_entry(data['entries'][0])
+
+
+def _validate_entry(entry):
+    _object(entry, {'symbol', 'source_identity', 'native_key', 'ast', 'native_metadata_identity',
+                    'metadata_group', 'program_binding'}, 'entry')
+    if type(entry['symbol']) is not str or not entry['symbol'].isidentifier():
+        _error('invalid entry symbol.')
+    _sha(entry['native_key'])
+    _pin(entry['source_identity'])
+    _pin(entry['native_metadata_identity'])
+    ast = entry['ast']
+    _object(ast, {'hash', 'function_argument_names', 'signature', 'attrs', 'constexprs'}, 'AST')
+    _sha(ast['hash'])
+    names, signature = ast['function_argument_names'], ast['signature']
+    if (type(names) is not list or not names or any(type(name) is not str for name in names)
+            or len(set(names)) != len(names) or type(signature) is not dict or set(signature) != set(names)):
+        _error('AST argument names/signature must cover the complete source ABI.')
+    if any(type(value) is not str or not value.startswith('*') for value in signature.values()):
+        _error('the supported frozen entry requires the captured pointer ABI.')
+    for label in ['attrs', 'constexprs']:
+        records = ast[label]
+        if type(records) is not list:
+            _error(f'invalid AST {label}.')
+        seen = set()
+        for record in records:
+            _object(record, {'key', 'value'}, f'AST {label} record')
+            _indices(record['key'], f'AST {label} key')
+            key = tuple(record['key'])
+            if not key or key in seen or key[0] >= len(names):
+                _error(f'invalid or duplicate AST {label} key.')
+            seen.add(key)
+    binding = entry['program_binding']
+    _object(binding, {'grid', 'dynamic_argument_indices', 'compute_num_warps'}, 'program binding')
+    _indices(binding['dynamic_argument_indices'], 'dynamic argument indices')
+    if any(index >= len(names) for index in binding['dynamic_argument_indices']):
+        _error('dynamic argument index exceeds the source ABI.')
+    if (type(binding['grid']) is not list or len(binding['grid']) != 3
+            or any(type(value) is not int or value <= 0 for value in binding['grid'])):
+        _error('requires three positive grid dimensions.')
+    if type(binding['compute_num_warps']) is not int or binding['compute_num_warps'] <= 0:
+        _error('compute warps must be a positive integer.')
+    group = entry['metadata_group']
+    extensions = {'source', 'ttir', 'ttgir', 'llir', 'ptx', 'cubin', 'json'}
+    required = {entry['symbol'] + '.' + extension for extension in extensions}
+    if type(group) is not dict or set(group) != required:
+        _error('metadata group must contain the complete exact source/assembly membership.')
+    for name, item in group.items():
+        _pin(item)
+        if Path(item['path']).name != name:
+            _error('metadata group member filename differs from its identity.')
+    if group[entry['symbol'] + '.json'] != entry['native_metadata_identity']:
+        _error('raw metadata identity differs from the group member.')
 
 @dataclass(frozen=True)
 class FrozenNativeSpecializations:
@@ -212,7 +215,7 @@ class FrozenNativeSpecializations:
             _error('loaded artifact metadata differs from its exact identity.')
         codegen = manifest.get('codegen', {})
         if (manifest.get('semantic_hash') != data['semantic_hash'] or manifest.get('target') != data['target']
-                or manifest.get('codegen_backend', 'triton') != 'triton'
+                or manifest.get('codegen_backend') != 'triton'
                 or codegen.get('kind') != 'tir_call_graph/v1' or codegen.get('kernels') is not None
                 or codegen.get('kernel_program_schema') is not None):
             _error('unsupported artifact/package/program sequence or semantic identity.')

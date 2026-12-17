@@ -61,53 +61,13 @@ def specialize_persistent_state_abi(module: IRModule, state_pairs) -> IRModule:
             reject("selected states must have distinct inputs and outputs.", input_id)
         seen_inputs.add(input_id)
         seen_outputs.add(output_id)
-        parameter, public = nodes[input_id], nodes[output_id]
-        result = nodes[public.inputs[0]] if public.op == "distributed.boxing" else public
-        owned = result.type
-        if not isinstance(owned, DistributedType) or owned.partial is not None or owned.exclusive is not None:
-            reject("result must have materialized, non-exclusive ownership.", result.id)
-        if is_fully_replicated(owned):
-            reject("result must already have a non-replicated owner map.", result.id)
-        if logical(parameter.type) != owned.tensor or logical(public.type) != owned.tensor:
-            reject("selection cannot change the logical state tensor.", input_id)
-        if parameter.type != owned and not full(parameter.type):
-            reject("entry input already declares different ownership.", input_id)
-        if public.type != owned and not full(public.type):
-            reject("entry output already declares different ownership.", output_id)
-        if public is not result and (public.effect != PURE or users[public.id]):
-            reject("published full state has another observer.", public.id)
-        if public is not result and users[result.id] != [public.id]:
-            reject("owned state result has another observer.", result.id)
-        call = nodes[result.inputs[0]] if result.op == "builtin.get_item" else result
-        if call.op != "builtin.call" or call.attrs["callee"] not in module.function_map:
-            reject("owned result must come directly from a graph call.", result.id)
+        parameter, public, result, owned, call = _verify_persistent_state_result(
+            nodes, input_id, output_id, reject, logical, full, users, module
+        )
         callee = module.function_map[call.attrs["callee"]]
-        paths = []
-        for index, operand in enumerate(call.inputs):
-            reverse_path = []
-            value = nodes[operand]
-            while value.id != input_id and value.op in {"distributed.boxing", "distributed.sharded_view"}:
-                if len(value.inputs) != 1:
-                    break
-                reverse_path.append(value.id)
-                value = nodes[value.inputs[0]]
-            if value.id == input_id:
-                paths.append((index, tuple(reversed(reverse_path))))
-        if len(paths) != 1:
-            reject("state must reach exactly one operand of its producing call.", input_id)
-        index, adapters = paths[0]
-        if nodes[callee.parameters[index]].type != owned or nodes[call.inputs[index]].type != owned:
-            reject("callee input and output ownership must match exactly.", input_id)
-        path = (input_id, *adapters)
-        for step, value_id in enumerate(path):
-            value = nodes[value_id]
-            if logical(value.type) != owned.tensor or value.effect != PURE:
-                reject("ingress adapters must preserve the complete logical tensor.", value_id)
-            if value.type != owned and not full(value.type):
-                reject("ingress contains another ownership or reduction boundary.", value_id)
-            expected = path[step + 1] if step + 1 < len(path) else call.id
-            if users[value_id] != [expected] or value_id in boundaries:
-                reject("ingress state has a shared or exported observer.", value_id)
+        index = _verify_persistent_state_ingress(
+            call, nodes, input_id, reject, callee, owned, logical, full, users, boundaries
+        )
         changed[input_id] = replace(parameter, type=owned) if parameter.type != owned else parameter
         updated_call = changed.get(call.id, call)
         operands = list(updated_call.inputs)
@@ -131,6 +91,60 @@ def specialize_persistent_state_abi(module: IRModule, state_pairs) -> IRModule:
     # The graph's selections describe materialized distributions. Preserve all
     # unaffected decisions; drop only points whose owners became dead adapters.
     return verify_module(remove_unused_functions(result))
+
+
+def _verify_persistent_state_result(nodes, input_id, output_id, reject, logical, full, users, module):
+    parameter, public = nodes[input_id], nodes[output_id]
+    result = nodes[public.inputs[0]] if public.op == "distributed.boxing" else public
+    owned = result.type
+    if not isinstance(owned, DistributedType) or owned.partial is not None or owned.exclusive is not None:
+        reject("result must have materialized, non-exclusive ownership.", result.id)
+    if is_fully_replicated(owned):
+        reject("result must already have a non-replicated owner map.", result.id)
+    if logical(parameter.type) != owned.tensor or logical(public.type) != owned.tensor:
+        reject("selection cannot change the logical state tensor.", input_id)
+    if parameter.type != owned and not full(parameter.type):
+        reject("entry input already declares different ownership.", input_id)
+    if public.type != owned and not full(public.type):
+        reject("entry output already declares different ownership.", output_id)
+    if public is not result and (public.effect != PURE or users[public.id]):
+        reject("published full state has another observer.", public.id)
+    if public is not result and users[result.id] != [public.id]:
+        reject("owned state result has another observer.", result.id)
+    call = nodes[result.inputs[0]] if result.op == "builtin.get_item" else result
+    if call.op != "builtin.call" or call.attrs["callee"] not in module.function_map:
+        reject("owned result must come directly from a graph call.", result.id)
+    return parameter, public, result, owned, call
+
+
+def _verify_persistent_state_ingress(call, nodes, input_id, reject, callee, owned, logical, full, users, boundaries):
+    paths = []
+    for index, operand in enumerate(call.inputs):
+        reverse_path = []
+        value = nodes[operand]
+        while value.id != input_id and value.op in {"distributed.boxing", "distributed.sharded_view"}:
+            if len(value.inputs) != 1:
+                break
+            reverse_path.append(value.id)
+            value = nodes[value.inputs[0]]
+        if value.id == input_id:
+            paths.append((index, tuple(reversed(reverse_path))))
+    if len(paths) != 1:
+        reject("state must reach exactly one operand of its producing call.", input_id)
+    index, adapters = paths[0]
+    if nodes[callee.parameters[index]].type != owned or nodes[call.inputs[index]].type != owned:
+        reject("callee input and output ownership must match exactly.", input_id)
+    path = (input_id, *adapters)
+    for step, value_id in enumerate(path):
+        value = nodes[value_id]
+        if logical(value.type) != owned.tensor or value.effect != PURE:
+            reject("ingress adapters must preserve the complete logical tensor.", value_id)
+        if value.type != owned and not full(value.type):
+            reject("ingress contains another ownership or reduction boundary.", value_id)
+        expected = path[step + 1] if step + 1 < len(path) else call.id
+        if users[value_id] != [expected] or value_id in boundaries:
+            reject("ingress state has a shared or exported observer.", value_id)
+    return index
 
 
 __all__ = ["specialize_persistent_state_abi"]

@@ -1,11 +1,13 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Versioned IQ4 byte transport; accepted numerical helper is unchanged."""
-from . import iq4_q8_renderer as accepted
-from flagmega.errors import CodegenError
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
-from flagmega.ir.tir import TIRSharedWorkspaceDescriptor,TIRTransferPipelineContract,TIRTransferPipelineChannel
+from flagmega.ir.tir import TIRSharedWorkspaceDescriptor, TIRTransferPipelineChannel, TIRTransferPipelineContract
+
+from . import iq4_q8_renderer as accepted
+
 VARIANT='q8_r006_consumer_barrier_v3'
 SCHEMA='flagmega.iq4-q8-consumer-transfer/r006-v3'
 CONSUMER_BARRIER_ABI='H003ConsumerPartial-f32-3x32/bar5-count128/v2'

@@ -2,20 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Apply RMSNorm and publish its Q8_1 representation in one operation."""
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import TupleType
-from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
-from flagmega.dialects.quantized_hw.ops.iq4_q8_common import Q8Contract, bind_q8_attributes
 from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
     activation_geometry,
-    scale_matches_width,
     complete_operands,
     normalize_rms_q8_attrs,
     q8_effect,
     q8_result,
+    scale_matches_width,
     stats_type,
 )
+from flagmega.dialects.quantized_hw.ops.iq4_q8_common import Q8Contract, bind_q8_attributes
+from flagmega.errors import IRSchemaError
+from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.model import TupleType
+from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
 from flagmega.ir.type_pattern import is_tensor
 
 

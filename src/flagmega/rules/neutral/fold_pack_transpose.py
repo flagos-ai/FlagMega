@@ -8,7 +8,6 @@ from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.pattern_match import F, MatchResult, wildcard
 from flagmega.rules import RewriteResult, RewriteRule
 
-
 _INPUT = wildcard("input")
 _PATTERN = F.tensors.is_pack(
     F.tensors.is_permute(_INPUT, call_name="transpose"),

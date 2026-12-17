@@ -290,7 +290,7 @@ def test_permuted_source_stages_when_readonly_registration_is_unsupported(
 
     def unsupported(source_path, offset, count):
         assert (source_path, offset, count) == (path, PAGESIZE, 64)
-        raise loader._ReadonlyRegistrationUnsupported('GPU cannot register readonly source pages: driver status 801.')
+        raise loader._ReadonlyRegistrationUnsupportedError('GPU cannot register readonly source pages: driver status 801.')
 
     def empty(length, *, dtype, device):
         nonlocal staged_ref

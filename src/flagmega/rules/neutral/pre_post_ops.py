@@ -8,13 +8,13 @@ model, dtype preference, or implementation-name policy.
 
 from dataclasses import replace
 
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.fusion import Fusion
 from flagmega.ir.ops.core import get_definition
 from flagmega.pattern_match import CallPattern, OpPattern, VArgsPattern, is_call, wildcard
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.rules.neutral.post_ops_view import shape_only_replacements
 from flagmega.rules.neutral._utility import make_node
-from flagmega.ir.distributed_inference import tensor_of
+from flagmega.rules.neutral.post_ops_view import shape_only_replacements
 
 BOUNDARY_OPS = ("tensors.cast", "ftt.vectorized_cast", "math.sigmoid", "math.silu", "math.vectorized_unary")
 

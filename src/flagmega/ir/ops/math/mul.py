@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Math.Mul definition and its local behaviors."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import IRType, Node

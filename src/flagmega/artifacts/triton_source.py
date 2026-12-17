@@ -4,7 +4,6 @@
 
 import ast
 
-from flagmega.abi.program_contracts import PROGRAM_SOURCE_LAYOUT
 from flagmega.abi.shared_program_validation import SharedProgramBindings
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError
@@ -111,8 +110,7 @@ def _verify_source(tree, codegen, launches, *, local=None, shared=None):
                 raise ArtifactError(f"Generated program {symbol!r} has a different physical argument count.")
             if shared is not None:
                 shared.verify(launch, formals)
-    if local is None or codegen.get("program_source_layout") == PROGRAM_SOURCE_LAYOUT:
-        _verify_q8_literals(codegen, tree, launches)
+    _verify_q8_literals(codegen, tree, launches)
 
 
 def verify_triton_source(artifact, codegen, records, module, abi):
@@ -126,5 +124,4 @@ def verify_triton_source(artifact, codegen, records, module, abi):
             spec for spec in launches if spec.get("entry_symbol", spec["symbol"]) == record["symbol"]
         ]
         tree = _read_source(artifact, record["source"])
-        expected = local if codegen["program_source_layout"] == PROGRAM_SOURCE_LAYOUT else launches
-        _verify_source(tree, codegen, expected, local=local)
+        _verify_source(tree, codegen, local, local=local)

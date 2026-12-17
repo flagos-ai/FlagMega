@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Instruction capabilities and resource limits of an Ascend 910 die."""
 
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
-from typing import ClassVar, Iterable, Mapping
+from typing import ClassVar
 
 from flagmega.errors import IRSchemaError
 

@@ -8,13 +8,12 @@ Binary expressions can use the parameter more than once and local constants;
 external operands must remain explicit operands of the enclosing operator.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Callable
 
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.model import Function, IRModule, IRType, Node, logical_type
-
 
 _REWRITE_HOOK: Callable[["Fusion", object], "Fusion"] | None = None
 

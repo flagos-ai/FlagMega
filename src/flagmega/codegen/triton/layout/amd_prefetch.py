@@ -18,16 +18,17 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Mapping, MutableMapping, Sequence
+from itertools import pairwise
 from math import prod
 
 import numpy as np
 
-from flagmega.abi.safe_expr import parse_arithmetic_expr
 from flagmega.abi.function_pool_abi import (
     CALL_RECORD,
     OFFSET_TABLE,
     pool_parameter,
 )
+from flagmega.abi.safe_expr import parse_arithmetic_expr
 
 PREFETCH_CHUNK_BYTES = 4096  # one `s_prefetch_data ..., 31` request (32 x 128 B)
 MAX_PREFETCH_BYTES = 128 * 1024
@@ -165,7 +166,77 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
     levels = tuple(mesh.get("mesh_levels", ()))
     if not hierarchy or len(levels) != len(hierarchy):
         return None
-    extents = tuple(extent if level == "b" else 1 for extent, level in zip(hierarchy, levels))
+    extents, owners, k_of, n_of, weight_offsets, with_axis = _make_prefetch_owner_maps(
+        hierarchy, levels, call, k_capacity, n_capacity
+    )
+
+    # Owners reading the same K slice share every weight tile: they form a row,
+    # indexed by the row axes; the remaining (rank) axes order its members.
+    origin = owners[0]
+    row_axes = tuple(
+        axis for axis, extent in enumerate(extents)
+        if any(not np.array_equal(k_of[origin], k_of[with_axis(origin, axis, value)])
+               for value in range(1, extent))
+    )
+    rank_axes = tuple(axis for axis, extent in enumerate(extents) if extent > 1 and axis not in row_axes)
+    if not rank_axes:
+        return None
+
+    def row_of(owner):
+        for axis in rank_axes:
+            owner = with_axis(owner, axis, 0)
+        return owner
+
+    if any(not np.array_equal(k_of[owner], k_of[row_of(owner)]) for owner in owners):
+        return None
+    group = prod(extents[axis] for axis in rank_axes)
+
+    starts = {}
+    run_shape = None
+    footprint = _enumerate_prefetch_footprints(
+        row_of, owners, k_of, k_tiles, block_k, n_tiles, n_of, tile_n, weight_offsets, starts, run_shape,
+    )
+    if footprint is None:
+        return None
+    starts, run_shape = footprint
+    run_count, run_length, run_stride = run_shape
+    share, remainder = divmod(run_count * run_length, group * chunk)
+    if remainder or share < 1 or run_length % (share * chunk):
+        return None
+    shares_per_run = run_length // (share * chunk)
+
+    base_row = row_of(origin)
+    base = starts[base_row, 0, 0]
+    k_stride = starts[base_row, 0, 1] - base if k_tiles > 1 else 0
+    n_stride = starts[base_row, 1, 0] - base if n_tiles > 1 else 0
+    row_strides = {axis: starts[with_axis(base_row, axis, 1), 0, 0] - base for axis in row_axes}
+    if not _verify_affine_prefetch_offsets(starts, base, n_stride, k_stride, row_strides, row_axes):
+        return None
+
+    # The template forms the tile term from an int32 loop counter.
+    if (n_tiles - 1) * abs(n_stride) + (k_tiles - 1) * abs(k_stride) >= 2**31:
+        return None
+    rank = ""
+    for axis in rank_axes:
+        rank = f"shard_coord{axis}" if not rank else f"({rank} * {extents[axis]} + shard_coord{axis})"
+    terms = [str(base)] if base else []
+    terms += [f"{row_strides[axis]} * shard_coord{axis}" for axis in row_axes]
+    if shares_per_run < group:
+        terms.append(f"({rank} // {shares_per_run}) * {run_stride}")
+    terms.append(f"({rank} % {shares_per_run}) * {share * chunk}")
+    return {
+        "distance": distance,
+        "tiles": n_tiles * k_tiles,
+        "k_tiles": k_tiles,
+        "base": " + ".join(terms),
+        "k_tile_stride": k_stride,
+        "n_tile_stride": n_stride,
+        "chunks": share,
+    }
+
+
+def _make_prefetch_owner_maps(hierarchy, levels, call, k_capacity, n_capacity):
+    extents = tuple(extent if level == "b" else 1 for extent, level in zip(hierarchy, levels, strict=True))
     k_expr = parse_arithmetic_expr(str(call["global_k"]), allow_broadcast_subscript=True)
     n_expr = parse_arithmetic_expr(str(call["global_n"]), allow_broadcast_subscript=True)
     weight_expr = parse_arithmetic_expr(str(call["weight_offset"]), allow_broadcast_subscript=True)
@@ -194,30 +265,21 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
     owners = list(itertools.product(*(range(extent) for extent in extents)))
     k_of = {owner: mapping(k_expr, owner, "dense_local_k_offsets", k_capacity) for owner in owners}
     n_of = {owner: mapping(n_expr, owner, "dense_local_n_offsets", n_capacity) for owner in owners}
+    return extents, owners, k_of, n_of, weight_offsets, with_axis
 
-    # Owners reading the same K slice share every weight tile: they form a row,
-    # indexed by the row axes; the remaining (rank) axes order its members.
-    origin = owners[0]
-    row_axes = tuple(
-        axis for axis, extent in enumerate(extents)
-        if any(not np.array_equal(k_of[origin], k_of[with_axis(origin, axis, value)])
-               for value in range(1, extent))
-    )
-    rank_axes = tuple(axis for axis, extent in enumerate(extents) if extent > 1 and axis not in row_axes)
-    if not rank_axes:
-        return None
 
-    def row_of(owner):
-        for axis in rank_axes:
-            owner = with_axis(owner, axis, 0)
-        return owner
+def _verify_affine_prefetch_offsets(starts, base, n_stride, k_stride, row_strides, row_axes):
+    for (row, n_tile, k_tile), start in starts.items():
+        expected = (base + n_tile * n_stride + k_tile * k_stride
+                    + sum(row_strides[axis] * row[axis] for axis in row_axes))
+        if start != expected:
+            return False
+    return True
 
-    if any(not np.array_equal(k_of[owner], k_of[row_of(owner)]) for owner in owners):
-        return None
-    group = prod(extents[axis] for axis in rank_axes)
 
-    starts = {}
-    run_shape = None
+def _enumerate_prefetch_footprints(
+    row_of, owners, k_of, k_tiles, block_k, n_tiles, n_of, tile_n, weight_offsets, starts, run_shape
+):
     for row in sorted({row_of(owner) for owner in owners}):
         members = [owner for owner in owners if row_of(owner) == row]
         k_groups = [np.unique(tile // 16) * 16 for tile in k_of[row].reshape(k_tiles, block_k)]
@@ -234,7 +296,7 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
                 pieces = np.split(atoms, np.flatnonzero(np.diff(atoms) != _N8_K16_ATOM) + 1)
                 runs = [(int(piece[0]), len(piece) * _N8_K16_ATOM) for piece in pieces]
                 lengths = {length for _, length in runs}
-                strides = {b[0] - a[0] for a, b in zip(runs, runs[1:])}
+                strides = {b[0] - a[0] for a, b in pairwise(runs)}
                 if len(lengths) != 1 or len(strides) > 1:
                     return None
                 shape = (len(runs), lengths.pop(), strides.pop() if strides else 0)
@@ -242,43 +304,7 @@ def _split_k_tile_prefetch(call: Mapping, mesh: Mapping) -> dict | None:
                     return None
                 run_shape = shape
                 starts[row, n_tile, k_tile] = runs[0][0]
-    run_count, run_length, run_stride = run_shape
-    share, remainder = divmod(run_count * run_length, group * chunk)
-    if remainder or share < 1 or run_length % (share * chunk):
-        return None
-    shares_per_run = run_length // (share * chunk)
-
-    base_row = row_of(origin)
-    base = starts[base_row, 0, 0]
-    k_stride = starts[base_row, 0, 1] - base if k_tiles > 1 else 0
-    n_stride = starts[base_row, 1, 0] - base if n_tiles > 1 else 0
-    row_strides = {axis: starts[with_axis(base_row, axis, 1), 0, 0] - base for axis in row_axes}
-    for (row, n_tile, k_tile), start in starts.items():
-        expected = (base + n_tile * n_stride + k_tile * k_stride
-                    + sum(row_strides[axis] * row[axis] for axis in row_axes))
-        if start != expected:
-            return None
-
-    # The template forms the tile term from an int32 loop counter.
-    if (n_tiles - 1) * abs(n_stride) + (k_tiles - 1) * abs(k_stride) >= 2**31:
-        return None
-    rank = ""
-    for axis in rank_axes:
-        rank = f"shard_coord{axis}" if not rank else f"({rank} * {extents[axis]} + shard_coord{axis})"
-    terms = [str(base)] if base else []
-    terms += [f"{row_strides[axis]} * shard_coord{axis}" for axis in row_axes]
-    if shares_per_run < group:
-        terms.append(f"({rank} // {shares_per_run}) * {run_stride}")
-    terms.append(f"({rank} % {shares_per_run}) * {share * chunk}")
-    return {
-        "distance": distance,
-        "tiles": n_tiles * k_tiles,
-        "k_tiles": k_tiles,
-        "base": " + ".join(terms),
-        "k_tile_stride": k_stride,
-        "n_tile_stride": n_stride,
-        "chunks": share,
-    }
+    return starts, run_shape
 
 
 def _input_buffer(call: Mapping, formal: str) -> Mapping | None:

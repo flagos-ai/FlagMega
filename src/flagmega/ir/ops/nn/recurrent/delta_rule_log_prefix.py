@@ -12,8 +12,15 @@ import math
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -73,7 +80,12 @@ def delta_rule_log_prefix(alpha, *, block_size=64, scan_group_size=32, epsilon=1
     from flagmega.ir.ops.core import get_evaluation_helper
 
     return get_evaluation_helper("delta_rule_log_prefix")(
-        alpha, block_size=block_size, scan_group_size=scan_group_size, epsilon=epsilon, log2_mode=log2_mode, torch=torch,
+        alpha,
+        block_size=block_size,
+        scan_group_size=scan_group_size,
+        epsilon=epsilon,
+        log2_mode=log2_mode,
+        torch=torch,
     )
 
 

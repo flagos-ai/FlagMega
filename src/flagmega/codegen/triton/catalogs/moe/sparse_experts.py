@@ -3,9 +3,8 @@
 """Indexed expert-bank transfer implementations for SM90."""
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir import T, tensor_type
-
 from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
+from flagmega.ir import T, tensor_type
 
 
 def sparse_experts_pipeline_implementations():

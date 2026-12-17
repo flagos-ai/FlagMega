@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from flagmega.ir import IRModule, Node
 
-
 # These operations remain physical typed-vector compute after
 # LowerVectorizationContracts.  Other selected vector expressions are equality
 # witnesses used to choose a schedule and are reconstructed as their semantic

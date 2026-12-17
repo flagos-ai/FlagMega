@@ -10,30 +10,30 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.ir import IRModule
-from flagmega.errors import IRVerificationError
-from flagmega.targets.ftt_options import FttTargetOptions
-from flagmega.targets.nvidia.capability import Sm90Capability, Sm89Capability
 from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.errors import IRVerificationError
+from flagmega.ir import IRModule
+from flagmega.passes.auto_distributed.reshard_cost import (
+    DistributedReshardCostModel,
+)
+from flagmega.targets.ftt_options import FttTargetOptions
+from flagmega.targets.nvidia.capability import Sm89Capability, Sm90Capability
 from flagmega.targets.nvidia.launch import sm90_launch_parameters
 from flagmega.targets.nvidia.memory import sm90_bufferization_options
 from flagmega.targets.nvidia.package import sm90_codegen_package_plan
+from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
+from flagmega.targets.nvidia.verifier import verify_sm90_module
+from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
 from flagmega.targets.selection import CapabilitySelectionPolicy
 from flagmega.targets.topology import (
-    DeviceTopologyProfile,
     H800_SXM_132SM,
     RTX_4090_128SM,
+    DeviceTopologyProfile,
     bound_transfer_pipeline_to_shared_memory,
     cost_model_from_topology,
     default_cooperative_placement,
     resolve_device_topology,
 )
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
-)
-from flagmega.targets.nvidia.verifier import verify_sm90_module
-from flagmega.targets.nvidia.workspaces import attach_workspace_requirements
-from flagmega.targets.nvidia.shared_layout import verify_shared_workspaces
 
 
 class NvidiaSm90Machine:
@@ -80,6 +80,7 @@ class NvidiaSm90Machine:
 
     def memory_synchronization_protocol(self, module):
         from collections.abc import Mapping
+
         from flagmega.ir.bufferization.synchronization_protocol import MemorySynchronizationProtocol
         # Derived machines such as COREX own a different lowering protocol.
         if self.codegen_platform != "nvidia":

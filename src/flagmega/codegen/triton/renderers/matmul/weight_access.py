@@ -3,8 +3,10 @@
 """Weight access."""
 
 from __future__ import annotations
+
 import itertools
 from collections.abc import Mapping
+
 from flagmega.abi.safe_expr import parse_arithmetic_expr
 from flagmega.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
@@ -195,7 +197,7 @@ def _k_major_n8_k16_k_contiguity(
         )
         code = parse_arithmetic_expr(expression)
         for shard in itertools.product(*(range(extent) for extent in hierarchy)):
-            names = dict(zip(shard_names, shard))
+            names = dict(zip(shard_names, shard, strict=True))
             for start in range(0, local_k_capacity, run):
                 first = code.evaluate({**names, "__k": start})
                 if first % run:

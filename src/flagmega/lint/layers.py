@@ -13,18 +13,9 @@ from flagmega.lint.sources import Finding, PythonSource
 
 LAYER_DAG = "arch/layer-dag"
 _DYNAMIC_LOADERS = {
-    "flagmega", "flagmega._module_relocations", "flagmega.hosting",
+    "flagmega", "flagmega.hosting",
     "flagmega.hosting.compiler_host", "flagmega.dialects", "flagmega.targets",
 }
-# Compatibility bootstrap calls with explicit targets pay the same layer cost
-# as the registered relocations they implement.
-_RELOCATION_BOOTSTRAP_TARGETS = {
-    "flagmega.targets.nvidia.distributed_providers",
-    "flagmega.codegen.triton.renderers.matmul.interleaved_projection_renderer",
-    "flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120",
-    "flagmega.abi.iq4_q8_contract",
-}
-
 
 def matches_module(name: str, prefix: str) -> bool:
     return name == prefix or name.startswith(prefix + ".")
@@ -74,8 +65,6 @@ _PHASE_3_4_REMOVED_EDGES = {
     ("passes", "codegen.triton"),
     ("passes", "targets"),
     ("passes", "artifacts"),
-    ("_module_relocations", "codegen.triton"),
-    ("_module_relocations", "stages"),
 }
 
 
@@ -100,7 +89,7 @@ def classify_module(module_name: str) -> tuple[str, str]:
     rel = module_name.removeprefix("flagmega.")
     parts = rel.split(".")
     top = parts[0]
-    if rel in {"errors", "_version", "_module_relocations"} or top == "io":
+    if rel in {"errors", "_version"} or top == "io":
         return "L0", top
     if top in {"ir", "pattern_match", "contracts"}:
         return "L1", top
@@ -229,8 +218,7 @@ def check_layers(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
                 if source.module not in _DYNAMIC_LOADERS:
                     message = f"Dynamic import outside a loader: {target or '<expression>'}"
                     yield source.finding(LAYER_DAG, edge.line, message)
-                if not target or (source.module == "flagmega._module_relocations"
-                                  and target in _RELOCATION_BOOTSTRAP_TARGETS):
+                if not target:
                     continue
             try:
                 rule = _rule_violation(source.module, target)

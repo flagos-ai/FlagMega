@@ -4,16 +4,28 @@
 from hashlib import sha256
 from pathlib import Path
 
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.abi.residency_contracts import (
     MLP_DOWN as _MLP_DOWN,
+)
+from flagmega.abi.residency_contracts import (
     MLP_DOWN_ALL_VARIANTS as _MLP_DOWN_ALL_VARIANTS,
+)
+from flagmega.abi.residency_contracts import (
     MLP_DOWN_MULTIROW as _MLP_DOWN_MULTIROW,
-    MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE,
-    MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW,
-    MLP_DOWN_VARIANTS as VARIANTS,
+)
+from flagmega.abi.residency_contracts import (
     MLP_DOWN_MULTIROW_VARIANTS as MULTIROW_VARIANTS,
 )
+from flagmega.abi.residency_contracts import (
+    MLP_DOWN_PREPARE as _MLP_DOWN_PREPARE,
+)
+from flagmega.abi.residency_contracts import (
+    MLP_DOWN_PREPARE_MULTIROW as _MLP_DOWN_PREPARE_MULTIROW,
+)
+from flagmega.abi.residency_contracts import (
+    MLP_DOWN_VARIANTS as VARIANTS,
+)
+from flagmega.codegen.triton.implementation import TritonImplementation
 
 DOWN = _MLP_DOWN
 ALL_VARIANTS = _MLP_DOWN_ALL_VARIANTS
@@ -231,8 +243,14 @@ def materialize(raw):
         # output to the declared dtype before any downstream residual op.
         pointers = [q, weight, y, y]
     source = Path(__file__).parents[4] / "runtime/triton_kernels/iq4_q8_mlp_down_kernels.py"
-    return {**old, "jit_module": "flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels",
-            "jit_entry": entry, "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
-            "pointers": pointers, "constexprs": constants, "grid": list(recipe(family, rows, **dimensions).grid_upper_bound),
-            "compile_options": {key: params[key] for key in old["compile_options"]},
-            "logical_static_shared_bytes": static_shared_bytes(family, rows)}
+    return {
+        **old,
+        "jit_module": "flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels",
+        "jit_entry": entry,
+        "jit_source_sha256": sha256(source.read_bytes()).hexdigest(),
+        "pointers": pointers,
+        "constexprs": constants,
+        "grid": list(recipe(family, rows, **dimensions).grid_upper_bound),
+        "compile_options": {key: params[key] for key in old["compile_options"]},
+        "logical_static_shared_bytes": static_shared_bytes(family, rows),
+    }

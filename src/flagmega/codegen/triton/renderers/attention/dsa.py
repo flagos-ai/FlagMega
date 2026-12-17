@@ -3,7 +3,10 @@
 """Dsa."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
@@ -16,8 +19,8 @@ from flagmega.codegen.triton.renderers.common import (
     _pointer,
     _scalar_expression,
     _static_shape,
-    _triton_dtype,
     _tensor_type,
+    _triton_dtype,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 from flagmega.errors import (
@@ -25,7 +28,6 @@ from flagmega.errors import (
     IRSchemaError,
 )
 from flagmega.ir import DistributedType
-from math import prod
 
 
 def _head_window_pointer(binding, window):
@@ -55,14 +57,16 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
     cache_dim = cache_shape[-1] * cache_lanes
     if query_dim != cache_dim:
         raise CodegenError("DSA paged attention query/cache scalar dimensions disagree.")
-    from flagmega.ir.ops.nn.attention.dsa_paged_attention import _validate_head_distribution
     from flagmega.ir.distributed_type import SBPSplit
+    from flagmega.ir.ops.nn.attention.dsa_paged_attention import _validate_head_distribution
     query_type, result_type = _tensor_type(query["abi"]), _tensor_type(result["abi"])
     try:
         _validate_head_distribution(query_type, _tensor_type(topk["abi"]), attrs)
     except IRSchemaError as error:
         raise CodegenError(str(error)) from error
-    head_sharded = isinstance(query_type, DistributedType) and isinstance(query_type.axis_policies[tuple(attrs['layout']).index('head')], SBPSplit)
+    head_sharded = isinstance(query_type, DistributedType) and isinstance(
+        query_type.axis_policies[tuple(attrs["layout"]).index("head")], SBPSplit
+    )
     if head_sharded:
         if tuple(attrs['layout']) != ('seq', 'head', 'dim'):
             raise CodegenError("DSA head-sharded decode requires the implemented seq/head/dim layout.")
@@ -91,30 +95,9 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
     if index_traversal == "compact" and schedule != "bf16_mma":
         raise CodegenError("DSA compact index_traversal requires the bf16_mma schedule.")
     if schedule == "bf16_mma":
-        if (attrs.get("probability_rounding") != "online_bf16"
-                or tuple(attrs["layout"]) != ("seq", "head", "dim")
-                or query["abi"]["scalar_dtype"] != "bfloat16"
-                or state[0]["abi"]["scalar_dtype"] != "bfloat16"
-                or result["abi"]["scalar_dtype"] != "bfloat16"
-                or len(query_shape) != 3 or query_shape[0] != 1
-                or cache_shape[-2] != 1 or query_dim <= 0
-                or query_dim > 512 or query_dim % 16
-                or float(attrs["scale"]) <= 0):
-            raise CodegenError("DSA bf16_mma requires online_bf16, seq/head/dim layout, one query token, one KV head, "
-                               "BF16 buffers and head_dim a positive multiple of 16 up to 512.")
-        for value in (query, topk, result):
-            logical, local = (_static_shape(value["abi"], key) for key in ('logical_shape', 'local_capacity_shape'))
-            permitted = (head_sharded and value is not topk and len(local) == 3
-                         and local[0] == logical[0] and local[2] == logical[2])
-            if logical != local and not permitted:
-                raise CodegenError("DSA bf16_mma requires complete local query/top-k/result domains.")
-            distributed = value["abi"].get("distributed_type")
-            if isinstance(distributed, Mapping) and (distributed.get("partial") is not None
-                    or not head_sharded and any(p.get("kind") == "split" for p in distributed.get("axis_policies", ()))):
-                raise CodegenError("DSA bf16_mma does not implement partial or split buffers.")
-        for value in (query, state[0], result):
-            if int(value["abi"]["scalar_storage_strides"][-1]) != int(value["abi"].get("scalar_lane_count", 1)):
-                raise CodegenError("DSA bf16_mma requires contiguous final scalar dimensions.")
+        _verify_dsa_bf16_mma_buffers(
+            attrs, query, state, result, query_shape, cache_shape, query_dim, topk, head_sharded
+        )
     split = {}
     if schedule == "gqa_split_kv":
         complete = all(_static_shape(value["abi"], "local_capacity_shape") ==
@@ -210,3 +193,33 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
         "writer_active": _canonical_writer_active(result["abi"]),
         **split,
     }
+
+
+def _verify_dsa_bf16_mma_buffers(attrs, query, state, result, query_shape, cache_shape, query_dim, topk, head_sharded):
+    if (attrs.get("probability_rounding") != "online_bf16"
+            or tuple(attrs["layout"]) != ("seq", "head", "dim")
+            or query["abi"]["scalar_dtype"] != "bfloat16"
+            or state[0]["abi"]["scalar_dtype"] != "bfloat16"
+            or result["abi"]["scalar_dtype"] != "bfloat16"
+            or len(query_shape) != 3 or query_shape[0] != 1
+            or cache_shape[-2] != 1 or query_dim <= 0
+            or query_dim > 512 or query_dim % 16
+            or float(attrs["scale"]) <= 0):
+        raise CodegenError("DSA bf16_mma requires online_bf16, seq/head/dim layout, one query token, one KV head, "
+                           "BF16 buffers and head_dim a positive multiple of 16 up to 512.")
+    for value in (query, topk, result):
+        logical, local = (_static_shape(value["abi"], key) for key in ('logical_shape', 'local_capacity_shape'))
+        permitted = (head_sharded and value is not topk and len(local) == 3
+                     and local[0] == logical[0] and local[2] == logical[2])
+        if logical != local and not permitted:
+            raise CodegenError("DSA bf16_mma requires complete local query/top-k/result domains.")
+        distributed = value["abi"].get("distributed_type")
+        if isinstance(distributed, Mapping) and (
+            distributed.get("partial") is not None
+            or not head_sharded
+            and any(p.get("kind") == "split" for p in distributed.get("axis_policies", ()))
+        ):
+            raise CodegenError("DSA bf16_mma does not implement partial or split buffers.")
+    for value in (query, state[0], result):
+        if int(value["abi"]["scalar_storage_strides"][-1]) != int(value["abi"].get("scalar_lane_count", 1)):
+            raise CodegenError("DSA bf16_mma requires contiguous final scalar dimensions.")

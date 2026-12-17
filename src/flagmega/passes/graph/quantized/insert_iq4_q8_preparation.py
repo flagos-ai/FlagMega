@@ -3,13 +3,15 @@
 """Insert dynamic Q8_1 preparation at the original activation boundary."""
 from collections import defaultdict
 from dataclasses import replace
-from flagmega.ir import VectorType
+
 from flagmega.errors import IRVerificationError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.rules.neutral._utility import make_node
-from flagmega.ir.iq4_q8_schema import ABI, INTERFACE, NUM, NUMERICAL_PROFILE, PLAN, SCHEMA
+from flagmega.ir import VectorType
 from flagmega.ir.block_formats import get_block_format_trait
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.iq4_q8_schema import ABI, INTERFACE, NUM, NUMERICAL_PROFILE, PLAN, SCHEMA
+from flagmega.rules.neutral._utility import make_node
+
 
 class InsertIQ4Q8Preparation:
     def __init__(self, *, share_same_source=False, projection_shapes=None, qualified_variant=None):
@@ -17,12 +19,12 @@ class InsertIQ4Q8Preparation:
         self.projection_shapes = projection_shapes
         self.qualified_variant = qualified_variant
 
-    def __call__(self,module):
-        if any(n.op == 'math.q8_1_prepare' for n in module.nodes):
-            raise IRVerificationError('Q8 insertion requires fresh pre-insertion IR.')
-        original=module.node_map
-        result=[]
-        origins=[]
+    def __call__(self, module):
+        if any(n.op == "math.q8_1_prepare" for n in module.nodes):
+            raise IRVerificationError("Q8 insertion requires fresh pre-insertion IR.")
+        original = module.node_map
+        result = []
+        origins = []
         tokens = module.metadata.get("tokens_per_call", 1)
         scopes = defaultdict(list)
         prepares = {}
@@ -31,9 +33,12 @@ class InsertIQ4Q8Preparation:
                 for member in function_nodes(module, function):
                     scopes[member.id].append(function.name)
         for node in module.nodes:
-            glu=node.op=='nn.matmul_glu' and node.attrs.get('gate_weight_encoding')=='IQ4_XS'
-            linear=node.op in ('math.block_scaled_matmul','nn.interleaved_projection') and node.attrs.get('weight_encoding')=='IQ4_XS'
-            encoding = node.attrs.get('gate_weight_encoding' if glu else 'weight_encoding')
+            glu = node.op == "nn.matmul_glu" and node.attrs.get("gate_weight_encoding") == "IQ4_XS"
+            linear = (
+                node.op in ("math.block_scaled_matmul", "nn.interleaved_projection")
+                and node.attrs.get("weight_encoding") == "IQ4_XS"
+            )
+            encoding = node.attrs.get("gate_weight_encoding" if glu else "weight_encoding")
             trait = get_block_format_trait(encoding)
             if not (glu or linear) or trait is None or not trait.supports_int8_dp4a:
                 result.append(node)
@@ -48,35 +53,23 @@ class InsertIQ4Q8Preparation:
                              for dtype in (tensor_of(field).dtype for field in node.type.fields)):
                 result.append(node)
                 continue
-            rows = t.shape[0].value if t.rank == 2 else None
-            if ((self.projection_shapes is not None or self.qualified_variant is not None)
-                    and (rows is None or not 1 <= rows <= 6 or rows != tokens or isinstance(t.dtype, VectorType))):
-                result.append(node)
+            match = self._verify_q8_projection_geometry(t, tokens, result, node, inter, glu, n, k)
+            if match is None:
                 continue
-            if self.projection_shapes is not None:
-                output = tensor_of(node.type.fields[0] if inter else node.type)
-                dtype = output.dtype.elem_type if isinstance(output.dtype, VectorType) else output.dtype
-                if (glu or dtype.value != "bfloat16" or not inter and n is not None and n >= 65536
-                        or not self.projection_shapes(n, k, 2 if inter else 0, rows=rows,
-                                                      head_dim=node.attrs.get("feature_shape", (0, 256))[1])):
-                    result.append(node)
-                    continue
-            if self.qualified_variant is not None:
-                family = "iq4_q8_glu" if glu else "iq4_q8_interleaved" if inter else "iq4_q8_projection"
-                output = node.type.fields[0] if inter else node.type
-                dtype = tensor_of(output).dtype
-                dtype = dtype.elem_type if isinstance(dtype, VectorType) else dtype
-                if (self.qualified_variant(family, k, n, dtype.value, rows=rows,
-                                           head_dim=node.attrs.get("feature_shape", (0, 256))[1]) is None
-                        or (glu and node.attrs.get("up_weight_encoding") != "IQ4_XS")):
-                    result.append(node)
-                    continue
-            if node.attrs.get('native_compute_profile','f32')!='f32' or node.attrs.get('activation_quantization','none')!='none':
+            rows, = match
+            if (
+                node.attrs.get("native_compute_profile", "f32") != "f32"
+                or node.attrs.get("activation_quantization", "none") != "none"
+            ):
                 # Existing quantized contracts own their activation boundary.
                 result.append(node)
                 continue
-            if glu and (node.attrs.get('up_weight_encoding')!='IQ4_XS' or node.attrs.get('gate_clamp_max') is not None or node.attrs.get('up_clamp') is not None):
-                raise IRVerificationError('Q8 GLU requires frozen IQ4 gate/up order and no clamp.',node_id=node.id)
+            if glu and (
+                node.attrs.get("up_weight_encoding") != "IQ4_XS"
+                or node.attrs.get("gate_clamp_max") is not None
+                or node.attrs.get("up_clamp") is not None
+            ):
+                raise IRVerificationError("Q8 GLU requires frozen IQ4 gate/up order and no clamp.", node_id=node.id)
             # The static token bucket may widen the activation rows; the feature
             # axis, the weight operands and every rounding contract stay frozen.
             if rows is None or rows != tokens or isinstance(t.dtype, VectorType):
@@ -109,25 +102,21 @@ class InsertIQ4Q8Preparation:
                    'weight_block_k':node.attrs['weight_block_k'],'output_data_type':dtype,'output_lanes':lanes,'logical_n':n}
             if inter:
                 attrs["feature_shape"] = node.attrs["feature_shape"]
-            inputs=(prep,*(original[i] for i in (node.inputs[1],node.inputs[3],node.inputs[2],node.inputs[4]))) if glu else (prep,*(original[i] for i in node.inputs[1:]))
-            op='nn.iq4_xs_q8_1_glu' if glu else 'nn.iq4_xs_q8_1_interleaved_projection' if inter else 'math.iq4_xs_q8_1_matmul'
-            new=make_node(op,node.id+'.q8' if inter else node.id,inputs,attrs,md)
+            inputs = (
+                (prep, *(original[i] for i in (node.inputs[1], node.inputs[3], node.inputs[2], node.inputs[4])))
+                if glu
+                else (prep, *(original[i] for i in node.inputs[1:]))
+            )
+            op = (
+                "nn.iq4_xs_q8_1_glu"
+                if glu
+                else "nn.iq4_xs_q8_1_interleaved_projection"
+                if inter
+                else "math.iq4_xs_q8_1_matmul"
+            )
+            new = make_node(op, node.id + ".q8" if inter else node.id, inputs, attrs, md)
             if inter:
-                # Preserve the original public result at insertion; full packing
-                # cancels these storage views against original field lane demands.
-                result.append(new)
-                fields=[]
-                for index in range(2):
-                    field=make_node('builtin.get_item',new.id+f'.field{index}',(new,),{'index':index},md)
-                    result.append(field)
-                    old=tensor_of(node.type.fields[index])
-                    if not isinstance(old.dtype,VectorType):
-                        field=make_node('tensors.unpack',field.id+'.scalar',(field,),{'axes':(2,)},md)
-                        result.append(field)
-                    elif old != tensor_of(new.type.fields[index]):
-                        raise IRVerificationError('Original Q field has unsupported lane contract.',node_id=node.id)
-                    fields.append(field)
-                new=make_node('builtin.tuple',node.id,tuple(fields),{},md)
+                new = _prepare_interleaved_q8_call(result, md, node, new)
             if new.type!=node.type:
                 raise IRVerificationError('Q8 rewrite changed original result type.',node_id=node.id)
             result.append(new)
@@ -138,6 +127,51 @@ class InsertIQ4Q8Preparation:
             {'schema':SCHEMA,'plan_hash':PLAN,'numerical_profile_hash':NUM,'origins':origins,
              'sharing':'same-source' if self.share_same_source else 'unshared',
              'launch_credit':len(origins)-len(prepares)}})
+
+    def _verify_q8_projection_geometry(self, t, tokens, result, node, inter, glu, n, k):
+        rows = t.shape[0].value if t.rank == 2 else None
+        if ((self.projection_shapes is not None or self.qualified_variant is not None)
+                and (rows is None or not 1 <= rows <= 6 or rows != tokens or isinstance(t.dtype, VectorType))):
+            result.append(node)
+            return
+        if self.projection_shapes is not None:
+            output = tensor_of(node.type.fields[0] if inter else node.type)
+            dtype = output.dtype.elem_type if isinstance(output.dtype, VectorType) else output.dtype
+            if (glu or dtype.value != "bfloat16" or not inter and n is not None and n >= 65536
+                    or not self.projection_shapes(n, k, 2 if inter else 0, rows=rows,
+                                                  head_dim=node.attrs.get("feature_shape", (0, 256))[1])):
+                result.append(node)
+                return
+        if self.qualified_variant is not None:
+            family = "iq4_q8_glu" if glu else "iq4_q8_interleaved" if inter else "iq4_q8_projection"
+            output = node.type.fields[0] if inter else node.type
+            dtype = tensor_of(output).dtype
+            dtype = dtype.elem_type if isinstance(dtype, VectorType) else dtype
+            if (self.qualified_variant(family, k, n, dtype.value, rows=rows,
+                                       head_dim=node.attrs.get("feature_shape", (0, 256))[1]) is None
+                    or (glu and node.attrs.get("up_weight_encoding") != "IQ4_XS")):
+                result.append(node)
+                return
+        return (rows,)
+
+
+def _prepare_interleaved_q8_call(result, md, node, new):
+    # Preserve the original public result at insertion; full packing
+    # cancels these storage views against original field lane demands.
+    result.append(new)
+    fields=[]
+    for index in range(2):
+        field=make_node('builtin.get_item',new.id+f'.field{index}',(new,),{'index':index},md)
+        result.append(field)
+        old=tensor_of(node.type.fields[index])
+        if not isinstance(old.dtype,VectorType):
+            field=make_node('tensors.unpack',field.id+'.scalar',(field,),{'axes':(2,)},md)
+            result.append(field)
+        elif old != tensor_of(new.type.fields[index]):
+            raise IRVerificationError('Original Q field has unsupported lane contract.',node_id=node.id)
+        fields.append(field)
+    new=make_node('builtin.tuple',node.id,tuple(fields),{},md)
+    return new
 
 def insert_iq4_q8_preparation(module, *, qualified_variant=None, projection_shapes=None):
     return InsertIQ4Q8Preparation(

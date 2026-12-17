@@ -3,10 +3,11 @@
 """Distribution candidates for matrix products and gated projections."""
 
 from __future__ import annotations
+
 from flagmega.ir import (
+    SBP,
     DistributedType,
     Placement,
-    SBP,
     SBPPartial,
     SBPSplit,
     TensorType,
@@ -23,17 +24,25 @@ from flagmega.ir.distributed_inference import (
 )
 from flagmega.ir.ops.math.matmul import SPLIT_K4_REDUCTION_ORDER
 from flagmega.ir.ops.tensors._k_major import parse_k_major_layout
+from flagmega.passes.auto_distributed._providers_core import (
+    _candidate_id as _candidate_id,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _cost_candidate as _cost_candidate,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _mesh_axis_combinations as _mesh_axis_combinations,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _replicated as _replicated,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _shard_count as _shard_count,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
-)
-from flagmega.passes.auto_distributed._providers_core import (
-    _candidate_id as _candidate_id,
-    _cost_candidate as _cost_candidate,
-    _mesh_axis_combinations as _mesh_axis_combinations,
-    _replicated as _replicated,
-    _shard_count as _shard_count,
 )
 
 
@@ -100,67 +109,22 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                 return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
 
         output_splits: list[tuple[tuple[int, ...], SBPSplit, SBPSplit]] = []
-        if not mesh_interleaved:
-            for hierarchy_axes in _mesh_axis_combinations(placement):
-                for output_policy in context.split_candidates(
-                    output,
-                    output.rank - 1,
-                    hierarchy_axes,
-                    purpose="output",
-                ):
-                    weight_n_policy = (
-                        scale_split_units(output_policy, output_n_lane, packed_n_lane)
-                        if scalar_packed or output_n_lane != 1
-                        else output_policy
-                    )
-                    if weight_n_policy is None:
-                        continue
-                    weight_policies = [SBP.broadcast() for _ in weight.shape]
-                    weight_policies[weight_n_axis] = weight_n_policy
-                    if not is_distributable(
-                        weight, tuple(weight_policies), placement
-                    ):
-                        continue
-                    output_splits.append(
-                        (hierarchy_axes, output_policy, weight_n_policy)
-                    )
-
-            for output_index, (
-                hierarchy_axes,
-                output_policy,
-                weight_n_policy,
-            ) in enumerate(output_splits):
-                output_inputs = list(original_inputs)
-                output_inputs[0] = broadcast_type(value, placement)
-                weight_policies = [SBP.broadcast() for _ in weight.shape]
-                weight_policies[weight_n_axis] = weight_n_policy
-                output_inputs[1] = DistributedType(
-                    weight, tuple(weight_policies), placement
-                )
-                for index in range(2, len(output_inputs)):
-                    output_inputs[index] = broadcast_ir_type(
-                        output_inputs[index], placement
-                    )
-                output_type = DistributedType(
-                    output,
-                    tuple(
-                        output_policy if axis == output.rank - 1 else SBP.broadcast()
-                        for axis in range(output.rank)
-                    ),
-                    placement,
-                )
-                values.append(DistributedCandidate(
-                    _candidate_id(
-                        node.id,
-                        f"variant_{output_index}.output_split",
-                        hierarchy_axes,
-                        placement,
-                    ),
-                    output_type,
-                    tuple(output_inputs),
-                    0,
-                    "matmul-output-sbp",
-                ))
+        _enumerate_local_matmul_candidates(
+            mesh_interleaved,
+            placement,
+            context,
+            output,
+            output_n_lane,
+            packed_n_lane,
+            scalar_packed,
+            weight,
+            weight_n_axis,
+            output_splits,
+            original_inputs,
+            value,
+            values,
+            node,
+        )
 
         if node.op == "math.vectorized_matmul":
             # Logical vectorized GEMM only exposes materialized output-N
@@ -199,169 +163,310 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
                     "matmul-mesh-interleaved-output-sbp",
                 ))
 
-        if (
-            node.op in {"math.matmul", "math.packed_dense_matmul"}
-            and not mesh_interleaved
-            and value.rank == 2
-            and output.rank == 2
-        ):
-            # nncase permits a packed/logical MatMul to consume disjoint mesh
-            # axes for output-N and reduction-K at the same time.  This is the
-            # regular 2-D tensor-parallel form: the output remains split on one
-            # hierarchy subset and partial-Sum on another.
-            reduction_splits: list[tuple[tuple[int, ...], SBPSplit, SBPSplit]] = []
-            for reduction_axes in _mesh_axis_combinations(placement):
-                for input_k_policy in context.split_candidates(
-                    value,
-                    value_k_axis,
-                    reduction_axes,
-                    purpose="reduction",
-                ):
-                    weight_k_policy = (
-                        scale_split_units(input_k_policy, 1, packed_k_lane)
-                        if node.op == "math.packed_dense_matmul"
-                        else input_k_policy
-                    )
-                    if weight_k_policy is None:
-                        continue
-                    reduction_splits.append(
-                        (reduction_axes, input_k_policy, weight_k_policy)
-                    )
-            for reduction_index, (
-                reduction_axes,
-                input_k_policy,
-                weight_k_policy,
-            ) in enumerate(reduction_splits):
-                for output_index, (
-                    output_axes,
-                    output_policy,
-                    weight_n_policy,
-                ) in enumerate(output_splits):
-                    if set(reduction_axes) & set(output_axes):
-                        continue
-                    hybrid_inputs = list(original_inputs)
-                    input_policies = [SBP.broadcast() for _ in value.shape]
-                    input_policies[value_k_axis] = input_k_policy
-                    hybrid_inputs[0] = DistributedType(
-                        value, tuple(input_policies), placement
-                    )
-                    weight_policies = [SBP.broadcast() for _ in weight.shape]
-                    weight_policies[weight_k_axis] = weight_k_policy
-                    weight_policies[weight_n_axis] = weight_n_policy
-                    hybrid_inputs[1] = DistributedType(
-                        weight, tuple(weight_policies), placement)
-                    for index in range(2, len(hybrid_inputs)):
-                        hybrid_inputs[index] = broadcast_ir_type(
-                            hybrid_inputs[index], placement)
-                    output_policies = [SBP.broadcast() for _ in output.shape]
-                    output_policies[output.rank - 1] = output_policy
-                    hybrid_output = DistributedType(
-                        output,
-                        tuple(output_policies),
-                        placement,
-                        partial=SBPPartial(reduction_axes),
-                    )
-                    values.append(DistributedCandidate(
-                        _candidate_id(
-                            node.id,
-                            (
-                                "output_"
-                                + str(output_index)
-                                + "_reduction_"
-                                + str(reduction_index)
-                            ),
-                            tuple((*reduction_axes, *output_axes)),
-                            placement,
-                        ),
-                        hybrid_output,
-                        tuple(hybrid_inputs),
-                        0,
-                        "matmul-output-K-sbp-partial",
-                    ))
-        if (
-            not mesh_interleaved
-            and value.rank == 2
-            and (weight.rank == 2 or scalar_packed)
-        ):
-            reduction_splits = []
-            for hierarchy_axes in _mesh_axis_combinations(placement):
-                for input_k_policy in context.split_candidates(
-                    value,
-                    value_k_axis,
-                    hierarchy_axes,
-                    purpose="reduction",
-                ):
-                    if (
-                        node.op in {
-                            "math.block_scaled_matmul",
-                            "math.packed_block_scaled_matmul",
-                        }
-                        and not _is_scale_group_aligned_reduction(
-                            node,
-                            value,
-                            value_k_axis,
-                            input_k_policy,
-                            placement,
-                        )
-                    ):
-                        continue
-                    weight_k_policy = scale_split_units(
-                        input_k_policy, 1, packed_k_lane
-                    )
-                    if weight_k_policy is None:
-                        continue
-                    weight_policies = [SBP.broadcast() for _ in weight.shape]
-                    weight_policies[weight_k_axis] = weight_k_policy
-                    if not is_distributable(
-                        weight, tuple(weight_policies), placement
-                    ):
-                        continue
-                    reduction_splits.append(
-                        (hierarchy_axes, input_k_policy, weight_k_policy)
-                    )
-            for reduction_index, (
-                hierarchy_axes,
-                input_k_policy,
-                weight_k_policy,
-            ) in enumerate(reduction_splits):
-                reduction_inputs = list(original_inputs)
-                input_policies = [SBP.broadcast() for _ in value.shape]
-                input_policies[value_k_axis] = input_k_policy
-                reduction_inputs[0] = DistributedType(
-                    value, tuple(input_policies), placement
-                )
-                weight_policies = [SBP.broadcast() for _ in weight.shape]
-                weight_policies[weight_k_axis] = weight_k_policy
-                reduction_inputs[1] = DistributedType(
-                    weight, tuple(weight_policies), placement
-                )
-                for index in range(2, len(reduction_inputs)):
-                    reduction_inputs[index] = broadcast_ir_type(
-                        reduction_inputs[index], placement)
-                partial = DistributedType(
-                    output,
-                    tuple(SBP.broadcast() for _ in output.shape),
-                    placement,
-                    partial=SBPPartial(hierarchy_axes),
-                )
-                values.append(DistributedCandidate(
-                    _candidate_id(
-                        node.id,
-                        f"variant_{reduction_index}.reduction_split",
-                        hierarchy_axes,
-                        placement,
-                    ),
-                    partial,
-                    tuple(reduction_inputs),
-                    0,
-                    "matmul-K-sbp-partial",
-                ))
+        _enumerate_split_matmul_candidates(
+            node,
+            mesh_interleaved,
+            value,
+            output,
+            placement,
+            context,
+            value_k_axis,
+            packed_k_lane,
+            output_splits,
+            original_inputs,
+            weight,
+            weight_k_axis,
+            weight_n_axis,
+            values,
+        )
+        _enumerate_partial_matmul_candidates(
+            mesh_interleaved,
+            value,
+            weight,
+            scalar_packed,
+            placement,
+            context,
+            value_k_axis,
+            node,
+            packed_k_lane,
+            weight_k_axis,
+            original_inputs,
+            output,
+            values,
+        )
         if node.attrs.get("reduction_order", "relaxed") in ("mma_k16", SPLIT_K4_REDUCTION_ORDER):
             # Independent M/N work preserves an ordered K accumulator;
             # independently completed K sums change its rounding order.
             values = [candidate for candidate in values
                       if candidate.input_types[0].axis_policies[value_k_axis] == SBP.broadcast()]
         return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
+
+
+def _enumerate_local_matmul_candidates(
+    mesh_interleaved,
+    placement,
+    context,
+    output,
+    output_n_lane,
+    packed_n_lane,
+    scalar_packed,
+    weight,
+    weight_n_axis,
+    output_splits,
+    original_inputs,
+    value,
+    values,
+    node,
+):
+    if not mesh_interleaved:
+        for hierarchy_axes in _mesh_axis_combinations(placement):
+            for output_policy in context.split_candidates(
+                output,
+                output.rank - 1,
+                hierarchy_axes,
+                purpose="output",
+            ):
+                weight_n_policy = (
+                    scale_split_units(output_policy, output_n_lane, packed_n_lane)
+                    if scalar_packed or output_n_lane != 1
+                    else output_policy
+                )
+                if weight_n_policy is None:
+                    continue
+                weight_policies = [SBP.broadcast() for _ in weight.shape]
+                weight_policies[weight_n_axis] = weight_n_policy
+                if not is_distributable(
+                    weight, tuple(weight_policies), placement
+                ):
+                    continue
+                output_splits.append(
+                    (hierarchy_axes, output_policy, weight_n_policy)
+                )
+
+        for output_index, (
+            hierarchy_axes,
+            output_policy,
+            weight_n_policy,
+        ) in enumerate(output_splits):
+            output_inputs = list(original_inputs)
+            output_inputs[0] = broadcast_type(value, placement)
+            weight_policies = [SBP.broadcast() for _ in weight.shape]
+            weight_policies[weight_n_axis] = weight_n_policy
+            output_inputs[1] = DistributedType(
+                weight, tuple(weight_policies), placement
+            )
+            for index in range(2, len(output_inputs)):
+                output_inputs[index] = broadcast_ir_type(
+                    output_inputs[index], placement
+                )
+            output_type = DistributedType(
+                output,
+                tuple(
+                    output_policy if axis == output.rank - 1 else SBP.broadcast()
+                    for axis in range(output.rank)
+                ),
+                placement,
+            )
+            values.append(DistributedCandidate(
+                _candidate_id(
+                    node.id,
+                    f"variant_{output_index}.output_split",
+                    hierarchy_axes,
+                    placement,
+                ),
+                output_type,
+                tuple(output_inputs),
+                0,
+                "matmul-output-sbp",
+            ))
+
+
+def _enumerate_split_matmul_candidates(
+    node,
+    mesh_interleaved,
+    value,
+    output,
+    placement,
+    context,
+    value_k_axis,
+    packed_k_lane,
+    output_splits,
+    original_inputs,
+    weight,
+    weight_k_axis,
+    weight_n_axis,
+    values,
+):
+    if (
+        node.op in {"math.matmul", "math.packed_dense_matmul"}
+        and not mesh_interleaved
+        and value.rank == 2
+        and output.rank == 2
+    ):
+        # nncase permits a packed/logical MatMul to consume disjoint mesh
+        # axes for output-N and reduction-K at the same time.  This is the
+        # regular 2-D tensor-parallel form: the output remains split on one
+        # hierarchy subset and partial-Sum on another.
+        reduction_splits: list[tuple[tuple[int, ...], SBPSplit, SBPSplit]] = []
+        for reduction_axes in _mesh_axis_combinations(placement):
+            for input_k_policy in context.split_candidates(
+                value,
+                value_k_axis,
+                reduction_axes,
+                purpose="reduction",
+            ):
+                weight_k_policy = (
+                    scale_split_units(input_k_policy, 1, packed_k_lane)
+                    if node.op == "math.packed_dense_matmul"
+                    else input_k_policy
+                )
+                if weight_k_policy is None:
+                    continue
+                reduction_splits.append(
+                    (reduction_axes, input_k_policy, weight_k_policy)
+                )
+        for reduction_index, (
+            reduction_axes,
+            input_k_policy,
+            weight_k_policy,
+        ) in enumerate(reduction_splits):
+            for output_index, (
+                output_axes,
+                output_policy,
+                weight_n_policy,
+            ) in enumerate(output_splits):
+                if set(reduction_axes) & set(output_axes):
+                    continue
+                hybrid_inputs = list(original_inputs)
+                input_policies = [SBP.broadcast() for _ in value.shape]
+                input_policies[value_k_axis] = input_k_policy
+                hybrid_inputs[0] = DistributedType(
+                    value, tuple(input_policies), placement
+                )
+                weight_policies = [SBP.broadcast() for _ in weight.shape]
+                weight_policies[weight_k_axis] = weight_k_policy
+                weight_policies[weight_n_axis] = weight_n_policy
+                hybrid_inputs[1] = DistributedType(
+                    weight, tuple(weight_policies), placement)
+                for index in range(2, len(hybrid_inputs)):
+                    hybrid_inputs[index] = broadcast_ir_type(
+                        hybrid_inputs[index], placement)
+                output_policies = [SBP.broadcast() for _ in output.shape]
+                output_policies[output.rank - 1] = output_policy
+                hybrid_output = DistributedType(
+                    output,
+                    tuple(output_policies),
+                    placement,
+                    partial=SBPPartial(reduction_axes),
+                )
+                values.append(DistributedCandidate(
+                    _candidate_id(
+                        node.id,
+                        (
+                            "output_"
+                            + str(output_index)
+                            + "_reduction_"
+                            + str(reduction_index)
+                        ),
+                        tuple((*reduction_axes, *output_axes)),
+                        placement,
+                    ),
+                    hybrid_output,
+                    tuple(hybrid_inputs),
+                    0,
+                    "matmul-output-K-sbp-partial",
+                ))
+
+
+def _enumerate_partial_matmul_candidates(
+    mesh_interleaved,
+    value,
+    weight,
+    scalar_packed,
+    placement,
+    context,
+    value_k_axis,
+    node,
+    packed_k_lane,
+    weight_k_axis,
+    original_inputs,
+    output,
+    values,
+):
+    if not mesh_interleaved and value.rank == 2 and (weight.rank == 2 or scalar_packed):
+        reduction_splits = []
+        for hierarchy_axes in _mesh_axis_combinations(placement):
+            for input_k_policy in context.split_candidates(
+                value,
+                value_k_axis,
+                hierarchy_axes,
+                purpose="reduction",
+            ):
+                if (
+                    node.op in {
+                        "math.block_scaled_matmul",
+                        "math.packed_block_scaled_matmul",
+                    }
+                    and not _is_scale_group_aligned_reduction(
+                        node,
+                        value,
+                        value_k_axis,
+                        input_k_policy,
+                        placement,
+                    )
+                ):
+                    continue
+                weight_k_policy = scale_split_units(
+                    input_k_policy, 1, packed_k_lane
+                )
+                if weight_k_policy is None:
+                    continue
+                weight_policies = [SBP.broadcast() for _ in weight.shape]
+                weight_policies[weight_k_axis] = weight_k_policy
+                if not is_distributable(
+                    weight, tuple(weight_policies), placement
+                ):
+                    continue
+                reduction_splits.append(
+                    (hierarchy_axes, input_k_policy, weight_k_policy)
+                )
+        for reduction_index, (
+            hierarchy_axes,
+            input_k_policy,
+            weight_k_policy,
+        ) in enumerate(reduction_splits):
+            reduction_inputs = list(original_inputs)
+            input_policies = [SBP.broadcast() for _ in value.shape]
+            input_policies[value_k_axis] = input_k_policy
+            reduction_inputs[0] = DistributedType(
+                value, tuple(input_policies), placement
+            )
+            weight_policies = [SBP.broadcast() for _ in weight.shape]
+            weight_policies[weight_k_axis] = weight_k_policy
+            reduction_inputs[1] = DistributedType(
+                weight, tuple(weight_policies), placement
+            )
+            for index in range(2, len(reduction_inputs)):
+                reduction_inputs[index] = broadcast_ir_type(
+                    reduction_inputs[index], placement)
+            partial = DistributedType(
+                output,
+                tuple(SBP.broadcast() for _ in output.shape),
+                placement,
+                partial=SBPPartial(hierarchy_axes),
+            )
+            values.append(DistributedCandidate(
+                _candidate_id(
+                    node.id,
+                    f"variant_{reduction_index}.reduction_split",
+                    hierarchy_axes,
+                    placement,
+                ),
+                partial,
+                tuple(reduction_inputs),
+                0,
+                "matmul-K-sbp-partial",
+            ))
 
 
 def _is_scale_group_aligned_reduction(

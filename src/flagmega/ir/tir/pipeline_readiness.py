@@ -4,24 +4,24 @@
 
 from __future__ import annotations
 
-from flagmega.ir.tir.pipeline_drain import PipelineDrain
 from dataclasses import dataclass
+from itertools import pairwise
 
-from flagmega.errors import IRVerificationError
-from flagmega.ir.model import IRModule
+from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.bufferization.access_analysis import transfer_source_dependencies
 from flagmega.ir.bufferization.barrier_coverage import BarrierCoverage
 from flagmega.ir.bufferization.plan import BufferPlan
+from flagmega.ir.model import IRModule
 from flagmega.ir.tir.barrier import Barrier, synchronization_scope_name
 from flagmega.ir.tir.execution_function import ExecutionFunction
 from flagmega.ir.tir.for_loop import For
 from flagmega.ir.tir.kernel_invoke import KernelInvoke
+from flagmega.ir.tir.pipeline_drain import PipelineDrain
 from flagmega.ir.tir.pipeline_handoff import PipelineHandoff
 from flagmega.ir.tir.prim_function_call import PrimFunctionCall
 from flagmega.ir.tir.sequential import Sequential
 from flagmega.ir.tir.visitor import iter_tir_children
 
-from flagmega.errors import IRSchemaError
 from .base import TIRNode, tir_node
 
 
@@ -134,9 +134,8 @@ def _publication_barrier_indices(order, start, end, requirement):
 
 
 def _region(function):
-    from flagmega.ir.tir.producer_consumer_region import ProducerConsumerRegion
-
     from flagmega.ir.tir.pipeline_stage import PipelineStage
+    from flagmega.ir.tir.producer_consumer_region import ProducerConsumerRegion
 
     fields = function.body.fields
     if len(fields) != 1 or not isinstance(fields[0], ProducerConsumerRegion):
@@ -328,7 +327,7 @@ def _verify_arena_readiness(module, region, stage, binding):
     if tail_index == 0 or consumer[tail_index - 1] != fence or exit_region.produce_body.fields[-1] != fence:
         raise IRVerificationError("Imported arena readiness lacks the predecessor's tail fence.")
     parent_producer = region.produce_body.fields
-    if not any(left == predecessor and right == stage for left, right in zip(parent_producer, parent_producer[1:])):
+    if not any(left == predecessor and right == stage for left, right in pairwise(parent_producer)):
         raise IRVerificationError("Imported arena readiness requires adjacent caller producer stages.")
 
 

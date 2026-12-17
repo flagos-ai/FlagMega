@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import prod
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-
 
 EXPERT_BANK_SCHEMA = "flagmega.expert-bank/v1"
 I64_MAX = (1 << 63) - 1

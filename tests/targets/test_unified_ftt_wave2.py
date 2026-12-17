@@ -6,23 +6,19 @@ from tests.compiler_host import compiler_for_target
 from dataclasses import replace
 
 from flagmega import ir as fm
+from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
 from flagmega.compiler import Compiler
 from flagmega.passes.auto_distributed.fusion_cost import candidate_fusions
 from flagmega.passes.auto_distributed.packed_matmul_provider import PackedMatMulCandidateProvider
 from flagmega.passes.pipeline import PipelinePass, PipelinePassRegistry
-from flagmega.rules.ftt.decompose_paged_attention import decompose_paged_attention_rule
-from flagmega.rules.ftt.fuse_gather_reduce_add_norm_apply import fuse_gather_reduce_add_norm_apply_rule
-from flagmega.rules.ftt.fuse_gather_reduce_norm_apply import fuse_gather_reduce_norm_apply_rule
-from flagmega.rules.ftt.packing import FttPackingPolicy
-from flagmega.rules.ftt.vectorize import (
-    VectorizeNormApply,
-    VectorizeNormStats,
-    VectorizeQKVRoPEWithCache,
-    VectorizeRMSNorm,
-)
-from flagmega.rules.ftt.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
-from flagmega.rules.ftt.vectorize.propagation.embedding import embedding_producer_rule
+from flagmega.dialects.ftt.rules.decompose_paged_attention import decompose_paged_attention_rule
+from flagmega.dialects.ftt.rules.fuse_gather_reduce_add_norm_apply import fuse_gather_reduce_add_norm_apply_rule
+from flagmega.dialects.ftt.rules.fuse_gather_reduce_norm_apply import fuse_gather_reduce_norm_apply_rule
+from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.vectorize import VectorizeNormApply, VectorizeNormStats, VectorizeQKVRoPEWithCache, VectorizeRMSNorm
+from flagmega.dialects.ftt.rules.vectorize.propagation.block_scaled_matmul import block_scaled_matmul_producer_rule
+from flagmega.dialects.ftt.rules.vectorize.propagation.embedding import embedding_producer_rule
 from flagmega.rules.neutral._utility import make_node
 from flagmega.targets import FttTarget, NvidiaSm120Target, PyFttTarget
 from tests.passes.auto_distributed.test_projection_epilogue_cost import projection_search
@@ -44,7 +40,7 @@ def test_nvidia_sm120_target_inherits_pyftt_and_preserves_iq4_and_launch_geometr
         **module.metadata, "scope": "text-decoder", "mode": "decode-1",
         "model_type": "qwen3_5", "hidden_size": 5120, "tokens_per_call": 1,
     })
-    target = NvidiaSm120Target().with_placement(fm.Placement((1,), "x", "b")).for_module(module)
+    target = NvidiaSm120Target().with_placement(fm.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(module))
     assert target.ordinary_decode
     assert target.enable_iq4_q8_preparation is True
     registry = PipelinePassRegistry()

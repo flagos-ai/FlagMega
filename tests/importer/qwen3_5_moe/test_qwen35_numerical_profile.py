@@ -235,8 +235,8 @@ def test_wide_residual_and_moe_additions_follow_independent_arithmetic():
     torch = pytest.importorskip("torch")
     from flagmega.evaluator import CheckpointWeightResolver, TorchEvaluator
     from flagmega.importer import Qwen35MoeImporter
-    from flagmega.ir.ops.nn.recurrent._gdn_state import create_gdn_state
-    from flagmega.ir.ops.nn.attention._paged_attention_state import create_paged_attention_state
+    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states.paged_attention import create_paged_attention_state
     source = checkpoint(with_values=True)
     importer = Qwen35MoeImporter(source)
     module = apply_numerical_profile(importer.import_module(), VLLM_AE10_INDUCTOR_LEVEL3)

@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-from flagmega.errors import IRSchemaError
 import re
 
+from flagmega.errors import IRSchemaError
 
 K_MAJOR_N_LANE = 8
 K_MAJOR_K_LANE = 16

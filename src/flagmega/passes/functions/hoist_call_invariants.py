@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega.ir import IRModule, Node, PointerType, TensorType, TupleType
+
 from .graph import callee_first_functions, function_nodes
 
 

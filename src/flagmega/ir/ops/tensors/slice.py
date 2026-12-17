@@ -6,8 +6,15 @@ import builtins
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
 
 
@@ -49,7 +56,7 @@ class Slice(OpDefinition):
         if len(set(axes)) != len(axes) or any(not 0 <= axis < tensor.rank for axis in axes):
             raise IRSchemaError("Slice axes must be distinct and within the tensor rank.")
         result = []
-        for axis, start, end, step in zip(axes, attrs["starts"], attrs["ends"], attrs["steps"]):
+        for axis, start, end, step in zip(axes, attrs["starts"], attrs["ends"], attrs["steps"], strict=True):
             extent = tensor.shape[axis]
             if not extent.is_fixed:
                 if start in (None, 0) and end is None and step == 1:
@@ -85,7 +92,7 @@ class Slice(OpDefinition):
         cls.ranges(tensor, node.attrs)
         slices = [builtins.slice(None)] * value.ndim
         for axis, start, end, step in zip(node.attrs["axes"], node.attrs["starts"], node.attrs["ends"],
-                                          node.attrs["steps"]):
+                                          node.attrs["steps"], strict=True):
             slices[axis % tensor.rank] = builtins.slice(start, end, step)
         return context.as_contiguous(value[tuple(slices)])
 

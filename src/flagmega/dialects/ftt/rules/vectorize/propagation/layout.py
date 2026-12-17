@@ -6,6 +6,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from flagmega.dialects.ftt.rules.vectorize.utility import (
+    propagation_helper_metadata,
+    propagation_result_metadata,
+)
 from flagmega.ir import (
     IRModule,
     Node,
@@ -16,10 +20,6 @@ from flagmega.ir import (
 )
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.dialects.ftt.rules.vectorize.utility import (
-    propagation_helper_metadata,
-    propagation_result_metadata,
-)
 
 
 def _pack_axes(node: Node, rank: int) -> tuple[int, ...]:
@@ -138,7 +138,7 @@ def _scaled_shape(
     lanes: tuple[int, ...],
 ) -> tuple[int, ...] | None:
     result = list(values)
-    for axis, lane in zip(axes, lanes):
+    for axis, lane in zip(axes, lanes, strict=True):
         if result[axis] % lane:
             return None
         result[axis] //= lane
@@ -155,7 +155,7 @@ def _pack_shape_op_matches(node: Node, module: IRModule, op: str, attr: str) -> 
     source_type = module.node_map[transform.inputs[0]].type
     if not isinstance(source_type, TensorType) or any(
             try_div_exactly(source_type.shape[axis], lane) is None
-            for axis, lane in zip(axes, tuple(int(value) for value in node.attrs["lanes"]))):
+            for axis, lane in zip(axes, tuple(int(value) for value in node.attrs["lanes"]), strict=True)):
         return False
     values = tuple(int(value) for value in transform.attrs[attr])
     return _scaled_shape(values, axes, tuple(int(value) for value in node.attrs["lanes"])) is not None

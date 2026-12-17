@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.tir.base import TIRNode, tir_node

@@ -21,10 +21,10 @@ from flagmega.ir.model import (
     TupleType,
     tensor_type,
 )
-from flagmega.ir.types import DType, DataType, VectorType
 from flagmega.ir.paged_attention_layout import (
     vector_lane_count as vector_lane_count,
 )
+from flagmega.ir.types import DataType, DType, VectorType
 
 
 def create_partial_state_type(
@@ -179,7 +179,7 @@ def can_combine_to(
     output_hierarchy = hierarchy_axis_policies(output_type.axis_policies, output_type.placement.rank)
     if input_hierarchy is None or output_hierarchy is None:
         return False
-    for axis, (source, target) in enumerate(zip(input_hierarchy, output_hierarchy)):
+    for axis, (source, target) in enumerate(zip(input_hierarchy, output_hierarchy, strict=True)):
         if axis == split_hierarchy_axis:
             if source is not None:
                 return False

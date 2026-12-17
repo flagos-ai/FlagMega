@@ -3,17 +3,21 @@
 """Distribution candidates for replicated and binary operations."""
 
 from __future__ import annotations
+
 from dataclasses import replace
+
+from flagmega.passes.auto_distributed._providers_core import (
+    _cost_candidate as _cost_candidate,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _replicated as _replicated,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
 )
 from flagmega.passes.auto_distributed.inference_providers import TypeInferenceCandidateProvider
-from flagmega.passes.auto_distributed._providers_core import (
-    _cost_candidate as _cost_candidate,
-    _replicated as _replicated,
-)
 
 
 class BroadcastCandidateProvider(DistributedCandidateProviderBase):

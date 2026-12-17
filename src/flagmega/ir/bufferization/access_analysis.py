@@ -5,14 +5,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from flagmega.errors import IRVerificationError
-from flagmega.ir.memory_effect import expand_memory_effect
 
+from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemorySharingScope
+from flagmega.ir.bufferization.call_accesses import CallAccessResolver, physical_identity
 from flagmega.ir.distributed_storage import DistributedBufferStorageKind
 from flagmega.ir.distributed_type import (
-    ContiguousSplit,
     SBP,
+    ContiguousSplit,
     SBPSplit,
     exclusive_transition_axes,
 )
@@ -23,6 +23,7 @@ from flagmega.ir.memory_effect import (
     MemoryAccessScope,
     MemoryEffect,
     MemoryOwnerAccess,
+    expand_memory_effect,
 )
 from flagmega.ir.model import DistributedType, IRModule, RefType, TupleType, logical_type
 from flagmega.ir.tir.execution_kind import (
@@ -30,7 +31,6 @@ from flagmega.ir.tir.execution_kind import (
     kernel_execution_kind_for_call,
 )
 from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-from flagmega.ir.bufferization.call_accesses import CallAccessResolver, physical_identity
 
 
 @dataclass(frozen=True)
@@ -146,9 +146,15 @@ def _node_accesses(module, plan, function_name, node, bindings):
                 MemoryAccessScope.INFERRED if previous is None else previous.effect.scope,
             ),
             effect.kind if previous is None or effect.kind == previous.effect.kind else "direct",
-            effect.access_domain if previous is None or effect.access_domain == previous.effect.access_domain else MemoryAccessDomain(),
-            effect.access_partition if previous is None or effect.access_partition == previous.effect.access_partition else {},
-            effect.owner_access if previous is None or effect.owner_access == previous.effect.owner_access else MemoryOwnerAccess.PARTIAL_GROUP,
+            effect.access_domain
+            if previous is None or effect.access_domain == previous.effect.access_domain
+            else MemoryAccessDomain(),
+            effect.access_partition
+            if previous is None or effect.access_partition == previous.effect.access_partition
+            else {},
+            effect.owner_access
+            if previous is None or effect.owner_access == previous.effect.owner_access
+            else MemoryOwnerAccess.PARTIAL_GROUP,
         )
         owner_type = descriptor.distributed_type
         if (input_access and mode & MemoryAccessMode.READ
@@ -159,7 +165,7 @@ def _node_accesses(module, plan, function_name, node, bindings):
             # readers executing for non-E outputs also include other blocks.
             exclusive = owner_type.exclusive
             owners = exclusive.owner_coordinates or (0,) * len(exclusive.axes)
-            retained = tuple((axis, owner) for axis, owner in zip(exclusive.axes, owners)
+            retained = tuple((axis, owner) for axis, owner in zip(exclusive.axes, owners, strict=True)
                              if not owner_type.placement.is_physical_block_axis(axis))
             owner_type = replace(owner_type, exclusive=(
                 SBP.exclusive(tuple(axis for axis, _ in retained), tuple(owner for _, owner in retained))
@@ -530,26 +536,7 @@ def _infer_raw_axis_group(
         return None
     producer_assignments, producer_orders = producer_split
     consumer_assignments, consumer_orders = consumer_split
-    for tensor_axis in range(max(len(producer.axis_policies), len(consumer.axis_policies))):
-        producer_order = producer_orders.get(tensor_axis, ())
-        consumer_order = consumer_orders.get(tensor_axis, ())
-        common = tuple(axis for axis in producer_order if axis in consumer_order)
-        if common != tuple(axis for axis in consumer_order if axis in producer_order):
-            return None
-        removes_axis = any(axis not in consumer_order for axis in producer_order)
-        if removes_axis and (
-            len(consumer_order) > len(producer_order)
-            or producer_order[:len(consumer_order)] != consumer_order
-        ):
-            return None
-        if removes_axis and consumer_order and not _is_prefix_coarsening(
-            producer.axis_policies[tensor_axis],
-            consumer.axis_policies[tensor_axis],
-            producer,
-            consumer,
-            tensor_axis,
-        ):
-            return None
+    _collect_axis_assignments(producer, consumer, producer_orders, consumer_orders)
     required: list[int] = []
     for access, distributed in ((previous, producer), (current, consumer)):
         if (
@@ -579,17 +566,7 @@ def _infer_raw_axis_group(
                 for axis in _block_axes(producer.placement)
                 if axis not in assignments
             )
-    for axis in sorted(set(producer_assignments) | set(consumer_assignments)):
-        producer_tensor_axis = producer_assignments.get(axis)
-        consumer_tensor_axis = consumer_assignments.get(axis)
-        if (
-            producer_tensor_axis is not None
-            and consumer_tensor_axis is not None
-            and producer_tensor_axis != consumer_tensor_axis
-        ):
-            return None
-        if producer_tensor_axis is not None and consumer_tensor_axis is None:
-            required.append(axis)
+    _reconcile_axis_assignments(producer_assignments, consumer_assignments, required)
     for tensor_axis in range(min(len(producer.axis_policies), len(consumer.axis_policies))):
         producer_order = producer_orders.get(tensor_axis, ())
         consumer_order = consumer_orders.get(tensor_axis, ())
@@ -610,6 +587,43 @@ def _infer_raw_axis_group(
     if any(axis not in block_axes for axis in axes):
         return None
     return axes
+
+
+def _collect_axis_assignments(producer, consumer, producer_orders, consumer_orders):
+    for tensor_axis in range(max(len(producer.axis_policies), len(consumer.axis_policies))):
+        producer_order = producer_orders.get(tensor_axis, ())
+        consumer_order = consumer_orders.get(tensor_axis, ())
+        common = tuple(axis for axis in producer_order if axis in consumer_order)
+        if common != tuple(axis for axis in consumer_order if axis in producer_order):
+            return None
+        removes_axis = any(axis not in consumer_order for axis in producer_order)
+        if removes_axis and (
+            len(consumer_order) > len(producer_order)
+            or producer_order[:len(consumer_order)] != consumer_order
+        ):
+            return None
+        if removes_axis and consumer_order and not _is_prefix_coarsening(
+            producer.axis_policies[tensor_axis],
+            consumer.axis_policies[tensor_axis],
+            producer,
+            consumer,
+            tensor_axis,
+        ):
+            return None
+
+
+def _reconcile_axis_assignments(producer_assignments, consumer_assignments, required):
+    for axis in sorted(set(producer_assignments) | set(consumer_assignments)):
+        producer_tensor_axis = producer_assignments.get(axis)
+        consumer_tensor_axis = consumer_assignments.get(axis)
+        if (
+            producer_tensor_axis is not None
+            and consumer_tensor_axis is not None
+            and producer_tensor_axis != consumer_tensor_axis
+        ):
+            return None
+        if producer_tensor_axis is not None and consumer_tensor_axis is None:
+            required.append(axis)
 
 
 def _split_assignments(distributed_type: DistributedType):
@@ -817,7 +831,7 @@ def _consumer_preserves_exclusive_blocks(source_type, result_type) -> bool:
         return True
     exclusive = source_type.exclusive
     owners = exclusive.owner_coordinates or (0,) * len(exclusive.axes)
-    required = {axis: owner for axis, owner in zip(exclusive.axes, owners)
+    required = {axis: owner for axis, owner in zip(exclusive.axes, owners, strict=True)
                 if source_type.placement.is_physical_block_axis(axis)}
     if not required:
         return True
@@ -831,5 +845,5 @@ def _consumer_preserves_exclusive_blocks(source_type, result_type) -> bool:
         return False
     result_exclusive = result_type.exclusive
     result_owners = result_exclusive.owner_coordinates or (0,) * len(result_exclusive.axes)
-    retained = dict(zip(result_exclusive.axes, result_owners))
+    retained = dict(zip(result_exclusive.axes, result_owners, strict=True))
     return all(retained.get(axis) == owner for axis, owner in required.items())

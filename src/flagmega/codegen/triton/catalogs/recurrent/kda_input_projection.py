@@ -5,11 +5,11 @@
 from dataclasses import replace
 
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
 from flagmega.ir import tensor_type
 from flagmega.ir.tir.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
 from flagmega.ir.tir.transfer_pipeline_channel import TIRTransferPipelineChannel
 from flagmega.ir.tir.transfer_pipeline_contract import TIRTransferPipelineContract
-from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
 
 
 def kda_input_projection_implementations():
@@ -66,5 +66,7 @@ class KdaInputProjectionCandidateProvider:
                            if implementation.variant not in {"wgmma", "wgmma_local"} or reduction % 512 == 0)
         if not candidates:
             return None
-        preferred = context.choose_default("kda_input_projection", candidates, node=node, portable_fallback=candidates[0].id)
+        preferred = context.choose_default(
+            "kda_input_projection", candidates, node=node, portable_fallback=candidates[0].id
+        )
         return TritonCandidateProposal(candidates, preferred)

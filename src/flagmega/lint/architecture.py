@@ -93,7 +93,6 @@ def _check_pure_source(source: PythonSource) -> Iterator[Finding]:
     check_evaluate = in_ops and "evaluate" in source.text
     check_literals = (
         source.path.parts[0] in {"ir", "contracts", "pattern_match"}
-        and source.path != Path("ir/_legacy_launch_recipes.py")
     )
     if not (check_literals or check_branches or check_evaluate):
         return
@@ -159,10 +158,9 @@ def check_plugins(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
                     for member in node.body:
                         if _declares_member(member, "triton_implementation_model"):
                             yield source.finding(PLUGIN_ISOLATION, member.lineno, "Target must be backend-neutral")
-        if source.module == "flagmega.compiler":
-            for node in ast.walk(source.tree):
-                if isinstance(node, ast.Call) and _legacy_target_call(node):
-                    yield source.finding(PLUGIN_ISOLATION, node.lineno, "Use the target build context")
+        for node in ast.walk(source.tree):
+            if isinstance(node, ast.Call) and _legacy_target_call(source.module, node):
+                yield source.finding(PLUGIN_ISOLATION, node.lineno, "Use the target build context")
 
 
 def _declares_member(node: ast.stmt, name: str) -> bool:
@@ -173,8 +171,10 @@ def _declares_member(node: ast.stmt, name: str) -> bool:
     return isinstance(node, ast.Assign) and any(name_of(target) == name for target in node.targets)
 
 
-def _legacy_target_call(node: ast.Call) -> bool:
-    return name_of(node.func) == "for_module" or (
+def _legacy_target_call(module: str, node: ast.Call) -> bool:
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "for_module":
+        return True
+    return module == "flagmega.compiler" and (
         name_of(node.func) in {"copy", "deepcopy"}
         and any(
             name_of(value) == "get_target" or isinstance(value, ast.Call) and name_of(value.func) == "get_target"

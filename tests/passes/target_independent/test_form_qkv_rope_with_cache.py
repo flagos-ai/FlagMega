@@ -8,8 +8,7 @@ import pytest
 from flagmega import ir as fm
 from flagmega.passes.graph.attention.form_qkv_rope_with_cache import (
     form_qkv_rope_with_cache, )
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionStateConfig, )
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 
 
 class QKVRoPERegion(fm.Module):

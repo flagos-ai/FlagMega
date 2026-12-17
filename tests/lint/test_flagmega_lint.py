@@ -77,6 +77,11 @@ def test_jinja_accepts_a_symlinked_source_root(tmp_path):
          "arch/runtime-isolation", "flagmega.targets.ftt"),
         ("ir/probe.py", 'from importlib import import_module\nimport_module(f"flagmega.{name}")',
          "arch/layer-dag", "Dynamic import"),
+        ("targets/probe.py", "target.for_module(module)", "arch/plugin-isolation", "target build context"),
+        ("runtime/probe.py", "import sys as system\nsystem.meta_path.insert(0, finder)",
+         "arch/module-hygiene", "Do not mutate sys.meta_path"),
+        ("probe.py", "import sys\nsys.meta_path[:] = []", "arch/module-hygiene", "Do not mutate sys.meta_path"),
+        ("_module_relocations.py", "", "arch/module-hygiene", "Module relocation hooks are forbidden"),
         ("abi/probe.py", "import triton.language", "arch/layer-dag", "abi-triton-dependency"),
         ("ir/probe.py", 'VARIANTS = {"initial": ("sm90",)}', "arch/core-purity", "sm90"),
         ("contracts/probe.py", "class Example:\n    sm90_catalog: str",
@@ -91,19 +96,23 @@ def test_architecture_imports_and_declarations(tmp_path, path, source, rule, mes
     assert any(message in finding["message"] for finding in result["findings"])
 
 
-def test_style_baseline_handles_line_bounds_and_message_changes(tmp_path, monkeypatch):
-    from hashlib import sha256
-
+def test_style_checks_unchanged_files_outside_former_strict_directories(tmp_path):
     from flagmega.lint import style
-    from flagmega.lint.sources import Finding
 
-    (tmp_path / "probe.py").write_text("bad_code\n")
-    (tmp_path / "legacy_style.json").write_text(json.dumps({
-        "probe.py": [sha256(b"E501\nbad_code").hexdigest()[:20]],
-    }))
-    monkeypatch.setattr(style, "__file__", str(tmp_path / "style.py"))
-    findings = [Finding(style.STYLE, "probe.py", line, "E501 Updated message") for line in (0, 1, 99999)]
-    assert list(style._new_style_findings(tmp_path, iter(findings))) == [findings[0], findings[2]]
+    path = Path("src/flagmega/runtime/probe.py")
+    (tmp_path / path).parent.mkdir(parents=True)
+    (tmp_path / path).write_text("message = " + repr("too long " * 15) + "\n")
+    (tmp_path / "pyproject.toml").write_bytes((REPO / "pyproject.toml").read_bytes())
+
+    findings = list(style.check_style(tmp_path, changed=set()))
+    assert len(findings) == 1
+    assert findings[0].path == path.as_posix()
+    assert findings[0].line == 1
+    assert findings[0].message.startswith("E501 ")
+
+
+def test_style_has_no_legacy_baseline():
+    assert not (REPO / "src/flagmega/lint/legacy_style.json").exists()
 
 
 def test_layer_dag_reports_core_subpackage_cycle(tmp_path):

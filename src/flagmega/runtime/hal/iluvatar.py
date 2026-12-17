@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """COREX BI-V150 device validation and resident launch contract."""
 
-from dataclasses import replace
 import logging
 import os
+from dataclasses import replace
 
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime.hal.base import BaseDeviceHal

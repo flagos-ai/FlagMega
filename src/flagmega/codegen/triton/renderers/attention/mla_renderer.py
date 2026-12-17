@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Address a head's K/V projection rows directly through the verified ABI."""
 
-from flagmega.errors import CodegenError, IRSchemaError
-from flagmega.ir.model import DistributedType, NoneType, SBP, TensorType
-from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.ops.nn.attention._mla_head_distribution import validate_mla_head_distribution
-from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.codegen.triton.layout.physical_access import (
-    emit_active_extent, emit_local_scalar_offset, emit_logical_coordinate,
+    emit_active_extent,
+    emit_local_scalar_offset,
+    emit_logical_coordinate,
 )
+from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
+from flagmega.errors import CodegenError, IRSchemaError
+from flagmega.ir.distributed_type import SBPSplit
+from flagmega.ir.model import SBP, DistributedType, NoneType, TensorType
+from flagmega.ir.ops.nn.attention._mla_head_distribution import validate_mla_head_distribution
 
 
 def mla_projection_call(raw):
@@ -42,10 +44,14 @@ def mla_projection_call(raw):
             # ABI beside a distributed private activation. A complete such
             # tensor is a broadcast value for ownership proofs; its storage
             # and addressing stay unchanged. This cannot create head shards.
-            if (abi.get("coordinate_space") != "canonical_global"
-                    or abi.get("distributed_backing_type") is not None
-                    or tuple(abi["local_capacity_shape"]) != tuple(abi["logical_shape"])):
-                raise CodegenError("MLA projection requires a complete canonical tensor for implicit broadcast ownership.")
+            if (
+                abi.get("coordinate_space") != "canonical_global"
+                or abi.get("distributed_backing_type") is not None
+                or tuple(abi["local_capacity_shape"]) != tuple(abi["logical_shape"])
+            ):
+                raise CodegenError(
+                    "MLA projection requires a complete canonical tensor for implicit broadcast ownership."
+                )
             return DistributedType(kind, (SBP.broadcast(),) * kind.rank, placement)
         return kind
 
@@ -79,7 +85,9 @@ def mla_projection_call(raw):
         owned["weight_offset"] = emit_local_scalar_offset(w["abi"], ("_fm_mla_weight_row", "_fm_mla_weight_col"))
         if scale:
             scale_type = _tensor_type(scale["abi"])
-            scale_sharded = isinstance(scale_type, DistributedType) and isinstance(scale_type.axis_policies[0], SBPSplit)
+            scale_sharded = isinstance(scale_type, DistributedType) and isinstance(
+                scale_type.axis_policies[0], SBPSplit
+            )
             scale_row = "_fm_mla_weight_row" if scale_sharded else "_fm_mla_global_weight_row"
             owned["scale_offset"] = emit_local_scalar_offset(scale["abi"],
                 (f"({scale_row} // {attrs['weight_block_n']})", f"(_fm_mla_weight_col // {attrs['weight_block_k']})"))

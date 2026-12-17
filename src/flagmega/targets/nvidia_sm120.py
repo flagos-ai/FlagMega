@@ -5,22 +5,19 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from flagmega.contracts.target import ModuleProfile
+from flagmega.abi.iq4_q8_contract import FUSED_NORM_OPS as FUSED_OPS
 from flagmega.contracts.tir_backend import default_tir_backend
+from flagmega.dialects.quantized_hw.ops.nvfp4_layout import SM120_PROJECTION_TILES as SM120_PROJECTION_TILES
 from flagmega.ir import Placement
 from flagmega.targets.nvidia.capability import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.topology import (
-    DeviceTopologyProfile,
     RTX_5060TI_36SM,
+    DeviceTopologyProfile,
     _reconfigure_topology_target,
     resolve_device_topology,
 )
-
-
-from flagmega.abi.iq4_q8_contract import FUSED_NORM_OPS as FUSED_OPS
-from flagmega.dialects.quantized_hw.ops.nvfp4_layout import SM120_PROJECTION_TILES as SM120_PROJECTION_TILES
 
 
 @dataclass(frozen=True)
@@ -97,10 +94,6 @@ class NvidiaSm120Target(PyFttTarget):
             **policies,
         )
 
-    def for_module(self, module):
-        """Construct the module-specific target for legacy direct callers."""
-        return self.for_profile(ModuleProfile.from_module(module))
-
     def for_profile(self, profile):
         return type(self)(
             self.capability, topology=self.machine.topology, options=self.options,
@@ -173,9 +166,9 @@ class NvidiaSm120Target(PyFttTarget):
         return prepare_iq4_q8(module, self.implementation_catalog(), ordinary_decode=self.ordinary_decode)
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.targets.nvidia.distributed_providers import GqaDecodeDistribution, register_warp_row_distribution
         from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
         from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
+        from flagmega.targets.nvidia.distributed_providers import GqaDecodeDistribution, register_warp_row_distribution
 
         super().register_auto_distributed_candidate_providers(registry)
         if self.options.placements != (Placement((1,), "x", "b"),):

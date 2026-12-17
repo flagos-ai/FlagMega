@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
 import ast
 from copy import deepcopy
@@ -158,7 +159,7 @@ def sm120():
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
 def test_gpu_n_tail_and_native_parity(sm120, dtype):
     torch, bench = sm120, _benchmark()
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
+    from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
 
     torch.manual_seed(7)
     x = torch.randn(K, device="cuda", dtype=getattr(torch, dtype))

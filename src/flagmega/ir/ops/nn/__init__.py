@@ -309,17 +309,12 @@ __all__ = [
     "RequantizeBlockScaledFP8",
     "Embedding", "InterleavedProjection",
     "DenseMatMulGlu",
-    "MatMulResidual",
-    "RmsDenseMatMulGlu",
-    "RmsLmHeadArgmax",
     "DsaIndexer",
-    "DsaIndexerState",
     "DsaIndexerStateConfig",
     "DsaPagedAttention",
     "GatedDeltaNet",
     "GatedDeltaNetConvolution",
     "GatedDeltaNetRecurrentCore",
-    "GdnFusedQ8",
     "GatedDeltaNetStateSlice",
     "GreedySample",
     "SparseExperts",
@@ -332,7 +327,6 @@ __all__ = [
     "MatMulGlu",
     "PackedMatMulGlu",
     "PackedDenseMatMulGlu",
-    "PackedQwen3PagedAttention",
     "PagedAttention",
     "RoPE",
     "RotaryEmbedding",
@@ -342,21 +336,11 @@ __all__ = [
     "LayerNorm",
     "GatedNormApply",
     "NormApply",
-    "AddRMSNormQ8Prepare",
-    "DualRMSNormQ8Prepare",
-    "NormApplyQ8Prepare",
     "NormStats",
     "QKVParallelLinear",
     "QKVRoPEWithCache",
     "RMSNorm",
-    "Qwen3PagedAttention",
     "VectorizedRMSNorm",
 ]
 
 from .tensor import image_primitives as image_primitives
-
-
-def __getattr__(name):
-    from flagmega._module_relocations import relocated_package_attribute
-
-    return relocated_package_attribute(__name__, name)

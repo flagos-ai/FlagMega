@@ -11,9 +11,10 @@ re-derive a relaxed frequency schedule from ``theta`` alone.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import pi
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.errors import ImporterError
 from flagmega.importer.checkpoint import Checkpoint, DirectoryCheckpoint, TensorInfo

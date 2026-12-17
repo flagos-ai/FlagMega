@@ -4,14 +4,22 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
-from ._shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
+
+from ._shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
 
 
 @op_definition("tensors.pad", namespace="tensors", functional_name="pad", display_name="Tensors.Pad")
@@ -46,7 +54,7 @@ class Pad(OpDefinition):
             raise IRSchemaError(f"F.tensors.pad expected {value_type.rank} pad values, got {len(pads)}.")
         output = tensor_type(
             value_type.dtype,
-            tuple(dimension + pad for dimension, pad in zip(value_type.shape, pads)),
+            tuple(dimension + pad for dimension, pad in zip(value_type.shape, pads, strict=True)),
             layout=value_type.layout,
         )
         return preserve_unchanged_axes(source_type, output)

@@ -40,16 +40,26 @@ class PartitionedBlockScaledLinearCandidateProvider:
             tasks = parts * tokens * ((rows + tile - 1) // tile)
             # A task is a complete (P, T, N tile), including a masked N tail.
             # Flattening unpadded scalar rows would merge tails across P/T.
-            return {'task_mapping': TaskLaunchRecipe(tasks, 1,
-                node.metadata.get('kernel_program_kind', context.module.metadata.get('kernel_program_kind', 'ordinary')),
-                node.metadata.get('kernel_max_ctas'), node.metadata.get('kernel_ctas_per_sm', 1)).to_data()}
+            return {
+                "task_mapping": TaskLaunchRecipe(
+                    tasks,
+                    1,
+                    node.metadata.get(
+                        "kernel_program_kind", context.module.metadata.get("kernel_program_kind", "ordinary")
+                    ),
+                    node.metadata.get("kernel_max_ctas"),
+                    node.metadata.get("kernel_ctas_per_sm", 1),
+                ).to_data()
+            }
 
         choices = tuple(context.configure_implementation(value,
                         semantic_parameters=mapping(value) if dynamic else {})
                         for value in context.implementations("partitioned_block_scaled_linear"))
         if not choices:
             return None
-        default = context.choose_default("partitioned_block_scaled_linear", choices, node=node, portable_fallback=choices[0].id)
+        default = context.choose_default(
+            "partitioned_block_scaled_linear", choices, node=node, portable_fallback=choices[0].id
+        )
         return TritonCandidateProposal(choices, default)
 
 

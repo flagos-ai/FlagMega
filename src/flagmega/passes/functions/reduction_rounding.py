@@ -5,12 +5,12 @@
 from dataclasses import replace
 from math import prod
 
-from flagmega.ir import DType, DistributedType, Node, SBP, TensorType, VectorType, verify_module
+from flagmega.ir import SBP, DistributedType, DType, Node, TensorType, VectorType, verify_module
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.tensor_geometry import cast_vector_axes
 from flagmega.ir.ops.tensors.bitcast import Bitcast
+from flagmega.ir.tensor_geometry import cast_vector_axes
 from flagmega.passes.functions.remove_unused import remove_unused_functions
 from flagmega.rules.neutral._utility import make_node
 
@@ -103,23 +103,9 @@ def fuse_materialized_reduction_rounding(module):
         if not isinstance(source.type, DistributedType) or not isinstance(reduction.type, DistributedType):
             continue
         chain = (*adapters, reduction, *((boxing,) if boxing is not None else ()), narrow)
-        if any(not node.effect.is_pure or "pre_ops" in node.attrs or "post_ops" in node.attrs for node in chain):
-            continue
-        if any(node.id in exports or users[node.id] != [following]
-               for node, following in zip(chain[:-1], chain[1:], strict=True)):
-            continue
-        if isinstance(source.type, DistributedType) and (source.type.partial is not None or source.type.exclusive is not None):
-            continue
         partial = reduction.type.partial if isinstance(reduction.type, DistributedType) else None
-        if isinstance(tail.type, DistributedType) and (tail.type.partial is not None or tail.type.exclusive is not None):
+        if _validate_materialized_reduction_path(chain, exports, users, source, reduction, tail, boxing, partial):
             continue
-        if partial is not None:
-            if boxing is None or partial != SBP.partial(partial.axes):
-                continue
-            local = local_tensor_type(source.type)
-            axes = tuple(normalize_axis(axis, local.rank) for axis in reduction.attrs["axes"])
-            if any(not local.shape[axis].is_fixed for axis in axes) or prod(local.shape[axis].fixed_value for axis in axes) != 1:
-                continue
         source_tensor = tensor_of(source.type)
         axes = tuple(normalize_axis(axis, source_tensor.rank) for axis in reduction.attrs["axes"])
         if isinstance(source_tensor.dtype, VectorType) and source_tensor.rank - 1 in axes:
@@ -133,52 +119,144 @@ def fuse_materialized_reduction_rounding(module):
         if (_scalarized_bf16(reduced.type) != _materialized(_bf16(reduction.type))
                 or (reduced.type.partial if isinstance(reduced.type, DistributedType) else None) != partial):
             continue
-        if boxing is not None:
-            if isinstance(boxing.type, DistributedType):
-                if any(policy != SBP.broadcast() for policy in boxing.type.axis_policies):
-                    continue
-                target = replace(boxing.type, tensor=tensor_of(reduced.type))
-            elif isinstance(boxing.type, TensorType):
-                target = tensor_of(reduced.type)
-            else:
-                continue
-            result = make_node(boxing.op, narrow.id, (reduced,), {**boxing.attrs, "new_type": target},
-                               {**boxing.metadata, "formed_by": "FuseMaterializedReductionRounding"})
-            new_nodes = (reduced, result)
-        else:
-            result, new_nodes = reduced, (reduced,)
+        rounding = _resolve_reduction_rounding_boxing(boxing, reduced, narrow)
+        if rounding is None:
+            continue
+        result, new_nodes = rounding
         if _scalarized_bf16(result.type) != narrow.type:
             continue
         type_changed = result.type != narrow.type
-        if type_changed:
-            if narrow.id in exports or not users[narrow.id]:
-                continue
-            if any(user.op != "nn.mhc_post" or user.inputs[0] != narrow.id
-                   or user.inputs.count(narrow.id) != 1 for user in users[narrow.id]):
-                continue
-            # Validate the owning consumer's full inferred result contract.
-            for user in users[narrow.id]:
-                rebuilt = make_node(user.op, user.id, tuple(result if value == narrow.id else nodes[value]
-                                                            for value in user.inputs), dict(user.attrs), dict(user.metadata))
-                if rebuilt.type != user.type or rebuilt.effect != user.effect:
-                    break
-            else:
-                changed.update(user.id for user in users[narrow.id])
-                replacements[narrow.id] = new_nodes
-                changed.update(node.id for node in chain)
-                evidence.append({"narrow": narrow.id, "reduction": reduction.id, "partial_axes": partial.axes if partial else (),
-                                 "packed_result": True, "owner_reduced_capacity": 1 if partial else None})
+        if _propagate_rounded_reduction_result(
+            type_changed,
+            narrow,
+            exports,
+            users,
+            result,
+            nodes,
+            changed,
+            replacements,
+            new_nodes,
+            chain,
+            evidence,
+            reduction,
+            partial,
+        ):
             continue
         replacements[narrow.id] = new_nodes
         changed.update(node.id for node in chain)
-        evidence.append({"narrow": narrow.id, "reduction": reduction.id, "partial_axes": partial.axes if partial else (),
-                         "packed_result": False, "owner_reduced_capacity": 1 if partial else None})
+        evidence.append(
+            {
+                "narrow": narrow.id,
+                "reduction": reduction.id,
+                "partial_axes": partial.axes if partial else (),
+                "packed_result": False,
+                "owner_reduced_capacity": 1 if partial else None,
+            }
+        )
     if not replacements:
         return module
     points = tuple(point for point in module.selection_points
                    if not (point.kind == "distribution" and point.owner in changed))
     point_ids = {point.id for point in points}
-    result = replace(module, nodes=tuple(value for node in module.nodes for value in replacements.get(node.id, (node,))),
-                     selection_points=points, selections=tuple(record for record in module.selections if record.point_id in point_ids),
-                     metadata={**module.metadata, "materialized_reduction_rounding": tuple(evidence)})
+    result = replace(
+        module,
+        nodes=tuple(value for node in module.nodes for value in replacements.get(node.id, (node,))),
+        selection_points=points,
+        selections=tuple(record for record in module.selections if record.point_id in point_ids),
+        metadata={**module.metadata, "materialized_reduction_rounding": tuple(evidence)},
+    )
     return verify_module(remove_unused_functions(result))
+
+
+def _validate_materialized_reduction_path(chain, exports, users, source, reduction, tail, boxing, partial):
+    if any(not node.effect.is_pure or "pre_ops" in node.attrs or "post_ops" in node.attrs for node in chain):
+        return True
+    if any(node.id in exports or users[node.id] != [following]
+           for node, following in zip(chain[:-1], chain[1:], strict=True)):
+        return True
+    if isinstance(source.type, DistributedType) and (
+        source.type.partial is not None or source.type.exclusive is not None
+    ):
+        return True
+    if isinstance(tail.type, DistributedType) and (
+        tail.type.partial is not None or tail.type.exclusive is not None
+    ):
+        return True
+    if partial is not None:
+        if boxing is None or partial != SBP.partial(partial.axes):
+            return True
+        local = local_tensor_type(source.type)
+        axes = tuple(normalize_axis(axis, local.rank) for axis in reduction.attrs["axes"])
+        if (
+            any(not local.shape[axis].is_fixed for axis in axes)
+            or prod(local.shape[axis].fixed_value for axis in axes) != 1
+        ):
+            return True
+    return False
+
+
+def _resolve_reduction_rounding_boxing(boxing, reduced, narrow):
+    if boxing is not None:
+        if isinstance(boxing.type, DistributedType):
+            if any(policy != SBP.broadcast() for policy in boxing.type.axis_policies):
+                return None
+            target = replace(boxing.type, tensor=tensor_of(reduced.type))
+        elif isinstance(boxing.type, TensorType):
+            target = tensor_of(reduced.type)
+        else:
+            return None
+        result = make_node(boxing.op, narrow.id, (reduced,), {**boxing.attrs, "new_type": target},
+                           {**boxing.metadata, "formed_by": "FuseMaterializedReductionRounding"})
+        new_nodes = (reduced, result)
+    else:
+        result, new_nodes = reduced, (reduced,)
+    return result, new_nodes
+
+
+def _propagate_rounded_reduction_result(
+    type_changed,
+    narrow,
+    exports,
+    users,
+    result,
+    nodes,
+    changed,
+    replacements,
+    new_nodes,
+    chain,
+    evidence,
+    reduction,
+    partial,
+):
+    if type_changed:
+        if narrow.id in exports or not users[narrow.id]:
+            return True
+        if any(user.op != "nn.mhc_post" or user.inputs[0] != narrow.id
+               or user.inputs.count(narrow.id) != 1 for user in users[narrow.id]):
+            return True
+        # Validate the owning consumer's full inferred result contract.
+        for user in users[narrow.id]:
+            rebuilt = make_node(
+                user.op,
+                user.id,
+                tuple(result if value == narrow.id else nodes[value] for value in user.inputs),
+                dict(user.attrs),
+                dict(user.metadata),
+            )
+            if rebuilt.type != user.type or rebuilt.effect != user.effect:
+                break
+        else:
+            changed.update(user.id for user in users[narrow.id])
+            replacements[narrow.id] = new_nodes
+            changed.update(node.id for node in chain)
+            evidence.append(
+                {
+                    "narrow": narrow.id,
+                    "reduction": reduction.id,
+                    "partial_axes": partial.axes if partial else (),
+                    "packed_result": True,
+                    "owner_reduced_capacity": 1 if partial else None,
+                }
+            )
+        return True
+    return False

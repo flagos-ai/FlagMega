@@ -16,7 +16,8 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.nn.attention._mla_head_distribution import (
-    mla_head_distribution_choices, validate_mla_head_distribution,
+    mla_head_distribution_choices,
+    validate_mla_head_distribution,
 )
 from flagmega.ir.type_pattern import is_none, is_tensor
 

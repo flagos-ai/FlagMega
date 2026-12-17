@@ -60,7 +60,7 @@ def test_exported_partial_tuple_keeps_its_declared_function_abi():
 
 def test_combine_rounds_logical_fp32_result_before_any_consumer():
     torch = pytest.importorskip("torch")
-    from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import PackedQKVParallelLinearCombine
+    from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import PackedQKVParallelLinearCombine
     from flagmega.rules.neutral._utility import make_node
     module = qkv_module()
     qkv = module.node_map["qkv"]

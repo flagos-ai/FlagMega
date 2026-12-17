@@ -7,12 +7,13 @@ Its invocations belong to the surrounding function's scheduling domain.
 Codegen may emit a noinline op implementation without introducing IR calls.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import NoneType, TupleType
+
 from .base import TIRNode, tir_node
 from .kernel_dispatch import KernelDispatch
 from .prim_function import PrimFunction, PrimParameter, PrimParameterRole, validate_callable_signature

@@ -7,7 +7,6 @@ from collections.abc import Mapping
 from flagmega.errors import IRVerificationError
 from flagmega.ir.program_order import program_ancestors
 
-
 SCHEMA = "flagmega.persistent-window-resources/v1"
 
 

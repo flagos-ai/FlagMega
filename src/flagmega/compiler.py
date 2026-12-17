@@ -5,20 +5,19 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable
 
 from flagmega.diagnostics import DiagnosticSession, DumpFlags, StageReport
 from flagmega.errors import ReviewRequired, StageError
+from flagmega.hosting import CompilerHost, default_compiler_host
 from flagmega.ir import IRModule, emit_module, load_module, verify_module
 from flagmega.options import CompileOptions
-from flagmega.hosting import CompilerHost, default_compiler_host
 from flagmega.passes import (
     FunctionalPass,
     PassManager,
 )
-from flagmega.selection import SelectionPlan, apply_plan
 from flagmega.passes.auto_distributed.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.passes.shape_bucket import (
     bind_shape_buckets,
@@ -26,6 +25,7 @@ from flagmega.passes.shape_bucket import (
     shape_bucket_declaration,
     shape_bucket_segments,
 )
+from flagmega.selection import SelectionPlan, apply_plan
 
 
 @dataclass(frozen=True)
@@ -190,32 +190,9 @@ class Compiler:
                 manager_name,
                 dumper=session.diagnostics.create_pass_manager_dumper(manager_name),
             )
-            simulated_stage = current.stage
-            review_stage: str | None = None
-            for member in members:
-                stage = session.resolve_stage(member.stage)
-                if not stage.accepts(simulated_stage):
-                    continue
-                pass_manager.add(
-                    FunctionalPass(
-                        member.name,
-                        lambda value, selected_stage=stage: selected_stage.run(
-                            value, session.target, require_adapter_free=self.options.require_adapter_free,
-                            codegen_backend=session.codegen_backend,
-                        ),
-                        # Only the proposal annotation pass preserves this graph.
-                        # An intervening agent pass invalidates it by default;
-                        # another compile/resume owns a fresh AnalysisManager.
-                        preserves=frozenset({PROPOSAL_ANALYSIS})
-                        if stage.name == "propose-distribution" else frozenset(),
-                    ))
-                simulated_stage = stage.output_stage
-                if stage.output_stage in stop_stages:
-                    stopped = True
-                    break
-                if stage.selection_point and self.options.require_review:
-                    review_stage = stage.output_stage
-                    break
+            stopped, review_stage = self._schedule_pipeline_members(
+                members, session, pass_manager, stop_stages, current.stage,
+            )
             source = current
             started = time.perf_counter()
             pass_result = pass_manager.run(current, after_pass=on_boundary)
@@ -249,6 +226,31 @@ class Compiler:
         if self.options.work_dir is not None:
             checkpoint = emit_module(current, self.options.work_dir / "final.py")
         return CompileResult(current, tuple(reports), checkpoint, session.diagnostics)
+
+    def _schedule_pipeline_members(self, members, session, pass_manager, stop_stages, simulated_stage):
+        for member in members:
+            stage = session.resolve_stage(member.stage)
+            if not stage.accepts(simulated_stage):
+                continue
+            pass_manager.add(
+                FunctionalPass(
+                    member.name,
+                    lambda value, selected_stage=stage: selected_stage.run(
+                        value, session.target, require_adapter_free=self.options.require_adapter_free,
+                        codegen_backend=session.codegen_backend,
+                    ),
+                    # Only the proposal annotation pass preserves this graph.
+                    # An intervening agent pass invalidates it by default;
+                    # another compile/resume owns a fresh AnalysisManager.
+                    preserves=frozenset({PROPOSAL_ANALYSIS})
+                    if stage.name == "propose-distribution" else frozenset(),
+                ))
+            simulated_stage = stage.output_stage
+            if stage.output_stage in stop_stages:
+                return True, None
+            if stage.selection_point and self.options.require_review:
+                return False, stage.output_stage
+        return False, None
 
     def compile_checkpoint(
         self,

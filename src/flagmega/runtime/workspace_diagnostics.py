@@ -15,8 +15,7 @@ from math import prod
 from flagmega.errors import RuntimeContractError
 from flagmega.ir.bufferization import BufferPlan
 from flagmega.ir.distributed_storage import DistributedBufferStorageKind
-from flagmega.ir.distributed_type import placement_owner_count
-from flagmega.ir.distributed_type import block_owner_count
+from flagmega.ir.distributed_type import block_owner_count, placement_owner_count
 from flagmega.ir.types import DType, VectorType
 
 

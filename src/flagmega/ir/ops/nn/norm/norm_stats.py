@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
@@ -68,14 +68,20 @@ class NormStats(OpDefinition):
             raise IRSchemaError("NormStats reduction_order must be unspecified, tree, tile_fma or group_fma.")
         seed = attrs["reduction_group_seed_index"]
         if type(seed) is not int or not 0 <= seed < group or (seed != 0 and order != "group_fma"):
-            raise IRSchemaError("NormStats reduction_group_seed_index must name a group element, and nonzero seeds require group_fma.")
+            raise IRSchemaError(
+                "NormStats reduction_group_seed_index must name a group element, and nonzero seeds require group_fma."
+            )
         block = attrs["reduction_block_size"]
         if block is not None and (type(block) is not int or block < group or block & (block - 1)):
             raise IRSchemaError("NormStats reduction_block_size must be a power of two at least as large as its group.")
         if (order == "tile_fma") != (block is not None):
             raise IRSchemaError("NormStats tile_fma requires an explicit reduction_block_size.")
         traversal = attrs["reduction_block_traversal"]
-        if not isinstance(traversal, str) or traversal not in {"forward", "reverse"} or (traversal != "forward" and order != "tile_fma"):
+        if (
+            not isinstance(traversal, str)
+            or traversal not in {"forward", "reverse"}
+            or (traversal != "forward" and order != "tile_fma")
+        ):
             raise IRSchemaError("NormStats reduction_block_traversal must be forward, or reverse for tile_fma.")
         tree_group = attrs["reduction_tree_group_size"]
         if tree_group is not None and (type(tree_group) is not int or tree_group <= 0 or tree_group & (tree_group - 1)):
@@ -83,14 +89,20 @@ class NormStats(OpDefinition):
         if tree_group is not None and order == "unspecified":
             raise IRSchemaError("NormStats reduction_tree_group_size requires an explicit reduction_order.")
         if profile and (attrs["use_mean"] or group != 1 or order != "unspecified" or tree_group is not None):
-            raise IRSchemaError("NormStats ggml_f32_v1 requires RMS mean-square statistics without GPU reduction overrides.")
-        return {"axis": axis, "use_mean": bool(attrs["use_mean"]), **profile,
-                **({"reduction_block_size": block} if block is not None else {}),
-                **({"reduction_block_traversal": traversal} if traversal != "forward" else {}),
-                **({"reduction_tree_group_size": tree_group} if tree_group is not None else {}),
-                **({"reduction_group_seed_index": seed} if seed != 0 else {}),
-                **({"reduction_order": order} if order != "unspecified" else {}),
-                **({"reduction_group_size": group} if group > 1 else {})}
+            raise IRSchemaError(
+                "NormStats ggml_f32_v1 requires RMS mean-square statistics without GPU reduction overrides."
+            )
+        return {
+            "axis": axis,
+            "use_mean": bool(attrs["use_mean"]),
+            **profile,
+            **({"reduction_block_size": block} if block is not None else {}),
+            **({"reduction_block_traversal": traversal} if traversal != "forward" else {}),
+            **({"reduction_tree_group_size": tree_group} if tree_group is not None else {}),
+            **({"reduction_group_seed_index": seed} if seed != 0 else {}),
+            **({"reduction_order": order} if order != "unspecified" else {}),
+            **({"reduction_group_size": group} if group > 1 else {}),
+        }
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:

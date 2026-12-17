@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from flagmega.errors import IRSchemaError
 from flagmega.ir.tir.base import TIRStmt, tir_node
 from flagmega.ir.tir.kernel_dispatch import KernelDispatch
-from flagmega.ir.tir.prim_function_call import PrimFunctionCall
 from flagmega.ir.tir.kernel_invoke import KernelInvoke
 from flagmega.ir.tir.pipeline_readiness import PipelineReadiness
+from flagmega.ir.tir.prim_function_call import PrimFunctionCall
 
 
 @tir_node("pipeline_stage")

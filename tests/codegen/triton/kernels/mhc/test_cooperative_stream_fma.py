@@ -196,7 +196,7 @@ def test_cooperative_complete_stage_matches_the_original_bitwise(tmp_path, token
 
 @pytest.fixture(scope="module", params=("stream_fma_128", "contiguous_tf32"))
 def cooperative_raw(request):
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
     if request.param == "stream_fma_128":
         compiled = compile_cooperative(module(hc=4, hidden=4096, splits=8, output_lanes=(8, )))
     else:

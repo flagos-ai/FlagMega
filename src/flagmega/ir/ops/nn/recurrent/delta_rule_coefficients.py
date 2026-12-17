@@ -12,9 +12,16 @@ state updates are separate consumers; no runtime/model identity is encoded.
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 

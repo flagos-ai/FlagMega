@@ -42,9 +42,7 @@ before binding invocation slots.
 
 `flagmega.materialization-contract/v2` versions the numerical rules for
 readonly materialization. It records the byte order, writer version, supported
-dtypes, and the numerical version of each participating operator. Reuse of
-historical v1 receipts requires a matching audited equivalence and a covered
-dtype.
+dtypes, and the numerical version of each participating operator. Reuse requires the recorded v2 contract to match the current contract.
 
 `F.nn.rope(value, cos, sin, rotary_dim=64)` represents partial RoPE directly,
 without Slice/Concat nodes. `rotary_dim` is a positive even scalar-coordinate

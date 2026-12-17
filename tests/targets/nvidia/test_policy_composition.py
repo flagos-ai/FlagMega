@@ -7,8 +7,8 @@ from flagmega.codegen.triton.microkernels import (
     TritonMicroKernelSelectionPolicy, )
 from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
 from flagmega.passes.tir.bufferize import FttBufferizationPolicy
-from flagmega.rules.ftt.packing import FttPackingPolicy
-from flagmega.rules.ftt.vectorize.policy import FttVectorizationPolicy
+from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
 from flagmega.targets import (
     FttTarget,
     NvidiaSm90Machine,

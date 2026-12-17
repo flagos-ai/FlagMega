@@ -3,17 +3,17 @@
 """Load source-composed rdata directly into the unchanged dense device ABI."""
 from __future__ import annotations
 
-from contextlib import ExitStack
-from math import prod
-from pathlib import Path
 import ctypes
 import hashlib
 import mmap
+from contextlib import ExitStack
+from itertools import pairwise
+from math import prod
+from pathlib import Path
 
-from flagmega.errors import ArtifactError
 from flagmega.artifacts.source_layout import component_layouts
+from flagmega.errors import ArtifactError
 from flagmega.runtime.source_rdata_windows import source_transfers
-
 
 PINNED_SOURCE_LIMIT = 1024 * 1024 * 1024
 SOURCE_COPY_CHUNK_BYTES = 8 * 1024 * 1024
@@ -83,8 +83,12 @@ def byte_addresses(program, shape, maps, start, count):
             active, stages = maps[axis]
             valid &= coord < active
             for index, block, shards, capacity in stages:
-                coord = coord + index * capacity if block == 0 else (coord // block) * (shards * block) + index * block + coord % block
-        flat += coord * prod(program["shape"][axis + 1:])
+                coord = (
+                    coord + index * capacity
+                    if block == 0
+                    else (coord // block) * (shards * block) + index * block + coord % block
+                )
+        flat += coord * prod(program["shape"][axis + 1 :])
     for transform in program["transforms"]:
         shape = transform["shape"]
         flat = sum((flat // prod(shape[axis + 1:]) % capacity) * transform["source_strides"][axis]
@@ -100,7 +104,7 @@ def byte_addresses(program, shape, maps, start, count):
     return child, address, valid
 
 
-class _ReadonlyRegistrationUnsupported(ArtifactError):
+class _ReadonlyRegistrationUnsupportedError(ArtifactError):
     pass
 
 
@@ -139,7 +143,7 @@ class _RegisteredFile:
         result = register(self.address, self.array.nbytes, register_flags)
         if result:
             self.array._mmap.close()
-            error = (_ReadonlyRegistrationUnsupported
+            error = (_ReadonlyRegistrationUnsupportedError
                      if result == CUDA_ERROR_NOT_SUPPORTED and register_flags & 0x08 else ArtifactError)
             raise error(f"GPU cannot register readonly source pages: driver status {result}.")
         self.registered = True
@@ -242,7 +246,7 @@ def _verify_bank_addresses(bank, values):
             raise ArtifactError(f"Expert bank root {name!r} has an unaligned or wrapping device address.")
         spans.append((begin, begin + root.nbytes, name))
     spans.sort()
-    for (_, end, left), (begin, _, right) in zip(spans, spans[1:]):
+    for (_, end, left), (begin, _, right) in pairwise(spans):
         if begin < end:
             raise ArtifactError(f"Relocated expert bank roots {left!r} and {right!r} overlap.")
 
@@ -250,6 +254,7 @@ def _verify_bank_addresses(bank, values):
 def load_expert_bank(artifact, descriptor, bank, *, device):
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
+
     from flagmega.artifacts.source_layout import read_expert_bank_assets
 
     paths, tables = read_expert_bank_assets(artifact, descriptor, bank)
@@ -265,7 +270,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device):
                 if bank.cold_bytes:
                     try:
                         mapping = _RegisteredFile(paths[name], nbytes=bank.cold_bytes)
-                    except _ReadonlyRegistrationUnsupported:
+                    except _ReadonlyRegistrationUnsupportedError:
                         mapping = _PinnedBankArena(paths[name], bank.cold_bytes, asset["sha256"])
                         unwind.callback(mapping.close)
                     else:
@@ -325,6 +330,7 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
     """
     import numpy as np
     import torch
+
     from flagmega.ir import verify_buffer_plan
     root = Path(root)
     target = torch.device(device)
@@ -343,22 +349,7 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
     buffers = verify_buffer_plan(module).buffer_map
     programs = [p for p in index["programs"] if p["buffer"] in selected]
     host = torch.from_file(str(root / index["image"]), shared=False, size=index["nbytes"], dtype=torch.uint8)
-    if shared or buffer_ids is not None:
-        virtual = {p["buffer"] for p in index["programs"]}
-        ranges = ((offset, prod(shape)) for name in selected - virtual
-                  for offset, shape, _ in component_layouts(buffers[name], chip))
-        chunks = _selected_physical_chunks(index["segment_chunks"][chip], ranges)
-    else:
-        chunks = index["segment_chunks"][chip]
-    for chunk in chunks:
-        offset, count = chunk["offset"], chunk["nbytes"]
-        if chunk.get("zero"):
-            if shared:
-                pool.narrow(0, offset, count).zero_()
-            continue
-        # This view owns no model-sized CPU staging storage. copy_ transfers
-        # an already materialized range, bounded by the writer's chunk size.
-        pool.narrow(0, offset, count).copy_(host.narrow(0, chip * size + offset, count))
+    _copy_packed_source_chunks(shared, buffer_ids, index, selected, buffers, chip, pool, host, size)
     if target.type == "cpu":
         sources = [np.memmap(root / source["path"], dtype=np.uint8, mode="r") for source in index["sources"]]
         output = pool.numpy()
@@ -385,6 +376,11 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
                 size=descriptor["nbytes"], dtype=torch.uint8)
         return source_views[source]
 
+    _materialize_device_sources(torch, target, programs, buffers, chip, index, size, pool, source_view, np, root)
+    return pool
+
+
+def _materialize_device_sources(torch, target, programs, buffers, chip, index, size, pool, source_view, np, root):
     with torch.cuda.device(target):
         for program in programs:
             layouts = list(component_layouts(buffers[program["buffer"]], chip))
@@ -399,7 +395,9 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
             stages = tuple(tuple((block, shards, capacity) for _, block, shards, capacity in axis[1]) for axis in maps)
             rows = []
             for _, other_shape, owner_maps in layouts:
-                other_stages = tuple(tuple((block, shards, capacity) for _, block, shards, capacity in axis[1]) for axis in owner_maps)
+                other_stages = tuple(
+                    tuple((block, shards, capacity) for _, block, shards, capacity in axis[1]) for axis in owner_maps
+                )
                 if tuple(other_shape) != shape or other_stages != stages:
                     raise ArtifactError("Readonly source owner components have incompatible static geometry.")
                 rows.append([value for active, stage_list in owner_maps
@@ -424,7 +422,7 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
                         try:
                             mapping = _RegisteredFile(root / index["sources"][window.source]["path"],
                                                       window.begin, length)
-                        except _ReadonlyRegistrationUnsupported:
+                        except _ReadonlyRegistrationUnsupportedError:
                             view = source_view(window.source)
                             staged_windows.append(torch.empty(length, dtype=torch.uint8, device=target))
                             _copy_source_bytes(staged_windows[-1], view, window.begin, 0, length)
@@ -451,15 +449,43 @@ def load_source_rdata(root, index, module, *, chip, device, pool=None, buffer_id
                         STAGE_SHARDS=tuple(stage[1] for stage in flat_stages),
                         STAGE_CAPACITIES=tuple(stage[2] for stage in flat_stages),
                         TRANSFORM_BEGIN=transform_begin,
-                        TRANSFORM_END=tuple(begin + count for begin, count in zip(transform_begin, transform_counts)),
+                        TRANSFORM_END=tuple(
+                            begin + count for begin, count in zip(transform_begin, transform_counts, strict=True)
+                        ),
                         TRANSFORM_DIMS=tuple(dim for transform in transforms for dim in transform["shape"]),
-                        TRANSFORM_OUTPUT_STRIDES=tuple(prod(transform["shape"][axis + 1:])
-                                                       for transform in transforms for axis in range(len(transform["shape"]))),
-                        TRANSFORM_SOURCE_STRIDES=tuple(stride for transform in transforms for stride in transform["source_strides"]),
-                        PARAMS=parameters.shape[1], CONCAT=tuple(program["concat_shape"]), AXIS=program["axis"],
-                        OPERANDS=len(extents), UNIFORM=extents[0] if len(set(extents)) == 1 else 0,
+                        TRANSFORM_OUTPUT_STRIDES=tuple(
+                            prod(transform["shape"][axis + 1 :])
+                            for transform in transforms
+                            for axis in range(len(transform["shape"]))
+                        ),
+                        TRANSFORM_SOURCE_STRIDES=tuple(
+                            stride for transform in transforms for stride in transform["source_strides"]
+                        ),
+                        PARAMS=parameters.shape[1],
+                        CONCAT=tuple(program["concat_shape"]),
+                        AXIS=program["axis"],
+                        OPERANDS=len(extents),
+                        UNIFORM=extents[0] if len(set(extents)) == 1 else 0,
                         SEARCH_STEPS=(len(extents) + 1).bit_length(),
                         TRAILING=prod(program["concat_shape"][program["axis"] + 1:]),
                         COMPONENT_NBYTES=prod(shape), BLOCK=1024,
                     )
-    return pool
+
+
+def _copy_packed_source_chunks(shared, buffer_ids, index, selected, buffers, chip, pool, host, size):
+    if shared or buffer_ids is not None:
+        virtual = {p["buffer"] for p in index["programs"]}
+        ranges = ((offset, prod(shape)) for name in selected - virtual
+                  for offset, shape, _ in component_layouts(buffers[name], chip))
+        chunks = _selected_physical_chunks(index["segment_chunks"][chip], ranges)
+    else:
+        chunks = index["segment_chunks"][chip]
+    for chunk in chunks:
+        offset, count = chunk["offset"], chunk["nbytes"]
+        if chunk.get("zero"):
+            if shared:
+                pool.narrow(0, offset, count).zero_()
+            continue
+        # This view owns no model-sized CPU staging storage. copy_ transfers
+        # an already materialized range, bounded by the writer's chunk size.
+        pool.narrow(0, offset, count).copy_(host.narrow(0, chip * size + offset, count))

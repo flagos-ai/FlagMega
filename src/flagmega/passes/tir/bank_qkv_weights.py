@@ -30,9 +30,9 @@ from flagmega.ir import (
     get_definition,
     logical_type,
 )
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.ir.parameter_bank import BankField, BankFieldProgram, ParameterBankSchema
 from flagmega.ir.region import is_region
-from flagmega.ir.graph_walk import function_nodes
 
 # Placement adapters have an offline evaluator even after TIR lowering.
 _OFFLINE_ADAPTER_OPS = frozenset({
@@ -277,23 +277,7 @@ def _rebuild(module, banks, schemas, appended, redirects, removed, rows, fields)
     # A row access infers its element type from the bank value, so capture the
     # distributed row type each bank must expose before rewriting nodes.
     bank_row_types = {}
-    for value in module.nodes:
-        if value.op not in {"control.bank_get", "tir.bank_get"}:
-            continue
-        bank = value.inputs[0] if value.inputs[0] in schemas else None
-        if bank is None:
-            for owner in module.nodes:
-                if owner.op != "control.for":
-                    continue
-                region = module.function_map.get(str(owner.attrs.get("callee", "")))
-                if region is None:
-                    continue
-                for parameter, actual in zip(region.parameters[1:], owner.inputs[3:]):
-                    if parameter == value.inputs[0] and actual in schemas:
-                        bank = actual
-        if bank is not None:
-            bank_row_types[bank] = _row_type(
-                value.type, schemas[bank], appended.get(bank, ()))
+    _rewrite_bank_weight_bindings(module, schemas, bank_row_types, appended)
     nodes: list[Node] = []
     for node in module.nodes:
         if node.id in removed:
@@ -381,6 +365,26 @@ def _rebuild(module, banks, schemas, appended, redirects, removed, rows, fields)
             record for record in module.selections if record.point_id in point_ids
         ),
     )
+
+
+def _rewrite_bank_weight_bindings(module, schemas, bank_row_types, appended):
+    for value in module.nodes:
+        if value.op not in {"control.bank_get", "tir.bank_get"}:
+            continue
+        bank = value.inputs[0] if value.inputs[0] in schemas else None
+        if bank is None:
+            for owner in module.nodes:
+                if owner.op != "control.for":
+                    continue
+                region = module.function_map.get(str(owner.attrs.get("callee", "")))
+                if region is None:
+                    continue
+                for parameter, actual in zip(region.parameters[1:], owner.inputs[3:], strict=True):
+                    if parameter == value.inputs[0] and actual in schemas:
+                        bank = actual
+        if bank is not None:
+            bank_row_types[bank] = _row_type(
+                value.type, schemas[bank], appended.get(bank, ()))
 
 
 def _without_orphans(nodes, module, candidates):

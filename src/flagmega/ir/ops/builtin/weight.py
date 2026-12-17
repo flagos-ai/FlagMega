@@ -5,7 +5,12 @@
 from flagmega.errors import IRVerificationError
 from flagmega.ir.model import IRModule, Node
 from flagmega.ir.ops.core import (
-    OpCost, OpDefinition, attribute_parameter, context_independent_verifier, op_definition, tensor_nbytes,
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    context_independent_verifier,
+    op_definition,
+    tensor_nbytes,
 )
 
 

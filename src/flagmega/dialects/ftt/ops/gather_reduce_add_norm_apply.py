@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
+from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import ReduceOp
-from flagmega.ir.distributed_type import SBPBroadCast
+from flagmega.ir.distributed_type import ReduceOp, SBPBroadCast
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DistributedType, IRType, Node, TupleType
 from flagmega.ir.ops.core import (
@@ -30,7 +30,6 @@ from flagmega.ir.ops.nn.norm._norm import (
     unpack_default_vector,
 )
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
-from flagmega.dialects.ftt.ops.add_norm_stats import can_materialize_sum_partial
 from flagmega.ir.type_pattern import is_tensor
 
 

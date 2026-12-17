@@ -2,26 +2,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """Stateful convolution stage of decomposed Gated DeltaNet."""
 
-from typing import Mapping, Sequence
-
+from collections.abc import Mapping, Sequence
 from math import prod
 
-from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_nbytes
-from flagmega.ir.ops.distributed.boxing import Boxing
-from flagmega.ir.distributed_type import boxing_crossing_chip_axes
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
-from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
+from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit, boxing_crossing_chip_axes
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, Effect, IRType, Node, SBP, TupleType, effect
+from flagmega.ir.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect
 from flagmega.ir.ops.core import (
     OpCost,
+    OpCostFactors,
     OpDefinition,
+    _local_cost_type,
     attribute_parameter,
     input_parameter,
     op_definition,
+    tensor_nbytes,
     variadic_input_parameter,
 )
+from flagmega.ir.ops.distributed.boxing import Boxing
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 
 
@@ -171,11 +171,30 @@ def gdn_partial_work(source, target):
     }
 
 
-def gated_delta_net_convolution(*, qkv, state, conv_weight, conv_kernel_size: int, round_products: bool=True, round_before_activation: bool=True, accumulation_order: str='current_first', torch=None, state_out=None):
+def gated_delta_net_convolution(
+    *,
+    qkv,
+    state,
+    conv_weight,
+    conv_kernel_size: int,
+    round_products: bool = True,
+    round_before_activation: bool = True,
+    accumulation_order: str = "current_first",
+    torch=None,
+    state_out=None,
+):
     from flagmega.ir.ops.core import get_evaluation_helper
 
     return get_evaluation_helper("gated_delta_net_convolution")(
-        qkv=qkv, state=state, conv_weight=conv_weight, conv_kernel_size=conv_kernel_size, round_products=round_products, round_before_activation=round_before_activation, accumulation_order=accumulation_order, torch=torch, state_out=state_out,
+        qkv=qkv,
+        state=state,
+        conv_weight=conv_weight,
+        conv_kernel_size=conv_kernel_size,
+        round_products=round_products,
+        round_before_activation=round_before_activation,
+        accumulation_order=accumulation_order,
+        torch=torch,
+        state_out=state_out,
     )
 
 

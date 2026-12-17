@@ -2,10 +2,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from flagmega.ir.model import Effect, IRType, Node
-
 from flagmega.ir.ops.core import construction_scope as construction_scope
 
 Metadata = Mapping[str, Any] | None
@@ -263,7 +263,13 @@ class _ftt:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def packed_qkv_parallel_linear_combine(qkv: Node, output_type: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def packed_qkv_parallel_linear_combine(
+        qkv: Node,
+        output_type: Any,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def paged_attention_combine(
         max_state: Node,
@@ -420,7 +426,13 @@ class _ftt:
     @staticmethod
     def split_k_dense_glu_epilogue(partial: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def split_k_dense_glu_projection(value: Node, weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def split_k_dense_glu_projection(
+        value: Node,
+        weight: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def vectorized_add_norm_stats(
         lhs: Node,
@@ -906,7 +918,13 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def fp32_router_logits(activation: Node, weights: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def fp32_router_logits(
+        activation: Node,
+        weights: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def gated_block_scaled_matmul(
         value: Node,
@@ -1005,7 +1023,13 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def gated_delta_net_state_slice(state: Node, layer_id: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def gated_delta_net_state_slice(
+        state: Node,
+        layer_id: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def gated_norm_apply(
         input: Node,
@@ -1483,7 +1507,13 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def nvfp4_amax_partials(value: Node, *, partials: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def nvfp4_amax_partials(
+        value: Node,
+        *,
+        partials: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def nvfp4_dot_scaled_matmul(
         activation: Node,
@@ -1966,7 +1996,13 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def routed_experts_combine(parts: Node, scores: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def routed_experts_combine(
+        parts: Node,
+        scores: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def routed_experts_down(
         resident_base: Node,
@@ -2097,7 +2133,13 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def sparse_experts_dispatch(value: Node, router_expert_ids: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def sparse_experts_dispatch(
+        value: Node,
+        router_expert_ids: Node,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def sparse_experts_down(
         activations: Node,
@@ -2251,7 +2293,13 @@ class _nn:
 
 class _shapes:
     @staticmethod
-    def dim_as_tensor(result_type: Any, expression: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def dim_as_tensor(
+        result_type: Any,
+        expression: Any,
+        *,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
 
 
 class _tensors:
@@ -2291,7 +2339,12 @@ class _tensors:
     @staticmethod
     def get_item(value: Node, index: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
-    def get_items(value: Node, *indices: int, name_prefix: str | None = ..., metadata: Metadata = ...) -> tuple[Node, ...]: ...
+    def get_items(
+        value: Node,
+        *indices: int,
+        name_prefix: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> tuple[Node, ...]: ...
     @staticmethod
     def pack(
         value: Node,
@@ -2352,7 +2405,14 @@ class _tensors:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
-    def unswizzle_block_scale(value: Node, *, rows: Any, groups: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    def unswizzle_block_scale(
+        value: Node,
+        *,
+        rows: Any,
+        groups: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
 
 
 class _tir:

@@ -18,7 +18,9 @@ def l2_normalization_call(raw):
     result = _buffer(raw, "outputs", "result")
     attrs = L2Normalization.normalize_attrs(raw["semantic_attrs"])
     value_type = _tensor_type(source["abi"])
-    if L2Normalization.infer_type((Node("input", "builtin.var", (), value_type),), attrs) != _tensor_type(result["abi"]):
+    if L2Normalization.infer_type((Node("input", "builtin.var", (), value_type),), attrs) != _tensor_type(
+        result["abi"]
+    ):
         raise CodegenError("L2Normalization result ABI disagrees with its reduction contract.")
     axes = tuple(normalize_axis(axis, len(source["abi"]["local_capacity_shape"])) for axis in attrs["axes"])
     domain = local_reduction_domain(source["abi"], axes, int(raw["parameters"]["elements_per_program"]))

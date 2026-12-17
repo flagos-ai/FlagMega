@@ -4,18 +4,18 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from math import prod
 
-from flagmega.ir.ops.core import get_evaluation_helper
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPPartial, local_tensor_type
+from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
     OpDefinition,
+    get_evaluation_helper,
     input_parameter,
     op_definition,
     tensor_nbytes,

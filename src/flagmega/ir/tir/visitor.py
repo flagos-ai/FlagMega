@@ -86,7 +86,7 @@ def _rewrite_value(value: object, rewriter: TIRRewriter):
         return rewriter.visit(value)
     if isinstance(value, tuple):
         rewritten = tuple(_rewrite_value(item, rewriter) for item in value)
-        return value if all(left is right for left, right in zip(value, rewritten)) else rewritten
+        return value if all(left is right for left, right in zip(value, rewritten, strict=True)) else rewritten
     if isinstance(value, dict):
         rewritten = {key: _rewrite_value(item, rewriter) for key, item in value.items()}
         return value if all(rewritten[key] is item for key, item in value.items()) else rewritten

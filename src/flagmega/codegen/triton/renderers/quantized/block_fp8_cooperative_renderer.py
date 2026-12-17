@@ -4,7 +4,6 @@
 
 from math import prod
 
-from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
 from flagmega.codegen.triton.layout.cooperative_access import (
     chip_peer_pointer,
     require_chip_shared,
@@ -17,6 +16,7 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
     emit_local_scalar_offset,
 )
+from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
 

@@ -4,22 +4,21 @@
 
 from dataclasses import replace
 
-from flagmega.dialects.quantized_hw.ops.norm_q8_symbols import native_norm_entry as native_norm_entry
-from flagmega.codegen.triton.candidates.norm.add_norm_stats import AddNormStatsCandidateProvider
+from flagmega.abi.vectorization import configured_vector_schedule, vectorization_contract
 from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
+from flagmega.codegen.triton.candidates.norm.add_norm_stats import AddNormStatsCandidateProvider
 from flagmega.codegen.triton.candidates.norm.normalization import NormApplyCandidateProvider, NormStatsCandidateProvider
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.abi.vectorization import configured_vector_schedule, vectorization_contract
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import TupleType
-from flagmega.ir.op_fusion import has_ops
 from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
     SCALES,
     activation_geometry,
     complete_operands,
     stats_type,
 )
-
+from flagmega.dialects.quantized_hw.ops.norm_q8_symbols import native_norm_entry as native_norm_entry
+from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.model import TupleType
+from flagmega.ir.op_fusion import has_ops
 
 SM120_TUNED_WIDTH = 5120
 WIDTH = SM120_TUNED_WIDTH
@@ -51,7 +50,14 @@ NORM_APPLY_FAST = _implementation("norm_apply", "sm120_fast")
 
 DUAL_RMS_NORM_Q8 = _implementation("dual_rms_norm_q8", "sm120_fused")
 
-IMPLEMENTATIONS = (DUAL_RMS_NORM_Q8, ADD_RMS_NORM_Q8, NORM_APPLY_Q8, ADD_NORM_STATS_FAST, NORM_STATS_FAST, NORM_APPLY_FAST)
+IMPLEMENTATIONS = (
+    DUAL_RMS_NORM_Q8,
+    ADD_RMS_NORM_Q8,
+    NORM_APPLY_Q8,
+    ADD_NORM_STATS_FAST,
+    NORM_STATS_FAST,
+    NORM_APPLY_FAST,
+)
 FUSED_OPS = {
     "nn.dual_rms_norm_q8_prepare": DUAL_RMS_NORM_Q8,
     "nn.add_rms_norm_q8_prepare": ADD_RMS_NORM_Q8,

@@ -6,7 +6,7 @@ from math import isfinite
 from struct import pack, unpack
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir import DistributedType, DType, TupleType, tensor_type
+from flagmega.ir.model import DistributedType, DType, TupleType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,

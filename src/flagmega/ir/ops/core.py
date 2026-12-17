@@ -30,14 +30,16 @@ from flagmega.errors import (
 )
 from flagmega.ir.memory_effect import (
     MemoryEffect,
+)
+from flagmega.ir.memory_effect import (
     memory_effect as normalize_memory_effect,
 )
 from flagmega.ir.model import (
+    PURE,
     Effect,
     IRModule,
     IRType,
     Node,
-    PURE,
     TensorType,
     canonical_attributes,
     contains_distributed,
@@ -406,7 +408,7 @@ def register_evaluation_helper(name: str, helper: Callable[..., Any]) -> None:
 
 def get_evaluation_helper(name: str) -> Callable[..., Any]:
     if name not in _EVALUATION_HELPERS:
-        _ensure_registered()
+        ensure_dialect_ops()
     if name not in _EVALUATION_HELPERS:
         get_evaluate_dispatcher()
     if name not in _EVALUATION_HELPERS:
@@ -485,9 +487,8 @@ class OpDefinition:
     @classmethod
     def construct_functional(cls, *operands, **attributes) -> Node:
         optional = cls.functional_optional_operand
-        if optional is not None:
-            if len(operands) == len(cls.input_parameters) and operands[-1] is None:
-                operands = operands[:-1]
+        if optional is not None and len(operands) == len(cls.input_parameters) and operands[-1] is None:
+            operands = operands[:-1]
         return cls.construct(*operands, **attributes)
 
     @classmethod
@@ -571,11 +572,10 @@ class OpDefinition:
             broadcast_placement_of,
         )
 
-        placement = broadcast_placement_of(*(value.type for value in inputs)) if cls.supports_broadcast_lifting else None
-        if (
-            placement is not None
-            and (result is None or not contains_distributed(result))
-        ):
+        placement = (
+            broadcast_placement_of(*(value.type for value in inputs)) if cls.supports_broadcast_lifting else None
+        )
+        if placement is not None and (result is None or not contains_distributed(result)):
             logical_inputs = tuple(
                 Node(
                     id=value.id,
@@ -747,7 +747,9 @@ class OpDefinition:
                     if actual_error is not None:
                         detail = str(actual_error)
                     raise IRSchemaError(
-                        f"{node.op} distributed candidate {node.metadata['distributed_candidate']!r} is illegal: {detail}.")
+                        f"{node.op} distributed candidate {node.metadata['distributed_candidate']!r} is illegal: "
+                        f"{detail}."
+                    )
             if distributed_semantic:
                 logical_inputs = tuple(
                     Node(
@@ -972,51 +974,13 @@ def op_definition(
             )
             if parameter.kind == ParameterKind.INPUT and not parameter.variadic:
                 input_index += 1
-        inplace_input_parameters = tuple(
-            definition.__dict__.get("inplace_input_parameters", ())
-        )
-        if any(
-            parameter not in input_parameters or parameter.variadic
-            for parameter in inplace_input_parameters
-        ):
-            raise TypeError(
-                f"Op {op_name!r} inplace_input_parameters must contain its own "
-                "non-variadic input ParameterInfo fields."
-            )
-        inplace_output_parameters = tuple(
-            definition.__dict__.get("inplace_output_parameters", ())
-        )
-        if any(
-            parameter is not None
-            and (parameter not in input_parameters or parameter.variadic)
-            for parameter in inplace_output_parameters
-        ):
-            raise TypeError(
-                f"Op {op_name!r} inplace_output_parameters must contain None or "
-                "its own non-variadic input ParameterInfo fields."
-            )
-        byte_preserving_input_parameters = tuple(
-            definition.__dict__.get("byte_preserving_input_parameters", ())
-        )
-        reference_view_input_parameters = tuple(
-            definition.__dict__.get("reference_view_input_parameters", ())
-        )
-        if (len(set(reference_view_input_parameters)) != len(reference_view_input_parameters) or any(
-                parameter not in input_parameters or parameter.variadic or parameter.memory_effect != MemoryEffect.NONE
-                for parameter in reference_view_input_parameters)):
-            raise TypeError(f"Op {op_name!r} reference_view_input_parameters must contain unique own "
-                            "non-variadic input ParameterInfo fields without data access.")
-        result_memory_effects = tuple(definition.result_memory_effects)
-        if any(not isinstance(effect, MemoryEffect) for effect in result_memory_effects):
-            raise TypeError(f"Op {op_name!r} result_memory_effects must be typed MemoryEffects.")
-        if len(byte_preserving_input_parameters) > 1 or any(
-            parameter not in input_parameters or parameter.variadic
-            for parameter in byte_preserving_input_parameters
-        ):
-            raise TypeError(
-                f"Op {op_name!r} byte_preserving_input_parameters must contain "
-                "at most one of its own non-variadic input ParameterInfo fields."
-            )
+        (
+            inplace_input_parameters,
+            inplace_output_parameters,
+            byte_preserving_input_parameters,
+            reference_view_input_parameters,
+            result_memory_effects,
+        ) = _verify_parameter_storage_contracts(definition, input_parameters, op_name)
         definition.op_name = op_name
         definition.namespace = namespace
         definition.functional_name = functional_name
@@ -1043,8 +1007,64 @@ def op_definition(
 
     return decorate
 
+
+def _verify_parameter_storage_contracts(definition, input_parameters, op_name):
+    inplace_input_parameters = tuple(
+        definition.__dict__.get("inplace_input_parameters", ())
+    )
+    if any(
+        parameter not in input_parameters or parameter.variadic
+        for parameter in inplace_input_parameters
+    ):
+        raise TypeError(
+            f"Op {op_name!r} inplace_input_parameters must contain its own "
+            "non-variadic input ParameterInfo fields."
+        )
+    inplace_output_parameters = tuple(
+        definition.__dict__.get("inplace_output_parameters", ())
+    )
+    if any(
+        parameter is not None
+        and (parameter not in input_parameters or parameter.variadic)
+        for parameter in inplace_output_parameters
+    ):
+        raise TypeError(
+            f"Op {op_name!r} inplace_output_parameters must contain None or "
+            "its own non-variadic input ParameterInfo fields."
+        )
+    byte_preserving_input_parameters = tuple(
+        definition.__dict__.get("byte_preserving_input_parameters", ())
+    )
+    reference_view_input_parameters = tuple(
+        definition.__dict__.get("reference_view_input_parameters", ())
+    )
+    if (len(set(reference_view_input_parameters)) != len(reference_view_input_parameters) or any(
+            parameter not in input_parameters or parameter.variadic or parameter.memory_effect != MemoryEffect.NONE
+            for parameter in reference_view_input_parameters)):
+        raise TypeError(f"Op {op_name!r} reference_view_input_parameters must contain unique own "
+                        "non-variadic input ParameterInfo fields without data access.")
+    result_memory_effects = tuple(definition.result_memory_effects)
+    if any(not isinstance(effect, MemoryEffect) for effect in result_memory_effects):
+        raise TypeError(f"Op {op_name!r} result_memory_effects must be typed MemoryEffects.")
+    if len(byte_preserving_input_parameters) > 1 or any(
+        parameter not in input_parameters or parameter.variadic
+        for parameter in byte_preserving_input_parameters
+    ):
+        raise TypeError(
+            f"Op {op_name!r} byte_preserving_input_parameters must contain "
+            "at most one of its own non-variadic input ParameterInfo fields."
+        )
+    return (
+        inplace_input_parameters,
+        inplace_output_parameters,
+        byte_preserving_input_parameters,
+        reference_view_input_parameters,
+        result_memory_effects,
+    )
+
+
 def get_definition(op_name: str) -> type[OpDefinition]:
-    _ensure_registered()
+    ensure_dialect_ops()
     try:
         return _DEFINITIONS[op_name]
     except KeyError as error:
@@ -1053,12 +1073,12 @@ def get_definition(op_name: str) -> type[OpDefinition]:
 
 def definitions(*, load_dialects: bool = True) -> tuple[type[OpDefinition], ...]:
     if load_dialects:
-        _ensure_registered()
+        ensure_dialect_ops()
     return tuple(_DEFINITIONS.values())
 
 
 def functional_definition(namespace: str, name: str) -> type[OpDefinition]:
-    _ensure_registered()
+    ensure_dialect_ops()
     try:
         return _FUNCTIONALS[(namespace, name)]
     except KeyError as error:
@@ -1102,7 +1122,7 @@ def _local_cost_type(value: IRType) -> IRType:
     return value
 
 
-def _ensure_registered() -> None:
+def ensure_dialect_ops() -> None:
     from flagmega.ir.ops import ensure_registered
 
     ensure_registered()

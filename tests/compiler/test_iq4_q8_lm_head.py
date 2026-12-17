@@ -11,6 +11,7 @@ import sys
 
 import pytest
 
+from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head_renderer as lm_head
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
@@ -141,7 +142,7 @@ def test_selected_tir_variants_launch_geometry(tmp_path, override):
 
     impl = _implementation()
     graph = Graph(dialect="high_level", stage="unused_functions_removed", entry="main").build()
-    target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_module(graph)
+    target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(graph))
     distributed = target.auto_distribute(graph)
     proposed = replace(target.propose_tir(distributed), stage="selected_tir_variants")
     node = next(n for n in proposed.nodes if n.op == "math.iq4_xs_q8_1_matmul")
@@ -249,7 +250,7 @@ def test_multirow_cli_launch_override(tmp_path):
     from flagmega.selection import emit_plan, override_plan
 
     graph = _graph(stage="unused_functions_removed")
-    target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_module(graph)
+    target = NvidiaSm120Target().with_placement(ir.Placement((1,), "x", "b")).for_profile(ModuleProfile.from_module(graph))
     proposed = replace(target.propose_tir(target.auto_distribute(graph)), stage="selected_tir_variants")
     impl = _implementation(lm_head.MULTIROW_VARIANT)
     assert proposed.selection_map["tir.logits"].candidate_id == impl.id
@@ -313,10 +314,8 @@ def _greedy_jit(tmp_path, rows):
 ])
 def test_no_allocate_matches_g002(sm120, rows, n, grid, loop_mode):
     import triton
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_lm_head import (
-        iq4_q8_lm_head_warp_row, iq4_q8_lm_head_warp_row_m,
-    )
+    from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
+    from flagmega.runtime.triton_kernels.iq4_q8_lm_head import iq4_q8_lm_head_warp_row, iq4_q8_lm_head_warp_row_m
 
     torch = sm120
     rng = torch.Generator(device="cuda").manual_seed(13)
@@ -401,8 +400,8 @@ def test_greedy_two_pass_matches_argmax(tmp_path, monkeypatch, sm120, rows):
 @pytest.mark.parametrize("rows", (1, 6))
 def test_cli_synthetic_lm_head_artifact(tmp_path, monkeypatch, sm120, rows):
     import triton
-    from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head as kernels
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
+    from flagmega.runtime.triton_kernels import iq4_q8_lm_head as kernels
+    from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
 
     torch = sm120
     n, k = 131072, 5120

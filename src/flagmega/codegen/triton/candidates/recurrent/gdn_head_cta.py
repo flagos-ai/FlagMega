@@ -6,7 +6,6 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir import DistributedType, DType, RefType, TensorType, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 
-
 OPT_IN = "gdn_recurrent_head_cta"
 SM120_IMPLEMENTATION = TritonImplementation(
     "tir.gdn_recurrent.head_cta_sm120_v1",
@@ -62,8 +61,12 @@ def matches_arithmetic(attrs):
 def _matches_tensor(value, spec):
     dtype, shape = spec
     tensor = tensor_of(value) if isinstance(value, (TensorType, DistributedType)) else None
-    return (tensor is not None and tensor.dtype == dtype and len(tensor.shape) == len(shape)
-            and all(dim.is_fixed and dim.fixed_value == extent for dim, extent in zip(tensor.shape, shape)))
+    return (
+        tensor is not None
+        and tensor.dtype == dtype
+        and len(tensor.shape) == len(shape)
+        and all(dim.is_fixed and dim.fixed_value == extent for dim, extent in zip(tensor.shape, shape, strict=True))
+    )
 
 
 def matches_task_domain(node, module):

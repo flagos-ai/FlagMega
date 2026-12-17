@@ -2,12 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Triton package renderer."""
 
-from flagmega.abi.distributed_abi import (
-    DistributedBufferABI,
-    KernelExecutionKind,
-    distributed_buffer_abi,
-    kernel_execution_kind,
-)
 from flagmega.abi.call_abi import (
     CALL_ABI_SCHEMA,
     FUNCTION_CALL_ABI_SCHEMA,
@@ -16,17 +10,21 @@ from flagmega.abi.call_abi import (
     describe_kernel_call_abis,
     describe_local_buffer_abi,
 )
-from flagmega.abi.schedule import (
-    FUNCTION_SCHEDULE_SCHEMA,
-    describe_function_schedule,
+from flagmega.abi.distributed_abi import (
+    DistributedBufferABI,
+    KernelExecutionKind,
+    distributed_buffer_abi,
+    kernel_execution_kind,
 )
 from flagmega.abi.runtime_binding import (
     FUNCTION_RUNTIME_BINDING_SCHEMA,
     describe_function_runtime_binding,
 )
-from flagmega.codegen.triton.programs.function_call import (
-    emit_function_call_arguments,
+from flagmega.abi.schedule import (
+    FUNCTION_SCHEDULE_SCHEMA,
+    describe_function_schedule,
 )
+from flagmega.codegen.package_diagnostics import dump_schedules as dump_schedules
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_buffer_pointer,
@@ -36,18 +34,20 @@ from flagmega.codegen.triton.layout.physical_access import (
     emit_owner_base,
     emit_storage_pointer,
 )
-from flagmega.codegen.package_diagnostics import dump_schedules as dump_schedules
-from flagmega.codegen.triton.renderer import renderer_registry, render_triton_package
-from flagmega.codegen.triton.registry import PackageRendererRegistry, PackageRendererSpec
-from flagmega.codegen.triton.tir_package import (
-    TIR_PACKAGE_DESCRIPTOR_SCHEMA,
-    describe_tir_package,
-    render_tir_package,
+from flagmega.codegen.triton.programs.function_call import (
+    emit_function_call_arguments,
 )
+from flagmega.codegen.triton.registry import PackageRendererRegistry, PackageRendererSpec
+from flagmega.codegen.triton.renderer import render_triton_package, renderer_registry
 from flagmega.codegen.triton.templates import (
     KernelTemplateSpec,
     RenderedKernelTemplate,
     TritonTemplateRegistry,
+)
+from flagmega.codegen.triton.tir_package import (
+    TIR_PACKAGE_DESCRIPTOR_SCHEMA,
+    describe_tir_package,
+    render_tir_package,
 )
 
 __all__ = [

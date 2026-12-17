@@ -4,34 +4,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Mapping, Protocol, Sequence
+from typing import Protocol
 
 from flagmega.ir import (
+    SBP,
+    DistributedType,
     IRModule,
     IRType,
     Node,
-    DistributedType,
     Placement,
-    SBP,
     SBPSplit,
     TensorType,
     is_distributable,
     leaf_candidate_policies,
 )
-from flagmega.passes.auto_distributed.split_candidates import (
-    ContiguousDistributedSplitCandidateProvider,
-    DistributedSplitCandidateContext,
-    DistributedSplitCandidateProvider,
-)
-from flagmega.passes.auto_distributed.reshard_cost import (
-    DistributedReshardCostModel,
+from flagmega.passes.auto_distributed.candidate_identity import (
+    distributed_candidate_id,
 )
 from flagmega.passes.auto_distributed.operation_cost import (
     DistributedOperationCostModel,
 )
-from flagmega.passes.auto_distributed.candidate_identity import (
-    distributed_candidate_id,
+from flagmega.passes.auto_distributed.reshard_cost import (
+    DistributedReshardCostModel,
+)
+from flagmega.passes.auto_distributed.split_candidates import (
+    ContiguousDistributedSplitCandidateProvider,
+    DistributedSplitCandidateContext,
+    DistributedSplitCandidateProvider,
 )
 
 
@@ -70,7 +71,7 @@ class DistributedCandidateContext:
         hierarchy_axes: tuple[int, ...],
         *,
         purpose: str = "generic",
-    ) -> tuple["SBPSplit", ...]:
+    ) -> tuple[SBPSplit, ...]:
         dimension = tensor.shape[tensor_axis]
         divisor = 1
         for axis in hierarchy_axes:

@@ -3,7 +3,10 @@
 """Norm stats."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_local_scalar_offset,
@@ -18,11 +21,10 @@ from flagmega.codegen.triton.renderers.common import (
     _unflattened_coordinates,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
-from flagmega.errors import CodegenError
-from math import prod
 from flagmega.codegen.triton.renderers.matmul.dense import (
     _dense_matmul_core as _dense_matmul_core,
 )
+from flagmega.errors import CodegenError
 
 
 def _dense_matmul_norm_stats_call(raw) -> dict[str, object]:

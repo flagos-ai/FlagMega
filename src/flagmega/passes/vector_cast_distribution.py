@@ -4,7 +4,7 @@
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir import DType, DistributedType, SBPBroadCast, VectorType, verify_module
+from flagmega.ir import DistributedType, DType, SBPBroadCast, VectorType, verify_module
 from flagmega.ir.op_fusion import has_ops
 from flagmega.rules.neutral._utility import make_node
 

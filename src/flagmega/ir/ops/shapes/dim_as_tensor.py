@@ -11,7 +11,7 @@ materialized as stored data and loaded back.
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.dim_expr import Dimension

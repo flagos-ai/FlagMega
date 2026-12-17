@@ -2,17 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shape dispatch for the ordinary SM120 IQ4 decode kernels."""
 
+from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
+from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_glu_wpr_renderer as glu
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head_renderer as lm_head
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as baseline
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
-from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
-
-
+from flagmega.ir.distributed_inference import tensor_of
 
 
 def variant(family, k, n=None, dtype=None, *, rows=1, head_dim=256):

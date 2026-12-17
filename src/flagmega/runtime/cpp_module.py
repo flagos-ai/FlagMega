@@ -5,8 +5,14 @@
 from flagmega.runtime.backends.cpp_library import _CppPackageLibrary as _CppPackageLibrary
 from flagmega.runtime.backends.cpp_runtime import (
     CppCallGraphRuntime as GeneratedCppTirCallGraphModule,
+)
+from flagmega.runtime.backends.cpp_runtime import (
     _cpp_program_stream as _cpp_program_stream,
+)
+from flagmega.runtime.backends.cpp_runtime import (
     _device_pointer as _device_pointer,
+)
+from flagmega.runtime.backends.cpp_runtime import (
     create_cpp_tir_runtime as create_cpp_tir_runtime,
 )
 

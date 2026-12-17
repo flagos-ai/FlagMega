@@ -8,7 +8,14 @@ from math import isfinite
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import DType, NoneType, TensorType, TupleType, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_none, is_tensor
 
 

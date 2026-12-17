@@ -3,7 +3,7 @@
 """Target support for block-scaled numerical profiles."""
 
 from flagmega.ir.ops._compute_profile import compute_profile_supports_target
-from flagmega.ir.ops.math._block_scaled import Q8_1_RNE, RECIPROCAL_FP8_QUANTIZATION
+from flagmega.ir.ops.math._block_scaled import Q8_1_RNE, is_reciprocal_fp8_quantization
 
 
 def block_scaled_precision_supports_target(attrs, platform, architecture):
@@ -12,5 +12,5 @@ def block_scaled_precision_supports_target(attrs, platform, architecture):
     if attrs.get("activation_quantization") == Q8_1_RNE:
         # Implemented by RDNA native IQ4_XS templates only.
         return platform == "amd"
-    return (attrs.get("activation_quantization") != RECIPROCAL_FP8_QUANTIZATION
+    return (not is_reciprocal_fp8_quantization(attrs.get("activation_quantization"))
             or (platform == "nvidia" and architecture == "sm90"))

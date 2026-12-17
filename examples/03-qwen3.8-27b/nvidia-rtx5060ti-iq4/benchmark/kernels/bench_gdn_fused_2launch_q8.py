@@ -22,12 +22,10 @@ from bench_gdn_layer_core import (
     BOUNDARY, CHANNELS, DIM, EPS, HEADS, LAYERS,
     SotaInputs, audit_ptx, command_output, graph_kernel_count, numerical_gate, write_json,
 )
-from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
-    _ab_gates, _gdn_conv_l2_kernel, _gdn_prep_fused_q8_kernel, _gdn_rms_silu_out_kernel,
-    _gdn_state_core_kernel, _gdn_state_core_q8_kernel, _normalize_qk,
-)
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig
+from flagmega.runtime.triton_kernels.gdn_sm120_kernels import _ab_gates, _gdn_conv_l2_kernel, _gdn_prep_fused_q8_kernel, _gdn_rms_silu_out_kernel, _gdn_state_core_kernel, _gdn_state_core_q8_kernel, _normalize_qk
+from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
+from flagmega.runtime.states.gdn import GatedDeltaNetState
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 

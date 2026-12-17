@@ -4,6 +4,10 @@
 
 from flagmega.rules.vectorize import (
     VectorizeCandidate as VectorizeCandidate,
+)
+from flagmega.rules.vectorize import (
     VectorizeRule as VectorizeRule,
+)
+from flagmega.rules.vectorize import (
     VectorizeRuleRegistry as VectorizeRuleRegistry,
 )

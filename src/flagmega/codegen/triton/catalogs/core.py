@@ -4,12 +4,36 @@
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.renderers.recurrent.delta_rule_implementations import delta_rule_implementations
-from flagmega.codegen.triton.implementation import (
-    TritonImplementation as TritonImplementation,
-    TritonImplementationModel,
+from flagmega.codegen.triton.catalogs.attention.mla import mla_projection_implementations
+from flagmega.codegen.triton.catalogs.attention.mma_tile_implementations import (
+    mma_tile_implementations as mma_tile_implementations,
 )
-from flagmega.codegen.triton.families.static_tensor import implementations as static_tensor_implementations
+from flagmega.codegen.triton.catalogs.distributed.tile_implementations import (
+    tile_implementations as distributed_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.elementwise.tile_implementations import (
+    tile_implementations as elementwise_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.embedding.tile_implementations import (
+    tile_implementations as embedding_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.matmul.dense_descriptor_implementations import dense_descriptor_implementations
+from flagmega.codegen.triton.catalogs.matmul.dense_logical_implementations import dense_logical_implementations
+from flagmega.codegen.triton.catalogs.matmul.dense_packed_implementations import dense_packed_implementations
+from flagmega.codegen.triton.catalogs.matmul.glu_descriptor_implementations import glu_descriptor_implementations
+from flagmega.codegen.triton.catalogs.matmul.glu_tile_implementations import glu_tile_implementations, rms_glu_pipelines
+from flagmega.codegen.triton.catalogs.matmul.partitioned_linear import partitioned_linear_implementations
+from flagmega.codegen.triton.catalogs.matmul.qkv_descriptor_implementations import (
+    qkv_descriptor_implementations as qkv_descriptor_implementations,
+)
+from flagmega.codegen.triton.catalogs.matmul.qkv_tile_implementations import (
+    qkv_tile_implementations as qkv_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_wgmma_implementations
+from flagmega.codegen.triton.catalogs.norm.cooperative_implementations import (
+    cooperative_implementations as cooperative_implementations,
+)
+from flagmega.codegen.triton.catalogs.norm.tile_implementations import tile_implementations as norm_tile_implementations
 from flagmega.codegen.triton.catalogs.portable import (
     portable_attention_implementations,
     portable_attention_preferences,
@@ -26,36 +50,45 @@ from flagmega.codegen.triton.catalogs.portable import (
     portable_staged_routing_implementations,
     portable_tensor_transform_implementations,
 )
-from flagmega.codegen.triton.catalogs.elementwise.tile_implementations import tile_implementations as elementwise_tile_implementations
-from flagmega.codegen.triton.catalogs.embedding.tile_implementations import tile_implementations as embedding_tile_implementations
-from flagmega.codegen.triton.catalogs.quantized.gated_block_implementations import gated_block_implementations as gated_block_implementations
-from flagmega.codegen.triton.catalogs.residual.tile_implementations import tile_implementations as residual_tile_implementations
-from flagmega.codegen.triton.catalogs.quantized.tile_implementations import tile_implementations as quantized_tile_implementations
-from flagmega.codegen.triton.catalogs.sampling.tile_implementations import tile_implementations as sampling_tile_implementations
-from flagmega.codegen.triton.catalogs.norm.tile_implementations import tile_implementations as norm_tile_implementations
-from flagmega.codegen.triton.catalogs.recurrent.tile_implementations import tile_implementations as recurrent_tile_implementations
-from flagmega.codegen.triton.catalogs.distributed.tile_implementations import tile_implementations as distributed_tile_implementations
-from flagmega.codegen.triton.catalogs.norm.cooperative_implementations import cooperative_implementations as cooperative_implementations
-from flagmega.codegen.triton.catalogs.matmul.dense_logical_implementations import dense_logical_implementations
-from flagmega.codegen.triton.catalogs.matmul.dense_packed_implementations import dense_packed_implementations
-from flagmega.codegen.triton.catalogs.matmul.dense_descriptor_implementations import dense_descriptor_implementations
-from flagmega.codegen.triton.catalogs.matmul.glu_descriptor_implementations import glu_descriptor_implementations
-from flagmega.codegen.triton.catalogs.matmul.glu_tile_implementations import glu_tile_implementations, rms_glu_pipelines
-from flagmega.codegen.triton.catalogs.matmul.qkv_descriptor_implementations import qkv_descriptor_implementations as qkv_descriptor_implementations
-from flagmega.codegen.triton.catalogs.attention.mma_tile_implementations import mma_tile_implementations as mma_tile_implementations
-from flagmega.codegen.triton.catalogs.matmul.qkv_tile_implementations import qkv_tile_implementations as qkv_tile_implementations
-from flagmega.codegen.triton.catalogs.specification import _implementation
-from flagmega.ir import tensor_type
+from flagmega.codegen.triton.catalogs.quantized.gated_block_implementations import (
+    gated_block_implementations as gated_block_implementations,
+)
+from flagmega.codegen.triton.catalogs.quantized.partitioned_block_scaled_linear import (
+    partitioned_block_scaled_linear_implementations,
+)
+from flagmega.codegen.triton.catalogs.quantized.tile_implementations import (
+    tile_implementations as quantized_tile_implementations,
+)
 from flagmega.codegen.triton.catalogs.recurrent.gdn import (
-    gdn_large_key_implementations, gdn_state_pipeline_implementations,
+    gdn_large_key_implementations,
     gdn_scalar_head_gate_implementations,
+    gdn_state_pipeline_implementations,
+)
+from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import kda_input_projection_implementations
+from flagmega.codegen.triton.catalogs.recurrent.tile_implementations import (
+    tile_implementations as recurrent_tile_implementations,
 )
 from flagmega.codegen.triton.catalogs.residual.mhc import mhc_contiguous_tf32_implementations
-from flagmega.codegen.triton.catalogs.attention.mla import mla_projection_implementations
-from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import kda_input_projection_implementations
-from flagmega.codegen.triton.catalogs.matmul.partitioned_linear import partitioned_linear_implementations
-from flagmega.codegen.triton.catalogs.quantized.partitioned_block_scaled_linear import partitioned_block_scaled_linear_implementations
-from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_wgmma_implementations
+from flagmega.codegen.triton.catalogs.residual.tile_implementations import (
+    tile_implementations as residual_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.sampling.tile_implementations import (
+    tile_implementations as sampling_tile_implementations,
+)
+from flagmega.codegen.triton.catalogs.specification import (
+    PLATFORM_TEMPLATED_FP8_MMA,
+    _implementation,
+    without_untemplated_fp8_mma,
+)
+from flagmega.codegen.triton.families.static_tensor import implementations as static_tensor_implementations
+from flagmega.codegen.triton.implementation import (
+    TritonImplementation as TritonImplementation,
+)
+from flagmega.codegen.triton.implementation import (
+    TritonImplementationModel,
+)
+from flagmega.codegen.triton.renderers.recurrent.delta_rule_implementations import delta_rule_implementations
+from flagmega.ir import tensor_type
 
 
 def portable_triton_implementation_model() -> TritonImplementationModel:
@@ -122,7 +155,10 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
     )
     from flagmega.codegen.triton.catalogs.moe.sparse_experts import sparse_experts_pipeline_implementations
     implementations += sparse_experts_pipeline_implementations()
-    from flagmega.codegen.triton.catalogs.matmul.packed_qkv import packed_qkv_n_tiled_implementations, packed_qkv_ordered_implementations
+    from flagmega.codegen.triton.catalogs.matmul.packed_qkv import (
+        packed_qkv_n_tiled_implementations,
+        packed_qkv_ordered_implementations,
+    )
     implementations += packed_qkv_n_tiled_implementations(next(
         value for value in implementations if value.id == "tir.qkv_parallel_linear.packed_partial_mma_smem_pipeline"))
     implementations += packed_qkv_ordered_implementations(next(
@@ -324,57 +360,6 @@ def portable_triton_implementation_model() -> TritonImplementationModel:
         else implementation for implementation in implementations
     )
     return TritonImplementationModel(implementations, preferences, "nvidia-sm90/v46")
-
-
-# Block-scaled FP8 MMA variants that have kernel templates only on some
-# platforms (today NVIDIA SM90). Targets that report fp8_mma elsewhere would
-# otherwise select them and fail when no template renders the call.
-PLATFORM_TEMPLATED_FP8_MMA = (("block_fp8", "mma"), ("matmul_glu", "mma"))
-
-
-def without_untemplated_fp8_mma(model: TritonImplementationModel, platform: str, architecture: str,
-                                registry=None) -> TritonImplementationModel:
-    """Drop the FP8 MMA variants no Triton template renders on this platform.
-
-    Every selected TIR call renders kernels/<family>/<variant>, so such an
-    implementation can never emit code here; dropping it lets selection fall
-    back to the SIMT variant. Other implementations are left untouched: some
-    families render through dedicated templates outside that naming scheme.
-
-    ``registry`` defaults to the resolver Triton packaging uses
-    (``tir_package.TritonTemplateRegistry``, which an extension may replace),
-    so admission and rendering agree on which templates exist. Call this when
-    candidates are proposed, not when a target is built: an extension may be
-    installed after the target model exists.
-    """
-    from flagmega.codegen.triton.templates import KernelTemplateSpec
-    from flagmega.errors import CodegenError
-
-    if registry is None:
-        from flagmega.codegen.triton import tir_package
-
-        registry = tir_package.TritonTemplateRegistry()
-    dropped = set()
-    for implementation in model.implementations:
-        if (implementation.family, implementation.variant) not in PLATFORM_TEMPLATED_FP8_MMA:
-            continue
-        try:
-            registry.resolve(KernelTemplateSpec(implementation.family, implementation.variant, platform, architecture))
-        except CodegenError:
-            dropped.add(implementation.id)
-    if not dropped:
-        return model
-    # A family whose every preferred id was dropped loses its preference entry
-    # rather than keeping an empty one, which the model rejects. Selection then
-    # reports a missing default only when a graph uses that family.
-    preferences = {family: tuple(value for value in ids if value not in dropped)
-                   for family, ids in model.preferences.items()}
-    return replace(
-        model,
-        implementations=tuple(value for value in model.implementations if value.id not in dropped),
-        preferences={family: ids for family, ids in preferences.items() if ids},
-        _cost_model_preferences=None,
-    )
 
 
 __all__ = [

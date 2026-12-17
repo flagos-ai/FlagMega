@@ -6,7 +6,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.compiler import Compiler
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.passes.functions import FunctionStage, outline_function_stages
 from flagmega.passes.functions import function_nodes
 from tests.devices import is_nvidia_sm90
@@ -82,7 +82,7 @@ def test_device_state_views_preserve_ordered_updates(tmp_path, single_effect):
     if not is_nvidia_sm90():
         pytest.skip("requires SM90")
     from flagmega.artifacts import write_artifact
-    from flagmega.ir.ops.nn.recurrent._gdn_state import create_gdn_state
+    from flagmega.runtime.states.gdn import create_gdn_state
     from flagmega.runtime import load
     from flagmega.runtime.module import GeneratedTirCallGraphModule
     module = outlined_reference_view_module(single_effect=single_effect)

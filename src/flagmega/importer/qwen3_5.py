@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from flagmega.errors import ImporterError
-from flagmega.importer.checkpoint import Checkpoint, checkpoint_from_path, TensorInfo
+from flagmega.importer.checkpoint import Checkpoint, TensorInfo, checkpoint_from_path
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import (
     DType,

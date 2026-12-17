@@ -6,15 +6,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
+from flagmega.dialects.ftt.rules.vectorize.utility import internal_metadata, root_metadata
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, IRModule, Node, TensorType, TupleType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.tensors.pack import Pack
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.rules import RewriteResult
-from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
-from flagmega.dialects.ftt.rules.vectorize.utility import internal_metadata, root_metadata
 
 
 @dataclass(frozen=True)
@@ -100,8 +100,12 @@ def _try_plan(node: Node, module: IRModule) -> _PackingPlan | None:
     if qkv.op != "builtin.tuple" or len(qkv.inputs) != 3:
         return None
     fields = tuple(module.node_map[value].type for value in qkv.inputs)
-    if any(not isinstance(value, TensorType) or isinstance(value.dtype, VectorType) or value.dtype not in {DType.BFLOAT16, DType.FLOAT16}
-           for value in fields):
+    if any(
+        not isinstance(value, TensorType)
+        or isinstance(value.dtype, VectorType)
+        or value.dtype not in {DType.BFLOAT16, DType.FLOAT16}
+        for value in fields
+    ):
         return None
     try:
         config = paged_attention_state_config_from_type(module.node_map[node.inputs[7]].type)

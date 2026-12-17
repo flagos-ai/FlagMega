@@ -9,6 +9,7 @@ from itertools import product
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, effect, tensor_type
 from flagmega.ir.ops.core import (
@@ -20,7 +21,6 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.nn.attention._attention_layout import normalize_attention_layout
-from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 from flagmega.ir.types import VectorType
 
@@ -55,7 +55,11 @@ class DsaPagedAttention(OpDefinition):
         attrs["layout"] = normalize_attention_layout(attrs["layout"])
         if isinstance(attrs["lanes"], bool) or not isinstance(attrs["lanes"], int) or attrs["lanes"] <= 0:
             raise IRSchemaError("DSA paged-attention lanes must be positive.")
-        if isinstance(attrs["hidden_size"], bool) or not isinstance(attrs["hidden_size"], int) or attrs["hidden_size"] <= 0:
+        if (
+            isinstance(attrs["hidden_size"], bool)
+            or not isinstance(attrs["hidden_size"], int)
+            or attrs["hidden_size"] <= 0
+        ):
             raise IRSchemaError("DSA paged-attention hidden_size must be positive.")
         if attrs["probability_rounding"] not in {"normalized", "online_bf16"}:
             raise IRSchemaError("DSA probability_rounding must be normalized or online_bf16.")

@@ -7,13 +7,13 @@ lookup. Restoring the old result type keeps function outputs and other users
 valid; ordinary equalities remove Pack(Unpack(...)) at packed consumers.
 """
 
+from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 from flagmega.ir import Fusion, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.op_fusion import split_ops
 from flagmega.ir.ops.tensors.cast import rounding_attrs
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 
 
 def embedding_producer_rule():

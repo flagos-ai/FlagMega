@@ -4,19 +4,27 @@
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.dialects.quantized_hw.ops.gdn_programs import VARIANTS
-from flagmega.abi.program_composition import ascend_sibling_tasks
 from flagmega.abi.iq4_q8_contract import ORDINARY_VARIANTS
-from flagmega.dialects.quantized_hw.ops.norm_q8_symbols import native_norm_entry
 from flagmega.abi.package_plan import (
-    selected_task_recipe, task_recipe as task_recipe, verify_program_mesh,
+    selected_task_recipe,
+    verify_program_mesh,
 )
+from flagmega.abi.package_plan import (
+    task_recipe as task_recipe,
+)
+from flagmega.abi.program_composition import ascend_sibling_tasks
+from flagmega.dialects.quantized_hw.ops.gdn_programs import VARIANTS
+from flagmega.dialects.quantized_hw.ops.norm_q8_symbols import native_norm_entry
 from flagmega.errors import IRVerificationError
 from flagmega.ir import DistributedType, TupleType
 from flagmega.ir.distributed_type import placement_from_data
 from flagmega.ir.execution_mesh import (
-    ExecutionMesh, ExecutionMeshKind, KernelProgramKind, effective_execution_mesh,
-    node_execution_mesh, placement_for_execution_mesh,
+    ExecutionMesh,
+    ExecutionMeshKind,
+    KernelProgramKind,
+    effective_execution_mesh,
+    node_execution_mesh,
+    placement_for_execution_mesh,
 )
 from flagmega.ir.graph_walk import function_nodes
 from flagmega.ir.launch_geometry import is_register_budget
@@ -42,32 +50,12 @@ def _tile_one_owner_programs(module, target, kernels):
     capability = getattr(machine, 'capability', None)
     topology = getattr(machine, 'topology', None)
     tasks = {}
-    phased = False
     by_id = {node.id: node for node in kernels}
     vectorized = set()
-    q8_requested = module.metadata.get('q8_schedule', {}).get('requested') == 'vectorized'
-    for node in kernels:
-        dispatch = kernel_dispatch_for_call(module, module.node_map[node.id])
-        if dispatch is None or dispatch.microkernel is None:
-            continue
-        implementation = catalog.implementation(dispatch.microkernel.implementation)
-        if implementation is None:
-            continue
-        q8_vectorized = q8_requested and dispatch.semantic_attrs.get('weight_encoding') == 'Q8_0'
-        cut = implementation.plan_task_launch(
-            semantic_attrs=dispatch.semantic_attrs, resolved_parameters=dispatch.resolved_parameters,
-            result_type=node.type, input_types=tuple(module.node_map[value].type for value in node.inputs),
-            capability=capability, topology=topology, requested_warps=node.metadata.get('kernel_num_warps'),
-            q8_vectorized=q8_vectorized, workspaces=dispatch.workspaces,
-        )
-        if cut is not None and (cut.symbol_kind in ('recurrent', 'q8_prepare', 'router_logits')
-                                or node.metadata.get('kernel_program_kind') in (None, 'ordinary')):
-            tasks[node.id] = cut
-            phased |= (implementation.facts.get('phased_whole_head') is True
-                       or implementation.facts.get('phased_qsa') is True
-                       or cut.symbol_kind in ('greedy_sample', 'ascend_greedy_sample', 'sm90_pdl_gemv'))
-            if q8_vectorized:
-                vectorized.add(node.id)
+    q8_requested = module.metadata.get("q8_schedule", {}).get("requested") == "vectorized"
+    phased = _plan_one_owner_kernels(
+        kernels, kernel_dispatch_for_call, module, catalog, q8_requested, capability, topology, tasks, vectorized
+    )
     if not tasks:
         return module
 
@@ -132,12 +120,70 @@ def _tile_one_owner_programs(module, target, kernels):
         replacements[request['symbol']] = tuple(ProgramInvocation(p['symbol']) for p in programs[first_part:])
     if not changed:
         return module
-    metadata = {**module.metadata, 'kernel_program_partition': programs}
+    metadata = {**module.metadata, "kernel_program_partition": programs}
+    _finish_structured_owner_programs(
+        structured,
+        ProgramExecution,
+        metadata,
+        replacements,
+        ProgramInvocation,
+        phased,
+        programs,
+        module,
+        FunctionProgramExecution,
+    )
+    if vectorized_calls:
+        metadata["q8_schedule"] = {
+            "requested": "vectorized", "resolved": "vectorized", "vectorized_calls": vectorized_calls,
+        }
+    return replace(module, metadata=metadata)
+
+
+def _plan_one_owner_kernels(
+    kernels, kernel_dispatch_for_call, module, catalog, q8_requested, capability, topology, tasks, vectorized
+):
+    phased = False
+    for node in kernels:
+        dispatch = kernel_dispatch_for_call(module, module.node_map[node.id])
+        if dispatch is None or dispatch.microkernel is None:
+            continue
+        implementation = catalog.implementation(dispatch.microkernel.implementation)
+        if implementation is None:
+            continue
+        q8_vectorized = q8_requested and dispatch.semantic_attrs.get('weight_encoding') == 'Q8_0'
+        cut = implementation.plan_task_launch(
+            semantic_attrs=dispatch.semantic_attrs, resolved_parameters=dispatch.resolved_parameters,
+            result_type=node.type, input_types=tuple(module.node_map[value].type for value in node.inputs),
+            capability=capability, topology=topology, requested_warps=node.metadata.get('kernel_num_warps'),
+            q8_vectorized=q8_vectorized, workspaces=dispatch.workspaces,
+        )
+        if cut is not None and (cut.symbol_kind in ('recurrent', 'q8_prepare', 'router_logits')
+                                or node.metadata.get('kernel_program_kind') in (None, 'ordinary')):
+            tasks[node.id] = cut
+            phased |= (implementation.facts.get('phased_whole_head') is True
+                       or implementation.facts.get('phased_qsa') is True
+                       or cut.symbol_kind in ('greedy_sample', 'ascend_greedy_sample', 'sm90_pdl_gemv'))
+            if q8_vectorized:
+                vectorized.add(node.id)
+    return phased
+
+
+def _finish_structured_owner_programs(
+    structured,
+    program_execution_type,
+    metadata,
+    replacements,
+    invocation_type,
+    phased,
+    programs,
+    module,
+    function_execution_type,
+):
     if structured:
-        plan = ProgramExecution.from_data(metadata['kernel_program_execution'])
+        plan = program_execution_type.from_data(metadata['kernel_program_execution'])
         functions = tuple(replace(function, steps=tuple(
             new_step for step in function.steps for new_step in (
-                replacements.get(step.symbol, (step,)) if isinstance(step, ProgramInvocation) else (step,)
+                replacements.get(step.symbol, (step,)) if isinstance(step, invocation_type) else (step,)
             ))) for function in plan.functions)
         metadata['kernel_program_execution'] = replace(plan, functions=functions).to_data()
     elif phased:
@@ -145,18 +191,13 @@ def _tile_one_owner_programs(module, target, kernels):
         for program in programs:
             program.pop('depends_on', None)
             program['function'] = module.entry
-        steps = tuple(ProgramInvocation(program['symbol']) for program in programs)
-        metadata['kernel_program_execution'] = ProgramExecution(
-            module.entry, (FunctionProgramExecution(module.entry, steps),)
+        steps = tuple(invocation_type(program['symbol']) for program in programs)
+        metadata['kernel_program_execution'] = program_execution_type(
+            module.entry, (function_execution_type(module.entry, steps),)
         ).to_data()
     else:
         for index, program in enumerate(programs):
             program['depends_on'] = () if index == 0 else (programs[index - 1]['symbol'],)
-    if vectorized_calls:
-        metadata["q8_schedule"] = {
-            "requested": "vectorized", "resolved": "vectorized", "vectorized_calls": vectorized_calls,
-        }
-    return replace(module, metadata=metadata)
 
 
 def _region_members(module, node, kernels):
@@ -217,11 +258,20 @@ def _execution_policy(module, node, default):
     geometry = parameters.get('program_grid')
     if geometry is not None:
         geometry = tuple(geometry)
-        expected = (*mesh.shape, *(1 for _ in range(3 - len(mesh.shape)))) if mesh.kind is ExecutionMeshKind.FIXED else ()
-        if (len(geometry) != 3 or any(type(v) is not int or v <= 0 for v in geometry)
-                or geometry != expected or parameters.get('program_owner_mapping') != 'x-fast'):
-            raise IRVerificationError('Explicit fixed grid differs from its declared physical mesh/mapping.',
-                                      stage=module.stage, node_id=node.id)
+        expected = (
+            (*mesh.shape, *(1 for _ in range(3 - len(mesh.shape)))) if mesh.kind is ExecutionMeshKind.FIXED else ()
+        )
+        if (
+            len(geometry) != 3
+            or any(type(v) is not int or v <= 0 for v in geometry)
+            or geometry != expected
+            or parameters.get("program_owner_mapping") != "x-fast"
+        ):
+            raise IRVerificationError(
+                "Explicit fixed grid differs from its declared physical mesh/mapping.",
+                stage=module.stage,
+                node_id=node.id,
+            )
     static_shared = node.metadata.get("kernel_enable_static_shared")
     if parameters.get("variant") in ORDINARY_VARIANTS:
         warps = parameters["num_warps"] if warps is None else warps
@@ -317,8 +367,14 @@ def _merge_ascend_siblings(module):
     if not merged:
         return module
     requests.update(merged)
-    return replace(module, metadata={**module.metadata, "kernel_program_partition": tuple(requests.values()),
-                                    "kernel_program_execution": replace(execution, functions=tuple(functions)).to_data()})
+    return replace(
+        module,
+        metadata={
+            **module.metadata,
+            "kernel_program_partition": tuple(requests.values()),
+            "kernel_program_execution": replace(execution, functions=tuple(functions)).to_data(),
+        },
+    )
 
 
 def plan_execution_programs(module, target, kernels):
@@ -334,7 +390,11 @@ def plan_execution_programs(module, target, kernels):
                     or getattr(target, "sm90_pdl_ordinary_decode", False))
     ordinary = ordinary_decode or sm90_pdl
     isolated = {node.id for node in kernels if _isolated_native(node)}
-    if not ordinary and not isolated and not any(effective_execution_mesh(module, node) is not None for node in module.nodes):
+    if (
+        not ordinary
+        and not isolated
+        and not any(effective_execution_mesh(module, node) is not None for node in module.nodes)
+    ):
         return module
     launch = module.metadata.get('launch_contract', {})
     data = launch.get('grid_mesh')
@@ -351,12 +411,112 @@ def plan_execution_programs(module, target, kernels):
         placement.hierarchy, placement.hierarchy_levels, strict=True) if level == 'b') or (1,))
     by_id = {node.id: node for node in kernels}
     from flagmega.ir.program_execution import (
-        CallInvocation, LoopInvocation, ProgramInvocation, FunctionProgramExecution, ProgramExecution,
+        CallInvocation,
+        FunctionProgramExecution,
+        LoopInvocation,
+        ProgramExecution,
+        ProgramInvocation,
     )
     programs = []
     functions, active = {}, set()
     structured = ordinary or bool(isolated)
 
+    emit_group = _group_program_emitter(placement, isolated, target, module, programs, sm90_pdl, ProgramInvocation)
+
+    def plan_function(name):
+        nonlocal structured
+        if name in active:
+            raise IRVerificationError('Structured execution cannot plan recursive functions.', stage=module.stage)
+        if name in functions:
+            return
+        active.add(name)
+        functions[name] = None
+        steps, group = [], None
+        for node in function_nodes(module, module.function_map[name]):
+            unit = _root_unit(module, node, by_id, default, name, structured=ordinary)
+            if unit is None:
+                continue
+            if isinstance(unit, (LoopInvocation, CallInvocation)):
+                structured = True
+                if group is not None:
+                    steps.append(emit_group(name, group))
+                    group = None
+                steps.append(unit)
+                plan_function(unit.callee)
+                continue
+            group = _extend_program_group(
+                unit, ordinary, isolated, target, name, module, ordinary_decode, group, steps, emit_group
+            )
+        if group is not None:
+            steps.append(emit_group(name, group))
+        functions[name] = FunctionProgramExecution(name, tuple(steps))
+        active.remove(name)
+
+    plan_function(module.entry)
+    if not programs:
+        raise IRVerificationError("Execution mesh edits produced no executable programs.", stage=module.stage)
+    metadata = _finish_program_plan_metadata(
+        programs,
+        kernels,
+        module,
+        ordinary_decode,
+        sm90_pdl,
+        launch,
+        ordinary,
+        isolated,
+        data,
+        ProgramExecution,
+        functions,
+        structured,
+    )
+    module = _tile_one_owner_programs(replace(module, metadata=metadata), target, kernels)
+    if ordinary_decode and target.codegen_platform == "ascend" and target.codegen_architecture == "c220":
+        module = _merge_ascend_siblings(module)
+    return module
+
+
+def _finish_program_plan_metadata(
+    programs,
+    kernels,
+    module,
+    ordinary_decode,
+    sm90_pdl,
+    launch,
+    ordinary,
+    isolated,
+    data,
+    program_execution_type,
+    functions,
+    structured,
+):
+    if not structured and len(programs) > 1:
+        from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
+
+        # Each launch needs its own transfer arena and the host publication
+        # checks when selected pipeline calls span a partitioned entry.
+        structured = any(
+            dispatch is not None
+            and dispatch.microkernel is not None
+            and dispatch.microkernel.transfer_pipeline is not None
+            for node in kernels
+            for dispatch in (kernel_dispatch_for_call(module, module.node_map[node.id]),)
+        )
+    metadata = {**module.metadata, 'kernel_program_partition': programs}
+    if ordinary_decode:
+        metadata['sm120_ordinary_decode'] = True
+    if sm90_pdl:
+        metadata['sm90_pdl_ordinary_decode'] = True
+    if launch.get('grid_mesh') is None and (ordinary or isolated):
+        metadata['launch_contract'] = {**launch, 'grid_mesh': data}
+    if structured:
+        metadata['kernel_program_execution'] = program_execution_type(module.entry, tuple(functions.values())).to_data()
+    else:
+        # Uniform fixed regions retain their existing flat invocation ABI.
+        metadata['kernel_program_partition'] = [{k: v for k, v in p.items() if k != 'function'} for p in programs]
+    return metadata
+
+
+def _group_program_emitter(placement, isolated, target, module, programs, sm90_pdl, invocation_type):
     def emit_group(function, group):
         mesh, nodes = group['mesh'], group['nodes']
         domain = placement_for_execution_mesh(placement, mesh)
@@ -387,81 +547,30 @@ def plan_execution_programs(module, target, kernels):
             **({'launch_recipe': recipe.to_data()} if recipe is not None else {}),
             **({'enable_static_shared': group['key'][5]} if group['key'][5] is not None else {}),
         })
-        return ProgramInvocation(symbol)
+        return invocation_type(symbol)
+    return emit_group
 
-    def plan_function(name):
-        nonlocal structured
-        if name in active:
-            raise IRVerificationError('Structured execution cannot plan recursive functions.', stage=module.stage)
-        if name in functions:
-            return
-        active.add(name)
-        functions[name] = None
-        steps, group = [], None
-        for node in function_nodes(module, module.function_map[name]):
-            unit = _root_unit(module, node, by_id, default, name, structured=ordinary)
-            if unit is None:
-                continue
-            if isinstance(unit, (LoopInvocation, CallInvocation)):
-                structured = True
-                if group is not None:
-                    steps.append(emit_group(name, group))
-                    group = None
-                steps.append(unit)
-                plan_function(unit.callee)
-                continue
-            identity, (mesh, kind, requested_warps, maxnreg, geometry, static_shared), members = unit
-            if ordinary or identity in isolated:
-                kind = KernelProgramKind.ORDINARY
-            # Native phase entries and independent tiles own their launches.
-            # Compatible fixed single-CTA calls can share the entry launch.
-            single_cta_entry = (ordinary and target.codegen_platform != "ascend"
-                                and name == module.entry and identity not in isolated
-                                and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
-            if single_cta_entry:
-                geometry = (1, 1, 1)
-                requested_warps = requested_warps or target.plan_launch(module, members)['num_warps']
-            key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
-                   identity if (ordinary_decode and not single_cta_entry) or identity in isolated else None)
-            if group is None or mesh.fusion_key is None or group['key'] != key:
-                if group is not None:
-                    steps.append(emit_group(name, group))
-                group = {'key': key, 'mesh': mesh, 'kind': kind, 'nodes': [], 'calls': []}
-            group['nodes'].extend(members)
-            group['calls'].append(identity)
+
+def _extend_program_group(unit, ordinary, isolated, target, name, module, ordinary_decode, group, steps, emit_group):
+    identity, (mesh, kind, requested_warps, maxnreg, geometry, static_shared), members = unit
+    if ordinary or identity in isolated:
+        kind = KernelProgramKind.ORDINARY
+    # Native phase entries and independent tiles own their launches.
+    # Compatible fixed single-CTA calls can share the entry launch.
+    single_cta_entry = (ordinary and target.codegen_platform != "ascend"
+                        and name == module.entry and identity not in isolated
+                        and mesh.fixed_size == 1 and geometry in (None, (1, 1, 1)))
+    if single_cta_entry:
+        geometry = (1, 1, 1)
+        requested_warps = requested_warps or target.plan_launch(module, members)['num_warps']
+    key = (mesh.fusion_key, kind, requested_warps, maxnreg, geometry, static_shared,
+           identity if (ordinary_decode and not single_cta_entry) or identity in isolated else None)
+    if group is None or mesh.fusion_key is None or group['key'] != key:
         if group is not None:
             steps.append(emit_group(name, group))
-        functions[name] = FunctionProgramExecution(name, tuple(steps))
-        active.remove(name)
-
-    plan_function(module.entry)
-    if not programs:
-        raise IRVerificationError('Execution mesh edits produced no executable programs.', stage=module.stage)
-    if not structured and len(programs) > 1:
-        from flagmega.ir.tir.kernel_dispatch import kernel_dispatch_for_call
-
-        # Each launch needs its own transfer arena and the host publication
-        # checks when selected pipeline calls span a partitioned entry.
-        structured = any(
-            dispatch is not None and dispatch.microkernel is not None and dispatch.microkernel.transfer_pipeline is not None
-            for node in kernels
-            for dispatch in (kernel_dispatch_for_call(module, module.node_map[node.id]),)
-        )
-    metadata = {**module.metadata, 'kernel_program_partition': programs}
-    if ordinary_decode:
-        metadata['sm120_ordinary_decode'] = True
-    if sm90_pdl:
-        metadata['sm90_pdl_ordinary_decode'] = True
-    if launch.get('grid_mesh') is None and (ordinary or isolated):
-        metadata['launch_contract'] = {**launch, 'grid_mesh': data}
-    if structured:
-        metadata['kernel_program_execution'] = ProgramExecution(module.entry, tuple(functions.values())).to_data()
-    else:
-        # Uniform fixed regions retain their existing flat invocation ABI.
-        metadata['kernel_program_partition'] = [{k: v for k, v in p.items() if k != 'function'} for p in programs]
-    module = _tile_one_owner_programs(replace(module, metadata=metadata), target, kernels)
-    if ordinary_decode and target.codegen_platform == "ascend" and target.codegen_architecture == "c220":
-        module = _merge_ascend_siblings(module)
-    return module
+        group = {'key': key, 'mesh': mesh, 'kind': kind, 'nodes': [], 'calls': []}
+    group['nodes'].extend(members)
+    group['calls'].append(identity)
+    return group
 
 

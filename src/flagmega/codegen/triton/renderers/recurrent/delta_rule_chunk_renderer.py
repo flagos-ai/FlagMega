@@ -2,12 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Physical addressing for explicit CP transfer and fixup stages."""
 
-from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset, emit_logical_coordinate
+from flagmega.codegen.triton.layout.physical_access import (
+    emit_active_extent,
+    emit_local_scalar_offset,
+    emit_logical_coordinate,
+)
+from flagmega.codegen.triton.renderers.recurrent.delta_rule_block_renderer import (
+    _replicated_result_pointers,
+    state_matrix_access,
+)
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
-from flagmega.codegen.triton.renderers.recurrent.delta_rule_block_renderer import state_matrix_access, _replicated_result_pointers
-from flagmega.ir import Node
-from flagmega.ir.ops.nn.recurrent.delta_rule_chunk_transfer import DeltaRuleChunkTransfer, DeltaRuleChunkFixup
 from flagmega.errors import CodegenError
+from flagmega.ir import Node
+from flagmega.ir.ops.nn.recurrent.delta_rule_chunk_transfer import DeltaRuleChunkFixup, DeltaRuleChunkTransfer
 
 
 def delta_rule_chunk_transfer_call(raw):
@@ -17,7 +24,9 @@ def delta_rule_chunk_transfer_call(raw):
     bindings = tuple(_buffer(raw, "inputs", name) for name in names)
     result = _buffer(raw, "outputs", "result")
     attrs = DeltaRuleChunkTransfer.normalize_attrs(raw["semantic_attrs"])
-    nodes = tuple(Node(name, "builtin.var", (), _tensor_type(b["abi"])) for name, b in zip(names, bindings))
+    nodes = tuple(
+        Node(name, "builtin.var", (), _tensor_type(b["abi"])) for name, b in zip(names, bindings, strict=True)
+    )
     if DeltaRuleChunkTransfer.infer_type(nodes, attrs) != _tensor_type(result["abi"]):
         raise CodegenError("Chunk-transfer output does not match its grouped-head/state contract.")
     key, value, coefficients, prefix = bindings
@@ -25,15 +34,24 @@ def delta_rule_chunk_transfer_call(raw):
     if any(not isinstance(d, int) for d in (*kshape, *vshape)):
         raise CodegenError("Chunk transfer requires static local geometry.")
     return {
-        **{name: _pointer(b) for name, b in zip(names, bindings)},
+        **{name: _pointer(b) for name, b in zip(names, bindings, strict=True)},
         "result_pointers": _replicated_result_pointers(result),
-        "tokens": vshape[0], "heads": vshape[1], "chunk_blocks": attrs["chunk_size"] // 64,
-        "chunks": result["abi"]["local_capacity_shape"][0], "matrix_kind": attrs["matrix_kind"],
-        "key_offset": emit_local_scalar_offset(key["abi"], ("_fm_token[:, None]", f"_fm_head // {vshape[1] // kshape[1]}", "_fm_dim[None, :]")),
+        "tokens": vshape[0],
+        "heads": vshape[1],
+        "chunk_blocks": attrs["chunk_size"] // 64,
+        "chunks": result["abi"]["local_capacity_shape"][0],
+        "matrix_kind": attrs["matrix_kind"],
+        "key_offset": emit_local_scalar_offset(
+            key["abi"], ("_fm_token[:, None]", f"_fm_head // {vshape[1] // kshape[1]}", "_fm_dim[None, :]")
+        ),
         "value_offset": emit_local_scalar_offset(value["abi"], ("_fm_token[None, :]", "_fm_head", "_fm_dim[:, None]")),
-        "coefficients_offset": emit_local_scalar_offset(coefficients["abi"], ("_fm_block", "_fm_head", "_fm_row[:, None]", "_fm_row[None, :]")),
+        "coefficients_offset": emit_local_scalar_offset(
+            coefficients["abi"], ("_fm_block", "_fm_head", "_fm_row[:, None]", "_fm_row[None, :]")
+        ),
         "prefix_offset": emit_local_scalar_offset(prefix["abi"], ("_fm_block", "_fm_head", "_fm_row")),
-        "result_offset": emit_local_scalar_offset(result["abi"], ("_fm_chunk", "_fm_head", "_fm_dim[:, None]", "_fm_dim[None, :]")),
+        "result_offset": emit_local_scalar_offset(
+            result["abi"], ("_fm_chunk", "_fm_head", "_fm_dim[:, None]", "_fm_dim[None, :]")
+        ),
         "active_heads": emit_active_extent(value["abi"], 1),
         "writer_active": _distributed_unique_writer_active(value["abi"]),
     }
@@ -52,11 +70,22 @@ def delta_rule_chunk_fixup_call(raw):
     state, offset = state_matrix_access(raw, attrs, _tensor_type(result["abi"]), head=head,
                                         row="_fm_state_row[:, None]", column="_fm_dim[None, :]")
     return {
-        "transfer": _pointer(transfer), "local_state": _pointer(local), "state": state,
-        "state_offset": offset, "result_pointers": _replicated_result_pointers(result),
-        "chunks": shape[0], "heads": shape[1], "active_heads": emit_active_extent(result["abi"], 1),
-        "transfer_offset": emit_local_scalar_offset(transfer["abi"], ("_fm_chunk", "_fm_head", "_fm_dim[:, None]", "_fm_dim[None, :]")),
-        "local_offset": emit_local_scalar_offset(local["abi"], ("_fm_chunk", "_fm_head", "_fm_state_row[:, None]", "_fm_dim[None, :]")),
-        "result_offset": emit_local_scalar_offset(result["abi"], ("_fm_chunk", "_fm_head", "_fm_state_row[:, None]", "_fm_dim[None, :]")),
+        "transfer": _pointer(transfer),
+        "local_state": _pointer(local),
+        "state": state,
+        "state_offset": offset,
+        "result_pointers": _replicated_result_pointers(result),
+        "chunks": shape[0],
+        "heads": shape[1],
+        "active_heads": emit_active_extent(result["abi"], 1),
+        "transfer_offset": emit_local_scalar_offset(
+            transfer["abi"], ("_fm_chunk", "_fm_head", "_fm_dim[:, None]", "_fm_dim[None, :]")
+        ),
+        "local_offset": emit_local_scalar_offset(
+            local["abi"], ("_fm_chunk", "_fm_head", "_fm_state_row[:, None]", "_fm_dim[None, :]")
+        ),
+        "result_offset": emit_local_scalar_offset(
+            result["abi"], ("_fm_chunk", "_fm_head", "_fm_state_row[:, None]", "_fm_dim[None, :]")
+        ),
         "writer_active": _distributed_unique_writer_active(result["abi"]),
     }

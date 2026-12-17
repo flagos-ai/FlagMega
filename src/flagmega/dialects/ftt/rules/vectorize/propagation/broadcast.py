@@ -4,16 +4,16 @@
 
 from dataclasses import replace
 
+from flagmega.dialects.ftt.rules.vectorize.utility import (
+    propagation_helper_metadata,
+    propagation_result_metadata,
+)
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.types import VectorType
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.utility import (
-    propagation_helper_metadata,
-    propagation_result_metadata,
-)
 
 
 def _pack_broadcast(node, module):
@@ -26,7 +26,7 @@ def _pack_broadcast(node, module):
     axes = normalize_axes(tuple(node.attrs.get("axes", (node.attrs.get("axis", -1), ) * len(lanes))), expanded.rank)
     offset = expanded.rank - input_tensor.rank
     source_axes, source_lanes, aligned_lanes = [], [], []
-    for axis, lane in zip(axes, lanes):
+    for axis, lane in zip(axes, lanes, strict=True):
         input_axis = axis - offset
         if input_axis < 0 or (input_tensor.shape[input_axis].is_fixed
                               and input_tensor.shape[input_axis].fixed_value == 1):

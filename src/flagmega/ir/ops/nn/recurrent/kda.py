@@ -247,7 +247,11 @@ class KdaConvolution(OpDefinition):
     @classmethod
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
-        if isinstance(attrs["kernel_size"], bool) or not isinstance(attrs["kernel_size"], int) or attrs["kernel_size"] < 2:
+        if (
+            isinstance(attrs["kernel_size"], bool)
+            or not isinstance(attrs["kernel_size"], int)
+            or attrs["kernel_size"] < 2
+        ):
             raise IRSchemaError("KdaConvolution kernel_size must be an integer >= 2.")
         if attrs["activation"] not in {"silu"}:
             raise IRSchemaError("KdaConvolution activation must be silu.")

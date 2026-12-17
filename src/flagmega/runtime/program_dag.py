@@ -20,7 +20,8 @@ def verify_joint_resources(
     architecture = target.removeprefix("nvidia-").upper()
     group_size = "four" if warpgroup_warps == 4 else str(warpgroup_warps)
     ancestors, tails, footprints = {}, {}, {}
-    rounded = lambda value, unit: -(-value // unit) * unit
+    def rounded(value, unit):
+        return -(-value // unit) * unit
     for spec, kernel in zip(specs, prepared, strict=True):
         report, contract = kernel.resource_report, kernel.contract
         if contract.warp_size != 32:

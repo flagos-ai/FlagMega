@@ -9,14 +9,13 @@ from flagmega.errors import CodegenError
 
 def corex_triton_implementation_model(capability, config):
     """Return the SM90 catalog restricted to templates available on COREX."""
-    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.codegen.triton.catalogs.core import portable_triton_implementation_model
+    from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     model = portable_triton_implementation_model()
     registry = TritonTemplateRegistry()
     from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.ir import tensor_type
-    from flagmega.ir.tir import (TIRSharedWorkspaceDescriptor,
-        TIRTransferPipelineChannel, TIRTransferPipelineContract)
+    from flagmega.ir.tir import TIRSharedWorkspaceDescriptor, TIRTransferPipelineChannel, TIRTransferPipelineContract
     qkv_pipeline_stages = config.qkv_pipeline_stages
     qkv_block_n = config.qkv_block_n
     pointer_pipeline_id = "tir.qkv_parallel_linear.packed_gemv_async_smem_pipeline"

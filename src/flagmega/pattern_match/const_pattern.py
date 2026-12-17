@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from flagmega.ir import Node
 from flagmega.ir.type_pattern import TypePattern

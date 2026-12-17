@@ -11,7 +11,6 @@ from flagmega.errors import EvaluationError
 from flagmega.ir import IRModule, Node
 from flagmega.ir.ops.core import OpDefinition, get_definition
 
-
 _VISITOR_HANDLED_OPS = frozenset({"builtin.call", "control.for"})
 
 

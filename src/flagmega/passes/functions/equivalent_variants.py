@@ -11,7 +11,6 @@ from dataclasses import replace
 from flagmega.ir import Function, IRModule, verify_module
 from flagmega.ir.graph_walk import function_nodes
 
-
 # These fields record the transformations that led to the current signature.
 # The exact signature, body, effects and selected implementation are compared
 # separately. Unknown attributes/metadata always participate in equivalence.
@@ -36,7 +35,9 @@ def merge_equivalent_function_variants(module: IRModule) -> IRModule:
     if module.prim_functions or module.kernel_definitions or module.execution_functions:
         raise ValueError("Function variant merging must precede TIR materialization.")
     functions = module.function_map
-    variants = tuple(f for f in module.functions if f.name != module.entry and f.attrs.get("specialized_from") in functions)
+    variants = tuple(
+        f for f in module.functions if f.name != module.entry and f.attrs.get("specialized_from") in functions
+    )
     if not variants:
         return module
     bodies = {f.name: {n.id for n in function_nodes(module, f)} for f in module.functions}
@@ -108,7 +109,10 @@ def _equivalent_nodes(module, source: Function, variant: Function, owners, point
     node_map = module.node_map
     mapping: dict[str, str] = {}
     inverse: dict[str, str] = {}
-    pending = [*zip(variant.parameters, source.parameters), *zip(variant.outputs, source.outputs)]
+    pending = [
+        *zip(variant.parameters, source.parameters, strict=True),
+        *zip(variant.outputs, source.outputs, strict=True),
+    ]
     while pending:
         left_id, right_id = pending.pop()
         if left_id in mapping:
@@ -123,14 +127,23 @@ def _equivalent_nodes(module, source: Function, variant: Function, owners, point
         if left_id != right_id and left.op == "builtin.var" and left_id not in variant.parameters:
             # A free variable is a captured value, not an alpha-renamable binder.
             return None
-        if left.op != right.op or left.type != right.type or left.effect != right.effect or len(left.inputs) != len(right.inputs):
+        if (
+            left.op != right.op
+            or left.type != right.type
+            or left.effect != right.effect
+            or len(left.inputs) != len(right.inputs)
+        ):
             return None
         mapping[left_id], inverse[right_id] = right_id, left_id
-        pending.extend(zip(left.inputs, right.inputs))
+        pending.extend(zip(left.inputs, right.inputs, strict=True))
     # Parameters are positional binders; even unused or same-typed parameters
     # cannot be permuted by body traversal.
-    if any(mapping[left] != right for left, right in zip(variant.parameters, source.parameters)):
+    if any(mapping[left] != right for left, right in zip(variant.parameters, source.parameters, strict=True)):
         return None
+    return _equivalent_candidate_records(mapping, node_map, variant, points, records)
+
+
+def _equivalent_candidate_records(mapping, node_map, variant, points, records):
     for left_id, right_id in mapping.items():
         left, right = node_map[left_id], node_map[right_id]
         parameter = left_id in variant.parameters
@@ -152,7 +165,7 @@ def _equivalent_nodes(module, source: Function, variant: Function, owners, point
         left_points, right_points = points[left_id], points[right_id]
         if len(left_points) != len(right_points):
             return None
-        for lp, rp in zip(left_points, right_points):
+        for lp, rp in zip(left_points, right_points, strict=True):
             if replace(lp, id=rp.id, owner=rp.owner) != rp:
                 return None
             lr, rr = records.get(lp.id), records.get(rp.id)

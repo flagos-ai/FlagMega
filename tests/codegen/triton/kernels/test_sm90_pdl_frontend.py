@@ -7,14 +7,16 @@ from types import SimpleNamespace
 import pytest
 
 from flagmega import ir
+from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext
 from flagmega.codegen.triton.renderers.attention.sm90_pdl_frontend import RmsQkvProjCandidateProvider
 from flagmega.codegen.triton.programs.kernel_programs import target_kernel_programs
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.decode_contract import supports_sm90_pdl_ordinary_decode
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig, create_paged_attention_state
-from flagmega.ir.ops.nn.attention.sm90_pdl_frontend import RmsQkvProj, RopeKvCacheGqaDecode
-from flagmega.passes.graph.attention.form_sm90_pdl_frontend import form_sm90_pdl_frontend
+from flagmega.targets.nvidia.sm90_pdl_policy import supports_sm90_pdl_ordinary_decode
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.dialects.nvidia_sm90.ops.sm90_pdl_frontend import RmsQkvProj, RopeKvCacheGqaDecode
+from flagmega.targets.nvidia.passes.form_sm90_pdl_frontend import form_sm90_pdl_frontend
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral.decompose_rms_norm import decompose_rms_norm_rule
 from flagmega.runtime.nvidia_launch import compilation_options
@@ -151,7 +153,7 @@ def test_pdl_opt_in_keeps_topology():
     target = NvidiaSm90Target()
     assert supports_sm90_pdl_ordinary_decode(module, target)
     assert supports_sm90_pdl_ordinary_decode(fused, target)
-    assert target.for_module(fused).options.placements[0].hierarchy == (8, 16)
+    assert target.for_profile(ModuleProfile.from_module(fused)).options.placements[0].hierarchy == (8, 16)
     assert not supports_sm90_pdl_ordinary_decode(fused, NvidiaSm90Target(Sm90Capability(supports_pdl=False)))
     assert not supports_sm90_pdl_ordinary_decode(fused, target.with_placement(target.options.placements[0]))
     assert not supports_sm90_pdl_ordinary_decode(replace(fused, metadata={**fused.metadata, "layer": 0}), target)
@@ -172,7 +174,7 @@ def test_rms_projection_candidate_preserves_target_sm_count(sm_count):
 def test_pdl_attention_arrival_counter_workspace():
     module, _ = _frontend()
     module = form_sm90_pdl_frontend(module)
-    target = NvidiaSm90Target().for_module(module)
+    target = NvidiaSm90Target().for_profile(ModuleProfile.from_module(module))
     node = module.node_map["result.gqa"]
     candidate = ir.Candidate("test.attention", {"family": "rope_kv_cache_gqa_decode", "variant": "sm90_pdl"})
     other = ir.Candidate("test.other", {"family": "rope_kv_cache_gqa_decode", "variant": "portable"})
@@ -189,7 +191,7 @@ def test_pdl_attention_arrival_counter_workspace():
 def test_pdl_attention_split_workspaces(split_kv):
     module, _ = _frontend()
     module = form_sm90_pdl_frontend(module)
-    target = NvidiaSm90Target().for_module(module)
+    target = NvidiaSm90Target().for_profile(ModuleProfile.from_module(module))
     node = module.node_map["result.gqa"]
     _, heads, width = ir.logical_type(module.node_map[node.inputs[0]].type).shape
     candidate = ir.Candidate("test.attention", {
@@ -762,7 +764,7 @@ def test_small_cache_fallback_preserves_unsliced_attention(monkeypatch):
 def test_pdl_attention_fused_oproj_workspaces(fuse, has_output):
     module, _ = _frontend()
     module = form_sm90_pdl_frontend(module)
-    target = NvidiaSm90Target().for_module(module)
+    target = NvidiaSm90Target().for_profile(ModuleProfile.from_module(module))
     node = module.node_map["result.gqa"]
     if has_output:
         module = SimpleNamespace(nodes=(*module.nodes, SimpleNamespace(op="nn.matmul_residual")))

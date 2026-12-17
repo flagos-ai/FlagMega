@@ -7,21 +7,22 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
-from flagmega.passes.auto_distributed.realization import (
-    PyFttDistributedReshardRealizationPolicy, )
-from flagmega.passes.tir.bufferize import FttBufferizationPolicy
-from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
-from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
-from flagmega.targets.machine import FttTargetMachine
-from flagmega.targets.ftt import FttTarget
-from flagmega.targets.ftt_options import FttTargetOptions, PyFttTargetOptions
-from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
 from flagmega.dialects.ftt.rules.decompose_paged_attention import (
     PagedAttentionWork,
     paged_attention_split_plan,
     paged_attention_work,
 )
+from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.vectorize.policy import FttVectorizationPolicy
+from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
+from flagmega.passes.auto_distributed.realization import (
+    PyFttDistributedReshardRealizationPolicy,
+)
+from flagmega.passes.tir.bufferize import FttBufferizationPolicy
+from flagmega.targets.ftt import FttTarget
+from flagmega.targets.ftt_options import FttTargetOptions, PyFttTargetOptions
+from flagmega.targets.machine import FttTargetMachine
+from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider
 
 
 class PyFttTarget(FttTarget):

@@ -10,17 +10,16 @@ renderer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
 import hashlib
-from pathlib import Path
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 from flagmega.abi.cpp_config import validate_cpp_max_registers as validate_cpp_max_registers
 from flagmega.errors import CodegenError
-
 
 FTT_INCLUDE_DIR = Path(__file__).parent / "ftt" / "include"
 

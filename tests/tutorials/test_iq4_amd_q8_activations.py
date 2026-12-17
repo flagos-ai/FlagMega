@@ -587,7 +587,7 @@ def test_q8_1_choice_survives_resume_and_artifact_verification(tmp_path, install
     path = write_artifact(lowered, tmp_path / "artifact", target="amd-gfx1201", emit_executable=True)
     _, verified = load_artifact(path)
     assert verified.metadata["numerical_acceptance"] == module.metadata["numerical_acceptance"]
-    from flagmega.codegen.triton.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
     glu = next(call for call in describe_kernel_call_abis(verified) if call["family"] == "matmul_glu")
     assert glu["semantic_attrs"]["activation_quantization"] == "q8_1_rne"
     assert "_flagmega_amd_q8_quantize(" in (path / "generated_kernels.py").read_text()

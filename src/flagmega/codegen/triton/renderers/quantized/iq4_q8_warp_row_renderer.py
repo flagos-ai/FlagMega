@@ -5,33 +5,77 @@ from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
+from flagmega.abi.iq4_q8_contract import supports_projection_shape as supports_projection_shape
 from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     FAMILIES as FAMILIES,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     MULTIROW_PREPARE_CONFIGS as MULTIROW_PREPARE_CONFIGS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     MULTIROW_PROJECTION_CONFIGS as MULTIROW_PROJECTION_CONFIGS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     MULTIROW_REGISTER_BUDGETS as MULTIROW_REGISTER_BUDGETS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     MULTIROW_VARIANT as MULTIROW_VARIANT,
-    MultirowConfig as MultirowConfig,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     PREPARE_WARPS as PREPARE_WARPS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     PROJECTION_CONFIGS as PROJECTION_CONFIGS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     PTX_OPTIONS as PTX_OPTIONS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     REGISTER_BUDGETS as REGISTER_BUDGETS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     VARIANT as VARIANT,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     VARIANTS as VARIANTS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     WARP_COUNTS as WARP_COUNTS,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
+    MultirowConfig as MultirowConfig,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     _config as _config,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     _register_budgets as _register_budgets,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     _shape as _shape,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     _warp_counts as _warp_counts,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     implementations as implementations,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     launch_geometries as launch_geometries,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     parameters as parameters,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     propose as propose,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     supports_shape as supports_shape,
+)
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_warp_row import (
     variant_for as variant_for,
 )
 from flagmega.errors import CodegenError
-from flagmega.abi.iq4_q8_contract import supports_projection_shape as supports_projection_shape
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
 
 from . import iq4_q8_renderer as accepted
@@ -71,9 +115,11 @@ def validate_raw(raw):
         weight = accepted._bindings(raw, "inputs", "weight")[0]
         if weight["abi"]["alignment_bytes"] % 8 or weight["abi"]["pool_byte_offset"] % 8:
             raise CodegenError("warp_row_v1 needs eight-byte aligned IQ4_XS records.")
-        if p["rows_per_warp"] in (2, 4) and a["output_data_type"] == "bfloat16":
-            if any(b["abi"]["alignment_bytes"] % 4 or b["abi"]["pool_byte_offset"] % 4 for b in results):
-                raise CodegenError("warp_row_v1 needs four-byte aligned packed BF16 results.")
+        if (
+            (p["rows_per_warp"] in (2, 4) and a["output_data_type"] == "bfloat16")
+            and (any(b["abi"]["alignment_bytes"] % 4 or b["abi"]["pool_byte_offset"] % 4 for b in results))
+        ):
+            raise CodegenError("warp_row_v1 needs four-byte aligned packed BF16 results.")
 
 
 def materialize(raw):
@@ -82,7 +128,10 @@ def materialize(raw):
     family, attrs, p = (raw[key] for key in ("family", "semantic_attrs", "parameters"))
     k, warps = attrs["logical_k"], p["num_warps"]
     rows = token_rows(raw)
-    config = replace(_config(family, _shape(family, attrs), raw["variant"], head_dim=attrs.get("feature_shape", (0, 256))[1]), num_warps=warps)
+    config = replace(
+        _config(family, _shape(family, attrs), raw["variant"], head_dim=attrs.get("feature_shape", (0, 256))[1]),
+        num_warps=warps,
+    )
     if family == "q8_1_prepare":
         constants = dict(K=k, ROWS=rows, NUM_WARPS=warps)
         entry, pointers = "q8_prepare_warp_row", previous["pointers"]

@@ -6,10 +6,7 @@ import ctypes
 import pytest
 
 from flagmega.errors import RuntimeContractError
-from flagmega.runtime.nvidia_tensor_map import (
-    encode_tma_descriptor,
-    encode_tma_descriptor_for_driver,
-)
+from flagmega.runtime.hal.nvidia_tensor_map import encode_tma_descriptor, encode_tma_descriptor_for_driver
 
 
 def test_current_driver_bytes_encoder_is_preferred():

@@ -4,17 +4,16 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-import re
-from typing import Mapping
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule
-
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
@@ -71,7 +70,7 @@ class TritonTemplateRegistry:
             keep_trailing_newline=True,
             autoescape=False,
         )
-        from .programs.pipeline_geometry import phase_alignment, PREFETCH_PROGRESS_SLOTS
+        from .programs.pipeline_geometry import PREFETCH_PROGRESS_SLOTS, phase_alignment
 
         self.environment.globals.update(require_codegen=_require_codegen, phase_alignment=phase_alignment,
                                         prefetch_slots=PREFETCH_PROGRESS_SLOTS)

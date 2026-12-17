@@ -5,9 +5,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
-from flagmega.ir.tensor_geometry import unpack_physical as unpack_physical
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
@@ -21,6 +20,7 @@ from flagmega.ir.ops.core import (
     tensor_nbytes,
 )
 from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.ir.tensor_geometry import unpack_physical as unpack_physical
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
 
@@ -73,7 +73,7 @@ class Unpack(OpDefinition):
             raise IRSchemaError("F.tensors.unpack cannot consume more axes than the VectorType has lanes.")
         consumed = value_type.dtype.lanes[:len(axes)]
         shape = list(value_type.shape)
-        for axis, lane in zip(axes, consumed):
+        for axis, lane in zip(axes, consumed, strict=True):
             shape[axis] = shape[axis] * lane
         remaining = value_type.dtype.lanes[len(axes):]
         dtype = value_type.dtype.elem_type if not remaining else VectorType(value_type.dtype.elem_type, remaining)
@@ -82,7 +82,7 @@ class Unpack(OpDefinition):
             return unpacked
         policies = list(source_type.axis_policies)
         products: dict[int, int] = {}
-        for axis, lane in zip(axes, consumed):
+        for axis, lane in zip(axes, consumed, strict=True):
             products[axis] = products.get(axis, 1) * lane
         for axis, lane_product in products.items():
             policy = policies[axis]
@@ -112,7 +112,7 @@ class Unpack(OpDefinition):
         consumed = input_type.dtype.lanes[:len(normalized)]
         remaining_count = len(input_type.dtype.lanes) - len(consumed)
         by_axis = defaultdict(list)
-        for lane_index, (axis, lane) in enumerate(zip(normalized, consumed)):
+        for lane_index, (axis, lane) in enumerate(zip(normalized, consumed, strict=True)):
             by_axis[axis].append((lane_index, lane))
         interleaved = []
         for axis in range(input_type.rank):

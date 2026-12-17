@@ -4,14 +4,14 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, effect
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -76,10 +76,15 @@ class PagedAttention(OpDefinition):
             config = paged_attention_state_config_from_type(cls.state.type_of(inputs))
             tokens = query.shape[layout.index("seq")].value
             rowwise = attrs["compute_profile"] == "ggml_cpu_f16_rowwise_1t_v1"
-            if (config.cache_dtype != DType.FLOAT16 or (tokens not in range(2, 9) if rowwise else tokens != 1)
-                    or query.shape[layout.index("dim")].value != config.head_dim
-                    or query.shape[layout.index("head")].fixed_value % config.num_kv_heads):
-                raise IRSchemaError("PagedAttention native profile requires its exact F32 query count and compatible F16 KV heads.")
+            if (
+                config.cache_dtype != DType.FLOAT16
+                or (tokens not in range(2, 9) if rowwise else tokens != 1)
+                or query.shape[layout.index("dim")].value != config.head_dim
+                or query.shape[layout.index("head")].fixed_value % config.num_kv_heads
+            ):
+                raise IRSchemaError(
+                    "PagedAttention native profile requires its exact F32 query count and compatible F16 KV heads."
+                )
         head_axis = layout.index("head")
         dim_axis = layout.index("dim")
         if (
@@ -112,7 +117,9 @@ class PagedAttention(OpDefinition):
 def normalize_paged_attention_attrs(
     attributes: Mapping[str, object],
 ) -> dict[str, object]:
-    profile = normalize_compute_profile(attributes, "PagedAttention", supported=("ggml_cpu_f16_1t_v1", "ggml_cpu_f16_rowwise_1t_v1"))
+    profile = normalize_compute_profile(
+        attributes, "PagedAttention", supported=("ggml_cpu_f16_1t_v1", "ggml_cpu_f16_rowwise_1t_v1")
+    )
     scale = float(attributes["scale"])
     hidden_size = attributes["hidden_size"]
     if scale <= 0:
@@ -144,11 +151,32 @@ def normalize_paged_attention_attrs(
     }
 
 
-def paged_attention_scalar_value(query_value, query_type, state, layer_id_value, *, scale: float, layout: tuple[str, str, str], context, probability_rounding='normalized', softmax_block_size=64, softmax_traversal='forward'):
+def paged_attention_scalar_value(
+    query_value,
+    query_type,
+    state,
+    layer_id_value,
+    *,
+    scale: float,
+    layout: tuple[str, str, str],
+    context,
+    probability_rounding="normalized",
+    softmax_block_size=64,
+    softmax_traversal="forward",
+):
     from flagmega.ir.ops.core import get_evaluation_helper
 
     return get_evaluation_helper("paged_attention_scalar_value")(
-        query_value, query_type, state, layer_id_value, scale=scale, layout=layout, context=context, probability_rounding=probability_rounding, softmax_block_size=softmax_block_size, softmax_traversal=softmax_traversal,
+        query_value,
+        query_type,
+        state,
+        layer_id_value,
+        scale=scale,
+        layout=layout,
+        context=context,
+        probability_rounding=probability_rounding,
+        softmax_block_size=softmax_block_size,
+        softmax_traversal=softmax_traversal,
     )
 
 

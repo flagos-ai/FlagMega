@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 """SM120 warp-per-output-row IQ4_XS SwiGLU and eight-warp Q8_1 prepare."""
 import triton
 import triton.experimental.tle.language.gpu as gpu

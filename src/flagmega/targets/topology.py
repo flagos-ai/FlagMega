@@ -9,7 +9,9 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 from math import inf
 
-from flagmega.abi.shared_pipeline import bound_transfer_pipeline_to_shared_memory as bound_transfer_pipeline_to_shared_memory
+from flagmega.abi.shared_pipeline import (
+    bound_transfer_pipeline_to_shared_memory as bound_transfer_pipeline_to_shared_memory,
+)
 from flagmega.contracts.tir_backend import default_tir_backend
 from flagmega.errors import IRSchemaError, StageError
 from flagmega.ir import Placement
@@ -219,7 +221,9 @@ def resolve_device_topology(
         raise IRSchemaError(f"Unknown device topology profile {profile!r}.")
     platform = profile.profile_id.removeprefix("auto-").partition("-")[0]
     if expected_platform and platform in {"nvidia", "ascend", "amd", "iluvatar"} and platform != expected_platform:
-        raise IRSchemaError(f"Topology profile {profile.profile_id!r} does not match target platform {expected_platform!r}.")
+        raise IRSchemaError(
+            f"Topology profile {profile.profile_id!r} does not match target platform {expected_platform!r}."
+        )
     return profile
 
 

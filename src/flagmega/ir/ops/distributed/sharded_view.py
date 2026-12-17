@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read-only distributed alias over a logical tensor."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_type import sharded_view_error

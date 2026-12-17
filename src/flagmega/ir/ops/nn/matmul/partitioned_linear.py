@@ -100,9 +100,11 @@ class PartitionedLinear(OpDefinition):
             raise IRSchemaError("PartitionedLinear requires one BF16 token and scalar BF16 [N,K] weights.")
         k, n = w.shape[1].fixed_value, w.shape[0].fixed_value
         if x.shape[1].fixed_value * input_lanes != k or k % (parts * splits) or n % prod(lanes):
-            raise IRSchemaError("PartitionedLinear K must match and divide into complete parts and accumulation splits; N must divide by lanes.")
-        output = tensor_type(VectorType(DType.BFLOAT16, lanes) if lanes else DType.BFLOAT16,
-                             (1, n // prod(lanes)))
+            raise IRSchemaError(
+                "PartitionedLinear K must match and divide into complete parts and accumulation splits; N must divide "
+                "by lanes."
+            )
+        output = tensor_type(VectorType(DType.BFLOAT16, lanes) if lanes else DType.BFLOAT16, (1, n // prod(lanes)))
         if not isinstance(x_kind, DistributedType) and not isinstance(w_kind, DistributedType):
             return output
         if not isinstance(x_kind, DistributedType) or not isinstance(w_kind, DistributedType):
@@ -124,9 +126,10 @@ class PartitionedLinear(OpDefinition):
             if owners != parts or (k // parts) % input_lanes:
                 raise IRSchemaError("PartitionedLinear K sharding requires exactly one complete partition per owner.")
             partial = SBPPartial(k_policy.hierarchy_axes)
-        packed_n = (scale_split_units(n_policy, 1, prod(lanes))
-                    if isinstance(n_policy, SBPSplit) else n_policy)
-        n_owners = prod(placement.hierarchy[axis] for axis in n_policy.hierarchy_axes) if isinstance(n_policy, SBPSplit) else 1
+        packed_n = scale_split_units(n_policy, 1, prod(lanes)) if isinstance(n_policy, SBPSplit) else n_policy
+        n_owners = (
+            prod(placement.hierarchy[axis] for axis in n_policy.hierarchy_axes) if isinstance(n_policy, SBPSplit) else 1
+        )
         if packed_n is None or n % (n_owners * prod(lanes)):
             raise IRSchemaError("PartitionedLinear N owners must hold complete result lane groups.")
         return DistributedType(output, (SBP.broadcast(), packed_n), placement, partial=partial)
@@ -177,7 +180,9 @@ class PartitionedLinear(OpDefinition):
             results.append(DistributedType(output_type, (SBP.broadcast(),) * 2, placement))
             for count in range(1, len(axes) + 1):
                 for owner_axes in combinations(axes, count):
-                    results.append(DistributedType(output_type, (SBP.broadcast(), SBP.split_contiguous(owner_axes)), placement))
+                    results.append(
+                        DistributedType(output_type, (SBP.broadcast(), SBP.split_contiguous(owner_axes)), placement)
+                    )
                     if prod(placement.hierarchy[axis] for axis in owner_axes) == attrs["partitions"]:
                         results.append(DistributedType(output_type, (SBP.broadcast(),) * 2, placement,
                                                        partial=SBPPartial(owner_axes)))

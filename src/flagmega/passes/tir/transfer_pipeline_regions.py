@@ -6,40 +6,51 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, replace
+from itertools import pairwise
 
-from flagmega.ir.tir.pipeline_readiness import (
-    _publication_barrier_indices, _readonly_buffers, _repeated_execution_functions,
-)
 from flagmega.errors import IRVerificationError
-from flagmega.ir.model import IRModule
 from flagmega.ir import verify_buffer_plan
+from flagmega.ir.model import IRModule
 from flagmega.ir.tir import (
-    Block,
     Barrier,
+    Block,
+    ExecutionFunction,
     For,
     IfThenElse,
     KernelDispatch,
+    KernelInvoke,
     Let,
     PipelineDrain,
     PipelineHandoff,
     PipelineStage,
     PrimFunction,
     PrimFunctionCall,
-    KernelInvoke,
     ProducerConsumerRegion,
     Sequential,
-    ExecutionFunction,
     execution_calls_of,
     iter_tir_children,
 )
-
-
+from flagmega.ir.tir.pipeline_readiness import (
+    _publication_barrier_indices,
+    _readonly_buffers,
+    _repeated_execution_functions,
+)
 from flagmega.ir.tir.transfer_pipeline_regions import (
     _call_has_direct_transfer_pipeline as _call_has_direct_transfer_pipeline,
+)
+from flagmega.ir.tir.transfer_pipeline_regions import (
     _single_kernel_dispatch as _single_kernel_dispatch,
+)
+from flagmega.ir.tir.transfer_pipeline_regions import (
     _transfer_pipeline as _transfer_pipeline,
+)
+from flagmega.ir.tir.transfer_pipeline_regions import (
     _verify_publication_accesses as _verify_publication_accesses,
+)
+from flagmega.ir.tir.transfer_pipeline_regions import (
     program_host_functions as program_host_functions,
+)
+from flagmega.ir.tir.transfer_pipeline_regions import (
     verify_program_publication as verify_program_publication,
 )
 
@@ -484,7 +495,7 @@ def _shared_synchronization(
         for span in owner.ranges:
             boundaries[span.arena].update((span.start, span.end))
     segments = {
-        arena: tuple(zip(sorted(values), sorted(values)[1:]))
+        arena: tuple(pairwise(sorted(values)))
         for arena, values in boundaries.items()
     }
     frontier: dict[tuple[tuple[str, str | None], int], int] = {}
@@ -892,11 +903,11 @@ def lower_transfer_pipeline_regions(module: IRModule) -> IRModule:
     execution_functions = tuple(lower(function) for function in module.execution_functions)
     functions = tuple(_lower_function(function) for function in module.prim_functions)
     if (
-        all(before is after for before, after in zip(module.prim_functions, functions))
+        all(before is after for before, after in zip(module.prim_functions, functions, strict=True))
         and all(
             before is after
             for before, after in zip(
-                module.execution_functions, execution_functions
+                module.execution_functions, execution_functions, strict=True
             )
         )
     ):

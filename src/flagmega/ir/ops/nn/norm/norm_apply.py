@@ -9,10 +9,10 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -90,13 +90,23 @@ class NormApply(OpDefinition):
             if dtype not in {DType.BFLOAT16, DType.FLOAT32}:
                 raise IRSchemaError(f"NormApply {name} must be bfloat16 or float32.")
             optional_dtypes[name] = dtype.value
-        if profile and (attrs["use_mean"] or attrs["math_mode"] != "fast"
-                        or any(dtype != "float32" for dtype in optional_dtypes.values())):
-            raise IRSchemaError("NormApply ggml_f32_v1 requires F32 RMS mean-square statistics without precision overrides.")
-        return {**optional_dtypes, **profile,
-                **({"math_mode": attrs["math_mode"]} if attrs["math_mode"] != "fast" else {}),
-                "axis": axis, "epsilon": epsilon, "use_mean": bool(attrs["use_mean"]),
-                "round_before_scale": attrs["round_before_scale"]}
+        if profile and (
+            attrs["use_mean"]
+            or attrs["math_mode"] != "fast"
+            or any(dtype != "float32" for dtype in optional_dtypes.values())
+        ):
+            raise IRSchemaError(
+                "NormApply ggml_f32_v1 requires F32 RMS mean-square statistics without precision overrides."
+            )
+        return {
+            **optional_dtypes,
+            **profile,
+            **({"math_mode": attrs["math_mode"]} if attrs["math_mode"] != "fast" else {}),
+            "axis": axis,
+            "epsilon": epsilon,
+            "use_mean": bool(attrs["use_mean"]),
+            "round_before_scale": attrs["round_before_scale"],
+        }
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
@@ -157,15 +167,7 @@ class NormApply(OpDefinition):
             stats_type.axis_policies[0], SBPBroadCast
         ):
             raise IRSchemaError("NormApply stats policies must match NormStats output rank.")
-        for index, input_policy in enumerate(value_type.axis_policies):
-            stats_policy = stats_type.axis_policies[index + 1]
-            if index < axis:
-                if input_policy != stats_policy:
-                    raise IRSchemaError(
-                        f"NormApply stats policy on outer axis {index} must match the input.")
-            elif not isinstance(stats_policy, SBPBroadCast):
-                raise IRSchemaError(
-                    f"NormApply stats policy on normalized axis {index} must be broadcast.")
+        _verify_norm_axis_policies(value_type, stats_type, axis)
         parameter_rank = value.rank - axis
         if scale.rank != parameter_rank or bias.rank != parameter_rank:
             raise IRSchemaError("Distributed NormApply parameters must have normalized-suffix rank.")
@@ -223,11 +225,23 @@ class NormApply(OpDefinition):
         )
 
 
+def _verify_norm_axis_policies(value_type, stats_type, axis):
+    for index, input_policy in enumerate(value_type.axis_policies):
+        stats_policy = stats_type.axis_policies[index + 1]
+        if index < axis:
+            if input_policy != stats_policy:
+                raise IRSchemaError(
+                    f"NormApply stats policy on outer axis {index} must match the input.")
+        elif not isinstance(stats_policy, SBPBroadCast):
+            raise IRSchemaError(
+                f"NormApply stats policy on normalized axis {index} must be broadcast.")
+
+
 def _require_suffix_parameter(value: TensorType, parameter: TensorType, axis: int, name: str) -> None:
     suffix = value.shape[axis:]
     if parameter.rank != len(suffix):
         raise IRSchemaError(f"NormApply {name} rank must equal the normalized suffix rank.")
-    for expected, actual in zip(suffix, parameter.shape):
+    for expected, actual in zip(suffix, parameter.shape, strict=True):
         if actual != expected and not (actual.is_fixed and actual.fixed_value == 1):
             raise IRSchemaError(f"NormApply {name} is not broadcastable to the normalized suffix.")
 

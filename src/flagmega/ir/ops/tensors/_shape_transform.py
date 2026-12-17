@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Distribution preservation for shape changes on broadcast axes."""
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DistributedType, SBP
 from dataclasses import replace
+
+from flagmega.errors import IRSchemaError
+from flagmega.ir.model import SBP, DistributedType
 
 
 def preserve_unchanged_axes(source, output):

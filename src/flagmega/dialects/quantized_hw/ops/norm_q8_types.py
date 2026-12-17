@@ -6,8 +6,9 @@ from math import isfinite
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, tensor_of
-from flagmega.ir.model import DType, DistributedType, Effect, EffectKind, tensor_type
+from flagmega.ir.model import DistributedType, DType, Effect, EffectKind, tensor_type
 from flagmega.ir.types import VectorType
+
 
 def scale_types(width):
     return (tensor_type(DType.FLOAT32, (width,)),

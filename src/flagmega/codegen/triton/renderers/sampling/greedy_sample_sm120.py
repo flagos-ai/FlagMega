@@ -2,10 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Two ordinary launches for complete logits for up to six tokens."""
 
-from flagmega.ir import DType, DistributedType
-from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-
 from flagmega.codegen.triton.implementation import TritonImplementation
+from flagmega.ir import DistributedType, DType
+from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 
 VARIANT = "sm120_two_pass"
 IMPLEMENTATION = TritonImplementation(

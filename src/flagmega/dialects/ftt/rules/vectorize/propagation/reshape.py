@@ -4,13 +4,13 @@
 
 from __future__ import annotations
 
-from flagmega.ir import IRModule, Node, TensorType, VectorType, get_definition
-from flagmega.ir.ops.tensors.pack import normalize_axes
-from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_helper_metadata,
     propagation_result_metadata,
 )
+from flagmega.ir import IRModule, Node, TensorType, VectorType, get_definition
+from flagmega.ir.ops.tensors.pack import normalize_axes
+from flagmega.rules import RewriteResult, RewriteRule
 
 
 def _fixed_shape(value: TensorType) -> tuple[int, ...] | None:
@@ -40,7 +40,7 @@ def _map_lane_axes(
     target_strides = _strides(target_shape)
     products: dict[int, int] = {}
     mapped: list[int] = []
-    for source_axis, lane in zip(source_axes, lanes):
+    for source_axis, lane in zip(source_axes, lanes, strict=True):
         candidates = [
             axis for axis, stride in enumerate(target_strides)
             if stride == source_strides[source_axis] and target_shape[axis] != 1
@@ -159,7 +159,7 @@ def _reshape_unpack_plan(node: Node, module: IRModule):
     if output_axes is None:
         return None
     vector_output_shape = list(output_shape)
-    for axis, lane in zip(output_axes, lanes):
+    for axis, lane in zip(output_axes, lanes, strict=True):
         if vector_output_shape[axis] % lane:
             return None
         vector_output_shape[axis] //= lane

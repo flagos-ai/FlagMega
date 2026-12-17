@@ -259,7 +259,7 @@ def test_projection_candidate_keeps_its_numerical_contract(quantization, block_k
 
 @pytest.fixture(scope="module", params=("cbb", "bcb"))
 def projection_raw(request):
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
 
     placement = (fm.Placement((4, 8, 16), "cyx", "cbb") if request.param == "cbb" else fm.Placement(
         (8, 4, 16), "ycx", "bcb"))

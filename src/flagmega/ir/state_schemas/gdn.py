@@ -11,7 +11,6 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.model import RefType, TensorType, tensor_type
 from flagmega.ir.types import DType, VectorType
 
-
 GDN_STATE_REF_KIND = "qwen3_5_gated_delta_net_state"
 
 
@@ -125,7 +124,7 @@ class GatedDeltaNetStateConfig:
     def logical_tensor_type(self, kind: GatedDeltaNetStateKind) -> TensorType:
         layout, vectorized_axes, lanes = self._parts(kind)
         shape = [self.dimension(axis) for axis in layout]
-        for axis, lane in zip(vectorized_axes, lanes):
+        for axis, lane in zip(vectorized_axes, lanes, strict=True):
             shape[layout.index(axis)] //= lane
         dtype = self.activation_dtype if kind == GatedDeltaNetStateKind.CONVOLUTION else DType.FLOAT32
         return tensor_type(VectorType(dtype, lanes), shape)
@@ -164,7 +163,7 @@ class GatedDeltaNetStateConfig:
             raise IRSchemaError(f"GDN {kind.value} vectorized axis is not present in its layout.")
         if not lanes or any(isinstance(lane, bool) or lane <= 1 for lane in lanes):
             raise IRSchemaError(f"GDN {kind.value} packed lanes must be greater than one.")
-        for axis, lane in zip(vectorized_axes, lanes):
+        for axis, lane in zip(vectorized_axes, lanes, strict=True):
             if self.dimension(axis) % lane:
                 raise IRSchemaError(
                     f"GDN {kind.value} axis {axis.value} extent {self.dimension(axis)} is not divisible by {lane}.")

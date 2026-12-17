@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable, Protocol
+from typing import Protocol
 
-from flagmega.diagnostics.dump import DumpFlags, DumpScope, Dumper, FunctionDump
+from flagmega.diagnostics.dump import Dumper, DumpFlags, DumpScope, FunctionDump
 from flagmega.diagnostics.records import PassExecution as PassExecution
 from flagmega.ir import IRModule, verify_module
 from flagmega.passes.analysis import AnalysisManager, AnalysisProvider

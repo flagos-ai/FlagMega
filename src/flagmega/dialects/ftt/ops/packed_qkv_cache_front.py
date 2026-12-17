@@ -4,21 +4,25 @@
 
 from types import SimpleNamespace
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir import DType, Node, TupleType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.ops.core import (
-    OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition,
-)
 from flagmega.dialects.ftt.ops.gather_reduce_qkv_rope_with_cache import (
     _reshape_physical_value,
     _validate_partial_and_view_types,
 )
 from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
 from flagmega.dialects.ftt.ops.vectorized_rope import VectorizedRoPE
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.errors import IRSchemaError
+from flagmega.ir import DType, Node, TupleType
+from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    ParameterKind,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+)
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import UpdatePagedAttentionKVCache
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor, is_tuple
 from flagmega.ir.types import VectorType
 

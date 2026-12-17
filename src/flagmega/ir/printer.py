@@ -4,17 +4,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from enum import Enum
 from math import prod
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.distributed_type import (
+    SBP,
     BlockCyclicSplit,
     ContiguousSplit,
     Placement,
-    SBP,
     SBPBroadCast,
     SBPExclusive,
     SBPPartial,
@@ -26,9 +26,9 @@ from flagmega.ir.model import (
     AnyType,
     CallableType,
     DistributedType,
+    InvalidType,
     IRModule,
     IRType,
-    InvalidType,
     Node,
     NoneType,
     RefType,
@@ -146,11 +146,10 @@ def _append_buffer_plan(lines: list[str], module: IRModule) -> None:
         return
     from flagmega.ir.bufferization import (
         BUFFER_PLAN_SCHEMA,
-        LEGACY_BUFFER_PLAN_SCHEMA,
         BufferPlan,
     )
 
-    if data.get("schema") not in {BUFFER_PLAN_SCHEMA, LEGACY_BUFFER_PLAN_SCHEMA}:
+    if data.get("schema") != BUFFER_PLAN_SCHEMA:
         return
     plan = BufferPlan.from_data(data)
     lines.extend(("", f"// buffer allocation: {plan.optimization_level} ({plan.allocator})"))
@@ -270,21 +269,56 @@ def _append_execution_functions(lines: list[str], module: IRModule) -> None:
         lines.append("}")
 
 
+def _print_kernel_dispatch(lines: list[str], statement, prefix: str) -> None:
+    arguments = ", ".join(f"%{value}" for value in statement.arguments)
+    outputs = ", ".join(f"%{value}" for value in statement.outputs)
+    microkernel = (
+        None
+        if statement.microkernel is None
+        else statement.microkernel.implementation
+    )
+    workspaces = ", ".join(
+        f"%{value.name}: {_script_type_text(value.type)}@{value.memory_space}"
+        for value in statement.workspaces
+    )
+    shared_workspaces = ", ".join(
+        f"%{value.name}: {_script_type_text(value.type)}@shared"
+        for value in statement.shared_workspace_buffers
+    )
+    alias_text = ""
+    if statement.inplace_alias_candidates is not None:
+        aliases = ", ".join(
+            f"%{value.output} <- %{value.input}"
+            for value in statement.inplace_alias_candidates
+        )
+        alias_text = f"InplaceAliases: [{aliases}], "
+    lines.append(
+        f"{prefix}T.Kernel(SemanticOp: {statement.semantic_op!r}, "
+        f"SemanticCandidate: {statement.semantic_candidate!r}, "
+        f"MicroKernel: {microkernel!r}, "
+        f"Parameters: {_value_text(statement.resolved_parameters, script=True)}, Inputs: [{arguments}], "
+        f"Workspaces: [{workspaces}], SharedWorkspaces: [{shared_workspaces}], "
+        f"{alias_text}"
+        f"Reads: {list(statement.reads)!r}, "
+        f"Writes: {list(statement.writes)!r}) -> ({outputs})"
+    )
+
+
 def _print_tir_stmt(lines: list[str], statement, indent: int) -> None:
     from flagmega.ir.tir import (
-        Block,
         Barrier,
+        Block,
         BufferStore,
         Evaluate,
         For,
         IfThenElse,
         KernelDispatch,
+        KernelInvoke,
         Let,
         PipelineDrain,
         PipelineHandoff,
         PipelineStage,
         PrimFunctionCall,
-        KernelInvoke,
         ProducerConsumerRegion,
         Sequential,
     )
@@ -295,38 +329,7 @@ def _print_tir_stmt(lines: list[str], statement, indent: int) -> None:
             _print_tir_stmt(lines, field, indent)
         return
     if isinstance(statement, KernelDispatch):
-        arguments = ", ".join(f"%{value}" for value in statement.arguments)
-        outputs = ", ".join(f"%{value}" for value in statement.outputs)
-        microkernel = (
-            None
-            if statement.microkernel is None
-            else statement.microkernel.implementation
-        )
-        workspaces = ", ".join(
-            f"%{value.name}: {_script_type_text(value.type)}@{value.memory_space}"
-            for value in statement.workspaces
-        )
-        shared_workspaces = ", ".join(
-            f"%{value.name}: {_script_type_text(value.type)}@shared"
-            for value in statement.shared_workspace_buffers
-        )
-        alias_text = ""
-        if statement.inplace_alias_candidates is not None:
-            aliases = ", ".join(
-                f"%{value.output} <- %{value.input}"
-                for value in statement.inplace_alias_candidates
-            )
-            alias_text = f"InplaceAliases: [{aliases}], "
-        lines.append(
-            f"{prefix}T.Kernel(SemanticOp: {statement.semantic_op!r}, "
-            f"SemanticCandidate: {statement.semantic_candidate!r}, "
-            f"MicroKernel: {microkernel!r}, "
-            f"Parameters: {_value_text(statement.resolved_parameters, script=True)}, Inputs: [{arguments}], "
-            f"Workspaces: [{workspaces}], SharedWorkspaces: [{shared_workspaces}], "
-            f"{alias_text}"
-            f"Reads: {list(statement.reads)!r}, "
-            f"Writes: {list(statement.writes)!r}) -> ({outputs})"
-        )
+        _print_kernel_dispatch(lines, statement, prefix)
         return
     if isinstance(statement, ProducerConsumerRegion):
         lines.append(f"{prefix}T.ProducerConsumerRegion {{")
@@ -352,8 +355,9 @@ def _print_tir_stmt(lines: list[str], statement, indent: int) -> None:
             f"[{value.offset}:{value.offset + value.nbytes}]"
             for value in statement.memory_pools
         )
+        operation = {KernelInvoke: "Invoke"}.get(type(statement), "Call")
         lines.append(
-            f"{prefix}T.{'Invoke' if isinstance(statement, KernelInvoke) else 'Call'}({statement.call_id!r}, @{statement.callee}, "
+            f"{prefix}T.{operation}({statement.call_id!r}, @{statement.callee}, "
             f"Args: [{bindings(statement.arguments)}], "
             f"Results: [{bindings(statement.results)}], "
             f"Workspaces: [{bindings(statement.workspaces)}], "
@@ -543,7 +547,10 @@ def _append_constant_recipes(lines: list[str], recipes, *, tir: bool, indent: st
         for node in symbols.nodes:
             rendered = render(node, symbols.reference)
             type_text = _script_type_text(node.type) if tir else _type_text(node.type)
-            lines.append(f"{indent}  {symbols.lhs(node)} = {rendered}: // {type_text}{_effect_text(node)} name={node.id!r}")
+            lines.append(
+                f"{indent}  {symbols.lhs(node)} = {rendered}: // "
+                f"{type_text}{_effect_text(node)} name={node.id!r}"
+            )
         lines.append(f"{indent}  yield (" + ", ".join(symbols.reference(value) for value in recipe.outputs) + ")")
         lines.append(f"{indent}}}")
 

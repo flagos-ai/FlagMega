@@ -5,21 +5,21 @@
 from __future__ import annotations
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.memory_effect import expand_memory_effect
 from flagmega.ir.dim_expr import dim
+from flagmega.ir.memory_effect import expand_memory_effect
+from flagmega.ir.model import DistributedType, RefType, TensorType, TupleType, logical_type
 from flagmega.ir.tir.block import Block
 from flagmega.ir.tir.buffer import Buffer
-from flagmega.ir.tir.buffer_tuple import BufferTuple
 from flagmega.ir.tir.buffer_load import BufferLoad
 from flagmega.ir.tir.buffer_store import BufferStore
+from flagmega.ir.tir.buffer_tuple import BufferTuple
 from flagmega.ir.tir.for_loop import For
-from flagmega.ir.tir.let import Let
 from flagmega.ir.tir.kernel_dispatch import KernelDispatch
+from flagmega.ir.tir.let import Let
 from flagmega.ir.tir.prim_function import PrimFunction, PrimParameterRole
-from flagmega.ir.tir.value_ref import ValueRef
 from flagmega.ir.tir.transfer_pipeline_validation import verify_transfer_sources
+from flagmega.ir.tir.value_ref import ValueRef
 from flagmega.ir.tir.visitor import iter_tir_children
-from flagmega.ir.model import DistributedType, RefType, TensorType, TupleType, logical_type
 
 
 def verify_prim_function(function: PrimFunction) -> PrimFunction:
@@ -51,7 +51,7 @@ def verify_prim_function(function: PrimFunction) -> PrimFunction:
             len(parameter.buffers) != len(leaves)
             or any(
                 logical_type(buffer.type) != logical_type(leaf)
-                for buffer, leaf in zip(parameter.buffers, leaves)
+                for buffer, leaf in zip(parameter.buffers, leaves, strict=True)
             )
         ):
             raise IRVerificationError(
@@ -135,99 +135,10 @@ def _verify_node(
         )
         return
     if isinstance(node, Block):
-        local = dict(allocated)
-        for buffer in node.alloc_buffers:
-            if buffer.name in parameters or buffer.name in local:
-                raise IRVerificationError(
-                    f"PrimFunction @{function.name} block {node.name!r} duplicates buffer {buffer.name!r}."
-                )
-            local[buffer.name] = buffer
-        reads, writes = _collect_effect_buffers(node.body)
-        declared_reads = {value.buffer.name for value in node.reads}
-        declared_writes = {value.buffer.name for value in node.writes}
-        if not reads.issubset(declared_reads) or not writes.issubset(declared_writes):
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} block {node.name!r} effects are not covered by "
-                f"declared regions: missing reads={sorted(reads - declared_reads)}, "
-                f"writes={sorted(writes - declared_writes)}."
-            )
-        for region in (*node.reads, *node.writes):
-            _verify_buffer_value(region.buffer, function, parameters, local)
-        _verify_node(
-            node.init_body,
-            function=function,
-            parameters=parameters,
-            allocated=local,
-            loop_vars=loop_vars,
-            scalar_vars=scalar_vars,
-        )
-        _verify_node(
-            node.body,
-            function=function,
-            parameters=parameters,
-            allocated=local,
-            loop_vars=loop_vars,
-            scalar_vars=scalar_vars,
-        )
+        _verify_tir_block(allocated, node, parameters, function, loop_vars, scalar_vars)
         return
     if isinstance(node, KernelDispatch):
-        for name, effect in node.memory_effects:
-            if name in function.parameter_map:
-                expand_memory_effect(function.parameter_map[name].type, effect)
-        runtime_names = tuple(
-            value.name for value in function.parameters
-            if value.role in {
-                PrimParameterRole.INPUT,
-                PrimParameterRole.INOUT,
-                PrimParameterRole.METADATA,
-            }
-        )
-        output_names = tuple(
-            value.name for value in function.parameters
-            if value.role is PrimParameterRole.OUTPUT
-        )
-        workspace_names = tuple(value.name for value in function.workspaces)
-        if node.arguments != runtime_names or node.outputs != output_names:
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} KernelDispatch ABI does not match its parameters."
-            )
-        if tuple(value.name for value in node.workspaces) != workspace_names:
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} KernelDispatch workspace ABI does not match its parameters."
-            )
-        if any(
-            requirement.type != parameter.type
-            or requirement.memory_space != parameter.memory_space
-            for requirement, parameter in zip(node.workspaces, function.workspaces)
-        ):
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} KernelDispatch workspace types/locations differ."
-            )
-        writable = {
-            value.name for value in function.parameters
-            if value.role in {PrimParameterRole.INOUT, PrimParameterRole.OUTPUT}
-        }
-        if not set(node.writes).issubset(writable):
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} KernelDispatch writes read-only ABI values "
-                f"{sorted(set(node.writes) - writable)}."
-            )
-        output_parameters = {
-            value.name: value
-            for value in function.parameters
-            if value.role is PrimParameterRole.OUTPUT
-        }
-        missing_output_writes = {
-            name
-            for name in set(node.outputs) - set(node.writes)
-            if not isinstance(logical_type(output_parameters[name].type), RefType)
-        }
-        if missing_output_writes:
-            raise IRVerificationError(
-                f"PrimFunction @{function.name} KernelDispatch does not write "
-                f"tensor outputs {sorted(missing_output_writes)}."
-            )
-        _verify_microkernel_resources(node, function)
+        _verify_kernel_dispatch(node, function)
         return
     if isinstance(node, BufferLoad):
         _verify_buffer_value(node.buffer, function, parameters, allocated)
@@ -247,6 +158,103 @@ def _verify_node(
             loop_vars=loop_vars,
             scalar_vars=scalar_vars,
         )
+
+
+def _verify_tir_block(allocated, node, parameters, function, loop_vars, scalar_vars):
+    local = dict(allocated)
+    for buffer in node.alloc_buffers:
+        if buffer.name in parameters or buffer.name in local:
+            raise IRVerificationError(
+                f"PrimFunction @{function.name} block {node.name!r} duplicates buffer {buffer.name!r}."
+            )
+        local[buffer.name] = buffer
+    reads, writes = _collect_effect_buffers(node.body)
+    declared_reads = {value.buffer.name for value in node.reads}
+    declared_writes = {value.buffer.name for value in node.writes}
+    if not reads.issubset(declared_reads) or not writes.issubset(declared_writes):
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} block {node.name!r} effects are not covered by "
+            f"declared regions: missing reads={sorted(reads - declared_reads)}, "
+            f"writes={sorted(writes - declared_writes)}."
+        )
+    for region in (*node.reads, *node.writes):
+        _verify_buffer_value(region.buffer, function, parameters, local)
+    _verify_node(
+        node.init_body,
+        function=function,
+        parameters=parameters,
+        allocated=local,
+        loop_vars=loop_vars,
+        scalar_vars=scalar_vars,
+    )
+    _verify_node(
+        node.body,
+        function=function,
+        parameters=parameters,
+        allocated=local,
+        loop_vars=loop_vars,
+        scalar_vars=scalar_vars,
+    )
+
+
+def _verify_kernel_dispatch(node, function):
+    for name, effect in node.memory_effects:
+        if name in function.parameter_map:
+            expand_memory_effect(function.parameter_map[name].type, effect)
+    runtime_names = tuple(
+        value.name for value in function.parameters
+        if value.role in {
+            PrimParameterRole.INPUT,
+            PrimParameterRole.INOUT,
+            PrimParameterRole.METADATA,
+        }
+    )
+    output_names = tuple(
+        value.name for value in function.parameters
+        if value.role is PrimParameterRole.OUTPUT
+    )
+    workspace_names = tuple(value.name for value in function.workspaces)
+    if node.arguments != runtime_names or node.outputs != output_names:
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} KernelDispatch ABI does not match its parameters."
+        )
+    if tuple(value.name for value in node.workspaces) != workspace_names:
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} KernelDispatch workspace ABI does not match its parameters."
+        )
+    if any(
+        requirement.type != parameter.type
+        or requirement.memory_space != parameter.memory_space
+        for requirement, parameter in zip(node.workspaces, function.workspaces, strict=True)
+    ):
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} KernelDispatch workspace types/locations differ."
+        )
+    writable = {
+        value.name for value in function.parameters
+        if value.role in {PrimParameterRole.INOUT, PrimParameterRole.OUTPUT}
+    }
+    if not set(node.writes).issubset(writable):
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} KernelDispatch writes read-only ABI values "
+            f"{sorted(set(node.writes) - writable)}."
+        )
+    output_parameters = {
+        value.name: value
+        for value in function.parameters
+        if value.role is PrimParameterRole.OUTPUT
+    }
+    missing_output_writes = {
+        name
+        for name in set(node.outputs) - set(node.writes)
+        if not isinstance(logical_type(output_parameters[name].type), RefType)
+    }
+    if missing_output_writes:
+        raise IRVerificationError(
+            f"PrimFunction @{function.name} KernelDispatch does not write "
+            f"tensor outputs {sorted(missing_output_writes)}."
+        )
+    _verify_microkernel_resources(node, function)
 
 
 def _verify_buffer_value(value, function, parameters, allocated) -> None:
@@ -323,7 +331,7 @@ def _verify_microkernel_resources(
         raise IRVerificationError(
             f"PrimFunction @{function.name} must materialize every selected shared workspace."
         )
-    for descriptor, buffer in zip(descriptors, buffers):
+    for descriptor, buffer in zip(descriptors, buffers, strict=True):
         physical = buffer.mem_span.buffer
         if (
             descriptor.name != buffer.name

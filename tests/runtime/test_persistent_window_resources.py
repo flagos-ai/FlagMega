@@ -79,6 +79,7 @@ def test_load_reserves_and_initializes_persistent_window_tail(monkeypatch):
     runtime._function_offset_specs = ()
     runtime._mark_loaded = lambda device: None
     runtime.hal = SimpleNamespace(prepare_process_environment=lambda *args: None,
+                                  minimum_workspace_bytes=lambda codegen: 0,
                                   validate_device=lambda *args: None)
     monkeypatch.setattr(
         tle,

@@ -68,7 +68,7 @@ class _CppPackageLibrary:
 
         self._launch_profile = None
         if operator_profile is not None:
-            from .operator_profile import ProfileSession
+            from flagmega.runtime.operator_profile import ProfileSession
             ProfileSession(operator_profile)
             try:
                 self._launch_profile = self._library.flagmega_launch_profile
@@ -79,13 +79,25 @@ class _CppPackageLibrary:
                 ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_ulonglong]
 
             for name, types in (
-                ('flagmega_launch_profile_events', self._launch_profile.argtypes+[ctypes.c_void_p]*3),
-                ('flagmega_profile_device_info', [ctypes.POINTER(ctypes.c_ubyte),ctypes.POINTER(ctypes.c_int)]),
-                ('flagmega_profile_event_create', [ctypes.POINTER(ctypes.c_void_p)]),
-                ('flagmega_profile_event_destroy', [ctypes.c_void_p]),
-                ('flagmega_profile_event_elapsed', [ctypes.c_void_p,ctypes.c_void_p,ctypes.POINTER(ctypes.c_float)]),
-                ('flagmega_profile_clock_calibrate', [ctypes.c_void_p,ctypes.c_ulonglong,ctypes.c_ulonglong,ctypes.c_uint,ctypes.c_uint,ctypes.c_void_p,ctypes.c_void_p,ctypes.c_void_p]),
-                ('flagmega_profile_clock_resource_info', [ctypes.POINTER(ctypes.c_int)]),
+                ("flagmega_launch_profile_events", self._launch_profile.argtypes + [ctypes.c_void_p] * 3),
+                ("flagmega_profile_device_info", [ctypes.POINTER(ctypes.c_ubyte), ctypes.POINTER(ctypes.c_int)]),
+                ("flagmega_profile_event_create", [ctypes.POINTER(ctypes.c_void_p)]),
+                ("flagmega_profile_event_destroy", [ctypes.c_void_p]),
+                ("flagmega_profile_event_elapsed", [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)]),
+                (
+                    "flagmega_profile_clock_calibrate",
+                    [
+                        ctypes.c_void_p,
+                        ctypes.c_ulonglong,
+                        ctypes.c_ulonglong,
+                        ctypes.c_uint,
+                        ctypes.c_uint,
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                        ctypes.c_void_p,
+                    ],
+                ),
+                ("flagmega_profile_clock_resource_info", [ctypes.POINTER(ctypes.c_int)]),
             ):
                 try:
                     entry=getattr(self._library,name)
@@ -99,10 +111,16 @@ class _CppPackageLibrary:
         values=(ctypes.c_int*5)()
         status=self._library.flagmega_profile_device_info(uuid,values)
         if status:
-            raise RuntimeContractError(f'Diagnostic device query failed {status}.')
-        text=bytes(uuid).hex()
-        text='GPU-'+text[:8]+'-'+text[8:12]+'-'+text[12:16]+'-'+text[16:20]+'-'+text[20:]
-        return {'device_UUID':text,'device_ordinal':values[0],'compute_capability':[values[1],values[2]],'SM_count':values[3],'driver_version':values[4]}
+            raise RuntimeContractError(f"Diagnostic device query failed {status}.")
+        text = bytes(uuid).hex()
+        text = "GPU-" + text[:8] + "-" + text[8:12] + "-" + text[12:16] + "-" + text[16:20] + "-" + text[20:]
+        return {
+            "device_UUID": text,
+            "device_ordinal": values[0],
+            "compute_capability": [values[1], values[2]],
+            "SM_count": values[3],
+            "driver_version": values[4],
+        }
 
     def profile_event_create(self):
         event=ctypes.c_void_p()
@@ -139,8 +157,20 @@ class _CppPackageLibrary:
         status = int(self._resource_info(values))
         if status != 0:
             raise RuntimeContractError(f"C++ compiled launch resource admission failed with CUDA error {status}.")
-        return dict(zip(("available_sm_count", "registers_per_thread", "shared_memory_bytes",
-                         "local_memory_bytes", "resident_blocks_per_sm", "max_threads_per_block"), values))
+        return dict(
+            zip(
+                (
+                    "available_sm_count",
+                    "registers_per_thread",
+                    "shared_memory_bytes",
+                    "local_memory_bytes",
+                    "resident_blocks_per_sm",
+                    "max_threads_per_block",
+                ),
+                values,
+                strict=True,
+            )
+        )
 
     def launch(self, pointers: tuple[int, ...], stream: int, *, scratch: int = 0) -> None:
         if len(pointers) != self.argument_count:

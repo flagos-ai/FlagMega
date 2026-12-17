@@ -8,9 +8,10 @@ import sys
 import pytest
 
 from flagmega import ir
+from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.cpp import renderer
 from flagmega.codegen.cpp.package import cpp_runtime_metadata
-from flagmega.codegen.cpp.program_abi import identity
+from flagmega.abi.cpp_program_abi import identity
 from flagmega.codegen.cpp.program_profile import MODE as CPP_PROGRAM_PROFILE
 from flagmega.codegen.triton.renderers.quantized import continuous_iq4_stream, iq4_q8_dispatch, iq4_q8_renderer, iq4_q8_transport_renderer
 from flagmega.compiler import Compiler
@@ -78,7 +79,13 @@ def test_serial_cpp_verifies_with_recorded_config(monkeypatch, tmp_path, profile
     programs = codegen["cpp_programs"]
     assert {entry["block_threads"] for entry in programs["entries"]} == {256}
     assert verified_cpp_programs(codegen, module) == programs
-    assert verified_cpp_programs({"cpp_programs": default["cpp_programs"]}, module) == default["cpp_programs"]
+    from flagmega.abi.launch_attestation import DIGEST_FIELD, launch_identity
+
+    defaults = {"cpp_programs": default["cpp_programs"]}
+    with pytest.raises(ArtifactError, match="manifest differs from authoritative typed TIR"):
+        verified_cpp_programs(defaults, module)
+    defaults[DIGEST_FIELD] = launch_identity(defaults, module.semantic_hash)
+    assert verified_cpp_programs(defaults, module) == default["cpp_programs"]
 
     monkeypatch.setenv("FLAGMEGA_CPP_BLOCK_THREADS", "invalid")
     assert verified_cpp_programs(codegen, module) == programs
@@ -115,11 +122,11 @@ def test_iluvatar_config_is_per_compile_and_explicit_config_wins(monkeypatch, ta
     assert pipeline.parameters["block_n"] == 16
     assert model.preferences["qkv_parallel_linear"][0] == pipeline_id
     explicit = target_cls(config=IluvatarTargetConfig(2, 64, False))
-    assert explicit.for_module(module) is explicit
+    assert explicit.for_profile(ModuleProfile.from_module(module)) is explicit
     assert explicit.machine.config == IluvatarTargetConfig(2, 64, False)
     supplied_model = target_cls(triton_implementation_model=explicit.triton_implementation_model)
-    assert supplied_model.for_module(module) is supplied_model
-    assert target_cls().for_module(module).machine.config == IluvatarTargetConfig(4, 16, True)
+    assert supplied_model.for_profile(ModuleProfile.from_module(module)) is supplied_model
+    assert target_cls().for_profile(ModuleProfile.from_module(module)).machine.config == IluvatarTargetConfig(4, 16, True)
 
 
 def test_import_ignores_invalid_transport_environment():

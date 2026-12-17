@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+import math
+
+from flagmega.evaluator.providers.tensor_helpers import norm_stats_value
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.evaluator.providers.tensor_helpers import norm_stats_value
 from flagmega.ir.ops.nn.norm._norm import unpack_default_vector
-import math
 
 
 def evaluate_norm_stats(cls, node, arguments, context):

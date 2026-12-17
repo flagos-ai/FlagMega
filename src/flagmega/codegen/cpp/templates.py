@@ -10,19 +10,18 @@ both trees. Only the file extension and template root differ.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
-from pathlib import Path
 import re
-from typing import Mapping
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, TemplateError, pass_context
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
-from flagmega.errors import CodegenError
 from flagmega.codegen.cpp.fusion import elementwise_program, ordered_casts
-
+from flagmega.errors import CodegenError
 
 _SNAKE_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 

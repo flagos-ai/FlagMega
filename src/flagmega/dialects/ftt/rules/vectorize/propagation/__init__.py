@@ -3,16 +3,16 @@
 """Pack/de-vectorize propagation rules."""
 
 from flagmega.dialects.ftt.rules.vectorize.propagation.binary import binary_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.broadcast import broadcast_propagation_rules
 from flagmega.dialects.ftt.rules.vectorize.propagation.cast import cast_propagation_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.fold import fold_boundary_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.unary import unary_propagation_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.layout import layout_propagation_rules
 from flagmega.dialects.ftt.rules.vectorize.propagation.concat import concat_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.fold import fold_boundary_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.layout import layout_propagation_rules
 from flagmega.dialects.ftt.rules.vectorize.propagation.reshape import reshape_propagation_rules
 from flagmega.dialects.ftt.rules.vectorize.propagation.rope import rope_propagation_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.sparse_experts import sparse_experts_propagation_rules
 from flagmega.dialects.ftt.rules.vectorize.propagation.slice import slice_propagation_rules
-from flagmega.dialects.ftt.rules.vectorize.propagation.broadcast import broadcast_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.sparse_experts import sparse_experts_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.unary import unary_propagation_rules
 
 
 def propagation_rules():

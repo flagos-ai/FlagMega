@@ -8,10 +8,11 @@ from collections.abc import Mapping
 from math import prod
 from numbers import Real
 
+from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
 from flagmega.errors import CodegenError
 from flagmega.ir import (
-    DType,
     DistributedType,
+    DType,
     IRType,
     RefType,
     TensorType,
@@ -19,9 +20,6 @@ from flagmega.ir import (
     logical_type,
 )
 from flagmega.ir.distributed_type import local_shape
-
-from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
-
 
 _FAMILY_BY_OP = {
     "ftt.paged_attention_partial": "paged_attention_partial",

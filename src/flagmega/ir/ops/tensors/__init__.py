@@ -21,8 +21,3 @@ __all__ = [
     "Bitcast", "BroadcastTo", "Gather", "Slice", "TopK", "Cast", "Concat", "Pack", "Pad", "Permute", "Reshape",
     "SliceToShape", "Unpack", "EncodeU8AsF16"
 ]
-
-def __getattr__(name):
-    from flagmega._module_relocations import relocated_package_attribute
-
-    return relocated_package_attribute(__name__, name)

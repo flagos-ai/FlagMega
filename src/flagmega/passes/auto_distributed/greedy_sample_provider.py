@@ -6,10 +6,11 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir import DistributedType, Node
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
-from flagmega.passes.auto_distributed.candidates import (
-    DistributedCandidate, DistributedCandidateProviderBase,
-)
 from flagmega.passes.auto_distributed.candidate_identity import distributed_candidate_id
+from flagmega.passes.auto_distributed.candidates import (
+    DistributedCandidate,
+    DistributedCandidateProviderBase,
+)
 
 
 class GreedySampleCandidateProvider(DistributedCandidateProviderBase):
@@ -34,13 +35,22 @@ class GreedySampleCandidateProvider(DistributedCandidateProviderBase):
             except IRSchemaError:
                 continue
             factors = GreedySample.cost_factors((typed,), node.attrs, output)
-            result.append(DistributedCandidate(
-                distributed_candidate_id(node.id, "greedy_sample", output, (value,)),
-                output, (value,),
-                1 << 20 if factors is None else context.operation_cost_model.get_latency(factors, output),
-                "local-argmax-and-global-index-merge",
-                objective_kind="heuristic" if factors is None else "analytic",
-                objective_model="flagmega.dynamic-argmax/v1" if factors is None else context.operation_cost_model.identity,
-                objective_evidence=("op-definition-cost-factors", "target-owned-input-split", "materialized-argmax"),
-            ))
+            result.append(
+                DistributedCandidate(
+                    distributed_candidate_id(node.id, "greedy_sample", output, (value,)),
+                    output,
+                    (value,),
+                    1 << 20 if factors is None else context.operation_cost_model.get_latency(factors, output),
+                    "local-argmax-and-global-index-merge",
+                    objective_kind="heuristic" if factors is None else "analytic",
+                    objective_model="flagmega.dynamic-argmax/v1"
+                    if factors is None
+                    else context.operation_cost_model.identity,
+                    objective_evidence=(
+                        "op-definition-cost-factors",
+                        "target-owned-input-split",
+                        "materialized-argmax",
+                    ),
+                )
+            )
         return tuple(result)

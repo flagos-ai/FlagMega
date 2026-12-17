@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
+from flagmega.ir.model import SBP, DistributedType, tensor_type
 
 
 def normalize_head_window(value):

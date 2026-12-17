@@ -28,7 +28,7 @@ from bench_iq4_q8_lm_head import (
 )
 from bench_iq4_q8_lm_head_m6 import parity, prepare, project, resource_gate
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head_renderer as renderer
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
 BOUNDARY = (

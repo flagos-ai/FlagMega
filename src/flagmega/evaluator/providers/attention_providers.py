@@ -4,32 +4,29 @@
 
 from __future__ import annotations
 
+from math import prod
+
 from flagmega.abi.states.dsa_indexer import DsaIndexerState
-from flagmega.abi.states.paged_attention import PagedAttentionState
-from flagmega.abi.states.paged_attention import _scalar_bool
-from flagmega.abi.states.paged_attention import _scalar_int
-from flagmega.ir.paged_attention_layout import unpack_split_k_qkv_weight
+from flagmega.abi.states.paged_attention import PagedAttentionState, _scalar_bool, _scalar_int
 from flagmega.errors import EvaluationError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DType
-from flagmega.ir.model import TupleType
-from flagmega.ir.model import tensor_type
+from flagmega.ir.model import DType, TupleType, tensor_type
 from flagmega.ir.ops._compute_profile import require_host_reference
-from flagmega.ir.ops.nn.attention._attention_layout import from_seq_head_dim
-from flagmega.ir.ops.nn.attention._attention_layout import require_decode_token
-from flagmega.ir.ops.nn.attention._attention_layout import to_seq_head_dim
+from flagmega.ir.ops.nn.attention._attention_layout import from_seq_head_dim, require_decode_token, to_seq_head_dim
 from flagmega.ir.ops.nn.attention.dsa_paged_attention import _online_attention
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _logical_attention_value
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _logical_norm_parameter_value
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _logical_rope_parameter_value
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _normalize_and_rope_value
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _permute_attention_value
-from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import _physical_attention_value
+from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import (
+    _logical_attention_value,
+    _logical_norm_parameter_value,
+    _logical_rope_parameter_value,
+    _normalize_and_rope_value,
+    _permute_attention_value,
+    _physical_attention_value,
+)
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.tensors.unpack import unpack_physical
+from flagmega.ir.paged_attention_layout import unpack_split_k_qkv_weight
 from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
-from math import prod
 
 
 def _evaluate_paged_attention(cls, node, arguments, context, *, probability_rounding):

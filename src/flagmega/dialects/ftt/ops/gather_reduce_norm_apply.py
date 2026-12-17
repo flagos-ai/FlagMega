@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Mapping, Sequence
 
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of

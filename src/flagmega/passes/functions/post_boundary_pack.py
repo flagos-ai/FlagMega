@@ -3,13 +3,13 @@
 """Post-function-boundary equality propagation for vector layouts."""
 
 from flagmega.contracts.ftt_rules import builtin_ftt_rules
-from flagmega.ir import DistributedType, IRModule, Node, TensorType, TupleType
-from flagmega.ir.types import VectorType
 from flagmega.diagnostics import DumpScope
 from flagmega.errors import IRVerificationError
-from flagmega.passes.manager import FunctionalPass, PassManager
+from flagmega.ir import DistributedType, IRModule, Node, TensorType, TupleType
+from flagmega.ir.types import VectorType
 from flagmega.passes.functions.function_boundary_layout import propagate_function_boundary_layouts
 from flagmega.passes.functions.rotary_output_cast import absorb_rotary_output_casts
+from flagmega.passes.manager import FunctionalPass, PassManager
 from flagmega.passes.rewriter import DataflowPass, EGraphRulesPass
 from flagmega.rules.neutral import post_boundary_auto_packing_neutral_rules
 from flagmega.rules.neutral.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
@@ -62,9 +62,17 @@ def _propagation_round(module, rules, boundary_rules, dumper):
                                rewrite_constants=False).run(current)
         current = DataflowPass(
             "PackResultProducers",
-            (builtin_ftt_rules().embedding_producer_rule(), builtin_ftt_rules().interleaved_projection_producer_rule(), builtin_ftt_rules().rotary_embedding_producer_rule(), builtin_ftt_rules().mhc_pre_producer_rule(),
-             builtin_ftt_rules().block_scaled_matmul_producer_rule(), builtin_ftt_rules().kda_recurrent_producer_rule(), builtin_ftt_rules().reduce_sum_producer_rule(),
-             builtin_ftt_rules().kda_input_projection_input_rule(), builtin_ftt_rules().kda_input_projection_producer_rule()),
+            (
+            builtin_ftt_rules().embedding_producer_rule(),
+            builtin_ftt_rules().interleaved_projection_producer_rule(),
+            builtin_ftt_rules().rotary_embedding_producer_rule(),
+            builtin_ftt_rules().mhc_pre_producer_rule(),
+            builtin_ftt_rules().block_scaled_matmul_producer_rule(),
+            builtin_ftt_rules().kda_recurrent_producer_rule(),
+            builtin_ftt_rules().reduce_sum_producer_rule(),
+            builtin_ftt_rules().kda_input_projection_input_rule(),
+            builtin_ftt_rules().kda_input_projection_producer_rule()
+            ),
         ).run(current)
         return DataflowPass(
             "FoldProducerPackingLargeModel",
@@ -93,10 +101,20 @@ def _propagation_round(module, rules, boundary_rules, dumper):
         # Rebuild shared/stateful producers once, at their original position.
         # This is a dataflow transformation: an effectful cos/sin generator
         # must not become a duplicated helper in an egraph alternative.
-        DataflowPass("PackResultProducers", (builtin_ftt_rules().embedding_producer_rule(), builtin_ftt_rules().interleaved_projection_producer_rule(), builtin_ftt_rules().rotary_embedding_producer_rule(),
-                                           builtin_ftt_rules().mhc_pre_producer_rule(), builtin_ftt_rules().block_scaled_matmul_producer_rule(),
-                                           builtin_ftt_rules().kda_recurrent_producer_rule(), builtin_ftt_rules().reduce_sum_producer_rule(),
-                                           builtin_ftt_rules().kda_input_projection_input_rule(), builtin_ftt_rules().kda_input_projection_producer_rule()))
+        DataflowPass(
+            "PackResultProducers",
+            (
+            builtin_ftt_rules().embedding_producer_rule(),
+            builtin_ftt_rules().interleaved_projection_producer_rule(),
+            builtin_ftt_rules().rotary_embedding_producer_rule(),
+            builtin_ftt_rules().mhc_pre_producer_rule(),
+            builtin_ftt_rules().block_scaled_matmul_producer_rule(),
+            builtin_ftt_rules().kda_recurrent_producer_rule(),
+            builtin_ftt_rules().reduce_sum_producer_rule(),
+            builtin_ftt_rules().kda_input_projection_input_rule(),
+            builtin_ftt_rules().kda_input_projection_producer_rule()
+            ),
+        )
     ).add(
         EGraphRulesPass("FoldProducerPacking", rules, cost=_representation_cost,
                         cost_model="representation-boundary-preference/v3", max_iterations=128)

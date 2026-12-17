@@ -3,10 +3,12 @@
 """Validate boundary layout candidates and classify legal reshards."""
 
 from __future__ import annotations
+
 from dataclasses import (
     dataclass,
     replace,
 )
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir import (
     DistributedType,
@@ -18,14 +20,13 @@ from flagmega.ir import (
     TensorType,
     TupleType,
 )
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.passes.auto_distributed.realization import (
     DistributedReshardRealization,
     DistributedReshardRealizationContext,
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,
 )
-from flagmega.ir.graph_walk import function_nodes
-
 
 _DISTRIBUTED_ADAPTERS = frozenset({
     "distributed.boxing",

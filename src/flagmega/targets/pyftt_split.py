@@ -6,7 +6,8 @@ from __future__ import annotations
 
 from flagmega.ir import SBP, SBPSplit, SplitStage
 from flagmega.passes.auto_distributed.split_candidates import (
-    DistributedSplitCandidateContext, )
+    DistributedSplitCandidateContext,
+)
 
 
 class PyFttDistributedSplitCandidateProvider:

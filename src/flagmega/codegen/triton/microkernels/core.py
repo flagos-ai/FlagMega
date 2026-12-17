@@ -9,7 +9,6 @@ from flagmega.ir.tir.microkernel_registry import (
     TIRMicroKernelProviderRegistry,
 )
 
-
 __all__ = [
     "TIRMicroKernelContext",
     "TIRMicroKernelProposal",

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared attribute contract used by the three GDN op definitions."""
 
-from typing import Mapping
+from collections.abc import Mapping
 
 from flagmega.errors import IRSchemaError
 

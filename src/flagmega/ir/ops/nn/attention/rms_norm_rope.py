@@ -9,10 +9,16 @@ from flagmega.errors import IRSchemaError, NumpyMaterializationUnsupported
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast
 from flagmega.ir.model import DistributedType, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, variadic_input_parameter
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.ops.nn.attention._head_window import head_window_type, head_window_view, normalize_head_window
-from flagmega.ir.ops.nn.norm._norm import is_float_dtype, scalar_dtype
 from flagmega.ir.ops.nn.attention.rope import RoPE
+from flagmega.ir.ops.nn.norm._norm import is_float_dtype, scalar_dtype
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
 
@@ -86,7 +92,10 @@ class RMSNormRoPE(OpDefinition):
             raise IRSchemaError("RMSNormRoPE affine parameters must match the head dimension.")
         if cosine.shape != sine.shape or cosine.shape[-1] != RoPE.rotary_extent(logical.shape[-1], attrs):
             raise IRSchemaError("RMSNormRoPE tables must match the rotary dimension.")
-        if any(source != target and source.value != 1 for source, target in zip(cosine.shape[:-1], logical.shape[:-1])):
+        if any(
+            source != target and source.value != 1
+            for source, target in zip(cosine.shape[:-1], logical.shape[:-1], strict=True)
+        ):
             raise IRSchemaError("RMSNormRoPE tables are not broadcastable to the input.")
         placement = placement_of(*(node.type for node in inputs))
         if placement is not None and (

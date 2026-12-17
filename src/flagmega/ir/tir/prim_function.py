@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import IRType, NoneType, TupleType
@@ -147,7 +147,8 @@ def validate_callable_signature(signature):
             PrimParameterRole.OUTPUT,
         }:
             raise IRSchemaError(
-                f"PrimFunction {signature.name!r} result storage {result.storage!r} is not an input/output ABI parameter."
+                f"PrimFunction {signature.name!r} result storage {result.storage!r} is not an input/output ABI "
+                f"parameter."
             )
         if storage.type != result.type:
             raise IRSchemaError(

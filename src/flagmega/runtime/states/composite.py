@@ -3,11 +3,13 @@
 """Composite decode state and its physical tensor bindings."""
 
 from __future__ import annotations
+
 from dataclasses import dataclass
+
 from flagmega.errors import ArtifactError
 from flagmega.ir import DistributedType, RefType, TensorType
-from flagmega.runtime.states.dsa_indexer import DsaIndexerState
 from flagmega.ir.state_schemas.dsa_indexer import DsaIndexerStateConfig
+from flagmega.runtime.states.dsa_indexer import DsaIndexerState
 from flagmega.runtime.states.kda import KdaState
 from flagmega.runtime.states.paged_attention import PagedAttentionState
 

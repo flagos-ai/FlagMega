@@ -4,11 +4,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import prod
-from typing import Callable
 
-from flagmega.ir import DistributedType, IRType, SBP, TensorType
+from flagmega.ir import SBP, DistributedType, IRType, TensorType
 from flagmega.ir.distributed_type import chip_shared_backing_type
 from flagmega.passes.auto_distributed.reshard_decomposition import (
     get_partial_reduce_scatter_intermediates,
@@ -60,7 +60,7 @@ class DistributedReshardPlanner:
             previous = source_type
             if not key or len(key) > max_hops or key in seen:
                 return
-            if all(predicate(lhs, rhs) for lhs, rhs in zip((source_type, *key[:-1]), key)):
+            if all(predicate(lhs, rhs) for lhs, rhs in zip((source_type, *key[:-1]), key, strict=True)):
                 seen.add(key)
                 plans.append(DistributedReshardPlan(key))
 

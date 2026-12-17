@@ -6,7 +6,6 @@ from flagmega.ir import IRModule, Node, get_definition
 from flagmega.pattern_match import F, MatchResult, wildcard
 from flagmega.rules import RewriteRule
 
-
 _INPUT = wildcard("input")
 _PATTERN = F.tensors.is_bitcast(
     F.tensors.is_bitcast(_INPUT, call_name="inner"),

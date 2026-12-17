@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryAccessMode, MemoryEffect
@@ -18,7 +18,7 @@ from flagmega.ir.tir.workspace_requirement import WorkspaceRequirement
 
 
 @tir_node("kernel_dispatch")
-@dataclass(frozen=True, init=False)
+@dataclass(frozen=True)
 class KernelDispatch(TIRStmt):
     """One semantic TIR kernel with an optional selected implementation.
 
@@ -29,9 +29,9 @@ class KernelDispatch(TIRStmt):
     """
 
     semantic_op: str
-    semantic_candidate: str
-    arguments: tuple[str, ...]
-    outputs: tuple[str, ...]
+    semantic_candidate: str = ""
+    arguments: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = ()
     workspaces: tuple[WorkspaceRequirement, ...] = ()
     inplace_alias_candidates: tuple[InplaceAliasCandidate, ...] | None = None
     semantic_parameters: Mapping[str, object] = field(default_factory=dict)
@@ -45,106 +45,9 @@ class KernelDispatch(TIRStmt):
     effect_kind: str = "pure"
     effect_resource: str | None = None
 
-    def __init__(
-        self,
-        semantic_op: str,
-        semantic_candidate: str | None = None,
-        arguments: tuple[str, ...] = (),
-        outputs: tuple[str, ...] = (),
-        workspaces: tuple[WorkspaceRequirement, ...] = (),
-        inplace_alias_candidates: tuple[InplaceAliasCandidate, ...] | None = None,
-        semantic_parameters: Mapping[str, object] | None = None,
-        semantic_facts: Mapping[str, object] | None = None,
-        semantic_attrs: Mapping[str, object] | None = None,
-        microkernel: TIRMicroKernelSelection | None = None,
-        shared_workspace_buffers: tuple[Buffer, ...] = (),
-        reads: tuple[str, ...] = (),
-        writes: tuple[str, ...] = (),
-        memory_effects: tuple[tuple[str, MemoryEffect], ...] = (),
-        effect_kind: str = "pure",
-        effect_resource: str | None = None,
-        *,
-        candidate: str | None = None,
-        parameters: Mapping[str, object] | None = None,
-        facts: Mapping[str, object] | None = None,
-    ) -> None:
-        """Build the split representation, accepting old Python dumps.
-
-        ``candidate/parameters/facts`` is the pre-split checkpoint spelling.
-        It is upgraded to a concrete ``TIRMicroKernelSelection`` at load time;
-        new emitters serialize only the split fields.
-        """
-
-        if candidate is not None:
-            if microkernel is not None:
-                raise IRSchemaError(
-                    "KernelDispatch cannot specify both legacy candidate and microkernel."
-                )
-            legacy_parameters = dict(parameters or {})
-            legacy_facts = dict(facts or {})
-            requirements = legacy_facts.pop("requires", ())
-            microkernel = TIRMicroKernelSelection(
-                implementation=str(candidate),
-                family=str(legacy_parameters.get("family", semantic_op)),
-                variant=str(legacy_parameters.get("variant", candidate)),
-                parameters=legacy_parameters,
-                facts=legacy_facts,
-                requires=requirements,
-            )
-            semantic_candidate = semantic_candidate or str(candidate)
-        elif parameters is not None or facts is not None:
-            if microkernel is None:
-                raise IRSchemaError(
-                    "Legacy KernelDispatch parameters/facts require candidate."
-                )
-            # ``dataclasses.replace(dispatch, parameters=...)`` was part of the
-            # editable-checkpoint API before semantic and physical selection
-            # were split.  Preserve that source compatibility while ensuring
-            # the override can only mutate the physical selection.
-            physical_parameters = _physical_override(
-                parameters,
-                semantic_parameters or {},
-                current=microkernel.parameters,
-                owner="KernelDispatch parameters",
-            )
-            physical_facts = _physical_override(
-                facts,
-                semantic_facts or {},
-                current=microkernel.facts,
-                owner="KernelDispatch facts",
-            )
-            requirements = physical_facts.pop("requires", microkernel.requires)
-            microkernel = TIRMicroKernelSelection(
-                implementation=microkernel.implementation,
-                family=microkernel.family,
-                variant=microkernel.variant,
-                parameters=physical_parameters,
-                facts=physical_facts,
-                requires=requirements,
-            )
-        object.__setattr__(self, "semantic_op", semantic_op)
-        object.__setattr__(
-            self,
-            "semantic_candidate",
-            semantic_op if semantic_candidate is None else semantic_candidate,
-        )
-        object.__setattr__(self, "arguments", arguments)
-        object.__setattr__(self, "outputs", outputs)
-        object.__setattr__(self, "workspaces", workspaces)
-        object.__setattr__(self, "inplace_alias_candidates", inplace_alias_candidates)
-        object.__setattr__(self, "semantic_parameters", semantic_parameters or {})
-        object.__setattr__(self, "semantic_facts", semantic_facts or {})
-        object.__setattr__(self, "semantic_attrs", semantic_attrs or {})
-        object.__setattr__(self, "microkernel", microkernel)
-        object.__setattr__(self, "shared_workspace_buffers", shared_workspace_buffers)
-        object.__setattr__(self, "reads", reads)
-        object.__setattr__(self, "writes", writes)
-        object.__setattr__(self, "memory_effects", memory_effects)
-        object.__setattr__(self, "effect_kind", effect_kind)
-        object.__setattr__(self, "effect_resource", effect_resource)
-        self.__post_init__()
-
     def __post_init__(self) -> None:
+        if not self.semantic_candidate:
+            object.__setattr__(self, "semantic_candidate", self.semantic_op)
         object.__setattr__(self, "arguments", tuple(self.arguments))
         object.__setattr__(self, "outputs", tuple(self.outputs))
         object.__setattr__(self, "workspaces", tuple(self.workspaces))
@@ -178,35 +81,7 @@ class KernelDispatch(TIRStmt):
             raise IRSchemaError("KernelDispatch requires named arguments and at least one output.")
         if len({value.name for value in self.workspaces}) != len(self.workspaces):
             raise IRSchemaError("KernelDispatch workspace names must be unique.")
-        if self.inplace_alias_candidates is not None:
-            if any(
-                not isinstance(value, InplaceAliasCandidate)
-                for value in self.inplace_alias_candidates
-            ):
-                raise IRSchemaError(
-                    "KernelDispatch inplace aliases must be typed InplaceAliasCandidates."
-                )
-            pairs = tuple(
-                (value.output, value.input)
-                for value in self.inplace_alias_candidates
-            )
-            if len(set(pairs)) != len(pairs):
-                raise IRSchemaError(
-                    "KernelDispatch inplace alias candidates must be unique."
-                )
-            unknown_outputs = sorted(
-                {value.output for value in self.inplace_alias_candidates}
-                - set(self.outputs)
-            )
-            unknown_inputs = sorted(
-                {value.input for value in self.inplace_alias_candidates}
-                - set(self.arguments)
-            )
-            if unknown_outputs or unknown_inputs:
-                raise IRSchemaError(
-                    "KernelDispatch inplace alias candidates reference values outside "
-                    f"its ABI: outputs={unknown_outputs}, inputs={unknown_inputs}."
-                )
+        self._verify_inplace_aliases()
         if any(
             not isinstance(value, Buffer) for value in self.shared_workspace_buffers
         ):
@@ -230,7 +105,7 @@ class KernelDispatch(TIRStmt):
                 or buffer.mem_span.buffer.memory_space != "shared"
                 or buffer.mem_span.buffer.alignment < descriptor.alignment_bytes
                 for descriptor, buffer in zip(
-                    descriptors, self.shared_workspace_buffers
+                    descriptors, self.shared_workspace_buffers, strict=True
                 )
             ):
                 raise IRSchemaError(
@@ -261,6 +136,38 @@ class KernelDispatch(TIRStmt):
                 raise IRSchemaError(
                     "KernelDispatch reads/writes disagree with its typed memory effects."
                 )
+
+    def _verify_inplace_aliases(self) -> None:
+        if self.inplace_alias_candidates is None:
+            return
+        if any(
+            not isinstance(value, InplaceAliasCandidate)
+            for value in self.inplace_alias_candidates
+        ):
+            raise IRSchemaError(
+                "KernelDispatch inplace aliases must be typed InplaceAliasCandidates."
+            )
+        pairs = tuple(
+            (value.output, value.input)
+            for value in self.inplace_alias_candidates
+        )
+        if len(set(pairs)) != len(pairs):
+            raise IRSchemaError(
+                "KernelDispatch inplace alias candidates must be unique."
+            )
+        unknown_outputs = sorted(
+            {value.output for value in self.inplace_alias_candidates}
+            - set(self.outputs)
+        )
+        unknown_inputs = sorted(
+            {value.input for value in self.inplace_alias_candidates}
+            - set(self.arguments)
+        )
+        if unknown_outputs or unknown_inputs:
+            raise IRSchemaError(
+                "KernelDispatch inplace alias candidates reference values outside "
+                f"its ABI: outputs={unknown_outputs}, inputs={unknown_inputs}."
+            )
 
     @property
     def memory_effect_map(self) -> Mapping[str, MemoryEffect]:
@@ -354,8 +261,8 @@ class KernelDispatch(TIRStmt):
 def kernel_dispatch_of(function) -> KernelDispatch | None:
     """Return the canonical selected-kernel body, or ``None`` for general TIR."""
 
-    from flagmega.ir.tir.sequential import Sequential
     from flagmega.ir.tir.kernel_definition import KernelDefinition
+    from flagmega.ir.tir.sequential import Sequential
 
     if isinstance(function, KernelDefinition):
         return function.dispatch
@@ -427,28 +334,6 @@ def _merge_disjoint(
     if conflicts:
         raise IRSchemaError(f"{owner} contain conflicting values: {conflicts}.")
     return _freeze_mapping({**dict(lhs), **dict(rhs)})
-
-
-def _physical_override(
-    override: Mapping[str, object] | None,
-    semantic: Mapping[str, object],
-    *,
-    current: Mapping[str, object],
-    owner: str,
-) -> dict[str, object]:
-    if override is None:
-        return dict(current)
-    result = dict(override)
-    conflicts = {
-        key: (result[key], value)
-        for key, value in semantic.items()
-        if key in result and result[key] != value
-    }
-    if conflicts:
-        raise IRSchemaError(f"{owner} cannot override semantic values: {conflicts}.")
-    for key in semantic:
-        result.pop(key, None)
-    return result
 
 
 __all__ = ["KernelDispatch", "kernel_dispatch_for_call", "kernel_dispatch_of"]

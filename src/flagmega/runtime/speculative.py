@@ -7,6 +7,7 @@ point for every row, including all recurrent and convolution state. A token
 scan backend cannot satisfy this protocol by advertising KV truncation alone.
 """
 from dataclasses import dataclass
+
 from flagmega.errors import RuntimeContractError
 
 

@@ -2,24 +2,31 @@
 # SPDX-License-Identifier: Apache-2.0
 """PackedMatMul distribution relations derived from its operand layouts."""
 
+from dataclasses import replace
 from itertools import combinations, product
 from math import prod
-from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import (
-    DistributedType, IRType, Node, NoneType, SBP, SBPSplit, VectorType,
-    is_distributable, scale_split_units,
+    SBP,
+    DistributedType,
+    IRType,
+    Node,
+    NoneType,
+    SBPSplit,
+    VectorType,
+    is_distributable,
+    scale_split_units,
 )
 from flagmega.ir.distributed_inference import broadcast_ir_type, tensor_of
 from flagmega.ir.ops.core import get_definition
 
 PackedMatMul = get_definition("ftt.packed_matmul")
 from flagmega.passes.auto_distributed.candidates import (
-    DistributedCandidate, DistributedCandidateContext,
+    DistributedCandidate,
+    DistributedCandidateContext,
     DistributedCandidateProviderBase,
 )
-
 from flagmega.passes.auto_distributed.inference_providers import memory_cost_factors
 
 

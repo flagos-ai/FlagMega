@@ -91,7 +91,7 @@ def test_nondefault_schedule_round_trips_before_rendering(tmp_path):
 
 
 def test_independent_schedule_rejects_a_noncooperative_renderer():
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
     from flagmega.codegen.triton.renderers.residual.mhc_renderer import mhc_pre_call
 
     graph = stream_graph()

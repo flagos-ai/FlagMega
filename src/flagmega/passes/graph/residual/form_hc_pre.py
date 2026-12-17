@@ -8,17 +8,25 @@ from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, ExecutionMesh, NoneType, TensorType, TupleType, verify_module
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.nn.residual.hc_pre import (
-    _HC_COUNT, _HC_WIDTH, _HC_RANK, _HC_DOWN_TILE, _HC_UP_TILE, _HC_PACKED,
-    _TILED_U8, _TILED_LAYOUTS,
-)
-from flagmega.ir.graph_walk import function_nodes
-from flagmega.passes.functions.lift_constant_expressions import lift_constant_parameter_expressions
-from flagmega.passes.tir.canonicalize_planar_q4_weights import (
-    _claim_id, _make_planar_weights, planar_q4_0_weight_layout,
+    _HC_COUNT,
+    _HC_DOWN_TILE,
+    _HC_PACKED,
+    _HC_RANK,
+    _HC_UP_TILE,
+    _HC_WIDTH,
+    _TILED_LAYOUTS,
+    _TILED_U8,
 )
 from flagmega.ir.ops.tensors.slice import Slice
+from flagmega.passes.functions.lift_constant_expressions import lift_constant_parameter_expressions
+from flagmega.passes.tir.canonicalize_planar_q4_weights import (
+    _claim_id,
+    _make_planar_weights,
+    planar_q4_0_weight_layout,
+)
 from flagmega.rules.neutral._utility import make_node
 
 
@@ -206,6 +214,45 @@ def form_hc_pre(module, *, cofusion=False):
     def item(value, index, name, metadata):
         return make_node("builtin.get_item", name, (value,), {"index": index}, metadata)
 
+    _match_hc_pre_anchors(
+        module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
+    )
+
+    if not replacements:
+        return module
+    pending = [value for name in replacements for value in nodes[name].inputs]
+    while pending:
+        value = pending.pop()
+        if value not in possibly_dead and nodes[value].effect.is_pure:
+            possibly_dead.add(value)
+            pending.extend(nodes[value].inputs)
+
+    rewritten = []
+    for i, node in enumerate(module.nodes):
+        for current in (*replacements.get(node.id, (node,)), *insert_after[node.id]):
+            inputs = tuple(updated_from[value][1] if value in updated_from and updated_from[value][0] < i
+                           else value for value in current.inputs)
+            rewritten.append(current if current.inputs == inputs else replace(current, inputs=inputs))
+    functions = tuple(replace(fn, outputs=tuple(updated_from[value][1] if value in updated_from else value
+                                                for value in fn.outputs)) for fn in module.functions)
+    live = parameters | {value for fn in functions for value in fn.outputs}
+    new_ids = set(replacements) | {n.id for ns in insert_after.values() for n in ns}
+    result = []
+    for node in reversed(rewritten):
+        if node.id in live or node.id in new_ids or node.id not in possibly_dead:
+            result.append(node)
+            live.update(node.inputs)
+    formed = verify_module(replace(module, nodes=tuple(reversed(result)), functions=functions))
+    if cofusion is True:
+        fused = _cofuse_q4_prologue(formed)
+        if fused is not formed:
+            return lift_constant_parameter_expressions(fused)
+    return formed
+
+
+def _match_hc_pre_anchors(
+    module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
+):
     for anchor in reversed(module.nodes):
         if anchor.id in replacements:
             continue
@@ -244,37 +291,6 @@ def form_hc_pre(module, *, cofusion=False):
         replacements[anchor.id] = (make_node("nn.hc_pre_collapse", anchor.id, (actual_flat, up), {
             "hc_count": count, "stream_scale": stream_scale,
         }, anchor.metadata),)
-
-    if not replacements:
-        return module
-    pending = [value for name in replacements for value in nodes[name].inputs]
-    while pending:
-        value = pending.pop()
-        if value not in possibly_dead and nodes[value].effect.is_pure:
-            possibly_dead.add(value)
-            pending.extend(nodes[value].inputs)
-
-    rewritten = []
-    for i, node in enumerate(module.nodes):
-        for current in (*replacements.get(node.id, (node,)), *insert_after[node.id]):
-            inputs = tuple(updated_from[value][1] if value in updated_from and updated_from[value][0] < i
-                           else value for value in current.inputs)
-            rewritten.append(current if current.inputs == inputs else replace(current, inputs=inputs))
-    functions = tuple(replace(fn, outputs=tuple(updated_from[value][1] if value in updated_from else value
-                                                for value in fn.outputs)) for fn in module.functions)
-    live = parameters | {value for fn in functions for value in fn.outputs}
-    new_ids = set(replacements) | {n.id for ns in insert_after.values() for n in ns}
-    result = []
-    for node in reversed(rewritten):
-        if node.id in live or node.id in new_ids or node.id not in possibly_dead:
-            result.append(node)
-            live.update(node.inputs)
-    formed = verify_module(replace(module, nodes=tuple(reversed(result)), functions=functions))
-    if cofusion is True:
-        fused = _cofuse_q4_prologue(formed)
-        if fused is not formed:
-            return lift_constant_parameter_expressions(fused)
-    return formed
 
 
 # The selected kernels share this decode geometry with their packed weight ABI.
@@ -341,6 +357,17 @@ def _cofuse_q4_prologue(module):
     occupied = set(nodes)
     replacements = {}
 
+    _plan_q4_prologue_cofusion(module, nodes, uses, returns, replacements, positions, down_layout, occupied, up_layout)
+
+    if not replacements:
+        return module
+    result = replace(module, nodes=tuple(updated for node in module.nodes
+                                         for updated in replacements.get(node.id, (node,))))
+    live = {node.id for function in result.functions for node in function_nodes(result, function)}
+    return verify_module(replace(result, nodes=tuple(node for node in result.nodes if node.id in live)))
+
+
+def _plan_q4_prologue_cofusion(module, nodes, uses, returns, replacements, positions, down_layout, occupied, up_layout):
     for collapse in module.nodes:
         if (collapse.op != "nn.hc_pre_collapse" or collapse.attrs["hc_count"] != _HC_COUNT
                 or has_ops(collapse.attrs)):
@@ -407,10 +434,3 @@ def _cofuse_q4_prologue(module):
             "nn.hc_up_collapse", collapse.id, (norm, head, up_planar),
             {"stream_scale": collapse.attrs["stream_scale"], "weight_layout": up_layout}, {**collapse.metadata, **task},
         ))
-
-    if not replacements:
-        return module
-    result = replace(module, nodes=tuple(updated for node in module.nodes
-                                         for updated in replacements.get(node.id, (node,))))
-    live = {node.id for function in result.functions for node in function_nodes(result, function)}
-    return verify_module(replace(result, nodes=tuple(node for node in result.nodes if node.id in live)))

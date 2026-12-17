@@ -3,13 +3,24 @@
 """Native SM90 PDL front-end selection and physical buffer bindings."""
 
 from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
-    RmsQkvProjCandidateProvider as RmsQkvProjCandidateProvider,
-    RopeKvCacheGqaDecodeCandidateProvider as RopeKvCacheGqaDecodeCandidateProvider,
     SM90_PDL_RMS_QKV_IMPLEMENTATION as SM90_PDL_RMS_QKV_IMPLEMENTATION,
+)
+from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
     SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION as SM90_PDL_ROPE_KV_GQA_IMPLEMENTATION,
 )
+from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
+    RmsQkvProjCandidateProvider as RmsQkvProjCandidateProvider,
+)
+from flagmega.codegen.triton.candidates.attention.sm90_pdl_frontend import (
+    RopeKvCacheGqaDecodeCandidateProvider as RopeKvCacheGqaDecodeCandidateProvider,
+)
 from flagmega.codegen.triton.renderers.common import (
-    _buffer, _buffers, _checked_native_views, _parameter, _scalar_expression, _static_shape,
+    _buffer,
+    _buffers,
+    _checked_native_views,
+    _parameter,
+    _scalar_expression,
+    _static_shape,
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import DType, VectorType
@@ -90,73 +101,16 @@ def rope_kv_cache_gqa_decode_call(raw):
     _, heads, width = _shape(inputs["query"])
     head_group = heads // geometry["num_kv_heads"]
     parameters = raw["parameters"]
-    adaptive_prefix = parameters.get("adaptive_prefix", False)
-    if adaptive_prefix is not False and adaptive_prefix not in ("two_tiles", "three_tiles", "four_tiles"):
-        raise CodegenError("Unsupported PDL GQA adaptive prefix.")
-    if type(parameters.get("adaptive_prefix_noinline", False)) is not bool:
-        raise CodegenError("PDL GQA adaptive prefix noinline must be a bool.")
-    small_cache = parameters.get("small_cache_fallback", False)
-    release_mode = parameters.get("oproj_release_mode", "early")
-    handoff_chunks = parameters.get("oproj_handoff_chunks", 4)
-    cache_mode = parameters.get("oproj_cache_mode")
-    if release_mode not in ("early", "mid_handoff", "after_gqa"):
-        raise CodegenError("Unsupported PDL GQA output projection release mode.")
-    if type(handoff_chunks) is not int or handoff_chunks not in (1, 4):
-        raise CodegenError("PDL GQA output projection requires one or four handoff chunks.")
-    if cache_mode not in (None, "evict_first", "l2_256b", "no_alloc_256b", "no_alloc_ef_256b", "ef_hint_256b"):
-        raise CodegenError("Unsupported PDL GQA output projection cache mode.")
+    adaptive_prefix, small_cache, release_mode, handoff_chunks, cache_mode = _pdl_projection_options(parameters)
     group_gqa = "q_heads_per_cta" not in parameters and parameters.get("group_gqa", False) and 1 < head_group <= 8
     requested = parameters.get("q_heads_per_cta", 1)
     if requested not in (1, 2, 4, 8):
         raise CodegenError("PDL GQA requires 1, 2, 4 or 8 query heads per CTA.")
     q_heads_per_cta = head_group if group_gqa else min(requested, head_group & -head_group)
     rotary = 0 if pre_rotated else _shape(inputs["cosine"])[-1]
-    # A tile must divide the page and have a power-of-two length for tl.arange.
-    block_n = min(parameters["block_n"], block_size & -block_size)
-    requested_prefetch = parameters.get("prefetch_n", block_n)
-    prefetch_n = min(requested_prefetch, block_size & -block_size)
-    legacy_2d = parameters.get("use_2d_softmax", False) and block_n == prefetch_n
-    softmax_mode = "1d" if small_cache else parameters.get("softmax_mode", "2d" if legacy_2d else "1d")
-    sliced = softmax_mode in ("quad_2d_1d_tail", "tri_2d_1d_tail")
-    if sliced:
-        prefetch_n = requested_prefetch
-    elif prefetch_n < 1 or prefetch_n & (prefetch_n - 1):
-        raise CodegenError("PDL GQA requires a power-of-two history prefetch.")
-    if width & (width - 1) or not 16 <= width <= 256 or block_n < 1 or block_n & (block_n - 1):
-        raise CodegenError("PDL GQA requires complete page tiles and power-of-two head widths.")
-    requested_chunk = parameters.get("chunk_n", block_n)
-    if type(requested_chunk) is not int:
-        raise CodegenError("PDL GQA requires a power-of-two history chunk.")
-    chunk_n = min(requested_chunk, prefetch_n, block_n)
-    if chunk_n < 1 or chunk_n & (chunk_n - 1):
-        raise CodegenError("PDL GQA requires a power-of-two history chunk.")
-    if not sliced and softmax_mode not in ("local_chunked", "1d_chunked", "1d", "2d", "2d_1d_tail"):
-        raise CodegenError(f"Unsupported PDL GQA softmax mode {softmax_mode!r}.")
-    slice_n = parameters.get("slice_n", 64)
-    split_kv = 1 if small_cache else parameters.get("split_kv", 1)
-    if type(split_kv) is not int or split_kv not in (1, 2, 4) or (
-        split_kv > 1 and (not sliced or requested not in (1, 4) or q_heads_per_cta != requested
-                          or q_heads_per_cta > 1 and parameters.get("fuse_output_projection", False))
-    ):
-        raise CodegenError("PDL Split-KV requires sliced softmax and one or four heads per CTA without grouped output fusion.")
-    if type(slice_n) is not int or (slice_n not in (16, 32, 64, 128) and not (split_kv > 1 and slice_n == 8)):
-        raise CodegenError("PDL GQA requires a supported power-of-two history slice.")
-    if sliced:
-        warp_rows = (32 // min(32, width // 8)) * parameters.get("num_warps", 4)
-        if (q_heads_per_cta not in (1, 2, 4) or requested not in (1, 2, 4)
-            or block_n not in (32, 64) or block_n < warp_rows or slice_n < warp_rows
-            or not 1 <= prefetch_n <= block_size or prefetch_n % block_n
-            or prefetch_n % (split_kv * slice_n)
-        ):
-            raise CodegenError("PDL GQA sliced softmax requires whole slice and tail tiles with a row per warp lane.")
-    if softmax_mode == "2d" and block_n != prefetch_n:
-        raise CodegenError("PDL GQA 2D softmax requires matching history and overflow tiles.")
-    if softmax_mode == "2d_1d_tail" and (
-        prefetch_n not in (64, 128, 256)
-        or block_n not in (32, 64)
-        or q_heads_per_cta not in (1, 2, 4)
-    ):
-        raise CodegenError("PDL GQA 2D prefix requires 64, 128 or 256 history rows, a 32- or 64-row tail, and one, two or four heads per CTA.")
+    block_n, prefetch_n, softmax_mode, chunk_n, slice_n, split_kv = _pdl_attention_tiles(
+        parameters, block_size, small_cache, width, requested, q_heads_per_cta
+    )
     result = _buffer(raw, "outputs", "result_0")
     views["result"] = (result, (DType.BFLOAT16, _shape(result)))
     writable = ("result", "query_start_loc", "seq_lens", "slot_mapping")
@@ -191,3 +145,77 @@ def rope_kv_cache_gqa_decode_call(raw):
             "block_n": block_n, "prefetch_n": prefetch_n, "num_q_heads": heads, "head_dim": width, "rotary_dim": rotary,
             "scale": raw["semantic_attrs"]["scale"] or width ** -0.5,
             "advance": _scalar_expression(_buffer(raw, "inputs", "advance_sequence"))}
+
+
+def _pdl_projection_options(parameters):
+    adaptive_prefix = parameters.get("adaptive_prefix", False)
+    if adaptive_prefix is not False and adaptive_prefix not in ("two_tiles", "three_tiles", "four_tiles"):
+        raise CodegenError("Unsupported PDL GQA adaptive prefix.")
+    if type(parameters.get("adaptive_prefix_noinline", False)) is not bool:
+        raise CodegenError("PDL GQA adaptive prefix noinline must be a bool.")
+    small_cache = parameters.get("small_cache_fallback", False)
+    release_mode = parameters.get("oproj_release_mode", "early")
+    handoff_chunks = parameters.get("oproj_handoff_chunks", 4)
+    cache_mode = parameters.get("oproj_cache_mode")
+    if release_mode not in ("early", "mid_handoff", "after_gqa"):
+        raise CodegenError("Unsupported PDL GQA output projection release mode.")
+    if type(handoff_chunks) is not int or handoff_chunks not in (1, 4):
+        raise CodegenError("PDL GQA output projection requires one or four handoff chunks.")
+    if cache_mode not in (None, "evict_first", "l2_256b", "no_alloc_256b", "no_alloc_ef_256b", "ef_hint_256b"):
+        raise CodegenError("Unsupported PDL GQA output projection cache mode.")
+    return adaptive_prefix, small_cache, release_mode, handoff_chunks, cache_mode
+
+
+def _pdl_attention_tiles(parameters, block_size, small_cache, width, requested, q_heads_per_cta):
+    # A tile must divide the page and have a power-of-two length for tl.arange.
+    block_n = min(parameters["block_n"], block_size & -block_size)
+    requested_prefetch = parameters.get("prefetch_n", block_n)
+    prefetch_n = min(requested_prefetch, block_size & -block_size)
+    legacy_2d = parameters.get("use_2d_softmax", False) and block_n == prefetch_n
+    softmax_mode = "1d" if small_cache else parameters.get("softmax_mode", "2d" if legacy_2d else "1d")
+    sliced = softmax_mode in ("quad_2d_1d_tail", "tri_2d_1d_tail")
+    if sliced:
+        prefetch_n = requested_prefetch
+    elif prefetch_n < 1 or prefetch_n & (prefetch_n - 1):
+        raise CodegenError("PDL GQA requires a power-of-two history prefetch.")
+    if width & (width - 1) or not 16 <= width <= 256 or block_n < 1 or block_n & (block_n - 1):
+        raise CodegenError("PDL GQA requires complete page tiles and power-of-two head widths.")
+    requested_chunk = parameters.get("chunk_n", block_n)
+    if type(requested_chunk) is not int:
+        raise CodegenError("PDL GQA requires a power-of-two history chunk.")
+    chunk_n = min(requested_chunk, prefetch_n, block_n)
+    if chunk_n < 1 or chunk_n & (chunk_n - 1):
+        raise CodegenError("PDL GQA requires a power-of-two history chunk.")
+    if not sliced and softmax_mode not in ("local_chunked", "1d_chunked", "1d", "2d", "2d_1d_tail"):
+        raise CodegenError(f"Unsupported PDL GQA softmax mode {softmax_mode!r}.")
+    slice_n = parameters.get("slice_n", 64)
+    split_kv = 1 if small_cache else parameters.get("split_kv", 1)
+    if type(split_kv) is not int or split_kv not in (1, 2, 4) or (
+        split_kv > 1 and (not sliced or requested not in (1, 4) or q_heads_per_cta != requested
+                          or q_heads_per_cta > 1 and parameters.get("fuse_output_projection", False))
+    ):
+        raise CodegenError(
+            "PDL Split-KV requires sliced softmax and one or four heads per CTA without grouped output fusion."
+        )
+    if type(slice_n) is not int or (slice_n not in (16, 32, 64, 128) and not (split_kv > 1 and slice_n == 8)):
+        raise CodegenError("PDL GQA requires a supported power-of-two history slice.")
+    if sliced:
+        warp_rows = (32 // min(32, width // 8)) * parameters.get("num_warps", 4)
+        if (q_heads_per_cta not in (1, 2, 4) or requested not in (1, 2, 4)
+            or block_n not in (32, 64) or block_n < warp_rows or slice_n < warp_rows
+            or not 1 <= prefetch_n <= block_size or prefetch_n % block_n
+            or prefetch_n % (split_kv * slice_n)
+        ):
+            raise CodegenError("PDL GQA sliced softmax requires whole slice and tail tiles with a row per warp lane.")
+    if softmax_mode == "2d" and block_n != prefetch_n:
+        raise CodegenError("PDL GQA 2D softmax requires matching history and overflow tiles.")
+    if softmax_mode == "2d_1d_tail" and (
+        prefetch_n not in (64, 128, 256)
+        or block_n not in (32, 64)
+        or q_heads_per_cta not in (1, 2, 4)
+    ):
+        raise CodegenError(
+            "PDL GQA 2D prefix requires 64, 128 or 256 history rows, a 32- or 64-row tail, and one, two or four heads "
+            "per CTA."
+        )
+    return block_n, prefetch_n, softmax_mode, chunk_n, slice_n, split_kv

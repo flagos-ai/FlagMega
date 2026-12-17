@@ -5,8 +5,8 @@
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, VectorType, get_definition
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.cast import rounding_attrs
+from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.pattern_match import OpPattern, is_call, wildcard
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
@@ -38,7 +38,9 @@ def _rule(view_op, cast_op):
         source_type, cast_type, result_type = (tensor_of(node.type) for node in (value, cast, view))
         if any(not isinstance(_element(t.dtype), DType) for t in (source_type, cast_type, result_type)):
             return view
-        if cast_op == "tensors.cast" and getattr(source_type.dtype, "lanes", ()) != getattr(cast_type.dtype, "lanes", ()):
+        if cast_op == "tensors.cast" and getattr(source_type.dtype, "lanes", ()) != getattr(
+            cast_type.dtype, "lanes", ()
+        ):
             return view
         identity = f"{view.id}.cast_input"
         while identity in module.node_map:
@@ -69,10 +71,17 @@ def _rule(view_op, cast_op):
                 metadata = {key: item for key, item in metadata.items()
                             if key not in {"selected_vectorization", "selected_vector_axes", "selected_vector_lanes"}}
                 if isinstance(result_type.dtype, VectorType):
-                    replacement = make_node(cast_op if cast_op != "tensors.cast" else "ftt.vectorized_cast", view.id, (source_view,), {
-                        "new_type": result_type.dtype, "vectorize_axes": (result_type.rank - 1,),
-                        **rounding_attrs(cast.attrs),
-                    }, metadata)
+                    replacement = make_node(
+                        cast_op if cast_op != "tensors.cast" else "ftt.vectorized_cast",
+                        view.id,
+                        (source_view,),
+                        {
+                            "new_type": result_type.dtype,
+                            "vectorize_axes": (result_type.rank - 1,),
+                            **rounding_attrs(cast.attrs),
+                        },
+                        metadata,
+                    )
                 else:
                     replacement = make_node("tensors.cast", view.id, (source_view,),
                                             {"dtype": result_type.dtype, **rounding_attrs(cast.attrs)}, metadata)

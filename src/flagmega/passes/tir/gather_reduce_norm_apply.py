@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compatibility entry points for the grouped dataflow fusion rules."""
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import dataclass
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.ir import IRModule
 from flagmega.passes.rewriter import DataflowPass
 

@@ -4,16 +4,16 @@
 
 from dataclasses import replace
 
-from flagmega.ir.tir.microkernel_registry import TIRMicroKernelContext
 from flagmega.errors import IRVerificationError
 from flagmega.ir import kernel_dispatch_of, verify_module
-from flagmega.ir.tir.kernel_definition import replace_kernel_callables
-
-
 from flagmega.ir.tir.implementation_alignment import (
     implementation_alignments as implementation_alignments,
+)
+from flagmega.ir.tir.implementation_alignment import (
     satisfies_alignment_contract as satisfies_alignment_contract,
 )
+from flagmega.ir.tir.kernel_definition import replace_kernel_callables
+from flagmega.ir.tir.microkernel_registry import TIRMicroKernelContext
 
 
 def plan_storage_alignments(module, registry, implementation_model, *, capability=None):
@@ -38,13 +38,23 @@ def plan_storage_alignments(module, registry, implementation_model, *, capabilit
         elif (provider := registry.provider_for(dispatch.semantic_op)) is not None:
             proposal = provider.propose(TIRMicroKernelContext(module, function, dispatch, implementation_model))
             if proposal is not None:
-                implementations = tuple(implementation_model.implementation(candidate.id) for candidate in proposal.candidates)
+                implementations = tuple(
+                    implementation_model.implementation(candidate.id) for candidate in proposal.candidates
+                )
                 if any(value is None for value in implementations):
-                    raise IRVerificationError(f"Alignment planning for @{function.name} references an unknown implementation.")
-        legal = tuple(value for value in implementations if satisfies_alignment_contract(function, value)
-                      and (capability is None or capability.supports(value.requires)))
+                    raise IRVerificationError(
+                        f"Alignment planning for @{function.name} references an unknown implementation."
+                    )
+        legal = tuple(
+            value
+            for value in implementations
+            if satisfies_alignment_contract(function, value)
+            and (capability is None or capability.supports(value.requires))
+        )
         if implementations and not legal:
-            raise IRVerificationError(f"No implementation satisfies the declared alignment contract of @{function.name}.")
+            raise IRVerificationError(
+                f"No implementation satisfies the declared alignment contract of @{function.name}."
+            )
         requirements = {}
         for implementation in legal:
             for name, alignment in implementation_alignments(function, implementation).items():

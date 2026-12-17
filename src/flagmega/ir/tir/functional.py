@@ -8,30 +8,31 @@ from flagmega.ir.tir.barrier import Barrier, BarrierScope
 from flagmega.ir.tir.binary import Binary
 from flagmega.ir.tir.block import Block
 from flagmega.ir.tir.buffer import Buffer, DistributedBufferStorageKind
-from flagmega.ir.tir.buffer_tuple import BufferTuple
 from flagmega.ir.tir.buffer_load import BufferLoad
 from flagmega.ir.tir.buffer_region import BufferRegion
 from flagmega.ir.tir.buffer_store import BufferStore
+from flagmega.ir.tir.buffer_tuple import BufferTuple
 from flagmega.ir.tir.evaluate import Evaluate
 from flagmega.ir.tir.execution_function import ExecutionFunction
 from flagmega.ir.tir.for_loop import For, LoopMode, LoopPartition
-from flagmega.ir.tir.loop_carry import LoopCarry
 from flagmega.ir.tir.if_then_else import IfThenElse
 from flagmega.ir.tir.immediate import Immediate
 from flagmega.ir.tir.inplace_alias_candidate import InplaceAliasCandidate
-from flagmega.ir.tir.let import Let
-from flagmega.ir.tir.kernel_dispatch import KernelDispatch
+from flagmega.ir.tir.inplace_transfer_partition import TIRInplaceTransferPartition
 from flagmega.ir.tir.kernel_definition import KernelDefinition
+from flagmega.ir.tir.kernel_dispatch import KernelDispatch
 from flagmega.ir.tir.kernel_invoke import KernelInvoke
-from flagmega.ir.tir.microkernel_selection import TIRMicroKernelSelection
+from flagmega.ir.tir.let import Let
+from flagmega.ir.tir.loop_carry import LoopCarry
 from flagmega.ir.tir.memory_pool_frame import MemoryPoolFrame
-from flagmega.ir.tir.prim_function import PrimFunction, PrimParameter, PrimParameterRole
-from flagmega.ir.tir.prim_call_binding import PrimCallBinding
-from flagmega.ir.tir.prim_function_call import PrimFunctionCall
+from flagmega.ir.tir.microkernel_selection import TIRMicroKernelSelection
 from flagmega.ir.tir.pipeline_drain import PipelineDrain
 from flagmega.ir.tir.pipeline_handoff import PipelineHandoff
 from flagmega.ir.tir.pipeline_readiness import PipelineReadiness
 from flagmega.ir.tir.pipeline_stage import PipelineStage
+from flagmega.ir.tir.prim_call_binding import PrimCallBinding
+from flagmega.ir.tir.prim_function import PrimFunction, PrimParameter, PrimParameterRole
+from flagmega.ir.tir.prim_function_call import PrimFunctionCall
 from flagmega.ir.tir.producer_consumer_region import ProducerConsumerRegion
 from flagmega.ir.tir.range import Range
 from flagmega.ir.tir.return_stmt import Return, ReturnBinding
@@ -40,7 +41,6 @@ from flagmega.ir.tir.sequential import Sequential
 from flagmega.ir.tir.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
 from flagmega.ir.tir.synchronization_range import SynchronizationRange
 from flagmega.ir.tir.transfer_pipeline_channel import TIRTransferPipelineChannel
-from flagmega.ir.tir.inplace_transfer_partition import TIRInplaceTransferPartition
 from flagmega.ir.tir.transfer_pipeline_contract import TIRTransferPipelineContract
 from flagmega.ir.tir.value_ref import ValueRef
 from flagmega.ir.tir.workspace_requirement import WorkspaceLifetime, WorkspaceRequirement

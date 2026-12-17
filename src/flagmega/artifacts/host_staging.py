@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package and verify the byte ranges needed for host-staged n-gram lookup."""
 
+import os
 from collections.abc import Mapping
 from math import prod
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,70 +13,24 @@ from flagmega.artifacts.source_verification import (
     remember_snapshot_digest,
     verified_source_digest,
 )
-from flagmega.errors import ArtifactError, ImporterError, RuntimeContractError
-from flagmega.io.checkpoint_storage import CheckpointStorage, open_checkpoint_storage
+from flagmega.errors import ArtifactError
+from flagmega.io.checkpoint_storage import CheckpointStorage
 from flagmega.io.file_integrity import clone_file, file_identity, hash_file
 from flagmega.ir import DType, TensorType, logical_type
 from flagmega.ir.host_staging_schema import (
     HOST_STAGING_DIMENSIONS as _DIMENSIONS,
+)
+from flagmega.ir.host_staging_schema import (
     HOST_STAGING_INDEX_FIELDS as _INDEX_FIELDS,
-    build_host_staging_metadata,
+)
+from flagmega.ir.host_staging_schema import (
     host_staging_table_indices as _table_indices,
-    read_ngram_table,
 )
 
 HOST_STAGING_SCHEMA = "flagmega.host-staging/v1"
 HOST_STAGING_SOURCE_KIND = "host_staging.source/v1"
 
 _HOST_DTYPES = {"uint8": DType.UINT8, "bfloat16": DType.BFLOAT16}
-
-
-def _legacy_ple_tables_from_storage(module, storage: CheckpointStorage):
-    """Resolve archived IR metadata against the original checkpoint storage."""
-    config = storage.config
-    text = config.get("text_config", config)
-
-    def positive(name, default=None):
-        value = text.get(name, default)
-        if type(value) is not int or value <= 0:
-            raise ArtifactError(f"Invalid legacy host staging {name}.")
-        return value
-
-    vocab_size = positive("vocab_size")
-    ngram_size = positive("ngram_size")
-    per_ngram = positive("heads_per_ngram")
-    heads = positive("ngram_heads", (ngram_size - 1) * per_ngram)
-    width = positive("ple_embed_dim", text.get("hidden_size"))
-    eos = text.get("eos_token_id")
-    if isinstance(eos, list) and eos:
-        eos = eos[0]
-    if (type(eos) is not int or not 0 <= eos < vocab_size or ngram_size < 2
-            or heads != (ngram_size - 1) * per_ngram or width % heads):
-        raise ArtifactError("Invalid legacy host staging vocabulary or n-gram dimensions.")
-
-    gguf = config.get("gguf")
-    shard_count = 1 if gguf else positive("split_ngram_parts")
-    prefix = module.metadata.get("model_prefix")
-    layers = module.metadata["ple_layer_ids"]
-    if (not isinstance(prefix, str) or not isinstance(layers, (list, tuple))
-            or not _integers(layers, len(layers), minimum=1)
-            or len(set(layers)) != len(layers)):
-        raise ArtifactError("Invalid legacy host staging layer metadata.")
-    tables = []
-    for layer in layers:
-        table_prefix = f"{prefix}layers.{layer - 1}.ple.ple_embedding."
-        packed_key = None
-        if gguf:
-            packed_key = gguf.get("ple_tensor_key", table_prefix + "weight")
-            if "ple_layers" in gguf and layer - 1 not in gguf["ple_layers"]:
-                raise ArtifactError(f"Legacy host staging checkpoint has no table for layer {layer}.")
-        tables.append(read_ngram_table(
-            storage, table_prefix, ngram_size=ngram_size, heads=heads, embedding_width=width,
-            shard_count=shard_count, packed_key=packed_key,
-        ))
-    dimensions = dict(vocab_size=vocab_size, eos_token_id=eos, ngram_size=ngram_size,
-                      ngram_heads=heads, heads_per_ngram=per_ngram)
-    return _generic_tables(build_host_staging_metadata(dimensions, tables, packed=bool(gguf), embedding_width=width))
 
 
 def _object_list(value, label):
@@ -108,12 +62,9 @@ def _descriptor(config, sources, tables):
 
 def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, require_reflink=False):
     generic = module.metadata.get("host_staging_tables")
-    if generic is not None:
-        config, paths, tables = _generic_tables(generic)
-    elif module.metadata.get("ple_layer_ids"):
-        config, paths, tables = _legacy_ple_tables_from_storage(module, checkpoint)
-    else:
+    if generic is None:
         return None, []
+    config, paths, tables = _generic_tables(generic)
 
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
@@ -252,20 +203,3 @@ def verify_host_staging(artifact, descriptor, sections_by_name, *, verify_payloa
             raise ArtifactError("Host staging source does not match its artifact section.")
     if verify_payload:
         verify_host_staging_payload(artifact, sources)
-
-
-def resolve_legacy_host_staging(ir_module):
-    """Read external table locations for artifacts made before host staging was packed."""
-    checkpoint_path = ir_module.metadata.get("checkpoint_path")
-    if not checkpoint_path or not Path(checkpoint_path).exists() or not ir_module.metadata.get("ple_layer_ids"):
-        raise RuntimeContractError("Legacy host staging requires its original checkpoint.")
-    try:
-        config, paths, tables = _legacy_ple_tables_from_storage(ir_module, open_checkpoint_storage(checkpoint_path))
-        descriptor = _descriptor(
-            config, [{"external_path": str(path), "nbytes": path.stat().st_size} for path in paths], tables,
-        )
-        _validate_descriptor(descriptor)
-        verify_host_staging_abi(ir_module, descriptor)
-    except (ArtifactError, ImporterError, OSError) as error:
-        raise RuntimeContractError(f"Cannot resolve legacy host staging: {error}") from error
-    return descriptor

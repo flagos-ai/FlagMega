@@ -17,4 +17,12 @@ def portable_router_elementwise_implementations() -> tuple[TritonImplementation,
             {"elements_per_program": 128} if kind == "scalar" else {"vector_groups": 32},
             {"semantic_op": f"math.{variant}", "vectorization_kind": kind},
             facts={"portable_triton": True},
-        ) for variant, kind in (("div", "scalar"), ("exp", "scalar"), ("exp", "axes"), ("sigmoid", "scalar"), ("sigmoid", "axes")))
+        )
+        for variant, kind in (
+            ("div", "scalar"),
+            ("exp", "scalar"),
+            ("exp", "axes"),
+            ("sigmoid", "scalar"),
+            ("sigmoid", "axes"),
+        )
+    )

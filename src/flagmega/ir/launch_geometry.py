@@ -15,20 +15,20 @@ minimum warps.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-import json
 from types import MappingProxyType
 from typing import cast
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.execution_mesh import KernelProgramKind
 from flagmega.ir.launch_recipe import (
+    _SUPPORTED_WARP_COUNTS,
+    _TRANSPORT_KINDS,
     TASK_LAUNCH_SCHEMA,
     StagedTaskLaunchRecipe,
     TaskLaunchRecipe,
-    _SUPPORTED_WARP_COUNTS,
-    _TRANSPORT_KINDS,
     _validate_stage_resources,
     _validate_warp_resources,
 )
@@ -107,6 +107,9 @@ class LaunchGeometry:
                 raise IRSchemaError(f"Launch geometry {name} has an invalid integer bound.")
             elif name == "consumer_warps" and value not in _SUPPORTED_WARP_COUNTS:
                 raise IRSchemaError("Launch geometry consumer_warps must be a power of two in [1, 32].")
+        self._normalize_task_launch_mapping()
+
+    def _normalize_task_launch_mapping(self):
         if self.task_mapping is not None:
             raw = self.task_mapping
             if isinstance(raw, TaskLaunchRecipe):
@@ -154,7 +157,9 @@ class LaunchGeometry:
         _validate_warp_resources(
             capability,
             consumer_warps=self.consumer_warps or self.num_warps or (staged.consumer_warps if staged else 0),
-            producer_warps=self.producer_warps if self.producer_warps is not None else (staged.producer_warps if staged else 0),
+            producer_warps=self.producer_warps
+            if self.producer_warps is not None
+            else (staged.producer_warps if staged else 0),
             register_budget=self.maxnreg or (staged.register_budget if staged else None),
             producer_registers=self.producer_registers or (staged.producer_registers if staged else None),
             ctas_per_sm=recipe.ctas_per_sm if recipe else 1,

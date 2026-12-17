@@ -4,12 +4,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Mapping, Sequence
 
 from flagmega.errors import EvaluationError, IRSchemaError
-from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
-from flagmega.ir.distributed_inference import tensor_of, all_broadcast
+from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import (
     DistributedType,
@@ -21,6 +20,7 @@ from flagmega.ir.model import (
     TupleType,
     effect,
 )
+from flagmega.ir.ops._compute_profile import normalize_compute_profile, verify_complete_f32
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -35,19 +35,19 @@ from flagmega.ir.ops.core import (
 from flagmega.ir.ops.nn.attention._attention_layout import (
     normalize_attention_layout,
 )
-from flagmega.ir.ops.nn.norm._norm import (
-    norm_apply_value,
-    normalize_axis,
-)
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.ops.nn.norm.norm_apply import NormApply
-from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
 from flagmega.ir.ops.nn.attention.rope import RoPE
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
     UpdatePagedAttentionKVCache,
 )
+from flagmega.ir.ops.nn.norm._norm import (
+    norm_apply_value,
+    normalize_axis,
+)
+from flagmega.ir.ops.nn.norm.norm_apply import NormApply
+from flagmega.ir.ops.nn.norm.norm_stats import _local_cost_tensor
 from flagmega.ir.ops.tensors.pack import Pack, pack_physical
 from flagmega.ir.ops.tensors.unpack import Unpack, unpack_physical
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.type_pattern import (
     has_dtype,
     has_rank,
@@ -107,7 +107,9 @@ class QKVRoPEWithCache(OpDefinition):
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
         attrs = super().normalize_attrs(attributes)
-        profile = normalize_compute_profile(attrs, "QKVRoPEWithCache", key="norm_compute_profile", supported="ggml_f32_v1")
+        profile = normalize_compute_profile(
+            attrs, "QKVRoPEWithCache", key="norm_compute_profile", supported="ggml_f32_v1"
+        )
         output_lanes = attrs["query_output_lanes"]
         if output_lanes is not None and (not isinstance(output_lanes, (tuple, list)) or output_lanes):
             raise IRSchemaError("QKVRoPEWithCache query_output_lanes must be None or empty for scalar output.")
@@ -166,7 +168,9 @@ class QKVRoPEWithCache(OpDefinition):
                 raise IRSchemaError("QKVRoPEWithCache ggml_f32_v1 requires F16 cache storage.")
             for field in qkv_type.fields:
                 verify_complete_f32(field, "QKVRoPEWithCache")
-                if tensor_of(field).rank != 3 or tensor_of(field).shape[tuple(attrs["qkv_layout"]).index("seq")].value not in range(1, 9):
+                if tensor_of(field).rank != 3 or tensor_of(field).shape[
+                    tuple(attrs["qkv_layout"]).index("seq")
+                ].value not in range(1, 9):
                     raise IRSchemaError("QKVRoPEWithCache ggml_f32_v1 requires one to eight query tokens.")
             head_axis = tuple(attrs["qkv_layout"]).index("head")
             dim_axis = tuple(attrs["qkv_layout"]).index("dim")
@@ -310,13 +314,17 @@ class QKVRoPEWithCache(OpDefinition):
             return None
         operations = 0
         parameter_bytes = 0
-        for role, count, stat in zip(("q", "k"), counts, stats):
+        for role, count, stat in zip(("q", "k"), counts[:2], stats, strict=True):
             components = 2 if attrs[f"{role}_use_mean"] else 1
             outer = tensor_elements(stat) // components
             operations += count * 11 + outer * (7 if components == 2 else 3)
             for name in (f"{role}_scale", f"{role}_bias", "cos", "sin"):
                 dtype = tensor_of(getattr(cls, name).type_of(inputs)).dtype
-                parameter_bytes += count * (dtype.itemsize // getattr(dtype, "lane_count", 1)) * (2 if name.endswith(("scale", "bias")) else 1)
+                parameter_bytes += (
+                    count
+                    * (dtype.itemsize // getattr(dtype, "lane_count", 1))
+                    * (2 if name.endswith(("scale", "bias")) else 1)
+                )
         return OpCostFactors(
             elementwise_operations=operations,
             block_local_memory_load_bytes=sum(sizes) + sum(sizes[:2]) + sum(stats_sizes) + parameter_bytes + 8,

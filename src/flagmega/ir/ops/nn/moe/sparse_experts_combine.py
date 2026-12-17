@@ -6,14 +6,29 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.model import DType, DistributedType, SBP, VectorType, tensor_type
-from flagmega.ir.distributed_type import ReduceOp
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.distributed_type import local_tensor_type
-from flagmega.ir.ops.core import OpDefinition, OpCost, OpCostFactors, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.distributed_type import ReduceOp, local_tensor_type
+from flagmega.ir.model import SBP, DistributedType, DType, VectorType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.ops.nn.moe._sparse_experts import (
-    element_type, floating_tensor, lanes, normalize_numerics, pack_result, python_dtype_call,
-    require_shape, role_axes, static_elements, unpack_value,
+    element_type,
+    floating_tensor,
+    lanes,
+    normalize_numerics,
+    pack_result,
+    python_dtype_call,
+    require_shape,
+    role_axes,
+    static_elements,
+    unpack_value,
 )
 from flagmega.ir.types import data_type
 
@@ -88,7 +103,11 @@ class SparseExpertsCombine(OpDefinition):
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         local_type = combine_type(inputs, attrs, local=True)
-        fan = prod(local_type.placement.hierarchy[axis] for axis in local_type.partial.axes) if isinstance(local_type, DistributedType) and local_type.partial else 1
+        fan = (
+            prod(local_type.placement.hierarchy[axis] for axis in local_type.partial.axes)
+            if isinstance(local_type, DistributedType) and local_type.partial
+            else 1
+        )
         # Complete sums round in their result store, with no separate FP32
         # materialization or conversion kernel. Partial sums still need FP32.
         factors = SparseExpertsWeightedSum.cost_factors(inputs, attrs, return_type if fan == 1 else local_type)
@@ -100,13 +119,17 @@ class SparseExpertsCombine(OpDefinition):
         result = local_tensor_type(return_type) if isinstance(return_type, DistributedType) else return_type
         size = tensor_nbytes(local)
         cast = local.dtype != result.dtype
-        return replace(factors,
-                       elementwise_operations=factors.elementwise_operations + static_elements(local.shape) * lanes(local.dtype) * (fan - 1),
-                       chip_global_memory_load_bytes=size * fan if fan > 1 else 0,
-                       chip_global_memory_store_bytes=size if fan > 1 else 0,
-                       block_local_memory_load_bytes=factors.block_local_memory_load_bytes + (size if cast else 0),
-                       block_local_memory_store_bytes=factors.block_local_memory_store_bytes + (tensor_nbytes(result) if cast else 0),
-                       grid_synchronizations=int(fan > 1))
+        return replace(
+            factors,
+            elementwise_operations=factors.elementwise_operations
+            + static_elements(local.shape) * lanes(local.dtype) * (fan - 1),
+            chip_global_memory_load_bytes=size * fan if fan > 1 else 0,
+            chip_global_memory_store_bytes=size if fan > 1 else 0,
+            block_local_memory_load_bytes=factors.block_local_memory_load_bytes + (size if cast else 0),
+            block_local_memory_store_bytes=factors.block_local_memory_store_bytes
+            + (tensor_nbytes(result) if cast else 0),
+            grid_synchronizations=int(fan > 1),
+        )
 
 
 @op_definition("nn.sparse_experts_weighted_sum", namespace="nn", functional_name="sparse_experts_weighted_sum",
@@ -157,7 +180,9 @@ class SparseExpertsWeightedSum(SparseExpertsCombine):
 
 def evaluate_combine(projections, coefficients, input_type, output_type, attrs, context):
     value = unpack_value(projections, input_type).float()
-    dtype = element_type(tensor_of(input_type).dtype if attrs["output_dtype"] is None else data_type(attrs["output_dtype"]))
+    dtype = element_type(
+        tensor_of(input_type).dtype if attrs["output_dtype"] is None else data_type(attrs["output_dtype"])
+    )
     result = value.new_zeros((value.shape[0], value.shape[2]))
     for route in range(value.shape[1]):
         weighted = value[:, route] * coefficients[:, route, None].float()

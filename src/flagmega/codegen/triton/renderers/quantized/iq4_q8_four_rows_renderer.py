@@ -7,25 +7,36 @@ renderer substitutes only entry parameters and return instructions. The normal
 Triton compiler assembles and launches it with the existing physical pool ABI.
 There is no runtime installer, shared library, or report dependency.
 """
-from functools import lru_cache
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from functools import cache
+from pathlib import Path
 
-from . import iq4_q8_renderer as accepted
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.abi.residency_contracts import (
     V2 as V2,
-    four_row_v2_compile_options,
+)
+from flagmega.abi.residency_contracts import (
     V2_MAXNREG as V2_MAXNREG,
+)
+from flagmega.abi.residency_contracts import (
     V2_MIN_CTAS_PER_SM as V2_MIN_CTAS_PER_SM,
+)
+from flagmega.abi.residency_contracts import (
     V2_PTX_OPTIONS as V2_PTX_OPTIONS,
+)
+from flagmega.abi.residency_contracts import (
     V2_STATIC_SHARED_BYTES as V2_STATIC_SHARED_BYTES,
 )
+from flagmega.abi.residency_contracts import (
+    four_row_v2_compile_options,
+)
+from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.errors import CodegenError
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
+
+from . import iq4_q8_renderer as accepted
 
 VARIANT = 'four_rows_native_v1'
 SCHEMA = 'flagmega.iq4-q8-four-rows/v1'
@@ -107,7 +118,7 @@ def _validate_v2(raw):
                           'parameters': accepted.implementation_parameters(family)})
 
 
-@lru_cache(maxsize=None)
+@cache
 def inline_ptx(n, k, mode, f32, columns=2, *, virtual_cta=False):
     nvcc = shutil.which('nvcc')
     if nvcc is None:

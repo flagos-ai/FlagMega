@@ -33,12 +33,12 @@ from bench_iq4_q8_attn_proj import Config, LUT, accepted_prepare, activation, do
 from bench_iq4_q8_attn_proj_m6 import project, projection
 from bench_iq4_q8_mlp_glu import kernel_stats
 from flagmega.codegen.triton import templates
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_kernels import iq4_xs_q8_mlp_down_wpr_dp4a
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row import iq4_q8_gemm_warp_row
+from flagmega.runtime.triton_kernels.iq4_q8_mlp_down_kernels import iq4_xs_q8_mlp_down_wpr_dp4a
+from flagmega.runtime.triton_kernels.iq4_q8_warp_row import iq4_q8_gemm_warp_row
 from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import (
     MULTIROW_PROJECTION_CONFIGS, PROJECTION_CONFIGS, MultirowConfig,
 )
-from flagmega.codegen.triton.renderers.norm.norm_q8_sm120 import dual_rms_norm_q8_sm120
+from flagmega.runtime.triton_kernels.norm_q8_sm120 import dual_rms_norm_q8_sm120
 
 MTP = (5120, 10240, 0)
 G001_NORMS = {
@@ -480,7 +480,7 @@ def artifact_component(path, component, runs, candidate):
 
 
 def gdn_management(runs):
-    from flagmega.ir.ops.nn.recurrent.gdn_fused_q8 import STATE_VIEWS
+    from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import STATE_VIEWS
 
     banks = []
     for dtype, shape in STATE_VIEWS.values():

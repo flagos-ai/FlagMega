@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0
 """Gated SM120 benchmark for a 64-layer decode-step SwiGLU, using CUDA events."""
 
@@ -18,8 +19,8 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import iq4_q8_glu_wpr, q8_prepare_w8
+from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
 
 N, K, LAYERS, SLOTS = 17408, 5120, 64, 3
 ROW_BYTES = K // 256 * 136

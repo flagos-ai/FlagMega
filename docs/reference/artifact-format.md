@@ -40,14 +40,14 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 | `stage` | Final IR stage. |
 | `semantic_hash` | Hash of the final module. |
 | `abi` | The module's ABI descriptor. |
-| `package_abi` | Reference to the `abi.package` section in newly written executables. |
+| `package_abi` | Required `abi.package` section reference for built-in Triton and C++ executables. |
 | `sections` | Every runtime-readable file with name, kind, size, and digest. |
 | `final_ir` | Relative path to the Python checkpoint. |
 | `final_text` | Relative path to the text companion. |
 | `selections` | Chosen candidates and rationales. |
 | `metadata` | Import mode, token extent, numerical contract, and stage metadata. |
 | `rdata` | Packed image descriptor: index, image, size, digest kind. |
-| `host_staging` | Optional `flagmega.host-staging/v1` descriptor for host n-gram lookups. |
+| `host_staging` | `flagmega.host-staging/v1` descriptor required for host-staged decode. |
 | `codegen` | Backend descriptor: source, program sources, library, optional trace. |
 | `codegen_backend` | `triton` or `cpp`, stated even for `compiler_ir`. |
 | `expert_bank` | Optional SM120 expert-bank descriptor. |
@@ -74,20 +74,17 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 A section is anything the runtime may read, so verification covers all of them. A stale or
 hand-edited generated source, library, or data image is rejected rather than used.
 
-The `abi.package` section records the selected target, reachable functions, physical schedule,
-runtime bindings, memory pool origins, and launch plan. For Triton and C++, the reader
-derives the descriptor from `ir/final.py` and checks it against the persisted copy when present.
+Every v2 artifact declares a nonempty `codegen_backend`. Built-in Triton and C++
+executables require `package_abi: "abi.package"`, an `abi.package/v1` section, an
+`abi.programs/v1` section, and `codegen.launch_contract_sha256`. External backends
+declare their own required sections.
 
-The `abi.programs` section records the backend launch projection. The manifest field
-`codegen.launch_contract_sha256` identifies its canonical launch facts together with the
-final IR semantic hash. If either the section or the digest is present, both must agree.
-The reader independently verifies launch geometry, runtime binding, and program scheduling
-against the final IR and verifies Triton program declarations against the generated source.
-
-Executable v2 Triton artifacts predating these fields remain readable, including shared
-entries, structured schedules, mesh programs, launch options, and Q8_0 schedules. The
-reader verifies them against their final IR and source without loading a compiler backend.
-Historical kernel import paths are resolved when the runtime loads the verified source.
+The reader derives the execution package descriptor from `ir/final.py` and
+checks it against the persisted copy. The launch digest identifies the canonical
+backend launch facts together with the final IR semantic hash. The reader checks
+launch geometry, runtime bindings, and program scheduling against the final IR.
+Triton also verifies the launch declarations in the generated source. Split
+Triton sources use `flagmega.triton-program-sources/v2`.
 
 ## Read-only data
 
@@ -110,8 +107,8 @@ expressed as byte-address maps use v5.
 The `host_staging` descriptor records the token hashing parameters, row storage types,
 table shard byte ranges, and entry ABI positions for lookup rows and history. Source paths
 are relative to the artifact and must agree with the source sections in the manifest.
-Artifact verification and runtime loading check the source digests. Older host-staged
-artifacts without this descriptor still require their original checkpoint at runtime.
+Artifact verification and runtime loading check the source digests. The artifact
+contains the source snapshots needed at runtime.
 
 ## Verification behavior
 

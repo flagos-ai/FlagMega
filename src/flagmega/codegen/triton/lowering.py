@@ -7,26 +7,26 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.abi.distribution import requires_distributed_grid
 from flagmega.abi.kernel_dispatch import selected_kernel_nodes
+from flagmega.abi.kernel_materialization import materialize_kernel_definitions
+from flagmega.abi.vectorization import require_vector_schedule
+from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
-from flagmega.abi.vectorization import require_vector_schedule
+from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
+from flagmega.dialects.quantized_hw.ops.q6_k_q8_1_prepare import Q6KQ8_1Prepare
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, Node, Placement, TIRMicroKernelSelection, TupleType, kernel_dispatch_of
-from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
-from flagmega.ir.launch_geometry import LaunchGeometry
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.entry_abi import redirect_entry_abi
-from flagmega.dialects.quantized_hw.ops.q6_k_q8_1_prepare import Q6KQ8_1Prepare
+from flagmega.ir.launch_geometry import LaunchGeometry
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.ir.types import VectorType
-from flagmega.abi.kernel_materialization import materialize_kernel_definitions
 
 _VECTORIZABLE_SEMANTIC_OPS = frozenset({
     "math.add",
@@ -74,131 +74,7 @@ class TritonTirLoweringPolicy:
             from flagmega.codegen.triton.layout.fusion import require_fusion
             require_fusion(node, tuple(module.node_map[value] for value in node.inputs))
             inputs = tuple(resolve(input_id) for input_id in node.inputs)
-            if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
-                # A reference view is address computation, never a compute
-                # kernel or a fresh state allocation. Bufferize owns its spans.
-                nodes.append(
-                    replace(node, op="tir.ref_slice", inputs=inputs, attrs={"length": int(node.attrs.get("length", 1))},
-                            metadata={**node.metadata, "lowered_from": node.op}))
-                continue
-            if node.op in {"distributed.sharded_view", "distributed.boxing"}:
-                if len(inputs) != 1:
-                    raise IRVerificationError(
-                        f"Distributed adapter {node.id!r} must have exactly one input.",
-                        stage=module.stage,
-                        node_id=node.id,
-                    )
-                source_type = module.node_map[node.inputs[0]].type
-                distribution_adapters.append({
-                    "id": node.id,
-                    "op": node.op,
-                    "input": node.inputs[0],
-                    "source_type": source_type,
-                    "target_type": node.type,
-                    "consumer": node.metadata.get("consumer"),
-                    "realization": node.metadata.get("realization"),
-                })
-                if node.op == "distributed.sharded_view":
-                    # A sharded view changes only the logical coordinate map.
-                    # Keep it in graph TIR so bufferization can attach a typed
-                    # alias to the source MemSpan; executable boxing continues
-                    # through ordinary candidate lowering below.
-                    nodes.append(replace(node, inputs=inputs))
-                    continue
-            if node.op == "builtin.call":
-                nodes.append(replace(
-                    node,
-                    op="tir.call",
-                    inputs=inputs,
-                    metadata={**dict(node.metadata), "lowered_from": "builtin.call"},
-                ))
-                continue
-            if node.op == "control.for":
-                # Structured graph control is lowered after distribution and
-                # preserved as a region marker.  Its body is represented by a
-                # reusable function; bufferization/codegen consume the same
-                # marker rather than unrolling it into per-iteration calls.
-                nodes.append(replace(node, inputs=inputs,
-                                     metadata={**dict(node.metadata), "lowered_from": "control.for"}))
-                continue
-            if node.op == "control.bank_get":
-                nodes.append(replace(node, op="tir.bank_get", inputs=inputs,
-                                     metadata={**dict(node.metadata), "lowered_from": "control.bank_get"}))
-                continue
-            if node.op == "builtin.parameter_bank":
-                nodes.append(replace(node, op="tir.parameter_bank", inputs=inputs,
-                                     metadata={**dict(node.metadata), "lowered_from": "builtin.parameter_bank"}))
-                continue
-            if node.op == "shapes.dim_as_tensor":
-                # A dimension expression stays an expression through TIR; the
-                # runtime binding resolves its symbols at the use site.
-                nodes.append(replace(node, inputs=inputs))
-                continue
-            if node.op == "builtin.scalar_const":
-                nodes.append(replace(
-                    node,
-                    op="tir.scalar_const",
-                    inputs=inputs,
-                    metadata={
-                        **dict(node.metadata),
-                        "lowered_from": "builtin.scalar_const",
-                    },
-                ))
-                continue
-            if node.op == "tensors.bitcast":
-                # Bitcast is defined as a byte-preserving storage view.  It
-                # must share the source MemSpan; proposing a compute kernel
-                # here would contradict both its IR semantics and nncase's
-                # UnpackToBitcast canonicalization.
-                nodes.append(replace(
-                    node,
-                    op="tir.buffer_view",
-                    inputs=inputs,
-                    attrs={"alias_kind": "vector_reinterpret"},
-                    metadata={
-                        **dict(node.metadata),
-                        "lowered_from": "tensors.bitcast",
-                    },
-                ))
-                continue
-            if node.op == "tensors.unpack" and _is_zero_copy_unpack(node, module):
-                nodes.append(replace(
-                    node,
-                    op="tir.buffer_view",
-                    inputs=inputs,
-                    attrs={"alias_kind": "vector_reinterpret"},
-                    metadata={
-                        **dict(node.metadata),
-                        "lowered_from": "tensors.unpack",
-                    },
-                ))
-                continue
-            if node.op == "tensors.pack" and _is_zero_copy_pack(node, module):
-                nodes.append(replace(
-                    node,
-                    op="tir.buffer_view",
-                    inputs=inputs,
-                    attrs={"alias_kind": "vector_reinterpret"},
-                    metadata={
-                        **dict(node.metadata),
-                        "lowered_from": "tensors.pack",
-                    },
-                ))
-                continue
-            if node.op == "tensors.reshape" and _is_zero_copy_reshape(node, module):
-                nodes.append(replace(
-                    node,
-                    op="tir.buffer_view",
-                    inputs=inputs,
-                    attrs={"alias_kind": "reshape"},
-                    metadata={
-                        **dict(node.metadata),
-                        "lowered_from": "tensors.reshape",
-                    },
-                ))
-                continue
-            if node.op.startswith("builtin."):
-                nodes.append(replace(node, inputs=inputs))
+            if _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
                 continue
             semantic_op = node.op
             semantic_inputs = inputs
@@ -234,8 +110,8 @@ class TritonTirLoweringPolicy:
             if semantic_op in _VECTORIZABLE_SEMANTIC_OPS:
                 require_vector_schedule(parameters, node.id)
             if placement_data is not None:
-                from flagmega.ir.execution_mesh import effective_execution_mesh, placement_for_execution_mesh
                 from flagmega.ir.distributed_type import placement_from_data
+                from flagmega.ir.execution_mesh import effective_execution_mesh, placement_for_execution_mesh
                 node_placement = placement_for_execution_mesh(
                     placement_from_data(placement_data), effective_execution_mesh(module, node))
                 parameters["distribution"] = {
@@ -425,6 +301,136 @@ class TritonTirLoweringPolicy:
         )
 
 
+def _lower_structural_node(node, nodes, inputs, module, distribution_adapters):
+    if node.op in {"nn.gdn_state_slice", "tir.ref_slice"}:
+        # A reference view is address computation, never a compute
+        # kernel or a fresh state allocation. Bufferize owns its spans.
+        nodes.append(
+            replace(node, op="tir.ref_slice", inputs=inputs, attrs={"length": int(node.attrs.get("length", 1))},
+                    metadata={**node.metadata, "lowered_from": node.op}))
+        return True
+    if node.op in {"distributed.sharded_view", "distributed.boxing"}:
+        if len(inputs) != 1:
+            raise IRVerificationError(
+                f"Distributed adapter {node.id!r} must have exactly one input.",
+                stage=module.stage,
+                node_id=node.id,
+            )
+        source_type = module.node_map[node.inputs[0]].type
+        distribution_adapters.append({
+            "id": node.id,
+            "op": node.op,
+            "input": node.inputs[0],
+            "source_type": source_type,
+            "target_type": node.type,
+            "consumer": node.metadata.get("consumer"),
+            "realization": node.metadata.get("realization"),
+        })
+        if node.op == "distributed.sharded_view":
+            # A sharded view changes only the logical coordinate map.
+            # Keep it in graph TIR so bufferization can attach a typed
+            # alias to the source MemSpan; executable boxing continues
+            # through ordinary candidate lowering below.
+            nodes.append(replace(node, inputs=inputs))
+            return True
+    if node.op == "builtin.call":
+        nodes.append(replace(
+            node,
+            op="tir.call",
+            inputs=inputs,
+            metadata={**dict(node.metadata), "lowered_from": "builtin.call"},
+        ))
+        return True
+    if node.op == "control.for":
+        # Structured graph control is lowered after distribution and
+        # preserved as a region marker.  Its body is represented by a
+        # reusable function; bufferization/codegen consume the same
+        # marker rather than unrolling it into per-iteration calls.
+        nodes.append(replace(node, inputs=inputs,
+                             metadata={**dict(node.metadata), "lowered_from": "control.for"}))
+        return True
+    if node.op == "control.bank_get":
+        nodes.append(replace(node, op="tir.bank_get", inputs=inputs,
+                             metadata={**dict(node.metadata), "lowered_from": "control.bank_get"}))
+        return True
+    if node.op == "builtin.parameter_bank":
+        nodes.append(replace(node, op="tir.parameter_bank", inputs=inputs,
+                             metadata={**dict(node.metadata), "lowered_from": "builtin.parameter_bank"}))
+        return True
+    if node.op == "shapes.dim_as_tensor":
+        # A dimension expression stays an expression through TIR; the
+        # runtime binding resolves its symbols at the use site.
+        nodes.append(replace(node, inputs=inputs))
+        return True
+    if node.op == "builtin.scalar_const":
+        nodes.append(replace(
+            node,
+            op="tir.scalar_const",
+            inputs=inputs,
+            metadata={
+                **dict(node.metadata),
+                "lowered_from": "builtin.scalar_const",
+            },
+        ))
+        return True
+    if node.op == "tensors.bitcast":
+        # Bitcast is defined as a byte-preserving storage view.  It
+        # must share the source MemSpan; proposing a compute kernel
+        # here would contradict both its IR semantics and nncase's
+        # UnpackToBitcast canonicalization.
+        nodes.append(replace(
+            node,
+            op="tir.buffer_view",
+            inputs=inputs,
+            attrs={"alias_kind": "vector_reinterpret"},
+            metadata={
+                **dict(node.metadata),
+                "lowered_from": "tensors.bitcast",
+            },
+        ))
+        return True
+    if node.op == "tensors.unpack" and _is_zero_copy_unpack(node, module):
+        nodes.append(replace(
+            node,
+            op="tir.buffer_view",
+            inputs=inputs,
+            attrs={"alias_kind": "vector_reinterpret"},
+            metadata={
+                **dict(node.metadata),
+                "lowered_from": "tensors.unpack",
+            },
+        ))
+        return True
+    if node.op == "tensors.pack" and _is_zero_copy_pack(node, module):
+        nodes.append(replace(
+            node,
+            op="tir.buffer_view",
+            inputs=inputs,
+            attrs={"alias_kind": "vector_reinterpret"},
+            metadata={
+                **dict(node.metadata),
+                "lowered_from": "tensors.pack",
+            },
+        ))
+        return True
+    if node.op == "tensors.reshape" and _is_zero_copy_reshape(node, module):
+        nodes.append(replace(
+            node,
+            op="tir.buffer_view",
+            inputs=inputs,
+            attrs={"alias_kind": "reshape"},
+            metadata={
+                **dict(node.metadata),
+                "lowered_from": "tensors.reshape",
+            },
+        ))
+        return True
+    if node.op.startswith("builtin."):
+        nodes.append(replace(node, inputs=inputs))
+        return True
+    return False
+
+
 def _lower_projection_argmax_boundaries(module):
     """Bind both graph results to the selected projection dispatch."""
     replacements = {}
@@ -459,8 +465,12 @@ def _lower_projection_argmax_boundaries(module):
                 stats, lhs, scale, affine_bias = norm.inputs
                 if norm.attrs["has_bias"]:
                     bias = affine_bias
-                norm_attrs = {"kind": "partial", "epsilon": norm.attrs["epsilon"],
-                              "round_before_scale": norm.attrs["round_before_scale"], "has_bias": norm.attrs["has_bias"]}
+                norm_attrs = {
+                    "kind": "partial",
+                    "epsilon": norm.attrs["epsilon"],
+                    "round_before_scale": norm.attrs["round_before_scale"],
+                    "has_bias": norm.attrs["has_bias"],
+                }
 
         # Retain the original projection value for zero-copy views of a
         # folded cast. An explicit cast gets its FP32 result directly.
@@ -719,6 +729,11 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
                 stage=module.stage,
                 node_id=node.id,
             )
+    _apply_task_mapping_contract(geometry, module, node, parameters, record)
+    return updates
+
+
+def _apply_task_mapping_contract(geometry, module, node, parameters, record):
     if geometry.task_mapping is not None:
         from flagmega.ir.execution_mesh import ExecutionMeshKind, effective_execution_mesh
         from flagmega.ir.launch_recipe import TaskLaunchRecipe
@@ -762,7 +777,6 @@ def _apply_launch_geometry(module, node, point, selections, candidate_id, parame
                     node_id=node.id,
                 )
         parameters["task_mapping"] = dict(geometry.task_mapping)
-    return updates
 
 
 __all__ = ["TritonTirLoweringPolicy"]

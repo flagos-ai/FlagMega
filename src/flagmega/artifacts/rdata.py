@@ -4,21 +4,59 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from itertools import pairwise, product
+from pathlib import Path
 from threading import Condition, Event, Lock
-from typing import Mapping
-from itertools import product
 
+from flagmega.artifacts.source_layout import (
+    SOURCE_LAYOUT_DIGEST,
+    SOURCE_LAYOUT_SCHEMA,
+    content_digest,
+    prepare_programs,
+    program_ranges,
+    validate_source_layout,
+)
+from flagmega.artifacts.source_verification import (
+    remember_snapshot_digest,
+    verified_source_digest,
+)
 from flagmega.errors import ArtifactError
-from flagmega.ir import IRModule, verify_buffer_plan, verify_module
-from flagmega.ir import DistributedBufferStorageKind, VectorType
+from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
+from flagmega.io.file_integrity import (
+    _FICLONE as _FICLONE,
+)
+from flagmega.io.file_integrity import (
+    _FICLONERANGE as _FICLONERANGE,
+)
+from flagmega.io.file_integrity import (
+    _bind_clone_destination as _bind_clone_destination,
+)
+from flagmega.io.file_integrity import (
+    _overlay_clone_source as _overlay_clone_source,
+)
+from flagmega.io.file_integrity import (
+    clone_file as _clone_file,
+)
+from flagmega.io.file_integrity import (
+    clone_file_range,
+    file_identity,
+    hash_file,
+)
+from flagmega.io.file_integrity import (
+    fcntl as fcntl,
+)
+from flagmega.io.file_integrity import (
+    write_json_atomic as _write_json_atomic,
+)
+from flagmega.ir import DistributedBufferStorageKind, IRModule, VectorType, verify_buffer_plan, verify_module
 from flagmega.ir.distributed_type import (
     block_owner_axes,
     chip_owner_axes,
@@ -27,34 +65,15 @@ from flagmega.ir.distributed_type import (
 from flagmega.ir.local_shard import local_shard_descriptor, unravel_placement_index
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import data_type_to_data
-from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
-from flagmega.io.file_integrity import (
-    _FICLONE as _FICLONE,
-    _FICLONERANGE as _FICLONERANGE,
-    _bind_clone_destination as _bind_clone_destination,
-    _overlay_clone_source as _overlay_clone_source,
-    clone_file as _clone_file,
-    clone_file_range,
-    fcntl as fcntl,
-    file_identity,
-    hash_file,
-    write_json_atomic as _write_json_atomic,
-)
-from flagmega.artifacts.source_layout import (
-    SOURCE_LAYOUT_SCHEMA, SOURCE_LAYOUT_DIGEST, prepare_programs,
-    program_ranges, content_digest, validate_source_layout,
-)
-from flagmega.artifacts.source_verification import (
-    remember_snapshot_digest, verified_source_digest,
-)
-
 
 RDATA_INDEX_SCHEMA = "flagmega.rdata-index/v4"
 RDATA_INDEX_SCHEMA_V3 = "flagmega.rdata-index/v3"
 RDATA_INDEX_SCHEMA_V2 = "flagmega.rdata-index/v2"
 # v1 lacks ``segment_sha256``.  Such an image can only be verified whole.
 RDATA_INDEX_SCHEMA_V1 = "flagmega.rdata-index/v1"
-_SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset({SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1})
+_SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset(
+    {SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1}
+)
 RDATA_SEGMENT_DIGEST_KIND = "sha256-segments/v1"
 RDATA_CHUNK_DIGEST_KIND = "sha256-chunks/v1"
 RDATA_COMPOSITE_DIGEST_KINDS = frozenset({RDATA_SEGMENT_DIGEST_KIND, RDATA_CHUNK_DIGEST_KIND, SOURCE_LAYOUT_DIGEST})
@@ -195,7 +214,10 @@ def pack_rdata(
         from flagmega.artifacts.materialized_source import prove_output_reuse, require
         prove_output_reuse(module, readonly_source)
         key_data = _rdata_cache_key_data(module, checkpoint)
-        require(key_data is not None and key_data["checkpoint"] == readonly_source.checkpoint_identity, "writer checkpoint identity differs")
+        require(
+            key_data is not None and key_data["checkpoint"] == readonly_source.checkpoint_identity,
+            "writer checkpoint identity differs",
+        )
     if cache_dir is not None:
         cache_key = _rdata_cache_key(module, checkpoint)
         if cache_key is not None:
@@ -250,23 +272,7 @@ def _pack_rdata_uncached(
     )
     recipe_outputs = frozenset(recipe_output_order)
     requested_outputs = recipe_outputs & set(by_key)
-    direct_ranges: dict[str, TensorByteRange] = {}
-    tensor_byte_range = getattr(checkpoint, "tensor_byte_range", None)
-    if tensor_byte_range is not None and readonly_source is None:
-        for output in recipe_output_order:
-            if output not in requested_outputs:
-                continue
-            source_key = _checkpoint_storage_key(module, output)
-            if source_key is None:
-                continue
-            byte_range = tensor_byte_range(source_key)
-            if byte_range is not None:
-                if not isinstance(byte_range, TensorByteRange):
-                    raise ArtifactError(
-                        f"Checkpoint tensor_byte_range({source_key!r}) returned "
-                        f"{type(byte_range).__name__}, expected TensorByteRange or None."
-                    )
-                direct_ranges[output] = byte_range
+    direct_ranges = _direct_buffer_ranges(checkpoint, readonly_source, recipe_output_order, requested_outputs, module)
     evaluated_outputs = requested_outputs - set(direct_ranges)
     ordered_buffers = sorted(
         buffers,
@@ -349,19 +355,21 @@ def _pack_rdata_uncached(
         # Failed multi-gigabyte packs must not strand a hidden sparse image in
         # the artifact directory.  Preserve the original exception even if a
         # best-effort cleanup races with external filesystem activity.
-        try:
+        with suppress(OSError):
             temporary_image.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
     index = {
-        "schema": SOURCE_LAYOUT_SCHEMA if programs else (RDATA_INDEX_SCHEMA if segment_chunks is not None else RDATA_INDEX_SCHEMA_V3),
+        "schema": SOURCE_LAYOUT_SCHEMA
+        if programs
+        else (RDATA_INDEX_SCHEMA if segment_chunks is not None else RDATA_INDEX_SCHEMA_V3),
         "image": image_path.name,
         "nbytes": image_nbytes,
         "segment_nbytes": segment_nbytes,
         "chip_count": chip_count,
         "alignment": plan.alignment,
-        "digest_kind": SOURCE_LAYOUT_DIGEST if programs else (RDATA_CHUNK_DIGEST_KIND if segment_chunks is not None else "sha256"),
+        "digest_kind": SOURCE_LAYOUT_DIGEST
+        if programs
+        else (RDATA_CHUNK_DIGEST_KIND if segment_chunks is not None else "sha256"),
         "segment_sha256": segment_hashes,
         "entries": entries,
     }
@@ -372,11 +380,35 @@ def _pack_rdata_uncached(
         index.update(programs=programs, sources=sources)
     if readonly_source is not None:
         from flagmega.artifacts.materialized_source import prove_output_reuse
-        index["materialized_sources"] = [{**readonly_source.table, "bindings": prove_output_reuse(module, readonly_source)["bindings"]}]
+
+        index["materialized_sources"] = [
+            {**readonly_source.table, "bindings": prove_output_reuse(module, readonly_source)["bindings"]}
+        ]
         index["materialized_checkpoint_identity"] = readonly_source.checkpoint_identity
     index["sha256"] = content_digest(index) if programs else _segment_content_digest(index)
     write_json_atomic(index_path, index)
     return index
+
+
+def _direct_buffer_ranges(checkpoint, readonly_source, recipe_output_order, requested_outputs, module):
+    direct_ranges: dict[str, TensorByteRange] = {}
+    tensor_byte_range = getattr(checkpoint, "tensor_byte_range", None)
+    if tensor_byte_range is not None and readonly_source is None:
+        for output in recipe_output_order:
+            if output not in requested_outputs:
+                continue
+            source_key = _checkpoint_storage_key(module, output)
+            if source_key is None:
+                continue
+            byte_range = tensor_byte_range(source_key)
+            if byte_range is not None:
+                if not isinstance(byte_range, TensorByteRange):
+                    raise ArtifactError(
+                        f"Checkpoint tensor_byte_range({source_key!r}) returned "
+                        f"{type(byte_range).__name__}, expected TensorByteRange or None."
+                    )
+                direct_ranges[output] = byte_range
+    return direct_ranges
 
 
 def _pack_chip_segments(
@@ -439,10 +471,76 @@ def _pack_chip_segments(
         with result_lock:
             entries_by_key[buffer.weight_key] = _rdata_entry(buffer)
 
-    recipes = [recipe for recipe in module.constant_recipes
-               if any(output in evaluated_outputs for output in recipe.outputs)]
-    with image, ThreadPoolExecutor(max_workers=max(chip_count, workers),
-                            thread_name_prefix="flagmega-rdata-write") as writer_pool:
+    _write_chip_segment_buffers(
+        module,
+        evaluated_outputs,
+        image,
+        chip_count,
+        workers,
+        failed,
+        buffer_by_key,
+        budget,
+        checkpoint,
+        storage_reader,
+        write_source,
+        buffers,
+        entries_by_key,
+        virtual_outputs,
+        direct_ranges,
+        recipe_outputs,
+    )
+    if set(entries_by_key) != set(buffer_by_key):
+        raise ArtifactError("Rdata packing did not cover every planned buffer.")
+    if virtual_ranges is None:
+        virtual_ranges = [pair for buffer in buffers if buffer.weight_key in virtual_outputs
+                          for pair in program_ranges(buffer)]
+    for chunks in segment_chunks:
+        chunks.sort(key=lambda chunk: chunk["offset"])
+        cursor = 0
+        padding = []
+        coverage = [(chunk["offset"], chunk["nbytes"]) for chunk in chunks]
+        coverage.extend(virtual_ranges)
+        for start, count in sorted(coverage):
+            if start < cursor:
+                raise ArtifactError("Rdata writes overlap in a chip segment.")
+            if start > cursor:
+                padding.extend(_zero_chunks(cursor, start - cursor))
+            cursor = start + count
+        if cursor < segment_nbytes:
+            padding.extend(_zero_chunks(cursor, segment_nbytes - cursor))
+        chunks.extend(padding)
+        chunks.sort(key=lambda chunk: chunk["offset"])
+    return list(entries_by_key.values()), segment_chunks
+
+
+def _write_chip_segment_buffers(
+    module,
+    evaluated_outputs,
+    image,
+    chip_count,
+    workers,
+    failed,
+    buffer_by_key,
+    budget,
+    checkpoint,
+    storage_reader,
+    write_source,
+    buffers,
+    entries_by_key,
+    virtual_outputs,
+    direct_ranges,
+    recipe_outputs,
+):
+    recipes = [
+        recipe for recipe in module.constant_recipes if any(output in evaluated_outputs for output in recipe.outputs)
+    ]
+    with (
+        image,
+        ThreadPoolExecutor(
+            max_workers=max(chip_count, workers), thread_name_prefix="flagmega-rdata-write"
+        ) as writer_pool,
+    ):
+
         def materialize(recipe):
             if failed.is_set():
                 return
@@ -484,28 +582,6 @@ def _pack_chip_segments(
             else:
                 write_source(buffer, checkpoint.load_tensor(key, device="cpu"), writer_pool)
         image.assemble()
-    if set(entries_by_key) != set(buffer_by_key):
-        raise ArtifactError("Rdata packing did not cover every planned buffer.")
-    if virtual_ranges is None:
-        virtual_ranges = [pair for buffer in buffers if buffer.weight_key in virtual_outputs
-                          for pair in program_ranges(buffer)]
-    for chunks in segment_chunks:
-        chunks.sort(key=lambda chunk: chunk["offset"])
-        cursor = 0
-        padding = []
-        coverage = [(chunk["offset"], chunk["nbytes"]) for chunk in chunks]
-        coverage.extend(virtual_ranges)
-        for start, count in sorted(coverage):
-            if start < cursor:
-                raise ArtifactError("Rdata writes overlap in a chip segment.")
-            if start > cursor:
-                padding.extend(_zero_chunks(cursor, start - cursor))
-            cursor = start + count
-        if cursor < segment_nbytes:
-            padding.extend(_zero_chunks(cursor, segment_nbytes - cursor))
-        chunks.extend(padding)
-        chunks.sort(key=lambda chunk: chunk["offset"])
-    return list(entries_by_key.values()), segment_chunks
 
 
 class _MaterializationBudget:
@@ -541,9 +617,9 @@ class _MaterializationBudget:
 
 
 def _recipe_storage_budget(recipe, buffers, chip_count):
-    from flagmega.ir.ops.core import tensor_nbytes
     from flagmega.ir.distributed_inference import tensor_of
     from flagmega.ir.model import DistributedType, TensorType, TupleType
+    from flagmega.ir.ops.core import tensor_nbytes
     def size(value_type):
         if isinstance(value_type, (TensorType, DistributedType)):
             return tensor_nbytes(tensor_of(value_type)) or 0
@@ -779,7 +855,9 @@ def _pack_rdata_cached(
                 path.chmod(0o444)
             for source in index.get("sources", []):
                 path = staging / source["path"]
-                before = _verified_snapshot_identity(path, source["sha256"], require_existing=readonly_source is not None)
+                before = _verified_snapshot_identity(
+                    path, source["sha256"], require_existing=readonly_source is not None
+                )
                 path.chmod(0o444)
                 after = file_identity(path)
                 # Freezing our freshly published snapshot changes ctime, not
@@ -789,13 +867,13 @@ def _pack_rdata_cached(
                 remember_snapshot_digest(path, source["sha256"], after)
             try:
                 staging.rename(entry)
-            except FileExistsError:
+            except FileExistsError as error:
                 shutil.rmtree(staging)
                 index = _load_rdata_cache_entry(entry, cache_key)
                 if index is None:
                     raise ArtifactError(
                         f"Concurrent rdata cache entry {entry} is invalid."
-                    )
+                    ) from error
             else:
                 staging = None
         finally:
@@ -1262,6 +1340,27 @@ def verify_rdata(
     segment_format = index.get("schema") in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
     if segment_format and index.get("sha256") != _segment_content_digest(index):
         raise ArtifactError("Rdata content digest does not match its chip segment metadata.")
+    entries, ranges = _verify_rdata_index_entries(index, segment_nbytes)
+    if verify_image_bytes and index.get("schema") != SOURCE_LAYOUT_SCHEMA:
+        if index.get("schema") == RDATA_INDEX_SCHEMA:
+            _verify_chunk_hashes(image, index, segment)
+        elif segment_format and segment is None:
+            if _segment_digests(image, segment_nbytes, chip_count) != index["segment_sha256"]:
+                raise ArtifactError("Rdata image hash does not match its chip segment index.")
+        elif segment is None:
+            _verify_image_hashes(image, str(index.get("sha256", "")), ranges)
+        else:
+            _verify_segment_hashes(image, index, [] if segment_format else ranges,
+                                   segment, segment_nbytes, chip_count)
+    if module is not None:
+        _verify_module_contract(module, index, entries)
+    if index.get("schema") == SOURCE_LAYOUT_SCHEMA:
+        validate_source_layout(root, index, module, segment=segment, verify_bytes=verify_image_bytes,
+                               reuse_source_proofs=reuse_source_proofs)
+    return index
+
+
+def _verify_rdata_index_entries(index, segment_nbytes):
     entries = index.get("entries")
     if not isinstance(entries, list):
         raise ArtifactError("Rdata index entries must be a list.")
@@ -1289,26 +1388,10 @@ def verify_rdata(
             raise ArtifactError(f"Rdata entry {weight_key!r} is out of bounds.")
         ranges.append((start, end, weight_key, str(entry.get("sha256", ""))))
     ranges.sort()
-    for lhs, rhs in zip(ranges, ranges[1:]):
+    for lhs, rhs in pairwise(ranges):
         if lhs[1] > rhs[0]:
             raise ArtifactError(f"Rdata entries {lhs[2]!r} and {rhs[2]!r} overlap.")
-    if verify_image_bytes and index.get("schema") != SOURCE_LAYOUT_SCHEMA:
-        if index.get("schema") == RDATA_INDEX_SCHEMA:
-            _verify_chunk_hashes(image, index, segment)
-        elif segment_format and segment is None:
-            if _segment_digests(image, segment_nbytes, chip_count) != index["segment_sha256"]:
-                raise ArtifactError("Rdata image hash does not match its chip segment index.")
-        elif segment is None:
-            _verify_image_hashes(image, str(index.get("sha256", "")), ranges)
-        else:
-            _verify_segment_hashes(image, index, [] if segment_format else ranges,
-                                   segment, segment_nbytes, chip_count)
-    if module is not None:
-        _verify_module_contract(module, index, entries)
-    if index.get("schema") == SOURCE_LAYOUT_SCHEMA:
-        validate_source_layout(root, index, module, segment=segment, verify_bytes=verify_image_bytes,
-                               reuse_source_proofs=reuse_source_proofs)
-    return index
+    return entries, ranges
 
 
 def _verify_segment_hashes(
@@ -1421,8 +1504,12 @@ def _segment_content_digest(index: Mapping[str, object]) -> str:
             raise ArtifactError("Rdata segment digest does not match its chunk table.")
     if count == 1 and not chunk_format:
         return digests[0]
-    table = {"domain": "flagmega.rdata-segments/v2" if chunk_format else "flagmega.rdata-segments/v1", "chip_count": count,
-             "segment_nbytes": int(index["segment_nbytes"]), "segment_sha256": digests}
+    table = {
+        "domain": "flagmega.rdata-segments/v2" if chunk_format else "flagmega.rdata-segments/v1",
+        "chip_count": count,
+        "segment_nbytes": int(index["segment_nbytes"]),
+        "segment_sha256": digests,
+    }
     return hashlib.sha256(json.dumps(table, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

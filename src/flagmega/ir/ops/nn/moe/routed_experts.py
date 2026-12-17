@@ -4,12 +4,11 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
-from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type
-from flagmega.ir.model import DType, DistributedType, logical_type, tensor_type
+from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.model import DistributedType, DType, logical_type, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.type_pattern import is_tensor
-
 
 PACKET_PROFILE = "ggml-cuda-q8_1-input-sum/v1"
 ENCODING_IDS = {"IQ3_S": 21, "IQ4_XS": 23, "Q6_K": 14}
@@ -97,9 +96,12 @@ class _RoutedStage(OpDefinition):
             if len(dimensions) != len(pattern) or any(not d.is_fixed or d.fixed_value <= 0 for d in dimensions):
                 raise IRSchemaError(f"{cls.op_name} requires a positive static shape for {parameter.name}.")
             shape = tuple(d.fixed_value for d in dimensions)
-            if (value != tensor_type(dtype, shape)
-                    or any(fixed is not None and dim != fixed for dim, fixed in zip(shape, pattern, strict=True))):
-                raise IRSchemaError(f"{cls.op_name} requires contiguous scalar {dtype.value}{pattern} for {parameter.name}.")
+            if value != tensor_type(dtype, shape) or any(
+                fixed is not None and dim != fixed for dim, fixed in zip(shape, pattern, strict=True)
+            ):
+                raise IRSchemaError(
+                    f"{cls.op_name} requires contiguous scalar {dtype.value}{pattern} for {parameter.name}."
+                )
             shapes.append(shape)
         result = tensor_type(cls.result_dtype, cls.result_shape(*shapes, **attrs))
         return broadcast_ir_type(result, placement) if placement is not None else result

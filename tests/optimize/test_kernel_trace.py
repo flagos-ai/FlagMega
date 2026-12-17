@@ -357,7 +357,7 @@ def test_state_refuses_a_trace_before_kernel_loops(harness: Any) -> None:
     h.start()
     h.profile()
     job_id = h.job([1.0, 1.0])
-    directory = h.work / "optimize" / "jobs" / job_id
+    directory = h.work / ".local" / "optimize" / "jobs" / job_id
     _, _, pin = make_kernel_trace(
         directory,
         job_id=job_id,
@@ -624,7 +624,7 @@ def test_the_cli_captures_and_records_a_kernel_trace(
     h.to_kernel_loops([h.plan_kernel("k", covers=["attn", "mlp"])])
     h.kernel_result("k", 0.9)
     job_id = h.job([1.0, 1.0])
-    job_dir = h.work / "optimize" / "jobs" / job_id
+    job_dir = h.work / ".local" / "optimize" / "jobs" / job_id
     monkeypatch.setenv("FLAGMEGA_JOB_ID", job_id)
     monkeypatch.setenv("FLAGMEGA_JOB_DIR", str(job_dir))
     seen: dict[str, Any] = {}

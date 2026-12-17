@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import triton
-import triton.language as tl
 import triton.experimental.tle.language as tle
+import triton.language as tl
 
 
 @triton.jit
@@ -61,7 +61,7 @@ def nvfp4_quantize_activation(X, A, Q, S, G, GROUPS: tl.constexpr, P: tl.constex
 
     NUM_TILES: tl.constexpr = (GROUPS + BG - 1) // BG
     EVEN_GROUPS: tl.constexpr = GROUPS % BG == 0
-    STEP: tl.constexpr = NUM_CTAS if 0 < NUM_CTAS and NUM_CTAS < NUM_TILES else NUM_TILES
+    STEP: tl.constexpr = NUM_CTAS if NUM_CTAS > 0 and NUM_CTAS < NUM_TILES else NUM_TILES
     if STEP == NUM_TILES:
         _quantize_tile(X, Q, S, tensor_scale, task, GROUPS, BG, WARPS, STORE_MULTIPLIER, EVEN_GROUPS)
     elif CONTIGUOUS:

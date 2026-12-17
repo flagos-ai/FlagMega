@@ -9,8 +9,8 @@ from math import isfinite
 from flagmega.errors import IRSchemaError
 from flagmega.ir import DType, TensorType, verify_module
 from flagmega.ir.execution_mesh import ExecutionMesh
-from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import PROJECTION_MODES, SwigluBlockScaledMatMul
+from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.passes.graph.residual.form_hyper_inject import match_gated_segments
 from flagmega.rules.neutral._utility import make_node

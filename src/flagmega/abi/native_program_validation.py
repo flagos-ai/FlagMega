@@ -9,7 +9,7 @@ from math import prod
 from flagmega.abi.cpp_config import CppCodegenConfig
 from flagmega.abi.cpp_program_abi import PROGRAM_SCHEMA, SCALAR_TAGS, ArgTag, identity, slot
 from flagmega.abi.cpp_program_profile import MODE, RECORD_BYTES, SCHEMA
-from flagmega.abi.launch_attestation import DIGEST_FIELD, verify_launch_identity
+from flagmega.abi.launch_attestation import verify_launch_identity
 from flagmega.abi.package_plan import plain_package_value
 from flagmega.abi.program_validation import verify_runtime_binding, verify_structured_schedule
 from flagmega.abi.runtime_binding import describe_function_runtime_binding
@@ -47,8 +47,7 @@ def _verify_native_programs(codegen, module, package, config):
             module, metadata={k: v for k, v in module.metadata.items() if k != "counter_epoch_plan"}
         )
     _require(actual.get("semantic_hash") == execution_module.semantic_hash)
-    if package is not None or DIGEST_FIELD in codegen:
-        verify_launch_identity(codegen, module, package=package, message=_PLAN_ERROR)
+    verify_launch_identity(codegen, module, package=package, message=_PLAN_ERROR)
 
     if config is None:
         config = (

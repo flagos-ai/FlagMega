@@ -3,7 +3,6 @@
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 
-
 _FACTS = {"required_codegen_backend": "triton", "portable_triton": False,
           "source_memory_scope": "chip", "result_memory_scope": "chip"}
 

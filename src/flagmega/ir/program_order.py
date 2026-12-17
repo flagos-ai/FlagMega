@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dependency order of explicitly partitioned execution programs."""
 
-from collections.abc import Mapping
 from collections import deque
+from collections.abc import Mapping
 from heapq import heappop, heappush
 
 from flagmega.errors import IRVerificationError
@@ -113,7 +113,7 @@ def _critical_path_stream_indices(programs, verified_ancestors):
     """
     symbols = [p['symbol'] for p in programs]
     indices = {s: i for i, s in enumerate(symbols)}
-    parents = [tuple((indices[s] for s in p['depends_on'])) for p in programs]
+    parents = [tuple(indices[s] for s in p['depends_on']) for p in programs]
     ancestors = [{indices[s] for s in verified_ancestors[symbol]} for symbol in symbols]
     depth = []
     for ps in parents:
@@ -145,6 +145,20 @@ def _critical_path_stream_indices(programs, verified_ancestors):
             cost = (0 if critical else n + 1) + (0 if direct else 1)
             edge(left, n + right, cost)
     potential = [0] * len(graph)
+    _balance_critical_path_chains(graph, src, potential, sink)
+    left_match = {left: b - n for left in range(n) for b, cap, _, _ in graph[left] if n <= b < 2 * n and cap == 0}
+    right_match = set(left_match.values())
+    result = {}
+    for stream, root in enumerate(i for i in range(n) if i not in right_match):
+        i = root
+        while i is not None:
+            result[symbols[i]] = stream
+            i = left_match.get(i)
+    assert len(result) == n
+    return result
+
+
+def _balance_critical_path_chains(graph, src, potential, sink):
     while True:
         dist = [float('inf')] * len(graph)
         previous = [None] * len(graph)
@@ -174,13 +188,3 @@ def _critical_path_stream_indices(programs, verified_ancestors):
             e[1] -= 1
             graph[b][e[3]][1] += 1
             b = a
-    left_match = {left: b - n for left in range(n) for b, cap, _, _ in graph[left] if n <= b < 2 * n and cap == 0}
-    right_match = set(left_match.values())
-    result = {}
-    for stream, root in enumerate((i for i in range(n) if i not in right_match)):
-        i = root
-        while i is not None:
-            result[symbols[i]] = stream
-            i = left_match.get(i)
-    assert len(result) == n
-    return result

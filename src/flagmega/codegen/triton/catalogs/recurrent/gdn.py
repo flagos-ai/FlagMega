@@ -3,9 +3,8 @@
 """Masked owner-row state prefetch profiles for recurrent GDN."""
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir.block_formats import require_block_format_trait
 from flagmega.ir import DType, RefType, T, TensorType, TupleType, VectorType, logical_type, tensor_type
-
+from flagmega.ir.block_formats import require_block_format_trait
 
 SM90_DIRECT32 = TritonImplementation(
     "tir.gdn_recurrent.head_cta_sm90_direct32_v1", "gdn_recurrent", "whole_head_sm90_direct32",

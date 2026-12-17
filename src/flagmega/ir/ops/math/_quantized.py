@@ -3,8 +3,8 @@
 """Logical matrix width for native GGUF byte tensors."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.types import DType
 from flagmega.ir.model import tensor_type
+from flagmega.ir.types import DType
 
 BLOCK_BYTES = {"IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_K": 144, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34}
 

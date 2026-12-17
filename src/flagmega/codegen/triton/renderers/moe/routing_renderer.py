@@ -7,8 +7,8 @@ from flagmega.codegen.triton.layout.reduction_domain import local_reduction_doma
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node, NoneType, TupleType
-from flagmega.ir.ops.nn.moe.staged_routing import StagedRouting
 from flagmega.ir.ops.nn.moe.router_staged_topk import RouterStagedTopK
+from flagmega.ir.ops.nn.moe.staged_routing import StagedRouting
 
 
 def routing_call(raw):
@@ -49,7 +49,9 @@ def routing_call(raw):
             "activation": _pointer(value), "weight": _pointer(weight), "flags": _pointer(flags),
             "activation_offset": emit_local_scalar_offset(value["abi"], ("0", "_fm_router_cols")),
             "activation_row_offset": emit_local_scalar_offset(value["abi"], ("0", "_fm_router_lanes")),
-            "weight_offset": emit_local_scalar_offset(weight["abi"], ("_fm_router_rows[:, None]", "_fm_router_cols[None, :]")),
+            "weight_offset": emit_local_scalar_offset(
+                weight["abi"], ("_fm_router_rows[:, None]", "_fm_router_cols[None, :]")
+            ),
             "flags_offset": emit_local_scalar_offset(flags["abi"], ("_fm_offsets",)),
             "epoch_offset": emit_local_scalar_offset(flags["abi"], (f"_fm_router_pid * {tile_n}",)),
             "block_flags_offset": emit_local_scalar_offset(flags["abi"], ("_fm_router_rows",)),

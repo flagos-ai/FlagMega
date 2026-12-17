@@ -6,11 +6,11 @@ A plan names a registered, implementation-bound effect contract. Metadata may
 select a reviewed schedule but cannot supply its own effects or a safety flag.
 The finite proof covers every declared alternative and rejects counter wrap.
 """
-from collections.abc import Mapping
-from dataclasses import dataclass
 import hashlib
 import json
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError, IRVerificationError
 
@@ -286,7 +286,9 @@ def counter_effect_contract(name):
     try:
         return _CONTRACTS[name]
     except (KeyError, TypeError) as error:
-        raise IRVerificationError('Counter effect contract is not registered by an implementation extension.') from error
+        raise IRVerificationError(
+            "Counter effect contract is not registered by an implementation extension."
+        ) from error
 
 
 def _program_identity(programs):

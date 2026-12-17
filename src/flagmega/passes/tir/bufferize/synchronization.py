@@ -5,9 +5,71 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from flagmega.errors import IRVerificationError
 
+from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import BufferPlan
+from flagmega.ir.bufferization.access_analysis import (
+    _Access as _Access,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _block_axes as _block_axes,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _conflict_requirement as _conflict_requirement,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _conflicts as _conflicts,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _equivalent_split_byte_units as _equivalent_split_byte_units,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _expanded_output_effects as _expanded_output_effects,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _hazard_requirement as _hazard_requirement,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _infer_raw_axis_group as _infer_raw_axis_group,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _is_prefix_coarsening as _is_prefix_coarsening,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _merge_access_scope as _merge_access_scope,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _merge_effects as _merge_effects,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _mode_name as _mode_name,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _node_accesses as _node_accesses,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _partitions_may_alias as _partitions_may_alias,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _requires_device as _requires_device,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _resolve_access_partition as _resolve_access_partition,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _resolved_scope as _resolved_scope,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _same_fixed_axis_byte_extent as _same_fixed_axis_byte_extent,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    _split_assignments as _split_assignments,
+)
+from flagmega.ir.bufferization.access_analysis import (
+    transfer_source_dependencies as transfer_source_dependencies,
+)
+from flagmega.ir.bufferization.barrier_coverage import BarrierCoverage
+from flagmega.ir.bufferization.call_accesses import CallAccessResolver
 from flagmega.ir.bufferization.synchronization import (
     MemoryRange,
     MemorySynchronizationPlan,
@@ -19,30 +81,6 @@ from flagmega.ir.memory_effect import (
 from flagmega.ir.model import IRModule
 from flagmega.ir.region import is_region
 from flagmega.passes.tir.bufferize.graph import callee_first_functions, function_nodes
-from flagmega.ir.bufferization.barrier_coverage import BarrierCoverage
-from flagmega.ir.bufferization.call_accesses import CallAccessResolver
-from flagmega.ir.bufferization.access_analysis import (
-    _Access as _Access,
-    transfer_source_dependencies as transfer_source_dependencies,
-    _node_accesses as _node_accesses,
-    _expanded_output_effects as _expanded_output_effects,
-    _conflicts as _conflicts,
-    _conflict_requirement as _conflict_requirement,
-    _hazard_requirement as _hazard_requirement,
-    _requires_device as _requires_device,
-    _resolved_scope as _resolved_scope,
-    _resolve_access_partition as _resolve_access_partition,
-    _partitions_may_alias as _partitions_may_alias,
-    _infer_raw_axis_group as _infer_raw_axis_group,
-    _split_assignments as _split_assignments,
-    _is_prefix_coarsening as _is_prefix_coarsening,
-    _same_fixed_axis_byte_extent as _same_fixed_axis_byte_extent,
-    _equivalent_split_byte_units as _equivalent_split_byte_units,
-    _block_axes as _block_axes,
-    _merge_access_scope as _merge_access_scope,
-    _merge_effects as _merge_effects,
-    _mode_name as _mode_name,
-)
 
 
 @dataclass
@@ -122,127 +160,26 @@ def _plan_memory_synchronization(
             # anything the body calls: `decode_layer` is straight-line but
             # runs once per trip.
             for _, accesses in calls:
-                history.extend(
-                    _pending_access(access, device_ranges) for access in accesses
-                )
-        for node, current in calls:
-            call = plan.call_map.get(node.id)
-            if call is not None and node.op == "tir.call":
-                callee_entries = entries[call.callee]
-                # The full may-access tuple has already been instantiated
-                # by CallAccessResolver.accesses. Entry coverage follows that
-                # same validated order; do not repeat all frame/shape proofs
-                # for every invocation and every placement-cost query.
-                extras = call_accesses._loop_copy_accesses(function.name, node, call)
-                coverages = tuple(coverage for _, coverage in callee_entries) + tuple(
-                    BarrierCoverage() for _ in extras)
-                if len(coverages) != len(current):
-                    raise IRVerificationError("Callee entry coverage must preserve every instantiated may-access.")
-                incoming = tuple(zip(current, coverages, strict=True))
-            else:
-                # A possibly empty loop cannot promise an internal fence.
-                incoming = [(access, BarrierCoverage()) for access in current]
-            conflicts = [
-                (previous.access, access)
-                for previous in history
-                for access, coverage in incoming
-                if _conflicts(previous.access, access)
-                and (not semantic_dependencies_only or (
-                    plan.buffer_map[previous.access.buffer].mem_span.buffer.id
-                    == plan.buffer_map[access.buffer].mem_span.buffer.id))
-                and not previous.coverage.covers(_hazard_requirement(previous.access, access))
-                and not coverage.covers(_hazard_requirement(previous.access, access))
-            ]
-            if conflicts:
-                after = max(
-                    (previous.node for previous, _ in conflicts),
-                    key=node_ordinals.__getitem__,
-                )
-                ranges = []
-                hazards = set()
-                seen = set()
-                for previous, access in conflicts:
-                    hazards.add(f"{previous.mode.upper()}->{access.mode.upper()}")
-                    start = max(previous.offset, access.offset)
-                    end = min(previous.offset + previous.nbytes, access.offset + access.nbytes)
-                    key = (access.storage, access.physical_id, start, end - start, access.mode)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    ranges.append(MemoryRange(*key))
-                scope, axis_group_axes = _conflict_requirement(conflicts)
-                if reuse_preferences is not None and not axis_group_axes and scope in {
-                    "grid",
-                    "device",
-                }:
-                    from .reuse_preferences import record_reuse_preferences
-
-                    record_reuse_preferences(plan, function.name, conflicts, reuse_preferences)
-                events.append(SynchronizationEvent(
-                    function.name,
-                    after,
-                    node.id,
-                    scope,
-                    tuple(sorted(hazards)),
-                    tuple(ranges),
-                    axis_group_axes,
-                ))
-                placement = next((
-                    requirement[2]
-                    for previous, access in conflicts
-                    if (requirement := _hazard_requirement(previous, access))[0] == "grid"
-                ), None)
-                requirement = (scope, axis_group_axes, placement)
-                for pending in (*history, *exit_accesses):
-                    pending.coverage.apply(requirement, pending.access.distributed_type)
-                _record_universal_completion(completion, requirement)
-                _record_universal_completion(incoming_completion, requirement)
-                # Coverage must also suffice for future owner relations. A
-                # local writer can feed a later peer read after an intervening
-                # chip barrier; that barrier has not published its bytes to
-                # the peer. Keep accesses to device-visible ranges until a
-                # device rendezvous, including accesses that are local here.
-                history = _prune_covered(history)
-            # These are barriers between function entry and each access,
-            # not barriers after a previous access in this same function.
-            # Keep the two directions separate, especially after a newer
-            # local write that must still be published to a later peer.
-            if function.name in entry_functions:
-                entry_accesses.extend((access, BarrierCoverage(
-                    block_synchronized=(incoming_completion.full_chip_synchronized or coverage.full_chip_synchronized),
-                    full_chip_synchronized=(incoming_completion.full_chip_synchronized or coverage.full_chip_synchronized),
-                    device_synchronized=(incoming_completion.device_synchronized or coverage.device_synchronized),
-                )) for access, coverage in incoming)
-            if call is None:
-                pending = tuple(_pending_access(access, device_ranges) for access in current)
-            else:
-                callee_exit = exits[call.callee]
-                requirement = _universal_requirement(callee_exit.completion)
-                if requirement is not None:
-                    for previous in (*history, *exit_accesses):
-                        previous.coverage.apply(requirement, previous.access.distributed_type)
-                    _record_universal_completion(completion, requirement)
-                    if node.op == "tir.call":
-                        _record_universal_completion(incoming_completion, requirement)
-                    history = _prune_covered(history)
-                translated = call_accesses.instantiate(
-                    function.name, node, tuple(value.access for value in callee_exit.accesses))
-                pending = []
-                for access, previous in zip(translated, callee_exit.accesses, strict=True):
-                    value = _pending_access(access, device_ranges)
-                    # Full-chip/device rendezvous cover the whole launched
-                    # grid. Block and axis-group coverage needs an additional
-                    # formal/actual owner proof, so do not export it yet.
-                    value.coverage = BarrierCoverage(
-                        block_synchronized=previous.coverage.full_chip_synchronized,
-                        full_chip_synchronized=previous.coverage.full_chip_synchronized,
-                        device_synchronized=previous.coverage.device_synchronized,
-                    )
-                    pending.append(value)
-                pending.extend(_pending_access(access, device_ranges) for access in
-                               call_accesses._loop_copy_accesses(function.name, node, call))
-            history.extend(pending)
-            exit_accesses.extend(pending)
+                history.extend(_pending_access(access, device_ranges) for access in accesses)
+        _plan_function_memory_accesses(
+            calls,
+            plan,
+            entries,
+            call_accesses,
+            function,
+            semantic_dependencies_only,
+            node_ordinals,
+            reuse_preferences,
+            events,
+            exit_accesses,
+            completion,
+            incoming_completion,
+            entry_functions,
+            entry_accesses,
+            device_ranges,
+            exits,
+            history,
+        )
         if function.name in entry_functions:
             # Validate the coverage/effect ordering once per callee, before
             # any caller reuses it. Keep the complete effects in the resolver.
@@ -253,6 +190,157 @@ def _plan_memory_synchronization(
             value for value in exit_accesses if not value.coverage.device_synchronized), completion)
     return MemorySynchronizationPlan(tuple(
         event for function in module.functions for event in events_by_function[function.name]))
+
+
+def _plan_function_memory_accesses(
+    calls,
+    plan,
+    entries,
+    call_accesses,
+    function,
+    semantic_dependencies_only,
+    node_ordinals,
+    reuse_preferences,
+    events,
+    exit_accesses,
+    completion,
+    incoming_completion,
+    entry_functions,
+    entry_accesses,
+    device_ranges,
+    exits,
+    history,
+):
+    for node, current in calls:
+        call = plan.call_map.get(node.id)
+        if call is not None and node.op == "tir.call":
+            callee_entries = entries[call.callee]
+            # The full may-access tuple has already been instantiated
+            # by CallAccessResolver.accesses. Entry coverage follows that
+            # same validated order; do not repeat all frame/shape proofs
+            # for every invocation and every placement-cost query.
+            extras = call_accesses._loop_copy_accesses(function.name, node, call)
+            coverages = tuple(coverage for _, coverage in callee_entries) + tuple(
+                BarrierCoverage() for _ in extras)
+            if len(coverages) != len(current):
+                raise IRVerificationError("Callee entry coverage must preserve every instantiated may-access.")
+            incoming = tuple(zip(current, coverages, strict=True))
+        else:
+            # A possibly empty loop cannot promise an internal fence.
+            incoming = [(access, BarrierCoverage()) for access in current]
+        conflicts = [
+            (previous.access, access)
+            for previous in history
+            for access, coverage in incoming
+            if _conflicts(previous.access, access)
+            and (not semantic_dependencies_only or (
+                plan.buffer_map[previous.access.buffer].mem_span.buffer.id
+                == plan.buffer_map[access.buffer].mem_span.buffer.id))
+            and not previous.coverage.covers(_hazard_requirement(previous.access, access))
+            and not coverage.covers(_hazard_requirement(previous.access, access))
+        ]
+        if conflicts:
+            after = max(
+                (previous.node for previous, _ in conflicts),
+                key=node_ordinals.__getitem__,
+            )
+            ranges = []
+            hazards = set()
+            seen = set()
+            for previous, access in conflicts:
+                hazards.add(f"{previous.mode.upper()}->{access.mode.upper()}")
+                start = max(previous.offset, access.offset)
+                end = min(previous.offset + previous.nbytes, access.offset + access.nbytes)
+                key = (access.storage, access.physical_id, start, end - start, access.mode)
+                if key in seen:
+                    continue
+                seen.add(key)
+                ranges.append(MemoryRange(*key))
+            scope, axis_group_axes = _conflict_requirement(conflicts)
+            if reuse_preferences is not None and not axis_group_axes and scope in {
+                "grid",
+                "device",
+            }:
+                from .reuse_preferences import record_reuse_preferences
+
+                record_reuse_preferences(plan, function.name, conflicts, reuse_preferences)
+            events.append(SynchronizationEvent(
+                function.name,
+                after,
+                node.id,
+                scope,
+                tuple(sorted(hazards)),
+                tuple(ranges),
+                axis_group_axes,
+            ))
+            placement = next((
+                requirement[2]
+                for previous, access in conflicts
+                if (requirement := _hazard_requirement(previous, access))[0] == "grid"
+            ), None)
+            requirement = (scope, axis_group_axes, placement)
+            for pending in (*history, *exit_accesses):
+                pending.coverage.apply(requirement, pending.access.distributed_type)
+            _record_universal_completion(completion, requirement)
+            _record_universal_completion(incoming_completion, requirement)
+            # Coverage must also suffice for future owner relations. A
+            # local writer can feed a later peer read after an intervening
+            # chip barrier; that barrier has not published its bytes to
+            # the peer. Keep accesses to device-visible ranges until a
+            # device rendezvous, including accesses that are local here.
+            history = _prune_covered(history)
+        # These are barriers between function entry and each access,
+        # not barriers after a previous access in this same function.
+        # Keep the two directions separate, especially after a newer
+        # local write that must still be published to a later peer.
+        if function.name in entry_functions:
+            entry_accesses.extend(
+                (
+                    access,
+                    BarrierCoverage(
+                        block_synchronized=(
+                            incoming_completion.full_chip_synchronized or coverage.full_chip_synchronized
+                        ),
+                        full_chip_synchronized=(
+                            incoming_completion.full_chip_synchronized or coverage.full_chip_synchronized
+                        ),
+                        device_synchronized=(
+                            incoming_completion.device_synchronized or coverage.device_synchronized
+                        ),
+                    ),
+                )
+                for access, coverage in incoming
+            )
+        if call is None:
+            pending = tuple(_pending_access(access, device_ranges) for access in current)
+        else:
+            callee_exit = exits[call.callee]
+            requirement = _universal_requirement(callee_exit.completion)
+            if requirement is not None:
+                for previous in (*history, *exit_accesses):
+                    previous.coverage.apply(requirement, previous.access.distributed_type)
+                _record_universal_completion(completion, requirement)
+                if node.op == "tir.call":
+                    _record_universal_completion(incoming_completion, requirement)
+                history = _prune_covered(history)
+            translated = call_accesses.instantiate(
+                function.name, node, tuple(value.access for value in callee_exit.accesses))
+            pending = []
+            for access, previous in zip(translated, callee_exit.accesses, strict=True):
+                value = _pending_access(access, device_ranges)
+                # Full-chip/device rendezvous cover the whole launched
+                # grid. Block and axis-group coverage needs an additional
+                # formal/actual owner proof, so do not export it yet.
+                value.coverage = BarrierCoverage(
+                    block_synchronized=previous.coverage.full_chip_synchronized,
+                    full_chip_synchronized=previous.coverage.full_chip_synchronized,
+                    device_synchronized=previous.coverage.device_synchronized,
+                )
+                pending.append(value)
+            pending.extend(_pending_access(access, device_ranges) for access in
+                           call_accesses._loop_copy_accesses(function.name, node, call))
+        history.extend(pending)
+        exit_accesses.extend(pending)
 
 
 def _universal_requirement(coverage):

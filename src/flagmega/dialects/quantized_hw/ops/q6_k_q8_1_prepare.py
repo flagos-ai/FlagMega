@@ -3,10 +3,10 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.math._q8_prepare import q8_prepare_cost, q8_prepare_inputs, q8_prepare_output
 from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import DType, Effect, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.ops.math._q8_prepare import q8_prepare_cost, q8_prepare_inputs, q8_prepare_output
 from flagmega.ir.type_pattern import has_rank, is_tensor
 
 

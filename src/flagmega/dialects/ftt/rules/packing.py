@@ -26,7 +26,8 @@ from flagmega.ir import (
 )
 from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.ops.tensors._k_major import (
-    k_major_layout_name, )
+    k_major_layout_name,
+)
 from flagmega.ir.tir.transfer_pipeline_validation import transfer_dtype_mismatch
 from flagmega.passes.functions import (
     absorb_bank_parameter_transforms,
@@ -102,41 +103,9 @@ class FttPackingPolicy:
             for input_id in consumer.inputs:
                 users.setdefault(input_id, []).append(consumer)
 
-        def feeds_norm(node: Node) -> bool:
-            # A projection feeding a residual add + RMS-norm epilogue keeps its
-            # packed layout: it either fuses into the packed matmul_norm_stats
-            # microkernel or stays a packed gemv whose residual add is loop
-            # carried to a later norm (that add may be a function output with no
-            # in-function consumer, so treat a residual math.add as norm-bound).
-            # A logical (tensor-core) layout cannot satisfy that partial. Walk a
-            # few hops through boxing/reshard adapters; lm_head feeds a cast (no
-            # residual add) and still flips to the WMMA path.
-            frontier = [node.id]
-            for _ in range(4):
-                nxt: list[str] = []
-                for value_id in frontier:
-                    for consumer in users.get(value_id, ()):
-                        if ("norm" in consumer.op or consumer.op in {"math.add", "math.vectorized_binary"}):
-                            return True
-                        nxt.append(consumer.id)
-                frontier = nxt
-            return False
+        feeds_norm = _norm_consumer_predicate(users)
 
-        def matmul_default(node: Node, packed_layout: str) -> str:
-            # M==1 is gemv (packed k-major floods CUs via split-K); M>1 is GEMM,
-            # where a logical layout exposes a tensor-core tl.dot kernel. Only
-            # prefer logical when the target can do WMMA and the matmul does not
-            # feed a norm-stats fused epilogue (which needs the packed layout).
-            if module.metadata.get("single_gpu_ordinary_decode") and node.metadata.get("kernel_program_kind") == "ordinary":
-                return "packing.logical"
-            if node.attrs.get("reduction_order", "relaxed") != "relaxed":
-                return packed_layout
-            if not prefer_logical_matmul:
-                return packed_layout
-            rows = _matmul_leading_rows(node, module)
-            if rows is None or rows <= 1 or (rows < 16 and feeds_norm(node)):
-                return packed_layout
-            return "packing.logical"
+        matmul_default = _packed_matmul_default_selector(module, prefer_logical_matmul, feeds_norm)
 
         existing = {point.id for point in module.selection_points}
         points: list[SelectionPoint] = []
@@ -186,8 +155,11 @@ class FttPackingPolicy:
                 continue
             if node.op == "nn.qkv_parallel_linear":
                 parameters = self._qkv_k_major_parameters(node, module)
-                if (parameters is None or not self._can_pack_qkv(node, module, parameters, constant_values)
-                        or not _supports_packed_projection(node, module, target, parameters["layout"], constant_values)):
+                if (
+                    parameters is None
+                    or not self._can_pack_qkv(node, module, parameters, constant_values)
+                    or not _supports_packed_projection(node, module, target, parameters["layout"], constant_values)
+                ):
                     continue
                 layout = str(parameters["layout"])
                 points.append(
@@ -511,7 +483,7 @@ class FttPackingPolicy:
             return helper
 
         packed_weights: list[Node] = []
-        for role, input_id in zip(("q", "k", "v"), node.inputs[1:4]):
+        for role, input_id in zip(("q", "k", "v"), node.inputs[1:4], strict=True):
             weight = module.node_map[input_id]
             packed_from = _parameter_transform_source(weight, module)
             prefix = f"{node.id}.{role}_weight_pack"
@@ -554,7 +526,7 @@ class FttPackingPolicy:
                 ))
 
         packed_biases: list[Node] = []
-        for role, input_id in zip(("q", "k", "v"), node.inputs[4:7]):
+        for role, input_id in zip(("q", "k", "v"), node.inputs[4:7], strict=True):
             bias = module.node_map[input_id]
             if isinstance(bias.type, TensorType):
                 bias = append(
@@ -993,6 +965,51 @@ class FttPackingPolicy:
         }
 
 
+def _norm_consumer_predicate(users):
+    def feeds_norm(node: Node) -> bool:
+        # A projection feeding a residual add + RMS-norm epilogue keeps its
+        # packed layout: it either fuses into the packed matmul_norm_stats
+        # microkernel or stays a packed gemv whose residual add is loop
+        # carried to a later norm (that add may be a function output with no
+        # in-function consumer, so treat a residual math.add as norm-bound).
+        # A logical (tensor-core) layout cannot satisfy that partial. Walk a
+        # few hops through boxing/reshard adapters; lm_head feeds a cast (no
+        # residual add) and still flips to the WMMA path.
+        frontier = [node.id]
+        for _ in range(4):
+            nxt: list[str] = []
+            for value_id in frontier:
+                for consumer in users.get(value_id, ()):
+                    if ("norm" in consumer.op or consumer.op in {"math.add", "math.vectorized_binary"}):
+                        return True
+                    nxt.append(consumer.id)
+            frontier = nxt
+        return False
+    return feeds_norm
+
+
+def _packed_matmul_default_selector(module, prefer_logical_matmul, feeds_norm):
+    def matmul_default(node: Node, packed_layout: str) -> str:
+        # M==1 is gemv (packed k-major floods CUs via split-K); M>1 is GEMM,
+        # where a logical layout exposes a tensor-core tl.dot kernel. Only
+        # prefer logical when the target can do WMMA and the matmul does not
+        # feed a norm-stats fused epilogue (which needs the packed layout).
+        if (
+            module.metadata.get("single_gpu_ordinary_decode")
+            and node.metadata.get("kernel_program_kind") == "ordinary"
+        ):
+            return "packing.logical"
+        if node.attrs.get("reduction_order", "relaxed") != "relaxed":
+            return packed_layout
+        if not prefer_logical_matmul:
+            return packed_layout
+        rows = _matmul_leading_rows(node, module)
+        if rows is None or rows <= 1 or (rows < 16 and feeds_norm(node)):
+            return packed_layout
+        return "packing.logical"
+    return matmul_default
+
+
 def _supports_packed_projection(node, module, target, layout, constant_values):
     if effective_execution_mesh(module, node) == ExecutionMesh.dynamic():
         return False
@@ -1023,7 +1040,7 @@ def _supports_packed_projection(node, module, target, layout, constant_values):
             getattr(value.dtype, "elem_type", value.dtype) == DType.FLOAT16
             and (origin := _parameter_transform_origin(module.node_map[name], module)).op == "builtin.var"
             and origin.id not in constant_values()
-            for name, value in zip(node.inputs[1:], weights)):
+            for name, value in zip(node.inputs[1:1 + len(weights)], weights, strict=True)):
         return False
     return any(
         target.capability.supports(impl.requires)
@@ -1072,7 +1089,9 @@ def _decompose_logical_qkv(node, module):
             projected = make_node("math.add", f"{prefix}.biased", (projected, bias), {}, node.metadata)
             helpers.append(projected)
         if projected.type.dtype != result.dtype:
-            projected = make_node("tensors.cast", f"{prefix}.cast", (projected,), {"dtype": result.dtype}, node.metadata)
+            projected = make_node(
+                "tensors.cast", f"{prefix}.cast", (projected,), {"dtype": result.dtype}, node.metadata
+            )
             helpers.append(projected)
         outputs.append(projected)
     return RewriteResult(make_node("builtin.tuple", node.id, outputs, {}, node.metadata), tuple(helpers))

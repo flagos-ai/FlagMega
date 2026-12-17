@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.diagnostics import DumpFlags, DumpScope
 from flagmega.diagnostics.paths import encode_file_component

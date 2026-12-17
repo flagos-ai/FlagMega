@@ -3,19 +3,21 @@
 """Triton JIT preparation, launch and resource admission."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+
 from flagmega.errors import ArtifactError
-from flagmega.runtime.prepared import PreparedKernel, _BASE_PREPARED_LAUNCH, prepare_jit_kernel
+from flagmega.runtime.call_graph_runtime import (
+    BaseCallGraphRuntime,
+)
+from flagmega.runtime.function_offsets import verify_function_offset_source
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import BaseDeviceHal
 from flagmega.runtime.kernel_programs import verified_kernel_programs
-from flagmega.runtime.function_offsets import verify_function_offset_source
+from flagmega.runtime.prepared import _BASE_PREPARED_LAUNCH, PreparedKernel, prepare_jit_kernel
 from flagmega.runtime.tensor_abi import (
     _device_core_count,
     _torch,
-)
-from flagmega.runtime.call_graph_runtime import (
-    BaseCallGraphRuntime,
 )
 
 

@@ -8,24 +8,23 @@ from flagmega.abi.shared_pipeline import bound_transfer_pipeline_to_shared_memor
 
 
 def sm120_catalog(base, capability):
-    from flagmega.codegen.triton.renderers.moe.routed import implementations
-    from flagmega.codegen.triton.candidates.moe.fp32_router_logits import SM120_IMPLEMENTATION
-    from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
-
-    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import implementations as iq4_q8, variant
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import supports_projection_shape
-    from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import IMPLEMENTATIONS as GDN_FUSED_Q8
     from flagmega.codegen.triton.candidates.attention.gqa_decode_attn import (
-        SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
+        SM120_GQA_DECODE_IMPLEMENTATION,
+        SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
     )
+    from flagmega.codegen.triton.candidates.moe.fp32_router_logits import SM120_IMPLEMENTATION
     from flagmega.codegen.triton.candidates.norm.norm_q8_sm120 import IMPLEMENTATIONS as NORM_Q8
-    from flagmega.codegen.triton.renderers.sampling.greedy_sample_sm120 import IMPLEMENTATION as GREEDY_SAMPLE
+    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import implementations as iq4_q8
+    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
+    from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import IMPLEMENTATIONS as GDN_FUSED_Q8
+    from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
     from flagmega.codegen.triton.catalogs.recurrent.gdn import gdn_sm120_implementations
-
-    from flagmega.codegen.triton.implementation import TritonImplementation
     from flagmega.codegen.triton.families.sm120_projection import implementations as projections
-
     from flagmega.codegen.triton.families.static_tensor import sm120_implementations
+    from flagmega.codegen.triton.implementation import TritonImplementation
+    from flagmega.codegen.triton.renderers.moe.routed import implementations
+    from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row_renderer import supports_projection_shape
+    from flagmega.codegen.triton.renderers.sampling.greedy_sample_sm120 import IMPLEMENTATION as GREEDY_SAMPLE
 
     image = sm120_implementations()
     bounded = tuple(bound_transfer_pipeline_to_shared_memory(value, capability)

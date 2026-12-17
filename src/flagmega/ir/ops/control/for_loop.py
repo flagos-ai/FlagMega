@@ -105,7 +105,9 @@ class ForLoop(OpDefinition):
         expected = tuple(module.node_map[value].type for value in region.parameters)
         actual = (TensorType(DType.INT64, ()), *(value.type for value in inputs[3:]))
         if actual != expected or cls.infer_type(inputs, node.attrs) != node.type:
-            raise IRVerificationError("For capture/iter argument types differ from the body signature.", node_id=node.id)
+            raise IRVerificationError(
+                "For capture/iter argument types differ from the body signature.", node_id=node.id
+            )
         if node.effect != region_effect(module, region):
             raise IRVerificationError("For effect differs from its body Region.", node_id=node.id)
 

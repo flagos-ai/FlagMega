@@ -20,7 +20,6 @@ __all__ = [
     "Div",
     "Exp", "Sigmoid",
     "ReduceSum",
-    "Q6KQ8_1Prepare",
     "Add",
     "BlockScaledMatMul",
     "MatMul",
@@ -32,8 +31,3 @@ __all__ = [
     "VectorizedMatMul",
     "VectorizedUnary",
 ]
-
-def __getattr__(name):
-    from flagmega._module_relocations import relocated_package_attribute
-
-    return relocated_package_attribute(__name__, name)

@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Semantic TIR kernel call definition and its local behaviors."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
-from flagmega.ir.model import Effect, IRModule, IRType, Node, PURE
-from flagmega.ir.type_pattern import is_ir_type
+from flagmega.ir.model import PURE, Effect, IRModule, IRType, Node
 from flagmega.ir.ops.core import (
     NodeRef,
     OpCost,
@@ -16,6 +15,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     variadic_input_parameter,
 )
+from flagmega.ir.type_pattern import is_ir_type
 
 
 @op_definition("tir.kernel", namespace="tir", functional_name="kernel", display_name="T.Kernel")

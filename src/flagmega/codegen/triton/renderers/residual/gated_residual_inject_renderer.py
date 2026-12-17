@@ -37,9 +37,16 @@ def gated_residual_inject_call(raw):
         stream_count = full // d
         return {
             **dict(zip((*names, "result"), map(_pointer, (*inputs, result)), strict=True)),
-            "down_weight": _pointer(weight), "tasks": tasks, "chunk": extent,
-            "k": k, "d": d, "hidden": hidden, "stream_count": stream_count,
-            "stream_tile": _next_power_of_two(stream_count) if (fp16_codes or compact_wave) and stream_count <= 8 else None,
+            "down_weight": _pointer(weight),
+            "tasks": tasks,
+            "chunk": extent,
+            "k": k,
+            "d": d,
+            "hidden": hidden,
+            "stream_count": stream_count,
+            "stream_tile": _next_power_of_two(stream_count)
+            if (fp16_codes or compact_wave) and stream_count <= 8
+            else None,
             "compact_wave": compact_wave,
             "tile_n": tile_n if tiled else min(64, _next_power_of_two(extent)),
             "tiled": tiled, "fp16_codes": fp16_codes, "block_k": min(hidden & -hidden, block_k_limit),

@@ -7,11 +7,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from numbers import Real
 
+from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import get_definition
-
-from flagmega.codegen.triton.microkernels.core import TIRMicroKernelContext, TIRMicroKernelProposal
-
 
 _FAMILY_BY_OP = {
     "nn.rotary_embedding": "rotary_embedding",

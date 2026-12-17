@@ -8,15 +8,16 @@ A credit means that the prefetch was issued; it does not promise L2 residency.
 """
 from dataclasses import replace
 
-from . import iq4_q8_pipeline_renderer as prior
-from . import iq4_q8_renderer as accepted
-from flagmega.errors import CodegenError
+from flagmega.abi.iq4_q8_launch_recipes import PersistentRowLaunchRecipe
 from flagmega.abi.residency_contracts import (
     MULTIROW_ABI as MULTIROW_ABI,
 )
+from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
-from flagmega.ir.launch_recipe import PersistentRowLaunchRecipe
 from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
+
+from . import iq4_q8_pipeline_renderer as prior
+from . import iq4_q8_renderer as accepted
 
 VARIANT = 'r006_glu_persistent_v1'
 SCHEMA = 'flagmega.iq4-q8-persistent-transfer/r006-v1'

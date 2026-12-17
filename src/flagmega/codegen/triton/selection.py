@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from flagmega.codegen.triton.implementation import implementation_catalog_for
+from flagmega.abi.distribution import requires_distributed_grid
 from flagmega.codegen.triton.candidates import (
     TritonCandidateContext,
     TritonCandidateProposal,
@@ -14,14 +14,14 @@ from flagmega.codegen.triton.candidates import (
     default_triton_candidate_registry,
 )
 from flagmega.codegen.triton.cost_model import choose_best_launch_geometry, shared_memory_legal_candidates
-from flagmega.abi.distribution import requires_distributed_grid
-from flagmega.ir import Candidate, IRModule, LaunchGeometry, SelectionPoint
+from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.errors import CodegenError
-from flagmega.ir.ops._compute_profile import compute_profile_supports_target
+from flagmega.ir import Candidate, IRModule, LaunchGeometry, SelectionPoint
+from flagmega.ir.graph_walk import reusable_function_node_ids
 from flagmega.ir.norm_consumer import find_norm_consumer_matches
+from flagmega.ir.ops._compute_profile import compute_profile_supports_target
 from flagmega.ir.projection_logits_argmax import find_projection_logits_argmax_matches
 from flagmega.ir.projection_residual_norm import find_projection_residual_norm_matches
-from flagmega.ir.graph_walk import reusable_function_node_ids
 
 WorkspaceAnnotator = Callable[..., tuple[Candidate, ...]]
 

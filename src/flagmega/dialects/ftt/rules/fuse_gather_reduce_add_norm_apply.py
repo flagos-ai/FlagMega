@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.rules.core import RewriteResult, RewriteRule, RewriteEffectPolicy
-from flagmega.errors import IRSchemaError
-from flagmega.ir import DistributedType, IRModule, Node, ReduceOp, TupleType
-from flagmega.pattern_match import F, is_alt, wildcard
-from flagmega.ir.ops.builtin.get_item import GetItem
 from flagmega.dialects.ftt.ops.gather_reduce_add_norm_apply import GatherReduceAddNormApply
 from flagmega.dialects.ftt.rules.fuse_gather_reduce_norm_apply import _is_zero_splat
+from flagmega.errors import IRSchemaError
+from flagmega.ir import DistributedType, IRModule, Node, ReduceOp, TupleType
+from flagmega.ir.ops.builtin.get_item import GetItem
+from flagmega.pattern_match import F, is_alt, wildcard
+from flagmega.rules.core import RewriteEffectPolicy, RewriteResult, RewriteRule
 
 
 def fuse_gather_reduce_add_norm_apply_rule() -> RewriteRule:

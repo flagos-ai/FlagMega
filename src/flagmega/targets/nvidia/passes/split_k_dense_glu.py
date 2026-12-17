@@ -4,7 +4,7 @@
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir import DistributedType, Node, TupleType, get_definition, tensor_type, verify_module, ExecutionMesh
+from flagmega.ir import DistributedType, ExecutionMesh, Node, TupleType, get_definition, tensor_type, verify_module
 from flagmega.ir.distributed_inference import broadcast_ir_type
 
 SplitKDenseGluProjection = get_definition("ftt.split_k_dense_glu_projection")
@@ -66,10 +66,15 @@ def rewrite_split_k_dense_glu(module, *, node_id='decode_layer_mlp_gate_up'):
     if module.execution_functions or module.metadata.get('buffer_plan'):
         raise IRSchemaError('Split GU rewrite requires a preallocation graph checkpoint.')
     old = module.node_map[node_id]
-    if (old.op != 'nn.packed_dense_matmul_glu' or old.attrs.get('packed_layout') != 'k_major_n8_k16'
-            or old.attrs.get('round_activation', True) or old.attrs.get('gate_clamp_max') is not None
-            or old.attrs.get('up_clamp') is not None or any(isinstance(module.node_map[i].type, DistributedType) for i in old.inputs)):
-        raise IRSchemaError('Split GU rewrite requires the original packed scalar BF16 boundary before distribution.')
+    if (
+        old.op != "nn.packed_dense_matmul_glu"
+        or old.attrs.get("packed_layout") != "k_major_n8_k16"
+        or old.attrs.get("round_activation", True)
+        or old.attrs.get("gate_clamp_max") is not None
+        or old.attrs.get("up_clamp") is not None
+        or any(isinstance(module.node_map[i].type, DistributedType) for i in old.inputs)
+    ):
+        raise IRSchemaError("Split GU rewrite requires the original packed scalar BF16 boundary before distribution.")
     gate_id, up_id = old.inputs[1:]
     function = next((f for f in module.functions if gate_id in f.parameters and up_id in f.parameters), None)
     if function is None:
@@ -103,10 +108,18 @@ def rewrite_split_k_dense_glu(module, *, node_id='decode_layer_mlp_gate_up'):
                     or root.type != tensor_type('bfloat16', (6144, 2048))):
                 raise IRSchemaError('Split GU paired weight lacks original immutable logical checkpoint provenance.')
             logical.append(root.id)
-        joined = make(call.id + '.gu_weight_join', 'tensors.concat', logical, {'axis': 0})
-        weight = make(call.id + '.gu_weight_rowmajor', 'tensors.permute', (joined.id,), {'axes': (1, 0)},
-                      {'rdata_group': {'name': 'qwen3.layer.mlp.paired_gu.weight', 'index': index, 'count': len(callers)},
-                       'readonly_checkpoint_roots': tuple(logical), 'introduced_by': 'SplitKDenseGlu'})
+        joined = make(call.id + ".gu_weight_join", "tensors.concat", logical, {"axis": 0})
+        weight = make(
+            call.id + ".gu_weight_rowmajor",
+            "tensors.permute",
+            (joined.id,),
+            {"axes": (1, 0)},
+            {
+                "rdata_group": {"name": "qwen3.layer.mlp.paired_gu.weight", "index": index, "count": len(callers)},
+                "readonly_checkpoint_roots": tuple(logical),
+                "introduced_by": "SplitKDenseGlu",
+            },
+        )
         inputs = tuple(weight.id if i == gi else v for i, v in enumerate(call.inputs) if i != ui)
         metadata = {k: v for k, v in call.metadata.items() if k not in ('lifted_parameter_transforms',)}
         replacements[call.id] = replace(call, inputs=inputs, metadata=metadata)
@@ -115,9 +128,20 @@ def rewrite_split_k_dense_glu(module, *, node_id='decode_layer_mlp_gate_up'):
             'kernel_program_kind': 'ordinary', 'kernel_num_warps': 8, 'kernel_maxnreg': 64,
             'introduced_by': 'SplitKDenseGlu'})
     prepared = SplitKDenseGluEpilogue.prepare((partial,), {})
-    replacement = replace(old, op=SplitKDenseGluEpilogue.op_name, inputs=(partial.id,), attrs=prepared.attrs,
-        type=prepared.result_type, effect=prepared.effect, metadata={'execution_mesh': ExecutionMesh.fixed((24,)).to_data(),
-            'kernel_program_kind': 'ordinary', 'kernel_num_warps': 8, 'introduced_by': 'SplitKDenseGlu'})
+    replacement = replace(
+        old,
+        op=SplitKDenseGluEpilogue.op_name,
+        inputs=(partial.id,),
+        attrs=prepared.attrs,
+        type=prepared.result_type,
+        effect=prepared.effect,
+        metadata={
+            "execution_mesh": ExecutionMesh.fixed((24,)).to_data(),
+            "kernel_program_kind": "ordinary",
+            "kernel_num_warps": 8,
+            "introduced_by": "SplitKDenseGlu",
+        },
+    )
     replacements[node_id] = replacement
     # Place definitions before their consumers without inventing a new
     # allocation or source mutation. The normal function graph owns order.
@@ -137,11 +161,14 @@ def rewrite_split_k_dense_glu(module, *, node_id='decode_layer_mlp_gate_up'):
     updated = replace(function, parameters=parameters, attrs={k: v for k, v in function.attrs.items()
         if k not in ('function_boundary_layout', 'post_auto_distributed_boundary_layout')})
     removed_points = {p.id for p in module.selection_points if p.owner == node_id}
-    result = replace(module, nodes=tuple(rewritten), functions=tuple(updated if f.name == function.name else f for f in module.functions),
+    result = replace(
+        module,
+        nodes=tuple(rewritten),
+        functions=tuple(updated if f.name == function.name else f for f in module.functions),
         selection_points=tuple(p for p in module.selection_points if p.id not in removed_points),
         selections=tuple(s for s in module.selections if s.point_id not in removed_points))
-    from flagmega.passes.functions.remove_unused import remove_unused_functions
     from flagmega.passes.constants import freeze_constant_islands
+    from flagmega.passes.functions.remove_unused import remove_unused_functions
     result = verify_module(freeze_constant_islands(remove_unused_functions(result)))
     # Each ordinary GU program publishes a real function result. Keep the
     # retained cooperative work in complete reusable stages, so allocation

@@ -8,7 +8,7 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.ir.ops.distributed.boxing import chip_local_bytes
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
 from flagmega.passes.auto_distributed import DistributedCandidateContext, DistributedCandidateProviderRegistry
 from flagmega.passes.auto_distributed.policy import FttDistributionPolicy
 from flagmega.targets.pyftt_split import PyFttDistributedSplitCandidateProvider

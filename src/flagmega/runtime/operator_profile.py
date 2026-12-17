@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Eager diagnostic lifetime and durable acknowledgement; no CUDA import."""
 from __future__ import annotations
+
 import copy
 import hashlib
 import json
-from pathlib import Path
 import struct
 import threading
+from pathlib import Path
 
 U64_MAX=(1<<64)-1
 def digest(value):
@@ -73,6 +74,12 @@ def _validate_v2_contract(contract, *, grid=None, block_threads=None):
         rows = contract.get(name)
         if not isinstance(rows, list) or digest(rows) != contract.get(name + '_sha256'):
             raise ValueError('Diagnostic inventory missing or its digest differs.')
+    _validate_profile_inventory(contract, events, ctas)
+    if contract.get('extra_CTA_barriers_per_CTA_per_token') != 2 * len(contract['invocation_manifest']):
+        raise ValueError('Diagnostic instrumentation barrier census differs.')
+
+
+def _validate_profile_inventory(contract, events, ctas):
     sites = contract['site_inventory']
     sync_sites = contract['sync_site_inventory']
     site_map = {}
@@ -106,8 +113,6 @@ def _validate_v2_contract(contract, *, grid=None, block_threads=None):
             counts[identifier] += 1
     if len(indices) != events or any(counts[name] != site_map[name][1] for name in counts):
         raise ValueError('Diagnostic event coverage/multiplicity differs from its static census.')
-    if contract.get('extra_CTA_barriers_per_CTA_per_token') != 2 * len(contract['invocation_manifest']):
-        raise ValueError('Diagnostic instrumentation barrier census differs.')
 
 
 class ProfileSession:
@@ -115,22 +120,27 @@ class ProfileSession:
         self.version = 2 if contract.get('profile_mode') == 'cta-globaltimer-v2' else 1
         if self.version == 2:
             _validate_v2_contract(contract, grid=grid, block_threads=block_threads)
-        elif (contract.get('profile_mode')!='cta-globaltimer-v1' or contract.get('launch_abi')!='flagmega_launch_profile/v1'
-                or contract.get('extra_trace_shape_u64')!=[1978,96,4] or contract.get('trace_nbytes')!=6076416):
-            raise ValueError('Invalid diagnostic trace ABI.')
-        self.contract=copy.deepcopy(contract)
-        self.epoch=0
-        self.stream=None
-        self.pending=False
-        self.lock=threading.Lock()
-        self.failed_raw=None
-        self.completed=False
-        self.known_complete=True
-        self.poisoned=False
-        self.failure=None
-        self.failure_archived=False
-        self.raw=None
-    def reserve(self,stream,*,pointer,capacity,capturing=False):
+        elif (
+            contract.get("profile_mode") != "cta-globaltimer-v1"
+            or contract.get("launch_abi") != "flagmega_launch_profile/v1"
+            or contract.get("extra_trace_shape_u64") != [1978, 96, 4]
+            or contract.get("trace_nbytes") != 6076416
+        ):
+            raise ValueError("Invalid diagnostic trace ABI.")
+        self.contract = copy.deepcopy(contract)
+        self.epoch = 0
+        self.stream = None
+        self.pending = False
+        self.lock = threading.Lock()
+        self.failed_raw = None
+        self.completed = False
+        self.known_complete = True
+        self.poisoned = False
+        self.failure = None
+        self.failure_archived = False
+        self.raw = None
+
+    def reserve(self, stream, *, pointer, capacity, capturing=False):
         with self.lock:
             if capturing:
                 raise ValueError('Profiling v1 is eager only.')

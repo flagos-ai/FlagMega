@@ -187,6 +187,42 @@ def freeze_constant_islands(module: IRModule) -> IRModule:
 
     recipes: list[ConstantRecipe] = []
     asset_by_output: dict[str, Node] = {}
+    _emit_constant_recipes(components, boundaries, order, component_nodes, recipes, node_map, asset_by_output)
+
+    # AutoVectorize/AutoDistribution choices on a constant island have already
+    # been materialized in the normal nodes copied into ConstantRecipe.  Once
+    # the island becomes opaque, keeping module-level decision points would be
+    # misleading: their owners either disappear into the recipe or become a
+    # ``const_asset`` boundary and can no longer be re-selected independently.
+    # The editable recipe IR (including its node types/metadata) is the source
+    # of truth after this one-way boundary.
+    frozen_point_ids = {
+        point.id for point in module.selection_points if point.owner in required
+    }
+    selection_points = tuple(
+        point for point in module.selection_points if point.id not in frozen_point_ids
+    )
+    selections = tuple(
+        record for record in module.selections if record.point_id not in frozen_point_ids
+    )
+
+    nodes = tuple(
+        asset_by_output.get(node.id, node)
+        for node in module.nodes
+        if node.id not in required or node.id in asset_by_output
+    )
+    metadata = {**dict(module.metadata), "constant_phase": ConstantPhase.FROZEN.value}
+    return verify_module(replace(
+        module,
+        nodes=nodes,
+        metadata=metadata,
+        constant_recipes=tuple(recipes),
+        selection_points=selection_points,
+        selections=selections,
+    ))
+
+
+def _emit_constant_recipes(components, boundaries, order, component_nodes, recipes, node_map, asset_by_output):
     for index, component in enumerate(components):
         outputs = tuple(sorted(component & boundaries, key=order.__getitem__))
         if not outputs:
@@ -230,38 +266,6 @@ def freeze_constant_islands(module: IRModule) -> IRModule:
                 attrs={"recipe": recipe.id, "output": output},
                 metadata={**asset_metadata, "frozen_constant": True},
             )
-
-    # AutoVectorize/AutoDistribution choices on a constant island have already
-    # been materialized in the normal nodes copied into ConstantRecipe.  Once
-    # the island becomes opaque, keeping module-level decision points would be
-    # misleading: their owners either disappear into the recipe or become a
-    # ``const_asset`` boundary and can no longer be re-selected independently.
-    # The editable recipe IR (including its node types/metadata) is the source
-    # of truth after this one-way boundary.
-    frozen_point_ids = {
-        point.id for point in module.selection_points if point.owner in required
-    }
-    selection_points = tuple(
-        point for point in module.selection_points if point.id not in frozen_point_ids
-    )
-    selections = tuple(
-        record for record in module.selections if record.point_id not in frozen_point_ids
-    )
-
-    nodes = tuple(
-        asset_by_output.get(node.id, node)
-        for node in module.nodes
-        if node.id not in required or node.id in asset_by_output
-    )
-    metadata = {**dict(module.metadata), "constant_phase": ConstantPhase.FROZEN.value}
-    return verify_module(replace(
-        module,
-        nodes=nodes,
-        metadata=metadata,
-        constant_recipes=tuple(recipes),
-        selection_points=selection_points,
-        selections=selections,
-    ))
 
 
 def _is_materializable_constant_type(value_type) -> bool:

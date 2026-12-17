@@ -39,7 +39,11 @@ def _validate_abi(raw):
                     raise CodegenError("IQ4 streaming requires a complete chip owner")
                 if abi.get("pool_scope_stride_bytes", 0):
                     raise CodegenError("IQ4 streaming cannot receive a per-CTA pool pointer")
-                if section == "inputs" and argument["formal"] == "value" and abi.get("scalar_dtype") not in {"bfloat16", "float32"}:
+                if (
+                    section == "inputs"
+                    and argument["formal"] == "value"
+                    and abi.get("scalar_dtype") not in {"bfloat16", "float32"}
+                ):
                     raise CodegenError("IQ4 source must retain BF16/F32 precision")
                 if section == "inputs" and argument["formal"] in {"weight", "gate_weight", "up_weight"}:
                     strides = tuple(abi["scalar_storage_strides"])

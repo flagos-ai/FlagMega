@@ -3,6 +3,9 @@
 """Gemv."""
 
 from __future__ import annotations
+
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import emit_active_extent
 from flagmega.codegen.triton.renderers.common import (
     _bounded_vector_tile,
@@ -16,11 +19,10 @@ from flagmega.codegen.triton.renderers.common import (
     _triton_dtype,
 )
 from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
-from flagmega.errors import CodegenError
-from math import prod
 from flagmega.codegen.triton.renderers.matmul.weight_access import (
     _dense_weight_access as _dense_weight_access,
 )
+from flagmega.errors import CodegenError
 
 
 def _dense_matmul_mma_call(raw) -> dict[str, object]:

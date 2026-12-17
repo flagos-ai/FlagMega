@@ -13,12 +13,12 @@ from flagmega.codegen.package_diagnostics import (
     dump_codegen,
     dump_schedules,
 )
+from flagmega.codegen.triton.programs.program_sources import render_program_source_files
 from flagmega.codegen.triton.registry import (
     PackageRendererRegistry,
     PackageRendererSpec,
     PreparedSourceRenderer,
 )
-from flagmega.codegen.triton.programs.program_sources import render_program_source_files
 from flagmega.codegen.triton.tir_package import (
     describe_tir_package,
     prepare_tir_package,
@@ -74,7 +74,9 @@ def render_triton_package(
     for call in descriptor.get("render_calls", ()):
         required = call.get("facts", {}).get("required_codegen_backend")
         if required is not None and required != "triton":
-            raise CodegenError(f"Selected implementation {call.get('implementation')!r} requires codegen backend {required!r}.")
+            raise CodegenError(
+                f"Selected implementation {call.get('implementation')!r} requires codegen backend {required!r}."
+            )
     prepared = spec.prepare(descriptor, RENDERER_VERSION) if spec.prepare is not None else descriptor
     source = spec.render(prepared, RENDERER_VERSION)
     source_path = destination / "generated_kernels.py"

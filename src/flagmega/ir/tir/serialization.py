@@ -4,20 +4,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import fields
 from enum import Enum
-from typing import Mapping
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.bufferization import MemSpan, PhysicalBuffer
 from flagmega.ir.dim_expr import Dimension
-from flagmega.ir.model import IRType, type_from_data
 from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.model import IRType, type_from_data
+from flagmega.ir.tir.barrier import BarrierScope
 from flagmega.ir.tir.base import TIRNode, node_type
 from flagmega.ir.tir.buffer import DistributedBufferStorageKind
-from flagmega.ir.tir.barrier import BarrierScope
 from flagmega.ir.tir.for_loop import LoopMode, LoopPartition
-from flagmega.ir.tir.memory_pool_frame import MemoryPoolFrame
 from flagmega.ir.tir.prim_function import PrimParameterRole
 from flagmega.ir.tir.workspace_requirement import WorkspaceLifetime
 from flagmega.ir.types import (
@@ -28,7 +27,6 @@ from flagmega.ir.types import (
     data_type_from_data,
     data_type_to_data,
 )
-
 
 _ENUMS = {
     "LoopMode": LoopMode,
@@ -83,28 +81,22 @@ def tir_from_data(data: Mapping[str, object]) -> TIRNode:
     except (KeyError, ValueError) as error:
         raise ValueError(f"Unknown TIR node kind {data.get('kind')!r}.") from error
     if cls.kind == "kernel_dispatch":
+        if retired := {"candidate", "parameters", "facts"} & data.keys():
+            raise IRSchemaError(f"Unsupported KernelDispatch fields: {sorted(retired)}.")
         attrs = data.get("semantic_attrs")
         if data.get("phase_plan") is not None or (
             isinstance(attrs, Mapping) and attrs.get("phase_plan") is not None
         ):
             raise IRSchemaError("KernelDispatch no longer supports phase_plan.")
+    if cls.kind == "prim_function_call" and (
+        "memory_pools" not in data or {"workspace_offset", "workspace_nbytes"} & data.keys()
+    ):
+        raise IRSchemaError("PrimFunctionCall requires memory_pools.")
     values = {
         field.name: _decode(data[field.name])
         for field in fields(cls)
         if field.name in data
     }
-    if str(data.get("kind")) == "kernel_dispatch" and "semantic_candidate" not in data:
-        for legacy_name in ("candidate", "parameters", "facts"):
-            if legacy_name in data:
-                values[legacy_name] = _decode(data[legacy_name])
-    if str(data.get("kind")) == "prim_function_call" and "memory_pools" not in data:
-        workspace_offset = int(data.get("workspace_offset", 0))
-        workspace_nbytes = int(data.get("workspace_nbytes", 0))
-        values["memory_pools"] = (
-            MemoryPoolFrame(
-                "workspace", None, workspace_offset, workspace_nbytes
-            ),
-        ) if workspace_offset or workspace_nbytes else ()
     node = cls(**values)
     return node
 

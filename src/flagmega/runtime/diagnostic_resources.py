@@ -8,19 +8,28 @@ options, hardware capacities, ordinary spill policy or numerical admission.
 
 from __future__ import annotations
 
-from dataclasses import asdict as asdict, dataclass, is_dataclass as is_dataclass
 import hashlib
 import json
-from pathlib import Path
 import re as re
+from dataclasses import asdict as asdict
+from dataclasses import dataclass
+from dataclasses import is_dataclass as is_dataclass
+from pathlib import Path
 
 from flagmega.abi.diagnostic_resources import (
-    _SEAL, _error, _json, _object, _pin, _read, _sha, BoundDiagnosticEntry,
+    _SEAL,
+    BoundDiagnosticEntry,
+    _error,
+    _json,
+    _object,
+    _pin,
+    _read,
+    _sha,
 )
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
-from flagmega.errors import ArtifactError, RuntimeContractError as RuntimeContractError
-
+from flagmega.errors import ArtifactError
+from flagmega.errors import RuntimeContractError as RuntimeContractError
 
 _SCHEMA = "flagmega.diagnostic-resource-contract/v1"
 _RESOURCE_FIELDS = {
@@ -62,6 +71,25 @@ def _validate(data):
     entries = data["entries"]
     if type(entries) is not list or not entries:
         _error("requires complete entries.")
+    _validate_entry_resource_inventory(entries)
+    if type(data["evidence_refs"]) is not list or not data["evidence_refs"]:
+        _error("requires independent evidence references.")
+    for value in data["evidence_refs"]:
+        _pin(value)
+    provenance = data["approval_provenance"]
+    _object(provenance, {"resource_input_identity", "resource_input_key", "root_flow_identity",
+                         "plan_identity", "approval_refs"}, "approval provenance")
+    for field in ("resource_input_identity", "root_flow_identity", "plan_identity"):
+        _pin(provenance[field])
+    if not isinstance(provenance["resource_input_key"], str) or not provenance["resource_input_key"]:
+        _error("requires a reviewed resource-input key.")
+    if type(provenance["approval_refs"]) is not list or not provenance["approval_refs"]:
+        _error("requires applicable independent approvals.")
+    for value in provenance["approval_refs"]:
+        _pin(value)
+
+
+def _validate_entry_resource_inventory(entries):
     names = set()
     for entry in entries:
         _object(entry, {"symbol", "source_identity", "native_key", "native_cubin_identity",
@@ -89,21 +117,6 @@ def _validate(data):
             _error("grid must have three positive integer dimensions.")
         if resources["spill_bytes"] != resources["spill_store_bytes"] + resources["spill_load_bytes"]:
             _error("spill sum differs from its separate store/load components.")
-    if type(data["evidence_refs"]) is not list or not data["evidence_refs"]:
-        _error("requires independent evidence references.")
-    for value in data["evidence_refs"]:
-        _pin(value)
-    provenance = data["approval_provenance"]
-    _object(provenance, {"resource_input_identity", "resource_input_key", "root_flow_identity",
-                         "plan_identity", "approval_refs"}, "approval provenance")
-    for field in ("resource_input_identity", "root_flow_identity", "plan_identity"):
-        _pin(provenance[field])
-    if not isinstance(provenance["resource_input_key"], str) or not provenance["resource_input_key"]:
-        _error("requires a reviewed resource-input key.")
-    if type(provenance["approval_refs"]) is not list or not provenance["approval_refs"]:
-        _error("requires applicable independent approvals.")
-    for value in provenance["approval_refs"]:
-        _pin(value)
 
 
 def _verify_provenance(data):
@@ -162,7 +175,7 @@ class DiagnosticResourceContract:
             _error("selected manifest differs from its exact bytes.")
         if (manifest.get("semantic_hash") != data["base_semantic_hash"]
                 or manifest.get("target") != data["target"]
-                or manifest.get("codegen_backend", "triton") != data["codegen_backend"]):
+                or manifest.get("codegen_backend") != data["codegen_backend"]):
             _error("artifact semantic/backend identity differs.")
         codegen = manifest.get("codegen", {})
         if codegen.get("kind") != "tir_call_graph/v1" or codegen.get("program_entry_aliases"):
@@ -180,27 +193,7 @@ class DiagnosticResourceContract:
             validate_option(trace.get("config"), target=data["target"], codegen_backend=data["codegen_backend"])
         except CodegenError as error:
             raise ArtifactError(str(error)) from error
-        pins = [data["artifact_identity"]]
-        for field in ("config", "dictionary"):
-            value = trace.get(field)
-            digest = hashlib.sha256(_canonical(value).encode()).hexdigest()
-            if digest != trace[field + "_sha256"] or value.get("base_semantic_hash") != data["base_semantic_hash"]:
-                _error("broken trace semantic/config/dictionary links.")
-            source = resolve_artifact_path(root, trace[field + "_file"])
-            sections = [s for s in manifest.get("sections", ()) if s.get("name") == "diagnostic.trace." + field]
-            if len(sections) != 1 or sections[0].get("path") != trace[field + "_file"]:
-                _error("missing or ambiguous diagnostic section.")
-            section = sections[0]
-            identity = dict(path=str(source), sha256=section.get("sha256"), nbytes=section.get("nbytes"))
-            if identity["sha256"] != trace[field + "_file_sha256"] or _json(identity) != value:
-                _error("diagnostic section differs from descriptor.")
-            pins.append(identity)
-        if trace["dictionary"].get("config_sha256") != trace["config_sha256"]:
-            _error("dictionary points to another configuration.")
-        census = trace["schema"] == "flagmega.triton-census/v1"
-        dictionary_schema = "flagmega.census-sites/v1" if census else "flagmega.trace-sites/v1"
-        if trace["dictionary"].get("schema") != dictionary_schema:
-            _error("dictionary schema differs from trace purpose.")
+        pins, census = _verify_trace_pins(data, trace, root, manifest)
         native_contract = trace.get("native_contract", {})
         if not isinstance(native_contract, dict):
             _error("missing native recorder contract.")
@@ -222,48 +215,89 @@ class DiagnosticResourceContract:
             _error("incomplete or reordered program entry coverage.")
         records = program_source_records(codegen)
         launch_specs = specs if specs is not None else [codegen]
-        for entry, launch_spec in zip(data["entries"], launch_specs, strict=True):
-            paths = [r["source"] for r in records if entry["symbol"] in r["symbols"]]
-            if records and any(r["source_sha256"] != entry["source_identity"]["sha256"]
-                               for r in records if entry["symbol"] in r["symbols"]):
-                _error("entry source digest differs from declared program source.")
-            if not records:
-                paths = [codegen.get("source", "")]
-            if len(paths) != 1 or resolve_artifact_path(root, paths[0]) != Path(entry["source_identity"]["path"]).resolve():
-                _error("entry source differs from selected package.")
-            _read(entry["source_identity"])
-            _read(entry["native_cubin_identity"])
-            native = _json(entry["native_metadata_identity"])
-            if native.get("hash") != entry["native_key"] or native.get("name") != entry["symbol"]:
-                _error("reviewed native metadata selects another entry/key.")
-            resources = entry["exact_resources"]
-            if launch_spec.get("grid") != resources["grid"] or "launch_recipe" in launch_spec:
-                _error("diagnostic resource grid differs from the declared fixed launch.")
-            fields = {"physical_num_warps": "num_warps", "dynamic_shared_memory_bytes": "shared",
-                      "stack_frame_bytes": "ptxas_stack_frame_bytes", "spill_store_bytes": "ptxas_spill_store_bytes",
-                      "spill_load_bytes": "ptxas_spill_load_bytes", "global_scratch_bytes_per_CTA": "global_scratch_size",
-                      "global_scratch_alignment": "global_scratch_align", "profile_scratch_bytes_per_CTA": "profile_scratch_size",
-                      "profile_scratch_alignment": "profile_scratch_align"}
-            if any(type(native.get(field)) is not int or native[field] != resources[key]
-                   for key, field in fields.items()):
-                _error("reviewed native metadata/resource components disagree.")
-            target = native.get("target", {})
-            if (target != {"backend": "cuda", "arch": 90, "warp_size": 32}
-                    or resources["block_threads"] != resources["physical_num_warps"] * target["warp_size"]):
-                _error("reviewed native target/thread geometry differs.")
-            if type(native.get("num_ctas")) is not int or native["num_ctas"] <= 0:
-                _error("native CTA count must be a positive integer.")
-            ctas = resources["grid"][0] * resources["grid"][1] * resources["grid"][2] * native["num_ctas"]
-            coverage = trace["config"]["ctas"] if census else trace["config"]["typed_ctas"]
-            if coverage != (ctas if census else list(range(ctas))):
-                _error("recorder must cover the complete physical CTA domain.")
-            pins.extend(entry[field] for field in ("source_identity", "native_cubin_identity", "native_metadata_identity"))
+        _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins)
         _verify_provenance(data)
         provenance = data["approval_provenance"]
         pins.extend(data["evidence_refs"])
         pins.extend(provenance[field] for field in ("resource_input_identity", "root_flow_identity", "plan_identity"))
         pins.extend(provenance["approval_refs"])
         return BoundDiagnosticResourceContract(self._payload, str(root), tuple(_canonical(p) for p in pins), _SEAL)
+
+
+def _verify_trace_pins(data, trace, root, manifest):
+    pins = [data["artifact_identity"]]
+    for field in ("config", "dictionary"):
+        value = trace.get(field)
+        digest = hashlib.sha256(_canonical(value).encode()).hexdigest()
+        if digest != trace[field + "_sha256"] or value.get("base_semantic_hash") != data["base_semantic_hash"]:
+            _error("broken trace semantic/config/dictionary links.")
+        source = resolve_artifact_path(root, trace[field + "_file"])
+        sections = [s for s in manifest.get("sections", ()) if s.get("name") == "diagnostic.trace." + field]
+        if len(sections) != 1 or sections[0].get("path") != trace[field + "_file"]:
+            _error("missing or ambiguous diagnostic section.")
+        section = sections[0]
+        identity = dict(path=str(source), sha256=section.get("sha256"), nbytes=section.get("nbytes"))
+        if identity["sha256"] != trace[field + "_file_sha256"] or _json(identity) != value:
+            _error("diagnostic section differs from descriptor.")
+        pins.append(identity)
+    if trace["dictionary"].get("config_sha256") != trace["config_sha256"]:
+        _error("dictionary points to another configuration.")
+    census = trace["schema"] == "flagmega.triton-census/v1"
+    dictionary_schema = "flagmega.census-sites/v1" if census else "flagmega.trace-sites/v1"
+    if trace["dictionary"].get("schema") != dictionary_schema:
+        _error("dictionary schema differs from trace purpose.")
+    return pins, census
+
+
+def _verify_native_entry_pins(data, launch_specs, records, codegen, root, trace, census, pins):
+    for entry, launch_spec in zip(data["entries"], launch_specs, strict=True):
+        paths = [r["source"] for r in records if entry["symbol"] in r["symbols"]]
+        if records and any(r["source_sha256"] != entry["source_identity"]["sha256"]
+                           for r in records if entry["symbol"] in r["symbols"]):
+            _error("entry source digest differs from declared program source.")
+        if not records:
+            paths = [codegen.get("source", "")]
+        if (
+            len(paths) != 1
+            or resolve_artifact_path(root, paths[0]) != Path(entry["source_identity"]["path"]).resolve()
+        ):
+            _error("entry source differs from selected package.")
+        _read(entry["source_identity"])
+        _read(entry["native_cubin_identity"])
+        native = _json(entry["native_metadata_identity"])
+        if native.get("hash") != entry["native_key"] or native.get("name") != entry["symbol"]:
+            _error("reviewed native metadata selects another entry/key.")
+        resources = entry["exact_resources"]
+        if launch_spec.get("grid") != resources["grid"] or "launch_recipe" in launch_spec:
+            _error("diagnostic resource grid differs from the declared fixed launch.")
+        fields = {
+            "physical_num_warps": "num_warps",
+            "dynamic_shared_memory_bytes": "shared",
+            "stack_frame_bytes": "ptxas_stack_frame_bytes",
+            "spill_store_bytes": "ptxas_spill_store_bytes",
+            "spill_load_bytes": "ptxas_spill_load_bytes",
+            "global_scratch_bytes_per_CTA": "global_scratch_size",
+            "global_scratch_alignment": "global_scratch_align",
+            "profile_scratch_bytes_per_CTA": "profile_scratch_size",
+            "profile_scratch_alignment": "profile_scratch_align",
+        }
+        if any(
+            type(native.get(field)) is not int or native[field] != resources[key] for key, field in fields.items()
+        ):
+            _error("reviewed native metadata/resource components disagree.")
+        target = native.get("target", {})
+        if (target != {"backend": "cuda", "arch": 90, "warp_size": 32}
+                or resources["block_threads"] != resources["physical_num_warps"] * target["warp_size"]):
+            _error("reviewed native target/thread geometry differs.")
+        if type(native.get("num_ctas")) is not int or native["num_ctas"] <= 0:
+            _error("native CTA count must be a positive integer.")
+        ctas = resources["grid"][0] * resources["grid"][1] * resources["grid"][2] * native["num_ctas"]
+        coverage = trace["config"]["ctas"] if census else trace["config"]["typed_ctas"]
+        if coverage != (ctas if census else list(range(ctas))):
+            _error("recorder must cover the complete physical CTA domain.")
+        pins.extend(
+            entry[field] for field in ("source_identity", "native_cubin_identity", "native_metadata_identity")
+        )
 
 
 @dataclass(frozen=True)

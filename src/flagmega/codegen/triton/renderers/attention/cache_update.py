@@ -3,6 +3,7 @@
 """Cache update."""
 
 from __future__ import annotations
+
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
@@ -80,7 +81,11 @@ def _cache_update_call(raw) -> dict[str, object]:
         "layer_id": _scalar_expression(layer_id),
         "advance_sequence": _scalar_expression(advance),
         "shared_kv": shared_kv,
-        "cache_index": 0 if shared_kv else f"(({dimension}) // {cache_head_dim})" if pair else (0 if attrs.get("cache_kind") == "key" else 1),
+        "cache_index": 0
+        if shared_kv
+        else f"(({dimension}) // {cache_head_dim})"
+        if pair
+        else (0 if attrs.get("cache_kind") == "key" else 1),
         "num_layers": cache_shape[1],
         "num_kv_heads": cache_shape[-2],
         "head_dim": cache_head_dim,

@@ -6,9 +6,8 @@ from collections import defaultdict
 
 from flagmega.ir import get_definition
 
-from .publication_cost import shared_publication
-
 from .call_boundaries import call_output_type
+from .publication_cost import shared_publication
 
 
 def _relation_classes(indexes, signature):
@@ -60,28 +59,9 @@ def add_reshard_relations(model, graph, domains, variables):
         edge = sites[0]
         producer_id, consumer_id, input_index = edge.producer_id, edge.consumer_id, edge.input_index
         groups, choices = {}, {}
-        for site in sites:
-            source = graph.bucket_map[producer_id].candidates[site.producer_index].return_type
-            estimate_key = (producer_id, source, site.plans, site.usage, site.invocation_count)
-            if estimate_key not in estimates:
-                best = {}
-                for plan_index, plan in enumerate(site.plans):
-                    shared = shared_publication(graph, site, plan)
-                    cost = _realized_reshard_plan_cost(graph, site, source, plan)
-                    previous = best.get(shared)
-                    if previous is None or cost < previous[0]:
-                        best[shared] = cost, plan_index
-                options = []
-                for shared, (cost, plan_index) in best.items():
-                    net = (cost - (0 if shared is None else shared[1])) * site.invocation_count
-                    _require_cp_sat_int64(net, "reshard relation cost")
-                    options.append((plan_index, net, None if shared is None else shared[0]))
-                estimates[estimate_key] = tuple(options)
-            options = estimates[estimate_key]
-            choices[(site.producer_index, site.consumer_index)] = options
-            for _, _, shared in options:
-                if shared is not None:
-                    groups.setdefault(shared, len(groups) + 1)
+        _build_reshard_path_choices(
+            sites, graph, producer_id, estimates, _realized_reshard_plan_cost, _require_cp_sat_int64, choices, groups
+        )
         matrix = {}
         for pair, options in choices.items():
             matrix[pair] = tuple(sorted((0 if shared is None else groups[shared], cost) for _, cost, shared in options))
@@ -91,29 +71,18 @@ def add_reshard_relations(model, graph, domains, variables):
 
         output = edge.consumer_index is None
         producer_bucket = graph.bucket_map[producer_id]
-        if output:
-            target = function_output_type(
-                graph.module, consumer_id.removeprefix("@function:"), producer_id, graph.placement
-            )
-            for producer in domains[producer_id]:
-                if (producer, None) not in matrix and producer_bucket.candidates[producer].return_type == target:
-                    matrix[(producer, None)] = ((0, 0),)
-            consumers = (None,)
-        else:
-            consumers = domains[consumer_id]
-            consumer_bucket = graph.bucket_map[consumer_id]
-            for producer in domains[producer_id]:
-                source = producer_bucket.candidates[producer].return_type
-                for consumer in consumers:
-                    candidate = consumer_bucket.candidates[consumer]
-                    if edge.edge_kind == "loop_yield":
-                        target = candidate.return_type
-                    elif edge.edge_kind == "call_output":
-                        target = call_output_type(graph.module, consumer_id, candidate, input_index)
-                    else:
-                        target = candidate.input_types[input_index]
-                    if (producer, consumer) not in matrix and source == target:
-                        matrix[(producer, consumer)] = ((0, 0),)
+        consumers = _complete_zero_cost_reshard_pairs(
+            output,
+            function_output_type,
+            graph,
+            consumer_id,
+            producer_id,
+            domains,
+            matrix,
+            producer_bucket,
+            edge,
+            input_index,
+        )
         producer_classes, producers = _relation_classes(
             domains[producer_id],
             lambda p, matrix=matrix, consumers=consumers: tuple(matrix.get((p, c), ()) for c in consumers),
@@ -122,15 +91,9 @@ def add_reshard_relations(model, graph, domains, variables):
             consumers, lambda c, matrix=matrix, producers=producers: tuple(matrix.get((p, c), ()) for p in producers)
         )
         rows = []
-        for producer in producers:
-            for consumer in consumers:
-                for option, cost in matrix.get((producer, consumer), ()):
-                    row = [producer_classes[producer]]
-                    if not output:
-                        row.append(consumer_classes[consumer])
-                    row.extend((option, cost))
-                    row.extend(int(code == option) for code in groups.values())
-                    rows.append(tuple(row))
+        _constrain_operand_reshards(
+            producers, consumers, matrix, producer_classes, output, consumer_classes, groups, rows
+        )
         option_column = 1 if output else 2
         path = model.NewIntVarFromDomain(
             Domain.FromValues(tuple(row[option_column] for row in rows)), f"edge_path__{ordinal}"
@@ -158,3 +121,71 @@ def add_reshard_relations(model, graph, domains, variables):
         paths[key] = path
         costs.append(cost)
     return paths, originals, costs, publications, view_publications
+
+
+def _build_reshard_path_choices(
+    sites, graph, producer_id, estimates, _realized_reshard_plan_cost, _require_cp_sat_int64, choices, groups
+):
+    for site in sites:
+        source = graph.bucket_map[producer_id].candidates[site.producer_index].return_type
+        estimate_key = (producer_id, source, site.plans, site.usage, site.invocation_count)
+        if estimate_key not in estimates:
+            best = {}
+            for plan_index, plan in enumerate(site.plans):
+                shared = shared_publication(graph, site, plan)
+                cost = _realized_reshard_plan_cost(graph, site, source, plan)
+                previous = best.get(shared)
+                if previous is None or cost < previous[0]:
+                    best[shared] = cost, plan_index
+            options = []
+            for shared, (cost, plan_index) in best.items():
+                net = (cost - (0 if shared is None else shared[1])) * site.invocation_count
+                _require_cp_sat_int64(net, "reshard relation cost")
+                options.append((plan_index, net, None if shared is None else shared[0]))
+            estimates[estimate_key] = tuple(options)
+        options = estimates[estimate_key]
+        choices[(site.producer_index, site.consumer_index)] = options
+        for _, _, shared in options:
+            if shared is not None:
+                groups.setdefault(shared, len(groups) + 1)
+
+
+def _complete_zero_cost_reshard_pairs(
+    output, function_output_type, graph, consumer_id, producer_id, domains, matrix, producer_bucket, edge, input_index
+):
+    if output:
+        target = function_output_type(
+            graph.module, consumer_id.removeprefix("@function:"), producer_id, graph.placement
+        )
+        for producer in domains[producer_id]:
+            if (producer, None) not in matrix and producer_bucket.candidates[producer].return_type == target:
+                matrix[(producer, None)] = ((0, 0),)
+        consumers = (None,)
+    else:
+        consumers = domains[consumer_id]
+        consumer_bucket = graph.bucket_map[consumer_id]
+        for producer in domains[producer_id]:
+            source = producer_bucket.candidates[producer].return_type
+            for consumer in consumers:
+                candidate = consumer_bucket.candidates[consumer]
+                if edge.edge_kind == "loop_yield":
+                    target = candidate.return_type
+                elif edge.edge_kind == "call_output":
+                    target = call_output_type(graph.module, consumer_id, candidate, input_index)
+                else:
+                    target = candidate.input_types[input_index]
+                if (producer, consumer) not in matrix and source == target:
+                    matrix[(producer, consumer)] = ((0, 0),)
+    return consumers
+
+
+def _constrain_operand_reshards(producers, consumers, matrix, producer_classes, output, consumer_classes, groups, rows):
+    for producer in producers:
+        for consumer in consumers:
+            for option, cost in matrix.get((producer, consumer), ()):
+                row = [producer_classes[producer]]
+                if not output:
+                    row.append(consumer_classes[consumer])
+                row.extend((option, cost))
+                row.extend(int(code == option) for code in groups.values())
+                rows.append(tuple(row))

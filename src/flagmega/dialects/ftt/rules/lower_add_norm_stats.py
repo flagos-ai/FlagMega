@@ -4,11 +4,11 @@
 
 from __future__ import annotations
 
-from flagmega.ir import DType, DistributedType, IRModule, Node, NoneType, TupleType
+from flagmega.dialects.ftt.ops._matmul_promotion import is_projection_promotion, promoted_projection_type
+from flagmega.dialects.ftt.ops.matmul_norm_stats import MatMulNormStats
+from flagmega.ir import DistributedType, DType, IRModule, Node, NoneType, TupleType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.types import VectorType
-from flagmega.dialects.ftt.ops.matmul_norm_stats import MatMulNormStats
-from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type, is_projection_promotion
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import RewriteRule
 
@@ -48,7 +48,9 @@ def lower_add_norm_stats_rule() -> RewriteRule:
             return source
         chain = (producer.id, *adapters)
         expected_users = (*adapters, source.id)
-        if any(_users(module, node_id) != (expected, ) for node_id, expected in zip(chain, expected_users)):
+        if any(
+            _users(module, node_id) != (expected,) for node_id, expected in zip(chain, expected_users, strict=True)
+        ):
             return source
         exported = any(node_id in function.outputs for function in module.functions for node_id in chain)
         if exported:

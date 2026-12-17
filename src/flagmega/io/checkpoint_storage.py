@@ -15,6 +15,7 @@ import struct
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from math import prod
 from pathlib import Path
 from threading import RLock
@@ -954,7 +955,7 @@ def _read_safetensors_header(path: Path) -> dict[str, Any]:
             )
         intervals.append((offsets[0], offsets[1], key))
     intervals.sort()
-    for lhs, rhs in zip(intervals, intervals[1:], strict=False):
+    for lhs, rhs in pairwise(intervals):
         if lhs[1] > rhs[0]:
             raise ImporterError(
                 f"Safetensors tensors {lhs[2]!r} and {rhs[2]!r} overlap in {path}."

@@ -3,15 +3,18 @@
 """Allocate physical spans, memory arenas, and kernel workspace."""
 
 from __future__ import annotations
+
 from collections import (
     Counter,
     defaultdict,
 )
 from collections.abc import Sequence
+from itertools import pairwise
 from math import (
     gcd,
     prod,
 )
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (
     AliasInfo,
@@ -46,12 +49,16 @@ from flagmega.passes.tir.bufferize.graph import (
     callee_first_functions,
     function_nodes,
 )
-from flagmega.passes.tir.shared_workspace import shared_workspace_buffer_id
 from flagmega.passes.tir.bufferize.liveness import (
     _distributed_storage_kind as _distributed_storage_kind,
+)
+from flagmega.passes.tir.bufferize.liveness import (
     _finite_dimension as _finite_dimension,
+)
+from flagmega.passes.tir.bufferize.liveness import (
     _tensor_type as _tensor_type,
 )
+from flagmega.passes.tir.shared_workspace import shared_workspace_buffer_id
 
 
 class ArenaAllocator:
@@ -99,7 +106,7 @@ class ArenaAllocator:
         for name, dispatch in functions.items():
             lifetimes, allocated = allocations[name]
             offsets = allocated.offset_map
-            for value, lifetime in zip(dispatch.shared_workspace_buffers, lifetimes):
+            for value, lifetime in zip(dispatch.shared_workspace_buffers, lifetimes, strict=True):
                 physical = PhysicalBuffer(
                     lifetime.id,
                     self.shared_space.name,
@@ -173,7 +180,7 @@ class ArenaAllocator:
         # Reserve space for the target's pipe state and CTA handoffs.
         reserve = 8192 + 96 * len(sequence)
         return _place_shared_pipeline_workspaces(
-            sizes, zip(sequence, sequence[1:]), usable_capacity(self.shared_space) - reserve,
+            sizes, pairwise(sequence), usable_capacity(self.shared_space) - reserve,
             uses=Counter(sequence),
         )
 

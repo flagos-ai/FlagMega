@@ -5,12 +5,19 @@
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
-from flagmega.ir.distributed_type import SBPSplit, scale_split_units
-from flagmega.ir.dim_expr import try_div_exactly
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.axis import normalize_axis
+from flagmega.ir.dim_expr import try_div_exactly
+from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.distributed_type import SBPSplit, scale_split_units
+from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
 

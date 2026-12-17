@@ -7,25 +7,26 @@ does not become a mandatory completion boundary. The selected physical plan
 still goes through the ordinary, unfiltered synchronization analysis.
 """
 
-from .call_accesses import CallAccessResolver
-from .graph import function_nodes
-from .synchronization import _node_accesses, _plan_memory_synchronization, _requires_device
 from flagmega.ir.bufferization import MemorySharingScope
 from flagmega.ir.bufferization.contracts import expert_bank_epochs as expert_bank_epochs
 
+from .call_accesses import CallAccessResolver
+from .graph import function_nodes
+from .synchronization import _node_accesses, _plan_memory_synchronization, _requires_device
 
-class CompletionCapacityUnavailable(Exception):
+
+class CompletionCapacityUnavailableError(Exception):
     """This optional proposal lacks a constructive capacity witness."""
 
 
 def verify_completion_capacity(lifetimes_by_space, spaces):
-    from .first_fit_allocator import first_fit_placement
     from .allocation import usable_capacity
+    from .first_fit_allocator import first_fit_placement
     for name, lifetimes in lifetimes_by_space.items():
         space = spaces[name]
         _, peak = first_fit_placement(tuple(value for value in lifetimes if value.nbytes), space)
         if peak > usable_capacity(space):
-            raise CompletionCapacityUnavailable(
+            raise CompletionCapacityUnavailableError(
                 f"Completion-lifetime proposal has no first-fit capacity witness in {name!r}: {peak} bytes.")
 
 

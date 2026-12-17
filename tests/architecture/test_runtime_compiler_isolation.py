@@ -88,6 +88,19 @@ class BlockCompilerImportsFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, BlockCompilerImportsFinder())
 import flagmega.runtime
+from flagmega.ir.launch_recipe import TaskLaunchRecipe
+recipe = TaskLaunchRecipe.from_data({
+    "schema": "flagmega.r006-glu-transport-row/v1",
+    "work_size": 17408,
+    "tile_size": 1,
+    "program_kind": "persistent",
+    "max_ctas": 36,
+    "ctas_per_sm": 1,
+    "capacity": 2,
+    "whole_row": False,
+})
+assert recipe.resolve(sm_count=36) == (36, 1, 1)
+
 from flagmega.runtime.call_graph_runtime import BaseCallGraphRuntime
 from flagmega.runtime.backends.cpp_runtime import CppCallGraphRuntime
 from flagmega.runtime.backends.triton_runtime import TritonCallGraphRuntime

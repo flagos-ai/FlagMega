@@ -7,8 +7,16 @@ from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import local_tensor_type
 from flagmega.ir.model import DistributedType, Node, TupleType
-from flagmega.ir.ops.core import (OpDefinition, OpCost, OpCostFactors, attribute_parameter, input_parameter,
-                                           op_definition, tensor_elements, tensor_nbytes)
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_elements,
+    tensor_nbytes,
+)
 from flagmega.ir.ops.math.vectorized_binary import VectorizedBinary
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
@@ -96,7 +104,8 @@ class VectorizedAddNormStats(OpDefinition):
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
-        local = lambda ty: local_tensor_type(ty) if isinstance(ty, DistributedType) else tensor_of(ty)
+        def local(ty):
+            return local_tensor_type(ty) if isinstance(ty, DistributedType) else tensor_of(ty)
         tensors = tuple(local(n.type) for n in inputs)
         raw, stats = (local(ty) for ty in return_type.fields)
         if any(not d.is_fixed for t in (*tensors, raw, stats) for d in t.shape):

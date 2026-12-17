@@ -6,7 +6,7 @@ from collections import Counter
 from dataclasses import replace
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir import verify_module, logical_type
+from flagmega.ir import logical_type, verify_module
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.core import get_definition
 
@@ -39,7 +39,11 @@ def fuse_attention_gate(module):
                 body = pre.get(gate_name)
                 if set(pre) != {gate_name} or body is None or len(body.nodes) != 2:
                     continue
-                if not _sigmoid(body.nodes[1]) or body.nodes[1].inputs != (body.parameter.id,) or body.output != body.nodes[1].id:
+                if (
+                    not _sigmoid(body.nodes[1])
+                    or body.nodes[1].inputs != (body.parameter.id,)
+                    or body.output != body.nodes[1].id
+                ):
                     continue
             elif _sigmoid(gate) and uses[gate.id] == 1:
                 private.append(gate.id)
@@ -68,8 +72,14 @@ def fuse_attention_gate(module):
             break
     if not replacements:
         return module
-    invalid_points = {point.id for point in module.selection_points if point.owner in removed or point.owner in replacements}
-    return verify_module(replace(
-        module, nodes=tuple(replacements.get(node.id, node) for node in module.nodes if node.id not in removed),
-        selection_points=tuple(point for point in module.selection_points if point.id not in invalid_points),
-        selections=tuple(selection for selection in module.selections if selection.point_id not in invalid_points)))
+    invalid_points = {
+        point.id for point in module.selection_points if point.owner in removed or point.owner in replacements
+    }
+    return verify_module(
+        replace(
+            module,
+            nodes=tuple(replacements.get(node.id, node) for node in module.nodes if node.id not in removed),
+            selection_points=tuple(point for point in module.selection_points if point.id not in invalid_points),
+            selections=tuple(selection for selection in module.selections if selection.point_id not in invalid_points),
+        )
+    )

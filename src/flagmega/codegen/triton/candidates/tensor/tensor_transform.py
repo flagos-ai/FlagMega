@@ -2,11 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner-local tensor indexing operations, independent of vector scheduling."""
 
+from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 from flagmega.codegen.triton.families.fixed_tensor_tiles import uses_fixed_tensor_tiles
 from flagmega.ir.axis import normalize_axis
 from flagmega.ir.distributed_inference import tensor_of
-
-from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
 
 
 class TensorTransformCandidateProvider:

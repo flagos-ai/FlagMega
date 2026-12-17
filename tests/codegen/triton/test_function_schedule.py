@@ -4,12 +4,9 @@
 from dataclasses import replace
 
 from flagmega import ir as fm
-from flagmega.codegen.triton.programs.function_schedule import (
-    describe_function_schedule, )
-from flagmega.passes.tir import (
-    bind_prim_function_buffers,
-    materialize_kernel_prim_functions,
-)
+from flagmega.abi.schedule import describe_function_schedule
+from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
 
 
 def _attrs(

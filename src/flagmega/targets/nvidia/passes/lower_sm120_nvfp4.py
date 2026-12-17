@@ -9,7 +9,6 @@ from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import DType
 from flagmega.passes.functions.lift_constant_expressions import _constant_values
 
-
 PRODUCER_AMAX_PARTIALS = 1024
 
 
@@ -77,22 +76,7 @@ def lower_sm120_nvfp4(module, target):
     exposed_tuples.update(arg for node in module.nodes if node.op != "builtin.get_item"
                           for arg in node.inputs)
     producers = {}
-    for x, *_ in projections.values():
-        m, k = (dim.fixed_value for dim in tensor_of(x.type).shape)
-        partials = PRODUCER_AMAX_PARTIALS if m * k >= 2**22 else 128
-        if x.op in ("nn.row_norm_scale", "nn.strided_swiglu"):
-            producer = x
-        elif x.op == "builtin.get_item" and x.attrs["index"] == 1:
-            producer = nodes[x.inputs[0]]
-            if producer.op != "nn.gated_residual_norm_scale" or producer.id in exposed_tuples:
-                continue
-        else:
-            continue
-        if (producer.id in producers or producer.attrs.get("amax_partials", 0)
-                or not _is_broadcast(producer.type)
-                or not all(_is_broadcast(nodes[arg].type) for arg in producer.inputs)):
-            continue
-        producers[producer.id] = (x.id, partials)
+    _plan_nvfp4_activation_quantization(projections, nodes, exposed_tuples, producers)
 
     precomputed_partials = {}
     for node in module.nodes:
@@ -154,3 +138,22 @@ def lower_sm120_nvfp4(module, target):
     point_ids = {p.id for p in points}
     return replace(module, nodes=tuple(result), selection_points=points,
                    selections=tuple(s for s in module.selections if s.point_id in point_ids))
+
+
+def _plan_nvfp4_activation_quantization(projections, nodes, exposed_tuples, producers):
+    for x, *_ in projections.values():
+        m, k = (dim.fixed_value for dim in tensor_of(x.type).shape)
+        partials = PRODUCER_AMAX_PARTIALS if m * k >= 2**22 else 128
+        if x.op in ("nn.row_norm_scale", "nn.strided_swiglu"):
+            producer = x
+        elif x.op == "builtin.get_item" and x.attrs["index"] == 1:
+            producer = nodes[x.inputs[0]]
+            if producer.op != "nn.gated_residual_norm_scale" or producer.id in exposed_tuples:
+                continue
+        else:
+            continue
+        if (producer.id in producers or producer.attrs.get("amax_partials", 0)
+                or not _is_broadcast(producer.type)
+                or not all(_is_broadcast(nodes[arg].type) for arg in producer.inputs)):
+            continue
+        producers[producer.id] = (x.id, partials)

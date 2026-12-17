@@ -3,7 +3,10 @@
 """Layout."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+from math import prod
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
     emit_global_scalar_offset,
@@ -23,7 +26,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _owner_local_operand_offset,
 )
 from flagmega.errors import CodegenError
-from math import prod
 
 
 def _attention_layout(attrs, name: str) -> tuple[str, str, str]:
@@ -93,7 +95,12 @@ def _qkv_norm_rope_context(
     dimension = apply_domain["global_by_kind"]["dim"]
     head_dim = apply_domain["global_extents"]["dim"]
     rotary_dim = head_dim if rotary_dim is None else rotary_dim
-    if isinstance(rotary_dim, bool) or not isinstance(rotary_dim, int) or not 0 < rotary_dim <= head_dim or rotary_dim % 2:
+    if (
+        isinstance(rotary_dim, bool)
+        or not isinstance(rotary_dim, int)
+        or not 0 < rotary_dim <= head_dim
+        or rotary_dim % 2
+    ):
         raise CodegenError("QKVRoPEWithCache rotary_dim must be a positive even scalar extent within the head.")
     partner = (
         f"tl.where(({dimension}) >= {rotary_dim}, ({dimension}), "

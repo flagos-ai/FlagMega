@@ -24,7 +24,7 @@ REPO = Path(__file__).resolve().parents[2]
 EXAMPLE = REPO / "examples" / "01-llama3.2-1b" / "nvidia-h800-bf16"
 ARTIFACTS = EXAMPLE / "artifacts"
 BUFFERIZED_TIR = ARTIFACTS / "ir" / "bufferized_tir" / "final.script"
-PUBLISHED_BEST_SHA256 = "e9e99480cd41a5369864ebb56ca518582ee0ed6fb76f41c1e6130cae617eefe1"
+PUBLISHED_BEST_SHA256 = "a3f89cb758a3694acbce947134a38b2385d5927efbd45ae1f227a5f69e23c77a"
 
 EXPECTED_SELECTIONS = {
     "tir.token_embedding": "tir.embedding.decode_sm90_pdl",

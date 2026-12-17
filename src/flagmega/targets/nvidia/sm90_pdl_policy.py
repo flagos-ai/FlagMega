@@ -7,11 +7,12 @@ from dataclasses import replace
 from flagmega.passes.auto_distributed.independent_task_domain import lower_ordinary_decode
 from flagmega.targets.triton_policies import FttExecutionDomainPolicy
 
+
 def supports_sm90_pdl_ordinary_decode(module, target) -> bool:
     """Select single-device, batch-one BF16 decode for Hopper PDL."""
     from flagmega.ir.model import DType, TensorType, logical_type
-    from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
     from flagmega.ir.paged_attention_layout import ordinary_paged_attention_supported
+    from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 
     metadata = module.metadata
     placements = getattr(getattr(target, "options", None), "placements", ())
@@ -94,6 +95,10 @@ def supports_sm90_pdl_ordinary_decode(module, target) -> bool:
 
     # Automatic PDL selection assumes the attention immediately consumes the
     # three projections. Extra per-head transforms use their usual schedule.
+    return _supports_phased_sm90_projections(formed, direct_qkv_input)
+
+
+def _supports_phased_sm90_projections(formed, direct_qkv_input):
     for node in formed.nodes:
         if node.op == "nn.rope_kv_cache_gqa_decode":
             if formed.node_map[node.inputs[1]].op == "builtin.none":
@@ -127,8 +132,8 @@ class Sm90PdlExecutionDomainPolicy(FttExecutionDomainPolicy):
         return True
 
     def prepare_ordinary_decode_graph(self, module):
-        from flagmega.targets.nvidia.passes.form_sm90_pdl_frontend import form_sm90_pdl_frontend
         from flagmega.targets.nvidia.passes.form_sm90_pdl_backend import form_sm90_pdl_backend
+        from flagmega.targets.nvidia.passes.form_sm90_pdl_frontend import form_sm90_pdl_frontend
 
         if not module.metadata.get("sm90_pdl_ordinary_decode"):
             module = form_sm90_pdl_backend(form_sm90_pdl_frontend(module), force=True)

@@ -11,17 +11,41 @@ aggregate (a ``Ref`` kernel operand, say) still applies to all of its leaves;
 """
 
 from flagmega.ir.bufferization.storage_alignment import (
-    storage_alignment_requirements as storage_alignment_requirements,
-    effective_alignment as effective_alignment,
-    _declared_requirements as _declared_requirements,
-    transfer_source_alignment_requirements as transfer_source_alignment_requirements,
-    _propagate as _propagate,
-    _view_leaf_pairs as _view_leaf_pairs,
-    _value_leaf_pairs as _value_leaf_pairs,
-    _leaves as _leaves,
-    _result_leaves as _result_leaves,
-    _output_parameter_leaves as _output_parameter_leaves,
-    _unify as _unify,
-    validate_storage_alignments as validate_storage_alignments,
     _add as _add,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _declared_requirements as _declared_requirements,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _leaves as _leaves,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _output_parameter_leaves as _output_parameter_leaves,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _propagate as _propagate,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _result_leaves as _result_leaves,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _unify as _unify,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _value_leaf_pairs as _value_leaf_pairs,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    _view_leaf_pairs as _view_leaf_pairs,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    effective_alignment as effective_alignment,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    storage_alignment_requirements as storage_alignment_requirements,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    transfer_source_alignment_requirements as transfer_source_alignment_requirements,
+)
+from flagmega.ir.bufferization.storage_alignment import (
+    validate_storage_alignments as validate_storage_alignments,
 )

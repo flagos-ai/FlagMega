@@ -5,10 +5,7 @@ import ast
 from types import SimpleNamespace
 
 from flagmega.codegen.categories import KERNEL_FAMILY_CATEGORIES
-from flagmega.codegen.triton.portable_implementations import (
-    portable_attention_implementations,
-    portable_attention_preferences,
-)
+from flagmega.codegen.triton.catalogs.portable import portable_attention_implementations, portable_attention_preferences
 from flagmega.codegen.triton.templates import (
     KernelTemplateSpec,
     TritonTemplateRegistry,

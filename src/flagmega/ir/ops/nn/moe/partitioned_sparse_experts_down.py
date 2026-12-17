@@ -103,7 +103,11 @@ class PartitionedSparseExpertsDown(OpDefinition):
         width = prod(attrs.get("output_lanes", ()))
         if hidden.fixed_value % width:
             raise IRSchemaError("PartitionedSparseExpertsDown output lanes must divide H.")
-        dtype = VectorType(DType.FLOAT32, attrs["output_lanes"]) if width != 1 or attrs.get("output_lanes") else DType.FLOAT32
+        dtype = (
+            VectorType(DType.FLOAT32, attrs["output_lanes"])
+            if width != 1 or attrs.get("output_lanes")
+            else DType.FLOAT32
+        )
         output = tensor_type(dtype, (partitions, *activation.shape[:2], hidden.fixed_value // width))
         placement = distributed_inputs(types)
         if placement is None:
@@ -111,7 +115,9 @@ class PartitionedSparseExpertsDown(OpDefinition):
         b = SBP.broadcast()
         token, route, partition, k = types["activations"].axis_policies
         if k != b or types["down_weight"].axis_policies[3] != b:
-            raise IRSchemaError("PartitionedSparseExpertsDown requires complete K inside each partition; split P instead.")
+            raise IRSchemaError(
+                "PartitionedSparseExpertsDown requires complete K inside each partition; split P instead."
+            )
         scalar_hidden = types["down_weight"].axis_policies[2]
         output_hidden = scale_policy(scalar_hidden, 1, width)
         role_axes(partition, token, route, output_hidden)
@@ -124,7 +130,9 @@ class PartitionedSparseExpertsDown(OpDefinition):
 
     @classmethod
     def cost(cls, node):
-        return OpCost(bytes_written=tensor_nbytes(tensor_of(node.type)), notes=("partitioned-selected-expert-projection",))
+        return OpCost(
+            bytes_written=tensor_nbytes(tensor_of(node.type)), notes=("partitioned-selected-expert-projection",)
+        )
 
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
@@ -134,7 +142,9 @@ class PartitionedSparseExpertsDown(OpDefinition):
         domain = tensor_type(weight.dtype, (weight.shape[1], *ids.shape, *weight.shape[2:]))
         if isinstance(return_type, DistributedType):
             hidden = kinds["down_weight"].axis_policies[2]
-            domain = DistributedType(domain, (*return_type.axis_policies[:3], hidden, SBP.broadcast()), return_type.placement)
+            domain = DistributedType(
+                domain, (*return_type.axis_policies[:3], hidden, SBP.broadcast()), return_type.placement
+            )
             selected = max_chip_active_elements(domain)
         else:
             selected = static_elements(domain.shape)

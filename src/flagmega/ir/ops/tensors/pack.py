@@ -4,18 +4,16 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
-from flagmega.ir.tensor_geometry import pack_physical as pack_physical
-from flagmega.ir.tensor_geometry import normalize_axes as normalize_axes
 from flagmega.errors import IRSchemaError
+from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import (
     SBPSplit,
     local_shape,
     scale_split_units,
 )
-from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -25,6 +23,8 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.tensor_geometry import normalize_axes as normalize_axes
+from flagmega.ir.tensor_geometry import pack_physical as pack_physical
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
 
@@ -136,23 +136,22 @@ class Pack(OpDefinition):
 
 def axis_lane_products(lanes: Sequence[int], axes: Sequence[int]) -> dict[int, int]:
     products: dict[int, int] = {}
-    for lane, axis in zip(lanes, axes):
+    for lane, axis in zip(lanes, axes, strict=True):
         products[axis] = products.get(axis, 1) * lane
     return products
 
 
 def _pack_axes(attrs: Mapping[str, object], lane_count: int, rank: int) -> tuple[int, ...]:
-    if "axes" in attrs:
-        values = tuple(int(value) for value in attrs["axes"])
-    else:
-        values = (int(attrs["axis"]),) * lane_count
+    values = tuple(int(value) for value in attrs["axes"]) if "axes" in attrs else (int(attrs["axis"]),) * lane_count
     return normalize_axes(values, rank)
 
 
 def _ints(value: object, name: str) -> tuple[int, ...]:
     if isinstance(value, int) and not isinstance(value, bool):
         return (value,)
-    if not isinstance(value, (tuple, list)) or any(isinstance(item, bool) or not isinstance(item, int) for item in value):
+    if not isinstance(value, (tuple, list)) or any(
+        isinstance(item, bool) or not isinstance(item, int) for item in value
+    ):
         raise IRSchemaError(f"F.tensors.pack {name} must be an integer sequence.")
     return tuple(value)
 

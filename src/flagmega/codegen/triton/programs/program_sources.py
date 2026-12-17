@@ -8,9 +8,6 @@ import hashlib
 from pathlib import Path
 
 from flagmega.abi.program_contracts import (
-    LEGACY_PROGRAM_SOURCE_LAYOUT as LEGACY_PROGRAM_SOURCE_LAYOUT,
-)
-from flagmega.abi.program_contracts import (
     PROGRAM_SOURCE_LAYOUT,
 )
 from flagmega.errors import CodegenError

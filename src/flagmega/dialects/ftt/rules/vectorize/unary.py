@@ -4,17 +4,17 @@
 
 from __future__ import annotations
 
-from flagmega.ir import DType, IRModule, Node, TensorType
-from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
-from flagmega.rules import RewriteResult
 from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     finish_vector_result,
     generate_axis_candidates,
+    internal_metadata,
     padding_for,
     prepare_packed_input,
-    internal_metadata,
 )
+from flagmega.ir import DType, IRModule, Node, TensorType
+from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
+from flagmega.rules import RewriteResult
 
 
 class VectorizeUnary:

@@ -13,14 +13,14 @@ from flagmega.ir import (
     verify_buffer_plan,
 )
 from flagmega.passes.tir import (
-    bind_prim_function_buffers,
-    materialize_memory_synchronization,
     specialize_prim_functions_for_buffer_layouts,
 )
-from flagmega.passes.tir.bufferize import plan_memory_synchronization
-from flagmega.passes.tir.bufferize.planner import BufferizationOptions, plan_buffers
 from flagmega.passes.tir.bufferize.allocation_session import AllocationSession
+from flagmega.passes.tir.bufferize.planner import BufferizationOptions, plan_buffers
+from flagmega.passes.tir.bufferize.synchronization import plan_memory_synchronization
 from flagmega.passes.tir.function_memory import plan_function_memory
+from flagmega.passes.tir.memory_synchronization import materialize_memory_synchronization
+from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
 
 
 class FttBufferizationPolicy:

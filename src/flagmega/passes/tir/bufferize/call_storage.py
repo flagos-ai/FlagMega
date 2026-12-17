@@ -68,6 +68,16 @@ def canonical_call_storage_values(module, required):
         seeds.update(leaves.get(value, ()))
         if value in parent:
             seeds.add(value)
+    _connect_canonical_function_interfaces(module, leaves, types, parent, seeds)
+
+    _connect_canonical_call_storage(module, leaves, connect, nodes, types, parent, seeds, call_leaves)
+
+    boundary_roots = {find(name) for name in call_leaves if name in parent}
+    roots = {find(name) for name in seeds if name in parent} & boundary_roots
+    return frozenset(required) | frozenset(name for name in parent if find(name) in roots)
+
+
+def _connect_canonical_function_interfaces(module, leaves, types, parent, seeds):
     for function in module.functions:
         for parameter in function.parameters:
             for name in leaves[parameter]:
@@ -79,6 +89,8 @@ def canonical_call_storage_values(module, required):
                     # complete logical allocation; a view retains its origin.
                     seeds.add(name)
 
+
+def _connect_canonical_call_storage(module, leaves, connect, nodes, types, parent, seeds, call_leaves):
     for node in module.nodes:
         result = leaves[node.id]
         if node.op == "builtin.tuple":
@@ -124,7 +136,3 @@ def canonical_call_storage_values(module, required):
             connect(outputs, result)
             call_leaves.update(outputs)
             call_leaves.update(result)
-
-    boundary_roots = {find(name) for name in call_leaves if name in parent}
-    roots = {find(name) for name in seeds if name in parent} & boundary_roots
-    return frozenset(required) | frozenset(name for name in parent if find(name) in roots)

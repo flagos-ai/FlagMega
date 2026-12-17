@@ -4,8 +4,8 @@
 
 from dataclasses import replace
 
-from flagmega.ir import T, tensor_type
 from flagmega.dialects.nvidia_sm90.ops.shared_layout import align_shared_workspaces
+from flagmega.ir import T, tensor_type
 
 
 def packed_qkv_n_tiled_implementations(partial_mma):

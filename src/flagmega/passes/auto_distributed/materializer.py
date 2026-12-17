@@ -22,13 +22,13 @@ from flagmega.ir import (
 from flagmega.ir.entry_abi import redirect_entry_abi
 from flagmega.ir.region import is_region
 from flagmega.passes.auto_distributed.call_boundaries import call_output_boundary_id
-from flagmega.passes.auto_distributed.reshard import DistributedReshardPlan
 from flagmega.passes.auto_distributed.realization import (
     DistributedReshardRealization,
     DistributedReshardRealizationContext,
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,
 )
+from flagmega.passes.auto_distributed.reshard import DistributedReshardPlan
 from flagmega.passes.auto_distributed.search import (
     SearchResult,
     function_boundary_id,
@@ -120,7 +120,9 @@ class DistributedMaterializer:
                     )
                 call_type = next(iter(result_types))
                 call_output_types = (
-                    call_type.fields if len(function.outputs) != 1 and isinstance(call_type, TupleType) else (call_type,)
+                    call_type.fields
+                    if len(function.outputs) != 1 and isinstance(call_type, TupleType)
+                    else (call_type,)
                 )
                 if len(call_output_types) != len(function.outputs):
                     raise IRVerificationError(
@@ -240,7 +242,7 @@ class DistributedMaterializer:
                     f"Call ABI arity does not match @{function.name}.",
                     stage=self.module.stage,
                 )
-            for parameter_id, parameter_type in zip(function.parameters, parameter_types):
+            for parameter_id, parameter_type in zip(function.parameters, parameter_types, strict=True):
                 parameter = self.realized[parameter_id]
                 replacement = replace(parameter, type=parameter_type)
                 self.realized[parameter_id] = replacement

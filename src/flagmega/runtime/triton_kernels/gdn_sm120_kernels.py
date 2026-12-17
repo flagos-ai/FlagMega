@@ -1,7 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 # Triton JIT parameters and constexpr names follow the generated launch ABI.
-# ruff: noqa: N803, N806
 """Ordinary SM120 CTAs for batch-one GDN (16 Q/K heads, 48 V heads)."""
 
 import triton

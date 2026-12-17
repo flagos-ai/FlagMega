@@ -5,24 +5,24 @@
 from __future__ import annotations
 
 from flagmega.ir import IRModule, verify_module
-from flagmega.passes.graph.recurrent.gated_delta_net import decompose_gated_delta_net
 from flagmega.passes.graph.matmul.interleaved_projection import form_interleaved_projection
+from flagmega.passes.graph.recurrent.gated_delta_net import decompose_gated_delta_net
 from flagmega.passes.graph.tensor.fuse_static_tensor_blocks import fuse_static_tensor_blocks
 from flagmega.passes.rewriter import DataflowPass
 from flagmega.rules.neutral import (
     decompose_layer_norm_rule,
     decompose_rms_norm_rule,
     decompose_sparse_experts_rule,
-    fuse_wide_glu_rule,
     fuse_norm_apply_cast_rule,
     fuse_norm_apply_input_cast_rule,
+    fuse_wide_glu_rule,
 )
-from flagmega.rules.neutral.form_qkv_rope_with_cache import form_qkv_rope_with_cache_rule
-from flagmega.rules.neutral.form_paged_attention_kv_cache_pair import form_paged_attention_kv_cache_pair_rule
-from flagmega.rules.neutral.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
 from flagmega.rules.neutral.fold_cast import fold_cast_rule
 from flagmega.rules.neutral.fold_matmul_cast import fold_matmul_cast_rule
+from flagmega.rules.neutral.form_paged_attention_kv_cache_pair import form_paged_attention_kv_cache_pair_rule
+from flagmega.rules.neutral.form_qkv_rope_with_cache import form_qkv_rope_with_cache_rule
 from flagmega.rules.neutral.fuse_concat_sequence_attention import fuse_concat_sequence_attention_rule
+from flagmega.rules.neutral.fuse_norm_stats_input_cast import fuse_norm_stats_input_cast_rule
 
 
 def decompose_complex_ops(module: IRModule, *, interleaved_projection: bool = True) -> IRModule:

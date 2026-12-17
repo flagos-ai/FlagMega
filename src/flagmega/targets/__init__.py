@@ -6,9 +6,11 @@ from importlib import import_module
 from threading import RLock
 
 from flagmega.targets.base import (
-    Target, get_target, register_target, target_names,
+    Target,
+    get_target,
+    register_target,
+    target_names,
 )
-
 
 _EXPORT_MODULES = {
     "ASCEND_910B_20AIC": "flagmega.targets.topology",

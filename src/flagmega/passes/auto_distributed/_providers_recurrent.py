@@ -3,10 +3,11 @@
 """Distribution candidates for convolution and recurrent state updates."""
 
 from __future__ import annotations
+
 from flagmega.ir import (
+    SBP,
     DistributedType,
     IRType,
-    SBP,
     TensorType,
     TupleType,
 )
@@ -15,16 +16,22 @@ from flagmega.ir.distributed_inference import (
     split_type,
     tensor_of,
 )
+from flagmega.passes.auto_distributed._providers_core import (
+    _can_split as _can_split,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _candidate_id as _candidate_id,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _cost_candidate as _cost_candidate,
+)
+from flagmega.passes.auto_distributed._providers_core import (
+    _replicated as _replicated,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
-)
-from flagmega.passes.auto_distributed._providers_core import (
-    _can_split as _can_split,
-    _candidate_id as _candidate_id,
-    _cost_candidate as _cost_candidate,
-    _replicated as _replicated,
 )
 
 

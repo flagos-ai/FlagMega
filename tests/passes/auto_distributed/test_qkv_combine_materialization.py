@@ -7,9 +7,9 @@ from flagmega import ir as fm
 from flagmega.passes.auto_distributed import AutoDistributedPass
 from flagmega.passes.auto_distributed.materializer import DistributedMaterializer
 from flagmega.passes.auto_distributed.search import solve_search_graph
-from flagmega.rules.ftt.packing import FttPackingPolicy
+from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
 from flagmega.targets import NvidiaSm90Target
-from flagmega.ir.ops.ftt.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
+from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
 
 
 class RaggedQKVModule(fm.Module):

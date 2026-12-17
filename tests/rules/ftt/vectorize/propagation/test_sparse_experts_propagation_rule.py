@@ -9,7 +9,7 @@ from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import SparseExpertsCombine
 from flagmega.passes.rewriter import DataflowPass
 from flagmega.passes.auto_distributed.policy import lower_vectorization_contracts
-from flagmega.rules.ftt.vectorize.propagation import propagation_rules, sparse_experts_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation import propagation_rules, sparse_experts_propagation_rules
 from tests.sparse_experts.helpers import operand_types, values_for
 
 

@@ -2,11 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independently normalize the two NextN inputs and pack them in Q8_1 order."""
 
-from flagmega.errors import IRSchemaError
-from flagmega.ir.distributed_inference import broadcast_ir_type
-from flagmega.ir.model import DistributedType
-from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
-from flagmega.dialects.quantized_hw.ops.iq4_q8_common import Q8Contract, bind_q8_attributes
 from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
     WIDTH,
     activation_geometry,
@@ -16,6 +11,11 @@ from flagmega.dialects.quantized_hw.ops.add_rms_norm_q8_prepare import (
     q8_type,
     scale_matches_width,
 )
+from flagmega.dialects.quantized_hw.ops.iq4_q8_common import Q8Contract, bind_q8_attributes
+from flagmega.errors import IRSchemaError
+from flagmega.ir.distributed_inference import broadcast_ir_type
+from flagmega.ir.model import DistributedType
+from flagmega.ir.ops.core import attribute_parameter, input_parameter, op_definition
 from flagmega.ir.type_pattern import is_tensor
 
 

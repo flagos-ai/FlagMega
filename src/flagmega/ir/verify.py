@@ -7,7 +7,6 @@ from __future__ import annotations
 from weakref import WeakValueDictionary, ref
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir._legacy_launch_recipes import RETIRED_NATIVE_MODEL_REQUEST as RETIRED_NATIVE_MODEL_REQUEST
 from flagmega.ir.constant_recipe import ConstantPhase
 from flagmega.ir.distributed_type import is_distributable
 from flagmega.ir.model import (
@@ -54,7 +53,7 @@ _VERIFIED_RECIPES: WeakValueDictionary[tuple, object] = WeakValueDictionary()
 _VERIFIED_NODES: dict[int, tuple] = {}
 
 
-_RETIRED_METADATA_KEYS = frozenset({RETIRED_NATIVE_MODEL_REQUEST})
+_RETIRED_METADATA_KEYS: set[str] = set()
 
 def _sequence_definitions(operators):
     definitions = {}
@@ -84,7 +83,7 @@ def _verify_local_node(node, module, definition, signature):
     proof = _VERIFIED_NODES.get(identity) if independent else None
     if (proof is not None and proof[0]() is node and proof[1] == signature
             and len(proof[2]) == len(inputs)
-            and all(reference() is value for reference, value in zip(proof[2], inputs))):
+            and all(reference() is value for reference, value in zip(proof[2], inputs, strict=True))):
         return
     _verify_type(node.type, module.stage, node.id)
     definition.verify(node, module)
@@ -96,32 +95,20 @@ def _verify_local_node(node, module, definition, signature):
         _VERIFIED_NODES[identity] = (ref(node, discard), signature, tuple(ref(value) for value in inputs))
 
 
+def register_retired_metadata_key(key: str) -> None:
+    _RETIRED_METADATA_KEYS.add(key)
+
+
 def verify_module(
     module: IRModule,
     *,
     expected_stage: str | None = None,
     expected_dialect: str | None = None,
 ) -> IRModule:
-    for retired in sorted(_RETIRED_METADATA_KEYS.intersection(module.metadata)):
-        raise IRVerificationError(
-            f"Obsolete module metadata {retired!r} is unsupported.",
-            stage=module.stage,
-        )
-    try:
-        phase = ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
-    except ValueError as error:
-        raise IRVerificationError(
-            f"Unknown constant phase {module.metadata.get('constant_phase')!r}.", stage=module.stage) from error
-    if expected_stage is not None and module.stage != expected_stage:
-        raise IRVerificationError(
-            f"Expected stage {expected_stage!r}, got {module.stage!r}.",
-            stage=module.stage,
-        )
-    if expected_dialect is not None and module.dialect != expected_dialect:
-        raise IRVerificationError(
-            f"Expected dialect {expected_dialect!r}, got {module.dialect!r}.",
-            stage=module.stage,
-        )
+    _verify_retired_metadata(module)
+
+    phase = _verify_module_headers(module, expected_stage, expected_dialect)
+
     if _VERIFIED_MODULES.get(id(module)) is module:
         return module
     from flagmega.ir.bufferization.synchronization_protocol import module_synchronization_protocol
@@ -129,105 +116,67 @@ def verify_module(
     if not module.nodes:
         raise IRVerificationError("An IR module must contain at least one node.", stage=module.stage)
 
-    prior = module._verification_cache.proof
-    same_nodes = prior is not None and prior[0] is module.nodes
-    definitions = _sequence_definitions(prior[1]) if same_nodes else {}
-    reuse = same_nodes and definitions == prior[1]
-    if reuse:
-        # Topology and local input identities cannot change when the entire
-        # immutable node tuple is shared. Recheck every verifier that consumes
-        # ambient module context, and keep all module-wide checks below.
-        module.__dict__["node_map"] = prior[3]
-        node_map = module.node_map
-        for node in prior[2]:
-            definition, signature, _ = definitions[node.op]
-            _verify_local_node(node, module, definition, signature)
-    else:
-        node_map = {}
-    for node in (() if reuse else module.nodes):
-        if node.id in node_map:
-            raise IRVerificationError(f"Duplicate node id {node.id!r}.", stage=module.stage, node_id=node.id)
-        for input_id in node.inputs:
-            if input_id not in node_map:
-                raise IRVerificationError(
-                    f"Node {node.id!r} references missing or non-topological input {input_id!r}.",
-                    stage=module.stage,
-                    node_id=node.id,
-                )
-        try:
-            if node.op not in definitions:
-                definition = get_definition(node.op)
-                method = getattr(definition.verify, "__func__", definition.verify)
-                definitions[node.op] = (definition, _local_verification_signature(definition),
-                                        bool(getattr(method, "_flagmega_context_independent", False)))
-            definition, signature, _ = definitions[node.op]
-        except KeyError as error:
+    node_map = _verify_nodes(module)
+
+    _verify_constant_phase(module, phase)
+
+    function_names = _verify_functions(module, node_map)
+
+    _verify_lowered_functions(module, function_names)
+
+    _verify_calls(module, node_map)
+
+    _verify_selections(module, node_map)
+
+    _VERIFIED_MODULES[id(module)] = module
+    return module
+
+
+def _verify_selections(module, node_map):
+    point_map = {point.id: point for point in module.selection_points}
+    if len(point_map) != len(module.selection_points):
+        raise IRVerificationError("Selection point ids must be unique.", stage=module.stage)
+    for point in module.selection_points:
+        candidate_ids = {candidate.id for candidate in point.candidates}
+        if len(candidate_ids) != len(point.candidates):
+            raise IRVerificationError(f"Selection point {point.id!r} has duplicate candidates.", stage=module.stage)
+        if point.default_candidate not in candidate_ids:
             raise IRVerificationError(
-                f"No op definition is registered for {node.op!r}.",
+                f"Selection point {point.id!r} default {point.default_candidate!r} is not a candidate.",
                 stage=module.stage,
-                node_id=node.id,
-            ) from error
-        _verify_local_node(node, module, definition, signature)
-        node_map[node.id] = node
-
-    ambient_nodes = prior[2] if reuse else tuple(node for node in module.nodes if not definitions[node.op][2])
-    module._verification_cache.proof = (module.nodes, definitions, ambient_nodes, module.node_map)
-
-    assets = tuple(
-        node for node in module.nodes
-        if node.op == "builtin.const_asset"
-        or (node.op == "tir.buffer" and "constant_recipe" in node.metadata)
-    )
-    if phase == ConstantPhase.OPEN and (assets or module.constant_recipes):
-        raise IRVerificationError(
-            "constants_open IR cannot contain constant recipes or builtin.const_asset.", stage=module.stage)
-    if phase == ConstantPhase.FROZEN:
-        _verify_constant_recipes(module, assets)
-
-    function_names: set[str] = set()
-    for function in module.functions:
-        if function.name in function_names:
-            raise IRVerificationError(f"Duplicate function name {function.name!r}.", stage=module.stage)
-        function_names.add(function.name)
-        for parameter in function.parameters:
-            if parameter not in node_map or node_map[parameter].op != "builtin.var":
+            )
+        if point.owner is not None and point.owner not in node_map:
+            raise IRVerificationError(
+                f"Selection point {point.id!r} owner {point.owner!r} does not exist.",
+                stage=module.stage,
+            )
+    records: set[str] = set()
+    for record in module.selections:
+        if record.point_id in records:
+            raise IRVerificationError(f"Selection {record.point_id!r} is recorded more than once.", stage=module.stage)
+        records.add(record.point_id)
+        point = point_map.get(record.point_id)
+        if point is None:
+            raise IRVerificationError(
+                f"Selection record references unknown point {record.point_id!r}.", stage=module.stage)
+        if record.candidate_id not in {candidate.id for candidate in point.candidates}:
+            raise IRVerificationError(
+                f"Selection {record.candidate_id!r} is not valid for point {record.point_id!r}.",
+                stage=module.stage,
+            )
+        if point.kind == "distribution" and point.owner is not None:
+            materialized = node_map[point.owner].metadata.get("distributed_candidate")
+            if materialized is not None and record.candidate_id != materialized:
                 raise IRVerificationError(
-                    f"Function {function.name!r} parameter {parameter!r} must reference builtin.var.",
+                    f"Distribution selection {record.candidate_id!r} does not match the materialized "
+                    f"candidate {materialized!r} on owner {point.owner!r}; edit the distributed Python IR "
+                    "or re-run AutoDistributed instead of changing only its selection record.",
                     stage=module.stage,
-                    node_id=parameter,
+                    node_id=point.owner,
                 )
-        for output in function.outputs:
-            if output not in node_map:
-                raise IRVerificationError(
-                    f"Function {function.name!r} output {output!r} does not exist.",
-                    stage=module.stage,
-                    node_id=output,
-                )
-    if module.entry not in function_names:
-        raise IRVerificationError(f"Entry function {module.entry!r} does not exist.", stage=module.stage)
-    from flagmega.ir.region import verify_regions
-    verify_regions(module)
 
-    prim_names: set[str] = set()
-    for function in module.prim_functions:
-        if not isinstance(function, PrimFunction):
-            raise IRVerificationError("IRModule prim_functions must contain PrimFunction values.", stage=module.stage)
-        if function.name in function_names or function.name in prim_names:
-            raise IRVerificationError(f"Duplicate function/PrimFunction name {function.name!r}.", stage=module.stage)
-        prim_names.add(function.name)
-        verify_prim_function(function)
-    from flagmega.ir.tir import KernelDefinition
-    for kernel in module.kernel_definitions:
-        if not isinstance(kernel, KernelDefinition):
-            raise IRVerificationError("kernel_definitions must contain KernelDefinition values.", stage=module.stage)
-        if kernel.name in function_names or kernel.name in prim_names:
-            raise IRVerificationError(f"Duplicate kernel name {kernel.name!r}.", stage=module.stage)
-        prim_names.add(kernel.name)
-        verify_prim_function(kernel)
-    verify_execution_functions(module)
-    from flagmega.ir.program_execution import verify_program_execution
-    verify_program_execution(module)
 
+def _verify_calls(module, node_map):
     external_signatures = module.metadata.get("function_signatures", {})
     for node in module.nodes:
         if node.op not in {"builtin.call", "tir.call"}:
@@ -296,49 +245,145 @@ def verify_module(
                 node_id=node.id,
             )
 
-    point_map = {point.id: point for point in module.selection_points}
-    if len(point_map) != len(module.selection_points):
-        raise IRVerificationError("Selection point ids must be unique.", stage=module.stage)
-    for point in module.selection_points:
-        candidate_ids = {candidate.id for candidate in point.candidates}
-        if len(candidate_ids) != len(point.candidates):
-            raise IRVerificationError(f"Selection point {point.id!r} has duplicate candidates.", stage=module.stage)
-        if point.default_candidate not in candidate_ids:
-            raise IRVerificationError(
-                f"Selection point {point.id!r} default {point.default_candidate!r} is not a candidate.",
-                stage=module.stage,
-            )
-        if point.owner is not None and point.owner not in node_map:
-            raise IRVerificationError(
-                f"Selection point {point.id!r} owner {point.owner!r} does not exist.",
-                stage=module.stage,
-            )
-    records: set[str] = set()
-    for record in module.selections:
-        if record.point_id in records:
-            raise IRVerificationError(f"Selection {record.point_id!r} is recorded more than once.", stage=module.stage)
-        records.add(record.point_id)
-        point = point_map.get(record.point_id)
-        if point is None:
-            raise IRVerificationError(
-                f"Selection record references unknown point {record.point_id!r}.", stage=module.stage)
-        if record.candidate_id not in {candidate.id for candidate in point.candidates}:
-            raise IRVerificationError(
-                f"Selection {record.candidate_id!r} is not valid for point {record.point_id!r}.",
-                stage=module.stage,
-            )
-        if point.kind == "distribution" and point.owner is not None:
-            materialized = node_map[point.owner].metadata.get("distributed_candidate")
-            if materialized is not None and record.candidate_id != materialized:
+
+def _verify_lowered_functions(module, function_names):
+    prim_names: set[str] = set()
+    for function in module.prim_functions:
+        if not isinstance(function, PrimFunction):
+            raise IRVerificationError("IRModule prim_functions must contain PrimFunction values.", stage=module.stage)
+        if function.name in function_names or function.name in prim_names:
+            raise IRVerificationError(f"Duplicate function/PrimFunction name {function.name!r}.", stage=module.stage)
+        prim_names.add(function.name)
+        verify_prim_function(function)
+    from flagmega.ir.tir import KernelDefinition
+    for kernel in module.kernel_definitions:
+        if not isinstance(kernel, KernelDefinition):
+            raise IRVerificationError("kernel_definitions must contain KernelDefinition values.", stage=module.stage)
+        if kernel.name in function_names or kernel.name in prim_names:
+            raise IRVerificationError(f"Duplicate kernel name {kernel.name!r}.", stage=module.stage)
+        prim_names.add(kernel.name)
+        verify_prim_function(kernel)
+    verify_execution_functions(module)
+    from flagmega.ir.program_execution import verify_program_execution
+    verify_program_execution(module)
+
+
+def _verify_functions(module, node_map):
+    function_names: set[str] = set()
+    for function in module.functions:
+        if function.name in function_names:
+            raise IRVerificationError(f"Duplicate function name {function.name!r}.", stage=module.stage)
+        function_names.add(function.name)
+        for parameter in function.parameters:
+            if parameter not in node_map or node_map[parameter].op != "builtin.var":
                 raise IRVerificationError(
-                    f"Distribution selection {record.candidate_id!r} does not match the materialized "
-                    f"candidate {materialized!r} on owner {point.owner!r}; edit the distributed Python IR "
-                    "or re-run AutoDistributed instead of changing only its selection record.",
+                    f"Function {function.name!r} parameter {parameter!r} must reference builtin.var.",
                     stage=module.stage,
-                    node_id=point.owner,
+                    node_id=parameter,
                 )
-    _VERIFIED_MODULES[id(module)] = module
-    return module
+        for output in function.outputs:
+            if output not in node_map:
+                raise IRVerificationError(
+                    f"Function {function.name!r} output {output!r} does not exist.",
+                    stage=module.stage,
+                    node_id=output,
+                )
+    if module.entry not in function_names:
+        raise IRVerificationError(f"Entry function {module.entry!r} does not exist.", stage=module.stage)
+    from flagmega.ir.region import verify_regions
+    verify_regions(module)
+    return function_names
+
+
+def _verify_constant_phase(module, phase):
+    assets = tuple(
+        node for node in module.nodes
+        if node.op == "builtin.const_asset"
+        or (node.op == "tir.buffer" and "constant_recipe" in node.metadata)
+    )
+    if phase == ConstantPhase.OPEN and (assets or module.constant_recipes):
+        raise IRVerificationError(
+            "constants_open IR cannot contain constant recipes or builtin.const_asset.", stage=module.stage)
+    if phase == ConstantPhase.FROZEN:
+        _verify_constant_recipes(module, assets)
+
+
+def _verify_nodes(module):
+    prior = module._verification_cache.proof
+    same_nodes = prior is not None and prior[0] is module.nodes
+    definitions = _sequence_definitions(prior[1]) if same_nodes else {}
+    reuse = same_nodes and definitions == prior[1]
+    if reuse:
+        # Topology and local input identities cannot change when the entire
+        # immutable node tuple is shared. Recheck every verifier that consumes
+        # ambient module context, and keep all module-wide checks below.
+        module.__dict__["node_map"] = prior[3]
+        node_map = module.node_map
+        for node in prior[2]:
+            definition, signature, _ = definitions[node.op]
+            _verify_local_node(node, module, definition, signature)
+    else:
+        node_map = {}
+    for node in (() if reuse else module.nodes):
+        if node.id in node_map:
+            raise IRVerificationError(f"Duplicate node id {node.id!r}.", stage=module.stage, node_id=node.id)
+        for input_id in node.inputs:
+            if input_id not in node_map:
+                raise IRVerificationError(
+                    f"Node {node.id!r} references missing or non-topological input {input_id!r}.",
+                    stage=module.stage,
+                    node_id=node.id,
+                )
+        try:
+            if node.op not in definitions:
+                definition = get_definition(node.op)
+                method = getattr(definition.verify, "__func__", definition.verify)
+                definitions[node.op] = (definition, _local_verification_signature(definition),
+                                        bool(getattr(method, "_flagmega_context_independent", False)))
+            definition, signature, _ = definitions[node.op]
+        except KeyError as error:
+            raise IRVerificationError(
+                f"No op definition is registered for {node.op!r}.",
+                stage=module.stage,
+                node_id=node.id,
+            ) from error
+        _verify_local_node(node, module, definition, signature)
+        node_map[node.id] = node
+
+    ambient_nodes = prior[2] if reuse else tuple(node for node in module.nodes if not definitions[node.op][2])
+    module._verification_cache.proof = (module.nodes, definitions, ambient_nodes, module.node_map)
+    return node_map
+
+
+def _verify_module_headers(module, expected_stage, expected_dialect):
+    try:
+        phase = ConstantPhase(str(module.metadata.get("constant_phase", ConstantPhase.OPEN.value)))
+    except ValueError as error:
+        raise IRVerificationError(
+            f"Unknown constant phase {module.metadata.get('constant_phase')!r}.", stage=module.stage) from error
+    if expected_stage is not None and module.stage != expected_stage:
+        raise IRVerificationError(
+            f"Expected stage {expected_stage!r}, got {module.stage!r}.",
+            stage=module.stage,
+        )
+    if expected_dialect is not None and module.dialect != expected_dialect:
+        raise IRVerificationError(
+            f"Expected dialect {expected_dialect!r}, got {module.dialect!r}.",
+            stage=module.stage,
+        )
+    return phase
+
+
+def _verify_retired_metadata(module):
+    from flagmega.ir.ops.core import ensure_dialect_ops
+
+    if module.metadata:
+        ensure_dialect_ops()
+    for retired in sorted(_RETIRED_METADATA_KEYS.intersection(module.metadata)):
+        raise IRVerificationError(
+            f"Obsolete module metadata {retired!r} is unsupported.",
+            stage=module.stage,
+        )
 
 
 def _verify_recipe_graph(recipe, dialect: str, stage: str, entry: str) -> None:
@@ -451,22 +496,8 @@ def _verify_type(value, stage: str, node_id: str) -> None:
     if isinstance(value, (AnyType, NoneType)):
         return
     if isinstance(value, TensorType):
-        for dimension in value.shape:
-            if dimension.minimum is not None and dimension.minimum < 0:
-                raise IRVerificationError(
-                    f"Tensor dimension {dimension} may be negative.", stage=stage, node_id=node_id)
-        if isinstance(value.dtype, VectorType) and any(lane <= 0 for lane in value.dtype.lanes):
-            raise IRVerificationError("Vector type lanes must be positive.", stage=stage, node_id=node_id)
-        if isinstance(value.dtype, PointerType) and value.rank != 0:
-            raise IRVerificationError("Pointer tensors must be scalar ABI handles.", stage=stage, node_id=node_id)
-        if isinstance(value.dtype, MaskVectorType) and value.dtype.itemsize <= 0:
-            raise IRVerificationError("Mask vector type has no physical storage.", stage=stage, node_id=node_id)
-        if value.layout.order and sorted(value.layout.order) != list(range(value.rank)):
-            raise IRVerificationError("Tensor layout order must be a rank permutation.", stage=stage, node_id=node_id)
-        if value.layout.strides and len(value.layout.strides) != value.rank:
-            raise IRVerificationError("Tensor layout strides must match rank.", stage=stage, node_id=node_id)
-        if any(lane <= 0 for lane in value.layout.vector_lanes):
-            raise IRVerificationError("Tensor vector lanes must be positive.", stage=stage, node_id=node_id)
+        _verify_tensor_type(value, stage, node_id)
+
         return
     if isinstance(value, TupleType):
         for field in value.fields:
@@ -490,3 +521,22 @@ def _verify_type(value, stage: str, node_id: str) -> None:
             raise IRVerificationError(
                 "Distributed partial references an invalid placement axis.", stage=stage, node_id=node_id)
         return
+
+
+def _verify_tensor_type(value, stage, node_id):
+    for dimension in value.shape:
+        if dimension.minimum is not None and dimension.minimum < 0:
+            raise IRVerificationError(
+                f"Tensor dimension {dimension} may be negative.", stage=stage, node_id=node_id)
+    if isinstance(value.dtype, VectorType) and any(lane <= 0 for lane in value.dtype.lanes):
+        raise IRVerificationError("Vector type lanes must be positive.", stage=stage, node_id=node_id)
+    if isinstance(value.dtype, PointerType) and value.rank != 0:
+        raise IRVerificationError("Pointer tensors must be scalar ABI handles.", stage=stage, node_id=node_id)
+    if isinstance(value.dtype, MaskVectorType) and value.dtype.itemsize <= 0:
+        raise IRVerificationError("Mask vector type has no physical storage.", stage=stage, node_id=node_id)
+    if value.layout.order and sorted(value.layout.order) != list(range(value.rank)):
+        raise IRVerificationError("Tensor layout order must be a rank permutation.", stage=stage, node_id=node_id)
+    if value.layout.strides and len(value.layout.strides) != value.rank:
+        raise IRVerificationError("Tensor layout strides must match rank.", stage=stage, node_id=node_id)
+    if any(lane <= 0 for lane in value.layout.vector_lanes):
+        raise IRVerificationError("Tensor vector lanes must be positive.", stage=stage, node_id=node_id)

@@ -122,7 +122,9 @@ class HcPreNorm(OpDefinition):
         return output if residual is None else (updated, output)
 
 
-@op_definition("nn.hc_pre_down_gate", namespace="nn", functional_name="hc_pre_down_gate", display_name="NN.HcPreDownGate")
+@op_definition(
+    "nn.hc_pre_down_gate", namespace="nn", functional_name="hc_pre_down_gate", display_name="NN.HcPreDownGate"
+)
 class HcPreDownGate(OpDefinition):
     down = input_parameter(is_tensor() & has_rank(2))
     up_rank = attribute_parameter()

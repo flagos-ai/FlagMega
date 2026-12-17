@@ -132,7 +132,7 @@ def _propagate(module, requirements):
             callee = module.function_map.get(str(node.attrs.get("callee", "")))
             if callee is None:
                 continue
-            for formal_id, actual_id in zip(callee.parameters, node.inputs):
+            for formal_id, actual_id in zip(callee.parameters, node.inputs, strict=True):
                 for formal, actual in _value_leaf_pairs(module, formal_id, actual_id):
                     changed |= _unify(requirements, formal, actual)
             # A call result is the storage the callee returned, leaf for leaf.
@@ -145,7 +145,7 @@ def _propagate(module, requirements):
                     stage=module.stage,
                     node_id=node.id,
                 )
-            for formal, actual in zip(returned, results):
+            for formal, actual in zip(returned, results, strict=True):
                 changed |= _unify(requirements, formal, actual)
     return requirements
 
@@ -176,7 +176,7 @@ def _view_leaf_pairs(module, node):
         sources = _leaves(module, node.inputs[0])
     if len(sources) != len(results):
         return ()
-    return tuple(zip(sources, results))
+    return tuple(zip(sources, results, strict=True))
 
 
 def _value_leaf_pairs(module, left_id, right_id):
@@ -185,7 +185,7 @@ def _value_leaf_pairs(module, left_id, right_id):
     right = _leaves(module, right_id)
     if len(left) != len(right):
         return ()
-    return tuple(zip(left, right))
+    return tuple(zip(left, right, strict=True))
 
 
 def _leaves(module, value_id):

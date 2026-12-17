@@ -8,10 +8,8 @@ import pytest
 
 from flagmega import ir
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionStateConfig,
-    create_paged_attention_state,
-)
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from tests.compiler.test_ordinary_decode_regressions import _cli
 
 

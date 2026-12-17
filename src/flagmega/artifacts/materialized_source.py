@@ -15,35 +15,59 @@ import json
 import math
 import struct
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
-from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError
 from flagmega.abi.materialization_contract import (
     MATERIALIZATION_CONTRACT_SCHEMA,
     MATERIALIZATION_OP_VERSIONS,
     MaterializationContract,
     current_materialization_contract,
-    match_audited_legacy_v1_contract,
 )
-from flagmega.ir import ConstantRecipe, DType, DistributedType, VectorType, verify_module, verify_buffer_plan
+from flagmega.artifacts.source_verification import file_identity
+from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError
+from flagmega.ir import ConstantRecipe, DistributedType, VectorType, verify_buffer_plan, verify_module
 from flagmega.ir.constant_recipe import _plain
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import sharded_view_error
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import data_type_from_data
-from flagmega.artifacts.source_verification import file_identity
 
 SCHEMA = 'flagmega.materialized-output-source/v1'
 # These annotations are not consumed by the pinned materializer/evaluator.
-_ANNOTATIONS = frozenset('source_location consumer input_index realization source_type target_type callee introduced_by parameter_index vectorization_internal vectorization_role vectorization_root distributed_candidate distributed_placement distributed_reason lifted_constant_from_function prepared_from_vectorization selected_vector_axes selected_vector_lanes selected_vectorization vector_axes vector_lanes vectorization_attrs vectorization_candidate vectorization_inputs vectorization_rule vectorized_from rewritten_by'.split())
-_NUMERIC_FILES = ('evaluator/numpy_backend.py', 'evaluator/recipe_scope.py', 'evaluator/torch_backend.py', 'evaluator/context.py',
-                  'ir/ops/core.py', 'ir/distributed_inference.py', 'ir/distributed_type.py',
-                  'ir/ops/builtin/weight.py', 'ir/ops/builtin/splat_const.py',
-                  'ir/ops/distributed/sharded_view.py', 'ir/ops/distributed/boxing.py',
-                  'ir/ops/math/vectorized_binary.py', 'ir/ops/tensors/bitcast.py',
-                  'ir/ops/tensors/pack.py')
+_ANNOTATIONS = frozenset(
+    [
+        "source_location",
+        "consumer",
+        "input_index",
+        "realization",
+        "source_type",
+        "target_type",
+        "callee",
+        "introduced_by",
+        "parameter_index",
+        "vectorization_internal",
+        "vectorization_role",
+        "vectorization_root",
+        "distributed_candidate",
+        "distributed_placement",
+        "distributed_reason",
+        "lifted_constant_from_function",
+        "prepared_from_vectorization",
+        "selected_vector_axes",
+        "selected_vector_lanes",
+        "selected_vectorization",
+        "vector_axes",
+        "vector_lanes",
+        "vectorization_attrs",
+        "vectorization_candidate",
+        "vectorization_inputs",
+        "vectorization_rule",
+        "vectorized_from",
+        "rewritten_by",
+    ]
+)
 _TOKEN = object()
 
 
@@ -58,8 +82,12 @@ class _FrozenDict(dict):
 
 class _FrozenList(list):
     def _deny(self, *args, **kwargs):
-        raise ArtifactError('Materialized source metadata is immutable')
-    __setitem__ = __delitem__ = append = clear = extend = insert = pop = remove = reverse = sort = __iadd__ = __imul__ = _deny
+        raise ArtifactError("Materialized source metadata is immutable")
+
+    __setitem__ = __delitem__ = append = clear = extend = insert = pop = remove = reverse = sort = __iadd__ = (
+        __imul__
+    ) = _deny
+
     def __deepcopy__(self, memo):
         from copy import deepcopy
         return [deepcopy(v, memo) for v in self]
@@ -79,14 +107,19 @@ def require(condition, message):
 
 
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
 
 
 def read_pinned_json(pin):
     path = Path(pin['path'])
     require(path.suffix == '.json', 'only JSON metadata may be opened as evidence')
     raw = path.read_bytes()
-    require(len(raw) == pin['nbytes'] and hashlib.sha256(raw).hexdigest() == pin['sha256'], 'metadata evidence pin changed: ' + str(path))
+    require(
+        len(raw) == pin["nbytes"] and hashlib.sha256(raw).hexdigest() == pin["sha256"],
+        "metadata evidence pin changed: " + str(path),
+    )
     return json.loads(raw)
 
 
@@ -96,74 +129,37 @@ def numerical_contract(root=None) -> dict[str, object]:
 
     root = Path(root)
     declaration = root / "evaluator/materialization_contract.py"
+    fields = {
+        "MATERIALIZATION_CONTRACT_SCHEMA",
+        "MATERIALIZATION_WRITER_VERSION",
+        "MATERIALIZATION_OP_VERSIONS",
+        "MATERIALIZATION_SCALAR_DTYPES",
+    }
     try:
-        if declaration.is_file():
-            # A lineage receipt can name a different source tree. Read its
-            # declarations as data without importing or executing that tree.
-            fields = {
-                "MATERIALIZATION_CONTRACT_SCHEMA",
-                "MATERIALIZATION_WRITER_VERSION",
-                "MATERIALIZATION_OP_VERSIONS",
-                "MATERIALIZATION_SCALAR_DTYPES",
-            }
-            tree = ast.parse(declaration.read_text(encoding="utf-8"))
-            values = {}
-            for node in tree.body:
-                if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in fields:
-                    require(node.target.id not in values, "historical numerical definitions differ")
-                    values[node.target.id] = ast.literal_eval(node.value)
-            return MaterializationContract(
-                values["MATERIALIZATION_CONTRACT_SCHEMA"], sys.byteorder,
-                values["MATERIALIZATION_WRITER_VERSION"], values["MATERIALIZATION_OP_VERSIONS"],
-                values["MATERIALIZATION_SCALAR_DTYPES"],
-            ).to_data()
-
-        text = (root / "artifacts/rdata.py").read_text(encoding="utf-8")
-        writers = {"_write_chip_sharded_buffer", "_extract_local_shard", "_as_numpy_array",
-                   "_range_numpy_array", "_tensor_buffer", "_write_rdata_entry", "_write_rdata_range"}
-        functions = {
-            node.name: hashlib.sha256(ast.get_source_segment(text, node).encode()).hexdigest()
-            for node in ast.parse(text).body if isinstance(node, ast.FunctionDef) and node.name in writers
-        }
-        raw = {
-            "byteorder": sys.byteorder,
-            "files": {rel: hashlib.sha256((root / rel).read_bytes()).hexdigest() for rel in _NUMERIC_FILES},
-            "writer_functions": functions,
-        }
-    except (OSError, SyntaxError, KeyError, TypeError, ValueError, AttributeError) as error:
+        tree = ast.parse(declaration.read_text(encoding="utf-8"))
+        values = {}
+        for node in tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id in fields:
+                require(node.target.id not in values, "historical numerical definitions differ")
+                values[node.target.id] = ast.literal_eval(node.value)
+        require(values["MATERIALIZATION_CONTRACT_SCHEMA"] == MATERIALIZATION_CONTRACT_SCHEMA,
+                "historical numerical definitions differ")
+        return MaterializationContract(
+            values["MATERIALIZATION_CONTRACT_SCHEMA"], sys.byteorder,
+            values["MATERIALIZATION_WRITER_VERSION"], values["MATERIALIZATION_OP_VERSIONS"],
+            values["MATERIALIZATION_SCALAR_DTYPES"],
+        ).to_data()
+    except (OSError, SyntaxError, KeyError, TypeError, ValueError) as error:
         raise ArtifactError("Materialized source: historical numerical definitions differ") from error
-    require(match_audited_legacy_v1_contract(raw) is not None, "historical numerical definitions differ")
-    return raw
 
 
-def _scalar_dtype(dtype):
-    scalar = dtype.elem_type if isinstance(dtype, VectorType) else dtype
-    require(isinstance(scalar, DType), "unsupported legacy v1 storage dtype")
-    return scalar.value
-
-
-def _verify_numerical_contract(
-    recorded: Mapping[str, object], *, graph: RecipeGraph, owners: Sequence[Mapping[str, object]],
-) -> None:
-    changed = "numerical implementation contract changed"
-    require(isinstance(recorded, Mapping), changed)
+def _verify_numerical_contract(recorded: object) -> None:
     current = current_materialization_contract()
-    if recorded.get("schema") == MATERIALIZATION_CONTRACT_SCHEMA:
-        require(recorded == current.to_data(), changed)
-        return
-
-    require(set(recorded) == {"byteorder", "files", "writer_functions"}, changed)
-    audited = match_audited_legacy_v1_contract(recorded)
-    require(audited is not None and audited.byteorder == sys.byteorder, changed)
-    used_dtypes = {_scalar_dtype(tensor_of(node.type).dtype) for node in graph.nodes.values()}
-    used_dtypes.update(_scalar_dtype(data_type_from_data(owner["physical"]["dtype"])) for owner in owners)
-    # Splat literals are encoded using the scalar element dtype of the result.
-    used_dtypes.update(_literal(node)["value"]["dtype"] for node in graph.nodes.values()
-                       if node.op == "builtin.splat_const")
-    forbidden = used_dtypes & audited.forbidden_scalar_dtypes
-    require(not forbidden, "legacy v1 numerical contract does not cover "
-            + ", ".join(sorted(forbidden)) + " materialization")
-    require(used_dtypes <= set(current.supported_scalar_dtypes), "unsupported legacy v1 storage dtype")
+    require(
+        isinstance(recorded, Mapping) and recorded.get("schema") == MATERIALIZATION_CONTRACT_SCHEMA
+        and recorded == current.to_data(),
+        "numerical implementation contract changed",
+    )
 
 
 def _literal(node):
@@ -172,16 +168,22 @@ def _literal(node):
         value = attrs['value']
         dtype = tensor_of(node.type).dtype
         scalar = dtype.elem_type if isinstance(dtype, VectorType) else dtype
-        formats = {'float32': '<f', 'float64': '<d', 'float16': '<e', 'int32': '<i', 'int64': '<q', 'uint8': '<B'}
-        require(scalar.value in formats and isinstance(value, (int, float)) and math.isfinite(value), 'unsupported literal storage bits')
-        attrs['value'] = {'storage_bits': struct.pack(formats[scalar.value], value).hex(), 'dtype': scalar.value}
+        formats = {"float32": "<f", "float64": "<d", "float16": "<e", "int32": "<i", "int64": "<q", "uint8": "<B"}
+        require(
+            scalar.value in formats and isinstance(value, (int, float)) and math.isfinite(value),
+            "unsupported literal storage bits",
+        )
+        attrs["value"] = {"storage_bits": struct.pack(formats[scalar.value], value).hex(), "dtype": scalar.value}
     return attrs
 
 
 def _dense_type(t):
     tensor = tensor_of(t)
-    require(all(d.is_fixed and d.fixed_value > 0 for d in tensor.shape), 'dynamic/empty tensor')
-    require(tensor.layout.tag == 'dense' and not tensor.layout.order and not tensor.layout.strides, 'noncanonical logical layout')
+    require(all(d.is_fixed and d.fixed_value > 0 for d in tensor.shape), "dynamic/empty tensor")
+    require(
+        tensor.layout.tag == "dense" and not tensor.layout.order and not tensor.layout.strides,
+        "noncanonical logical layout",
+    )
     if isinstance(t, DistributedType):
         require(t.partial is None and t.exclusive is None, 'partial or exclusive value')
     return tensor
@@ -214,27 +216,45 @@ class RecipeGraph:
                 tensor = _dense_type(node.type)
                 for source in inputs:
                     _dense_type(source.type)
-                if node.op not in {'builtin.weight', 'builtin.splat_const'}:
-                    require(definition.numpy_materializable or node.op == 'math.vectorized_binary', 'unsupported materializer contract')
-                    require(definition.infer_call_type(inputs, node.attrs) == node.type, 'inferred result type differs')
-                if node.op == 'math.vectorized_binary':
-                    require(set(node.attrs) <= {'binary_op', 'lhs_pack', 'rhs_pack'} and node.attrs['binary_op'] in {'add', 'mul'}, 'unsupported arithmetic contract')
-                    require(all(set(node.attrs[k]) == {'axes', 'lanes'} for k in ('lhs_pack', 'rhs_pack') if k in node.attrs), 'unsupported arithmetic packing')
+                if node.op not in {"builtin.weight", "builtin.splat_const"}:
+                    require(
+                        definition.numpy_materializable or node.op == "math.vectorized_binary",
+                        "unsupported materializer contract",
+                    )
+                    require(definition.infer_call_type(inputs, node.attrs) == node.type, "inferred result type differs")
+                if node.op == "math.vectorized_binary":
+                    require(
+                        set(node.attrs) <= {"binary_op", "lhs_pack", "rhs_pack"}
+                        and node.attrs["binary_op"] in {"add", "mul"},
+                        "unsupported arithmetic contract",
+                    )
+                    require(
+                        all(
+                            set(node.attrs[k]) == {"axes", "lanes"} for k in ("lhs_pack", "rhs_pack") if k in node.attrs
+                        ),
+                        "unsupported arithmetic packing",
+                    )
                 attrs = _literal(node)
                 provenance = _plain(node.metadata.get('source_location')) if node.op == 'builtin.weight' else None
                 typed = {'op': node.op, 'attrs': attrs, 'type': node.type.to_data(),
                          'effect': node.effect.to_data(), 'weight_provenance': provenance}
                 self.exact[node.id] = digest({**typed, 'inputs': [self.exact[x] for x in node.inputs]})
                 rules = tuple(v for x in node.inputs for v in self.views[x])
-                if node.op == 'distributed.sharded_view':
-                    require(len(inputs) == 1 and set(node.attrs) == {'new_type'}, 'unrecognized view attrs')
-                    require(tensor_of(inputs[0].type) == tensor and node.attrs['new_type'] == node.type and sharded_view_error(inputs[0].type, node.type) is None, 'nonidentity full logical view')
+                if node.op == "distributed.sharded_view":
+                    require(len(inputs) == 1 and set(node.attrs) == {"new_type"}, "unrecognized view attrs")
+                    require(
+                        tensor_of(inputs[0].type) == tensor
+                        and node.attrs["new_type"] == node.type
+                        and sharded_view_error(inputs[0].type, node.type) is None,
+                        "nonidentity full logical view",
+                    )
                     self.logical[node.id] = self.logical[node.inputs[0]]
                     rules += (node.id,)
                 else:
                     if node.op == 'tensors.bitcast':
                         source = tensor_of(inputs[0].type)
-                        scalar = lambda t: t.dtype.elem_type if isinstance(t.dtype, VectorType) else t.dtype
+                        def scalar(t):
+                            return t.dtype.elem_type if isinstance(t.dtype, VectorType) else t.dtype
                         require(scalar(source) == scalar(tensor), 'bitcast changes scalar storage dtype')
                         # The pinned materializer uses tensor_of only and C-order
                         # view/reshape; all dtype, lane, coordinate facts remain.
@@ -256,11 +276,27 @@ class RecipeGraph:
 
 
 def physical(buffer):
-    require(buffer.storage == 'rdata' and buffer.alias is None and buffer.field is None and not buffer.fused_weight_keys and buffer.rdata_group is None, 'not a complete readonly owner')
-    require(buffer.distributed_storage_kind.value == 'canonical_global' and buffer.distributed_backing_type is None and buffer.component_stride_bytes == 0 and not buffer.offset_bindings, 'unsupported distributed storage')
-    strides = [math.prod(buffer.shape[i + 1:]) for i in range(len(buffer.shape))]
-    require(list(buffer.strides) == strides and buffer.nbytes == math.prod(buffer.shape) * buffer.dtype.itemsize, 'non-dense physical bytes')
-    require(buffer.offset >= 0 and buffer.offset % buffer.alignment == 0, 'misaligned owner')
+    require(
+        buffer.storage == "rdata"
+        and buffer.alias is None
+        and buffer.field is None
+        and not buffer.fused_weight_keys
+        and buffer.rdata_group is None,
+        "not a complete readonly owner",
+    )
+    require(
+        buffer.distributed_storage_kind.value == "canonical_global"
+        and buffer.distributed_backing_type is None
+        and buffer.component_stride_bytes == 0
+        and not buffer.offset_bindings,
+        "unsupported distributed storage",
+    )
+    strides = [math.prod(buffer.shape[i + 1 :]) for i in range(len(buffer.shape))]
+    require(
+        list(buffer.strides) == strides and buffer.nbytes == math.prod(buffer.shape) * buffer.dtype.itemsize,
+        "non-dense physical bytes",
+    )
+    require(buffer.offset >= 0 and buffer.offset % buffer.alignment == 0, "misaligned owner")
     if buffer.distributed_type is not None:
         _dense_type(buffer.distributed_type)
     from flagmega.ir.types import data_type_to_data
@@ -270,11 +306,14 @@ def physical(buffer):
 
 
 def module_owners(module):
-    from flagmega.ir import launch_chip_count
     from flagmega.artifacts.rdata import _aliases_rdata_owner
+    from flagmega.ir import launch_chip_count
     plan = verify_buffer_plan(module)
-    require(launch_chip_count(module) == 1, 'multiple chips')
-    owners = sorted((b for b in plan.buffers if b.storage == 'rdata' and not _aliases_rdata_owner(b)), key=lambda b: (b.offset, b.id))
+    require(launch_chip_count(module) == 1, "multiple chips")
+    owners = sorted(
+        (b for b in plan.buffers if b.storage == "rdata" and not _aliases_rdata_owner(b)),
+        key=lambda b: (b.offset, b.id),
+    )
     end = 0
     for b in owners:
         physical(b)
@@ -301,8 +340,13 @@ class VerifiedMaterializedSource:
         object.__setattr__(self, name, value)
 
     def source_file_digest(self, path):
-        require(Path(path) == self.path and file_identity(self.path) == self.identity and not self.path.stat().st_mode & 0o222, 'source version changed or writable')
-        return self.table['index']['sha256']
+        require(
+            Path(path) == self.path
+            and file_identity(self.path) == self.identity
+            and not self.path.stat().st_mode & 0o222,
+            "source version changed or writable",
+        )
+        return self.table["index"]["sha256"]
 
 
 def verify_materialized_source(prior_module, checkpoint, *, lineage_pin, prior_manifest_pin):
@@ -315,71 +359,155 @@ def verify_materialized_source(prior_module, checkpoint, *, lineage_pin, prior_m
     from flagmega.artifacts.rdata import _load_rdata_cache_entry, _rdata_cache_key_data, verify_rdata
     verify_module(prior_module)
     lineage = read_pinned_json(lineage_pin)
-    require(lineage.get('schema') == 'flagmega.explicit-rdata-current-identity-lineage/v1' and lineage.get('status') == 'pass', 'unknown qualified lineage')
-    receipt = read_pinned_json(lineage['prior_materialization'])
-    qualification = read_pinned_json(lineage['qualification'])
+    require(
+        lineage.get("schema") == "flagmega.explicit-rdata-current-identity-lineage/v1"
+        and lineage.get("status") == "pass",
+        "unknown qualified lineage",
+    )
+    receipt = read_pinned_json(lineage["prior_materialization"])
+    qualification = read_pinned_json(lineage["qualification"])
     manifest = read_pinned_json(prior_manifest_pin)
-    key = read_pinned_json(lineage['current_key_data'])
-    historical_key = read_pinned_json(lineage['reconstructed_historical_key_data'])
-    require(digest(key) == lineage['current_cache_key'] and digest(historical_key) == lineage['prior_cache_key'] == receipt['cache_key'], 'cache preimage mismatch')
-    require({**historical_key, 'checkpoint': key['checkpoint']} == key, 'historical noncheckpoint preimage changed')
-    before = historical_key['checkpoint']
-    after = key['checkpoint']
-    require({**before, 'device': after['device']} == after, 'unsupported checkpoint identity change')
-    require(qualification['same_original_content'] and qualification['sha256'] == lineage['same_original_GGUF_sha256'] == receipt['checkpoint']['sha256'], 'checkpoint content qualification differs')
-    require(list(file_identity(Path(qualification['path']))) == qualification['identity'] == lineage['current_checkpoint_stat'], 'current checkpoint version differs')
-    require(_rdata_cache_key_data(prior_module, checkpoint) == key, 'prior typed module does not reproduce key data')
-    original_index = read_pinned_json(lineage['prior_index'])
-    original_cache = read_pinned_json(lineage['prior_cache_manifest'])
-    cache_manifest = read_pinned_json(lineage['current_cache_manifest'])
-    entry = Path(lineage['current_cache_manifest']['path']).parent
-    index = _load_rdata_cache_entry(entry, lineage['current_cache_key'])
-    require(index == original_index and index is not None and index['schema'] == 'flagmega.rdata-index/v3' and not index.get('sources') and index['digest_kind'] == 'sha256', 'source must be ordinary fully materialized v3')
-    require(original_cache['key'] == lineage['prior_cache_key'] and original_cache['index_sha256'] == lineage['prior_index']['sha256'], 'original cache/index link differs')
-    require(cache_manifest['image_sha256'] == original_cache['image_sha256'] == receipt['rdata']['sha256'] == index['sha256'] == lineage['image_sha256'], 'image digest lineage differs')
-    require(manifest['semantic_hash'] == prior_module.semantic_hash == receipt['semantic_hash'] and manifest['rdata'] == receipt['rdata'], 'prior artifact does not bind module/image')
-    final = next(s for s in manifest['sections'] if s['path'] == manifest['final_ir'])
-    final_path = Path(prior_manifest_pin['path']).parent / manifest['final_ir']
-    require(hashlib.sha256(final_path.read_bytes()).hexdigest() == final['sha256'], 'prior final IR section changed')
-    path = entry / 'rdata.bin'
+    key = read_pinned_json(lineage["current_key_data"])
+    historical_key = read_pinned_json(lineage["reconstructed_historical_key_data"])
+    require(
+        digest(key) == lineage["current_cache_key"]
+        and digest(historical_key) == lineage["prior_cache_key"] == receipt["cache_key"],
+        "cache preimage mismatch",
+    )
+    require({**historical_key, "checkpoint": key["checkpoint"]} == key, "historical noncheckpoint preimage changed")
+    before = historical_key["checkpoint"]
+    after = key["checkpoint"]
+    require({**before, "device": after["device"]} == after, "unsupported checkpoint identity change")
+    require(
+        qualification["same_original_content"]
+        and qualification["sha256"] == lineage["same_original_GGUF_sha256"] == receipt["checkpoint"]["sha256"],
+        "checkpoint content qualification differs",
+    )
+    require(
+        list(file_identity(Path(qualification["path"])))
+        == qualification["identity"]
+        == lineage["current_checkpoint_stat"],
+        "current checkpoint version differs",
+    )
+    require(_rdata_cache_key_data(prior_module, checkpoint) == key, "prior typed module does not reproduce key data")
+    original_index = read_pinned_json(lineage["prior_index"])
+    original_cache = read_pinned_json(lineage["prior_cache_manifest"])
+    cache_manifest = read_pinned_json(lineage["current_cache_manifest"])
+    entry = Path(lineage["current_cache_manifest"]["path"]).parent
+    index = _load_rdata_cache_entry(entry, lineage["current_cache_key"])
+    require(
+        index == original_index
+        and index is not None
+        and index["schema"] == "flagmega.rdata-index/v3"
+        and not index.get("sources")
+        and index["digest_kind"] == "sha256",
+        "source must be ordinary fully materialized v3",
+    )
+    require(
+        original_cache["key"] == lineage["prior_cache_key"]
+        and original_cache["index_sha256"] == lineage["prior_index"]["sha256"],
+        "original cache/index link differs",
+    )
+    require(
+        cache_manifest["image_sha256"]
+        == original_cache["image_sha256"]
+        == receipt["rdata"]["sha256"]
+        == index["sha256"]
+        == lineage["image_sha256"],
+        "image digest lineage differs",
+    )
+    require(
+        manifest["semantic_hash"] == prior_module.semantic_hash == receipt["semantic_hash"]
+        and manifest["rdata"] == receipt["rdata"],
+        "prior artifact does not bind module/image",
+    )
+    final = next(s for s in manifest["sections"] if s["path"] == manifest["final_ir"])
+    final_path = Path(prior_manifest_pin["path"]).parent / manifest["final_ir"]
+    require(hashlib.sha256(final_path.read_bytes()).hexdigest() == final["sha256"], "prior final IR section changed")
+    path = entry / "rdata.bin"
     identity = file_identity(path)
-    require(list(identity) == lineage['fresh_image_stat'] and identity[2] == index['nbytes'] and not path.stat().st_mode & 0o222, 'unproved or writable source image version')
+    require(
+        list(identity) == lineage["fresh_image_stat"]
+        and identity[2] == index["nbytes"]
+        and not path.stat().st_mode & 0o222,
+        "unproved or writable source image version",
+    )
     verify_rdata(entry, module=prior_module, verify_image_bytes=False)
     contract = numerical_contract()
-    source_tree = Path(receipt['source_tree'])
-    source_candidates = (source_tree / 'python/triton/flagmega', source_tree / 'python/flagtree/flagmega', source_tree / 'src/flagmega')
+    source_tree = Path(receipt["source_tree"])
+    source_candidates = (
+        source_tree / "python/triton/flagmega",
+        source_tree / "python/flagtree/flagmega",
+        source_tree / "src/flagmega",
+    )
     historical_source = next((path for path in source_candidates if path.is_dir()), None)
     require(historical_source is not None, 'historical numerical source package is missing')
     _, owners = module_owners(prior_module)
     graph = RecipeGraph(prior_module.constant_recipes)
-    owner_records = [{'id': b.id, 'output': b.weight_key, 'offset': b.offset, 'physical': physical(b)} for b in owners]
+    owner_records = [
+        {"id": b.id, "output": b.weight_key, "offset": b.offset, "physical": physical(b)} for b in owners
+    ]
     try:
-        _verify_numerical_contract(numerical_contract(historical_source), graph=graph, owners=owner_records)
+        _verify_numerical_contract(numerical_contract(historical_source))
     except ArtifactError as error:
         raise ArtifactError(f"Materialized source: historical numerical definitions differ ({error})") from error
-    table = {'schema': SCHEMA, 'source': 0, 'index': index, 'key_data': key,
-             'recipes': graph.data, 'numerical_contract': contract,
-             'lineage': {'anchor_sha256': lineage_pin['sha256'], 'receipt': receipt,
-                         'manifest': {k: manifest[k] for k in ('semantic_hash', 'rdata', 'final_ir')}, 'cache': cache_manifest, 'original_cache': original_cache,
-                         'historical_key': historical_key, 'qualification': qualification,
-                         'source_identity': list(identity), 'lineage': lineage,
-                         'evidence_json': {
-                             'anchor': Path(lineage_pin['path']).read_text(),
-                             'receipt': Path(lineage['prior_materialization']['path']).read_text(),
-                             'qualification': Path(lineage['qualification']['path']).read_text(),
-                             'cache': Path(lineage['current_cache_manifest']['path']).read_text(),
-                             'original_cache': Path(lineage['prior_cache_manifest']['path']).read_text()}},
-             'owners': owner_records}
+    table = {
+        "schema": SCHEMA,
+        "source": 0,
+        "index": index,
+        "key_data": key,
+        "recipes": graph.data,
+        "numerical_contract": contract,
+        "lineage": {
+            "anchor_sha256": lineage_pin["sha256"],
+            "receipt": receipt,
+            "manifest": {k: manifest[k] for k in ("semantic_hash", "rdata", "final_ir")},
+            "cache": cache_manifest,
+            "original_cache": original_cache,
+            "historical_key": historical_key,
+            "qualification": qualification,
+            "source_identity": list(identity),
+            "lineage": lineage,
+            "evidence_json": {
+                "anchor": Path(lineage_pin["path"]).read_text(),
+                "receipt": Path(lineage["prior_materialization"]["path"]).read_text(),
+                "qualification": Path(lineage["qualification"]["path"]).read_text(),
+                "cache": Path(lineage["current_cache_manifest"]["path"]).read_text(),
+                "original_cache": Path(lineage["prior_cache_manifest"]["path"]).read_text(),
+            },
+        },
+        "owners": owner_records,
+    }
     _validate_embedded_lineage(table)
-    return VerifiedMaterializedSource(_TOKEN, path=path, identity=identity, table=table, graph=graph, owners=owners, checkpoint_identity=key['checkpoint'])
+    return VerifiedMaterializedSource(
+        _TOKEN,
+        path=path,
+        identity=identity,
+        table=table,
+        graph=graph,
+        owners=owners,
+        checkpoint_identity=key["checkpoint"],
+    )
 
 
 def build_materialized_program(buffer, old):
     dtype = buffer.dtype
-    shape = [*buffer.shape, *(dtype.lanes if isinstance(dtype, VectorType) else ()), (dtype.elem_type if isinstance(dtype, VectorType) else dtype).itemsize]
-    return {'buffer': buffer.id, 'shape': shape, 'concat_shape': shape, 'axis': 0,
-            'operands': [{'key': old['output'], 'source': 0, 'offset': old['offset'], 'nbytes': buffer.nbytes, 'extent': shape[0]}],
-            'transforms': [], 'ranges': [[buffer.offset, buffer.nbytes]]}
+    shape = [
+        *buffer.shape,
+        *(dtype.lanes if isinstance(dtype, VectorType) else ()),
+        (dtype.elem_type if isinstance(dtype, VectorType) else dtype).itemsize,
+    ]
+    return {
+        "buffer": buffer.id,
+        "shape": shape,
+        "concat_shape": shape,
+        "axis": 0,
+        "operands": [
+            {"key": old["output"], "source": 0, "offset": old["offset"], "nbytes": buffer.nbytes, "extent": shape[0]}
+        ],
+        "transforms": [],
+        "ranges": [[buffer.offset, buffer.nbytes]],
+    }
 
 
 def _prove(module, table, old_graph):
@@ -410,9 +538,15 @@ def _prove(module, table, old_graph):
                          'prior_views': list(old_graph.views[prior]), 'physical': old['physical'],
                          'prior_offset': old['offset'], 'current_offset': buffer.offset})
         programs.append(build_materialized_program(buffer, old))
-    return {'bindings': bindings, 'programs': programs, 'nbytes': plan.rdata_bytes,
-            'data_bytes': sum(b.nbytes for b in buffers), 'padding_bytes': plan.rdata_bytes - sum(b.nbytes for b in buffers),
-            'old_nodes': len(old_graph.nodes), 'current_nodes': len(current.nodes)}
+    return {
+        "bindings": bindings,
+        "programs": programs,
+        "nbytes": plan.rdata_bytes,
+        "data_bytes": sum(b.nbytes for b in buffers),
+        "padding_bytes": plan.rdata_bytes - sum(b.nbytes for b in buffers),
+        "old_nodes": len(old_graph.nodes),
+        "current_nodes": len(current.nodes),
+    }
 
 
 def prove_output_reuse(current_module, source):
@@ -440,9 +574,17 @@ def _validate_embedded_lineage(table):
         and json.loads(raw["anchor"]) == anchor,
         "embedded lineage anchor differs",
     )
-    require(anchor.get('schema') == 'flagmega.explicit-rdata-current-identity-lineage/v1' and anchor.get('status') == 'pass', 'unqualified embedded lineage')
-    for field, pin_field in (('receipt', 'prior_materialization'), ('qualification', 'qualification'),
-                             ('cache', 'current_cache_manifest'), ('original_cache', 'prior_cache_manifest')):
+    require(
+        anchor.get("schema") == "flagmega.explicit-rdata-current-identity-lineage/v1"
+        and anchor.get("status") == "pass",
+        "unqualified embedded lineage",
+    )
+    for field, pin_field in (
+        ("receipt", "prior_materialization"),
+        ("qualification", "qualification"),
+        ("cache", "current_cache_manifest"),
+        ("original_cache", "prior_cache_manifest"),
+    ):
         encoded = raw[field].encode()
         pin = anchor[pin_field]
         require(
@@ -461,7 +603,11 @@ def _validate_embedded_lineage(table):
         digest(prior) == anchor["prior_cache_key"] == lineage["original_cache"]["key"] == receipt["cache_key"],
         "embedded historical cache key differs",
     )
-    require({**prior, 'checkpoint': key['checkpoint']} == key and {**prior['checkpoint'], 'device': key['checkpoint']['device']} == key['checkpoint'], 'embedded historical key relation differs')
+    require(
+        {**prior, "checkpoint": key["checkpoint"]} == key
+        and {**prior["checkpoint"], "device": key["checkpoint"]["device"]} == key["checkpoint"],
+        "embedded historical key relation differs",
+    )
     require(
         index["sha256"]
         == anchor["image_sha256"]
@@ -484,9 +630,20 @@ def _validate_embedded_lineage(table):
         and lineage["manifest"]["rdata"] == receipt["rdata"],
         "embedded historical artifact differs",
     )
-    require(qualification['same_original_content'] and qualification['sha256'] == anchor['same_original_GGUF_sha256'] == receipt['checkpoint']['sha256'], 'embedded checkpoint digest differs')
-    require(qualification['identity'] == anchor['current_checkpoint_stat'] and qualification['path'] == key['checkpoint']['path'], 'embedded checkpoint identity differs')
-    require([key['checkpoint'][k] for k in ('device', 'inode', 'size', 'mtime_ns')] == qualification['identity'][:4], 'checkpoint key identity differs')
+    require(
+        qualification["same_original_content"]
+        and qualification["sha256"] == anchor["same_original_GGUF_sha256"] == receipt["checkpoint"]["sha256"],
+        "embedded checkpoint digest differs",
+    )
+    require(
+        qualification["identity"] == anchor["current_checkpoint_stat"]
+        and qualification["path"] == key["checkpoint"]["path"],
+        "embedded checkpoint identity differs",
+    )
+    require(
+        [key["checkpoint"][k] for k in ("device", "inode", "size", "mtime_ns")] == qualification["identity"][:4],
+        "checkpoint key identity differs",
+    )
     require(
         lineage["cache"]["index_sha256"]
         == lineage["original_cache"]["index_sha256"]
@@ -499,52 +656,131 @@ def validate_materialized_source_table(index, module):
     tables = index.get('materialized_sources')
     require(isinstance(tables, list) and len(tables) == 1, 'one materialized source required')
     table = tables[0]
-    require(table.get('schema') == SCHEMA and table.get('source') == 0 and len(index['sources']) == 1, 'invalid table/source identity')
+    require(
+        table.get("schema") == SCHEMA and table.get("source") == 0 and len(index["sources"]) == 1,
+        "invalid table/source identity",
+    )
     _validate_embedded_lineage(table)
-    old_index = table['index']
-    key = table['key_data']
-    lineage = table['lineage']
-    require(old_index['schema'] == 'flagmega.rdata-index/v3' and not old_index.get('sources') and old_index['digest_kind'] == 'sha256', 'recursive or nonmaterialized image')
-    require(index['sources'][0]['sha256'] == old_index['sha256'] == lineage['cache']['image_sha256'] == lineage['receipt']['rdata']['sha256'] and index['sources'][0]['nbytes'] == old_index['nbytes'], 'source image provenance changed')
-    require(digest(key) == lineage['cache']['key'] and digest(lineage['historical_key']) == lineage['original_cache']['key'], 'historical preimage changed')
-    require(key['checkpoint'] == index['materialized_checkpoint_identity'], 'current checkpoint differs')
-    written_index = hashlib.sha256((json.dumps(old_index, indent=2, sort_keys=True) + '\n').encode()).hexdigest()
-    require(written_index == lineage['cache']['index_sha256'] == lineage['original_cache']['index_sha256'], 'historical index pin differs')
-    require({**lineage['historical_key'], 'checkpoint': key['checkpoint']} == key, 'historical key relation differs')
-    require(lineage['manifest']['rdata'] == lineage['receipt']['rdata'], 'historical artifact/image differs')
-    require(lineage['qualification']['sha256'] == lineage['receipt']['checkpoint']['sha256'] and lineage['qualification']['same_original_content'], 'checkpoint content lineage differs')
+    old_index = table["index"]
+    key = table["key_data"]
+    lineage = table["lineage"]
+    require(
+        old_index["schema"] == "flagmega.rdata-index/v3"
+        and not old_index.get("sources")
+        and old_index["digest_kind"] == "sha256",
+        "recursive or nonmaterialized image",
+    )
+    require(
+        index["sources"][0]["sha256"]
+        == old_index["sha256"]
+        == lineage["cache"]["image_sha256"]
+        == lineage["receipt"]["rdata"]["sha256"]
+        and index["sources"][0]["nbytes"] == old_index["nbytes"],
+        "source image provenance changed",
+    )
+    require(
+        digest(key) == lineage["cache"]["key"]
+        and digest(lineage["historical_key"]) == lineage["original_cache"]["key"],
+        "historical preimage changed",
+    )
+    require(key["checkpoint"] == index["materialized_checkpoint_identity"], "current checkpoint differs")
+    written_index = hashlib.sha256((json.dumps(old_index, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+    require(
+        written_index == lineage["cache"]["index_sha256"] == lineage["original_cache"]["index_sha256"],
+        "historical index pin differs",
+    )
+    require({**lineage["historical_key"], "checkpoint": key["checkpoint"]} == key, "historical key relation differs")
+    require(lineage["manifest"]["rdata"] == lineage["receipt"]["rdata"], "historical artifact/image differs")
+    require(
+        lineage["qualification"]["sha256"] == lineage["receipt"]["checkpoint"]["sha256"]
+        and lineage["qualification"]["same_original_content"],
+        "checkpoint content lineage differs",
+    )
     try:
         graph = RecipeGraph(ConstantRecipe.from_data(recipe) for recipe in table['recipes'])
-        _verify_numerical_contract(table.get('numerical_contract'), graph=graph, owners=table['owners'])
+        _verify_numerical_contract(table.get('numerical_contract'))
     except (IRSchemaError, IRVerificationError, KeyError, TypeError, ValueError, OverflowError, struct.error) as error:
         raise ArtifactError(f"Materialized source: invalid typed recipe or owner storage ({error})") from error
-    fingerprints = {r['output']: r['fingerprint'] for r in key['recipes']}
-    entries = {e['buffer']: e for e in old_index['entries']}
-    key_buffers = {b['id']: b for b in key['buffers']}
-    require(len(table['owners']) == len(entries) == len(key_buffers) and len({b['id'] for b in table['owners']}) == len(entries), 'old owner coverage differs')
-    for owner in table['owners']:
-        output = owner['output']
-        b = key_buffers[owner['id']]
-        e = entries[owner['id']]
-        require(output in graph.output_recipe and graph.output_recipe[output].fingerprint == fingerprints.get(output), 'old output selection/fingerprint differs')
-        require(owner['offset'] == b['offset'] == e['offset'] and output == b['key'] == e['key'], 'old output byte selection differs')
-        require(all(owner['physical'][field] == b[field] for field in ('dtype', 'shape', 'strides', 'nbytes', 'storage_kind', 'backing_type', 'component_stride_bytes')), 'old physical descriptor differs')
-        require(owner['physical']['nbytes'] == e['nbytes'] and owner['offset'] + e['nbytes'] <= old_index['nbytes'], 'old bytes out of bounds')
+    fingerprints = {r["output"]: r["fingerprint"] for r in key["recipes"]}
+    entries = {e["buffer"]: e for e in old_index["entries"]}
+    key_buffers = {b["id"]: b for b in key["buffers"]}
+    require(
+        len(table["owners"]) == len(entries) == len(key_buffers)
+        and len({b["id"] for b in table["owners"]}) == len(entries),
+        "old owner coverage differs",
+    )
+    for owner in table["owners"]:
+        output = owner["output"]
+        b = key_buffers[owner["id"]]
+        e = entries[owner["id"]]
+        require(
+            output in graph.output_recipe and graph.output_recipe[output].fingerprint == fingerprints.get(output),
+            "old output selection/fingerprint differs",
+        )
+        require(
+            owner["offset"] == b["offset"] == e["offset"] and output == b["key"] == e["key"],
+            "old output byte selection differs",
+        )
+        require(
+            all(
+                owner["physical"][field] == b[field]
+                for field in (
+                    "dtype",
+                    "shape",
+                    "strides",
+                    "nbytes",
+                    "storage_kind",
+                    "backing_type",
+                    "component_stride_bytes",
+                )
+            ),
+            "old physical descriptor differs",
+        )
+        require(
+            owner["physical"]["nbytes"] == e["nbytes"] and owner["offset"] + e["nbytes"] <= old_index["nbytes"],
+            "old bytes out of bounds",
+        )
     if module is not None:
         proof = _prove(module, table, graph)
-        require(proof['bindings'] == table['bindings'] and proof['programs'] == index['programs'] and proof['nbytes'] == index['nbytes'], 'current typed output/program proof differs')
+        require(
+            proof["bindings"] == table["bindings"]
+            and proof["programs"] == index["programs"]
+            and proof["nbytes"] == index["nbytes"],
+            "current typed output/program proof differs",
+        )
     else:
-        require(len(table['bindings']) == len(index['programs']), 'binding coverage differs')
-    by_output = {b['output']: b for b in table['owners']}
-    require(len(by_output) == len(table['owners']), 'duplicate historical output')
-    for binding, program in zip(table['bindings'], index['programs'], strict=True):
-        old = by_output.get(binding['prior_output'])
-        require(old is not None and binding['physical'] == old['physical'] and binding['prior_offset'] == old['offset'], 'binding old byte range differs')
-        require(binding['prior_signature'] == graph.exact[old['output']] and binding['logical_signature'] == graph.logical[old['output']], 'binding old typed closure differs')
-        p = binding['physical']
-        dtype = p['dtype']
+        require(len(table["bindings"]) == len(index["programs"]), "binding coverage differs")
+    by_output = {b["output"]: b for b in table["owners"]}
+    require(len(by_output) == len(table["owners"]), "duplicate historical output")
+    for binding, program in zip(table["bindings"], index["programs"], strict=True):
+        old = by_output.get(binding["prior_output"])
+        require(
+            old is not None and binding["physical"] == old["physical"] and binding["prior_offset"] == old["offset"],
+            "binding old byte range differs",
+        )
+        require(
+            binding["prior_signature"] == graph.exact[old["output"]]
+            and binding["logical_signature"] == graph.logical[old["output"]],
+            "binding old typed closure differs",
+        )
+        p = binding["physical"]
+        dtype = p["dtype"]
         dt = data_type_from_data(dtype)
-        shape = [*p['shape'], *(dt.lanes if isinstance(dt, VectorType) else ()), (dt.elem_type if isinstance(dt, VectorType) else dt).itemsize]
-        expected = {'buffer': binding['buffer'], 'shape': shape, 'concat_shape': shape, 'axis': 0, 'operands': [{'key': old['output'], 'source': 0, 'offset': old['offset'], 'nbytes': p['nbytes'], 'extent': shape[0]}], 'transforms': [], 'ranges': [[binding['current_offset'], p['nbytes']]]}
-        require(program == expected, 'binding address program differs')
+        shape = [
+            *p["shape"],
+            *(dt.lanes if isinstance(dt, VectorType) else ()),
+            (dt.elem_type if isinstance(dt, VectorType) else dt).itemsize,
+        ]
+        expected = {
+            "buffer": binding["buffer"],
+            "shape": shape,
+            "concat_shape": shape,
+            "axis": 0,
+            "operands": [
+                {"key": old["output"], "source": 0, "offset": old["offset"], "nbytes": p["nbytes"], "extent": shape[0]}
+            ],
+            "transforms": [],
+            "ranges": [[binding["current_offset"], p["nbytes"]]],
+        }
+        require(program == expected, "binding address program differs")
     return table

@@ -9,10 +9,10 @@ import json
 from math import prod
 from pathlib import Path
 
-from flagmega.runtime._device_backend import synchronize_device
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, component_layouts
 from flagmega.errors import ArtifactError
 from flagmega.ir import verify_buffer_plan
+from flagmega.runtime._device_backend import synchronize_device
 
 
 def readonly_fingerprints(root, index, module, *, chip=0):
@@ -77,6 +77,7 @@ class SharedReadonlyPool:
 
     def _bind_verified(self, root, index, module, *, chip, device, expected_nbytes):
         import torch
+
         from flagmega.runtime.source_rdata import load_source_rdata
         if (index.get("digest_kind", "sha256") not in (SOURCE_LAYOUT_DIGEST, "sha256")
                 or expected_nbytes != self.nbytes or index["segment_nbytes"] != self.nbytes
@@ -90,9 +91,11 @@ class SharedReadonlyPool:
             region = (span.offset, span.nbytes)
             proof = fingerprints[entry["buffer"]]
             for (start, size), prior in (*self._regions.items(), *claims.items()):
-                if region[0] < start + size and start < region[0] + region[1]:
-                    if region != (start, size) or proof != prior:
-                        raise ArtifactError("Shared readonly intervals overlap without identical byte proofs.")
+                if (
+                    (region[0] < start + size and start < region[0] + region[1])
+                    and (region != (start, size) or proof != prior)
+                ):
+                    raise ArtifactError("Shared readonly intervals overlap without identical byte proofs.")
             claims[region] = proof
             if region not in self._regions:
                 fresh.append(entry["buffer"])

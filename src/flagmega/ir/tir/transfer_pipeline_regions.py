@@ -11,7 +11,7 @@ from flagmega.ir.tir import Barrier, For, KernelDispatch, iter_tir_children, syn
 
 def program_host_functions(module):
     """Host control scopes cannot inherit a callee's CTA pipeline lifetime."""
-    from flagmega.ir.program_execution import verify_program_execution, ProgramInvocation
+    from flagmega.ir.program_execution import ProgramInvocation, verify_program_execution
     plan = verify_program_execution(module)
     if plan is None:
         return frozenset()
@@ -21,9 +21,9 @@ def program_host_functions(module):
 
 def verify_program_publication(module, host_functions):
     """Check frame effects and the scope of publication between native launches."""
-    from flagmega.ir.program_execution import verify_program_execution, ProgramInvocation
-    from flagmega.ir.bufferization.call_accesses import CallAccessResolver
     from flagmega.ir.bufferization.access_analysis import _conflicts, _node_accesses, _requires_device
+    from flagmega.ir.bufferization.call_accesses import CallAccessResolver
+    from flagmega.ir.program_execution import ProgramInvocation, verify_program_execution
     plan = verify_buffer_plan(module)
     execution = verify_program_execution(module)
     requests = {p['symbol']: p for p in module.metadata['kernel_program_partition']}
@@ -76,16 +76,23 @@ def verify_program_publication(module, host_functions):
 
 def _verify_publication_accesses(accesses, history, function, ordinal, plan):
     """A retired physical frame is dead only after complete ordered writes."""
-    from flagmega.ir.memory_effect import MemoryAccessMode
     from flagmega.ir.bufferization import MemorySharingScope
+    from flagmega.ir.memory_effect import MemoryAccessMode
     initialized = []
     for access in accesses:
         for before, writer in history if access.effect.physical_mode & MemoryAccessMode.READ else ():
-            if (before == ordinal or writer.physical_id != access.physical_id
-                    or not writer.effect.physical_mode & MemoryAccessMode.WRITE
-                    or max(writer.offset, access.offset) >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)):
+            if (
+                before == ordinal
+                or writer.physical_id != access.physical_id
+                or not writer.effect.physical_mode & MemoryAccessMode.WRITE
+                or max(writer.offset, access.offset)
+                >= min(writer.offset + writer.nbytes, access.offset + access.nbytes)
+            ):
                 continue
-            begin, end = max(writer.offset, access.offset), min(writer.offset + writer.nbytes, access.offset + access.nbytes)
+            begin, end = (
+                max(writer.offset, access.offset),
+                min(writer.offset + writer.nbytes, access.offset + access.nbytes),
+            )
             cursor = begin
             for lo, hi in sorted((value.offset, value.offset + value.nbytes) for value in initialized
                     if value.physical_id == access.physical_id):
@@ -97,12 +104,17 @@ def _verify_publication_accesses(accesses, history, function, ordinal, plan):
                 # initialize the reused byte span. A retired frame's
                 # old value is no longer live at this read.
                 continue
-            if access.sharing_scope is not MemorySharingScope.CHIP or writer.sharing_scope is not MemorySharingScope.CHIP:
-                raise IRVerificationError(f'A Shared/BLOCK/private value crosses a native program publication boundary: '
-                    f'@{function} step{before} {writer.node}/{writer.buffer} '
-                    f'{writer.sharing_scope.value} [{writer.offset},{writer.offset+writer.nbytes}) -> '
-                    f'step{ordinal} {access.node}/{access.buffer} {access.sharing_scope.value} '
-                    f'[{access.offset},{access.offset+access.nbytes}), role={plan.buffer_map[access.buffer].role}.')
+            if (
+                access.sharing_scope is not MemorySharingScope.CHIP
+                or writer.sharing_scope is not MemorySharingScope.CHIP
+            ):
+                raise IRVerificationError(
+                    f"A Shared/BLOCK/private value crosses a native program publication boundary: "
+                    f"@{function} step{before} {writer.node}/{writer.buffer} "
+                    f"{writer.sharing_scope.value} [{writer.offset},{writer.offset + writer.nbytes}) -> "
+                    f"step{ordinal} {access.node}/{access.buffer} {access.sharing_scope.value} "
+                    f"[{access.offset},{access.offset + access.nbytes}), role={plan.buffer_map[access.buffer].role}."
+                )
         if access.effect.physical_mode & MemoryAccessMode.WRITE:
             initialized.append(access)
 

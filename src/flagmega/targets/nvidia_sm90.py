@@ -4,16 +4,15 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from dataclasses import replace
+from types import SimpleNamespace
 
-from flagmega.contracts.target import ModuleProfile
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.ir import DType, Placement, tensor_type
+from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.nvidia import Sm90Capability
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
+from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.topology import (
     DeviceTopologyProfile,
     _rebind_tir_selection_policy,
@@ -87,10 +86,6 @@ class NvidiaSm90Target(PyFttTarget):
             codegen_backend=codegen_backend,
             bufferize_opt_level=bufferize_opt_level,
         )
-
-    def for_module(self, module):
-        """Construct the module-specific target for legacy direct callers."""
-        return self.for_profile(ModuleProfile.from_module(module))
 
     def _pdl_selection_policy(self):
         return default_tir_backend().selection_policy("nvidia-sm90-pdl", self._annotate_pdl_workspaces)
@@ -176,10 +171,11 @@ class NvidiaSm90Target(PyFttTarget):
         return tuple(annotate_gqa(candidate) for candidate in candidates)
 
     def register_auto_distributed_candidate_providers(self, registry):
-        from flagmega.targets.nvidia.distributed_providers import (
-            RmsQkvProjDistribution, RopeKvCacheGqaDecodeDistribution,
-        )
         from flagmega.passes.auto_distributed.providers import BroadcastCandidateProvider
+        from flagmega.targets.nvidia.distributed_providers import (
+            RmsQkvProjDistribution,
+            RopeKvCacheGqaDecodeDistribution,
+        )
 
         super().register_auto_distributed_candidate_providers(registry)
         registry.add(BroadcastCandidateProvider(frozenset({
@@ -212,7 +208,7 @@ class NvidiaSm90Target(PyFttTarget):
             registry.add("FormHcPre", "form-hc-pre")
             registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
 
-    def with_placement(self, placement: Placement) -> "NvidiaSm90Target":
+    def with_placement(self, placement: Placement) -> NvidiaSm90Target:
         """Return the same SM90 policy with one explicit physical placement.
 
         Placement is a target configuration, so it is applied before
@@ -231,5 +227,5 @@ class NvidiaSm90Target(PyFttTarget):
         )
         return _rebind_tir_selection_policy(self, configured)
 
-    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm90Target":
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> NvidiaSm90Target:
         return _reconfigure_topology_target(self, topology)

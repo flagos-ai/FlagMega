@@ -9,7 +9,12 @@ from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir.model import tensor_type
 from flagmega.ir.ops.nn.moe.routed_experts import (
-    DOWN_ENCODINGS, ENCODING_IDS, GATHER_TILE_BYTES, PACKET_K, PACKET_PROFILE, ROUTED_STAGES,
+    DOWN_ENCODINGS,
+    ENCODING_IDS,
+    GATHER_TILE_BYTES,
+    PACKET_K,
+    PACKET_PROFILE,
+    ROUTED_STAGES,
     gather_extent,
 )
 

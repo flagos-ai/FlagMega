@@ -5,8 +5,8 @@ from math import isfinite, prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.model import DistributedType, Node
 from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.model import DistributedType, Node
 from flagmega.ir.ops.core import (
     OpCost,
     OpCostFactors,
@@ -16,9 +16,9 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.ir.ops.nn.matmul.packed_dense_matmul_glu import PackedDenseMatMulGlu
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType
 
@@ -76,7 +76,9 @@ class RmsPackedDenseMatMulGlu(OpDefinition):
         raw = tensor_of(cls.raw.type_of(inputs))
         if raw.dtype not in {DType.FLOAT32, DType.BFLOAT16} or raw.rank != 2:
             raise IRSchemaError(
-                'RmsPackedDenseMatMulGlu raw must be scalar FP32 or BF16 [M,K]; use a proven byte-preserving view for vectors.')
+                "RmsPackedDenseMatMulGlu raw must be scalar FP32 or BF16 [M,K]; use a proven byte-preserving view for "
+                "vectors."
+            )
         k = raw.shape[1].fixed_value
         group = attrs['norm_tree_group_size'] * attrs['norm_partial_group_size']
         if k is None or k <= 0 or k & (k - 1) or k % group:
@@ -112,7 +114,8 @@ class RmsPackedDenseMatMulGlu(OpDefinition):
     @classmethod
     def cost_factors(cls, inputs, attrs, return_type):
         from flagmega.ir.distributed_type import local_tensor_type
-        local = lambda t: local_tensor_type(t) if isinstance(t, DistributedType) else tensor_of(t)
+        def local(t):
+            return local_tensor_type(t) if isinstance(t, DistributedType) else tensor_of(t)
         tensors = tuple(local(value.type) for value in inputs)
         output = local(return_type)
         if any(not d.is_fixed for t in (*tensors, output) for d in t.shape):

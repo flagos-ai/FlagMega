@@ -88,7 +88,9 @@ def normalize_sparse_quantization(attrs, *, allow_unquantized=False):
             raise IRSchemaError("Native sparse expert weights require Q4_0 or Q8_0 and unquantized activations.")
         attrs["weight_encoding"] = encoding
     else:
-        modes = ("dynamic_fp8", "dynamic_fp8_ue8m0", "none") if allow_unquantized else ("dynamic_fp8", "dynamic_fp8_ue8m0")
+        modes = (
+            ("dynamic_fp8", "dynamic_fp8_ue8m0", "none") if allow_unquantized else ("dynamic_fp8", "dynamic_fp8_ue8m0")
+        )
         if not isinstance(mode, str) or mode not in modes:
             raise IRSchemaError(f"SparseExperts activation_quantization must be one of {modes}.")
     if mode != "dynamic_fp8":
@@ -101,10 +103,17 @@ def verify_sparse_quantization(activation, weight, projection_scale, attrs):
     if encoding is not None:
         width = weight.shape[-1]
         block_bytes = BLOCK_BYTES[encoding]
-        if (weight.dtype != DType.UINT8 or not width.is_fixed or width.fixed_value % block_bytes
-                or activation.shape[-1] * lanes(activation.dtype) != width.fixed_value // block_bytes * block_elements(encoding)
-                or projection_scale.rank != 2):
-            raise IRSchemaError("Native sparse expert weights require complete packed UINT8 rows and per-expert scales.")
+        if (
+            weight.dtype != DType.UINT8
+            or not width.is_fixed
+            or width.fixed_value % block_bytes
+            or activation.shape[-1] * lanes(activation.dtype)
+            != width.fixed_value // block_bytes * block_elements(encoding)
+            or projection_scale.rank != 2
+        ):
+            raise IRSchemaError(
+                "Native sparse expert weights require complete packed UINT8 rows and per-expert scales."
+            )
         return
     if attrs.get("activation_quantization", "dynamic_fp8") != "dynamic_fp8_ue8m0":
         return
@@ -117,7 +126,9 @@ def verify_sparse_quantization(activation, weight, projection_scale, attrs):
 def verify_quantization_group_shards(weight_type, projection_scale, block_k):
     if projection_scale.rank != 3 or not isinstance(weight_type, DistributedType):
         return
-    descriptor = local_shard_descriptor(weight_type, tuple(f"owner_{axis}" for axis in range(weight_type.placement.rank)))
+    descriptor = local_shard_descriptor(
+        weight_type, tuple(f"owner_{axis}" for axis in range(weight_type.placement.rank))
+    )
     for stage in descriptor.axes[-1].stages:
         if stage.shard_count == 1:
             continue

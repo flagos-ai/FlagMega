@@ -41,8 +41,8 @@ def test_shared_group_preserves_the_dense_branch_numerical_contract(profile):
     import torch
     from flagmega.evaluator import TorchEvaluator, CheckpointWeightResolver
     from flagmega.importer import Qwen35MoeImporter, apply_numerical_profile
-    from flagmega.ir.ops.nn.recurrent._gdn_state import create_gdn_state
-    from flagmega.ir.ops.nn.attention._paged_attention_state import create_paged_attention_state
+    from flagmega.runtime.states.gdn import create_gdn_state
+    from flagmega.runtime.states.paged_attention import create_paged_attention_state
 
     source = checkpoint(with_values=True)
     importer = Qwen35MoeImporter(source)

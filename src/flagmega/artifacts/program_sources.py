@@ -5,10 +5,17 @@
 from __future__ import annotations
 
 from flagmega.abi.program_contracts import (
-    LEGACY_PROGRAM_SOURCE_LAYOUT as LEGACY_PROGRAM_SOURCE_LAYOUT,
-    PROGRAM_SOURCE_LAYOUT as PROGRAM_SOURCE_LAYOUT,
     PROGRAM_SOURCE_KIND as PROGRAM_SOURCE_KIND,
+)
+from flagmega.abi.program_contracts import (
+    PROGRAM_SOURCE_LAYOUT as PROGRAM_SOURCE_LAYOUT,
+)
+from flagmega.abi.program_contracts import (
     program_source_records as program_source_records,
+)
+from flagmega.abi.program_contracts import (
     program_source_section_name as program_source_section_name,
+)
+from flagmega.abi.program_contracts import (
     verify_program_source_sections as verify_program_source_sections,
 )

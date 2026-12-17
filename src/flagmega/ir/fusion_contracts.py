@@ -16,12 +16,28 @@ ELEMENTWISE_OP_NAMES = frozenset({
     "math.add", "math.mul", "math.div", "math.exp", "math.sigmoid", "math.silu",
     "math.vectorized_binary", "math.vectorized_unary", "tensors.cast", 'ftt.vectorized_cast'})
 
-POINTWISE_OPS = frozenset({
-    "math.add", "math.mul", "math.div", "math.sigmoid", "math.silu", "math.vectorized_binary", "math.vectorized_unary",
-    "tensors.cast", "ftt.vectorized_cast"})
-FUSION_FAMILIES = {**{op: "elementwise" for op in POINTWISE_OPS}, "nn.softmax": "softmax",
-                   "tensors.broadcast_to": "broadcast_to", "math.reduce_sum": "reduce_sum",
-                   "distributed.boxing": "distributed_boxing", "distributed.force_boxing": "distributed_boxing", 'ftt.vectorized_add_norm_stats': "vectorized_add_norm_stats"}
+POINTWISE_OPS = frozenset(
+    {
+        "math.add",
+        "math.mul",
+        "math.div",
+        "math.sigmoid",
+        "math.silu",
+        "math.vectorized_binary",
+        "math.vectorized_unary",
+        "tensors.cast",
+        "ftt.vectorized_cast",
+    }
+)
+FUSION_FAMILIES = {
+    **{op: "elementwise" for op in POINTWISE_OPS},
+    "nn.softmax": "softmax",
+    "tensors.broadcast_to": "broadcast_to",
+    "math.reduce_sum": "reduce_sum",
+    "distributed.boxing": "distributed_boxing",
+    "distributed.force_boxing": "distributed_boxing",
+    "ftt.vectorized_add_norm_stats": "vectorized_add_norm_stats",
+}
 _EXPRESSIONS = POINTWISE_OPS | {"builtin.splat_const", "builtin.scalar_const"}
 
 
@@ -85,25 +101,21 @@ def require_fusion(node, inputs, *, family=None):
     if expected == "vectorized_add_norm_stats":
         definition = get_definition(node.op)
         operands = semantic_inputs(definition, inputs, node.attrs)
-        if (node.attrs.get("post_ops") or not isinstance(node.type, TupleType)
-                or len(node.type.fields) != 2
-                or any(has_partial_type(value.type) for value in (*inputs, *operands))):
-            raise CodegenError("VectorizedAddNormStats supports materialized input PreOps and two explicit outputs only.")
+        if (
+            node.attrs.get("post_ops")
+            or not isinstance(node.type, TupleType)
+            or len(node.type.fields) != 2
+            or any(has_partial_type(value.type) for value in (*inputs, *operands))
+        ):
+            raise CodegenError(
+                "VectorizedAddNormStats supports materialized input PreOps and two explicit outputs only."
+            )
         raw_type = node.type.fields[0]
     types = [value.type for value in inputs] + [raw_type]
     for value_type in types:
         if isinstance(value_type, DistributedType) and value_type.partial is not None:
             raise CodegenError("PreOps/PostOps require materialized values, not partial reductions.")
-    for body in iter_fusions(node.attrs):
-        if expected in {"broadcast_to", "reduce_sum", "distributed_boxing"} and not _coordinate_preserving_casts(body):
-            raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
-        for value in body.nodes[1:]:
-            if value.op not in _EXPRESSIONS or has_ops(value.attrs):
-                raise CodegenError(f"Fusion expression {value.op!r} has no register emitter.")
-        # Softmax has a scalar-axis load/store contract. Typed-vector repacking
-        # is supported by elementwise's coordinate mapper, not by this kernel.
-        if expected == "softmax" and any(isinstance(tensor_of(value.type).dtype, VectorType) for value in body.nodes):
-            raise CodegenError("Softmax fusion requires scalar element types.")
+    _verify_register_fusion_bodies(node, expected)
     if node.op == "math.vectorized_binary" and any(
             key in node.attrs for key in ("lhs_pack", "rhs_pack", "result_unpack")):
         # Packed operand reads use the binary result's lane geometry. A
@@ -118,6 +130,19 @@ def require_fusion(node, inputs, *, family=None):
         raise CodegenError("Fused call type disagrees with its semantic boundaries.")
 
 
+def _verify_register_fusion_bodies(node, expected):
+    for body in iter_fusions(node.attrs):
+        if expected in {"broadcast_to", "reduce_sum", "distributed_boxing"} and not _coordinate_preserving_casts(body):
+            raise CodegenError("Broadcast/reduction/Boxing fusion requires coordinate-preserving numeric casts.")
+        for value in body.nodes[1:]:
+            if value.op not in _EXPRESSIONS or has_ops(value.attrs):
+                raise CodegenError(f"Fusion expression {value.op!r} has no register emitter.")
+        # Softmax has a scalar-axis load/store contract. Typed-vector repacking
+        # is supported by elementwise's coordinate mapper, not by this kernel.
+        if expected == "softmax" and any(isinstance(tensor_of(value.type).dtype, VectorType) for value in body.nodes):
+            raise CodegenError("Softmax fusion requires scalar element types.")
+
+
 def _coordinate_geometry(kind):
     tensor = tensor_of(kind)
     dtype = VectorType(DType.FLOAT32, tensor.dtype.lanes) if isinstance(tensor.dtype, VectorType) else DType.FLOAT32
@@ -126,8 +151,11 @@ def _coordinate_geometry(kind):
 
 
 def _coordinate_preserving_casts(body):
-    return all(value.op in {"tensors.cast", 'ftt.vectorized_cast'}
-               and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type) for value in body.nodes[1:])
+    return all(
+        value.op in {"tensors.cast", "ftt.vectorized_cast"}
+        and _coordinate_geometry(value.type) == _coordinate_geometry(body.input_type)
+        for value in body.nodes[1:]
+    )
 
 
 def _packed_accumulator_cast(node, inputs):

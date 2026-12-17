@@ -2,33 +2,42 @@
 # SPDX-License-Identifier: Apache-2.0
 """Stateful batch-one decode with artifact-backed host lookup tables."""
 
+import mmap
+import os
 from bisect import bisect_right
 from collections import OrderedDict
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
-import mmap
-import os
 from typing import Any
 
-from flagmega.runtime._device_backend import (
-    device_graph_cls, device_graph_ctx, device_namespace, is_capturing, make_event, stream_handle,
-)
 from flagmega.artifacts.host_staging import (
-    resolve_legacy_host_staging,
     verify_host_staging_abi,
     verify_host_staging_payload,
 )
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.runtime.lifecycle import RuntimeState
-from flagmega.runtime.states.recurrent import GatedDeltaNetState
-from flagmega.runtime.states.composite import _paged_state_values
+from flagmega.runtime._device_backend import (
+    device_graph_cls,
+    device_graph_ctx,
+    device_namespace,
+    is_capturing,
+    make_event,
+    stream_handle,
+)
 from flagmega.runtime.entry_selection import _is_host_staged_decode_entry
+from flagmega.runtime.lifecycle import RuntimeState
+from flagmega.runtime.states.composite import _paged_state_values
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.states.recurrent import GatedDeltaNetState
 from flagmega.runtime.tensor_abi import (
-    _allocate_tensor, _bind_ref_buffers, _runtime_tensor_shape, _torch, _torch_dtype,
+    _allocate_tensor,
+    _bind_ref_buffers,
+    _runtime_tensor_shape,
+    _torch,
+    _torch_dtype,
 )
 
 
@@ -69,21 +78,17 @@ class ArtifactHostLookupTable:
         self._host_bytes = memoryview(self._host.view(torch.uint8).numpy()).cast("B")
         self._files = {}
         for path in dict.fromkeys(path for path, _ in self._shards):
-            try:
+            # Keep source I/O errors at the gather boundary and retry there.
+            with suppress(OSError, ValueError):
                 self._map_source(path)
-            except (OSError, ValueError):
-                # Keep source I/O errors at the gather boundary and retry there.
-                pass
 
     def _map_source(self, path):
         with open(path, "rb") as source:
             mapping = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
         if hasattr(mapping, "madvise") and hasattr(mmap, "MADV_RANDOM") and len(mapping) >= 1 << 20:
-            try:
-                # A decode step touches hash-selected rows far apart in the file.
+            # A decode step touches hash-selected rows far apart in the file.
+            with suppress(OSError):
                 mapping.madvise(mmap.MADV_RANDOM)
-            except OSError:
-                pass
         view = memoryview(mapping)
         self._files[path] = mapping, view
         return mapping, view
@@ -173,14 +178,10 @@ class HostStagedDecodeEntry:
         if self.runtime_state is not RuntimeState.CREATED:
             raise RuntimeContractError("Host-staged decode load requires a fresh runtime context.")
         descriptor = self.manifest.get("host_staging")
-        if "host_staging" not in self.manifest:
-            descriptor = resolve_legacy_host_staging(self.ir_module)
-            sources = tuple(source["external_path"] for source in descriptor["sources"])
-        else:
-            if descriptor is None:
-                raise ArtifactError("Host-staged decode requires a host staging descriptor.")
-            verify_host_staging_payload(self.artifact, descriptor["sources"])
-            sources = tuple(resolve_artifact_path(self.artifact, source["path"]) for source in descriptor["sources"])
+        if descriptor is None:
+            raise ArtifactError("Host-staged decode requires a host staging descriptor.")
+        verify_host_staging_payload(self.artifact, descriptor["sources"])
+        sources = tuple(resolve_artifact_path(self.artifact, source["path"]) for source in descriptor["sources"])
         verify_host_staging_abi(self.ir_module, descriptor)
         tables = tuple(ArtifactHostLookupTable(
             sources, table, eos=descriptor["eos_token_id"], heads_per_ngram=descriptor["heads_per_ngram"],
@@ -214,11 +215,20 @@ class HostStagedDecodeEntry:
             for name, value in self._parameter_types[1].fields
         })
         histories = tuple(logical_type(value) for value in self._parameter_types[5::2])
-        pinned_rows = tuple(torch.empty(
-            tuple(table["host_shape"]), dtype=getattr(torch, table["host_dtype"]),
-            device="cpu", pin_memory=self._staging_device,
-        ) for _, table in self._tables)
-        rows = tuple(torch.empty_like(row, device=self._device) for row in pinned_rows) if self._staging_device else pinned_rows
+        pinned_rows = tuple(
+            torch.empty(
+                tuple(table["host_shape"]),
+                dtype=getattr(torch, table["host_dtype"]),
+                device="cpu",
+                pin_memory=self._staging_device,
+            )
+            for _, table in self._tables
+        )
+        rows = (
+            tuple(torch.empty_like(row, device=self._device) for row in pinned_rows)
+            if self._staging_device
+            else pinned_rows
+        )
 
         def writable_bytes(cpu_rows):
             return tuple(memoryview(row.view(torch.uint8).numpy()).cast("B") for row in cpu_rows)
@@ -268,9 +278,16 @@ class HostStagedDecodeEntry:
 
     def _validate_step(self, input_ids, state, logits, next_token):
         if self._io_guard is None or not self._io_guard(input_ids, logits, next_token):
-            for (name, tensor, shape, dtype), value in zip(self._io_contracts, (input_ids, logits, next_token)):
-                if (not isinstance(value, tensor) or value.shape != shape or value.dtype != dtype
-                        or value.device != self._io_device or not value.is_contiguous()):
+            for (name, tensor, shape, dtype), value in zip(
+                self._io_contracts, (input_ids, logits, next_token), strict=True
+            ):
+                if (
+                    not isinstance(value, tensor)
+                    or value.shape != shape
+                    or value.dtype != dtype
+                    or value.device != self._io_device
+                    or not value.is_contiguous()
+                ):
                     raise RuntimeContractError(
                         f"{name} must be contiguous with shape {shape} and dtype {dtype} on {self._device}."
                     )
@@ -308,7 +325,7 @@ class HostStagedDecodeEntry:
         params, outputs = self._function.parameters, self._function.outputs
         reference_values = self._reference_tensors(state)
         if len(reference_values) != len(state.reference_values) or any(
-                a is not b for a, b in zip(reference_values, state.reference_values)):
+                a is not b for a, b in zip(reference_values, state.reference_values, strict=True)):
             references = (
                 {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent},
                 _paged_state_values(state.paged), _paged_state_values(state.index),

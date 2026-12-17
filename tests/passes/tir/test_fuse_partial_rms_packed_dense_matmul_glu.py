@@ -136,7 +136,7 @@ def test_normal_planner_has_real_raw_and_partial_chip_backing(compiled_partial):
                                          ('scalar_dtype', 'bfloat16'), ('pool_scope_local', True)])
 def test_encoder_rejects_invalid_partial_backing(compiled_partial, field, value):
     from copy import deepcopy
-    from flagmega.codegen.triton.abi.runtime_binding import describe_function_runtime_binding
+    from flagmega.abi.runtime_binding import describe_function_runtime_binding
     from flagmega.codegen.triton.kernel_call_renderers import _dense_matmul_glu_call
     from flagmega.errors import CodegenError
     binding = describe_function_runtime_binding(compiled_partial)

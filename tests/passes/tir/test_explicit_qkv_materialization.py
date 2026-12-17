@@ -3,8 +3,7 @@
 """QKV and normalization collectives must remain outside RoPE."""
 
 from flagmega import ir as fm
-from flagmega.ir.ops.nn.attention._paged_attention_state import (
-    PagedAttentionStateConfig, )
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
 
 

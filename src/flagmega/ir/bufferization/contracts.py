@@ -4,14 +4,15 @@
 
 from __future__ import annotations
 
-from flagmega.ir.bufferization.plan import BufferPlan
-from flagmega.ir.model import IRModule
+from itertools import pairwise
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization.access_analysis import _node_accesses
 from flagmega.ir.bufferization.call_accesses import CallAccessResolver, outlined_routed_stage
 from flagmega.ir.bufferization.memory_pool import STAGE_SLOT_BYTES
+from flagmega.ir.bufferization.plan import BufferPlan
 from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.model import IRModule
 from flagmega.ir.program_order import program_ancestors
 
 
@@ -57,46 +58,13 @@ def expert_bank_epochs(module: IRModule, plan: BufferPlan) -> tuple[tuple[int, s
             binds_bank = call is not None and any(
                 buffers[actual].storage in root_names for _, actual in (*call.arguments, *call.results))
             if bank_accesses or binds_bank:
-                raise IRVerificationError(f"Only an outlined routed stage may access expert bank storage ({node.id!r}).")
+                raise IRVerificationError(
+                    f"Only an outlined routed stage may access expert bank storage ({node.id!r})."
+                )
             continue
-        tag, body, dispatch = stage
-        program = program_for.get(node.id)
-        if program is None or tuple(program["calls"]) != (node.id,):
-            raise IRVerificationError("Each routed stage requires its own entry program and completion.")
-        local = dict(plan.function_map[call.callee].values)
-        arguments = dict(call.arguments)
-        operands = tuple(arguments.get(local[input_id][0]) for input_id in body.inputs)
-        if any(value is None for value in operands) or len(call.results) != 1:
-            raise IRVerificationError("An outlined routed stage must use its typed call formals and result.")
-        formal, output = call.results[0]
-        if local[body.id] != (formal,):
-            raise IRVerificationError("An outlined routed stage must return its kernel result.")
-        named_inputs = {
-            "gather": ("cold_mapped_base", "layer_desc", "expert_offsets"),
-            "gate_up": ("resident_base", "stage_base", "layer_desc", "expert_offsets", None, None, "iq3s_grid"),
-            "down": ("resident_base", "stage_base", "layer_desc", "expert_offsets"),
-        }.get(tag, ())
-        expected = {(value, name, "read") for value, name in zip(operands, named_inputs) if name is not None}
-        if tag == "gather":
-            expected.add((output, "stage_base", "write"))
-        if expected != bank_accesses:
-            raise IRVerificationError(f"Routed stage {node.id!r} has invalid expert bank reads or writes.")
-        attrs = dispatch.semantic_attrs
-        layer_id = attrs.get("layer_id")
-        if tag in {"gather", "gate_up", "down"}:
-            if type(layer_id) is not int or not 0 <= layer_id < 40:
-                raise IRVerificationError(f"Routed stage {node.id!r} requires a verified trunk layer ID.")
-            gate, down = expert_pack_layer_encodings(layer_id)
-            expected_attrs = {
-                "gate_up": dict(gate_weight_encoding=gate, up_weight_encoding=gate, intermediate_dim=512),
-                "down": dict(down_weight_encoding=down, hidden_dim=2048),
-                "gather": dict(stage_slot_bytes=STAGE_SLOT_BYTES),
-            }[tag]
-            if tag == "gather" and attrs.get("gate_weight_encoding") is not None:
-                expected_attrs.update(gate_weight_encoding=gate, down_weight_encoding=down,
-                                      hidden_dim=2048, intermediate_dim=512)
-            if any(attrs.get(key, value) != value for key, value in expected_attrs.items()):
-                raise IRVerificationError(f"Routed stage {node.id!r} specialization disagrees with its C3 descriptor.")
+        tag, layer_id, operands, output = _validate_routed_stage_contract(
+            stage, program_for, node, plan, call, bank_accesses
+        )
         stages[node.id] = (tag, layer_id, operands, output)
         producers[output] = node.id
 
@@ -109,6 +77,63 @@ def expert_bank_epochs(module: IRModule, plan: BufferPlan) -> tuple[tuple[int, s
 
     epochs = {}
     used = set()
+    _validate_bank_epoch_chains(stages, producer, require_edge, epochs, buffers, used)
+    if not epochs or used != set(stages):
+        raise IRVerificationError("Each expert bank stage must belong to a complete routed epoch.")
+    ordered = tuple(epochs[call] for call in stages if call in epochs)
+    for previous, following in pairwise(ordered):
+        require_edge(previous[3], following[1])
+    return ordered
+
+
+def _validate_routed_stage_contract(stage, program_for, node, plan, call, bank_accesses):
+    tag, body, dispatch = stage
+    program = program_for.get(node.id)
+    if program is None or tuple(program["calls"]) != (node.id,):
+        raise IRVerificationError("Each routed stage requires its own entry program and completion.")
+    local = dict(plan.function_map[call.callee].values)
+    arguments = dict(call.arguments)
+    operands = tuple(arguments.get(local[input_id][0]) for input_id in body.inputs)
+    if any(value is None for value in operands) or len(call.results) != 1:
+        raise IRVerificationError("An outlined routed stage must use its typed call formals and result.")
+    formal, output = call.results[0]
+    if local[body.id] != (formal,):
+        raise IRVerificationError("An outlined routed stage must return its kernel result.")
+    named_inputs = {
+        "gather": ("cold_mapped_base", "layer_desc", "expert_offsets"),
+        "gate_up": ("resident_base", "stage_base", "layer_desc", "expert_offsets", None, None, "iq3s_grid"),
+        "down": ("resident_base", "stage_base", "layer_desc", "expert_offsets"),
+    }.get(tag, ())
+    count = min(len(operands), len(named_inputs))
+    expected = {
+        (value, name, "read")
+        for value, name in zip(operands[:count], named_inputs[:count], strict=True)
+        if name is not None
+    }
+    if tag == "gather":
+        expected.add((output, "stage_base", "write"))
+    if expected != bank_accesses:
+        raise IRVerificationError(f"Routed stage {node.id!r} has invalid expert bank reads or writes.")
+    attrs = dispatch.semantic_attrs
+    layer_id = attrs.get("layer_id")
+    if tag in {"gather", "gate_up", "down"}:
+        if type(layer_id) is not int or not 0 <= layer_id < 40:
+            raise IRVerificationError(f"Routed stage {node.id!r} requires a verified trunk layer ID.")
+        gate, down = expert_pack_layer_encodings(layer_id)
+        expected_attrs = {
+            "gate_up": dict(gate_weight_encoding=gate, up_weight_encoding=gate, intermediate_dim=512),
+            "down": dict(down_weight_encoding=down, hidden_dim=2048),
+            "gather": dict(stage_slot_bytes=STAGE_SLOT_BYTES),
+        }[tag]
+        if tag == "gather" and attrs.get("gate_weight_encoding") is not None:
+            expected_attrs.update(gate_weight_encoding=gate, down_weight_encoding=down,
+                                  hidden_dim=2048, intermediate_dim=512)
+        if any(attrs.get(key, value) != value for key, value in expected_attrs.items()):
+            raise IRVerificationError(f"Routed stage {node.id!r} specialization disagrees with its C3 descriptor.")
+    return tag, layer_id, operands, output
+
+
+def _validate_bank_epoch_chains(stages, producer, require_edge, epochs, buffers, used):
     for combine, (tag, _, operands, _) in stages.items():
         if tag != "combine":
             continue
@@ -121,10 +146,17 @@ def expert_bank_epochs(module: IRModule, plan: BufferPlan) -> tuple[tuple[int, s
         gather = producer(gate_inputs[1], "gather", gate)
         require_edge(gather, down)
         _, gather_layer, gather_inputs, stage = stages[gather]
-        if (gather in epochs or layer != gate_layer or layer != gather_layer
-                or down_inputs[1] != stage or down_inputs[4] != gather_inputs[3]
-                or gate_inputs[4] != gather_inputs[3]):
-            raise IRVerificationError("A routed epoch requires one gather/gate-up/down chain for the same layer and IDs.")
+        if (
+            gather in epochs
+            or layer != gate_layer
+            or layer != gather_layer
+            or down_inputs[1] != stage
+            or down_inputs[4] != gather_inputs[3]
+            or gate_inputs[4] != gather_inputs[3]
+        ):
+            raise IRVerificationError(
+                "A routed epoch requires one gather/gate-up/down chain for the same layer and IDs."
+            )
         # The down result and the routed scores are separate live readers of
         # combine. A new gather can reuse stage immediately after down.
         spans = [buffers[value].physical_access_span for value in (stage, parts, operands[1])]
@@ -132,9 +164,3 @@ def expert_bank_epochs(module: IRModule, plan: BufferPlan) -> tuple[tuple[int, s
             raise IRVerificationError("Combine parts and scores must have separate storage from stage and each other.")
         epochs[gather] = (layer, gather, gate, down, combine)
         used.update((gather, gate, hidden, swiglu, down, combine))
-    if not epochs or used != set(stages):
-        raise IRVerificationError("Each expert bank stage must belong to a complete routed epoch.")
-    ordered = tuple(epochs[call] for call in stages if call in epochs)
-    for previous, following in zip(ordered, ordered[1:]):
-        require_edge(previous[3], following[1])
-    return ordered

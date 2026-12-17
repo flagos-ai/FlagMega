@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dynamic activation quantization and native block-scaled FP4 semantics."""
 
+from flagmega.dialects.quantized_hw.ops.nvfp4_packing import unswizzle_block_scale
 from flagmega.errors import IRSchemaError
 from flagmega.ir.model import TupleType, tensor_type
 from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.nn.tensor.image_primitives import _fixed
-from flagmega.dialects.quantized_hw.ops.nvfp4_packing import unswizzle_block_scale
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType
 
@@ -91,7 +91,9 @@ class Nvfp4QuantizeActivation(OpDefinition):
         m, k = _fixed(inputs[0], rank=2)
         p, = _fixed(inputs[1], DType.FLOAT32, 1)
         if k % 16 or p not in (128, 256, 512, 1024):
-            raise IRSchemaError("NVFP4 activation quantization requires groups of 16 and 128, 256, 512, or 1024 amax partials.")
+            raise IRSchemaError(
+                "NVFP4 activation quantization requires groups of 16 and 128, 256, 512, or 1024 amax partials."
+            )
         if type(attrs.get("store_multiplier", False)) is not bool:
             raise IRSchemaError("NVFP4 store_multiplier must be a boolean.")
         return TupleType((tensor_type(DType.UINT8, (m, k // 2)), tensor_type(DType.UINT8, (m, k // 16)),

@@ -29,7 +29,7 @@ def can_materialize_sum_partial(input_type: IRType, output_type: IRType) -> bool
     if input_hierarchy is None or output_hierarchy is None:
         return False
     partial_axes = frozenset(input_type.partial.axes)
-    for hierarchy_axis, (source, target) in enumerate(zip(input_hierarchy, output_hierarchy)):
+    for hierarchy_axis, (source, target) in enumerate(zip(input_hierarchy, output_hierarchy, strict=True)):
         if hierarchy_axis in partial_axes:
             if source is not None:
                 return False
@@ -84,7 +84,9 @@ def can_materialize_packed_qkv(input_type: IRType, output_type: IRType) -> bool:
     if (not isinstance(first_partial, SBPPartial) or first_partial.reduce_op is not ReduceOp.SUM
             or any(field.partial != first_partial for field in distributed_inputs[1:])):
         return False
-    return all(can_materialize_qkv_field(source, target) for source, target in zip(input_fields, output_fields))
+    return all(
+        can_materialize_qkv_field(source, target) for source, target in zip(input_fields, output_fields, strict=True)
+    )
 
 
 def can_materialize_qkv_field(source, target) -> bool:

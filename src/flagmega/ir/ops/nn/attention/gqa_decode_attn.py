@@ -7,11 +7,18 @@ from math import isfinite
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, DistributedType, TupleType, effect, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.model import DistributedType, DType, TupleType, effect, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    ParameterKind,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+)
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 
 def operands_for_rows(rows, *, num_q_heads=24, num_kv_heads=4, head_dim=256, rotary_dim=64):
     return {

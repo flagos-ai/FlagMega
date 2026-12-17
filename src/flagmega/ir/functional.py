@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from inspect import Parameter, Signature
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.ir.model import Node
 from flagmega.ir.ops.core import construction_scope, definitions, register_op_listener
-
 
 Metadata = Mapping[str, Any] | None
 

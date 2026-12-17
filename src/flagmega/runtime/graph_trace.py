@@ -21,8 +21,10 @@ schema and the recorder are testable on a CPU host.
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping, Sequence
+from itertools import pairwise
 from math import gcd
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from flagmega.runtime._device_backend import device_namespace, torch_stream
 
@@ -50,7 +52,7 @@ class GraphTrace:
 
     # -- the launch boundary ------------------------------------------------
 
-    def __enter__(self) -> "GraphTrace":
+    def __enter__(self) -> GraphTrace:
         from flagmega.runtime.prepared import PreparedKernel
 
         self._original = PreparedKernel.launch
@@ -195,7 +197,7 @@ class TorchEventClock:
             stream = self.namespace.Stream(device=self.device)
             events = [self.record(stream) for _ in range(257)]
             stream.synchronize()
-            intervals = (self.elapsed_ns(start, end) for start, end in zip(events, events[1:]))
+            intervals = (self.elapsed_ns(start, end) for start, end in pairwise(events))
             quantum = gcd(*(interval for interval in intervals if interval > 0))
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
             return _NPU_EVENT_FALLBACK_NS

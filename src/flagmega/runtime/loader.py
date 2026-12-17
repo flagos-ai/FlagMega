@@ -5,14 +5,13 @@
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Mapping
 from types import SimpleNamespace
 
-from flagmega._module_relocations import runtime_source_relocations, rewrite_relocated_from_imports
-from flagmega.artifacts.reader import _read_artifact as load_artifact
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
+from flagmega.artifacts.reader import _read_artifact as load_artifact
 from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
 from flagmega.runtime.registry import package_registry as package_registry
@@ -99,16 +98,7 @@ def _import_source(source, module_name):
         raise ArtifactError(f"Cannot import generated kernel source {source}.")
     generated = importlib.util.module_from_spec(spec)
     try:
-        raw = source.read_bytes()
-        normalized, relocations = rewrite_relocated_from_imports(
-            raw, runtime_source_relocations(), resolve_symbols=False,
-        )
-        if relocations:
-            # Resolve historical device helper paths while preserving line numbers
-            # and the file name used by Triton's source-based JIT inspection.
-            exec(compile(normalized, str(source), "exec"), vars(generated))
-        else:
-            spec.loader.exec_module(generated)
+        exec(compile(source.read_bytes(), str(source), "exec"), vars(generated))
     except Exception as error:
         raise ArtifactError(f"Cannot import generated kernel source {source}: {error}.") from error
     return generated

@@ -150,9 +150,6 @@ def _build_registered_target(context: TargetBuildContext) -> Target:
         catalog = context.catalog_provider(context.target_name, context.codegen_backend or "triton")
         if catalog is not None:
             parameters["triton_implementation_model"] = catalog
-    from flagmega.targets.iluvatar_bi_v150 import IluvatarBiV150Target, IluvatarTargetConfig
-    if isinstance(base, IluvatarBiV150Target) and context.module_profile is not None:
-        parameters["config"] = IluvatarTargetConfig.from_env_or_defaults()
     return type(base)(**parameters)
 
 

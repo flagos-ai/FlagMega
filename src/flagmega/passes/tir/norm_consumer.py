@@ -4,7 +4,13 @@
 
 from flagmega.ir.norm_consumer import (
     NormConsumerMatch as NormConsumerMatch,
-    find_norm_consumer_matches as find_norm_consumer_matches,
-    _rms_contract as _rms_contract,
+)
+from flagmega.ir.norm_consumer import (
     _constant_splat_value as _constant_splat_value,
+)
+from flagmega.ir.norm_consumer import (
+    _rms_contract as _rms_contract,
+)
+from flagmega.ir.norm_consumer import (
+    find_norm_consumer_matches as find_norm_consumer_matches,
 )

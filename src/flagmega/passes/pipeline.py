@@ -16,7 +16,7 @@ from typing import Protocol
 
 
 class _TargetPassRegistrar(Protocol):
-    def __call__(self, registry: "PipelinePassRegistry") -> None: ...
+    def __call__(self, registry: PipelinePassRegistry) -> None: ...
 
 
 @dataclass(frozen=True)

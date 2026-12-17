@@ -9,7 +9,7 @@ from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 from flagmega.targets import NvidiaSm90Target
 from flagmega.artifacts import write_artifact
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 
 CONFIG = PagedAttentionStateConfig(1, 1, 32, num_blocks=8)
 

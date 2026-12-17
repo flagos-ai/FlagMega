@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Block-scaled FP8 matmul definition and its local behaviors."""
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import try_div_exactly
@@ -23,8 +23,8 @@ from flagmega.ir.ops.math._block_scaled import (
     normalize_output_lanes,
     verify_block_scaled_precision_inputs,
 )
-from flagmega.ir.ops.math._quantized import matrix_width, verify_native_scale_type
 from flagmega.ir.ops.math._matmul_cost import projection_cost_factors
+from flagmega.ir.ops.math._quantized import matrix_width, verify_native_scale_type
 from flagmega.ir.type_pattern import has_rank, is_tensor
 from flagmega.ir.types import DType, VectorType
 
@@ -98,8 +98,15 @@ class BlockScaledMatMul(OpDefinition):
         verify_block_scaled_precision_inputs(value, weight, tensor_of(scale_type), attrs, "BlockScaledMatMul")
         if value.shape[1] != matrix_width(weight, attrs.get("weight_encoding")):
             raise IRSchemaError("BlockScaledMatMul value/weight K dimensions must match.")
-        verify_native_scale_type(value, weight, tensor_of(scale_type), encoding=attrs.get("weight_encoding"),
-                                 block_n=attrs["weight_block_n"], block_k=attrs["weight_block_k"], opname="BlockScaledMatMul")
+        verify_native_scale_type(
+            value,
+            weight,
+            tensor_of(scale_type),
+            encoding=attrs.get("weight_encoding"),
+            block_n=attrs["weight_block_n"],
+            block_k=attrs["weight_block_k"],
+            opname="BlockScaledMatMul",
+        )
         lanes = tuple(attrs.get("output_lanes", ()))
         output_n = try_div_exactly(weight.shape[0], prod(lanes))
         if output_n is None:

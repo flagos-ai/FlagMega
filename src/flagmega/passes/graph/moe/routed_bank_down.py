@@ -5,13 +5,12 @@
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, Node, TensorType, verify_module
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.ir.ops.math._quantized import block_elements
 from flagmega.ir.ops.nn.moe.routed_bank_down import ACTIVATION_QUANTIZATION, RoutedBankDown
 from flagmega.ir.ops.tensors.concat import Concat
 from flagmega.ir.ops.tensors.slice import Slice
-from flagmega.ir.graph_walk import function_nodes
 from flagmega.rules.rewriter import DataflowRewriter
-
 
 _SOURCE_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q5_K": "ggml_q8_1_ds4", "Q4_0": "dynamic_fp8"}
 
@@ -89,7 +88,10 @@ def _match(node, nodes):
     if any(route is None for route in routes):
         return None
     values, ids, banks, scores, encodings = zip(*routes, strict=True)
-    if any(len(set(items)) != 1 for items in (encodings, *(tuple(node.id for node in item) for item in (ids, banks, scores)))):
+    if any(
+        len(set(items)) != 1
+        for items in (encodings, *(tuple(node.id for node in item) for item in (ids, banks, scores)))
+    ):
         return None
     if (not all(dim.is_fixed for node in (values[0], ids[0], banks[0], scores[0]) for dim in node.type.shape)
             or scores[0].type.shape != ids[0].type.shape or scores[0].type.dtype != DType.FLOAT32

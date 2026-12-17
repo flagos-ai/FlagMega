@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Independent H003-N-v2 host semantics with explicit device-primitive oracle.
+"""IQ4/Q8 reference evaluator with explicit device-primitive oracle.
 
 MUFU reciprocal and ex2.approx are hardware primitives, not RN division/exp.
 The context must supply `iq4_q8_rcp_approx_ftz` and `iq4_q8_silu` for nonzero
@@ -9,7 +9,9 @@ of numerical profile. These hooks consume/return binary32 NumPy values.
 """
 import ctypes
 from fractions import Fraction
+
 import numpy as np
+
 from flagmega.errors import EvaluationError
 
 _FMA=ctypes.CDLL(None).fmaf
@@ -29,7 +31,13 @@ def _rz_add_half(x):
     return _ftz(rounded)
 
 def _array(x):
-    return x.detach().cpu().float().numpy() if hasattr(x,'detach') and str(x.dtype)!='torch.uint8' else x.detach().cpu().numpy() if hasattr(x,'detach') else np.asarray(x)
+    return (
+        x.detach().cpu().float().numpy()
+        if hasattr(x, "detach") and str(x.dtype) != "torch.uint8"
+        else x.detach().cpu().numpy()
+        if hasattr(x, "detach")
+        else np.asarray(x)
+    )
 
 def _result(a,context,dtype):
     return context.torch.from_numpy(np.asarray(a).copy()).to(getattr(context.torch,dtype))
@@ -52,7 +60,7 @@ def evaluate_prepare(node,value,context):
             continue
         if reciprocal is None:
             raise EvaluationError(
-                "H003-N-v2 requires explicit pinned rcp.approx.ftz oracle; RN division is not its semantics."
+                "The IQ4/Q8 numerical profile requires a pinned rcp.approx.ftz oracle."
             )
         r=np.float32(reciprocal(d))
         if d<=0 or not np.isfinite(r):

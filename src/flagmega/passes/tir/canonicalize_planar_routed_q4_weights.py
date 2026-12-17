@@ -5,21 +5,35 @@
 from dataclasses import replace
 
 from flagmega.abi.routed_q4_layout import (
-    routed_planar_tile_n as routed_planar_tile_n,
-    _has_packable_type as _has_packable_type,
-    planar_routed_q4_bindings as planar_routed_q4_bindings,
-    Q4_BLOCK_BYTES as Q4_BLOCK_BYTES,
     F16_CODE_BLOCK_BYTES as F16_CODE_BLOCK_BYTES,
+)
+from flagmega.abi.routed_q4_layout import (
+    Q4_BLOCK_BYTES as Q4_BLOCK_BYTES,
+)
+from flagmega.abi.routed_q4_layout import (
     ROUTED_Q4_WEIGHT_ARGUMENTS as ROUTED_Q4_WEIGHT_ARGUMENTS,
 )
-
+from flagmega.abi.routed_q4_layout import (
+    _has_packable_type as _has_packable_type,
+)
+from flagmega.abi.routed_q4_layout import (
+    planar_routed_q4_bindings as planar_routed_q4_bindings,
+)
+from flagmega.abi.routed_q4_layout import (
+    routed_planar_tile_n as routed_planar_tile_n,
+)
 from flagmega.errors import IRVerificationError
 from flagmega.ir import (
-    DistributedType, Node, get_definition, kernel_dispatch_for_call, logical_type,
+    DistributedType,
+    Node,
+    get_definition,
+    kernel_dispatch_for_call,
+    logical_type,
     tensor_type,
 )
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.passes.constants import freeze_constant_islands, thaw_constant_islands
+
 from .canonicalize_planar_q4_weights import _replace_weight_distribution
 
 
@@ -119,8 +133,12 @@ def canonicalize_planar_routed_q4_weights(module):
     def pack(source, tile_n, fp16):
         experts, rows, row_bytes = (dim.fixed_value for dim in logical_type(source.type).shape)
         blocks = row_bytes // Q4_BLOCK_BYTES
-        interleaved = add(source, "blocks", "tensors.reshape", (source,), {"shape": (experts, rows, blocks, Q4_BLOCK_BYTES)})
-        codes = add(source, "codes", "tensors.slice", (interleaved,), {"axes": (3,), "starts": (2,), "ends": (Q4_BLOCK_BYTES,)})
+        interleaved = add(
+            source, "blocks", "tensors.reshape", (source,), {"shape": (experts, rows, blocks, Q4_BLOCK_BYTES)}
+        )
+        codes = add(
+            source, "codes", "tensors.slice", (interleaved,), {"axes": (3,), "starts": (2,), "ends": (Q4_BLOCK_BYTES,)}
+        )
         scales = add(source, "scales", "tensors.slice", (interleaved,), {"axes": (3,), "starts": (0,), "ends": (2,)})
         metadata = {**source.metadata, "planar_q4_0": True}
         if tile_n is not None:
@@ -141,13 +159,25 @@ def canonicalize_planar_routed_q4_weights(module):
                          {"shape": (experts, rows * blocks * code_bytes)})
         scale_plane = add(source, "scale_plane", "tensors.reshape", (scales,), {"shape": (experts, rows * blocks * 2)})
         planes = add(source, "planes", "tensors.concat", (code_plane, scale_plane), {"axis": 1})
-        result = add(source, "bank", "tensors.reshape", (planes,), {"shape": (experts, rows, blocks * (code_bytes + 2))}, metadata=metadata)
+        result = add(
+            source,
+            "bank",
+            "tensors.reshape",
+            (planes,),
+            {"shape": (experts, rows, blocks * (code_bytes + 2))},
+            metadata=metadata,
+        )
         expected_type = _fp16_bank_type(source.type) if fp16 else source.type
         if result.type != expected_type:
             raise IRVerificationError("Planar Q4_0 packing changed the bank ABI.", stage=module.stage,
                                       node_id=source.id)
         return result.id
 
+    _rewrite_routed_q4_consumer_types(opened, parameter_ids, calls, nodes, packed, pack)
+    return freeze_constant_islands(replace_kernel_callables(opened, definitions.values(), nodes=tuple(nodes)))
+
+
+def _rewrite_routed_q4_consumer_types(opened, parameter_ids, calls, nodes, packed, pack):
     for node in opened.nodes:
         if node.id in parameter_ids:
             node = replace(node, type=_fp16_bank_type(node.type),
@@ -163,4 +193,3 @@ def canonicalize_planar_routed_q4_weights(module):
                 packed[source.id] = pack(source, *indices[index])
             inputs[index] = packed[source.id]
         nodes.append(replace(node, inputs=tuple(inputs)))
-    return freeze_constant_islands(replace_kernel_callables(opened, definitions.values(), nodes=tuple(nodes)))

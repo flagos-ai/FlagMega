@@ -7,10 +7,8 @@ from flagmega.ir.bufferization import (
     MemorySynchronizationPlan,
     SynchronizationEvent,
 )
-from flagmega.passes.tir import (
-    materialize_memory_synchronization,
-    memory_synchronization_from_execution_functions,
-)
+from flagmega.passes.tir import memory_synchronization_from_execution_functions
+from flagmega.passes.tir.memory_synchronization import materialize_memory_synchronization
 
 from ..execution.helpers import scheduled_nested_module
 

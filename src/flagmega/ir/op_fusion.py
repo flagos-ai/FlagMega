@@ -7,11 +7,10 @@ from functools import wraps
 from itertools import product
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.fusion import Fusion
-from flagmega.ir.model import Node, TensorType, DistributedType, TupleType
-from flagmega.ir.distributed_type import SBPPartial
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import logical_type
+from flagmega.ir.distributed_type import SBPPartial
+from flagmega.ir.fusion import Fusion
+from flagmega.ir.model import DistributedType, Node, TensorType, TupleType, logical_type
 
 
 def has_ops(attrs):
@@ -73,7 +72,7 @@ def post_type(result_type, attrs):
     if post and len(post) != len(fields):
         raise IRSchemaError("PostOps count must equal the number of result fields.")
     types = tuple(body.infer_type(value) if body is not None else value
-                  for body, value in zip(post, fields)) if post else fields
+                  for body, value in zip(post, fields, strict=True)) if post else fields
     if any(not isinstance(value, (TensorType, DistributedType)) for value in (*fields, *types)):
         raise IRSchemaError("PreOps/PostOps require tensor results, not Ref/state/opaque values.")
     return TupleType(types) if isinstance(result_type, TupleType) else types[0]
@@ -171,42 +170,34 @@ def _inverse_post_types(result_type, attrs):
     if len(post) != len(fields):
         return ()
     choices = tuple(_inverse_fusion_types(body, field) if body is not None else (field,)
-                    for body, field in zip(post, fields))
+                    for body, field in zip(post, fields, strict=True))
     if any(value is None for value in choices):
         return None
     return tuple(TupleType(values) if isinstance(result_type, TupleType) else values[0]
                  for values in product(*choices))
 
 
-def install_op_fusion(definition):
-    """Leave the no-fusion path direct; wrap only common op entry points.
-
-    Attributes are stripped before calling each op's normalizer/inference, so
-    operators can continue to own strict, closed ParameterInfo schemas.
-    """
-    normalize = definition.normalize_attrs.__func__
-    infer = definition.infer_type.__func__
-    evaluate = definition.evaluate.__func__
-    ir_attrs = definition.ir_attrs.__func__
-    cost = definition.cost.__func__
-    cost_factors = definition.cost_factors.__func__
-    materialize_numpy = definition.materialize_numpy.__func__
-    input_tuples = definition.distributed_input_type_tuples.__func__
-    output_candidates = definition.distributed_output_type_candidates.__func__
-    inverse_inputs = definition.infer_distributed_input_types.__func__
-
+def _wrap_normalized(normalize):
     @wraps(normalize)
     def normalized(cls, attrs):
         if not has_ops(attrs):
             return normalize(cls, split_ops(attrs) if "pre_ops" in attrs or "post_ops" in attrs else attrs)
         return {**normalize(cls, split_ops(attrs)), **normalize_ops(cls, attrs)}
 
+    return normalized
+
+
+def _wrap_serialized(ir_attrs):
     @wraps(ir_attrs)
     def serialized(cls, attrs):
         if not has_ops(attrs):
             return ir_attrs(cls, attrs)
         return {**ir_attrs(cls, split_ops(attrs)), **normalize_ops(cls, attrs)}
 
+    return serialized
+
+
+def _wrap_inferred(infer):
     @wraps(infer)
     def inferred(cls, inputs, attrs):
         if not has_ops(attrs):
@@ -223,13 +214,19 @@ def install_op_fusion(definition):
             # apply a PostOp to one. Both storage and effective input types
             # matter because Fusion may change the latter's representation.
             if attrs.get("post_ops") or any(has_partial_type(value.type) for value in (*inputs, *operands)):
-                raise IRSchemaError("Partial-result PreOps require materialized original/effective inputs and no PostOps.")
+                raise IRSchemaError(
+                    "Partial-result PreOps require materialized original/effective inputs and no PostOps."
+                )
         elif any(
                 isinstance(value, DistributedType) and value.partial is not None
                 for value in (*[operand.type for operand in inputs], *result_fields(result))):
             raise IRSchemaError("PreOps/PostOps require materialized values, not partial reductions.")
         return post_type(result, attrs)
 
+    return inferred
+
+
+def _wrap_evaluated(evaluate):
     @wraps(evaluate)
     def evaluated(cls, node, arguments, context):
         if not has_ops(node.attrs):
@@ -241,18 +238,21 @@ def install_op_fusion(definition):
             raise EvaluationError("No fused operator evaluator is registered.", node_id=node.id)
         return dispatcher.evaluate_fused_op(cls, node, arguments, context)
 
+    return evaluated
 
+
+def _wrap_costed(cost):
     @wraps(cost)
     def costed(cls, node):
         if not has_ops(node.attrs):
             return cost(cls, node)
-        from flagmega.ir.fusion import iter_fusions
         from flagmega.ir.distributed_inference import tensor_of
+        from flagmega.ir.fusion import iter_fusions
         from flagmega.ir.ops.core import get_definition, tensor_nbytes
         post = node.attrs.get("post_ops", ())
         fields = result_fields(node.type)
         base_fields = tuple(body.input_type if body is not None else value
-                            for body, value in zip(post, fields)) if post else fields
+                            for body, value in zip(post, fields, strict=True)) if post else fields
         base_type = TupleType(base_fields) if isinstance(node.type, TupleType) else base_fields[0]
         metric = cost(cls, replace(node, type=base_type, attrs=split_ops(node.attrs)))
         factors = [metric.flops]
@@ -268,6 +268,10 @@ def install_op_fusion(definition):
             bytes_read=None if node.attrs.get("pre_ops") else metric.bytes_read,
             bytes_written=None if None in written else sum(written), notes=(*metric.notes, "pre-post-fusion"))
 
+    return costed
+
+
+def _wrap_materialized(materialize_numpy):
     @wraps(materialize_numpy)
     def materialized(cls, node, arguments, context):
         if has_ops(node.attrs):
@@ -276,11 +280,15 @@ def install_op_fusion(definition):
                 "PreOps/PostOps need the semantic constant evaluator, not a byte-layout materializer.")
         return materialize_numpy(cls, node, arguments, context)
 
+    return materialized
+
+
+def _wrap_factored(cost_factors):
     @wraps(cost_factors)
     def factored(cls, inputs, attrs, return_type):
         if not has_ops(attrs):
             return cost_factors(cls, inputs, attrs, return_type)
-        from flagmega.ir.ops.core import get_definition, tensor_nbytes, _local_cost_type
+        from flagmega.ir.ops.core import _local_cost_type, get_definition, tensor_nbytes
         operands = semantic_inputs(cls, inputs, attrs)
         bare = split_ops(attrs)
         base_type = cls.infer_call_type(operands, bare)
@@ -295,8 +303,11 @@ def install_op_fusion(definition):
         bodies = [(attrs["pre_ops"][parameter.name], parameter.type_of(inputs))
                   for parameter in cls.input_parameters
                   if parameter.name in attrs.get("pre_ops", {})]
+        post = attrs.get("post_ops", ())
+        fields = result_fields(base_type)
+        count = min(len(post), len(fields))
         bodies.extend((body, value_type)
-                      for body, value_type in zip(attrs.get("post_ops", ()), result_fields(base_type))
+                      for body, value_type in zip(post[:count], fields[:count], strict=True)
                       if body is not None)
         for body, value_type in bodies:
             nodes = body.specialize(value_type)
@@ -320,6 +331,10 @@ def install_op_fusion(definition):
         return replace(metric, **arithmetic, block_local_memory_load_bytes=sum(reads),
                        block_local_memory_store_bytes=sum(writes))
 
+    return factored
+
+
+def _wrap_distributed_inputs(input_tuples):
     @wraps(input_tuples)
     def distributed_inputs(cls, choices, attrs):
         if not has_ops(attrs):
@@ -327,15 +342,21 @@ def install_op_fusion(definition):
             return
         maps = _semantic_choice_maps(cls, choices, attrs)
         for effective in input_tuples(cls, tuple(tuple(values) for values in maps), split_ops(attrs)):
-            if len(effective) != len(maps) or any(value not in mapping for value, mapping in zip(effective, maps)):
+            if len(effective) != len(maps) or any(
+                value not in mapping for value, mapping in zip(effective, maps, strict=True)
+            ):
                 continue
-            for storage in product(*(mapping[value] for value, mapping in zip(effective, maps))):
+            for storage in product(*(mapping[value] for value, mapping in zip(effective, maps, strict=True))):
                 try:
                     cls.infer_call_type(tuple(_type_node(value) for value in storage), attrs)
                 except IRSchemaError:
                     continue
                 yield tuple(storage)
 
+    return distributed_inputs
+
+
+def _wrap_distributed_outputs(output_candidates):
     @wraps(output_candidates)
     def distributed_outputs(cls, choices, output_type, attrs):
         if not has_ops(attrs):
@@ -346,7 +367,7 @@ def install_op_fusion(definition):
         if post and len(post) != len(fields):
             return ()
         base_fields = tuple(body.input_type if body is not None else field
-                            for body, field in zip(post, fields)) if post else fields
+                            for body, field in zip(post, fields, strict=True)) if post else fields
         base_type = TupleType(base_fields) if isinstance(output_type, TupleType) else base_fields[0]
         results = []
         for candidate in output_candidates(cls, tuple(tuple(values) for values in maps), base_type, split_ops(attrs)):
@@ -358,6 +379,10 @@ def install_op_fusion(definition):
                 results.append(result)
         return tuple(dict.fromkeys(results))
 
+    return distributed_outputs
+
+
+def _wrap_distributed_inverse(inverse_inputs):
     @wraps(inverse_inputs)
     def distributed_inverse(cls, output_type, logical_inputs, attrs):
         if not has_ops(attrs):
@@ -385,7 +410,7 @@ def install_op_fusion(definition):
                     return None
                 for storage in product(*choices):
                     if any(logical_type(value) != logical_type(original)
-                           for value, original in zip(storage, logical_inputs)):
+                           for value, original in zip(storage, logical_inputs, strict=True)):
                         continue
                     try:
                         if cls.infer_call_type(tuple(_type_node(value) for value in storage), attrs) == output_type:
@@ -394,16 +419,36 @@ def install_op_fusion(definition):
                         continue
         return tuple(dict.fromkeys(results))
 
-    definition.distributed_input_type_tuples = classmethod(distributed_inputs)
-    definition.distributed_output_type_candidates = classmethod(distributed_outputs)
-    definition.infer_distributed_input_types = classmethod(distributed_inverse)
-    definition.normalize_attrs = classmethod(normalized)
-    definition.ir_attrs = classmethod(serialized)
-    definition.infer_type = classmethod(inferred)
-    definition.evaluate = classmethod(evaluated)
-    definition.cost = classmethod(costed)
-    definition.cost_factors = classmethod(factored)
-    definition.materialize_numpy = classmethod(materialized)
+    return distributed_inverse
+
+
+def install_op_fusion(definition):
+    """Leave the no-fusion path direct; wrap only common op entry points.
+
+    Attributes are stripped before calling each op's normalizer/inference, so
+    operators can continue to own strict, closed ParameterInfo schemas.
+    """
+    normalize = definition.normalize_attrs.__func__
+    infer = definition.infer_type.__func__
+    evaluate = definition.evaluate.__func__
+    ir_attrs = definition.ir_attrs.__func__
+    cost = definition.cost.__func__
+    cost_factors = definition.cost_factors.__func__
+    materialize_numpy = definition.materialize_numpy.__func__
+    input_tuples = definition.distributed_input_type_tuples.__func__
+    output_candidates = definition.distributed_output_type_candidates.__func__
+    inverse_inputs = definition.infer_distributed_input_types.__func__
+
+    definition.distributed_input_type_tuples = classmethod(_wrap_distributed_inputs(input_tuples))
+    definition.distributed_output_type_candidates = classmethod(_wrap_distributed_outputs(output_candidates))
+    definition.infer_distributed_input_types = classmethod(_wrap_distributed_inverse(inverse_inputs))
+    definition.normalize_attrs = classmethod(_wrap_normalized(normalize))
+    definition.ir_attrs = classmethod(_wrap_serialized(ir_attrs))
+    definition.infer_type = classmethod(_wrap_inferred(infer))
+    definition.evaluate = classmethod(_wrap_evaluated(evaluate))
+    definition.cost = classmethod(_wrap_costed(cost))
+    definition.cost_factors = classmethod(_wrap_factored(cost_factors))
+    definition.materialize_numpy = classmethod(_wrap_materialized(materialize_numpy))
 
 
 __all__ = ["has_ops", "split_ops", "normalize_ops", "semantic_inputs", "install_op_fusion"]

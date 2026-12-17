@@ -109,7 +109,11 @@ class TIRMicroKernelContext:
     def choose_default(
         self, family: str, candidates: tuple[Candidate, ...], *, function: PrimFunction | None = None
     ) -> str:
-        if function is not None and self.target is not None and getattr(self.implementation_model, "use_cost_model", False):
+        if (
+            function is not None
+            and self.target is not None
+            and getattr(self.implementation_model, "use_cost_model", False)
+        ):
             return self.implementation_model.choose_default(
                 family, tuple(candidate.id for candidate in candidates),
                 cost_context=MicroKernelCostContext(self.module, self.target, function, candidates),

@@ -516,7 +516,7 @@ class Harness:
 
         names = [str(name) for name in hotspots] or ["attn"]
         job_id = self.job([10.0, 10.0], hours=hours)
-        directory = self.work / "optimize" / "jobs" / job_id
+        directory = self.work / ".local" / "optimize" / "jobs" / job_id
         output = directory / "profile"
         output.mkdir(parents=True, exist_ok=True)
         path = output / "profile.json"
@@ -623,7 +623,9 @@ class Harness:
     def attempt(self, kernel: str, hours: float = 0.0) -> dict[str, Any]:
         return self.apply({"type": "start_attempt", "kernel": kernel}, hours)
 
-    def artifact(self, verified: bool = True, hours: float = 0.0, digest: str = FAKE_DIGEST) -> dict[str, Any]:
+    def artifact(
+        self, verified: bool = True, hours: float = 0.0, digest: str = FAKE_DIGEST, **qualification: Any,
+    ) -> dict[str, Any]:
         return self.apply(
             {
                 "type": "record_artifact",
@@ -631,6 +633,9 @@ class Harness:
                 "artifact_sha256": digest,
                 "verify_exit_code": 0 if verified else 50,
                 "verified": verified,
+                "generalization": {"ok": True, "summary": "ok"},
+                "architecture": {"ok": True, "summary": "ok"},
+                **qualification,
             },
             hours,
         )
@@ -699,7 +704,7 @@ class Harness:
             names = [str(item) for item in programs]
         if job_id is None:
             job_id = self.job([1.0, 1.0], hours=hours)
-        directory = self.work / "optimize" / "jobs" / job_id
+        directory = self.work / ".local" / "optimize" / "jobs" / job_id
         _, _, pin = make_kernel_trace(
             directory,
             job_id=job_id,
@@ -774,8 +779,7 @@ def harness(tmp_path: Path):
         booted["count"] += 1
         work = tmp_path / f"run{booted['count']}"
         manifest = task_document(**overrides)
-        # Keep these fixtures on the legacy layout to exercise existing runs.
-        path = work / "optimize" / "task.yaml"
+        path = work / ".local" / "optimize" / "task.yaml"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(yaml.safe_dump(manifest, sort_keys=True), encoding="utf-8")
         task_mod.freeze_task(work)

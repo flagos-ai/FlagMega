@@ -10,7 +10,6 @@ from flagmega.ir.bufferization.memory import MemorySpace
 from flagmega.ir.model import TensorType
 from flagmega.ir.tir.base import TIRNode, tir_node
 
-
 _AUXILIARY_WORKSPACE_MEMORY_SPACES: dict[str, MemorySpace] = {}
 
 

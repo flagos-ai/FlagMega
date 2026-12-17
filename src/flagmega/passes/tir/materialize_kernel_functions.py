@@ -7,6 +7,8 @@ Normal lowering now creates kernel definitions, not per-op PrimFunctions.
 
 from .kernel_definitions import (
     MaterializeKernelDefinitionsPass as MaterializeKernelPrimFunctionsPass,
+)
+from .kernel_definitions import (
     materialize_kernel_definitions as materialize_kernel_prim_functions,
 )
 

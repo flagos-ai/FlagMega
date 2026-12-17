@@ -14,9 +14,9 @@ def compiler_for_target(target, options=None):
     host.targets.pop(target.name, None)
 
     def factory(context):
-        configure = getattr(target, "for_module", None)
+        configure = getattr(target, "for_profile", None)
         if configure is not None and context.module_profile is not None:
-            return configure(context.module_profile.module)
+            return configure(context.module_profile)
         return target
 
     host.register_target(target.name, factory)

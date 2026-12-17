@@ -4,12 +4,11 @@
 
 from __future__ import annotations
 
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.ir import Candidate, Node
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.execution_mesh import ExecutionMesh, ExecutionMeshKind, effective_execution_mesh, node_execution_mesh
 from flagmega.ir.launch_recipe import TaskLaunchRecipe
-
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class AttentionPrimitiveSemanticTIRCandidateProvider:

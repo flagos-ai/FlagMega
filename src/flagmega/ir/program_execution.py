@@ -187,6 +187,33 @@ def verify_program_execution(module):
     # parameters stop the walk, even for a body shared by multiple loops.
     from flagmega.ir.graph_walk import function_nodes
     used = set()
+    _verify_program_function_steps(plan, declared_names, fail, module, function_nodes, programs, used, functions)
+    if used != set(programs):
+        fail('contains unreferenced program definitions.')
+    _verify_program_call_closure(fail, functions, plan)
+    return plan
+
+
+def _verify_program_call_closure(fail, functions, plan):
+    visited, active = set(), set()
+
+    def visit(name):
+        if name in active:
+            fail('does not permit a recursive invocation graph.')
+        if name in visited:
+            return
+        active.add(name)
+        for step in functions[name].steps:
+            if not isinstance(step, ProgramInvocation):
+                visit(step.callee)
+        active.remove(name)
+        visited.add(name)
+    visit(plan.entry)
+    if visited != set(functions):
+        fail('contains unreachable function definitions.')
+
+
+def _verify_program_function_steps(plan, declared_names, fail, module, function_nodes, programs, used, functions):
     for function in plan.functions:
         if function.function not in declared_names:
             fail('references an unknown typed function.')
@@ -219,22 +246,3 @@ def verify_program_execution(module):
         expected = [execution_item_identity(function.function, n) for n in nodes]
         if local and actual != expected:
             fail('must preserve every scoped executable item in its original order.')
-    if used != set(programs):
-        fail('contains unreferenced program definitions.')
-    visited, active = set(), set()
-
-    def visit(name):
-        if name in active:
-            fail('does not permit a recursive invocation graph.')
-        if name in visited:
-            return
-        active.add(name)
-        for step in functions[name].steps:
-            if not isinstance(step, ProgramInvocation):
-                visit(step.callee)
-        active.remove(name)
-        visited.add(name)
-    visit(plan.entry)
-    if visited != set(functions):
-        fail('contains unreachable function definitions.')
-    return plan

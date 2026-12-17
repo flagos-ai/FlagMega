@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Pack the cos/sin producer without cloning or moving a state read."""
 
+from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.rules import RewriteEffectPolicy, RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 
 
 def rotary_embedding_producer_rule():

@@ -4,10 +4,13 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from math import prod
 
+from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
+from flagmega.dialects.ftt.ops.add_norm_stats import AddNormStats
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.model import (
@@ -27,9 +30,6 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.ops.math.matmul import MatMul, matmul_value, normalize_output_data_type, normalize_reduction_order
 from flagmega.ir.ops.nn.norm._norm import norm_stats_value, unpack_default_vector
-from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
-from flagmega.dialects.ftt.ops.add_norm_stats import AddNormStats
-from flagmega.dialects.ftt.ops._matmul_promotion import promoted_projection_type
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
 
@@ -229,8 +229,8 @@ class MatMulNormStats(OpDefinition):
         epilogue = AddNormStats.cost_factors((projection, addend), attrs, return_type)
         if matmul is None or epilogue is None:
             return None
-        from flagmega.ir.distributed_type import local_tensor_type
         from flagmega.ir import DistributedType
+        from flagmega.ir.distributed_type import local_tensor_type
 
         local_addend = local_tensor_type(addend.type) if isinstance(addend.type, DistributedType) else addend.type
         addend_bytes = tensor_nbytes(local_addend)

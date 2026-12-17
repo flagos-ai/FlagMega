@@ -5,10 +5,10 @@
 from collections.abc import Mapping
 from math import prod
 
-from flagmega.errors import CodegenError
-from flagmega.ir import DistributedType, VectorType, local_shard_descriptor
 from flagmega.abi.dim_format import emit_dimension
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_storage_pointer
+from flagmega.errors import CodegenError
+from flagmega.ir import DistributedType, VectorType, local_shard_descriptor
 
 
 def _dense_strides(shape):
@@ -46,7 +46,10 @@ def _logical_view_abi(source, value_type):
 
 def partial_qkv_access(source, domain, layout, member, *, materialized_dtype):
     from flagmega.codegen.triton.renderers.common import _static_shape, _triton_dtype
-    from flagmega.codegen.triton.renderers.distributed.boxing import _compact_source_coordinates, _linear_owner_expression
+    from flagmega.codegen.triton.renderers.distributed.boxing import (
+        _compact_source_coordinates,
+        _linear_owner_expression,
+    )
 
     abi = source["abi"]
     distributed = abi.get("distributed_type", {})
@@ -63,7 +66,7 @@ def partial_qkv_access(source, domain, layout, member, *, materialized_dtype):
         linear = f"(({linear}) * {domain['global_extents'][kind]} + ({domain['global_by_kind'][kind]}))"
     physical = f"(({linear}) // {lanes})"
     coordinates = tuple(f"((({physical}) // {stride}) % {extent})"
-                        for extent, stride in zip(shape, _dense_strides(shape)))
+                        for extent, stride in zip(shape, _dense_strides(shape), strict=True))
     local, split_owner = _compact_source_coordinates(abi, coordinates)
     # Split-owner coordinates come from the SOURCE policies, which can differ
     # from the consumer's head ownership. Partial axes fill only the remaining
@@ -82,7 +85,10 @@ def partial_qkv_access(source, domain, layout, member, *, materialized_dtype):
         "storage": emit_storage_pointer(abi, str(source["runtime_argument"])),
         "owner": owner, "owner_stride": stride,
         "offset": emit_local_scalar_offset(abi, local, lane_coordinate=f"(({linear}) % {lanes})"),
-        "member": member, "member_count": count, "tree_depth": (count - 1).bit_length(), "member_width": 1 << (count - 1).bit_length(),
+        "member": member,
+        "member_count": count,
+        "tree_depth": (count - 1).bit_length(),
+        "member_width": 1 << (count - 1).bit_length(),
         "scalar_dtype": _triton_dtype(str(abi["scalar_dtype"])),
         "materialized_dtype": materialized_dtype,
     }

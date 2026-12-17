@@ -13,7 +13,11 @@ from flagmega.codegen.triton.layout.physical_access import (
 )
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
-from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import DeltaRuleBlockUpdate, state_field_layout, validate_block_tensors
+from flagmega.ir.ops.nn.recurrent.delta_rule_block_update import (
+    DeltaRuleBlockUpdate,
+    state_field_layout,
+    validate_block_tensors,
+)
 
 
 def delta_rule_block_update_call(raw):
@@ -49,17 +53,18 @@ def delta_rule_block_update_call(raw):
     coordinates = [logical[axis] for axis in spec.axes]
     remaining = [
         prod(lane
-             for position, lane in zip(spec.vector_axes, spec.lanes)
+             for position, lane in zip(spec.vector_axes, spec.lanes, strict=True)
              if position == axis)
         for axis in range(len(spec.axes))
     ]
     lane_terms = []
-    for lane_index, (axis, lane) in enumerate(zip(spec.vector_axes, spec.lanes)):
+    for lane_index, (axis, lane) in enumerate(zip(spec.vector_axes, spec.lanes, strict=True)):
         remaining[axis] //= lane
         lane_terms.append(
             f"((({coordinates[axis]}) // {remaining[axis]}) % {lane}) * {prod(spec.lanes[lane_index + 1:])}")
     packed_coordinates = [
-        f"({coordinate}) // {prod(lane for position, lane in zip(spec.vector_axes, spec.lanes) if position == axis)}"
+        f"({coordinate}) // "
+        f"{prod(lane for position, lane in zip(spec.vector_axes, spec.lanes, strict=True) if position == axis)}"
         for axis, coordinate in enumerate(coordinates)
     ]
     state_offset = emit_local_scalar_offset(state["abi"], packed_coordinates,
@@ -68,7 +73,7 @@ def delta_rule_block_update_call(raw):
     vcoordinates = ("_fm_token[None, :]", "_fm_head", "_fm_value_row[:, None]")
     rendered = {
         **{name: _pointer(binding)
-           for name, binding in zip(names, bindings)},
+           for name, binding in zip(names, bindings, strict=True)},
         "state":
         _pointer(state),
         "state_offset":
@@ -126,8 +131,8 @@ def delta_rule_block_update_call(raw):
 def state_matrix_access(raw, attrs, heads_type, *, head, row, column):
     """Resolve an explicitly ordered/packed reference state matrix."""
     from flagmega.codegen.triton.renderers.common import _buffers, _pointer
-    from flagmega.ir.distributed_inference import tensor_of
     from flagmega.ir import tensor_type
+    from flagmega.ir.distributed_inference import tensor_of
     fields = tuple(binding for binding in _buffers(raw, "inputs", "state")
                    if binding["formal"] == "state." + attrs["state_field"])
     if len(fields) != 1:
@@ -138,15 +143,20 @@ def state_matrix_access(raw, attrs, heads_type, *, head, row, column):
     spec = state_field_layout(_tensor_type(state["abi"]), attrs, tensor, tensor)
     coordinate = {"layer": "0", "head": head, "value": row, "key": column}
     values = [coordinate[axis] for axis in spec.axes]
-    remaining = [prod(lane for position, lane in zip(spec.vector_axes, spec.lanes) if position == axis)
+    remaining = [prod(lane for position, lane in zip(spec.vector_axes, spec.lanes, strict=True) if position == axis)
                  for axis in range(len(spec.axes))]
     lanes = []
-    for i, (axis, lane) in enumerate(zip(spec.vector_axes, spec.lanes)):
+    for i, (axis, lane) in enumerate(zip(spec.vector_axes, spec.lanes, strict=True)):
         remaining[axis] //= lane
-        lanes.append(f"((({values[axis]}) // {remaining[axis]}) % {lane}) * {prod(spec.lanes[i + 1:])}")
-    packed = [f"({value}) // {prod(lane for position, lane in zip(spec.vector_axes, spec.lanes) if position == axis)}"
-              for axis, value in enumerate(values)]
-    return _pointer(state), emit_local_scalar_offset(state["abi"], packed, lane_coordinate=" + ".join(lanes) if lanes else None)
+        lanes.append(f"((({values[axis]}) // {remaining[axis]}) % {lane}) * {prod(spec.lanes[i + 1 :])}")
+    packed = [
+        f"({value}) // "
+        f"{prod(lane for position, lane in zip(spec.vector_axes, spec.lanes, strict=True) if position == axis)}"
+        for axis, value in enumerate(values)
+    ]
+    return _pointer(state), emit_local_scalar_offset(
+        state["abi"], packed, lane_coordinate=" + ".join(lanes) if lanes else None
+    )
 
 
 def _replicated_result_pointers(binding):
@@ -169,7 +179,7 @@ def _replicated_result_pointers(binding):
     unused = tuple(axis for axis in range(len(hierarchy)) if axis not in used)
     pointers = []
     for replica in product(*(range(hierarchy[axis]) for axis in unused)):
-        fixed = dict(zip(unused, replica))
+        fixed = dict(zip(unused, replica, strict=True))
         # Public mesh coordinates use shard_y/shard_x for rank two.
         from flagmega.codegen.triton.renderers.distributed.boxing import _mesh_coordinate
         coordinates = [

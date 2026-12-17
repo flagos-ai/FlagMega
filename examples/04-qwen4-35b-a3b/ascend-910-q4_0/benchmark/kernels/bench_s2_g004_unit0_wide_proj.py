@@ -458,7 +458,7 @@ def sweep_worker(evidence):
     import triton
     import triton.language as tl
 
-    from flagmega.codegen.triton.renderers.quantized.ascend_vocab_gemv import inline_f16_q4_0_gemv, reduce_inline_f16_q4_0_gemv
+    from flagmega.runtime.triton_kernels.ascend_vocab_gemv import inline_f16_q4_0_gemv, reduce_inline_f16_q4_0_gemv
     from flagmega.ir.ops.math._quantized import decode_native_rows
 
     @triton.jit

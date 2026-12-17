@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Audit and benchmark the SM120 fused producer and dynamic NVFP4 quantizer."""
 
 import argparse
@@ -20,7 +21,7 @@ import triton.language as tl
 from flagmega.codegen.triton.renderers.tensor.static_tensor import fused_tensor_fields
 from flagmega.codegen.triton.microkernels.quantized.sm120_nvfp4_amax_partials import nvfp4_amax_partials
 from flagmega.codegen.triton.microkernels.quantized.sm120_nvfp4_quantize_activation import _quantize_tile, nvfp4_quantize_activation
-from flagmega.ir.ops.nn.quantized.nvfp4 import AMAX_TILE
+from flagmega.dialects.quantized_hw.ops.nvfp4 import AMAX_TILE
 from nvfp4_sweep import AMAX_SIG, QUANT_PTX, QUANT_SIG
 from offline_probe import compile_case, passes
 
@@ -610,8 +611,8 @@ def _gemm_parity(artifact, gemm_entries, args, roots, quant, resources):
     import torch
 
     from dit_nvfp4_step import buffer_view, weights_for_call
-    from flagmega.ir.ops.nn.quantized.nvfp4 import decode_operands
-    from flagmega.ir.ops.tensors.nvfp4_packing import unswizzle_block_scale
+    from flagmega.dialects.quantized_hw.ops.nvfp4 import decode_operands
+    from flagmega.dialects.quantized_hw.ops.nvfp4_packing import unswizzle_block_scale
     from nvfp4_sweep import loaded_resources
     from projection_artifact import INSTRUCTIONS
 

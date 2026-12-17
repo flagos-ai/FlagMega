@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
+from flagmega.contracts.target import ModuleProfile
 from flagmega.errors import IRVerificationError
 from flagmega.passes.auto_distributed import (
     AutoDistributedPass, DistributedCandidateContext, DistributedCandidateProviderRegistry, build_search_graph,
@@ -36,9 +37,9 @@ def _context(op, types, attrs, mesh, *, target=None):
     module = fm.IRModule("high_level", "packed", (*parameters, node),
                          (fm.Function("main", node.inputs, (node.id,)),), "main")
     target = (target or NvidiaSm90Target()).with_placement(mesh)
-    configure = getattr(target, "for_module", None)
+    configure = getattr(target, "for_profile", None)
     if configure is not None:
-        target = configure(module)
+        target = configure(ModuleProfile.from_module(module))
     registry = DistributedCandidateProviderRegistry()
     target.register_auto_distributed_candidate_providers(registry)
     available = tuple((p.type,) for p in parameters)

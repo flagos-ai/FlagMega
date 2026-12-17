@@ -7,13 +7,13 @@ from collections.abc import Mapping, Sequence
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.model import DType, IRModule, IRType, Node, RefType, TensorType, logical_type
 from flagmega.ir.ops.core import (
+    NodeRef,
     OpCost,
     OpDefinition,
+    PythonCall,
     attribute_parameter,
     input_parameter,
     op_definition,
-    PythonCall,
-    NodeRef,
 )
 from flagmega.ir.parameter_bank import ParameterBankSchema
 from flagmega.ir.type_pattern import is_ir_type

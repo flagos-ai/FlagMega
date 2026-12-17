@@ -4,5 +4,7 @@
 
 from flagmega.ir.projection_promotion import (
     is_projection_promotion as is_projection_promotion,
+)
+from flagmega.ir.projection_promotion import (
     promoted_projection_type as promoted_projection_type,
 )

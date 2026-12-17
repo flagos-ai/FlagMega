@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+
 def has_ordinary_decode_geometry(
     metadata: Mapping[str, object], *, token_counts: range, hidden_multiple: int,
 ) -> bool:

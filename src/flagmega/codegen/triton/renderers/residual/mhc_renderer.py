@@ -106,8 +106,8 @@ def mhc_pre_call(raw):
     coefficients to collapse the streams into the sublayer input.
     """
 
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
     from flagmega.codegen.triton.renderers.common import _pointer
+    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 
     bindings = _bind(raw, {
         "inputs": ("streams", "projection", "base", "scale"),
@@ -168,8 +168,11 @@ def mhc_pre_call(raw):
     stream_lanes = _lanes(hc)
     requested = int(raw["parameters"]["elements_per_program"])
     return {
-        **(_cooperative_pre_workspace(raw, bindings, tokens, hc, coefficients, splits, independent_pre=independent_pre) if cooperative else
-           {"internal_grid_barriers": 0}),
+        **(
+            _cooperative_pre_workspace(raw, bindings, tokens, hc, coefficients, splits, independent_pre=independent_pre)
+            if cooperative
+            else {"internal_grid_barriers": 0}
+        ),
         "independent_collapse_pre": independent_pre,
         "projection_reduction": projection_reduction,
         "projection_splits": splits,
@@ -228,7 +231,9 @@ def mhc_pre_call(raw):
             ("_fm_token", f"(_fm_hidden // {lane_count})" if lane_count > 1 else "_fm_hidden"),
             lane_coordinate=f"(_fm_hidden % {lane_count})" if lane_count > 1 else None),
         "collapsed_type": emit_triton_scalar_type(str(abis["collapsed"]["scalar_dtype"])),
-        "collapse_input_type": emit_triton_scalar_type(collapse_input_dtype) if collapse_input_dtype is not None else None,
+        "collapse_input_type": emit_triton_scalar_type(collapse_input_dtype)
+        if collapse_input_dtype is not None
+        else None,
         "collapse_sequential_fma": collapse_reduction == "sequential_fma",
         "post_writer_active": _canonical_writer_active(abis["post"]),
         "comb_writer_active": _canonical_writer_active(abis["comb"]),
@@ -261,15 +266,25 @@ def _cooperative_pre_workspace(raw, bindings, tokens, hc, coefficients, splits, 
         # Inputs may be identical complete block-private replicas. Only values
         # passed between phases need a physically chip-shared allocation.
         shared = name in {"post", "comb", "collapsed", "projection_partials"}
-        if ((shared and (physical.get("coordinate_space") != "canonical_global"
-                         or physical.get("memory_sharing_scope") != "chip"))
-                or physical.get("distributed_backing_type") is not None
-                or isinstance(distributed, Mapping) and (
-                    distributed.get("partial") is not None
-                    or distributed.get("exclusive") is not None
-                    or any(policy.get("kind") != "broadcast"
-                           for policy in distributed.get("axis_policies", ())))):
-            raise CodegenError(f"Cooperative mHC requires complete replicated {name} storage and chip-shared phase outputs.")
+        if (
+            (
+                shared
+                and (
+                    physical.get("coordinate_space") != "canonical_global"
+                    or physical.get("memory_sharing_scope") != "chip"
+                )
+            )
+            or physical.get("distributed_backing_type") is not None
+            or isinstance(distributed, Mapping)
+            and (
+                distributed.get("partial") is not None
+                or distributed.get("exclusive") is not None
+                or any(policy.get("kind") != "broadcast" for policy in distributed.get("axis_policies", ()))
+            )
+        ):
+            raise CodegenError(
+                f"Cooperative mHC requires complete replicated {name} storage and chip-shared phase outputs."
+            )
     return {
         "internal_grid_barriers": barriers,
         "projection_partials": _pointer(workspace),
@@ -291,8 +306,8 @@ def mhc_post_call(raw):
     reach memory.
     """
 
-    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
     from flagmega.codegen.triton.renderers.common import _pointer
+    from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
 
     bindings = _bind(raw, {
         "inputs": ("value", "residual", "post", "comb"),

@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
+
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _proposal
 from flagmega.ir import Node
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.codegen.triton.candidates.core import _proposal
 
 
 class GreedySampleCandidateProvider:
@@ -25,7 +25,9 @@ class GreedySampleCandidateProvider:
         logits = tensor_of(context.module.node_map[node.inputs[0]].type)
         candidates = []
         for implementation in implementations:
-            if implementation.variant == greedy_sample_sm120.VARIANT and not greedy_sample_sm120.applicable(node, context):
+            if implementation.variant == greedy_sample_sm120.VARIANT and not greedy_sample_sm120.applicable(
+                node, context
+            ):
                 continue
             parameters = {"tie_break": "lowest_index"}
             if implementation.contract.get("ascend_two_phase"):

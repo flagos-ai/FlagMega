@@ -5,8 +5,8 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.errors import IRSchemaError
+from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.core import get_definition
 
 CONV_ATTRS = get_definition("nn.gdn_fused_q8").convolution_attributes
@@ -35,6 +35,15 @@ def fuse_sm120_gdn_q8(module):
     replacements, removed = {}, set()
     defaults = GdnFusedQ8.normalize_attrs({})
 
+    _match_gdn_q8_producers(module, nodes, users, positions, defaults, replacements, removed)
+
+    if not replacements:
+        return module
+    return replace(module, nodes=tuple(replacements.get(node.id, node)
+                                       for node in module.nodes if node.id not in removed))
+
+
+def _match_gdn_q8_producers(module, nodes, users, positions, defaults, replacements, removed):
     for q8 in module.nodes:
         if q8.op != "math.q8_1_prepare" or q8.attrs["source_dtype"] != "bfloat16":
             continue
@@ -96,11 +105,6 @@ def fuse_sm120_gdn_q8(module):
             replacements[rec_state.id] = make_node("builtin.get_item", rec_state.id, (fused,),
                                                    {"index": 1}, rec_state.metadata)
         removed.update(dead - {recurrent.id})
-
-    if not replacements:
-        return module
-    return replace(module, nodes=tuple(replacements.get(node.id, node)
-                                       for node in module.nodes if node.id not in removed))
 
 
 def _compatible_recurrent(attrs):

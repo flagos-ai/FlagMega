@@ -16,11 +16,18 @@ from flagmega.optimize.errors import TaskError
 @pytest.mark.parametrize(("evidence", "expected"), [(None, False), ({"ok": 1}, False), ({"ok": True}, True)])
 def test_architecture_evidence(phase, evidence, expected, harness):
     state = harness().state
-    legacy = gates.evaluate(state, phase)
-    assert next(check for check in legacy["checks"] if check["id"] == "architecture")["ok"]
     state["architecture"] = evidence
     result = gates.evaluate(state, phase)
     assert next(check for check in result["checks"] if check["id"] == "architecture")["ok"] is expected
+
+
+@pytest.mark.parametrize("phase", ["s1", "s2"])
+@pytest.mark.parametrize("name", ["architecture", "generalization"])
+def test_missing_qualification_evidence_fails_closed(phase, name, harness):
+    report = gates.evaluate(harness().state, phase)
+    check = next(check for check in report["checks"] if check["id"] == name)
+    assert check["ok"] is False
+    assert f"artifact has no {name} evidence" in check["detail"]
 
 
 def test_architecture_cannot_be_waived(harness, capsys):

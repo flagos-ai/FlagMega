@@ -3,6 +3,7 @@
 """Fuse a private numeric boundary at its producer before a pure view."""
 
 from dataclasses import replace
+
 from flagmega.errors import IRSchemaError
 from flagmega.ir import Fusion, VectorType
 from flagmega.ir.distributed_inference import tensor_of

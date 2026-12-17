@@ -5,10 +5,10 @@
 from __future__ import annotations
 
 import re
-from dataclasses import fields, is_dataclass
 from collections.abc import Mapping
+from dataclasses import fields, is_dataclass
 
-from flagmega.ir.dim_expr import DimExpr, Dimension
+from flagmega.ir.dim_expr import Dimension, DimExpr
 from flagmega.ir.model import (
     CallableType,
     DistributedType,

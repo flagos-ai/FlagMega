@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Contiguous one-owner BF16 call ABI and two-phase vocabulary reduction."""
 
-from functools import lru_cache
 import importlib.util
+from functools import cache
 from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +12,6 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _static_shape
 from flagmega.errors import CodegenError
-
 
 _RELEASE_MODES = ("early", "final_tile", "mid_k", "k5", "k6", "penultimate_k", "late", "post_fma")
 
@@ -147,7 +146,7 @@ def expand_rms_lm_head_argmax_phases(program, launch):
     yield merge, merge_launch
 
 
-@lru_cache(maxsize=None)
+@cache
 def render_kernel(variant, phase="body", *, round_activation=True,
                   gate_clamp_max=None, up_clamp=None, warp_norm=False, persistent=False, release_early=False,
                   cache_mode="evict_first", norm_mode="smem_4bar", release_mode="late", work_queue=False,

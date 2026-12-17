@@ -4,16 +4,22 @@
 
 from copy import deepcopy
 
+from flagmega.abi.function_pool_abi import (
+    constant_binding_value as _constant,  # noqa: F401
+)
+from flagmega.abi.function_pool_abi import (
+    typed_call_bindings,
+)
 from flagmega.abi.program_contracts import (
     KERNEL_PROGRAM_FUNCTION_SCHEMA as KERNEL_PROGRAM_FUNCTION_SCHEMA,
 )
-from flagmega.abi.function_pool_abi import (
-    constant_binding_value as _constant, pointer_binding as _pointer, typed_call_bindings,  # noqa: F401
+from flagmega.abi.runtime_binding import (
+    DEVICE_CONTEXT_ARGUMENTS,
+    DEVICE_CONTEXT_HANDLES,
+    DEVICE_CONTEXT_MODE,
+    describe_function_runtime_binding,
 )
 from flagmega.codegen.triton.layout.physical_access import emit_triton_scalar_type
-from flagmega.abi.runtime_binding import (
-    DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES, DEVICE_CONTEXT_MODE, describe_function_runtime_binding,
-)
 from flagmega.errors import CodegenError
 from flagmega.ir.distributed_type import placement_from_data
 from flagmega.ir.execution_mesh import ExecutionMesh
@@ -60,33 +66,7 @@ def _canonical_pipeline(program, definition, call, names):
     rename = {value: key for key, value in bindings.items()}
     if len(actual["stages"]) != len(formal["stages"]) or len(actual["handoffs"]) != len(formal["handoffs"]):
         raise CodegenError("Reusable pipeline entries require all callee resources.")
-    matched = set()
-    for stage in formal["stages"]:
-        first = bindings[stage["channels"][0]["reader_name"]]
-        candidates = [s for s in actual["stages"] if any(c["reader_name"] == first for c in s["channels"])]
-        if len(candidates) != 1:
-            raise CodegenError("Reusable pipeline entry has no unique bound stage.")
-        instance = candidates[0]
-        matched.add(instance["id"])
-        rename[instance["id"]] = stage["id"]
-        for key in ("producer_warps", "producer_registers", "auxiliary_consumer"):
-            if instance.get(key) != stage.get(key):
-                raise CodegenError("Reusable pipeline entry changes its selected role contract.")
-        if len(instance["workspaces"]) != len(stage["workspaces"]) or len(instance["channels"]) != len(stage["channels"]):
-            raise CodegenError("Reusable pipeline entry changes its Shared workspace ABI.")
-        for workspace, bound in zip(stage["workspaces"], instance["workspaces"], strict=True):
-            for key in ("shape", "dtype", "element_type", "strides", "nbytes", "matrix_compatible", "pipe_owned", "consumer_owned"):
-                if bound.get(key) != workspace.get(key):
-                    raise CodegenError("Reusable pipeline entry changes its Shared payload ABI.")
-            rename[bound["variable"]] = workspace["variable"]
-        for channel, bound in zip(stage["channels"], instance["channels"], strict=True):
-            if (channel["name"] != bound["name"] or channel["capacity"] != bound["capacity"]
-                    or [f["name"] for f in channel["fields"]] != [f["name"] for f in bound["fields"]]
-                    or any(bindings[channel[key]] != bound[key] for key in ("reader_name", "writer_name"))):
-                raise CodegenError("Reusable pipeline entry changes its channel ABI.")
-            rename[bound["pipe_name"]] = channel["pipe_name"]
-    if len(matched) != len(actual["stages"]):
-        raise CodegenError("Reusable pipeline entry aliases distinct callee stages.")
+    _match_pipeline_stages(formal, bindings, actual, rename)
     for handoff in formal["handoffs"]:
         candidates = [h for h in actual["handoffs"] if h["reader_name"] == bindings[handoff["reader_name"]]]
         if len(candidates) != 1 or candidates[0]["writer_name"] != bindings[handoff["writer_name"]]:
@@ -122,6 +102,47 @@ def _canonical_pipeline(program, definition, call, names):
     return result
 
 
+def _match_pipeline_stages(formal, bindings, actual, rename):
+    matched = set()
+    for stage in formal["stages"]:
+        first = bindings[stage["channels"][0]["reader_name"]]
+        candidates = [s for s in actual["stages"] if any(c["reader_name"] == first for c in s["channels"])]
+        if len(candidates) != 1:
+            raise CodegenError("Reusable pipeline entry has no unique bound stage.")
+        instance = candidates[0]
+        matched.add(instance["id"])
+        rename[instance["id"]] = stage["id"]
+        for key in ("producer_warps", "producer_registers", "auxiliary_consumer"):
+            if instance.get(key) != stage.get(key):
+                raise CodegenError("Reusable pipeline entry changes its selected role contract.")
+        if len(instance["workspaces"]) != len(stage["workspaces"]) or len(instance["channels"]) != len(
+            stage["channels"]
+        ):
+            raise CodegenError("Reusable pipeline entry changes its Shared workspace ABI.")
+        for workspace, bound in zip(stage["workspaces"], instance["workspaces"], strict=True):
+            for key in (
+                "shape",
+                "dtype",
+                "element_type",
+                "strides",
+                "nbytes",
+                "matrix_compatible",
+                "pipe_owned",
+                "consumer_owned",
+            ):
+                if bound.get(key) != workspace.get(key):
+                    raise CodegenError("Reusable pipeline entry changes its Shared payload ABI.")
+            rename[bound["variable"]] = workspace["variable"]
+        for channel, bound in zip(stage["channels"], instance["channels"], strict=True):
+            if (channel["name"] != bound["name"] or channel["capacity"] != bound["capacity"]
+                    or [f["name"] for f in channel["fields"]] != [f["name"] for f in bound["fields"]]
+                    or any(bindings[channel[key]] != bound[key] for key in ("reader_name", "writer_name"))):
+                raise CodegenError("Reusable pipeline entry changes its channel ABI.")
+            rename[bound["pipe_name"]] = channel["pipe_name"]
+    if len(matched) != len(actual["stages"]):
+        raise CodegenError("Reusable pipeline entry aliases distinct callee stages.")
+
+
 def project_function_programs(module, descriptor, programs, launches):
     """Keep invocation IDs/DAGs; canonicalize code only by its complete ABI."""
     if not any(sum(e["kind"] not in {"barrier", "drain"} for e in p["entry_events"]) == 1
@@ -139,8 +160,15 @@ def project_function_programs(module, descriptor, programs, launches):
     for program, launch in zip(programs, launches, strict=True):
         events = program["entry_events"]
         body = [e for e in events if e["kind"] not in {"barrier", "drain"}]
-        function = body[0]["callee"] if (len(body) == 1 and body[0]["kind"] == "function_call"
-                                         and (not body[0].get("endpoint_bindings") or program.get("pipeline_schedule"))) else None
+        function = (
+            body[0]["callee"]
+            if (
+                len(body) == 1
+                and body[0]["kind"] == "function_call"
+                and (not body[0].get("endpoint_bindings") or program.get("pipeline_schedule"))
+            )
+            else None
+        )
         launch["entry_function"] = function
         if function is None:
             launch["entry_symbol"] = program["symbol"]
@@ -169,7 +197,9 @@ def project_function_programs(module, descriptor, programs, launches):
             continue
         definition = next(d for d in program["device_functions"] if d["function"] == function)
         names = definition["signature_arguments"]
-        pipeline = _canonical_pipeline(program, definition, body[0], names) if program.get("pipeline_schedule") else None
+        pipeline = (
+            _canonical_pipeline(program, definition, body[0], names) if program.get("pipeline_schedule") else None
+        )
         if pipeline is not None:
             events = pipeline["consumer_events"]
             body = [e for e in events if e["kind"] not in {"barrier", "drain"}]
@@ -178,39 +208,39 @@ def project_function_programs(module, descriptor, programs, launches):
         actuals = _actual_bindings(module, root, definition, body[0], names,
                                    callees[function], physical_calls[body[0]["call"]])
         actuals.update(body[0]["descriptor_argument_bindings"])
-        bindings, parameters, typed, scalars, scoped = [], [], [], [], []
-        for name in names:
-            if name == "device_dptr":
-                context = DEVICE_CONTEXT_ARGUMENTS if descriptor["device_context_abi"] == "runtime-handles/v2" else DEVICE_CONTEXT_HANDLES
-                for field in context:
-                    bindings.append(dict(kind="argument", source=indices[field]))
-                    parameters.append(field)
-                    typed.append(f"{field}: tl.constexpr" if field == DEVICE_CONTEXT_MODE else f"{field}: tl.int64")
-                    if field != DEVICE_CONTEXT_MODE:
-                        scalars.append(field)
-                continue
-            value = dict(actuals[name])
-            if value["kind"] != "immediate":
-                value["source"] = indices[value["source"]]
-            bindings.append(value)
-            parameters.append(name)
-            scalar = value["kind"] in {"immediate", "scalar_argument"}
-            typed.append(f"{name}: {emit_triton_scalar_type(value['dtype'])}" if scalar else name)
-            if scalar:
-                scalars.append(name)
-            elif value["kind"] == "pointer":
-                stride = value["scope_stride_bytes"]
-                if stride:
-                    scoped.append(dict(name=name, stride=stride, dtype=emit_triton_scalar_type(value["dtype"])))
+        bindings, parameters, typed, scalars, scoped = _bind_function_program_signature(
+            names, descriptor, indices, actuals
+        )
         # Fences can differ at the first use or after a peer completion.
         # Their executable scope/axis is part of entry identity, not call IDs.
-        fences = tuple(("call",) if e is body[0] else ("drain", tuple(e["endpoints"])) if e["kind"] == "drain" else
-                       ("barrier", e["scope"], e.get("barrier_axis_group_key")) for e in events)
-        mesh = (ExecutionMesh.from_data(launch["execution_mesh"]),
-                placement_from_data(launch["data_placement"]), launch["program_kind"]) if "execution_mesh" in launch else None
-        key = (function, mesh, launch["num_warps"], tuple(launch["grid"]), fences,
-               tuple((v["name"], v["stride"], v["dtype"]) for v in scoped),
-               tuple(typed), body[0].get("participation_active", "True"), pipeline_entry_identity(pipeline))
+        fences = tuple(
+            ("call",)
+            if e is body[0]
+            else ("drain", tuple(e["endpoints"]))
+            if e["kind"] == "drain"
+            else ("barrier", e["scope"], e.get("barrier_axis_group_key"))
+            for e in events
+        )
+        mesh = (
+            (
+                ExecutionMesh.from_data(launch["execution_mesh"]),
+                placement_from_data(launch["data_placement"]),
+                launch["program_kind"],
+            )
+            if "execution_mesh" in launch
+            else None
+        )
+        key = (
+            function,
+            mesh,
+            launch["num_warps"],
+            tuple(launch["grid"]),
+            fences,
+            tuple((v["name"], v["stride"], v["dtype"]) for v in scoped),
+            tuple(typed),
+            body[0].get("participation_active", "True"),
+            pipeline_entry_identity(pipeline),
+        )
         canonical = entries.setdefault(key, program["symbol"])
         launch["entry_symbol"] = canonical
         launch["argument_bindings"] = bindings
@@ -241,6 +271,38 @@ def project_function_programs(module, descriptor, programs, launches):
         if pipeline is not None:
             pipeline["consumer_events"] = program["entry_events"]
     return True
+
+
+def _bind_function_program_signature(names, descriptor, indices, actuals):
+    bindings, parameters, typed, scalars, scoped = [], [], [], [], []
+    for name in names:
+        if name == "device_dptr":
+            context = (
+                DEVICE_CONTEXT_ARGUMENTS
+                if descriptor["device_context_abi"] == "runtime-handles/v2"
+                else DEVICE_CONTEXT_HANDLES
+            )
+            for field in context:
+                bindings.append(dict(kind="argument", source=indices[field]))
+                parameters.append(field)
+                typed.append(f"{field}: tl.constexpr" if field == DEVICE_CONTEXT_MODE else f"{field}: tl.int64")
+                if field != DEVICE_CONTEXT_MODE:
+                    scalars.append(field)
+            continue
+        value = dict(actuals[name])
+        if value["kind"] != "immediate":
+            value["source"] = indices[value["source"]]
+        bindings.append(value)
+        parameters.append(name)
+        scalar = value["kind"] in {"immediate", "scalar_argument"}
+        typed.append(f"{name}: {emit_triton_scalar_type(value['dtype'])}" if scalar else name)
+        if scalar:
+            scalars.append(name)
+        elif value["kind"] == "pointer":
+            stride = value["scope_stride_bytes"]
+            if stride:
+                scoped.append(dict(name=name, stride=stride, dtype=emit_triton_scalar_type(value["dtype"])))
+    return bindings, parameters, typed, scalars, scoped
 
 
 

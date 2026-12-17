@@ -165,7 +165,7 @@ def test_recording_a_profile_binds_its_pinned_graph_trace(harness) -> None:
     trace_path = Path(record["graph_evidence"])
     assert trace_path.is_file()
     assert trace_path.name == graph_trace.GRAPH_TRACE_FILENAME
-    assert trace_path.is_relative_to(h.work / "optimize" / "jobs" / record["job"])
+    assert trace_path.is_relative_to(h.work / ".local" / "optimize" / "jobs" / record["job"])
     document = json.loads(trace_path.read_text(encoding="utf-8"))
     assert document["schema"] == graph_trace.GRAPH_TRACE_SCHEMA
     assert document["launches"]

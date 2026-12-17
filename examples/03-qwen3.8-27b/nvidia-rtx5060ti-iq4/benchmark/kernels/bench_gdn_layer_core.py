@@ -20,15 +20,10 @@ import torch
 import triton
 from triton.errors import TritonError
 
-from flagmega.codegen.triton.renderers.recurrent.gdn_sm120_kernels import (
-    _gdn_ab_gates_kernel,
-    _gdn_conv_l2_kernel,
-    _gdn_prep_fused_kernel,
-    _gdn_rms_silu_out_kernel,
-    _gdn_state_core_kernel,
-)
+from flagmega.runtime.triton_kernels.gdn_sm120_kernels import _gdn_ab_gates_kernel, _gdn_conv_l2_kernel, _gdn_prep_fused_kernel, _gdn_rms_silu_out_kernel, _gdn_state_core_kernel
 from flagmega.ir.ops.math._quantized import decode_native_rows
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetState, GatedDeltaNetStateConfig
+from flagmega.runtime.states.gdn import GatedDeltaNetState
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 

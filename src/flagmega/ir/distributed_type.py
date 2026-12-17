@@ -9,12 +9,13 @@ itself remains an ``IRType`` in :mod:`model` to avoid a base-type import cycle.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
 from itertools import combinations, product
 from math import prod
-from typing import TYPE_CHECKING, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import Dimension, ceil_div, dim, try_div_exactly
@@ -308,7 +309,7 @@ class Placement:
         return levels
 
     def __str__(self) -> str:
-        return "[" + ",".join(f"{name}:{size}" for name, size in zip(self.name, self.hierarchy)) + "]"
+        return "[" + ",".join(f"{name}:{size}" for name, size in zip(self.name, self.hierarchy, strict=True)) + "]"
 
 
 def sbp_from_data(data: Mapping[str, object]) -> SBP:
@@ -439,12 +440,130 @@ def is_local_shard_subview(
         or len(source_type.axis_policies) != len(target_type.axis_policies)
     ):
         return False
-    structural = True
     if source_type.exclusive != target_type.exclusive:
         return False
+    structural = _structural_shard_containment(source_type, target_type)
+    if structural is not None:
+        return structural
+
+    # Keep non-contiguous/block-cyclic mappings conservative.  A rectangular
+    # local alias needs one dense parent-shard origin for every tensor axis.
+    # Bounded coordinates make the interval proof valid for every placement
+    # owner rather than for one sampled owner.
+    from flagmega.ir.local_shard import (
+        _local_capacity,
+        _stage_shard_count,
+        local_shard_descriptor,
+        single_stage_owner_origins,
+        uniform_contiguous_owner_regions,
+    )
+
+    source_uniform = uniform_contiguous_owner_regions(source_type)
+    target_uniform = uniform_contiguous_owner_regions(target_type)
+    if source_uniform is not None and target_uniform is not None:
+        hierarchy = source_type.placement.hierarchy
+        for (source_origin, source_extent), (target_origin, target_extent) in zip(
+            source_uniform, target_uniform, strict=True
+        ):
+            if source_origin == target_origin and source_extent == target_extent:
+                continue
+            delta = tuple(target - source for source, target in zip(source_origin, target_origin, strict=True))
+            minimum = sum(
+                min(coefficient, 0) * (owners - 1) for coefficient, owners in zip(delta, hierarchy, strict=True)
+            )
+            maximum = sum(
+                max(coefficient, 0) * (owners - 1) for coefficient, owners in zip(delta, hierarchy, strict=True)
+            )
+            if minimum < 0 or maximum > source_extent - target_extent:
+                return False
+        return True
+
+    # Ragged tails change active sizes, not a single-stage shard's origin.
+    # A negative minimum of the same relative-start expression used below
+    # disproves its containment contract before constructing any tail clamps.
+    source_origins = single_stage_owner_origins(source_type)
+    target_origins = single_stage_owner_origins(target_type)
+    if source_origins is not None and target_origins is not None:
+        hierarchy = source_type.placement.hierarchy
+        for source_origin, target_origin in zip(source_origins, target_origins, strict=True):
+            minimum = sum(min(target - source, 0) * (owners - 1)
+                          for source, target, owners in zip(source_origin, target_origin, hierarchy, strict=True))
+            if minimum < 0:
+                return False
+
+    # The first stage's parent extent does not depend on owner coordinates.
+    # Apply exactly LocalShardStageDescriptor.is_contiguous before constructing
+    # symbolic active extents: a stage spanning multiple cyclic blocks already
+    # rules out the rectangular region required by the existing proof. Later
+    # stages still use the full descriptor, preserving staged tail semantics.
+    if not _has_contiguous_parent_stages(source_type, target_type, _local_capacity, _stage_shard_count):
+        return False
+
+    # Containment requires the target shard to fit inside the source shard on
+    # every tensor axis, so a strictly larger target capacity is already a
+    # proof of non-containment.  Comparing the static capacities costs a shape
+    # lookup, while the interval proof below runs a symbolic simplification per
+    # axis: on the 45-layer GLM-5.3 graph this answers 25,147 of 39,827 calls
+    # (63.1%), all of them negative, and never rejects a containment the
+    # interval proof accepts.
+    source_capacity = local_shape(source_type)
+    target_capacity = local_shape(target_type)
+    if len(source_capacity) == len(target_capacity) and _exceeds_shard_capacity(source_capacity, target_capacity):
+        return False
+
+    coordinates = tuple(
+        dim(f"_owner_coord_{axis}", 0, extent - 1)
+        for axis, extent in enumerate(source_type.placement.hierarchy)
+    )
+    source_shard = local_shard_descriptor(source_type, coordinates)
+    target_shard = local_shard_descriptor(target_type, coordinates)
+
+    source_region = source_shard.contiguous_region
+    target_region = target_shard.contiguous_region
+    if source_region is None or target_region is None:
+        return False
+    for source_offset, source_shape, target_offset, target_shape in zip(
+        source_region.offset,
+        source_region.shape,
+        target_region.offset,
+        target_region.shape, strict=True,
+    ):
+        relative_start = (target_offset - source_offset).simplify()
+        remaining = (
+            source_offset
+            + source_shape
+            - target_offset
+            - target_shape
+        ).simplify()
+        if (
+            relative_start.minimum is None
+            or relative_start.minimum < 0
+            or remaining.minimum is None
+            or remaining.minimum < 0
+        ):
+            return False
+    return True
+
+
+def _exceeds_shard_capacity(source_capacity, target_capacity):
+    for source_extent, target_extent in zip(source_capacity, target_capacity, strict=True):
+        # ``fixed_value`` raises on a symbolic extent; the interval proof
+        # below is the decider there, so probe ``is_fixed`` instead of
+        # relying on a property-attribute fallback that never triggers.
+        source_fixed = source_extent.fixed_value if source_extent.is_fixed else None
+        target_fixed = target_extent.fixed_value if target_extent.is_fixed else None
+        if source_fixed is None or target_fixed is None:
+            # A symbolic extent is not decidable here; let the proof run.
+            break
+        if target_fixed > source_fixed:
+            return True
+    return False
+
+
+def _structural_shard_containment(source_type, target_type):
     for source_policy, target_policy in zip(
         source_type.axis_policies,
-        target_type.axis_policies,
+        target_type.axis_policies, strict=True,
     ):
         if isinstance(source_policy, SBPBroadCast) and isinstance(
             target_policy, (SBPBroadCast, SBPSplit)
@@ -473,57 +592,13 @@ def is_local_shard_subview(
             )
         ):
             continue
-        structural = False
-        break
-    if structural:
-        return True
+        return None
+    return True
 
-    # Keep non-contiguous/block-cyclic mappings conservative.  A rectangular
-    # local alias needs one dense parent-shard origin for every tensor axis.
-    # Bounded coordinates make the interval proof valid for every placement
-    # owner rather than for one sampled owner.
-    from flagmega.ir.local_shard import (
-        _local_capacity,
-        _stage_shard_count,
-        local_shard_descriptor,
-        single_stage_owner_origins,
-        uniform_contiguous_owner_regions,
-    )
 
-    source_uniform = uniform_contiguous_owner_regions(source_type)
-    target_uniform = uniform_contiguous_owner_regions(target_type)
-    if source_uniform is not None and target_uniform is not None:
-        hierarchy = source_type.placement.hierarchy
-        for (source_origin, source_extent), (target_origin, target_extent) in zip(source_uniform, target_uniform):
-            if source_origin == target_origin and source_extent == target_extent:
-                continue
-            delta = tuple(target - source for source, target in zip(source_origin, target_origin))
-            minimum = sum(min(coefficient, 0) * (owners - 1) for coefficient, owners in zip(delta, hierarchy))
-            maximum = sum(max(coefficient, 0) * (owners - 1) for coefficient, owners in zip(delta, hierarchy))
-            if minimum < 0 or maximum > source_extent - target_extent:
-                return False
-        return True
-
-    # Ragged tails change active sizes, not a single-stage shard's origin.
-    # A negative minimum of the same relative-start expression used below
-    # disproves its containment contract before constructing any tail clamps.
-    source_origins = single_stage_owner_origins(source_type)
-    target_origins = single_stage_owner_origins(target_type)
-    if source_origins is not None and target_origins is not None:
-        hierarchy = source_type.placement.hierarchy
-        for source_origin, target_origin in zip(source_origins, target_origins):
-            minimum = sum(min(target - source, 0) * (owners - 1)
-                          for source, target, owners in zip(source_origin, target_origin, hierarchy))
-            if minimum < 0:
-                return False
-
-    # The first stage's parent extent does not depend on owner coordinates.
-    # Apply exactly LocalShardStageDescriptor.is_contiguous before constructing
-    # symbolic active extents: a stage spanning multiple cyclic blocks already
-    # rules out the rectangular region required by the existing proof. Later
-    # stages still use the full descriptor, preserving staged tail semantics.
+def _has_contiguous_parent_stages(source_type, target_type, _local_capacity, _stage_shard_count):
     for value_type in (source_type, target_type):
-        for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies):
+        for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies, strict=True):
             if isinstance(policy, SBPSplit) and policy.stages:
                 stage = policy.stages[0]
                 if isinstance(stage.distribution, BlockCyclicSplit):
@@ -531,60 +606,6 @@ def is_local_shard_subview(
                     maximum = capacity.maximum
                     if maximum is None or maximum > stage.distribution.block_size:
                         return False
-
-    # Containment requires the target shard to fit inside the source shard on
-    # every tensor axis, so a strictly larger target capacity is already a
-    # proof of non-containment.  Comparing the static capacities costs a shape
-    # lookup, while the interval proof below runs a symbolic simplification per
-    # axis: on the 45-layer GLM-5.3 graph this answers 25,147 of 39,827 calls
-    # (63.1%), all of them negative, and never rejects a containment the
-    # interval proof accepts.
-    source_capacity = local_shape(source_type)
-    target_capacity = local_shape(target_type)
-    if len(source_capacity) == len(target_capacity):
-        for source_extent, target_extent in zip(source_capacity, target_capacity):
-            # ``fixed_value`` raises on a symbolic extent; the interval proof
-            # below is the decider there, so probe ``is_fixed`` instead of
-            # relying on a property-attribute fallback that never triggers.
-            source_fixed = source_extent.fixed_value if source_extent.is_fixed else None
-            target_fixed = target_extent.fixed_value if target_extent.is_fixed else None
-            if source_fixed is None or target_fixed is None:
-                # A symbolic extent is not decidable here; let the proof run.
-                break
-            if target_fixed > source_fixed:
-                return False
-
-    coordinates = tuple(
-        dim(f"_owner_coord_{axis}", 0, extent - 1)
-        for axis, extent in enumerate(source_type.placement.hierarchy)
-    )
-    source_shard = local_shard_descriptor(source_type, coordinates)
-    target_shard = local_shard_descriptor(target_type, coordinates)
-
-    source_region = source_shard.contiguous_region
-    target_region = target_shard.contiguous_region
-    if source_region is None or target_region is None:
-        return False
-    for source_offset, source_shape, target_offset, target_shape in zip(
-        source_region.offset,
-        source_region.shape,
-        target_region.offset,
-        target_region.shape,
-    ):
-        relative_start = (target_offset - source_offset).simplify()
-        remaining = (
-            source_offset
-            + source_shape
-            - target_offset
-            - target_shape
-        ).simplify()
-        if (
-            relative_start.minimum is None
-            or relative_start.minimum < 0
-            or remaining.minimum is None
-            or remaining.minimum < 0
-        ):
-            return False
     return True
 
 
@@ -787,12 +808,17 @@ def chip_view_error(source: IRType, target: IRType) -> str | None:
         return 'Chip view requires resolved block partial/exclusive ownership and expressible chip coordinates.'
     if projected_source == projected_target:
         return None
-    if isinstance(projected_source, Dist) and isinstance(projected_target, Dist):
-        if is_component_shard_subview(projected_source, projected_target):
-            return None
-    if isinstance(projected_source, TensorType) and isinstance(projected_target, Dist):
-        if projected_source == projected_target.tensor and projected_target.partial is None and projected_target.exclusive is None:
-            return None
+    if (
+        (isinstance(projected_source, Dist) and isinstance(projected_target, Dist))
+        and (is_component_shard_subview(projected_source, projected_target))
+    ):
+        return None
+    if (isinstance(projected_source, TensorType) and isinstance(projected_target, Dist)) and (
+        projected_source == projected_target.tensor
+        and projected_target.partial is None
+        and (projected_target.exclusive is None)
+    ):
+        return None
     return 'Chip view would change or widen device ownership, numerical type, or coordinate layout.'
 
 
@@ -1042,7 +1068,7 @@ def local_shape(distributed_type: DistributedType) -> tuple[Dimension, ...]:
     result: list[Dimension] = []
     for dimension, policy in zip(
         distributed_type.tensor.shape,
-        distributed_type.axis_policies,
+        distributed_type.axis_policies, strict=True,
     ):
         extent = dimension
         if isinstance(policy, SBPSplit):
@@ -1115,9 +1141,7 @@ def block_owner_axes(distributed_type: DistributedType) -> tuple[int, ...]:
     for policy in distributed_type.axis_policies:
         if isinstance(policy, SBPSplit):
             owners.update(axis for stage in policy.stages for axis in stage.hierarchy_axes)
-        elif isinstance(policy, SBPPartial):
-            owners.update(policy.axes)
-        elif isinstance(policy, SBPExclusive):
+        elif isinstance(policy, (SBPPartial, SBPExclusive)):
             owners.update(policy.axes)
     return tuple(axis for axis in sorted(block_axes) if axis in owners)
 

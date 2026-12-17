@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
 """Numerically gated cold-DRAM MLP down benchmark for one to six rows."""
 import argparse
 import itertools
@@ -10,7 +11,7 @@ import subprocess
 import sys
 
 import torch
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_kernels as kernels
+from flagmega.runtime.triton_kernels import iq4_q8_mlp_down_kernels as kernels
 from flagmega.codegen.triton.renderers.quantized.iq4_q8_mlp_down_renderer import prepare_geometry, projection_geometry
 
 N, K, LAYERS, SLOTS = 5120, 17408, 64, 4

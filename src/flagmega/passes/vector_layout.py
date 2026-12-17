@@ -62,44 +62,11 @@ def coordinate_layouts(module, registry, alternatives, choose_default):
 
     # A reused callee has one ABI for all invocations. Coordinate its callers
     # before independent consumer choices create competing boundary demands.
-    for node in module.nodes:
-        if node.op == "builtin.call":
-            function = module.function_map.get(str(node.attrs["callee"]))
-            if function is None:
-                continue
-            for actual, formal in zip(node.inputs, function.parameters):
-                join(module.node_map[actual], module.node_map[formal])
-            if len(function.outputs) == 1:
-                join(node, module.node_map[function.outputs[0]])
-        elif node.op == "builtin.get_item" and len(node.inputs) == 1:
-            call = module.node_map[node.inputs[0]]
-            if call.op != "builtin.call":
-                continue
-            function = module.function_map.get(str(call.attrs["callee"]))
-            index = int(node.attrs["index"])
-            if function is not None and 0 <= index < len(function.outputs):
-                join(node, module.node_map[function.outputs[index]])
+    _collect_function_layout_components(module, join)
 
     owners = {}
     defaults = {}
-    for node in module.nodes:
-        candidates = alternatives.get(node.id, ())
-        if not candidates:
-            continue
-        default = choose_default(candidates)
-        defaults[node.id] = default
-        rule = rules[next(value.rule for value in candidates if value.id == default)]
-        indices = getattr(rule, "layout_input_indices", ())
-        if not indices:
-            continue
-        values = [module.node_map[node.inputs[index]] for index in indices]
-        if getattr(rule, "layout_output", True):
-            values.append(node)
-        if any(not isinstance(value.type, TensorType) or value.type.shape != values[0].type.shape for value in values):
-            continue
-        for value in values[1:]:
-            parent[find(value.id)] = find(values[0].id)
-        owners[node.id] = (rule, values[0])
+    _collect_storage_layout_components(module, alternatives, choose_default, defaults, rules, parent, find, owners)
 
     anchors = defaultdict(Counter)
     for node in module.nodes:
@@ -126,3 +93,44 @@ def coordinate_layouts(module, registry, alternatives, choose_default):
         enriched[node_id] = (*alternatives[node_id], *candidates)
         defaults[node_id] = candidates[0].id
     return enriched, defaults
+
+
+def _collect_function_layout_components(module, join):
+    for node in module.nodes:
+        if node.op == "builtin.call":
+            function = module.function_map.get(str(node.attrs["callee"]))
+            if function is None:
+                continue
+            for actual, formal in zip(node.inputs, function.parameters, strict=True):
+                join(module.node_map[actual], module.node_map[formal])
+            if len(function.outputs) == 1:
+                join(node, module.node_map[function.outputs[0]])
+        elif node.op == "builtin.get_item" and len(node.inputs) == 1:
+            call = module.node_map[node.inputs[0]]
+            if call.op != "builtin.call":
+                continue
+            function = module.function_map.get(str(call.attrs["callee"]))
+            index = int(node.attrs["index"])
+            if function is not None and 0 <= index < len(function.outputs):
+                join(node, module.node_map[function.outputs[index]])
+
+
+def _collect_storage_layout_components(module, alternatives, choose_default, defaults, rules, parent, find, owners):
+    for node in module.nodes:
+        candidates = alternatives.get(node.id, ())
+        if not candidates:
+            continue
+        default = choose_default(candidates)
+        defaults[node.id] = default
+        rule = rules[next(value.rule for value in candidates if value.id == default)]
+        indices = getattr(rule, "layout_input_indices", ())
+        if not indices:
+            continue
+        values = [module.node_map[node.inputs[index]] for index in indices]
+        if getattr(rule, "layout_output", True):
+            values.append(node)
+        if any(not isinstance(value.type, TensorType) or value.type.shape != values[0].type.shape for value in values):
+            continue
+        for value in values[1:]:
+            parent[find(value.id)] = find(values[0].id)
+        owners[node.id] = (rule, values[0])

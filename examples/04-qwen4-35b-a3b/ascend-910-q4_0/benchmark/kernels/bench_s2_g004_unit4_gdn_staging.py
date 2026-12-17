@@ -25,8 +25,8 @@ from bench_s2_g003_unit4_48aiv import (
     compile_artifact, environment, json_write, q4_weight, run_logged,
 )
 from flagmega import ir
-from flagmega.ir.ops.nn.recurrent._gdn_state import create_gdn_state
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from flagmega.ir.ops.nn.recurrent.gdn_recurrent_core import gated_delta_net_recurrent_core
 

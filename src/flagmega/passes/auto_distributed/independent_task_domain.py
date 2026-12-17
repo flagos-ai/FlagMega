@@ -8,21 +8,25 @@ from functools import cache
 from math import prod
 
 from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
-from flagmega.ir.paged_attention_layout import (
-    ordinary_paged_attention_domain as ordinary_paged_attention_domain,
-    ordinary_paged_attention_supported,
-)
 from flagmega.ir.block_formats import (
     get_block_format_trait,
     iq4_schedule_supports_k,
     q5_v4_geometry_supports_k,
 )
 from flagmega.ir.execution_mesh import (
-    ExecutionMesh, effective_execution_mesh, node_execution_mesh, with_execution_mesh,
+    ExecutionMesh,
+    effective_execution_mesh,
+    node_execution_mesh,
+    with_execution_mesh,
 )
 from flagmega.ir.fusion_contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.graph_walk import function_nodes
-
+from flagmega.ir.paged_attention_layout import (
+    ordinary_paged_attention_domain as ordinary_paged_attention_domain,
+)
+from flagmega.ir.paged_attention_layout import (
+    ordinary_paged_attention_supported,
+)
 
 _STANDALONE_MESHES = {
     "nn.swiglu_block_scaled_matmul": ExecutionMesh.dynamic(),
@@ -125,7 +129,9 @@ def _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumer
             and all(user.id in fixed_non_persistent_ids for user in users))
 
 
-def _select_row_tasks(node, module, implementations, topology, cost_model, sm_waves, *, connected=False, isolated=False):
+def _select_row_tasks(
+    node, module, implementations, topology, cost_model, sm_waves, *, connected=False, isolated=False
+):
     if node.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return False
     attrs = node.attrs
@@ -152,8 +158,17 @@ def _select_row_tasks(node, module, implementations, topology, cost_model, sm_wa
 
 
 _QSA_EPILOGUES = ELEMENTWISE_OP_NAMES | {
-    "nn.norm_stats", "nn.norm_apply", "nn.rope", "ftt.vectorized_rope", "tensors.reshape", "tensors.cast", "tensors.pack", "tensors.unpack", "tensors.bitcast",
-    "builtin.get_item", "builtin.tuple",
+    "nn.norm_stats",
+    "nn.norm_apply",
+    "nn.rope",
+    "ftt.vectorized_rope",
+    "tensors.reshape",
+    "tensors.cast",
+    "tensors.pack",
+    "tensors.unpack",
+    "tensors.bitcast",
+    "builtin.get_item",
+    "builtin.tuple",
 }
 
 
@@ -191,10 +206,15 @@ def _qsa_domains(module, row_impls, catalog):
         if node.op == "math.block_scaled_matmul":
             x, w = (module.node_map[value].type for value in node.inputs[:2])
             x_shape, w_shape = _matrix_extents(x), _matrix_extents(w)
-            if (x_shape is not None and w_shape is not None and x_shape[0] == 1
-                    and logical_type(x).dtype == DType.FLOAT32 and logical_type(w).dtype == DType.UINT8
-                    and node.attrs.get("activation_quantization") == _ROW_TASK_MODES.get(node.attrs.get("weight_encoding"))
-                    and any(_row_task_tile(impl, node, w_shape[0], x_shape[1]) for impl in row_tiles)):
+            if (
+                x_shape is not None
+                and w_shape is not None
+                and x_shape[0] == 1
+                and logical_type(x).dtype == DType.FLOAT32
+                and logical_type(w).dtype == DType.UINT8
+                and node.attrs.get("activation_quantization") == _ROW_TASK_MODES.get(node.attrs.get("weight_encoding"))
+                and any(_row_task_tile(impl, node, w_shape[0], x_shape[1]) for impl in row_tiles)
+            ):
                 return {node_id}
         if node.op in _QSA_EPILOGUES and _scalar_elements(node.type) <= 1024:
             sources = set().union(*(projection_tail(value) for value in node.inputs))
@@ -238,7 +258,9 @@ _LOCAL_FAMILIES = {
 
 
 def _zero_barrier(impl):
-    return not impl.facts.get("internal_grid_barriers") and not {"grid_sync", "cooperative_grid"}.intersection(impl.requires)
+    return not impl.facts.get("internal_grid_barriers") and not {"grid_sync", "cooperative_grid"}.intersection(
+        impl.requires
+    )
 
 
 def _dense_task_legal(node, module, implementations):
@@ -325,11 +347,13 @@ def supports_ordinary_dense_decode(module, target):
                   if capability.supports(impl.requires))
         for op, family in _DENSE_TASK_FAMILIES.items()
     }
-    if not any(node.op == "nn.greedy_sample" or node.op == "nn.embedding" for node in module.nodes):
-        # A single layer embedded in somebody else's decode entry does not
-        # own the step-level graph or the final synchronization boundary.
-        if module.metadata.get("scope") != "text-decoder":
-            return False
+    # A single layer embedded in somebody else's decode entry does not
+    # own the step-level graph or the final synchronization boundary.
+    if (
+        (not any((node.op == 'nn.greedy_sample' or node.op == 'nn.embedding' for node in module.nodes)))
+        and (module.metadata.get('scope') != 'text-decoder')
+    ):
+        return False
     if module.metadata.get("layer") is not None:
         return False
     low_precision = False
@@ -340,14 +364,20 @@ def supports_ordinary_dense_decode(module, target):
                 and node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
             return False
         if node.op in dense:
-            if effective_execution_mesh(module, node) is not None or not _dense_task_legal(node, module, dense[node.op]):
+            if effective_execution_mesh(module, node) is not None or not _dense_task_legal(
+                node, module, dense[node.op]
+            ):
                 return False
             low_precision |= logical_type(module.node_map[node.inputs[0]].type).dtype in _ORDINARY_DECODE_DTYPES
         elif node.op in local:
-            if not local[node.op] or (node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)):
+            if not local[node.op] or (
+                node.op == "nn.paged_attention" and not ordinary_paged_attention_supported(node, module)
+            ):
                 return False
         elif node.op == "nn.qkv_parallel_linear":
-            if effective_execution_mesh(module, node) is not None or not _qkv_tasks_legal(node, module, dense["math.matmul"]):
+            if effective_execution_mesh(module, node) is not None or not _qkv_tasks_legal(
+                node, module, dense["math.matmul"]
+            ):
                 return False
             low_precision = True
     return low_precision
@@ -586,7 +616,11 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     }
     def standalone(node):
         mesh = _STANDALONE_MESHES.get(node.op)
-        if mesh is None or node_execution_mesh(node) is not None or node.metadata.get("kernel_program_kind") is not None:
+        if (
+            mesh is None
+            or node_execution_mesh(node) is not None
+            or node.metadata.get("kernel_program_kind") is not None
+        ):
             return node
         return with_execution_mesh(replace(node, metadata={**node.metadata, "kernel_program_kind": "ordinary"}), mesh)
 
@@ -611,15 +645,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         return (node.op in _HC_PRE_FAMILIES and node_execution_mesh(node) in (_ONE_OWNER, _DYNAMIC)
                 and node.metadata.get("kernel_program_kind") == "ordinary")
 
-    def adjacent_ordinary(node):
-        # The Q5 row-task implementations require scalar FP32 destinations.
-        # A packed projection still uses the existing cooperative crossover.
-        if node.attrs.get("weight_encoding") == "Q5_K" and logical_type(node.type).dtype != DType.FLOAT32:
-            return False
-        source = module.node_map[node.inputs[0]]
-        if source.op == "builtin.get_item":
-            source = module.node_map[source.inputs[0]]
-        return is_ordinary_hc(source) or any(map(is_ordinary_hc, consumers[node.id]))
+    adjacent_ordinary = _adjacent_hc_domain_predicate(module, is_ordinary_hc, consumers)
 
     def dense_gemv(node):
         if node.op != "math.matmul" or not _dense_task_legal(node, module, task_gemv_impls):
@@ -638,10 +664,80 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         *rows, extent = (dim.fixed_value for dim in logits.shape)
         return prod(rows) == 1 and any(tile >= extent for tile in routing_tiles)
 
+    assign = _independent_task_assignment(
+        ordinary,
+        dense_decode,
+        ple_ordinary,
+        qsa_ordinary,
+        warp_gemv,
+        cost_model,
+        dense_gemv,
+        single_row_routing,
+        module,
+        whole_heads,
+        attention_impls,
+        row_impls,
+        adjacent_ordinary,
+        fixed_non_persistent_ids,
+        consumers,
+        exposed,
+        topology,
+        sm_waves,
+    )
+
+    nodes = tuple(map(assign, module.nodes))
+    if (single_owner_argmax and cost_model.grid_synchronization_cycles > 0
+            and (ordinary or fixed_non_persistent_ids or qsa_ordinary
+                 or any(node.metadata.get("kernel_program_kind") == "ordinary" for node in nodes))):
+        nodes = tuple(
+            _ordinary(node) if node.op == "nn.greedy_sample" and node_execution_mesh(node) is None
+            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
+            and (_matrix_extents(module.node_map[node.inputs[0]].type) or (None,))[0] == 1
+            else node for node in nodes
+        )
+    return replace(module, nodes=nodes) if nodes != module.nodes else module
+
+
+def _adjacent_hc_domain_predicate(module, is_ordinary_hc, consumers):
+    def adjacent_ordinary(node):
+        # The Q5 row-task implementations require scalar FP32 destinations.
+        # A packed projection still uses the existing cooperative crossover.
+        if node.attrs.get("weight_encoding") == "Q5_K" and logical_type(node.type).dtype != DType.FLOAT32:
+            return False
+        source = module.node_map[node.inputs[0]]
+        if source.op == "builtin.get_item":
+            source = module.node_map[source.inputs[0]]
+        return is_ordinary_hc(source) or any(map(is_ordinary_hc, consumers[node.id]))
+    return adjacent_ordinary
+
+
+def _independent_task_assignment(
+    ordinary,
+    dense_decode,
+    ple_ordinary,
+    qsa_ordinary,
+    warp_gemv,
+    cost_model,
+    dense_gemv,
+    single_row_routing,
+    module,
+    whole_heads,
+    attention_impls,
+    row_impls,
+    adjacent_ordinary,
+    fixed_non_persistent_ids,
+    consumers,
+    exposed,
+    topology,
+    sm_waves,
+):
     def assign(node):
         if node.id in ordinary:
             return ordinary[node.id]
-        if node.metadata.get("execution_mesh") is not None or node.metadata.get("kernel_program_kind") not in (None, "ordinary"):
+        if node.metadata.get("execution_mesh") is not None or node.metadata.get("kernel_program_kind") not in (
+            None,
+            "ordinary",
+        ):
             return node
         if dense_decode and node.op.startswith(("math.", "nn.", "ftt.", "tensors.")):
             return _ordinary(node)
@@ -676,15 +772,4 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                     node = replace(node, metadata={**node.metadata, "record_distribution_selection": True})
                 return _ordinary(node)
         return node
-
-    nodes = tuple(map(assign, module.nodes))
-    if (single_owner_argmax and cost_model.grid_synchronization_cycles > 0
-            and (ordinary or fixed_non_persistent_ids or qsa_ordinary
-                 or any(node.metadata.get("kernel_program_kind") == "ordinary" for node in nodes))):
-        nodes = tuple(
-            _ordinary(node) if node.op == "nn.greedy_sample" and node_execution_mesh(node) is None
-            and node.metadata.get("kernel_program_kind") in (None, "ordinary")
-            and (_matrix_extents(module.node_map[node.inputs[0]].type) or (None,))[0] == 1
-            else node for node in nodes
-        )
-    return replace(module, nodes=nodes) if nodes != module.nodes else module
+    return assign

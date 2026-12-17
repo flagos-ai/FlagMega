@@ -9,7 +9,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.target_independent import decompose_complex_ops
-from flagmega.passes.tir import fuse_gather_reduce_add_norm_apply, fuse_gather_reduce_norm_apply
+from flagmega.passes.tir.gather_reduce_add_norm_apply import fuse_gather_reduce_add_norm_apply
+from flagmega.passes.tir.gather_reduce_norm_apply import fuse_gather_reduce_norm_apply
 
 
 def graph(family, use_mean, round_before_scale, output_dtype):

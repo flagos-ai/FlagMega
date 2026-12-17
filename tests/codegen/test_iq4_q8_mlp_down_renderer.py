@@ -12,7 +12,7 @@ import pytest
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_renderer as down
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_renderer as accepted
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import variant
+from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
 from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 from flagmega.errors import CodegenError
@@ -56,7 +56,7 @@ def raw_call(family, dtype="bfloat16", rows=1, *, k=down.K, n=down.N):
 
 @pytest.mark.parametrize("rows", [1, 4])
 def test_large_mlp_down_weight_offsets(rows):
-    from flagmega.codegen.triton.renderers.quantized import iq4_q8_mlp_down_kernels as kernels
+    from flagmega.runtime.triton_kernels import iq4_q8_mlp_down_kernels as kernels
 
     k, n = 1 << 20, 1 << 15
     assert (n - 1) * (k // 256 * 17) > (1 << 31) - 1

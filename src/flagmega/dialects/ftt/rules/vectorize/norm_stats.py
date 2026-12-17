@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
+from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
+from flagmega.dialects.ftt.rules.vectorize.utility import padding_for, prepare_packed_input, root_metadata
 from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
 from flagmega.ir.ops.nn.norm._norm import normalize_axis
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.rules import RewriteResult
-from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
-from flagmega.dialects.ftt.rules.vectorize.utility import padding_for, prepare_packed_input, root_metadata
 
 
 class VectorizeNormStats:
@@ -27,8 +27,13 @@ class VectorizeNormStats:
         if node.op != "nn.norm_stats" or not node.effect.is_pure:
             return ()
         value = module.node_map[node.inputs[0]].type
-        if (not isinstance(value, TensorType) or value.rank == 0 or isinstance(value.dtype, VectorType)
-                or not isinstance(value.dtype, DType) or value.dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}):
+        if (
+            not isinstance(value, TensorType)
+            or value.rank == 0
+            or isinstance(value.dtype, VectorType)
+            or not isinstance(value.dtype, DType)
+            or value.dtype not in {DType.BFLOAT16, DType.FLOAT16, DType.FLOAT32}
+        ):
             return ()
         axis = normalize_axis(int(node.attrs["axis"]), value.rank)
         vector_axis = value.rank - 1

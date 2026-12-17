@@ -4,8 +4,8 @@
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.codegen.triton.catalogs.recurrent.kda_input_projection import kda_input_projection_implementations
+from flagmega.codegen.triton.implementation import TritonImplementation
 
 
 def partitioned_linear_implementations():
@@ -39,23 +39,37 @@ class PartitionedLinearCandidateProvider:
             raise CodegenError("PartitionedLinear currently requires NVIDIA SM90.")
         weight = context.module.node_map[node.inputs[1]].type
         local = local_tensor_type(weight) if isinstance(weight, DistributedType) else weight
-        parts = 1 if isinstance(weight, DistributedType) and isinstance(weight.axis_policies[1], SBPSplit) else node.attrs["partitions"]
+        parts = (
+            1
+            if isinstance(weight, DistributedType) and isinstance(weight.axis_policies[1], SBPSplit)
+            else node.attrs["partitions"]
+        )
         span = local.shape[1].fixed_value // parts // node.attrs.get("accumulation_splits", 1)
         mesh = effective_execution_mesh(context.module, node)
         dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
         def mapping(value):
-            return {'task_mapping': TaskLaunchRecipe(
-                local.shape[0].fixed_value, value.parameters['tile_n'],
-                node.metadata.get('kernel_program_kind', context.module.metadata.get('kernel_program_kind', 'ordinary')),
-                node.metadata.get('kernel_max_ctas'), node.metadata.get('kernel_ctas_per_sm', 1)).to_data()}
-        candidates = tuple(context.configure_implementation(value,
-                            semantic_parameters=mapping(value) if dynamic else {})
-                           for value in context.implementations("partitioned_linear")
-                           if (not dynamic or value.variant == 'simt')
-                           and (value.variant != 'wgmma_local' or span % 512 == 0))
+            return {
+                "task_mapping": TaskLaunchRecipe(
+                    local.shape[0].fixed_value,
+                    value.parameters["tile_n"],
+                    node.metadata.get(
+                        "kernel_program_kind", context.module.metadata.get("kernel_program_kind", "ordinary")
+                    ),
+                    node.metadata.get("kernel_max_ctas"),
+                    node.metadata.get("kernel_ctas_per_sm", 1),
+                ).to_data()
+            }
+
+        candidates = tuple(
+            context.configure_implementation(value, semantic_parameters=mapping(value) if dynamic else {})
+            for value in context.implementations("partitioned_linear")
+            if (not dynamic or value.variant == "simt") and (value.variant != "wgmma_local" or span % 512 == 0)
+        )
         if not candidates:
             return None
-        preferred = context.choose_default("partitioned_linear", candidates, node=node, portable_fallback=candidates[0].id)
+        preferred = context.choose_default(
+            "partitioned_linear", candidates, node=node, portable_fallback=candidates[0].id
+        )
         return TritonCandidateProposal(candidates, preferred)
 
 

@@ -4,15 +4,15 @@
 
 from __future__ import annotations
 
-from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
-from flagmega.rules import RewriteResult
 from flagmega.dialects.ftt.rules.vectorize.base import VectorizeCandidate
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     finish_vector_result,
+    internal_metadata,
     padding_for,
     prepare_packed_input,
-    internal_metadata,
 )
+from flagmega.ir import DType, IRModule, Node, TensorType, VectorType
+from flagmega.rules import RewriteResult
 
 
 class VectorizeRMSNorm:

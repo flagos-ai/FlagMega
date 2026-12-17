@@ -191,13 +191,15 @@ read-only data.
 
 ```sh
 flagmega resume --input FILE.py --output DIR \
-  [--stop-after BOUNDARY] [--checkpoint PATH] [--emit-executable]
+  [--stop-after BOUNDARY] [--checkpoint PATH] [--emit-executable | --emit-source]
   [--dump-stages all|none|STAGE,...]
   [--checkpoint-integrity-report FILE] [--rdata-cache-dir DIR | --no-rdata-cache]
   [codegen options] [compiler options]
 ```
 
 Continues from a checkpoint. It does not replay history; it runs the remaining stages.
+`--emit-source` includes hashed generated Triton source in a bufferized `compiler_ir`
+artifact for inspection and publication. It requires no checkpoint.
 `replay` is the same command under a second name.
 
 ## artifact verify
@@ -321,15 +323,12 @@ details every stage.
 For a new run, it creates `.local/optimize/` with the draft contract and directories for
 state, jobs, and derived figures. It adds `/.local` to the work directory's `.gitignore`
 and creates `artifacts/` (with a `.gitkeep`), `benchmark/` (including `benchmark/kernels/`),
-and `figures/` for curated scripts and published output. In both layouts, `init`
-adds `/artifacts/**/*.py` and `/figures/**/*.json` to the work directory's
+and `figures/` for curated scripts and published output. `init` adds `/artifacts/**/*.py` and `/figures/**/*.json` to the work directory's
 `.gitignore`. Publication still writes the complete bundles for local verification.
-Pass `--apply` to freeze the answered contract. If `optimize/task.yaml` or `optimize/state`
-already exists, the run stays in `optimize/`, `init` also ignores
-`/optimize/figures/**/*.json`, and it prints a one-time layout hint.
+Pass `--apply` to freeze the answered contract.
 
 Other commands use `--work-dir`, then `$FLAGMEGA_OPT_WORK_DIR`, then the project pointer
-if present or the nearest ancestor with `.local/optimize/task.yaml` or `optimize/task.yaml`.
+if present or the nearest ancestor with `.local/optimize/task.yaml`.
 JSON output uses the `flagmega.optimize.cli/v1` envelope. Commands that change the run
 end with the next action.
 
@@ -352,10 +351,9 @@ By default, `opt dispatch` uses high Codex reasoning effort (`--effort high`). A
 | `dispatch --kind codex\|command ...`, `wait [--any]`, `job` | Detached jobs with GPU leases; block until one ends. |
 | `scale --max-parallel-jobs N --reason R` | Change the concurrency limit with an event-recorded reason. |
 | `worktree prepare [--slots N] [--sync-dirty]` | Prepare detached `slot-N` worktrees; optionally synchronize dirty `src/` and `tests/` paths. |
-| `migrate-layout` | Move a legacy `optimize/` run into `.local/optimize/`. |
 | `block`, `unblock`, `waive` | Ask the user and pause the clock; record the answer (optionally waiving findings with `--waive-finding FP=REASON` and accepted kernels' swimlanes with `--waive-trace K`); waive named failing checks. |
 | `verify-measurement --id I --status S` | Promote or dispute a measurement (accepted while blocked). |
-| `figures collect\|render\|publish [--clean]` | Derive figures and the dashboard from the state (`history`, `comparison`, `operator-latency`, `graph-trace`, `kernel-*`, `kernel-swimlane-*`), draw one source, or publish a clean self-contained bundle to `DIR/figures/` (`DIR/optimize/figures/` for legacy runs). Use `publish --output DIR` to override the destination, or `--no-clean` to retain pre-existing files. |
+| `figures collect\|render\|publish [--clean]` | Derive figures and the dashboard from the state (`history`, `comparison`, `operator-latency`, `graph-trace`, `kernel-*`, `kernel-swimlane-*`), draw one source, or publish a clean self-contained bundle to `DIR/figures/`. Use `publish --output DIR` to override the destination, or `--no-clean` to retain pre-existing files. |
 | `artifact publish [--artifact D] [--subdir S] [--stage-checkpoint STAGE=PATH] [--supersedes-artifact-sha256 SHA256]` | Export lightweight reviewable IR/TIR checkpoints and `generated_kernels.py` (without binary weight `.bin` files, `.gitkeep`, or `__pycache__`) into `DIR/artifacts/` and pin every exported file by SHA-256 in `published.json`. The optional supersedes digest must match the same entry's prior artifact digest or its verified historical digest. Publication checks that the prior exported kernel file matches its recorded SHA-256 and the new kernel bytes, then records `supersedes_kernels_sha256` alongside the historical artifact digest. |
 | `finish --reason R`, `report --file F` | Stop at the user's request; record the final report, refresh derived and published figures, and verify embedded `figures/*.svg` links. |
 | `check --action A` | Dry-run an action against the current state. A refused action lists every missing requirement with the command that records it. |

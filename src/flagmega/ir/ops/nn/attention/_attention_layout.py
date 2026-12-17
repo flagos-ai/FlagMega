@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from flagmega.errors import EvaluationError, IRSchemaError
 
-
 ATTENTION_AXES = ("seq", "head", "dim")
 
 

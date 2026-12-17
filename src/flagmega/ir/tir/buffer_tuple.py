@@ -23,7 +23,7 @@ class BufferTuple(TIRValue):
         leaves = _leaf_types(self.value_type)
         if len(leaves) != len(self.buffers) or any(
             logical_type(buffer.type) != logical_type(leaf)
-            for buffer, leaf in zip(self.buffers, leaves)
+            for buffer, leaf in zip(self.buffers, leaves, strict=True)
         ):
             raise IRSchemaError("BufferTuple buffers do not match its logical IRType leaves.")
 

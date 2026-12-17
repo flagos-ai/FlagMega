@@ -5,6 +5,7 @@
 from flagmega.ir import DType, TensorType
 from flagmega.pattern_match import F
 from flagmega.rules import RewriteResult, RewriteRule
+
 from ._utility import make_node
 
 

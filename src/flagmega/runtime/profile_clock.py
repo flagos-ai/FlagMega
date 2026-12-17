@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """A22 bounded integer checksum oracle and predeclared clock fit; no device jobs."""
 from __future__ import annotations
+
 import math
+
 MASK=(1<<32)-1
 LADDER=[1<<k for k in range(12,27)]
 def checksum(iterations,seed):
@@ -33,24 +35,36 @@ def fit_clock(samples,*,data_origin):
             or not 0 <= start < end < (1 << 64)
             or int(s["checksum"]) != checksum(s["iterations"], s["seed"])
         ):
-            raise ValueError('Invalid counter/checksum.')
-        y=s['event_elapsed_ms']*1e6
-        x=end-start
-        if not math.isfinite(y) or y<=0:
-            raise ValueError('Invalid event interval.')
-        points.append((x,y,s['iterations']))
-        if y>=1e6:
-            lengths[s['iterations']]=lengths.get(s['iterations'],0)+1
-    if len(lengths)<3 or min(lengths.values())<3 or not any(y<1e6 for x,y,n in points):
-        raise ValueError('Need short control and3long lengths x3 repetitions.')
-    xm=sum(x for x,y,n in points)/len(points)
-    ym=sum(y for x,y,n in points)/len(points)
-    denom=sum((x-xm)**2 for x,y,n in points)
-    if denom<=0:
-        raise ValueError('No independent duration range.')
-    beta=sum((x-xm)*(y-ym) for x,y,n in points)/denom
-    intercept=ym-beta*xm
-    residuals=[abs(y-(intercept+beta*x)) for x,y,n in points]
-    criteria=.98<=beta<=1.02 and -2000<=intercept<=100000 and all(r<=max(2000,.01*y) for r,(x,y,n) in zip(residuals,points) if y>=1e6)
-    return {'data_origin':data_origin,'criteria_satisfied':criteria,'beta_ns_per_tick':beta,'intercept_ns':intercept,'residuals_ns':residuals,
-            'ns_per_tick':1.0 if criteria and data_origin=='actual_execution' else None,'receipt_issued':False,'attempted_samples':samples}
+            raise ValueError("Invalid counter/checksum.")
+        y = s["event_elapsed_ms"] * 1e6
+        x = end - start
+        if not math.isfinite(y) or y <= 0:
+            raise ValueError("Invalid event interval.")
+        points.append((x, y, s["iterations"]))
+        if y >= 1e6:
+            lengths[s["iterations"]] = lengths.get(s["iterations"], 0) + 1
+    if len(lengths) < 3 or min(lengths.values()) < 3 or not any(y < 1e6 for x, y, n in points):
+        raise ValueError("Need short control and3long lengths x3 repetitions.")
+    xm = sum(x for x, y, n in points) / len(points)
+    ym = sum(y for x, y, n in points) / len(points)
+    denom = sum((x - xm) ** 2 for x, y, n in points)
+    if denom <= 0:
+        raise ValueError("No independent duration range.")
+    beta = sum((x - xm) * (y - ym) for x, y, n in points) / denom
+    intercept = ym - beta * xm
+    residuals = [abs(y - (intercept + beta * x)) for x, y, n in points]
+    criteria = (
+        0.98 <= beta <= 1.02
+        and -2000 <= intercept <= 100000
+        and all(r <= max(2000, 0.01 * y) for r, (x, y, n) in zip(residuals, points, strict=True) if y >= 1e6)
+    )
+    return {
+        "data_origin": data_origin,
+        "criteria_satisfied": criteria,
+        "beta_ns_per_tick": beta,
+        "intercept_ns": intercept,
+        "residuals_ns": residuals,
+        "ns_per_tick": 1.0 if criteria and data_origin == "actual_execution" else None,
+        "receipt_issued": False,
+        "attempted_samples": samples,
+    }

@@ -4,10 +4,9 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from math import isfinite, prod
 
-from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_elements, tensor_nbytes
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
@@ -22,10 +21,14 @@ from flagmega.ir.model import (
 )
 from flagmega.ir.ops.core import (
     OpCost,
+    OpCostFactors,
     OpDefinition,
+    _local_cost_type,
     attribute_parameter,
     input_parameter,
     op_definition,
+    tensor_elements,
+    tensor_nbytes,
     variadic_input_parameter,
 )
 from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor

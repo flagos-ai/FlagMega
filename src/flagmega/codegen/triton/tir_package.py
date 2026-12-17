@@ -8,29 +8,65 @@ from dataclasses import replace
 
 from flagmega.abi.package_descriptor import (
     TIR_PACKAGE_DESCRIPTOR_SCHEMA,
-    _verify_package_call_closure as _verify_package_call_closure,
     describe_execution_package,
+)
+from flagmega.abi.package_descriptor import (
+    _verify_package_call_closure as _verify_package_call_closure,
+)
+from flagmega.codegen.source_package import (
+    _attach_greedy_sample_workspace_slots as _attach_greedy_sample_workspace_slots,
+)
+from flagmega.codegen.source_package import (
+    _attach_grid_barrier_axis_groups as _attach_grid_barrier_axis_groups,
+)
+from flagmega.codegen.source_package import (
+    _dependency_barrier_requirement as _dependency_barrier_requirement,
+)
+from flagmega.codegen.source_package import (
+    _descriptor_instance_name as _descriptor_instance_name,
+)
+from flagmega.codegen.source_package import (
+    _device_window_storage as _device_window_storage,
+)
+from flagmega.codegen.source_package import (
+    _execution_events as _execution_events,
+)
+from flagmega.codegen.source_package import (
+    _expand_entry_events as _expand_entry_events,
+)
+from flagmega.codegen.source_package import (
+    _host_tensor_descriptor_specs as _host_tensor_descriptor_specs,
+)
+from flagmega.codegen.source_package import (
+    _instantiate_descriptor_requests as _instantiate_descriptor_requests,
+)
+from flagmega.codegen.source_package import (
+    _kernel_source_event as _kernel_source_event,
+)
+from flagmega.codegen.source_package import (
+    _local_mesh as _local_mesh,
+)
+from flagmega.codegen.source_package import (
+    _merge_barrier_requirements as _merge_barrier_requirements,
+)
+from flagmega.codegen.source_package import (
+    _merge_host_tensor_descriptor_specs as _merge_host_tensor_descriptor_specs,
+)
+from flagmega.codegen.source_package import (
+    _mesh_context as _mesh_context,
+)
+from flagmega.codegen.source_package import (
+    _shared_template_context as _shared_template_context,
+)
+from flagmega.codegen.source_package import (
+    _substitute as _substitute,
+)
+from flagmega.codegen.source_package import (
+    _trip_scoped_stage_calls as _trip_scoped_stage_calls,
 )
 from flagmega.codegen.source_package import (
     default_source_services,
     project_source_package,
-    _host_tensor_descriptor_specs as _host_tensor_descriptor_specs,
-    _merge_host_tensor_descriptor_specs as _merge_host_tensor_descriptor_specs,
-    _trip_scoped_stage_calls as _trip_scoped_stage_calls,
-    _attach_greedy_sample_workspace_slots as _attach_greedy_sample_workspace_slots,
-    _expand_entry_events as _expand_entry_events,
-    _kernel_source_event as _kernel_source_event,
-    _dependency_barrier_requirement as _dependency_barrier_requirement,
-    _merge_barrier_requirements as _merge_barrier_requirements,
-    _device_window_storage as _device_window_storage,
-    _attach_grid_barrier_axis_groups as _attach_grid_barrier_axis_groups,
-    _instantiate_descriptor_requests as _instantiate_descriptor_requests,
-    _descriptor_instance_name as _descriptor_instance_name,
-    _execution_events as _execution_events,
-    _substitute as _substitute,
-    _local_mesh as _local_mesh,
-    _mesh_context as _mesh_context,
-    _shared_template_context as _shared_template_context,
 )
 from flagmega.codegen.triton.layout.amd_uniform_parameters import add_uniform_parameter_prologue, skipped_symbols
 from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry, module_template_target

@@ -4,7 +4,13 @@
 
 from flagmega.ir.projection_logits_argmax import (
     ProjectionLogitsArgmaxMatch as ProjectionLogitsArgmaxMatch,
-    scalar_row as scalar_row,
-    is_projection_view as is_projection_view,
+)
+from flagmega.ir.projection_logits_argmax import (
     find_projection_logits_argmax_matches as find_projection_logits_argmax_matches,
+)
+from flagmega.ir.projection_logits_argmax import (
+    is_projection_view as is_projection_view,
+)
+from flagmega.ir.projection_logits_argmax import (
+    scalar_row as scalar_row,
 )

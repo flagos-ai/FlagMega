@@ -9,19 +9,19 @@ from flagmega.rules.neutral.auto_packing import (
 from flagmega.rules.neutral.decompose_layer_norm import decompose_layer_norm_rule
 from flagmega.rules.neutral.decompose_rms_norm import decompose_rms_norm_rule
 from flagmega.rules.neutral.decompose_sparse_experts import decompose_sparse_experts_rule
-from flagmega.rules.neutral.fuse_norm_stats_apply import fuse_norm_stats_apply_rule
-from flagmega.rules.neutral.fuse_wide_glu import fuse_wide_glu_rule
-from flagmega.rules.neutral.fuse_norm_apply_cast import fuse_norm_apply_cast_rule
-from flagmega.rules.neutral.fuse_norm_apply_input_cast import fuse_norm_apply_input_cast_rule
 from flagmega.rules.neutral.fold_bind_norm_stats import fold_bind_norm_stats_rule
 from flagmega.rules.neutral.fold_bitcast_bitcast import fold_bitcast_bitcast_rule
+from flagmega.rules.neutral.fold_cast import fold_cast_rule
 from flagmega.rules.neutral.fold_get_item_tuple import fold_get_item_tuple_rule
 from flagmega.rules.neutral.fold_pack_bitcast import fold_pack_bitcast_rule
 from flagmega.rules.neutral.fold_pack_reshape import fold_pack_reshape_rule
 from flagmega.rules.neutral.fold_pack_transpose import fold_pack_transpose_rule
-from flagmega.rules.neutral.unpack_to_bitcast import unpack_to_bitcast_rule
-from flagmega.rules.neutral.fold_cast import fold_cast_rule
+from flagmega.rules.neutral.fuse_norm_apply_cast import fuse_norm_apply_cast_rule
+from flagmega.rules.neutral.fuse_norm_apply_input_cast import fuse_norm_apply_input_cast_rule
+from flagmega.rules.neutral.fuse_norm_stats_apply import fuse_norm_stats_apply_rule
+from flagmega.rules.neutral.fuse_wide_glu import fuse_wide_glu_rule
 from flagmega.rules.neutral.pre_post_ops import pre_post_ops_rules
+from flagmega.rules.neutral.unpack_to_bitcast import unpack_to_bitcast_rule
 
 __all__ = [
     "fold_cast_rule",

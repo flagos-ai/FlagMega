@@ -3,7 +3,13 @@
 """Indexer."""
 
 from __future__ import annotations
+
 from ctypes import c_float
+from math import (
+    isfinite,
+    log2,
+)
+
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
     _next_power_of_two,
@@ -17,10 +23,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _tensor_output_writer_active,
 )
 from flagmega.errors import CodegenError
-from math import (
-    isfinite,
-    log2,
-)
 
 
 def _dsa_indexer_call(raw) -> dict[str, object]:

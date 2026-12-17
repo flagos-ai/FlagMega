@@ -54,7 +54,9 @@ class CppCodegenBackend:
             raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
 
     def verify_artifact_module(self, artifact, manifest, module):
-        if any("q8_schedule" in scope for scope in (manifest.get("metadata", {}), module.metadata, manifest["codegen"])):
+        if any(
+            "q8_schedule" in scope for scope in (manifest.get("metadata", {}), module.metadata, manifest["codegen"])
+        ):
             raise ArtifactError("Artifact Q8_0 schedule requires the Triton codegen backend.")
 
     def validate_refresh(self, manifest):

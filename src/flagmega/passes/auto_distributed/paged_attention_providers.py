@@ -14,13 +14,13 @@ from flagmega.ir import (
     get_definition,
 )
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.passes.auto_distributed.candidate_identity import (
+    distributed_candidate_id,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
-)
-from flagmega.passes.auto_distributed.candidate_identity import (
-    distributed_candidate_id,
 )
 from flagmega.passes.auto_distributed.inference_providers import (
     TypeInferenceCandidateProvider,

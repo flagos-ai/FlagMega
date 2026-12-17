@@ -9,7 +9,7 @@ from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
 from flagmega.passes.auto_distributed import AutoDistributedPass
 from flagmega.targets import NvidiaSm90Target
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
 
 from .helpers import packed_matmul_module
 

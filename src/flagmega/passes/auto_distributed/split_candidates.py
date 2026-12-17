@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
-from flagmega.ir import Placement, SBP, SBPSplit, TensorType
+from flagmega.ir import SBP, Placement, SBPSplit, TensorType
 
 
 @dataclass(frozen=True)

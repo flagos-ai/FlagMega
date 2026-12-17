@@ -20,8 +20,10 @@ def fuse_norm_apply_input_cast_rule():
         if norm.attrs.get("compute_profile", "default") != "default":
             return norm
         source, target, output = (tensor_of(node.type) for node in (value, converted, norm))
-        scalar = lambda dtype: dtype.elem_type if isinstance(dtype, VectorType) else dtype
-        lanes = lambda dtype: dtype.lanes if isinstance(dtype, VectorType) else ()
+        def scalar(dtype):
+            return dtype.elem_type if isinstance(dtype, VectorType) else dtype
+        def lanes(dtype):
+            return dtype.lanes if isinstance(dtype, VectorType) else ()
         if (norm.attrs.get("input_dtype") is not None
                 or scalar(source.dtype) not in {DType.BFLOAT16, DType.FLOAT32}
                 or scalar(target.dtype) not in {DType.BFLOAT16, DType.FLOAT32}

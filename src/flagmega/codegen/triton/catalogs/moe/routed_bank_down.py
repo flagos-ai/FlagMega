@@ -4,7 +4,6 @@
 
 from flagmega.codegen.triton.implementation import TritonImplementation
 
-
 TILE_SIZES = (4, 8, 16)
 V4_TILE_WARPS = ((4, 8), (8, 8), (2, 16), (4, 16), (8, 16), (16, 16), (4, 32), (8, 32), (16, 32))
 _CACHE_SUFFIXES = ("", ".cache-cs", ".cache-cg")

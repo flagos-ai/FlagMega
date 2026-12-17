@@ -4,7 +4,7 @@
 
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.model import DType, DistributedType
+from flagmega.ir.model import DistributedType, DType
 
 
 def normalize_compute_profile(attrs, opname, *, key="compute_profile", default="default", supported):

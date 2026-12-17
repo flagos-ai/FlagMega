@@ -4,9 +4,9 @@
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.codegen.triton.formats import get_block_format_trait
 from flagmega.codegen.triton.families.block_quant_matmul import block_quant_matmul_family
+from flagmega.codegen.triton.formats import get_block_format_trait
+from flagmega.codegen.triton.implementation import TritonImplementation
 
 
 def _block_implementation(*args, **kwargs):
@@ -27,9 +27,10 @@ def _block_implementation(*args, **kwargs):
     return descriptor.build(implementation)
 
 from flagmega.codegen.triton.programs.kernel_programs import (
-    IQ4_V2_ROW_GEOMETRIES, IQ4_V2_SPLIT_K_GEOMETRIES, Q5_V4_SPLIT_GEOMETRIES,
+    IQ4_V2_ROW_GEOMETRIES,
+    IQ4_V2_SPLIT_K_GEOMETRIES,
+    Q5_V4_SPLIT_GEOMETRIES,
 )
-
 
 Q6_K_DP4A = _block_implementation(
     "tir.block_fp8.q6_k_dp4a",

@@ -9,7 +9,6 @@ from flagmega.codegen.triton.candidates.core import _proposal
 from flagmega.codegen.triton.implementation import TaskProgramCut, TritonImplementation
 from flagmega.ir import DistributedType, TupleType, local_tensor_type, tensor_type
 
-
 FAMILY = "sm90_pdl_gemv"
 VARIANTS = ("matmul_residual", "rms_dense_matmul_glu", "rms_lm_head_argmax")
 

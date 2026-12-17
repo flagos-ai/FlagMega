@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-
 from flagmega.ir.bufferization.contracts import shared_workspace_buffer_id as shared_workspace_buffer_id
-
 
 __all__ = ["shared_workspace_buffer_id"]

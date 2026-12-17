@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Physical dense matrix proof for complete and chip-partitioned K domains."""
 
-from flagmega.codegen.triton.layout.cooperative_access import require_chip_shared
 from flagmega.codegen.triton.descriptors.descriptor_abi import device_descriptor_request
+from flagmega.codegen.triton.layout.cooperative_access import require_chip_shared
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
@@ -32,12 +32,18 @@ def partitioned_linear_call(raw):
         origins[name] = emit_local_scalar_offset(abi, ("0", "0"))
     x, w, out = (bindings[name] for name in ("value", "weight", "result"))
     if out["abi"].get("storage_kind") == "compact_per_owner":
-        raise CodegenError("PartitionedLinear cooperates on one chip result; materialize public partials through Boxing.")
+        raise CodegenError(
+            "PartitionedLinear cooperates on one chip result; materialize public partials through Boxing."
+        )
     reduction, rows = shapes["weight"][1], shapes["weight"][0]
     if shapes["value"] != (1, reduction) or shapes["result"] != (1, rows):
         raise CodegenError("PartitionedLinear physical input, weight and result extents disagree.")
     kind = _tensor_type(w["abi"])
-    parts = 1 if isinstance(kind, DistributedType) and isinstance(kind.axis_policies[1], SBPSplit) else raw["semantic_attrs"]["partitions"]
+    parts = (
+        1
+        if isinstance(kind, DistributedType) and isinstance(kind.axis_policies[1], SBPSplit)
+        else raw["semantic_attrs"]["partitions"]
+    )
     span, block_k = reduction // parts, int(raw["parameters"]["block_k"])
     splits = int(raw["semantic_attrs"].get("accumulation_splits", 1))
     if splits <= 0 or span % splits:
@@ -67,6 +73,17 @@ def partitioned_linear_call(raw):
         return context
     if (span // splits) % block_k:
         raise CodegenError("PartitionedLinear TMA must not read across a semantic partition or FP32 sub-dot boundary.")
+    cursor, workspaces, offsets, requests = _validate_partitioned_shared_tile(raw, x, w, physical_shapes, block_k)
+    return {**context, "local_shared_bytes": cursor,
+            "local_shared_alignment": max(value["alignment_bytes"] for value in workspaces),
+            "local_weight_offset": offsets["weight_tiles"], "local_activation_offset": offsets["activation_tiles"],
+            "source_k_origin": origins["value"],
+            "weight_row_origin": f"(({origins['weight']}) // {physical_shapes['weight'][1]})",
+            "weight_k_origin": f"(({origins['weight']}) % {physical_shapes['weight'][1]})",
+            "host_tensor_descriptor_requests": tuple(requests)}
+
+
+def _validate_partitioned_shared_tile(raw, x, w, physical_shapes, block_k):
     workspaces = tuple(raw["shared_workspaces"])
     if len(workspaces) != 2:
         raise CodegenError("PartitionedLinear TMA requires two typed Shared workspaces.")
@@ -95,13 +112,7 @@ def partitioned_linear_call(raw):
             "dtype": "bfloat16", "shape": shape, "strides": (shape[1], 1),
             "block_shape": (tile, block_k), "source_shape_axes": ((), ()), "padding": "zero",
         }, workspaces))
-    return {**context, "local_shared_bytes": cursor,
-            "local_shared_alignment": max(value["alignment_bytes"] for value in workspaces),
-            "local_weight_offset": offsets["weight_tiles"], "local_activation_offset": offsets["activation_tiles"],
-            "source_k_origin": origins["value"],
-            "weight_row_origin": f"(({origins['weight']}) // {physical_shapes['weight'][1]})",
-            "weight_k_origin": f"(({origins['weight']}) % {physical_shapes['weight'][1]})",
-            "host_tensor_descriptor_requests": tuple(requests)}
+    return cursor, workspaces, offsets, requests
 
 
 __all__ = ["partitioned_linear_call"]

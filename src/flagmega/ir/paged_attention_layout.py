@@ -6,7 +6,7 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.model import TensorType, logical_type
 from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-from flagmega.ir.types import DType, DataType, VectorType
+from flagmega.ir.types import DataType, DType, VectorType
 
 
 def vector_lane_count(dtype: DataType) -> int:

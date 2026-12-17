@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Form a single projection's complementary, head-interleaved result fields."""
 
-from dataclasses import replace
 from collections import defaultdict
-from flagmega.ir import verify_module, TensorType, DType
+from dataclasses import replace
+
+from flagmega.ir import DType, TensorType, verify_module
 from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.rules.neutral._utility import make_node
 
@@ -68,10 +69,17 @@ def form_interleaved_projection(module, *, allow_q8_fp32=False):
         if not valid or seen != {0, 1}:
             continue
         inputs = tuple(module.node_map[n] for n in projection.inputs)
-        formed = make_node("nn.interleaved_projection", projection.id, inputs,
-                           {k: projection.attrs[k] for k in ("weight_block_n", "weight_block_k", "weight_encoding")}
-                           | {"feature_shape": (heads, width), **({"activation_quantization": "ggml_q8_1_fp32", "output_data_type": "float32"} if q8 else {})},
-                           {**projection.metadata, "formed_by": "FormInterleavedProjection"})
+        formed = make_node(
+            "nn.interleaved_projection",
+            projection.id,
+            inputs,
+            {k: projection.attrs[k] for k in ("weight_block_n", "weight_block_k", "weight_encoding")}
+            | {
+                "feature_shape": (heads, width),
+                **({"activation_quantization": "ggml_q8_1_fp32", "output_data_type": "float32"} if q8 else {}),
+            },
+            {**projection.metadata, "formed_by": "FormInterleavedProjection"},
+        )
         replacements[projection.id] = formed
         for view, field in selected:
             replacement = make_node("builtin.get_item", view.id, (formed,), {"index": field},
@@ -81,7 +89,9 @@ def form_interleaved_projection(module, *, allow_q8_fp32=False):
         removed.update((factored.id, *intermediates))
     if not replacements:
         return module
-    return verify_module(replace(module, nodes=tuple(replacements.get(n.id, n) for n in module.nodes if n.id not in removed)))
+    return verify_module(
+        replace(module, nodes=tuple(replacements.get(n.id, n) for n in module.nodes if n.id not in removed))
+    )
 
 
 __all__ = ["form_interleaved_projection"]

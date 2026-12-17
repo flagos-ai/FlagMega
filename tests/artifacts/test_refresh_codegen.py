@@ -151,7 +151,7 @@ def test_kernel_refresh_rejects_an_edit_to_the_buffer_signature(tmp_path):
     assert (root / "artifact.json").read_bytes() == before
 
 
-def test_package_abi_is_verified_and_old_manifests_still_load(tmp_path):
+def test_package_abi_is_required_and_verified(tmp_path):
     from flagmega.abi.package_descriptor import ExecutionPackageDescriptor, describe_execution_package
 
     root = artifact(tmp_path)
@@ -173,4 +173,5 @@ def test_package_abi_is_verified_and_old_manifests_still_load(tmp_path):
     manifest["sections"].remove(section)
     (root / "artifact.json").write_text(json.dumps(manifest))
     sidecar.unlink()
-    assert load_artifact(root)[1].semantic_hash == module.semantic_hash
+    with pytest.raises(ArtifactError, match="package_abi"):
+        load_artifact(root)

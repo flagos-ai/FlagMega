@@ -21,8 +21,8 @@ the collapsed sublayer input; ``pre`` is consumed internally by the collapse.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
@@ -160,9 +160,11 @@ class MhcPre(OpDefinition):
         lanes = tuple(attrs.get("output_lanes", ()))
         if hidden % prod(lanes):
             raise IRSchemaError("MhcPre hidden must be divisible by output_lanes.")
-        if attrs.get("projection_reduction", "parallel") == "stream_fma_128":
-            if hidden % (128 * attrs.get("projection_splits", 1)):
-                raise IRSchemaError("MhcPre stream_fma_128 hidden must be divisible by 128 * projection_splits.")
+        if (
+            (attrs.get('projection_reduction', 'parallel') == 'stream_fma_128')
+            and (hidden % (128 * attrs.get('projection_splits', 1)))
+        ):
+            raise IRSchemaError("MhcPre stream_fma_128 hidden must be divisible by 128 * projection_splits.")
         if (attrs.get("projection_reduction") == "contiguous_tf32"
                 and (not 1 <= hc <= 4 or hc * hidden % (64 * attrs.get("projection_splits", 1)))):
             raise IRSchemaError("MhcPre contiguous_tf32 requires 1 <= hc <= 4 and a multiple of 64 elements per split.")

@@ -18,21 +18,30 @@ def artifact(tmp_path):
     return write_artifact(_compile_elementwise(), tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_grid_must_match_final_ir(artifact, legacy):
+def test_grid_must_match_final_ir(artifact):
     path = artifact / "artifact.json"
     manifest = json.loads(path.read_text())
     codegen = manifest["codegen"]
-    if legacy:
-        strip_program_attestation(manifest)
-        manifest.pop("codegen_backend")
-        path.write_text(json.dumps(manifest))
-        load_artifact(artifact)
-        assert main(["artifact", "verify", str(artifact), "--json"]) == 0
-
     codegen["grid"] = [999, 1, 1]
     path.write_text(json.dumps(manifest))
     with pytest.raises(ArtifactError, match="grid"):
+        load_artifact(artifact)
+    assert main(["artifact", "verify", str(artifact), "--json"]) == 50
+
+
+@pytest.mark.parametrize("field", ["codegen_backend", "package_abi", "abi.package", "abi.programs", DIGEST_FIELD])
+def test_builtin_artifact_requires_complete_abi(artifact, field):
+    path = artifact / "artifact.json"
+    manifest = json.loads(path.read_text())
+    if field == DIGEST_FIELD:
+        manifest["codegen"].pop(field)
+    elif field.startswith("abi."):
+        manifest["sections"] = [section for section in manifest["sections"] if section["name"] != field]
+    else:
+        manifest.pop(field)
+    path.write_text(json.dumps(manifest))
+
+    with pytest.raises(ArtifactError, match="codegen_backend|package_abi|abi.package|abi.programs"):
         load_artifact(artifact)
     assert main(["artifact", "verify", str(artifact), "--json"]) == 50
 
@@ -59,7 +68,7 @@ def strip_program_attestation(manifest):
 
 
 @pytest.mark.parametrize("kind", ["shared", "mesh", "structured", "mesh-dag", "launch-options"])
-def test_pre_attestation_programs_load_with_typed_checks(tmp_path, kind):
+def test_program_variants_require_attestation_and_check_typed_launches(tmp_path, kind):
     from flagmega.compiler import Compiler
     from flagmega.runtime import load
     from flagmega.runtime.kernel_programs import verified_option_programs
@@ -80,7 +89,12 @@ def test_pre_attestation_programs_load_with_typed_checks(tmp_path, kind):
     artifact = write_artifact(module, tmp_path / "artifact", target="nvidia-sm90", emit_executable=True)
     path = artifact / "artifact.json"
     manifest = json.loads(path.read_text())
-    strip_program_attestation(manifest)
+    incomplete = deepcopy(manifest)
+    strip_program_attestation(incomplete)
+    path.write_text(json.dumps(incomplete))
+    with pytest.raises(ArtifactError, match="package_abi"):
+        load_artifact(artifact)
+    assert main(["artifact", "verify", str(artifact), "--json"]) == 50
     path.write_text(json.dumps(manifest))
     load_artifact(artifact)
     assert main(["artifact", "verify", str(artifact), "--json"]) == 0

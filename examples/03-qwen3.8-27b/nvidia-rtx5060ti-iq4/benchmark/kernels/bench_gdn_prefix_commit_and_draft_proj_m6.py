@@ -32,10 +32,10 @@ from bench_iq4_q8_attn_proj_m6 import OPTIONS, Projection, prepare
 from bench_iq4_q8_mlp_glu import kernel_stats
 from flagmega.codegen.triton import kernel_call_renderers
 from flagmega.codegen.triton.programs import structured_programs
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_kernels
+from flagmega.runtime.triton_kernels import iq4_q8_kernels
 from flagmega.codegen.triton.candidates.recurrent import gdn_fused_q8 as gdn_fused_q8_metadata
-from flagmega.codegen.triton.renderers.recurrent import gdn_sm120_kernels as gdn
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row as warp_row
+from flagmega.runtime.triton_kernels import gdn_sm120_kernels as gdn
+from flagmega.runtime.triton_kernels import iq4_q8_warp_row as warp_row
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as renderer
 
 LAYERS, ROWS, COUNT, ROTATIONS = 48, 6, 3, 4

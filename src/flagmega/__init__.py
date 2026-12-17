@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """FlagMega: an editable, staged model compiler for FlagTree."""
 
-from flagmega._module_relocations import install_relocation_finder as _install_relocation_finder
-
-_install_relocation_finder()
-
 from flagmega._version import __version__
+
+
 def _load_source_package_services():
     from flagmega.codegen.triton.programs.source_services import builtin_source_services
 
@@ -44,6 +42,17 @@ def _load_tir_backend_services():
 from flagmega.contracts.tir_backend import register_default_tir_backend as _register_default_tir_backend
 
 _register_default_tir_backend(_load_tir_backend_services)
+
+
+def _bootstrap_builtin_launch_recipes() -> None:
+    from flagmega.abi.iq4_q8_launch_recipes import register_iq4_q8_launch_recipes
+
+    register_iq4_q8_launch_recipes()
+
+
+from flagmega.ir.launch_recipe import register_launch_recipe_bootstrapper as _register_launch_recipe_bootstrapper
+
+_register_launch_recipe_bootstrapper(_bootstrap_builtin_launch_recipes)
 
 
 def _bootstrap_builtin_dialect_ops() -> None:
@@ -110,6 +119,7 @@ from flagmega.ir import (
     load_module,
     verify_module,
 )
+
 
 def _load_default_runtime_host():
     from flagmega.hosting.runtime_host import default_runtime_host

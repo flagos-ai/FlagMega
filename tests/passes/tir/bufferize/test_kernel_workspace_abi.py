@@ -7,10 +7,8 @@ import pytest
 
 from flagmega import ir as fm
 from flagmega.errors import IRVerificationError
-from flagmega.passes.tir import (
-    bind_prim_function_buffers,
-    materialize_kernel_prim_functions,
-)
+from flagmega.passes.tir import materialize_kernel_prim_functions
+from flagmega.passes.tir.prim_function_buffers import bind_prim_function_buffers
 from flagmega.ir.printer import script_source
 
 

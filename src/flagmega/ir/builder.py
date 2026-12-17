@@ -4,22 +4,23 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.constant_recipe import ConstantRecipe
 from flagmega.ir.model import (
+    PURE,
     Effect,
     Function,
     IRModule,
     IRType,
     Node,
     ProvenanceRecord,
-    PURE,
     SelectionPoint,
     SelectionRecord,
 )
-from flagmega.ir.constant_recipe import ConstantRecipe
-from flagmega.ir.tir import ExecutionFunction, PrimFunction, KernelDefinition
+from flagmega.ir.tir import ExecutionFunction, KernelDefinition, PrimFunction
 
 
 def make_node(

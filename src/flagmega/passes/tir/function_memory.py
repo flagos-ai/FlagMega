@@ -16,10 +16,10 @@ from flagmega.ir import (
     MemoryAccessScope,
     MemoryEffectKind,
     MemoryOwnerAccess,
-    kernel_dispatch_for_call,
-    is_local_shard_subview,
     TupleType,
     dim,
+    is_local_shard_subview,
+    kernel_dispatch_for_call,
     local_shape,
     simplify_dim,
 )

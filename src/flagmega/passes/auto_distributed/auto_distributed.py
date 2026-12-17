@@ -15,8 +15,8 @@ from flagmega.passes.auto_distributed.materializer import (
     distribution_selection_buckets,
     distribution_selection_state,
 )
-from flagmega.passes.auto_distributed.search import build_search_graph, solve_search_graph
 from flagmega.passes.auto_distributed.proposal_analysis import proposal_graph, remember_proposal
+from flagmega.passes.auto_distributed.search import build_search_graph, solve_search_graph
 
 
 class AutoDistributedPass:

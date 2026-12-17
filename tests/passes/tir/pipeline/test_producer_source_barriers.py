@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from flagmega import ir as fm
-from flagmega.passes.tir import lower_transfer_pipeline_regions
+from flagmega.passes.tir.transfer_pipeline_regions import lower_transfer_pipeline_regions
 from flagmega.passes.tir.transfer_pipeline_regions import _producer_needs_source_barriers
 
 from .helpers import module, pipeline_dispatch, prim_function

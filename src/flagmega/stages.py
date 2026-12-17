@@ -4,37 +4,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable
 
+from flagmega.abi.package_plan import selected_kernel_nodes
+from flagmega.contracts.codegen import CodegenBackend
+from flagmega.contracts.target import Target
 from flagmega.errors import StageError
 from flagmega.ir import IRModule, ProvenanceRecord, verify_module
 from flagmega.passes.auto_distributed.independent_task_domain import (
-    apply_independent_task_domains, prepare_ordinary_decode,
+    apply_independent_task_domains,
+    prepare_ordinary_decode,
 )
-from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
-from flagmega.passes.shape_bucket import bind_shape_buckets
-from flagmega.passes.target_independent import decompose_complex_ops
-from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
-from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple, mark_parallel_ple_domains
-from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
-from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
-from flagmega.passes.g3_adapter_inventory import check_g3_adapters
-from flagmega.passes.graph.norm.norm_stats import (
-    finalize_norm_stats_bindings,
-    fuse_norm_stats_apply,
-    lower_add_norm_stats,
-)
-from flagmega.passes.functions import (
-    form_add_norm_stats,
-    hoist_call_invariant_expressions,
-    lift_constant_parameter_expressions,
-    post_function_boundary_pack_propagation,
-    propagate_function_boundary_layouts,
-    propagate_post_auto_distributed_function_boundary_layouts,
-    remove_unused_functions,
-    sink_norm_stats_boxing_across_function_boundaries,
-    thread_norm_stats_across_function_boundaries,
+from flagmega.passes.auto_distributed.policy import (
+    lower_vectorization_contracts,
 )
 from flagmega.passes.constants import (
     ConstantCSEPass,
@@ -44,25 +27,42 @@ from flagmega.passes.constants import (
     freeze_constant_islands,
     thaw_constant_islands,
 )
-from flagmega.passes.tir.lower_tensor_subspans import lower_tensor_subspans
+from flagmega.passes.functions import (
+    hoist_call_invariant_expressions,
+    lift_constant_parameter_expressions,
+    post_function_boundary_pack_propagation,
+    propagate_function_boundary_layouts,
+    propagate_post_auto_distributed_function_boundary_layouts,
+    remove_unused_functions,
+    sink_norm_stats_boxing_across_function_boundaries,
+    thread_norm_stats_across_function_boundaries,
+)
+from flagmega.passes.functions.add_norm_stats import form_add_norm_stats
+from flagmega.passes.g3_adapter_inventory import check_g3_adapters
 from flagmega.passes.graph.matmul.packed_qkv_combine import (
     fold_materialized_packed_qkv_parallel_linear_combine,
     lower_packed_qkv_parallel_linear_combine,
 )
-from flagmega.passes.auto_distributed.policy import (
-    lower_vectorization_contracts, )
-from flagmega.passes.tir import (
-    canonicalize_packed_qkv_weights,
-    fuse_bank_qkv_weights,
-    lower_transfer_pipeline_regions,
-    lower_tuple_boxing,
-    materialize_execution_functions,
+from flagmega.passes.graph.moe.form_dense_routing import form_dense_routing
+from flagmega.passes.graph.norm.norm_stats import (
+    finalize_norm_stats_bindings,
+    fuse_norm_stats_apply,
+    lower_add_norm_stats,
 )
+from flagmega.passes.graph.recurrent.form_parallel_ple import form_parallel_ple, mark_parallel_ple_domains
+from flagmega.passes.graph.residual.form_hyper_inject import hoist_gated_projection_gates
+from flagmega.passes.shape_bucket import bind_shape_buckets
+from flagmega.passes.target_independent import decompose_complex_ops
+from flagmega.passes.tir.bank_qkv_weights import fuse_bank_qkv_weights
+from flagmega.passes.tir.execution_functions import materialize_execution_functions
+from flagmega.passes.tir.fuse_attention_gate import fuse_attention_gate
+from flagmega.passes.tir.fuse_distributed_ops import fuse_distributed_ops
+from flagmega.passes.tir.lower_tensor_subspans import lower_tensor_subspans
+from flagmega.passes.tir.packed_qkv_weights import canonicalize_packed_qkv_weights
+from flagmega.passes.tir.transfer_pipeline_regions import lower_transfer_pipeline_regions
+from flagmega.passes.tir.tuple_boxing import lower_tuple_boxing
 from flagmega.rules import DataflowRewriter
 from flagmega.rules.neutral import auto_packing_neutral_rules
-from flagmega.abi.package_plan import selected_kernel_nodes
-from flagmega.contracts.codegen import CodegenBackend
-from flagmega.contracts.target import Target
 
 StageTransform = Callable[[IRModule, Target], IRModule]
 
@@ -160,8 +160,12 @@ stage_names = builtin_stages.names
 
 
 def next_stage(module_stage: str) -> Stage | None:
-    exact = [stage for stage in builtin_stages.stages if stage.input_stage == module_stage and not stage.target_extension]
-    matches = exact or [stage for stage in builtin_stages.stages if stage.accepts(module_stage) and not stage.target_extension]
+    exact = [
+        stage for stage in builtin_stages.stages if stage.input_stage == module_stage and not stage.target_extension
+    ]
+    matches = exact or [
+        stage for stage in builtin_stages.stages if stage.accepts(module_stage) and not stage.target_extension
+    ]
     if not matches:
         return None
     if len(matches) != 1:
@@ -329,9 +333,14 @@ register_stage(
         "shape_buckets_bound",
         "decomposed",
         lambda module, target: decompose_complex_ops(
-            module, interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True)),
-        compatible_input_stages=frozenset({"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}),
-    ))
+            module,
+            interleaved_projection=getattr(getattr(target, "machine", None), "forms_interleaved_projection", True),
+        ),
+        compatible_input_stages=frozenset(
+            {"imported", "canonical", "egraph_candidates", "extracted", "normalization_decomposed"}
+        ),
+    )
+)
 
 register_stage(Stage(
     "form-dense-routing", "decomposed", "dense_routing_formed",

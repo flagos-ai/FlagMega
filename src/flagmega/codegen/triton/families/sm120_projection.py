@@ -4,10 +4,10 @@
 
 from math import prod
 
-from flagmega.dialects.quantized_hw.ops.nvfp4_layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
 from flagmega.codegen.triton.families.static_tensor import NVFP4_FAMILIES, _ceil
-from flagmega.ir.distributed_inference import tensor_of
 from flagmega.dialects.quantized_hw.ops.nvfp4 import AMAX_TILE
+from flagmega.dialects.quantized_hw.ops.nvfp4_layout import SM120_PROJECTION_TILES, nvfp4_tile_bucket
+from flagmega.ir.distributed_inference import tensor_of
 
 
 def mma_warps(bm, bn, warps):

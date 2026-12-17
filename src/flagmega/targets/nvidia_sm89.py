@@ -10,10 +10,10 @@ is architecture-agnostic across Hopper / Ada / RDNA."""
 from __future__ import annotations
 
 from flagmega.ir import Placement
-from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.nvidia import Sm89Capability
 from flagmega.targets.nvidia.machine import NvidiaSm89Machine
+from flagmega.targets.pyftt import PyFttTarget
 from flagmega.targets.topology import (
     DeviceTopologyProfile,
     _reconfigure_topology_target,
@@ -67,10 +67,10 @@ class NvidiaSm89Target(PyFttTarget):
             bufferize_opt_level=bufferize_opt_level,
         )
 
-    def with_placement(self, placement: Placement) -> "NvidiaSm89Target":
+    def with_placement(self, placement: Placement) -> NvidiaSm89Target:
         if not isinstance(placement, Placement):
             raise TypeError("placement must be a Placement")
         return _reconfigure_topology_target(self, self.machine.topology, placement=placement)
 
-    def with_topology(self, topology: DeviceTopologyProfile | str) -> "NvidiaSm89Target":
+    def with_topology(self, topology: DeviceTopologyProfile | str) -> NvidiaSm89Target:
         return _reconfigure_topology_target(self, topology)

@@ -3,8 +3,8 @@
 """Prove which ParameterBank indexing ABI a row can use."""
 
 from flagmega.errors import IRVerificationError
-from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.op_fusion import has_ops
 
 
 def bank_row_index(module, function, row, bank_id):

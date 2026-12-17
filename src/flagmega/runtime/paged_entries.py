@@ -3,12 +3,17 @@
 """Paged-attention layer and model invocation signatures."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from typing import Any
+
 from flagmega.errors import RuntimeContractError
 from flagmega.ir import DType, RefType
-from flagmega.runtime.states.paged_attention import PagedAttentionState, create_paged_attention_state
 from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.states.entry_configs import (
+    _paged_state_config_from_entry,
+)
+from flagmega.runtime.states.paged_attention import PagedAttentionState, create_paged_attention_state
 from flagmega.runtime.tensor_abi import (
     _allocate_tensor,
     _bind_ref_buffers,
@@ -17,9 +22,6 @@ from flagmega.runtime.tensor_abi import (
     _single_tensor_output,
     _torch,
     _validate_ir_tensor,
-)
-from flagmega.runtime.states.entry_configs import (
-    _paged_state_config_from_entry,
 )
 
 

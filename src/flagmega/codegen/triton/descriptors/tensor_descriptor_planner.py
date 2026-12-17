@@ -14,9 +14,6 @@ from flagmega.ir.local_shard import local_shard_descriptor
 from flagmega.ir.model import DistributedType, tensor_type
 
 
-
-
-
 def packed_distributed_tensor_map_table_request(
     abi: Mapping[str, object],
     *,

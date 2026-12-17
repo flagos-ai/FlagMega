@@ -14,6 +14,11 @@ store the two instruction results as FP32 bits, and run the complete finite
 BF16-domain GPU regression before accepting regenerated constants.
 """
 
+from flagmega.ir.ops.math._block_scaled import register_reciprocal_fp8_quantization_mode
+
+RECIPROCAL_FP8_QUANTIZATION = "dynamic_fp8_sm90"
+register_reciprocal_fp8_quantization_mode(RECIPROCAL_FP8_QUANTIZATION)
+
 _MULTIPLIER_BITS = (
     0x43e00000, 0x43de4379, 0x43dc8dc9, 0x43dadec7, 0x43d9364d, 0x43d79436, 0x43d5f85c, 0x43d4629b,
     0x43d2d2d3, 0x43d148e0, 0x43cfc4a4, 0x43ce45fc, 0x43cccccd, 0x43cb58f7, 0x43c9ea5e, 0x43c880e5,

@@ -6,12 +6,12 @@ from collections import defaultdict
 from dataclasses import replace
 
 from flagmega.ir import DType, IRModule, Node, TensorType
-from flagmega.ir.ops.math._quantized import block_elements
-from flagmega.ir.ops.nn.moe.routed_bank_gate_up import ACTIVATION_QUANTIZATION as TARGET_QUANTIZATION, RoutedBankGateUp
-from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.ir.graph_walk import function_nodes
+from flagmega.ir.ops.math._quantized import block_elements
+from flagmega.ir.ops.nn.moe.routed_bank_gate_up import ACTIVATION_QUANTIZATION as TARGET_QUANTIZATION
+from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp
+from flagmega.ir.ops.tensors.slice import Slice
 from flagmega.rules.rewriter import DataflowRewriter
-
 
 _SOURCE_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q4_0": "dynamic_fp8"}
 
@@ -37,8 +37,13 @@ def _projection(node, nodes):
         return None
     index, flat = map(nodes.__getitem__, selection.inputs)
     bank = _unary(flat, "tensors.reshape", nodes)
-    if (bank is None or not isinstance(bank.type, TensorType) or bank.type.rank != 3 or not all(d.is_fixed for d in bank.type.shape)
-            or matrix.type.shape != bank.type.shape[1:]):
+    if (
+        bank is None
+        or not isinstance(bank.type, TensorType)
+        or bank.type.rank != 3
+        or not all(d.is_fixed for d in bank.type.shape)
+        or matrix.type.shape != bank.type.shape[1:]
+    ):
         return None
     return value, index, bank, encoding
 
@@ -97,7 +102,9 @@ def fuse_routed_bank_gate_up(module: IRModule, *, admit=None) -> IRModule:
                 continue
             operands = tuple(nodes[value] for value in operand_ids)
             count = operands[1].type.shape[1].fixed_value
-            if count > operands[2].type.shape[0].fixed_value or sorted(route for _, route in group) != list(range(count)):
+            if count > operands[2].type.shape[0].fixed_value or sorted(route for _, route in group) != list(
+                range(count)
+            ):
                 continue
             width = operands[0].type.shape[1].fixed_value
             rows = operands[2].type.shape[1].fixed_value

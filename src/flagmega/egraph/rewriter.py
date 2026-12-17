@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from typing import Callable, Iterable
 
 from flagmega.diagnostics import DumpFlags, DumpScope
 from flagmega.egraph.extractor import EGraphExtractor, ExtractionResult, ForcedChoice, NodeCost
@@ -130,7 +130,7 @@ class EGraphSession:
             iteration = RewriteIteration(
                 before,
                 graph.version,
-                tuple((rule.name, count) for rule, count in zip(rules, counts)),
+                tuple((rule.name, count) for rule, count in zip(rules, counts, strict=True)),
             )
             iterations.append(iteration)
             self._dump_iteration(iteration)
@@ -192,7 +192,7 @@ class EGraphSession:
         iteration = RewriteIteration(
             before,
             graph.version,
-            tuple((rule.name, count) for rule, count in zip(rules, counts)),
+            tuple((rule.name, count) for rule, count in zip(rules, counts, strict=True)),
         )
         self._dump_iteration(iteration)
         return iteration

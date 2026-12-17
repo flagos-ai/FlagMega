@@ -91,15 +91,10 @@ def verify_execution_functions(module) -> None:
             )
 
     buffer_plan = None
-    legacy_buffer_plan = False
     raw_plan = module.metadata.get("buffer_plan")
     if raw_plan is not None:
-        from flagmega.ir.bufferization import (
-            LEGACY_BUFFER_PLAN_SCHEMA,
-            BufferPlan,
-        )
+        from flagmega.ir.bufferization import BufferPlan
 
-        legacy_buffer_plan = raw_plan.get("schema") == LEGACY_BUFFER_PLAN_SCHEMA
         buffer_plan = BufferPlan.from_data(raw_plan)
 
     shared_formals = {}
@@ -111,204 +106,19 @@ def verify_execution_functions(module) -> None:
             shared_capacity = shared_space.maximum_bytes
     call_ids: set[str] = set()
     for function in module.execution_functions:
-        if buffer_plan is not None:
-            try:
-                function_plan = buffer_plan.function_map[function.name]
-            except KeyError as error:
-                raise IRVerificationError(
-                    f"ExecutionFunction @{function.name} has no BufferPlan ABI.",
-                    stage=module.stage,
-                ) from error
-            expected_parameters = tuple(
-                buffer_id
-                for _, buffers in function_plan.parameters
-                for buffer_id in buffers
-            )
-            expected_results = tuple(dict.fromkeys(
-                buffer_id
-                for _, buffers in function_plan.outputs
-                for buffer_id in buffers
-            ))
-            if function.parameters != expected_parameters or function.results != expected_results:
-                raise IRVerificationError(
-                    f"ExecutionFunction @{function.name} signature differs from "
-                    "its BufferPlan ABI.",
-                    stage=module.stage,
-                )
+        _verify_execution_frame_abi(buffer_plan, function, module)
         function_calls = execution_calls_of(function)
-        for call in function_calls:
-            if isinstance(call, KernelInvoke) and call.kernel not in kernel_names:
-                raise IRVerificationError(
-                    f"KernelInvoke {call.call_id!r} references missing kernel definition @{call.kernel}.",
-                    stage=module.stage, node_id=call.call_id,
-                )
-            if isinstance(call, PrimFunctionCall) and call.callee in kernel_names:
-                raise IRVerificationError(
-                    f"PrimFunctionCall {call.call_id!r} cannot call a non-function kernel definition; use KernelInvoke.",
-                    stage=module.stage, node_id=call.call_id,
-                )
-            if call.call_id in call_ids:
-                raise IRVerificationError(
-                    f"Duplicate execution call id {call.call_id!r}.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            call_ids.add(call.call_id)
-            primitive = module.kernel_callable_map.get(call.callee)
-            callee = functions.get(call.callee)
-            if primitive is None and callee is None:
-                raise IRVerificationError(
-                    f"Execution call {call.call_id!r} references missing callee "
-                    f"@{call.callee}.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            if primitive is not None and call.memory_pools:
-                raise IRVerificationError(
-                    f"Kernel execution call {call.call_id!r} cannot own a nested "
-                    "function workspace frame.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            if primitive is not None:
-                expected_arguments = tuple(
-                    buffer.name
-                    for parameter in primitive.runtime_parameters
-                    for buffer in parameter.buffers
-                )
-                expected_results = tuple(
-                    buffer.name
-                    for parameter in primitive.output_parameters
-                    for buffer in parameter.buffers
-                )
-                expected_workspaces = tuple(
-                    buffer.name
-                    for parameter in primitive.workspaces
-                    for buffer in parameter.buffers
-                )
-            else:
-                expected_arguments = callee.parameters
-                expected_results = callee.results
-                # Nested call frames are represented by caller-owned BufferPlan
-                # storage, not logical result/argument edges.
-                expected_workspaces = tuple(value.formal for value in call.workspaces)
-            actual_arguments = tuple(value.formal for value in call.arguments)
-            actual_results = tuple(value.formal for value in call.results)
-            actual_workspaces = tuple(value.formal for value in call.workspaces)
-            if actual_arguments != expected_arguments:
-                raise IRVerificationError(
-                    f"Execution call {call.call_id!r} argument ABI differs from "
-                    f"@{call.callee}: expected={expected_arguments}, "
-                    f"actual={actual_arguments}.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            if actual_results != expected_results:
-                raise IRVerificationError(
-                    f"Execution call {call.call_id!r} result ABI differs from "
-                    f"@{call.callee}: expected={expected_results}, "
-                    f"actual={actual_results}.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            if actual_workspaces != expected_workspaces:
-                raise IRVerificationError(
-                    f"Execution call {call.call_id!r} workspace ABI differs from "
-                    f"@{call.callee}.",
-                    stage=module.stage,
-                    node_id=call.call_id,
-                )
-            for shared in call.shared_workspace_buffers:
-                physical = shared.mem_span.buffer
-                if (
-                    physical.memory_space != "shared"
-                    or physical.function != function.name
-                ):
-                    raise IRVerificationError(
-                        f"Execution call {call.call_id!r} shared buffer "
-                        f"{shared.name!r} is not owned by caller @{function.name}.",
-                        stage=module.stage,
-                        node_id=call.call_id,
-                    )
-            if call.callee not in shared_formals:
-                if primitive is not None:
-                    dispatch = kernel_dispatch_of(primitive)
-                    shared_formals[call.callee] = (
-                        () if dispatch is None else dispatch.shared_workspace_buffers
-                    )
-                else:
-                    # Same ordered resource interface as the reusable callee:
-                    # consumer traversal sees each semantic call exactly once.
-                    shared_formals[call.callee] = tuple({
-                        buffer.name: buffer
-                        for nested_call in execution_calls_of(callee)
-                        for buffer in nested_call.shared_workspace_buffers
-                    }.values())
-            verify_shared_call_abi(
-                call, shared_formals[call.callee], stage=module.stage,
-                leaf=primitive is not None, maximum_bytes=shared_capacity,
-            )
-            if buffer_plan is not None:
-                missing = {
-                    value.actual
-                    for value in (*call.arguments, *call.results, *call.workspaces)
-                    if value.actual not in buffer_plan.buffer_map
-                }
-                if missing:
-                    raise IRVerificationError(
-                        f"Execution call {call.call_id!r} references BufferPlan "
-                        f"objects that do not exist: {sorted(missing)}.",
-                        stage=module.stage,
-                        node_id=call.call_id,
-                    )
-                nested_record = buffer_plan.call_map.get(call.call_id)
-                if nested_record is not None:
-                    expected_pools = {
-                        value.memory_space: (
-                            value.allocation,
-                            value.offset,
-                            value.scope_bytes,
-                        )
-                        for value in nested_record.memory_pools
-                    }
-                    actual_pools = {
-                        value.memory_space: (
-                            value.allocation,
-                            value.offset,
-                            value.nbytes,
-                        )
-                        for value in call.memory_pools
-                    }
-                    if legacy_buffer_plan:
-                        # Execution TIR v1 stored only the historical workspace
-                        # offset/size pair, so its decoded frame has no allocation
-                        # identity.  The accompanying v5 BufferPlan still owns
-                        # that identity.  Upgrade only this known omission for
-                        # comparison; v6 dumps must carry the exact allocation.
-                        actual_pools = {
-                            memory_space: (
-                                (
-                                    expected_pools[memory_space][0]
-                                    if allocation is None
-                                    and memory_space in expected_pools
-                                    else allocation
-                                ),
-                                offset,
-                                nbytes,
-                            )
-                            for memory_space, (
-                                allocation,
-                                offset,
-                                nbytes,
-                            ) in actual_pools.items()
-                        }
-                    if actual_pools != expected_pools:
-                        raise IRVerificationError(
-                            f"Execution call {call.call_id!r} memory-pool frames "
-                            "differ from BufferPlan.",
-                            stage=module.stage,
-                            node_id=call.call_id,
-                        )
+        _verify_execution_call_bindings(
+            function_calls,
+            kernel_names,
+            module,
+            call_ids,
+            functions,
+            function,
+            shared_formals,
+            shared_capacity,
+            buffer_plan,
+        )
 
         _verify_barrier_topology(function, repeated_functions)
         _verify_call_topology(function, function_calls)
@@ -325,6 +135,193 @@ def verify_execution_functions(module) -> None:
 
     from flagmega.ir.tir.pipeline_readiness import verify_pipeline_readiness
     verify_pipeline_readiness(module)
+
+
+def _verify_execution_frame_abi(buffer_plan, function, module):
+    if buffer_plan is not None:
+        try:
+            function_plan = buffer_plan.function_map[function.name]
+        except KeyError as error:
+            raise IRVerificationError(
+                f"ExecutionFunction @{function.name} has no BufferPlan ABI.",
+                stage=module.stage,
+            ) from error
+        expected_parameters = tuple(
+            buffer_id
+            for _, buffers in function_plan.parameters
+            for buffer_id in buffers
+        )
+        expected_results = tuple(dict.fromkeys(
+            buffer_id
+            for _, buffers in function_plan.outputs
+            for buffer_id in buffers
+        ))
+        if function.parameters != expected_parameters or function.results != expected_results:
+            raise IRVerificationError(
+                f"ExecutionFunction @{function.name} signature differs from "
+                "its BufferPlan ABI.",
+                stage=module.stage,
+            )
+
+
+def _verify_execution_call_bindings(
+    function_calls, kernel_names, module, call_ids, functions, function, shared_formals, shared_capacity, buffer_plan
+):
+    for call in function_calls:
+        if isinstance(call, KernelInvoke) and call.kernel not in kernel_names:
+            raise IRVerificationError(
+                f"KernelInvoke {call.call_id!r} references missing kernel definition @{call.kernel}.",
+                stage=module.stage, node_id=call.call_id,
+            )
+        if isinstance(call, PrimFunctionCall) and call.callee in kernel_names:
+            raise IRVerificationError(
+                f"PrimFunctionCall {call.call_id!r} cannot call a non-function kernel definition; use "
+                f"KernelInvoke.",
+                stage=module.stage, node_id=call.call_id,
+            )
+        if call.call_id in call_ids:
+            raise IRVerificationError(
+                f"Duplicate execution call id {call.call_id!r}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        call_ids.add(call.call_id)
+        primitive = module.kernel_callable_map.get(call.callee)
+        callee = functions.get(call.callee)
+        if primitive is None and callee is None:
+            raise IRVerificationError(
+                f"Execution call {call.call_id!r} references missing callee "
+                f"@{call.callee}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        if primitive is not None and call.memory_pools:
+            raise IRVerificationError(
+                f"Kernel execution call {call.call_id!r} cannot own a nested "
+                "function workspace frame.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        if primitive is not None:
+            expected_arguments = tuple(
+                buffer.name
+                for parameter in primitive.runtime_parameters
+                for buffer in parameter.buffers
+            )
+            expected_results = tuple(
+                buffer.name
+                for parameter in primitive.output_parameters
+                for buffer in parameter.buffers
+            )
+            expected_workspaces = tuple(
+                buffer.name
+                for parameter in primitive.workspaces
+                for buffer in parameter.buffers
+            )
+        else:
+            expected_arguments = callee.parameters
+            expected_results = callee.results
+            # Nested call frames are represented by caller-owned BufferPlan
+            # storage, not logical result/argument edges.
+            expected_workspaces = tuple(value.formal for value in call.workspaces)
+        actual_arguments = tuple(value.formal for value in call.arguments)
+        actual_results = tuple(value.formal for value in call.results)
+        actual_workspaces = tuple(value.formal for value in call.workspaces)
+        if actual_arguments != expected_arguments:
+            raise IRVerificationError(
+                f"Execution call {call.call_id!r} argument ABI differs from "
+                f"@{call.callee}: expected={expected_arguments}, "
+                f"actual={actual_arguments}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        if actual_results != expected_results:
+            raise IRVerificationError(
+                f"Execution call {call.call_id!r} result ABI differs from "
+                f"@{call.callee}: expected={expected_results}, "
+                f"actual={actual_results}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        if actual_workspaces != expected_workspaces:
+            raise IRVerificationError(
+                f"Execution call {call.call_id!r} workspace ABI differs from "
+                f"@{call.callee}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        for shared in call.shared_workspace_buffers:
+            physical = shared.mem_span.buffer
+            if (
+                physical.memory_space != "shared"
+                or physical.function != function.name
+            ):
+                raise IRVerificationError(
+                    f"Execution call {call.call_id!r} shared buffer "
+                    f"{shared.name!r} is not owned by caller @{function.name}.",
+                    stage=module.stage,
+                    node_id=call.call_id,
+                )
+        if call.callee not in shared_formals:
+            if primitive is not None:
+                dispatch = kernel_dispatch_of(primitive)
+                shared_formals[call.callee] = (
+                    () if dispatch is None else dispatch.shared_workspace_buffers
+                )
+            else:
+                # Same ordered resource interface as the reusable callee:
+                # consumer traversal sees each semantic call exactly once.
+                shared_formals[call.callee] = tuple({
+                    buffer.name: buffer
+                    for nested_call in execution_calls_of(callee)
+                    for buffer in nested_call.shared_workspace_buffers
+                }.values())
+        verify_shared_call_abi(
+            call, shared_formals[call.callee], stage=module.stage,
+            leaf=primitive is not None, maximum_bytes=shared_capacity,
+        )
+        _verify_execution_workspace_views(buffer_plan, call, module)
+
+
+def _verify_execution_workspace_views(buffer_plan, call, module):
+    if buffer_plan is not None:
+        missing = {
+            value.actual
+            for value in (*call.arguments, *call.results, *call.workspaces)
+            if value.actual not in buffer_plan.buffer_map
+        }
+        if missing:
+            raise IRVerificationError(
+                f"Execution call {call.call_id!r} references BufferPlan "
+                f"objects that do not exist: {sorted(missing)}.",
+                stage=module.stage,
+                node_id=call.call_id,
+            )
+        nested_record = buffer_plan.call_map.get(call.call_id)
+        if nested_record is not None:
+            expected_pools = {
+                value.memory_space: (
+                    value.allocation,
+                    value.offset,
+                    value.scope_bytes,
+                )
+                for value in nested_record.memory_pools
+            }
+            actual_pools = {
+                value.memory_space: (
+                    value.allocation,
+                    value.offset,
+                    value.nbytes,
+                )
+                for value in call.memory_pools
+            }
+            if actual_pools != expected_pools:
+                raise IRVerificationError(
+                    f"Execution call {call.call_id!r} memory-pool frames "
+                    "differ from BufferPlan.",
+                    stage=module.stage,
+                    node_id=call.call_id,
+                )
 
 
 def _repeated_execution_function_names(module) -> frozenset[str]:

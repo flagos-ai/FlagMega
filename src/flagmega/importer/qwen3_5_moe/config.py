@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Validated text-decoder configuration and checkpoint weight contracts."""
 
-from dataclasses import dataclass
-from collections.abc import Mapping
 import math
+from collections.abc import Mapping
+from dataclasses import dataclass
 
 from flagmega.errors import ImporterError
 from flagmega.ir import tensor_type
@@ -82,19 +82,7 @@ class Qwen35MoeConfig:
             "intermediate_size": "moe_intermediate_size",
             "shared_intermediate_size": "shared_expert_intermediate_size",
         }
-        values = {}
-        for name, key in mapping.items():
-            value = text.get(key)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise ImporterError(f"Qwen3.5 MoE {key} must be a positive integer.")
-            values[name] = value
-        layer_types = text.get("layer_types")
-        if layer_types is None:
-            interval = text.get("full_attention_interval", 4)
-            if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
-                raise ImporterError("Qwen3.5 MoE full_attention_interval must be positive.")
-            layer_types = tuple("full_attention" if (layer + 1) % interval == 0 else "linear_attention"
-                                for layer in range(values["num_hidden_layers"]))
+        values, layer_types = _parse_dense_dimensions_and_layers(mapping, text)
         if (not isinstance(layer_types, (list, tuple)) or len(layer_types) != values["num_hidden_layers"]
                 or any(kind not in {"linear_attention", "full_attention"} for kind in layer_types)):
             raise ImporterError("Qwen3.5 MoE layer_types must describe every linear/full attention layer.")
@@ -167,3 +155,20 @@ class Qwen35MoeConfig:
                               shape)
             for name, shape in shapes.items()
         }
+
+
+def _parse_dense_dimensions_and_layers(mapping, text):
+    values = {}
+    for name, key in mapping.items():
+        value = text.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ImporterError(f"Qwen3.5 MoE {key} must be a positive integer.")
+        values[name] = value
+    layer_types = text.get("layer_types")
+    if layer_types is None:
+        interval = text.get("full_attention_interval", 4)
+        if isinstance(interval, bool) or not isinstance(interval, int) or interval <= 0:
+            raise ImporterError("Qwen3.5 MoE full_attention_interval must be positive.")
+        layer_types = tuple("full_attention" if (layer + 1) % interval == 0 else "linear_attention"
+                            for layer in range(values["num_hidden_layers"]))
+    return values, layer_types

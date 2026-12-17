@@ -4,7 +4,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from flagmega.errors import RuntimeContractError
 
@@ -368,7 +369,7 @@ class TensorDescriptorCache:
                 f"Host tensor descriptor {slot} expects tensor storage."
             )
         span = 1 + sum(
-            (extent - 1) * stride for extent, stride in zip(shape, strides)
+            (extent - 1) * stride for extent, stride in zip(shape, strides, strict=True)
         )
         base = _view_typed_buffer(storage, offset_bytes, span * item_size, dtype)
         if int(base.data_ptr()) % self.descriptor_alignment_bytes:
@@ -396,7 +397,7 @@ class TensorDescriptorCache:
         used = set()
         result = []
         for descriptor_axis, (static_extent, source_axes) in enumerate(
-            zip(static_shape, source_shape_axes)
+            zip(static_shape, source_shape_axes, strict=True)
         ):
             extent = static_extent
             if source_axes:

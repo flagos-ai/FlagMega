@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from flagmega.contracts.target import Target as Target
 
-
 _TARGETS: dict[str, Target] = {}
 
 

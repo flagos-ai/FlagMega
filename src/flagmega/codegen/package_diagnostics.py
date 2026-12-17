@@ -6,15 +6,15 @@ from __future__ import annotations
 
 import json
 
-from flagmega.diagnostics import DumpFlags, Dumper
-from flagmega.ir import IRModule, kernel_dispatch_of
-from flagmega.abi.schedule import (
-    describe_function_schedule,
-)
+from flagmega.abi.package_plan import plain_package_value
 from flagmega.abi.runtime_binding import (
     describe_function_runtime_binding,
 )
-from flagmega.abi.package_plan import plain_package_value
+from flagmega.abi.schedule import (
+    describe_function_schedule,
+)
+from flagmega.diagnostics import Dumper, DumpFlags
+from flagmega.ir import IRModule, kernel_dispatch_of
 
 
 def dump_schedules(module: IRModule, dumper: Dumper | None) -> None:

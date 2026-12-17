@@ -59,32 +59,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             "lifetime": lifetime,
         })
 
-    if family == "paged_attention_split" and variant == "ordinary_split_kv":
-        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
-
-        query = tensor_of(module.node_map[node.inputs[0]].type)
-        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
-        layout = node.attrs["layout"]
-        heads = query.shape[layout.index("head")].fixed_value
-        # Keep CTA coverage near one chip wave and bound empty short-context
-        # shards. The split points themselves use the actual context length.
-        slots = max(1, min(8, (topology.sm_count + heads - 1) // heads,
-                           config.max_sequence_length // candidate.parameters["token_tile"]))
-        stats = (heads, slots)
-        workspace("partial_max", DType.FLOAT32, stats)
-        workspace("partial_sum", DType.FLOAT32, stats)
-        workspace("partial_acc", DType.FLOAT32, (*stats, config.head_dim))
-
-    if family == "dsa_paged_attention" and variant == "gqa_split_kv":
-        from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import dsa_decode_extents, dsa_decode_geometry
-
-        inputs = tuple(module.node_map[value].type for value in node.inputs)
-        geometry = dsa_decode_geometry(node.attrs, inputs, candidate.parameters, topology)
-        extents = dsa_decode_extents(node.attrs, inputs)
-        stats = (extents["num_query_heads"], geometry.num_splits)
-        workspace("partial_max", DType.FLOAT32, stats)
-        workspace("partial_sum", DType.FLOAT32, stats)
-        workspace("partial_acc", DType.FLOAT32, (*stats, extents["head_dim"]))
+    _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace)
 
     if family == "mhc_pre" and variant in {"cooperative_stream_fma", "cooperative_contiguous_tf32"}:
         streams = tensor_of(module.node_map[node.inputs[0]].type)
@@ -95,99 +70,9 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("projection_partials", DType.FLOAT32,
                   (streams.shape[0], (hc * (hc + 2) + 1) * splits + hc))
 
-    if family == "sparse_experts_gate_up" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
-        from flagmega.ir.ops.core import get_definition
+    _reserve_wgmma_workspaces(family, variant, module, node, workspace)
 
-        geometry = cooperative_gate_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 expert workspace requires a proven chip owner domain.")
-        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "sparse_experts_gate_up" and variant == "complete_k_wgmma":
-        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
-        from flagmega.ir.ops.core import get_definition
-
-        geometry = cooperative_gate_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type)
-        if geometry is None:
-            raise ValueError("Complete-K experts require a proven chip owner domain.")
-        workspace("quantized_activations", DType.FLOAT8_E4M3FN,
-                  (geometry.tokens, geometry.chip_routes, geometry.reduction))
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "matmul_glu" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.matmul_glu_geometry import cooperative_glu_geometry
-        from flagmega.ir.ops.core import get_definition
-
-        geometry = cooperative_glu_geometry({
-            parameter.name: module.node_map[node.inputs[index]].type
-            for index, parameter in enumerate(get_definition(node.op).input_parameters)
-        }, node.type, node.attrs)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 GLU requires matching complete chip owner domains.")
-        workspace("gate_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("up_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "block_fp8" and variant == "cooperative_wgmma":
-        from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
-
-        geometry = cooperative_block_geometry(dict(zip(
-            ("value", "weight", "weight_scale"),
-            (module.node_map[value].type for value in node.inputs), strict=True,
-        )), node.type, node.attrs)
-        if geometry is None:
-            raise ValueError("Cooperative FP8 projection requires a proven complete chip owner domain.")
-        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
-        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
-
-    if family == "gdn_fused_q8":
-        from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import geometry_for_node, workspaces_for
-
-        geometry = geometry_for_node(node, module)
-        for name, (dtype, shape) in workspaces_for(
-            geometry.rows, geometry.conv_channels, geometry.num_value_heads, geometry.value_dim
-        ).items():
-            workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
-
-    if family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
-        from flagmega.codegen.triton.catalogs.recurrent.gdn import sm90_head_geometry, sm90_phased_scratch_for
-
-        for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
-            workspace(name, dtype, shape, 128)
-    elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous"):
-        from flagmega.codegen.triton.candidates.recurrent.gdn_sm120 import RECURRENT
-        if variant == RECURRENT:
-            workspace("normalized_qkv", DType.FLOAT32, (10240,))
-            workspace("beta", DType.FLOAT32, (48,))
-            workspace("gate", DType.FLOAT32, (48,))
-        # Each owner computes its dense local value slice, while RMS
-        # normalization is over a complete value head. nncase materializes
-        # this as the recurrent core scratch buffer; making it a caller-owned
-        # PrimFunction workspace gives the inter-owner barrier a real ABI.
-        workspace(
-            "core_scratch",
-            DType.FLOAT32,
-            (
-                int(node.attrs["num_value_heads"]),
-                int(node.attrs["value_head_dim"]),
-            ),
-            128,
-        )
-
-        if variant == "whole_head_sm90_direct128" or variant.endswith("_v3") and variant.startswith("whole_head_sm90_direct"):
-            heads = node.attrs["num_value_heads"]
-            slices = node.attrs["value_head_dim"] // candidate.parameters["tile_state"][1]
-            partials = slices if variant == "whole_head_sm90_direct128" else slices * candidate.parameters["num_warps"]
-            workspace("partial_ss", DType.FLOAT32, (heads, partials), 128)
-            workspace("head_arrival_counter", DType.INT32, (heads,), 128, lifetime="persistent_zeroed")
+    _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate)
 
     if family == "dense_matmul" and candidate.parameters.get("epilogue") == "cast_logits_argmax":
         workspace("partial_max", DType.FLOAT32, (1, mesh_size), 128)
@@ -311,6 +196,140 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
         workspace("norm_stats_partials", DType.FLOAT32, (mesh_size,), 128)
 
     return tuple(values)
+
+
+def _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace):
+    if family == "paged_attention_split" and variant == "ordinary_split_kv":
+        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+
+        query = tensor_of(module.node_map[node.inputs[0]].type)
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+        layout = node.attrs["layout"]
+        heads = query.shape[layout.index("head")].fixed_value
+        # Keep CTA coverage near one chip wave and bound empty short-context
+        # shards. The split points themselves use the actual context length.
+        slots = max(1, min(8, (topology.sm_count + heads - 1) // heads,
+                           config.max_sequence_length // candidate.parameters["token_tile"]))
+        stats = (heads, slots)
+        workspace("partial_max", DType.FLOAT32, stats)
+        workspace("partial_sum", DType.FLOAT32, stats)
+        workspace("partial_acc", DType.FLOAT32, (*stats, config.head_dim))
+
+    if family == "dsa_paged_attention" and variant == "gqa_split_kv":
+        from flagmega.codegen.triton.catalogs.attention.dsa_paged_attention import (
+            dsa_decode_extents,
+            dsa_decode_geometry,
+        )
+
+        inputs = tuple(module.node_map[value].type for value in node.inputs)
+        geometry = dsa_decode_geometry(node.attrs, inputs, candidate.parameters, topology)
+        extents = dsa_decode_extents(node.attrs, inputs)
+        stats = (extents["num_query_heads"], geometry.num_splits)
+        workspace("partial_max", DType.FLOAT32, stats)
+        workspace("partial_sum", DType.FLOAT32, stats)
+        workspace("partial_acc", DType.FLOAT32, (*stats, extents["head_dim"]))
+
+
+def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
+    if family == "sparse_experts_gate_up" and variant == "cooperative_wgmma":
+        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
+        from flagmega.ir.ops.core import get_definition
+
+        geometry = cooperative_gate_geometry({
+            parameter.name: module.node_map[node.inputs[index]].type
+            for index, parameter in enumerate(get_definition(node.op).input_parameters)
+        }, node.type)
+        if geometry is None:
+            raise ValueError("Cooperative FP8 expert workspace requires a proven chip owner domain.")
+        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
+        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
+
+    if family == "sparse_experts_gate_up" and variant == "complete_k_wgmma":
+        from flagmega.codegen.triton.renderers.moe.cooperative_geometry import cooperative_gate_geometry
+        from flagmega.ir.ops.core import get_definition
+
+        geometry = cooperative_gate_geometry({
+            parameter.name: module.node_map[node.inputs[index]].type
+            for index, parameter in enumerate(get_definition(node.op).input_parameters)
+        }, node.type)
+        if geometry is None:
+            raise ValueError("Complete-K experts require a proven chip owner domain.")
+        workspace("quantized_activations", DType.FLOAT8_E4M3FN,
+                  (geometry.tokens, geometry.chip_routes, geometry.reduction))
+        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
+
+    if family == "matmul_glu" and variant == "cooperative_wgmma":
+        from flagmega.codegen.triton.renderers.quantized.matmul_glu_geometry import cooperative_glu_geometry
+        from flagmega.ir.ops.core import get_definition
+
+        geometry = cooperative_glu_geometry({
+            parameter.name: module.node_map[node.inputs[index]].type
+            for index, parameter in enumerate(get_definition(node.op).input_parameters)
+        }, node.type, node.attrs)
+        if geometry is None:
+            raise ValueError("Cooperative FP8 GLU requires matching complete chip owner domains.")
+        workspace("gate_partials", DType.FLOAT32, geometry.partial_shape)
+        workspace("up_partials", DType.FLOAT32, geometry.partial_shape)
+        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
+
+    if family == "block_fp8" and variant == "cooperative_wgmma":
+        from flagmega.codegen.triton.renderers.quantized.block_fp8_geometry import cooperative_block_geometry
+
+        geometry = cooperative_block_geometry(dict(zip(
+            ("value", "weight", "weight_scale"),
+            (module.node_map[value].type for value in node.inputs), strict=True,
+        )), node.type, node.attrs)
+        if geometry is None:
+            raise ValueError("Cooperative FP8 projection requires a proven complete chip owner domain.")
+        workspace("projection_partials", DType.FLOAT32, geometry.partial_shape)
+        workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
+
+
+def _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate):
+    if family == "gdn_fused_q8":
+        from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import geometry_for_node, workspaces_for
+
+        geometry = geometry_for_node(node, module)
+        for name, (dtype, shape) in workspaces_for(
+            geometry.rows, geometry.conv_channels, geometry.num_value_heads, geometry.value_dim
+        ).items():
+            workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
+
+    if family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
+        from flagmega.codegen.triton.catalogs.recurrent.gdn import sm90_head_geometry, sm90_phased_scratch_for
+
+        for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
+            workspace(name, dtype, shape, 128)
+    elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous"):
+        from flagmega.codegen.triton.candidates.recurrent.gdn_sm120 import RECURRENT
+        if variant == RECURRENT:
+            workspace("normalized_qkv", DType.FLOAT32, (10240,))
+            workspace("beta", DType.FLOAT32, (48,))
+            workspace("gate", DType.FLOAT32, (48,))
+        # Each owner computes its dense local value slice, while RMS
+        # normalization is over a complete value head. nncase materializes
+        # this as the recurrent core scratch buffer; making it a caller-owned
+        # PrimFunction workspace gives the inter-owner barrier a real ABI.
+        workspace(
+            "core_scratch",
+            DType.FLOAT32,
+            (
+                int(node.attrs["num_value_heads"]),
+                int(node.attrs["value_head_dim"]),
+            ),
+            128,
+        )
+
+        if (
+            variant == "whole_head_sm90_direct128"
+            or variant.endswith("_v3")
+            and variant.startswith("whole_head_sm90_direct")
+        ):
+            heads = node.attrs["num_value_heads"]
+            slices = node.attrs["value_head_dim"] // candidate.parameters["tile_state"][1]
+            partials = slices if variant == "whole_head_sm90_direct128" else slices * candidate.parameters["num_warps"]
+            workspace("partial_ss", DType.FLOAT32, (heads, partials), 128)
+            workspace("head_arrival_counter", DType.INT32, (heads,), 128, lifetime="persistent_zeroed")
 
 
 __all__ = ["attach_workspace_requirements"]

@@ -6,9 +6,10 @@ import torch
 
 from flagmega.evaluator import cuda_activation_math
 from flagmega.ir.ops.math.silu import Silu
-from flagmega.ir.ops.nn._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
-from flagmega.ir.ops.nn.delta_rule_gates import DeltaRuleGates
-from flagmega.ir.ops.nn.gdn_convolution import gated_delta_net_convolution
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.ir.ops.nn.recurrent.delta_rule_gates import DeltaRuleGates
+from flagmega.ir.ops.nn.recurrent.gdn_convolution import gated_delta_net_convolution
 from tests.ir.ops.primitive_helpers import evaluate
 
 

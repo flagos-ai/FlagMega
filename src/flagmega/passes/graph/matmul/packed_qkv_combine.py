@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import replace
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.ir import IRModule
 from flagmega.passes.rewriter import DataflowPass
 

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.codegen.triton.cost_model import shared_memory_legal_candidates
+from flagmega.codegen.triton.implementation import implementation_catalog_for
 from flagmega.errors import CodegenError, IRVerificationError
 from flagmega.ir import (
     IRModule,

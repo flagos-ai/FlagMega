@@ -4,15 +4,15 @@
 
 from __future__ import annotations
 
-from flagmega.ir import IRModule, Node, VectorType
-from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
-from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.dialects.ftt.rules.vectorize.utility import (
     propagation_helper_metadata,
     propagation_result_metadata,
 )
+from flagmega.ir import IRModule, Node, VectorType
+from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.ops.math.vectorized_unary import VectorizedUnary
+from flagmega.ir.ops.tensors.pack import Pack
+from flagmega.rules import RewriteResult, RewriteRule
 
 
 def _pack_unary_matches(node: Node, module: IRModule) -> bool:

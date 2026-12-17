@@ -11,9 +11,8 @@ the semantic Torch evaluator.
 
 from __future__ import annotations
 
+from collections import Counter, OrderedDict
 from collections.abc import Iterable, Iterator
-from collections import Counter
-from collections import OrderedDict
 from threading import Lock
 from types import MappingProxyType
 from typing import Any
@@ -24,11 +23,9 @@ from flagmega.errors import (
     NumpyMaterializationUnsupported,
 )
 from flagmega.evaluator.recipe_scope import recipe_output_scope
-from flagmega.ir import DType, DistributedType, IRModule, TensorType, TupleType, VectorType, verify_module
-from flagmega.ir.ops.core import get_definition
-
-
 from flagmega.io.checkpoint_storage import CheckpointStorage, TensorByteRange
+from flagmega.ir import DistributedType, DType, IRModule, TensorType, TupleType, VectorType, verify_module
+from flagmega.ir.ops.core import get_definition
 
 
 class NumpyStorageReader:
@@ -144,11 +141,12 @@ class NumpyMaterializationContext:
 
     def pack(self, value, outer_rank, lanes, axes, old_lanes=()):
         from collections import defaultdict
+
         from flagmega.ir.ops.tensors.pack import normalize_axes
 
         normalized = normalize_axes(axes, outer_rank)
         by_axis = defaultdict(list)
-        for lane_index, (axis, lane) in enumerate(zip(normalized, lanes)):
+        for lane_index, (axis, lane) in enumerate(zip(normalized, lanes, strict=True)):
             by_axis[axis].append((lane_index, lane))
         split_shape = []
         outer_positions = []

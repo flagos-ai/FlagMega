@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from dataclasses import replace
 
+from flagmega.contracts.ftt_rules import builtin_ftt_rules
 from flagmega.ir import DType, IRModule, TensorType, verify_module
 from flagmega.passes.functions.equivalent_variants import merge_equivalent_function_variants
 from flagmega.passes.rewriter import DataflowPass
@@ -89,7 +89,7 @@ def fold_widening_norm_stats_casts(module: IRModule) -> IRModule:
                 if users[cast.id] == 1 and cast.id not in outputs:
                     folded.add(cast.id)
         nodes.append(node)
-    if not folded and all(a is b for a, b in zip(nodes, module.nodes)):
+    if not folded and all(a is b for a, b in zip(nodes, module.nodes, strict=True)):
         return module
     return verify_module(replace(module, nodes=tuple(node for node in nodes if node.id not in folded)))
 

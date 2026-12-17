@@ -32,13 +32,13 @@ from flagmega.ir import (
     TupleType,
     substitute_dim,
 )
-
 from flagmega.ir.shape_bucket_schema import (
     BINDING_KEY,
     BINDING_SCHEMA,
     DECLARATION_KEY,
     DECLARATION_SCHEMA,
     ShapeBucketSegment,
+    _segment_index,
     bucket_index_for,
     compute_segment_list,
     module_dimension_symbols,
@@ -46,7 +46,6 @@ from flagmega.ir.shape_bucket_schema import (
     shape_bucket_bindings,
     shape_bucket_declaration,
     shape_bucket_segments,
-    _segment_index,
 )
 
 

@@ -12,9 +12,9 @@ that, because each materialized node publishes its own dtype: the gate's
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
@@ -37,7 +37,6 @@ from flagmega.ir.ops.nn.norm._norm import (
 )
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import DType, VectorType
-
 
 _ACTIVATIONS = frozenset({"sigmoid", "silu", "swish"})
 
@@ -149,15 +148,7 @@ class GatedNormApply(OpDefinition):
             stats_type.axis_policies[0], SBPBroadCast
         ):
             raise IRSchemaError("GatedNormApply stats policies must match NormStats output rank.")
-        for index, input_policy in enumerate(value_type.axis_policies):
-            stats_policy = stats_type.axis_policies[index + 1]
-            if index < axis:
-                if input_policy != stats_policy:
-                    raise IRSchemaError(
-                        f"GatedNormApply stats policy on outer axis {index} must match the input.")
-            elif not isinstance(stats_policy, SBPBroadCast):
-                raise IRSchemaError(
-                    f"GatedNormApply stats policy on normalized axis {index} must be broadcast.")
+        _verify_gated_norm_axis_policies(value_type, stats_type, axis)
         if gate_type.axis_policies != value_type.axis_policies:
             raise IRSchemaError("GatedNormApply gate policies must match the input; insert Boxing.")
         parameter_rank = value.rank - axis
@@ -216,11 +207,23 @@ class GatedNormApply(OpDefinition):
         )
 
 
+def _verify_gated_norm_axis_policies(value_type, stats_type, axis):
+    for index, input_policy in enumerate(value_type.axis_policies):
+        stats_policy = stats_type.axis_policies[index + 1]
+        if index < axis:
+            if input_policy != stats_policy:
+                raise IRSchemaError(
+                    f"GatedNormApply stats policy on outer axis {index} must match the input.")
+        elif not isinstance(stats_policy, SBPBroadCast):
+            raise IRSchemaError(
+                f"GatedNormApply stats policy on normalized axis {index} must be broadcast.")
+
+
 def _require_suffix_parameter(value: TensorType, parameter: TensorType, axis: int, name: str) -> None:
     suffix = value.shape[axis:]
     if parameter.rank != len(suffix):
         raise IRSchemaError(f"GatedNormApply {name} rank must equal the normalized suffix rank.")
-    for expected, actual in zip(suffix, parameter.shape):
+    for expected, actual in zip(suffix, parameter.shape, strict=True):
         if actual != expected and not (actual.is_fixed and actual.fixed_value == 1):
             raise IRSchemaError(
                 f"GatedNormApply {name} is not broadcastable to the normalized suffix.")

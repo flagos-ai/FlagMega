@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile-time scalar values used by semantic TIR call sites."""
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.model import IRModule, IRType, Node, TensorType

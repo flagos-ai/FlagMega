@@ -53,7 +53,10 @@ def lower_packed_qkv_parallel_linear_combine_rule(*, materialize_rounding=False)
         assert isinstance(call, Node) and isinstance(qkv, Node)
         if not _is_three_field_partial_tuple(qkv.type):
             return call
-        if any(source.tensor.dtype != target.tensor.dtype for source, target in zip(qkv.type.fields, call.type.fields)):
+        if any(
+            source.tensor.dtype != target.tensor.dtype
+            for source, target in zip(qkv.type.fields, call.type.fields, strict=True)
+        ):
             # Retain the semantic rounding boundary until post-distribution
             # fusion has had its opportunity to consume the complete region.
             if not materialize_rounding:
@@ -63,7 +66,7 @@ def lower_packed_qkv_parallel_linear_combine_rule(*, materialize_rounding=False)
             wide_type = TupleType(
                 tuple(
                     replace(target, tensor=replace(target.tensor, dtype=source.tensor.dtype))
-                    for source, target in zip(qkv.type.fields, call.type.fields)))
+                    for source, target in zip(qkv.type.fields, call.type.fields, strict=True)))
             used = set(module.node_map)
 
             def fresh(base):

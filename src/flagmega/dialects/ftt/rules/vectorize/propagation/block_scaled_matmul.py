@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Push final-axis demands into projections with an output_lanes contract."""
 
+from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral._utility import make_node
-from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 
 
 def block_scaled_matmul_producer_rule():

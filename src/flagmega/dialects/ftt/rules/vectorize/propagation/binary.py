@@ -4,18 +4,18 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from collections.abc import Mapping
+from dataclasses import replace
 
+from flagmega.dialects.ftt.rules.vectorize.utility import (
+    propagation_helper_metadata,
+    propagation_result_metadata,
+)
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule, Node, TensorType, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import Pack, normalize_axes
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.dialects.ftt.rules.vectorize.utility import (
-    propagation_helper_metadata,
-    propagation_result_metadata,
-)
 
 
 def _pack_binary_matches(node: Node, module: IRModule) -> bool:
@@ -171,7 +171,7 @@ def binary_propagation_rules() -> tuple[RewriteRule, ...]:
 def _operand_pack_matches(node, module):
     return (node.op == 'math.vectorized_binary'
             and any(module.node_map[value].op == 'tensors.pack' and 'padding' not in (node.attrs.get(name) or {})
-                    for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack'))))
+                    for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack'), strict=True)))
 
 
 def _operand_pack(node, module):
@@ -229,7 +229,7 @@ def _restored_operand(module, value, packing):
 def _operand_restore_matches(node, module):
     return node.op == 'math.vectorized_binary' and any(
         _restored_operand(module, value, node.attrs.get(name)) is not None
-        for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack')))
+        for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack'), strict=True))
 
 
 def _operand_restore(node, module):
@@ -247,7 +247,7 @@ def _operand_pad_matches(node, module):
     return (node.op == 'math.vectorized_binary'
             and any(module.node_map[value].op == 'tensors.pad' and isinstance(node.attrs.get(name), Mapping)
                     and 'padding' not in node.attrs[name]
-                    for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack'))))
+                    for value, name in zip(node.inputs, ('lhs_pack', 'rhs_pack'), strict=True)))
 
 
 def _operand_pad(node, module):

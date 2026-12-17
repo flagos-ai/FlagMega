@@ -102,7 +102,9 @@ class TypeInferenceCandidateProvider(DistributedCandidateProviderBase):
         parameters = tuple(
             parameter
             for parameter in definition.input_parameters
-            for _ in (range(parameter.input_index, len(logical_inputs)) if parameter.variadic else (parameter.input_index,))
+            for _ in (
+                range(parameter.input_index, len(logical_inputs)) if parameter.variadic else (parameter.input_index,)
+            )
         )
         choices = tuple(
             _candidate_input_types(

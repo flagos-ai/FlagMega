@@ -42,7 +42,7 @@ def _record(module):
 
 
 def _selection_case(*, typed=False, owners=16, **geometry):
-    from flagmega.codegen.triton.abi.call_abi import describe_local_buffer_abi
+    from flagmega.abi.call_abi import describe_local_buffer_abi
     n, k = 128, 512
     shape = (k // 16, n * owners // 8) + (() if typed else (2, 64))
     module = _module(shape, owners, typed=typed, **geometry)
@@ -60,7 +60,7 @@ def _selection_case(*, typed=False, owners=16, **geometry):
 
 
 def _glu_selection_case(*, typed=False, owners=16, external_up=False):
-    from flagmega.codegen.triton.abi.call_abi import describe_local_buffer_abi
+    from flagmega.abi.call_abi import describe_local_buffer_abi
     n, k = 384, 2048
     shape = (k // 16, n * owners // 8) + (() if typed else (2, 64))
     dtype = fm.VectorType(fm.DType.BFLOAT16, (8, 2, 8)) if typed else "bfloat16"

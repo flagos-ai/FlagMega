@@ -18,8 +18,8 @@ import torch
 import triton
 import triton.language as tl
 
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import q8_prepare as accepted_prepare
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_warp_row import iq4_q8_gemv_warp_row, q8_prepare_warp_row
+from flagmega.runtime.triton_kernels.iq4_q8_kernels import q8_prepare as accepted_prepare
+from flagmega.runtime.triton_kernels.iq4_q8_warp_row import iq4_q8_gemv_warp_row, q8_prepare_warp_row
 
 KERNEL = "iq4_q8_attn_proj"
 BOUNDARY = (

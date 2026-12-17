@@ -4,14 +4,22 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.model import IRType, Node, tensor_type
-from ._shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
+
+from ._shape_transform import inverse_unchanged_axes, preserve_unchanged_axes
 
 
 @op_definition(
@@ -43,7 +51,7 @@ class SliceToShape(OpDefinition):
         shape = tuple(int(value) for value in attrs["shape"])
         if len(shape) != value_type.rank:
             raise IRSchemaError(f"F.tensors.slice_to_shape expected rank {value_type.rank}, got {len(shape)}.")
-        for requested, extent in zip(shape, value_type.shape):
+        for requested, extent in zip(shape, value_type.shape, strict=True):
             if extent.value is not None and requested > extent.fixed_value:
                 raise IRSchemaError("F.tensors.slice_to_shape cannot grow a tensor dimension.")
         return preserve_unchanged_axes(source_type, tensor_type(value_type.dtype, shape, layout=value_type.layout))

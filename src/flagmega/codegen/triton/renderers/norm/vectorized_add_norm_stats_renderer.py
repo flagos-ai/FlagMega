@@ -9,10 +9,10 @@ from flagmega.errors import CodegenError
 
 
 def vectorized_add_norm_stats_call(raw):
+    from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
     from flagmega.codegen.triton.renderers.common import _buffer, _pointer, _static_shape
     from flagmega.codegen.triton.renderers.distributed.boxing import _canonical_writer_active
     from flagmega.codegen.triton.renderers.elementwise.elementwise import _elementwise_call
-    from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 
     attrs = raw.get('semantic_attrs', {})
     parameters = raw['parameters']

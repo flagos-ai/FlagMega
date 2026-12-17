@@ -12,7 +12,8 @@ from flagmega import ir as fm
 from flagmega import pattern_match as pm
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.ir.ops.nn.attention._paged_attention_state import PagedAttentionStateConfig, create_paged_attention_state
+from flagmega.ir.state_schemas.paged_attention import PagedAttentionStateConfig
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.passes.rewriter import DataflowPass
 from flagmega.rules.neutral.form_paged_attention_kv_cache_pair import form_paged_attention_kv_cache_pair_rule

@@ -6,11 +6,10 @@ from collections.abc import Mapping
 from typing import Final
 
 from flagmega.abi.materialization_contract import (
-    AuditedLegacyV1Contract as AuditedLegacyV1Contract,
     MaterializationContract as MaterializationContract,
+)
+from flagmega.abi.materialization_contract import (
     current_materialization_contract as current_materialization_contract,
-    register_legacy_v1_contract_equivalence as register_legacy_v1_contract_equivalence,
-    match_audited_legacy_v1_contract as match_audited_legacy_v1_contract,
 )
 
 MATERIALIZATION_CONTRACT_SCHEMA: Final[str] = "flagmega.materialization-contract/v2"

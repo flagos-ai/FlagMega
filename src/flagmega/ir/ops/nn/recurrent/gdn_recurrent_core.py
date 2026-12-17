@@ -3,33 +3,27 @@
 """State update and gated-value stage of decomposed Gated DeltaNet."""
 
 import math
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
-from flagmega.ir.ops.core import OpCostFactors, _local_cost_type, tensor_nbytes
-from flagmega.ir.ops.nn.recurrent.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPSplit
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DistributedType, Effect, IRType, Node, SBP, TupleType, effect, tensor_type
+from flagmega.ir.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
+    OpCostFactors,
     OpDefinition,
+    _local_cost_type,
     attribute_parameter,
     input_parameter,
     op_definition,
+    tensor_nbytes,
     variadic_input_parameter,
 )
-from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 from flagmega.ir.ops.math._quantized import matrix_width
-
-
-def __getattr__(name):
-    if name == "RETIRED_NATIVE_MODEL_REQUEST":
-        from flagmega.ir.verify import RETIRED_NATIVE_MODEL_REQUEST
-
-        return RETIRED_NATIVE_MODEL_REQUEST
-    raise AttributeError(name)
+from flagmega.ir.ops.nn.recurrent.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
+from flagmega.ir.type_pattern import has_rank, is_ref, is_tensor
 
 
 @op_definition(
@@ -98,9 +92,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             raise IRSchemaError("GatedDeltaNetRecurrentCore qk_norm_mode must be clamp or add.")
         if not math.isfinite(values["qk_norm_epsilon"]) or values["qk_norm_epsilon"] <= 0:
             raise IRSchemaError("GatedDeltaNetRecurrentCore qk_norm_epsilon must be finite and positive.")
-        for name in ("round_normalized_qk", "round_beta", "round_core"):
-            if not isinstance(values[name], bool):
-                raise IRSchemaError(f"GatedDeltaNetRecurrentCore {name} must be boolean.")
+        _verify_gdn_rounding_flags(values)
         if attrs["gate_math_mode"] not in ("accurate", "fast"):
             raise IRSchemaError("GatedDeltaNetRecurrentCore gate_math_mode must be accurate or fast.")
         if attrs["gate_math_mode"] != "accurate":
@@ -113,12 +105,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             raise IRSchemaError("GDN output_gate must be silu or sigmoid.")
         if attrs["output_gate"] != "silu":
             values["output_gate"] = attrs["output_gate"]
-        for name in ("b_weight_encoding", "a_weight_encoding"):
-            value = attrs.get(name)
-            if value is not None and not isinstance(value, str):
-                raise IRSchemaError(f"GatedDeltaNetRecurrentCore {name} must be a string or None.")
-            if value is not None:
-                values[name] = value
+        _verify_gdn_gate_weight_encodings(attrs, values)
         head_order = attrs.get("value_head_order", "grouped")
         if head_order not in ("grouped", "tiled"):
             raise IRSchemaError("GatedDeltaNetRecurrentCore value_head_order must be grouped or tiled.")
@@ -198,7 +185,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         dimensions = tuple(dim.value for dim in state_shape[-3:]) if len(state_shape) >= 3 else (None,) * 3
         heads, key_width, value_width = (
             attrs.get(name, fallback) for name, fallback in
-            zip(("num_value_heads", "key_head_dim", "value_head_dim"), dimensions)
+            zip(("num_value_heads", "key_head_dim", "value_head_dim"), dimensions, strict=True)
         )
         tokens, local_value = (dim.value for dim in output.shape)
         global_value = tensor_of(output_type).shape[1].value
@@ -216,7 +203,9 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         fan_in, remote = gdn_partial_work(inputs[2].type, output_type)
         return OpCostFactors(
             simt_fma_operations=tokens * local_heads * (3 * key_width * value_width + 2 * projection_width),
-            elementwise_operations=tokens * local_heads * (6 * value_width + 4 * key_width + (fan_in - 1) * value_width),
+            elementwise_operations=tokens
+            * local_heads
+            * (6 * value_width + 4 * key_width + (fan_in - 1) * value_width),
             chip_global_memory_load_bytes=state_bytes + sum(reads) + reads[1] * (fan_in - 1),
             chip_global_memory_store_bytes=state_bytes + output_bytes,
             grid_synchronizations=int(fan_in > 1 or _has_replicated_physical_blocks(output_type)),
@@ -231,6 +220,21 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             bytes_written=None,
             notes=("stateful-rank1-update",),
         )
+
+
+def _verify_gdn_rounding_flags(values):
+    for name in ("round_normalized_qk", "round_beta", "round_core"):
+        if not isinstance(values[name], bool):
+            raise IRSchemaError(f"GatedDeltaNetRecurrentCore {name} must be boolean.")
+
+
+def _verify_gdn_gate_weight_encodings(attrs, values):
+    for name in ("b_weight_encoding", "a_weight_encoding"):
+        value = attrs.get(name)
+        if value is not None and not isinstance(value, str):
+            raise IRSchemaError(f"GatedDeltaNetRecurrentCore {name} must be a string or None.")
+        if value is not None:
+            values[name] = value
 
 
 def gated_delta_net_recurrent_core(*args, **kwargs):

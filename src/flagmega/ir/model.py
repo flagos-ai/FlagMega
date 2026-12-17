@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any
 from flagmega.errors import IRSchemaError
 from flagmega.ir.constant_recipe import ConstantRecipe
 from flagmega.ir.dim_expr import Dimension, dim, simplify_dim
-from flagmega.ir.execution_mesh import normalize_execution_mesh_metadata
 from flagmega.ir.distributed_type import (
     SBP,
     Placement,
@@ -35,13 +34,18 @@ from flagmega.ir.distributed_type import (
     placement_from_data,
     sbp_from_data,
 )
+from flagmega.ir.execution_mesh import normalize_execution_mesh_metadata
 from flagmega.ir.types import (
     DataType,
-    DType as DType,
-    VectorType as VectorType,
     data_type,
     data_type_from_data,
     data_type_to_data,
+)
+from flagmega.ir.types import (
+    DType as DType,
+)
+from flagmega.ir.types import (
+    VectorType as VectorType,
 )
 
 if TYPE_CHECKING:

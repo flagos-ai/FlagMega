@@ -53,7 +53,7 @@ def uniform_contiguous_owner_regions(value_type):
     """
     hierarchy = value_type.placement.hierarchy
     rows = []
-    for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies):
+    for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies, strict=True):
         if not extent.is_fixed:
             if isinstance(policy, SBPBroadCast):
                 rows.append(((0,) * len(hierarchy), extent))
@@ -100,7 +100,7 @@ def single_stage_owner_origins(value_type):
     """Exact linear origins without requiring uniform active tail extents."""
     hierarchy = value_type.placement.hierarchy
     rows = []
-    for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies):
+    for extent, policy in zip(value_type.tensor.shape, value_type.axis_policies, strict=True):
         coefficients = [0] * len(hierarchy)
         if isinstance(policy, SBPSplit):
             if len(policy.stages) != 1:
@@ -353,7 +353,7 @@ def _local_shard_descriptor(
             f"placement rank {placement.rank}."
         )
     for axis, (coordinate, extent) in enumerate(
-        zip(bound_coordinates, placement.hierarchy)
+        zip(bound_coordinates, placement.hierarchy, strict=True)
     ):
         if coordinate.is_fixed and not 0 <= coordinate.fixed_value < extent:
             raise IRSchemaError(
@@ -365,7 +365,7 @@ def _local_shard_descriptor(
     used_hierarchy_axes: set[int] = set()
     for global_extent, policy in zip(
         distributed_type.tensor.shape,
-        distributed_type.axis_policies,
+        distributed_type.axis_policies, strict=True,
     ):
         if isinstance(policy, SBPBroadCast):
             axes.append(LocalShardAxisDescriptor(
@@ -444,7 +444,7 @@ def aggregate_active_elements(distributed_type: DistributedType) -> int | None:
     placement = distributed_type.placement
     remaining = set(range(placement.rank))
     count = 1
-    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies):
+    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies, strict=True):
         if isinstance(policy, SBPSplit):
             count *= _split_active_element_sum(extent, policy, placement)
             remaining.difference_update(policy.hierarchy_axes)
@@ -472,7 +472,7 @@ def max_chip_active_elements(distributed_type: DistributedType) -> int | None:
     split_chip_axes = set()
     splits = []
     base = 1
-    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies):
+    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies, strict=True):
         if isinstance(policy, SBPSplit):
             splits.append((extent, policy))
             remaining.difference_update(policy.hierarchy_axes)
@@ -502,7 +502,7 @@ def chip_active_element_bounds(distributed_type: DistributedType) -> tuple[int, 
         return None
     placement = distributed_type.placement
     smallest = largest = 1
-    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies):
+    for extent, policy in zip(distributed_type.tensor.shape, distributed_type.axis_policies, strict=True):
         if not isinstance(policy, SBPSplit):
             smallest *= extent.fixed_value
             largest *= extent.fixed_value

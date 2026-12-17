@@ -11,7 +11,6 @@ from pathlib import Path
 
 from flagmega.errors import ArtifactError
 
-
 RuntimeFactory = Callable[[Path, dict[str, object], object, object], object]
 
 

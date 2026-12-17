@@ -5,8 +5,16 @@
 from dataclasses import asdict, replace
 
 from flagmega.abi.gqa_decode_config import (
-    DEFAULT_DECODE_PARAMETERS, MULTIROW_CONFIGS as MULTIROW_CONFIGS,
-    MultiRowDecodeConfig as MultiRowDecodeConfig, multirow_config as multirow_config,
+    DEFAULT_DECODE_PARAMETERS,
+)
+from flagmega.abi.gqa_decode_config import (
+    MULTIROW_CONFIGS as MULTIROW_CONFIGS,
+)
+from flagmega.abi.gqa_decode_config import (
+    MultiRowDecodeConfig as MultiRowDecodeConfig,
+)
+from flagmega.abi.gqa_decode_config import (
+    multirow_config as multirow_config,
 )
 from flagmega.codegen.triton.implementation import TritonImplementation
 from flagmega.ir.distributed_inference import tensor_of
@@ -31,9 +39,8 @@ class GqaDecodeCandidateProvider:
 
     def propose(self, node, context):
         from flagmega.codegen.triton.candidates.core import TritonCandidateProposal
-
-        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
         from flagmega.ir.ops.nn.attention.gqa_decode_attn import valid_geometry
+        from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 
         args = [context.module.node_map[key].type for key in node.inputs]
         rows, query_heads, head_dim = (dim.fixed_value for dim in tensor_of(args[0]).shape)
@@ -47,7 +54,9 @@ class GqaDecodeCandidateProvider:
         implementation = context.implementation_model.implementation(spec.id)
         if implementation is None or context.codegen_backend not in (None, "triton"):
             return None
-        config = None if rows == 1 else multirow_config(rows, query_heads, cache.num_kv_heads, head_dim, cache.block_size)
+        config = (
+            None if rows == 1 else multirow_config(rows, query_heads, cache.num_kv_heads, head_dim, cache.block_size)
+        )
         parameters = None if config is None else {**asdict(config), "block_n": config.block_n}
         if cache.block_size % (implementation.parameters["block_n"] if config is None else config.block_n):
             return None

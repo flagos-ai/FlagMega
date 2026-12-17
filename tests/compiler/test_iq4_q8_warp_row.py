@@ -1,11 +1,11 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 from dataclasses import replace
-from inspect import signature
 
 import pytest
 
 from flagmega import ir
+from flagmega.contracts.target import ModuleProfile
 from flagmega.codegen.triton.renderers.quantized import iq4_q8_dispatch
 from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import InsertIQ4Q8Preparation
 from flagmega.rules.neutral._utility import make_node
@@ -67,8 +67,8 @@ def test_share_only_inside_one_function():
 
 
 @pytest.mark.parametrize("target_kind, expected_prepares", [(None, 2), ("ordinary", 1), ("non-ordinary", 2)])
-def test_legacy_iq4_q8_preparation_accepts_positional_target(target_kind, expected_prepares):
-    from flagmega.passes.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+def test_iq4_q8_preparation_uses_the_target_policy(target_kind, expected_prepares):
+    from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
     from flagmega.targets import get_target
 
     module = projection_layer()
@@ -78,31 +78,31 @@ def test_legacy_iq4_q8_preparation_accepts_positional_target(target_kind, expect
         if target_kind == "ordinary":
             module = replace(module, metadata={**module.metadata, "scope": "text-decoder",
                                                "mode": "decode-1", "hidden_size": 5120})
-        target = target.for_module(module)
+        target = target.for_profile(ModuleProfile.from_module(module))
         assert target.ordinary_decode == (target_kind == "ordinary")
 
-    assert str(signature(insert_iq4_q8_preparation)) == "(module, target=None)"
-    prepared = insert_iq4_q8_preparation(module, target)
+    policy = insert_iq4_q8_preparation if target is None else target.iq4_q8_preparation_policy
+    prepared = policy(module)
     assert sum(node.op == "math.q8_1_prepare" for node in prepared.nodes) == expected_prepares
     ir.verify_module(prepared)
 
 
-def test_legacy_iq4_q8_preparation_shares_activation_with_no_target():
-    from flagmega.passes.insert_iq4_q8_preparation import insert_iq4_q8_preparation
+def test_iq4_q8_preparation_shares_activation_for_supported_projections():
+    from flagmega.abi.iq4_q8_contract import supports_projection_shape
+    from flagmega.passes.graph.quantized.insert_iq4_q8_preparation import insert_iq4_q8_preparation
 
     module = projection_layer(smoke=True)
-    prepared = insert_iq4_q8_preparation(module)
+    prepared = insert_iq4_q8_preparation(module, projection_shapes=supports_projection_shape)
     [activation] = [node for node in prepared.nodes if node.op == "math.q8_1_prepare"]
     assert prepared.node_map["linear"].inputs[0] == prepared.node_map["qg.q8"].inputs[0] == activation.id
     assert prepared.metadata["iq4_q8_insertion"]["launch_credit"] == 1
     ir.verify_module(prepared)
 
 
-def test_legacy_iq4_q8_preparation_class_accepts_qualified_only():
-    from flagmega.passes.insert_iq4_q8_preparation import InsertIQ4Q8Preparation as LegacyPreparation
+def test_iq4_q8_preparation_class_accepts_a_qualification_callback():
+    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import variant
 
-    assert str(signature(LegacyPreparation)) == "(*, share_same_source=False, projection_shapes=None, qualified_only=False)"
-    rewrite = LegacyPreparation(share_same_source=True, qualified_only=True)
+    rewrite = InsertIQ4Q8Preparation(share_same_source=True, qualified_variant=variant)
     module = projection_layer()
     prepared = rewrite(module)
     assert sum(node.op == "math.q8_1_prepare" for node in prepared.nodes) == 1
@@ -185,7 +185,7 @@ def test_legacy_interleaved_kernels_require_fixed_head_dim(head_dim, legacy):
 def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
     from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
     from flagmega.codegen.triton.candidates.core import TritonCandidateContext
-    from flagmega.codegen.triton.renderers.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
+    from flagmega.codegen.triton.candidates.quantized.iq4_q8_sm120 import Sm120Iq4Q8CandidateProvider
     from flagmega.targets.nvidia_sm120 import NvidiaSm120Machine
 
     module = InsertIQ4Q8Preparation()(projection_layer(rows=rows, k=1024, feature_shape=(2, 64)))
@@ -204,7 +204,7 @@ def test_sm120_selects_warp_row_for_generalized_interleaved_head_dim(rows):
 
 @pytest.mark.parametrize("rows", [1, 4])
 def test_large_warp_row_weight_offsets(rows):
-    from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row as kernels
+    from flagmega.runtime.triton_kernels import iq4_q8_warp_row as kernels
     from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
 
@@ -231,7 +231,7 @@ def test_warp_row_native_renderers_and_launch_geometry():
     from flagmega.codegen.triton.lowering import _apply_launch_geometry
     from flagmega.codegen.triton.templates import KernelTemplateSpec, TritonTemplateRegistry
     from flagmega.errors import CodegenError
-    from flagmega.ir.ops.math._iq4_q8 import OPS
+    from flagmega.dialects.quantized_hw.ops.iq4_q8_common import OPS
     import pytest
 
     module = InsertIQ4Q8Preparation(share_same_source=True)(projection_layer())
@@ -265,7 +265,7 @@ def test_warp_row_native_renderers_and_launch_geometry():
 
 
 def test_multirow_projections_and_mtp_schedule(monkeypatch):
-    from flagmega.codegen.triton.renderers.quantized import iq4_q8_sm120 as sm120
+    from flagmega.codegen.triton.candidates.quantized import iq4_q8_sm120 as sm120
     from flagmega.codegen.triton.renderers.quantized import iq4_q8_warp_row_renderer as warp_row
     from flagmega.codegen.triton.programs.kernel_programs import _q8_program_options
     from flagmega.codegen.triton.lowering import _apply_launch_geometry

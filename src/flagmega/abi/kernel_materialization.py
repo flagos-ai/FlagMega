@@ -32,6 +32,7 @@ from flagmega.ir.tir import (
     PrimParameterRole,
     Return,
     ReturnBinding,
+    TIRMicroKernelSelection,
     ValueRef,
     WorkspaceRequirement,
     kernel_dispatch_of,
@@ -175,11 +176,11 @@ def _kernel_definition(
         for name, value_type, role in zip(
             parameter_names,
             (module.node_map[value].type for value in node.inputs),
-            roles,
+            roles, strict=True,
         )
     )
     reads = tuple(
-        name for name, effect in zip(parameter_names, parameter_effects)
+        name for name, effect in zip(parameter_names, parameter_effects, strict=True)
         if effect.physical_mode & MemoryAccessMode.READ
     )
     result_fields = _result_fields(node.type)
@@ -195,7 +196,7 @@ def _kernel_definition(
         )
     if any(
         isinstance(logical_type(value_type), RefType) and effect != MemoryEffect.NONE
-        for (_, value_type), effect in zip(result_fields, result_effects)
+        for (_, value_type), effect in zip(result_fields, result_effects, strict=True)
     ):
         raise IRVerificationError(
             "An input-owned Ref result must not declare a second physical access.",
@@ -206,22 +207,22 @@ def _kernel_definition(
         for effect in result_effects
     )
     reads += tuple(
-        name for name, effect in zip(result_names, result_effects)
+        name for name, effect in zip(result_names, result_effects, strict=True)
         if effect.physical_mode & MemoryAccessMode.READ
     )
     writes = tuple(
-        name for name, effect in zip(parameter_names, parameter_effects)
+        name for name, effect in zip(parameter_names, parameter_effects, strict=True)
         if effect.physical_mode & MemoryAccessMode.WRITE
     ) + tuple(
-        name for name, effect in zip(result_names, result_effects)
+        name for name, effect in zip(result_names, result_effects, strict=True)
         if effect.physical_mode & MemoryAccessMode.WRITE
     )
     memory_effects = tuple(
         (name, effect)
-        for name, effect in zip(parameter_names, parameter_effects)
+        for name, effect in zip(parameter_names, parameter_effects, strict=True)
     ) + tuple(
         (name, effect)
-        for name, effect in zip(result_names, result_effects)
+        for name, effect in zip(result_names, result_effects, strict=True)
     )
     kernel_parameters = dict(node.attrs.get("parameters", {}))
     raw_workspaces = tuple(kernel_parameters.pop("workspaces", ()))
@@ -240,9 +241,11 @@ def _kernel_definition(
             parameter_names,
             node.type,
             result_names,
-            fused_input_types=(tuple(module.node_map[value].type for value in node.inputs)
-                               if node.attrs["semantic_attrs"].get("pre_ops") or node.attrs["semantic_attrs"].get("post_ops")
-                               else None),
+            fused_input_types=(
+                tuple(module.node_map[value].type for value in node.inputs)
+                if node.attrs["semantic_attrs"].get("pre_ops") or node.attrs["semantic_attrs"].get("post_ops")
+                else None
+            ),
         ),
         "semantic_attrs": node.attrs["semantic_attrs"],
         "reads": reads,
@@ -259,11 +262,20 @@ def _kernel_definition(
             semantic_facts=node.attrs.get("semantic_facts", {}),
         )
     else:
+        candidate = str(node.attrs["candidate"])
+        facts = dict(node.attrs["facts"])
+        requires = facts.pop("requires", ())
         dispatch = KernelDispatch(
             **common_dispatch,
-            candidate=str(node.attrs["candidate"]),
-            parameters=kernel_parameters,
-            facts=node.attrs["facts"],
+            semantic_candidate=candidate,
+            microkernel=TIRMicroKernelSelection(
+                implementation=candidate,
+                family=str(kernel_parameters.get("family", common_dispatch["semantic_op"])),
+                variant=str(kernel_parameters.get("variant", candidate)),
+                parameters=kernel_parameters,
+                facts=facts,
+                requires=requires,
+            ),
         )
     payload = {
         "dispatch": dispatch.to_data(),
@@ -459,7 +471,7 @@ def _inplace_alias_candidates(
     candidates: list[InplaceAliasCandidate] = []
 
     def add(output_name: str, parameter: ParameterInfo) -> None:
-        for index, (actual, name) in enumerate(zip(parameter_infos, parameter_names)):
+        for index, (actual, name) in enumerate(zip(parameter_infos, parameter_names, strict=True)):
             if actual is parameter:
                 if fused_input_types is not None:
                     output_type = dict(_result_fields(result_type))[output_name]

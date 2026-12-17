@@ -13,6 +13,7 @@ from ortools.sat.python import cp_model
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import MemorySpace
+
 from .allocation import (
     AllocationObjective,
     AllocationResult,
@@ -97,7 +98,7 @@ def _disjoint_cliques(lifetimes, pairs, granularity):
                 adjacency[i] |= 1 << j
                 adjacency[j] |= 1 << i
     weights = [align_up(value.nbytes, granularity) for value in lifetimes]
-    slack = [weight - value.nbytes for value, weight in zip(lifetimes, weights)]
+    slack = [weight - value.nbytes for value, weight in zip(lifetimes, weights, strict=True)]
     cliques = {}
     for seed in sorted(seeds):
         for degree_first in (False, True):
@@ -149,9 +150,14 @@ class SATBufferAllocator:
             raise ValueError("maximum_time_seconds must be finite and positive.")
         self.maximum_time_seconds = float(maximum_time_seconds)
 
-    def allocate(self, lifetimes: tuple[BufferLifetime, ...], memory_space: MemorySpace, *,
-                 avoid_reuse: tuple[tuple[str, str], ...] = (),
-                 bytes_budget: int = 0) -> AllocationResult:
+    def allocate(
+        self,
+        lifetimes: tuple[BufferLifetime, ...],
+        memory_space: MemorySpace,
+        *,
+        avoid_reuse: tuple[tuple[str, str], ...] = (),
+        bytes_budget: int = 0,
+    ) -> AllocationResult:
         if isinstance(bytes_budget, bool) or not isinstance(bytes_budget, int) or bytes_budget < 0:
             raise IRVerificationError(
                 f"The reuse-avoidance byte budget must be a non-negative integer, got {bytes_budget!r}.")
@@ -257,6 +263,55 @@ class SATBufferAllocator:
 
         # Unlike sum(addresses), this objective corresponds to proven
         # inter-owner hazards. All objectives share one allocation budget.
+        offsets, selected_peak, reuse_status, reclaim_objective = self._optimize_ordered_allocations(
+            nonempty_pairs,
+            variables,
+            model,
+            overlap_hints,
+            nonempty,
+            memory_space,
+            reuse_budget,
+            proven_peak,
+            pool_end,
+            add_hint,
+            deadline,
+            objectives,
+            offsets,
+            selected_peak,
+        )
+        offsets.update((value.id, 0) for value in lifetimes if not value.nbytes)
+        combined = ("OPTIMAL" if high_water_status == reuse_status == "OPTIMAL"
+                    and (reclaim_objective is None or reclaim_objective.status == "OPTIMAL") else
+                    f"high-water:{high_water_status};reuse:{reuse_status}")
+        if reclaim_objective is not None and reclaim_objective.status != "OPTIMAL":
+            combined += f";peak-reclaim:{reclaim_objective.status}"
+        return verify_allocation(
+            lifetimes, memory_space,
+            AllocationResult(
+                tuple((value.id, offsets[value.id]) for value in lifetimes),
+                memory_space.allocation_bytes(selected_peak),
+                combined,
+                reuse_conflicts(lifetimes, offsets, pairs),
+                tuple(objectives),
+            ))
+
+    def _optimize_ordered_allocations(
+        self,
+        nonempty_pairs,
+        variables,
+        model,
+        overlap_hints,
+        nonempty,
+        memory_space,
+        reuse_budget,
+        proven_peak,
+        pool_end,
+        add_hint,
+        deadline,
+        objectives,
+        offsets,
+        selected_peak,
+    ):
         reuse_status = "OPTIMAL"
         reclaim_objective = None
         if nonempty_pairs:
@@ -317,7 +372,9 @@ class SATBufferAllocator:
                                 selected_peak = solver.value(pool_end)
                             elif peak_status != cp_model.UNKNOWN:
                                 self._require_solution(peak_status, solver, memory_space)
-                        reclaim_objective = AllocationObjective("peak_reclaim", reclaim_status, selected_peak, peak_bound)
+                        reclaim_objective = AllocationObjective(
+                            "peak_reclaim", reclaim_status, selected_peak, peak_bound
+                        )
                 elif status != cp_model.UNKNOWN:
                     self._require_solution(status, solver, memory_space)
                 # UNKNOWN retains the already proven feasible SAT placement,
@@ -328,21 +385,7 @@ class SATBufferAllocator:
             objectives.append(AllocationObjective("reuse_conflicts", reuse_status, len(conflicts), bound))
             if reclaim_objective is not None:
                 objectives.append(reclaim_objective)
-        offsets.update((value.id, 0) for value in lifetimes if not value.nbytes)
-        combined = ("OPTIMAL" if high_water_status == reuse_status == "OPTIMAL"
-                    and (reclaim_objective is None or reclaim_objective.status == "OPTIMAL") else
-                    f"high-water:{high_water_status};reuse:{reuse_status}")
-        if reclaim_objective is not None and reclaim_objective.status != "OPTIMAL":
-            combined += f";peak-reclaim:{reclaim_objective.status}"
-        return verify_allocation(
-            lifetimes, memory_space,
-            AllocationResult(
-                tuple((value.id, offsets[value.id]) for value in lifetimes),
-                memory_space.allocation_bytes(selected_peak),
-                combined,
-                reuse_conflicts(lifetimes, offsets, pairs),
-                tuple(objectives),
-            ))
+        return offsets, selected_peak, reuse_status, reclaim_objective
 
     def _solver(self, deadline):
         return self._solver_for_duration(deadline - perf_counter())

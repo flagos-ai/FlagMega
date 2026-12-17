@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from math import prod
 from types import SimpleNamespace
-from typing import Mapping, Sequence
 
+from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import ReduceOp, SBPBroadCast, SBPPartial, is_local_shard_subview
@@ -35,11 +36,10 @@ from flagmega.ir.ops.nn.attention.qkv_rope_with_cache import (
     QKVRoPEWithCache,
     _logical_attention_value,
 )
-from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.ops.nn.norm._norm import norm_stats_value, normalize_axis
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.ops.tensors.reshape import Reshape
-from flagmega.dialects.ftt.ops.packed_qkv_parallel_linear_combine import can_materialize_packed_qkv
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.type_pattern import (
     has_dtype,
     has_rank,
@@ -143,7 +143,7 @@ class GatherReduceQKVRoPEWithCache(OpDefinition):
                                 "materialized QKV type.")
         _validate_partial_and_view_types(partial_type, materialized_type, logical_type)
         stats = []
-        for role, field in zip(("q", "k"), logical_type.fields[:2]):
+        for role, field in zip(("q", "k"), logical_type.fields[:2], strict=True):
             axis = normalize_axis(int(attrs[f"{role}_axis"]), field.tensor.rank)
             if any(not isinstance(policy, SBPBroadCast) for policy in field.axis_policies[axis:]):
                 raise IRSchemaError("Fused QKV statistics require owner-local normalization axes.")
@@ -176,7 +176,7 @@ class GatherReduceQKVRoPEWithCache(OpDefinition):
                 _logical_attention_value(value, field, config.lanes, tuple(node.attrs["qkv_layout"]), role),
                 axis=int(node.attrs[f"{role}_axis"]),
                 use_mean=bool(node.attrs[f"{role}_use_mean"]),
-            ) for role, value, field in zip(("q", "k"), logical_values[:2], logical_type.fields[:2]))
+            ) for role, value, field in zip(("q", "k"), logical_values[:2], logical_type.fields[:2], strict=True))
         proxy = replace(
             node,
             op=QKVRoPEWithCache.op_name,

@@ -4,15 +4,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-import re
 from types import MappingProxyType
 
 from flagmega.errors import ImporterError
 from flagmega.importer.checkpoint import Checkpoint
 from flagmega.ir import IRModule
-
 
 EXECUTION_MODES = ("decode-1", "prefill", "denoise-step", "vae-decode")
 
@@ -46,9 +45,14 @@ class ModelImporterSpec:
         if not callable(self.import_layer) or self.import_model is not None and not callable(self.import_model):
             raise ImporterError(f"Importer spec {self.name!r} callbacks must be callable.")
         profiles = dict(self.numerical_profiles)
-        if any(not isinstance(name, str) or not name or name in {"default", "nncase"} or not callable(callback)
-               for name, callback in profiles.items()):
-            raise ImporterError("Numerical profiles require nonempty names and callable import transforms; default and nncase are reserved.")
+        if any(
+            not isinstance(name, str) or not name or name in {"default", "nncase"} or not callable(callback)
+            for name, callback in profiles.items()
+        ):
+            raise ImporterError(
+                "Numerical profiles require nonempty names and callable import transforms; default and nncase are "
+                "reserved."
+            )
         object.__setattr__(self, "numerical_profiles", MappingProxyType(profiles))
 
     def numerical_transform(self, profile: str) -> Callable[[IRModule], IRModule]:

@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import triton
-import triton.language as tl
 import triton.experimental.tle.language as tle
+import triton.language as tl
 
 
 @triton.jit
-def dense_projection_sm120(X, W, O, M: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
+def dense_projection_sm120(X, W, OUTPUT, M: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
                            BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
                            WM: tl.constexpr, WN: tl.constexpr, APPLY_SILU: tl.constexpr = False, TASK=None):
     pid = tl.program_id(0) if TASK is None else TASK
@@ -29,11 +29,11 @@ def dense_projection_sm120(X, W, O, M: tl.constexpr, N: tl.constexpr, K: tl.cons
     layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WM, WN], [16, 8])
     mo = row + tle.gpu.set_layout(tl.arange(0, BM), tle.gpu.SlicedEncoding(1, layout))
     no = col + tle.gpu.set_layout(tl.arange(0, BN), tle.gpu.SlicedEncoding(0, layout))
-    tl.store(O + mo[:, None] * N + no[None, :], acc, (mo[:, None] < M) & (no[None, :] < N))
+    tl.store(OUTPUT + mo[:, None] * N + no[None, :], acc, (mo[:, None] < M) & (no[None, :] < N))
 
 
 @triton.jit
-def dense_gemv_sm120(X, W, O, N: tl.constexpr, K: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+def dense_gemv_sm120(X, W, OUTPUT, N: tl.constexpr, K: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
                     APPLY_SILU: tl.constexpr = False, TASK=None):
     pid = tl.program_id(0) if TASK is None else TASK
     # Each warp reduces one feature. Use slices of the same layout for both operands and the result.
@@ -50,4 +50,4 @@ def dense_gemv_sm120(X, W, O, N: tl.constexpr, K: tl.constexpr, BN: tl.constexpr
     if APPLY_SILU:
         acc = acc.to(tl.bfloat16).to(tl.float32)
         acc = tl.div_rn(acc, 1.0 + tl.exp(-acc))
-    tl.store(O + n, acc, n < N)
+    tl.store(OUTPUT + n, acc, n < N)

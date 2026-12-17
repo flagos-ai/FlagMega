@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from flagmega.ir.tir.kernel_definition import replace_kernel_dispatch, replace_kernel_callables
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import BufferPlan, MemSpan, PhysicalBuffer
@@ -33,6 +32,7 @@ from flagmega.ir.tir import (
     Return,
     kernel_dispatch_of,
 )
+from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.passes.tir.shared_workspace import (
     shared_workspace_buffer_id,
 )
@@ -275,7 +275,7 @@ def _actual_parameter_layouts(module, function, plan):
             if node.id not in values:
                 continue
             bindings: dict[str, tuple[str, ...]] = {}
-            for parameter, input_id in zip(function.runtime_parameters, node.inputs):
+            for parameter, input_id in zip(function.runtime_parameters, node.inputs, strict=True):
                 if (
                     parameter.role is not PrimParameterRole.METADATA
                     and _leaf_types(parameter.type)

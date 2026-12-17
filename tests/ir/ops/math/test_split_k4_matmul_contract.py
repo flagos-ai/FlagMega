@@ -9,10 +9,10 @@ import pytest
 from flagmega import ir as fm
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.ops.math.matmul import MatMul, matmul_value
-from flagmega.ir.ops.ftt.packed_matmul import PackedMatMul
-from flagmega.ir.ops.ftt.matmul_norm_stats import MatMulNormStats
+from flagmega.dialects.ftt.ops.packed_matmul import PackedMatMul
+from flagmega.dialects.ftt.ops.matmul_norm_stats import MatMulNormStats
 from flagmega.ir.tir.serialization import tir_from_data, tir_to_data
-from flagmega.rules.ftt.vectorize.matmul import VectorizeMatMul
+from flagmega.dialects.ftt.rules.vectorize.matmul import VectorizeMatMul
 
 ORDER = "split_k4_k32_mma_k16_pairtree"
 
@@ -189,7 +189,7 @@ def _logical_weight_module():
 @pytest.mark.parametrize("vectorized", [False, True])
 def test_normal_packing_preserves_order_on_both_scalar_and_vectorized_routes(tmp_path, vectorized):
     from flagmega.compiler import Compiler
-    from flagmega.rules.ftt.packing import FttPackingPolicy
+    from flagmega.dialects.ftt.rules.packing import FttPackingPolicy
     from flagmega.targets import NvidiaSm90Target
     module = _logical_weight_module()
     if vectorized:

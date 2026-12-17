@@ -29,7 +29,7 @@ def concat_call(raw):
     entries = []
     output_start = 0
     running_tiles = 0
-    for source, value_type in zip(sources, input_types):
+    for source, value_type in zip(sources, input_types, strict=True):
         abi = source["abi"]
         extent = tensor_of(value_type).shape[axis].fixed_value
         if prod(abi["local_capacity_shape"]):

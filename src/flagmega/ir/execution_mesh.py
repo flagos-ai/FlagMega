@@ -173,10 +173,7 @@ def placement_for_execution_mesh(placement, mesh):
     if mesh.mapping == 'x-fast' and not 1 <= len(mesh.shape) <= 3:
         raise IRSchemaError('x-fast execution grids require rank one through three.')
     block_axes = tuple(i for i, level in enumerate(placement.hierarchy_levels) if level == 'b')
-    if mesh.kind is ExecutionMeshKind.DYNAMIC:
-        shape = (1,) * len(block_axes)
-    else:
-        shape = mesh.shape
+    shape = (1,) * len(block_axes) if mesh.kind is ExecutionMeshKind.DYNAMIC else mesh.shape
     if len(shape) == len(block_axes):
         hierarchy = list(placement.hierarchy)
         for axis, extent in zip(block_axes, shape, strict=True):

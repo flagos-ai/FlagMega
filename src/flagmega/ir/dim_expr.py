@@ -9,11 +9,12 @@ equivalence; no SymPy object is serialized into compiler checkpoints.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache, reduce
 from operator import mul
-from typing import Any, Iterable, Mapping
+from typing import Any
 
 from flagmega.errors import IRSchemaError
 
@@ -417,14 +418,7 @@ def evaluate_dim(value: DimensionLike, bindings: Mapping[str, int]) -> int:
     if isinstance(value, DimConst):
         return value.fixed
     if isinstance(value, DimVar):
-        if value.symbol not in bindings:
-            raise IRSchemaError(f"No runtime binding was supplied for dimension {value.symbol!r}.")
-        result = int(bindings[value.symbol])
-        if value.minimum is not None and result < value.minimum:
-            raise IRSchemaError(f"Dimension {value.symbol!r} value {result} is below {value.minimum}.")
-        if value.maximum is not None and result > value.maximum:
-            raise IRSchemaError(f"Dimension {value.symbol!r} value {result} exceeds {value.maximum}.")
-        return result
+        return _evaluate_dimension_variable(value, bindings)
     if isinstance(value, UnknownDim):
         raise IRSchemaError("An unknown dimension cannot be evaluated.")
     values = tuple(evaluate_dim(operand, bindings) for operand in value.operands)
@@ -453,6 +447,17 @@ def evaluate_dim(value: DimensionLike, bindings: Mapping[str, int]) -> int:
     if value.op.startswith("select_"):
         return values[2] if _compare_values(value.op, values[0], values[1]) else values[3]
     raise IRSchemaError(f"Cannot evaluate dimension op {value.op!r}.")
+
+
+def _evaluate_dimension_variable(value, bindings):
+    if value.symbol not in bindings:
+        raise IRSchemaError(f"No runtime binding was supplied for dimension {value.symbol!r}.")
+    result = int(bindings[value.symbol])
+    if value.minimum is not None and result < value.minimum:
+        raise IRSchemaError(f"Dimension {value.symbol!r} value {result} is below {value.minimum}.")
+    if value.maximum is not None and result > value.maximum:
+        raise IRSchemaError(f"Dimension {value.symbol!r} value {result} exceeds {value.maximum}.")
+    return result
 
 
 def substitute_dim(value: DimensionLike, bindings: Mapping[str, int | Dimension]) -> Dimension:
@@ -530,27 +535,7 @@ def _simplify_local(op: str, operands: tuple[Dimension, ...]) -> Dimension:
     if all(isinstance(value, DimConst) for value in operands):
         return DimConst(evaluate_dim(DimExpr(op, operands), {}))
     if op in {"add", "mul"}:
-        flattened: list[Dimension] = []
-        identity = 0 if op == "add" else 1
-        constant = identity
-        for operand in operands:
-            if isinstance(operand, DimExpr) and operand.op == op:
-                nested = operand.operands
-            else:
-                nested = (operand,)
-            for value in nested:
-                if isinstance(value, DimConst):
-                    constant = constant + value.fixed if op == "add" else constant * value.fixed
-                else:
-                    flattened.append(value)
-        if constant != identity or not flattened:
-            flattened.append(DimConst(constant))
-        flattened = [value for value in flattened if not (isinstance(value, DimConst) and value.fixed == identity)]
-        if not flattened:
-            return DimConst(identity)
-        if len(flattened) == 1:
-            return flattened[0]
-        return DimExpr(op, tuple(flattened))
+        return _simplify_sum_or_product(op, operands)
     if op in {"min", "max"}:
         unique = tuple(dict.fromkeys(operands))
         if len(unique) == 1:
@@ -576,12 +561,38 @@ def _simplify_local(op: str, operands: tuple[Dimension, ...]) -> Dimension:
         if minimum is not None and minimum >= 0:
             return operands[0]
     if op.startswith("select_"):
-        if operands[2] == operands[3]:
-            return operands[2]
-        condition = _prove_comparison(op, operands[0], operands[1])
-        if condition is not None:
-            return operands[2] if condition else operands[3]
+        return _simplify_dimension_select(operands, op)
     return DimExpr(op, operands)
+
+
+def _simplify_dimension_select(operands, op):
+    if operands[2] == operands[3]:
+        return operands[2]
+    condition = _prove_comparison(op, operands[0], operands[1])
+    if condition is not None:
+        return operands[2] if condition else operands[3]
+    return DimExpr(op, operands)
+
+
+def _simplify_sum_or_product(op, operands):
+    flattened: list[Dimension] = []
+    identity = 0 if op == "add" else 1
+    constant = identity
+    for operand in operands:
+        nested = operand.operands if isinstance(operand, DimExpr) and operand.op == op else (operand,)
+        for value in nested:
+            if isinstance(value, DimConst):
+                constant = constant + value.fixed if op == "add" else constant * value.fixed
+            else:
+                flattened.append(value)
+    if constant != identity or not flattened:
+        flattened.append(DimConst(constant))
+    flattened = [value for value in flattened if not (isinstance(value, DimConst) and value.fixed == identity)]
+    if not flattened:
+        return DimConst(identity)
+    if len(flattened) == 1:
+        return flattened[0]
+    return DimExpr(op, tuple(flattened))
 
 
 @lru_cache(maxsize=4096)
@@ -622,41 +633,45 @@ def _to_sympy(value: Dimension):
         if isinstance(current, UnknownDim):
             raise ValueError("Unknown dimensions cannot be converted to SymPy.")
         values = [convert(operand) for operand in current.operands]
-        if current.op == "add":
-            return sympy.Add(*values)
-        if current.op == "mul":
-            return sympy.Mul(*values)
-        if current.op == "floor_div":
-            return sympy.floor(values[0] / values[1])
-        if current.op == "ceil_div":
-            return sympy.ceiling(values[0] / values[1])
-        if current.op == "mod":
-            return sympy.Mod(values[0], values[1])
-        if current.op == "pow":
-            return sympy.Pow(values[0], values[1])
-        if current.op == "min":
-            return sympy.Min(*values)
-        if current.op == "max":
-            return sympy.Max(*values)
-        if current.op == "abs":
-            return sympy.Abs(values[0])
-        if current.op == "clamp":
-            return sympy.Min(sympy.Max(values[0], values[1]), values[2])
-        if current.op == "positive":
-            return sympy.Piecewise((values[0], values[0] >= 0), (values[0] + values[1], True))
-        if current.op.startswith("select_"):
-            comparison = {
-                "select_eq": sympy.Eq,
-                "select_ne": sympy.Ne,
-                "select_lt": sympy.Lt,
-                "select_le": sympy.Le,
-                "select_gt": sympy.Gt,
-                "select_ge": sympy.Ge,
-            }[current.op](values[0], values[1])
-            return sympy.Piecewise((values[2], comparison), (values[3], True))
-        raise NotImplementedError(current.op)
+        return _to_sympy_operation(current, sympy, values)
 
     return sympy, convert(value), variables
+
+
+def _to_sympy_operation(current, sympy, values):
+    if current.op == "add":
+        return sympy.Add(*values)
+    if current.op == "mul":
+        return sympy.Mul(*values)
+    if current.op == "floor_div":
+        return sympy.floor(values[0] / values[1])
+    if current.op == "ceil_div":
+        return sympy.ceiling(values[0] / values[1])
+    if current.op == "mod":
+        return sympy.Mod(values[0], values[1])
+    if current.op == "pow":
+        return sympy.Pow(values[0], values[1])
+    if current.op == "min":
+        return sympy.Min(*values)
+    if current.op == "max":
+        return sympy.Max(*values)
+    if current.op == "abs":
+        return sympy.Abs(values[0])
+    if current.op == "clamp":
+        return sympy.Min(sympy.Max(values[0], values[1]), values[2])
+    if current.op == "positive":
+        return sympy.Piecewise((values[0], values[0] >= 0), (values[0] + values[1], True))
+    if current.op.startswith("select_"):
+        comparison = {
+            "select_eq": sympy.Eq,
+            "select_ne": sympy.Ne,
+            "select_lt": sympy.Lt,
+            "select_le": sympy.Le,
+            "select_gt": sympy.Gt,
+            "select_ge": sympy.Ge,
+        }[current.op](values[0], values[1])
+        return sympy.Piecewise((values[2], comparison), (values[3], True))
+    raise NotImplementedError(current.op)
 
 
 def _from_sympy(sympy, value, variables: Mapping[str, DimVar]) -> Dimension:
@@ -672,10 +687,14 @@ def _from_sympy(sympy, value, variables: Mapping[str, DimVar]) -> Dimension:
         return _simplify_local("pow", tuple(_from_sympy(sympy, item, variables) for item in value.args))
     if value.func == sympy.floor:
         numerator, denominator = sympy.fraction(value.args[0])
-        return DimExpr("floor_div", (_from_sympy(sympy, numerator, variables), _from_sympy(sympy, denominator, variables)))
+        return DimExpr(
+            "floor_div", (_from_sympy(sympy, numerator, variables), _from_sympy(sympy, denominator, variables))
+        )
     if value.func == sympy.ceiling:
         numerator, denominator = sympy.fraction(value.args[0])
-        return DimExpr("ceil_div", (_from_sympy(sympy, numerator, variables), _from_sympy(sympy, denominator, variables)))
+        return DimExpr(
+            "ceil_div", (_from_sympy(sympy, numerator, variables), _from_sympy(sympy, denominator, variables))
+        )
     if value.func == sympy.Mod:
         return DimExpr("mod", tuple(_from_sympy(sympy, item, variables) for item in value.args))
     if value.func == sympy.Min:

@@ -20,8 +20,11 @@ def final_axis_pack_demand(module, source_ids):
             packs = ((node.inputs[0], node.attrs), )
         elif node.op == "math.vectorized_binary":
             # A folded operand pack is the same demand as an explicit Pack of it.
-            packs = tuple((value, node.attrs[name]) for value, name in zip(node.inputs, ("lhs_pack", "rhs_pack"))
-                          if node.attrs.get(name) is not None and "padding" not in node.attrs[name])
+            packs = tuple(
+                (value, node.attrs[name])
+                for value, name in zip(node.inputs, ("lhs_pack", "rhs_pack"), strict=True)
+                if node.attrs.get(name) is not None and "padding" not in node.attrs[name]
+            )
         else:
             continue
         for value, packing in packs:

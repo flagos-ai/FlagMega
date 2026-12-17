@@ -1,8 +1,11 @@
 # Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: MIT
 """Qwen4 decoder dataflow, including HC, PLE, GDN, QSA and MoE."""
 
-from flagmega.importer.qwen3_5_moe.decoder import linear as dense_linear, rms_norm
+from flagmega.importer.qwen3_5_moe.decoder import linear as dense_linear
+from flagmega.importer.qwen3_5_moe.decoder import rms_norm
 from flagmega.ir import DType, F, tensor_type
 from flagmega.ir.ops.math._block_scaled import GGML_Q8_1_WEIGHTS
 from flagmega.ir.ops.math._quantized import block_elements
@@ -79,8 +82,11 @@ def dense_shared_expert(value, weights, shared_gate, *, prefix):
     gate = F.math.silu(linear(value, weights["mlp.shared_expert.gate_proj.weight"]))
     up = linear(value, weights["mlp.shared_expert.up_proj.weight"])
     down = linear(F.math.mul(gate, up), weights["mlp.shared_expert.down_proj.weight"])
-    return F.math.mul(down, F.tensors.broadcast_to(shared_gate, shape=tuple(dim.fixed_value for dim in down.type.shape)),
-                      name=f"{prefix}_shared_experts")
+    return F.math.mul(
+        down,
+        F.tensors.broadcast_to(shared_gate, shape=tuple(dim.fixed_value for dim in down.type.shape)),
+        name=f"{prefix}_shared_experts",
+    )
 
 
 def scaled(value, factor):
@@ -105,7 +111,8 @@ def _grouped_norm(value, weight, count, hidden, epsilon, *, name):
 
 
 def hyper_mix(streams, weights, config, *, inject, prefix, name=None, use_hc_pre=False):
-    w = lambda key: weights[f"{prefix}.{key}.weight"]
+    def w(key):
+        return weights[f"{prefix}.{key}.weight"]
     merged = weights.get(f"{prefix}.input_mix_weight_down_inject.weight")
     args = (streams, w("hc_norm"), w("input_mix_weight_down") if merged is None else merged,
             w("input_mix_weight_up"), w("block_inject_weight") if inject and merged is None else None)
@@ -160,7 +167,8 @@ def hyper_inject(streams, output, injection, config):
 
 def linear_attention(value, state, layer_id, weights, config, *, prefix, value_head_order="grouped",
                      packed_projection_q8_1=False):
-    w = lambda key: weights[f"linear_attn.{key}"]
+    def w(key):
+        return weights[f"linear_attn.{key}"]
     view = F.nn.gated_delta_net_state_slice(state, layer_id, name=f"{prefix}_state_view")
     if "linear_attn.in_proj_qkvz.weight" in weights:
         qkvz = linear(value, w("in_proj_qkvz.weight"), name=f"{prefix}_qkvz")
@@ -187,7 +195,8 @@ def linear_attention(value, state, layer_id, weights, config, *, prefix, value_h
 
 def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, weights, config, *, prefix,
                    cache_dtype=DType.BFLOAT16):
-    w = lambda key: weights[f"self_attn.{key}"]
+    def w(key):
+        return weights[f"self_attn.{key}"]
     d = config.head_dim
     if "self_attn.gate_proj.weight" not in weights:
         qg = F.tensors.reshape(linear(value, w("q_proj.weight"), name=f"{prefix}_qg"),
@@ -236,7 +245,8 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
 
 
 def ple(streams, embedding, history, weights, config, *, prefix):
-    w = lambda key: weights[f"ple.{key}.weight"]
+    def w(key):
+        return weights[f"ple.{key}.weight"]
     key = grouped_norm(linear(embedding, w("key_proj")), w("norm_key"), config, name=f"{prefix}_key")
     query = grouped_norm(streams, w("norm_query"), config, name=f"{prefix}_query")
     value = linear(embedding, w("value_proj"), name=f"{prefix}_value")

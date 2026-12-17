@@ -3,8 +3,10 @@
 """Discover distributed boundary layouts and select variants by cost."""
 
 from __future__ import annotations
+
 import os
-from typing import Mapping
+from collections.abc import Mapping
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir import (
     DistributedType,
@@ -12,27 +14,48 @@ from flagmega.ir import (
     IRModule,
     Node,
 )
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.passes.auto_distributed.realization import (
     DistributedReshardRealization,
     DistributedReshardSourceKind,
     DistributedReshardUsageKind,
 )
-from flagmega.ir.graph_walk import function_nodes
 from flagmega.passes.functions.boundary_layout.verify import (
     _DISTRIBUTED_ADAPTERS as _DISTRIBUTED_ADAPTERS,
-    _FunctionLayout as _FunctionLayout,
-    _InputLayout as _InputLayout,
-    _OutputLayout as _OutputLayout,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _all_value_consumers_match as _all_value_consumers_match,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _calls_by_callee as _calls_by_callee,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _can_produce_boxing_target as _can_produce_boxing_target,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _classify_types as _classify_types,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _filter_inapplicable_layout as _filter_inapplicable_layout,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
+    _FunctionLayout as _FunctionLayout,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
+    _InputLayout as _InputLayout,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _is_materializing_collective as _is_materializing_collective,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
+    _OutputLayout as _OutputLayout,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _source_kind as _source_kind,
+)
+from flagmega.passes.functions.boundary_layout.verify import (
     _user_map as _user_map,
 )
-
 
 _IDENTITY_VARIANT_PENALTY = 1000
 

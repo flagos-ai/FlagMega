@@ -81,9 +81,10 @@ def dominates_memory_schedule(module, candidate, baseline, *, bytes_budget: int 
     fewer chip events must not hide a new remote epoch.
     """
 
+    from flagmega.ir.bufferization.synchronization_protocol import module_synchronization_protocol
+
     from .synchronization import plan_memory_synchronization
     from .synchronization_cost import entry_synchronization_delta_bounds
-    from flagmega.ir.bufferization.synchronization_protocol import module_synchronization_protocol
     protocol = module_synchronization_protocol(module)
 
     growth_allowed = max(0, int(bytes_budget))
@@ -115,7 +116,7 @@ def dominates_memory_schedule(module, candidate, baseline, *, bytes_budget: int 
         return result
 
     before, after = counts(baseline), counts(candidate)
-    deltas = {name: tuple(new - old for old, new in zip(before[name], after[name]))
+    deltas = {name: tuple(new - old for old, new in zip(before[name], after[name], strict=True))
               for name in before.keys() | after.keys()}
     bounds = entry_synchronization_delta_bounds(module, deltas)
     return all(upper <= 0 for _, upper in bounds) and any(lower < 0 for lower, _ in bounds)

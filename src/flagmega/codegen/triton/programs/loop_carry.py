@@ -1,9 +1,13 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 """Lower declared loop value transfers through ordinary scalar-buffer ABIs."""
+from flagmega.codegen.triton.kernel_call_renderers import (
+    _distributed_unique_writer_active,
+    _pointer,
+    _scalar_local_domain,
+)
+from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.errors import CodegenError
-from flagmega.codegen.triton.kernel_call_renderers import _pointer,_scalar_local_domain,_distributed_unique_writer_active
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset,emit_scalar_immediate
 
 
 def loop_copy(source,result):

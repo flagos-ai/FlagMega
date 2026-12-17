@@ -4,9 +4,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import prod
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.ir.bufferization.alias import AliasInfo, AliasKind
 from flagmega.ir.bufferization.mem_span import MemSpan
@@ -115,12 +116,17 @@ class BufferDescriptor:
             raise ValueError(
                 "Replicated-local storage requires a non-partial distributed tensor."
             )
-        if self.distributed_storage_kind is DistributedBufferStorageKind.EXCLUSIVE_LOCAL:
-            if self.distributed_type.exclusive is None or any(
-                not self.distributed_type.placement.is_physical_block_axis(axis)
-                for axis in self.distributed_type.exclusive.axes
-            ):
-                raise ValueError("Exclusive-local storage requires physical block E axes.")
+        if (
+            (self.distributed_storage_kind is DistributedBufferStorageKind.EXCLUSIVE_LOCAL)
+            and (
+                self.distributed_type.exclusive is None
+                or any(
+                    not self.distributed_type.placement.is_physical_block_axis(axis)
+                    for axis in self.distributed_type.exclusive.axes
+                )
+            )
+        ):
+            raise ValueError("Exclusive-local storage requires physical block E axes.")
         if self.distributed_backing_type is not None:
             backing = self.distributed_backing_type
             if self.distributed_storage_kind not in {

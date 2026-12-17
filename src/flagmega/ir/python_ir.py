@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import keyword
 import os
 import pprint
@@ -356,11 +357,9 @@ def _functional_node_expr(node: Node, names: Mapping[str, str]) -> str:
         keywords.update({key: node.attrs[key] for key in ("pre_ops", "post_ops") if key in node.attrs})
     return _call_expr(
         "F.with_ops" if fused else call.function,
-        positional=((call.function,) if fused else ()) + tuple(_python_value_expr(value, names) for value in call.positional),
-        keywords=[
-            (name, _python_value_expr(value, names))
-            for name, value in keywords.items()
-        ],
+        positional=((call.function,) if fused else ())
+        + tuple(_python_value_expr(value, names) for value in call.positional),
+        keywords=[(name, _python_value_expr(value, names)) for name, value in keywords.items()],
     )
 
 
@@ -401,7 +400,10 @@ def _python_value_expr(value: object, names: Mapping[str, str]) -> str:
 
 
 def _mapping_python_value_expr(value: Mapping[object, object], names: Mapping[str, str]) -> str:
-    items = [(repr(str(key)), _python_value_expr(item, names)) for key, item in sorted(value.items(), key=lambda item: str(item[0]))]
+    items = [
+        (repr(str(key)), _python_value_expr(item, names))
+        for key, item in sorted(value.items(), key=lambda item: str(item[0]))
+    ]
     return "{" + ", ".join(f"{key}: {item}" for key, item in items) + "}"
 
 
@@ -445,7 +447,10 @@ def _type_expr(value: IRType, *, expand_alias: bool = False) -> str:
             keywords = (("layout", _layout_expr(value.layout)),)
         return _call_expr(
             "fm.tensor_type",
-            positional=(_data_type_expr(value.dtype), _sequence_expr([_dimension_expr(item) for item in value.shape], "[", "]")),
+            positional=(
+                _data_type_expr(value.dtype),
+                _sequence_expr([_dimension_expr(item) for item in value.shape], "[", "]"),
+            ),
             keywords=keywords,
         )
     if isinstance(value, TupleType):
@@ -592,7 +597,9 @@ def _sbp_expr(value: SBP) -> str:
     if isinstance(value, SBPBroadCast):
         return "fm.SBP.broadcast()"
     if isinstance(value, SBPExclusive):
-        owner = "None" if value.owner_coordinates is None else _tuple_expr([repr(item) for item in value.owner_coordinates])
+        owner = (
+            "None" if value.owner_coordinates is None else _tuple_expr([repr(item) for item in value.owner_coordinates])
+        )
         return _call_expr(
             "fm.SBP.exclusive",
             positional=(_tuple_expr([repr(item) for item in value.axes]), owner),
@@ -1057,10 +1064,8 @@ def _atomic_write(destination: Path, source: str) -> None:
             os.fsync(stream.fileno())
         os.replace(temporary_name, destination)
     except BaseException:
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(temporary_name)
-        except FileNotFoundError:
-            pass
         raise
 
 

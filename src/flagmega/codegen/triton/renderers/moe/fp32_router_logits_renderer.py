@@ -34,13 +34,13 @@ def _bind_group(values, specs):
 
 
 def fp32_router_logits_call(raw):
-    from flagmega.codegen.triton.candidates.moe.fp32_router_logits import SM120_IMPLEMENTATION as implementation
+    from flagmega.codegen.triton.candidates.moe.fp32_router_logits import SM120_IMPLEMENTATION
 
     parameters, facts = raw["parameters"], raw["facts"]
-    if (raw["semantic_op"] != Fp32RouterLogits.op_name or raw["variant"] != implementation.variant
+    if (raw["semantic_op"] != Fp32RouterLogits.op_name or raw["variant"] != SM120_IMPLEMENTATION.variant
             or raw["execution_kind"] != "local_shard"
             or any(type(parameters.get(key)) is not type(expected) or parameters[key] != expected
-                   for key, expected in implementation.parameters.items())
+                   for key, expected in SM120_IMPLEMENTATION.parameters.items())
             or facts.get("internal_grid_barriers", 0) or "grid_sync" in facts.get("requires", ())
             or raw.get("workspaces") or raw.get("shared_workspaces")):
         raise CodegenError("FP32 router logits require the ordered SM120 row candidate.")

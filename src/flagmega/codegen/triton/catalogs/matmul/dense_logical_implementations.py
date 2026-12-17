@@ -4,10 +4,12 @@
 
 from flagmega.codegen.triton.catalogs.specification import _implementation
 from flagmega.ir import tensor_type
-from flagmega.ir.tir import TIRAuxiliaryConsumerContract
-from flagmega.ir.tir import TIRSharedWorkspaceDescriptor
-from flagmega.ir.tir import TIRTransferPipelineChannel
-from flagmega.ir.tir import TIRTransferPipelineContract
+from flagmega.ir.tir import (
+    TIRAuxiliaryConsumerContract,
+    TIRSharedWorkspaceDescriptor,
+    TIRTransferPipelineChannel,
+    TIRTransferPipelineContract,
+)
 
 
 def dense_logical_implementations():

@@ -4,14 +4,21 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DType, DistributedType, Effect, IRType, Node, RefType, TensorType, effect
 from flagmega.ir.distributed_type import SBPBroadCast
-from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.memory_effect import MemoryEffect
+from flagmega.ir.model import DistributedType, DType, Effect, IRType, Node, RefType, TensorType, effect
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    ParameterKind,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+)
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 

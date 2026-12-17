@@ -9,7 +9,13 @@ from math import isfinite
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
 from flagmega.ir.model import DType, TupleType, tensor_type
-from flagmega.ir.ops.core import OpDefinition, attribute_parameter, input_parameter, op_definition, variadic_input_parameter
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.type_pattern import has_rank, is_tensor
 
 
@@ -45,7 +51,9 @@ class PleShortConv(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        value_type, history_type, weight_type = (param.type_of(inputs) for param in (cls.value, cls.history, cls.weight))
+        value_type, history_type, weight_type = (
+            param.type_of(inputs) for param in (cls.value, cls.history, cls.weight)
+        )
         types = (value_type, history_type, weight_type, *cls.residuals.type_of(inputs))
         if placement_of(*types) is not None and not all(all_broadcast(item) for item in types):
             raise IRSchemaError("PLE convolution requires replicated inputs.")

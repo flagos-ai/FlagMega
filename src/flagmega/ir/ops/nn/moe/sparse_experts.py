@@ -115,16 +115,36 @@ class SparseExperts(OpDefinition):
                 "weight_block_k": attrs["weight_block_k"],
                 "activation_quantization": attrs.get("activation_quantization", "dynamic_fp8"),
                 "reduction_order": attrs.get("reduction_order", "relaxed"),
-            })
-        down_node = Node(f"{name}.down", SparseExpertsDown.op_name, tuple(value.id for value in down.inputs), down.result_type,
-                         down.effect, down.attrs, metadata or {})
+            },
+        )
+        down_node = Node(
+            f"{name}.down",
+            SparseExpertsDown.op_name,
+            tuple(value.id for value in down.inputs),
+            down.result_type,
+            down.effect,
+            down.attrs,
+            metadata or {},
+        )
         combine_inputs = (down_node, operands["router_expert_weights"])
-        combine = SparseExpertsCombine.prepare(combine_inputs, {
-            "output_dtype": tensor_of(cls.q.type_of(inputs)).dtype if attrs["output_dtype"] is None else attrs["output_dtype"],
-            "round_weighted_output": attrs["round_weighted_output"],
-        })
-        combine_node = Node(name, SparseExpertsCombine.op_name, tuple(n.id for n in combine_inputs),
-                            combine.result_type, combine.effect, combine.attrs, metadata or {})
+        combine = SparseExpertsCombine.prepare(
+            combine_inputs,
+            {
+                "output_dtype": tensor_of(cls.q.type_of(inputs)).dtype
+                if attrs["output_dtype"] is None
+                else attrs["output_dtype"],
+                "round_weighted_output": attrs["round_weighted_output"],
+            },
+        )
+        combine_node = Node(
+            name,
+            SparseExpertsCombine.op_name,
+            tuple(n.id for n in combine_inputs),
+            combine.result_type,
+            combine.effect,
+            combine.attrs,
+            metadata or {},
+        )
         return dispatch_node, gate_node, down_node, combine_node
 
     @classmethod
@@ -141,9 +161,13 @@ class SparseExperts(OpDefinition):
         calls = cls.stage_calls(inputs, attrs)
         nodes = {value.id: value for value in (*inputs, *calls)}
         factors = tuple(
-            definition.cost_factors(tuple(nodes[name]
-                                          for name in call.inputs), call.attrs, call.type)
-            for definition, call in zip((SparseExpertsDispatch, SparseExpertsGateUp, SparseExpertsDown, SparseExpertsCombine), calls))
+            definition.cost_factors(tuple(nodes[name] for name in call.inputs), call.attrs, call.type)
+            for definition, call in zip(
+                (SparseExpertsDispatch, SparseExpertsGateUp, SparseExpertsDown, SparseExpertsCombine),
+                calls,
+                strict=True,
+            )
+        )
         if any(value is None for value in factors):
             return None
         return OpCostFactors(

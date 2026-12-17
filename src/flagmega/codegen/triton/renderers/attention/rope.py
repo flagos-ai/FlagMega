@@ -3,10 +3,15 @@
 """Rope."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_global_scalar_offset,
     emit_local_scalar_offset,
+)
+from flagmega.codegen.triton.renderers.attention.dsa import (
+    _head_window_pointer as _head_window_pointer,
 )
 from flagmega.codegen.triton.renderers.common import (
     _access_in_result_domain,
@@ -24,9 +29,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _tensor_output_writer_active,
 )
 from flagmega.errors import CodegenError
-from flagmega.codegen.triton.renderers.attention.dsa import (
-    _head_window_pointer as _head_window_pointer,
-)
 
 
 def _rotary_embedding_call(raw) -> dict[str, object]:
@@ -212,15 +214,30 @@ def _rms_norm_rope_call(raw) -> dict[str, object]:
     cos_shape = _static_shape(cos["abi"], "logical_shape")
     sin_shape = _static_shape(sin["abi"], "logical_shape")
     return {
-        "value": value_pointer, "weight": _pointer(weight), "cos": _pointer(cos), "sin": _pointer(sin),
-        "bias": _pointer(bias) if bias else None, "result": _pointer(result),
-        "whole_head_cta": True, "num_heads": shape[-2], "head_dim": dim, "padded_head_dim": 1 << (dim - 1).bit_length(),
-        "task_partition": {"tasks_per_owner": tasks, "owner_extent": shape[-2] * dim,
-                           "task_extent": dim, "disjoint_writes": True},
-        "rotary_dim": attrs.get("rotary_dim") or dim, "tasks": tasks,
-        "rope_type": rope_type, "result_type": _triton_dtype(result["abi"]["scalar_dtype"]),
-        "slice_rotary": (attrs.get("rotary_dim") or dim) // 2 == _next_power_of_two((attrs.get("rotary_dim") or dim) // 2),
-        "value_strides": value_strides, "weight_stride": _contiguous_vector_strides(weight)[-1],
+        "value": value_pointer,
+        "weight": _pointer(weight),
+        "cos": _pointer(cos),
+        "sin": _pointer(sin),
+        "bias": _pointer(bias) if bias else None,
+        "result": _pointer(result),
+        "whole_head_cta": True,
+        "num_heads": shape[-2],
+        "head_dim": dim,
+        "padded_head_dim": 1 << (dim - 1).bit_length(),
+        "task_partition": {
+            "tasks_per_owner": tasks,
+            "owner_extent": shape[-2] * dim,
+            "task_extent": dim,
+            "disjoint_writes": True,
+        },
+        "rotary_dim": attrs.get("rotary_dim") or dim,
+        "tasks": tasks,
+        "rope_type": rope_type,
+        "result_type": _triton_dtype(result["abi"]["scalar_dtype"]),
+        "slice_rotary": (attrs.get("rotary_dim") or dim) // 2
+        == _next_power_of_two((attrs.get("rotary_dim") or dim) // 2),
+        "value_strides": value_strides,
+        "weight_stride": _contiguous_vector_strides(weight)[-1],
         "cos_head_stride": _contiguous_vector_strides(cos)[-2] if cos_shape[-2] > 1 else 0,
         "sin_head_stride": _contiguous_vector_strides(sin)[-2] if sin_shape[-2] > 1 else 0,
         "cos_dim_stride": _contiguous_vector_strides(cos)[-1], "sin_dim_stride": _contiguous_vector_strides(sin)[-1],

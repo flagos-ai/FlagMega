@@ -8,7 +8,7 @@ import torch
 
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
-from flagmega.passes.functions import form_add_norm_stats
+from flagmega.passes.functions.add_norm_stats import form_add_norm_stats
 from flagmega.passes.graph.norm.norm_stats import lower_add_norm_stats
 
 

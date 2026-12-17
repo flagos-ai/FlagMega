@@ -7,7 +7,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-
 _NODE_TYPES: dict[str, type[TIRNode]] = {}
 
 

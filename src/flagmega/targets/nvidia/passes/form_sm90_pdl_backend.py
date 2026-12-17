@@ -159,43 +159,48 @@ def form_sm90_pdl_backend(module: IRModule, *, force: bool = False) -> IRModule:
                 replacements[node.id] = (_fused("nn.rms_dense_matmul_glu", node, (*rms, gate, up), attrs),)
                 removed.add(normalized.id)
         elif node.op == "nn.greedy_sample":
-            logits = nodes[node.inputs[0]]
-            if logits.id in replacements or not _shape(logits, DType.FLOAT32):
-                continue
-            projection = logits
-            if logits.op == "tensors.cast":
-                projection = nodes[logits.inputs[0]]
-                if (module.metadata.get("floating_point_contract") == "strict"
-                        or logits.attrs.get("rounding_contract") == "preserve"
-                        or projection.attrs.get("output_data_type") is not None
-                        or not removable(projection) or not _shape(projection)):
-                    continue
-            if not _row_matmul(projection):
-                continue
-            normalized, weight = (nodes[operand] for operand in projection.inputs)
-            match = _rms_inputs(normalized, nodes)
-            if not match or not removable(normalized):
-                continue
-            rms, attrs = match
-            if not {rms[1].id, weight.id} <= immutable or not _decode_projection(rms[0], weight):
-                continue
-            fused_id = f"{projection.id}_argmax"
-            while fused_id in reserved:
-                fused_id += "_"
-            reserved.add(fused_id)
-            fused = _fused("nn.rms_lm_head_argmax", projection, (*rms, weight), attrs, node_id=fused_id)
-            replacements[logits.id] = (
-                fused, make_node("builtin.get_item", logits.id, (fused,), {"index": 0}, logits.metadata),
-            )
-            replacements[node.id] = (make_node("builtin.get_item", node.id, (fused,), {"index": 1}, node.metadata),)
-            removed.add(normalized.id)
-            if projection is not logits:
-                removed.add(projection.id)
+            _match_sm90_lm_head_argmax(nodes, node, replacements, module, removable, immutable, reserved, removed)
+            continue
     if not replacements:
         return module
     return verify_module(replace(module, nodes=tuple(
         value for node in module.nodes if node.id not in removed for value in replacements.get(node.id, (node,))
     )))
+
+
+def _match_sm90_lm_head_argmax(nodes, node, replacements, module, removable, immutable, reserved, removed):
+    logits = nodes[node.inputs[0]]
+    if logits.id in replacements or not _shape(logits, DType.FLOAT32):
+        return
+    projection = logits
+    if logits.op == "tensors.cast":
+        projection = nodes[logits.inputs[0]]
+        if (module.metadata.get("floating_point_contract") == "strict"
+                or logits.attrs.get("rounding_contract") == "preserve"
+                or projection.attrs.get("output_data_type") is not None
+                or not removable(projection) or not _shape(projection)):
+            return
+    if not _row_matmul(projection):
+        return
+    normalized, weight = (nodes[operand] for operand in projection.inputs)
+    match = _rms_inputs(normalized, nodes)
+    if not match or not removable(normalized):
+        return
+    rms, attrs = match
+    if not {rms[1].id, weight.id} <= immutable or not _decode_projection(rms[0], weight):
+        return
+    fused_id = f"{projection.id}_argmax"
+    while fused_id in reserved:
+        fused_id += "_"
+    reserved.add(fused_id)
+    fused = _fused("nn.rms_lm_head_argmax", projection, (*rms, weight), attrs, node_id=fused_id)
+    replacements[logits.id] = (
+        fused, make_node("builtin.get_item", logits.id, (fused,), {"index": 0}, logits.metadata),
+    )
+    replacements[node.id] = (make_node("builtin.get_item", node.id, (fused,), {"index": 1}, node.metadata),)
+    removed.add(normalized.id)
+    if projection is not logits:
+        removed.add(projection.id)
 
 
 __all__ = ["form_sm90_pdl_backend"]

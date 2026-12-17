@@ -4,18 +4,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
 
-from flagmega.io.artifact_paths import (
-    _validate_relative_path, resolve_artifact_path as resolve_artifact_path,
-)
 from flagmega.errors import ArtifactError
+from flagmega.io.artifact_paths import (
+    _validate_relative_path,
+)
+from flagmega.io.artifact_paths import (
+    resolve_artifact_path as resolve_artifact_path,
+)
 from flagmega.io.file_integrity import hash_file as hash_file
 from flagmega.io.file_integrity import write_json_atomic as _write_json_atomic
 from flagmega.ir import IRModule
-
 
 ARTIFACT_SCHEMA = "flagmega.artifact/v2"
 

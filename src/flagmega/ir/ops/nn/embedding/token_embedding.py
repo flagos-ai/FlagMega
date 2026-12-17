@@ -4,29 +4,30 @@
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from math import prod
 
-from flagmega.ir.ops.core import get_evaluation_helper
-from flagmega.ir.ops.core import OpCostFactors, _local_cost_type
 from flagmega.errors import IRSchemaError
+from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPBroadCast, SBPPartial
 from flagmega.ir.model import DistributedType, IRType, Node, TensorType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
+    OpCostFactors,
     OpDefinition,
+    _local_cost_type,
     attribute_parameter,
+    get_evaluation_helper,
     input_parameter,
     op_definition,
     tensor_elements,
     tensor_nbytes,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_tensor
-from flagmega.ir.types import DType, VectorType
-from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.ops.math._block_scaled import normalize_output_lanes
 from flagmega.ir.ops.math._quantized import matrix_width
+from flagmega.ir.type_pattern import has_dtype, has_rank, is_tensor
+from flagmega.ir.types import DType, VectorType
 
 
 @op_definition("nn.embedding", namespace="nn", functional_name="embedding", display_name="NN.Embedding")
@@ -81,7 +82,9 @@ class Embedding(OpDefinition):
             output_dtype = DType(attrs["output_data_type"])
         lanes = tuple(attrs.get("output_lanes", ()))
         if lanes and attrs.get("weight_encoding") is None:
-            raise IRSchemaError("Embedding output_lanes requires native decoded weights; scalar tables use table packing.")
+            raise IRSchemaError(
+                "Embedding output_lanes requires native decoded weights; scalar tables use table packing."
+            )
         hidden = try_div_exactly(matrix_width(weight, attrs.get("weight_encoding")), prod(lanes))
         if hidden is None:
             raise IRSchemaError("Embedding hidden features must be divisible by output_lanes.")

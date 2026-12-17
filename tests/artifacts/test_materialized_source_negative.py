@@ -201,13 +201,14 @@ def _verify_cli(artifact, *, error=None):
 
 
 @pytest.mark.requires_reflink
-@pytest.mark.parametrize("field", ["files", "writer_functions"])
-def test_legacy_v1_numerical_contract_rejects_tampered_file_hash(example, tmp_path, monkeypatch, field):
+@pytest.mark.parametrize("field", [None, "files", "writer_functions"])
+def test_legacy_v1_numerical_contract_is_rejected_even_with_original_hashes(example, tmp_path, monkeypatch, field):
     from tests.test_architecture_boundaries import _PRE_RELOCATION_NUMERICAL_CONTRACT
 
     recorded = copy.deepcopy(_PRE_RELOCATION_NUMERICAL_CONTRACT)
-    name, sha256 = next(iter(recorded[field].items()))
-    recorded[field][name] = ("0" if sha256[0] != "0" else "1") + sha256[1:]
+    if field is not None:
+        name, sha256 = next(iter(recorded[field].items()))
+        recorded[field][name] = ("0" if sha256[0] != "0" else "1") + sha256[1:]
     artifact = tmp_path / "tampered-contract"
     _write_with_recorded_contract(example, artifact, recorded, monkeypatch)
     _verify_cli(artifact, error="numerical implementation contract changed")
@@ -228,4 +229,4 @@ def test_legacy_v1_numerical_contract_rejects_uint8_recipe(tmp_path, monkeypatch
 
     legacy_artifact = tmp_path / "uint8-v1"
     _write_with_recorded_contract(example, legacy_artifact, _PRE_RELOCATION_NUMERICAL_CONTRACT, monkeypatch)
-    _verify_cli(legacy_artifact, error="legacy v1 numerical contract does not cover uint8 materialization")
+    _verify_cli(legacy_artifact, error="numerical implementation contract changed")

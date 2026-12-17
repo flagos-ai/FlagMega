@@ -161,7 +161,7 @@ def test_host_descriptor_cannot_shadow_a_runtime_handle(tmp_path):
     from dataclasses import replace
 
     from flagmega.codegen.triton import render_triton_package
-    from flagmega.codegen.triton.package_plan import plain_package_value
+    from flagmega.abi.package_plan import plain_package_value
     from flagmega.errors import CodegenError
 
     from tests.codegen.triton.kernels.norm_apply.test_cross_chip_stats_runtime import (

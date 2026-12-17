@@ -13,7 +13,7 @@ that no longer appears in the entry signature.
 
 from __future__ import annotations
 
-from typing import Iterable, Mapping
+from collections.abc import Iterable, Mapping
 
 from flagmega.errors import IRVerificationError
 

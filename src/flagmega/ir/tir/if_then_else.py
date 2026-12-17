@@ -4,9 +4,9 @@
 from dataclasses import dataclass
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.types import DType
 from flagmega.ir.tir.base import TIRStmt, TIRValue, tir_node
 from flagmega.ir.tir.sequential import Sequential
+from flagmega.ir.types import DType
 
 
 @tir_node("if_then_else")

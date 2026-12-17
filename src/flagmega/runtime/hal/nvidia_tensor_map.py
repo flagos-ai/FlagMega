@@ -5,11 +5,10 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Sequence
 from functools import lru_cache
-from typing import Sequence
 
 from flagmega.errors import RuntimeContractError
-
 
 _TENSOR_MAP_BYTES = 128
 _L2_PROMOTION_128B = 2

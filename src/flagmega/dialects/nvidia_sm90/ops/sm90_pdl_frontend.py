@@ -8,13 +8,18 @@ from math import isfinite
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, DistributedType, Node, NoneType, PURE, TupleType, effect, logical_type, tensor_type
+from flagmega.ir.model import PURE, DistributedType, DType, Node, NoneType, TupleType, effect, logical_type, tensor_type
 from flagmega.ir.ops.core import (
-    OpCost, OpCostFactors, OpDefinition, ParameterKind, attribute_parameter, input_parameter, op_definition,
+    OpCost,
+    OpCostFactors,
+    OpDefinition,
+    ParameterKind,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_none, is_ref, is_tensor
-
 from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.type_pattern import has_dtype, has_rank, is_none, is_ref, is_tensor
 
 
 def _shape(value, dtype):
@@ -74,14 +79,16 @@ class RmsQkvProj(OpDefinition):
 
     @classmethod
     def verify_parameter_types(cls, inputs):
-        for parameter, node in zip(cls.input_parameters, inputs):
+        count = min(len(cls.input_parameters), len(inputs))
+        for parameter, node in zip(cls.input_parameters[:count], inputs[:count], strict=True):
             parameter.require_type(node.type)
 
     @classmethod
     def python_call(cls, node):
         call = super().python_call(node)
+        count = min(len(cls.input_parameters), len(call.positional))
         keywords = {parameter.name: operand for parameter, operand in zip(
-            cls.input_parameters[5:], call.positional[5:])}
+            cls.input_parameters[5:count], call.positional[5:count], strict=True)}
         return replace(call, positional=call.positional[:5], keywords={**call.keywords, **keywords})
 
     @classmethod

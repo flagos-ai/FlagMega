@@ -3,6 +3,7 @@
 """Analyze buffer uses, result lifetimes, and storage demands."""
 
 from __future__ import annotations
+
 from flagmega.errors import IRVerificationError
 from flagmega.ir.bufferization import (
     BufferDescriptor,
@@ -474,7 +475,7 @@ def _canonical_global_values(module: IRModule) -> frozenset[str]:
                 # A For's first three operands are its bounds and its body's
                 # first formal is the loop-supplied induction value.
                 if node.op == "control.for":
-                    pairs = zip(callee.parameters[1:], node.inputs[3:])
+                    pairs = zip(callee.parameters[1:], node.inputs[3:], strict=True)
                 else:
                     pairs = zip(callee.parameters, node.inputs, strict=False)
                 for formal, actual in pairs:

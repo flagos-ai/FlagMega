@@ -5,8 +5,6 @@
 from __future__ import annotations
 
 
-
-
 def evaluate_silu(cls, node, arguments, context):
     value = cls.value.read(arguments)
     if value.is_cuda and context.torch.version.hip is None and node.attrs.get("math_mode") == "accurate":

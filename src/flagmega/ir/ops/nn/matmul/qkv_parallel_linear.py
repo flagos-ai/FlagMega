@@ -8,9 +8,8 @@ from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import all_broadcast, tensor_of
-from flagmega.ir.model import DType, DistributedType, IRType, Node, NoneType, SBP, TensorType, TupleType, tensor_type
+from flagmega.ir.model import SBP, DistributedType, DType, IRType, Node, NoneType, TensorType, TupleType, tensor_type
 from flagmega.ir.ops._compute_profile import normalize_compute_profile
-from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.core import (
     OpCost,
     OpDefinition,
@@ -18,9 +17,9 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
+from flagmega.ir.ops.math._quantized import matrix_width
 from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
-
+from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 
@@ -81,7 +80,11 @@ class QKVParallelLinear(OpDefinition):
     @classmethod
     def ir_attrs(cls, attrs: Mapping[str, object]) -> Mapping[str, object]:
         return {
-            **{key: value for key, value in attrs.items() if key.endswith("weight_encoding") or key == "native_compute_profile"},
+            **{
+                key: value
+                for key, value in attrs.items()
+                if key.endswith("weight_encoding") or key == "native_compute_profile"
+            },
             "num_heads": attrs["num_heads"],
             "num_kv_heads": attrs["num_kv_heads"],
             "output_data_type": DType(attrs["output_data_type"]).value,
@@ -124,7 +127,7 @@ class QKVParallelLinear(OpDefinition):
         for name, bias_parameter, output in zip(
             ("q", "k", "v"),
             (cls.q_bias, cls.k_bias, cls.v_bias),
-            outputs,
+            outputs, strict=True,
         ):
             bias = bias_parameter.type_of(inputs)
             if isinstance(bias, NoneType):
@@ -141,7 +144,7 @@ class QKVParallelLinear(OpDefinition):
             raise IRSchemaError("Native QKVParallelLinear requires scalar F32 input/output.")
         if value.shape[0].value not in range(1, 9):
             raise IRSchemaError("Native QKVParallelLinear requires one to eight fixed token rows.")
-        for role, weight in zip(("q", "k", "v"), weights):
+        for role, weight in zip(("q", "k", "v"), weights, strict=True):
             if matrix_width(weight, attrs[f"{role}_weight_encoding"]) != value.shape[1]:
                 raise IRSchemaError("Native QKVParallelLinear byte rows must match logical input K.")
         if any(not isinstance(parameter.type_of(inputs), NoneType) for parameter in cls.input_parameters[4:]):
@@ -149,15 +152,26 @@ class QKVParallelLinear(OpDefinition):
         outputs = tuple(tensor_type(DType.FLOAT32, (value.shape[0], weight.shape[0])) for weight in weights)
         heads, kv_heads = int(attrs["num_heads"]), int(attrs["num_kv_heads"])
         _check_heads(outputs, heads, kv_heads)
-        if (heads % kv_heads or any(not output.shape[-1].is_fixed for output in outputs)
-                or len({output.shape[-1].fixed_value // count for output, count in zip(outputs, (heads, kv_heads, kv_heads))}) != 1):
+        if (
+            heads % kv_heads
+            or any(not output.shape[-1].is_fixed for output in outputs)
+            or len(
+                {
+                    output.shape[-1].fixed_value // count
+                    for output, count in zip(outputs, (heads, kv_heads, kv_heads), strict=True)
+                }
+            )
+            != 1
+        ):
             raise IRSchemaError("Native QKVParallelLinear requires equal head dimensions and grouped query heads.")
         input_types = tuple(parameter.type_of(inputs) for parameter in cls.input_parameters[:4])
         if any(isinstance(item, DistributedType) for item in input_types):
             if (not all(isinstance(item, DistributedType) and all_broadcast(item) for item in input_types)
                     or len({item.placement for item in input_types}) != 1):
                 raise IRSchemaError("Native QKVParallelLinear requires a common complete broadcast placement.")
-            outputs = tuple(DistributedType(output, (SBP.broadcast(),) * 2, input_types[0].placement) for output in outputs)
+            outputs = tuple(
+                DistributedType(output, (SBP.broadcast(),) * 2, input_types[0].placement) for output in outputs
+            )
         return TupleType(outputs)
 
     @classmethod

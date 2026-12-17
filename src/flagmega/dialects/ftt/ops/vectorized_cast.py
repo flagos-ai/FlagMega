@@ -4,14 +4,13 @@
 
 from __future__ import annotations
 
-from flagmega.ir.tensor_geometry import cast_vector_axes as cast_vector_axes
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import SBPSplit, scale_split_units
 from flagmega.ir.model import DistributedType, IRType, Node, tensor_type
-from flagmega.ir.dim_expr import try_div_exactly
 from flagmega.ir.ops.core import (
     CostKind,
     OpCost,
@@ -22,9 +21,10 @@ from flagmega.ir.ops.core import (
     tensor_elements,
     tensor_nbytes,
 )
+from flagmega.ir.ops.tensors.cast import rounding_attrs
 from flagmega.ir.ops.tensors.pack import axis_lane_products, pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.ops.tensors.cast import rounding_attrs
+from flagmega.ir.tensor_geometry import cast_vector_axes as cast_vector_axes
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType, data_type, data_type_from_data
 

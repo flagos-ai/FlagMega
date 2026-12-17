@@ -10,10 +10,11 @@ evaluation, value memo access and dynamic-dimension bindings.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Callable, Iterator, Mapping, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from flagmega.errors import EvaluationError
 from flagmega.ir import IRModule, IRType, Node

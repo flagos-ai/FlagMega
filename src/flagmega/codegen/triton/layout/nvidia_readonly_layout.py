@@ -6,17 +6,30 @@ The canonical BufferPlan remains the artifact ABI.  A separate immutable view
 describes the runtime pool after the common reversible byte permutation.
 """
 
-from collections.abc import Mapping
-from dataclasses import dataclass
 import hashlib
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import pairwise
 from math import prod
 from types import MappingProxyType
 
 from flagmega.abi.readonly_layout import (
-    TRITON_READONLY_LAYOUT_SCHEMA as SCHEMA, digest as digest,
-    validate_layout_data as validate_layout_data, validate_layout_section as validate_layout_section,
-    READONLY_DEVICE_LAYOUT_SCHEMA, readonly_roots, owner_major_weight_records,
+    READONLY_DEVICE_LAYOUT_SCHEMA,
+    owner_major_weight_records,
+    readonly_roots,
+)
+from flagmega.abi.readonly_layout import (
+    TRITON_READONLY_LAYOUT_SCHEMA as SCHEMA,
+)
+from flagmega.abi.readonly_layout import (
+    digest as digest,
+)
+from flagmega.abi.readonly_layout import (
+    validate_layout_data as validate_layout_data,
+)
+from flagmega.abi.readonly_layout import (
+    validate_layout_section as validate_layout_section,
 )
 from flagmega.codegen.readonly_layout_policy import ReadonlyLayoutPolicy
 from flagmega.codegen.triton.templates import module_template_target
@@ -92,6 +105,28 @@ def plan_readonly_layout(module, calls, policy):
     plan = verify_buffer_plan(module)
     records, views, selected = {}, {}, set()
     calls = tuple(calls)
+    _collect_readonly_device_views(calls, policy, plan, views, selected, records)
+    if not records:
+        raise CodegenError("Readonly policy selected no closed GLU weights.")
+    ordered = tuple(records[k] for k in sorted(records))
+    if any(a["offset"] + a["nbytes"] > b["offset"] for a, b in pairwise(ordered)):
+        raise CodegenError("Readonly device layout ranges overlap.")
+
+    def intersects(buffer):
+        span = buffer.physical_access_span
+        return any(span.offset < r["offset"] + r["nbytes"]
+                   and r["offset"] < span.offset + span.nbytes for r in ordered)
+
+    _verify_readonly_device_view_uses(calls, plan, intersects, selected)
+    device_layout = {"schema": READONLY_DEVICE_LAYOUT_SCHEMA, "buffers": list(ordered)}
+    data = {"schema": SCHEMA, "policy": policy.to_data(), "module_semantic_hash": module.semantic_hash,
+            "device_layout": device_layout,
+            "bindings": [views[k].to_data() for k in sorted(views)]}
+    data["plan_sha256"] = digest(data)
+    return ReadonlyDevicePlan(MappingProxyType(views), MappingProxyType(data))
+
+
+def _collect_readonly_device_views(calls, policy, plan, views, selected, records):
     for index, call in enumerate(calls):
         if call.get("family") not in policy.families:
             continue
@@ -127,17 +162,9 @@ def plan_readonly_layout(module, calls, policy):
                 previous = records.setdefault(record["offset"], record)
                 if previous != record:
                     raise CodegenError("Readonly roots overlap with conflicting layout identities.")
-    if not records:
-        raise CodegenError("Readonly policy selected no closed GLU weights.")
-    ordered = tuple(records[k] for k in sorted(records))
-    if any(a["offset"] + a["nbytes"] > b["offset"] for a, b in zip(ordered, ordered[1:])):
-        raise CodegenError("Readonly device layout ranges overlap.")
 
-    def intersects(buffer):
-        span = buffer.physical_access_span
-        return any(span.offset < r["offset"] + r["nbytes"]
-                   and r["offset"] < span.offset + span.nbytes for r in ordered)
 
+def _verify_readonly_device_view_uses(calls, plan, intersects, selected):
     for index, call in enumerate(calls):
         for argument in call.get("inputs", ()):
             for binding in argument.get("buffers", ()):
@@ -151,12 +178,6 @@ def plan_readonly_layout(module, calls, policy):
         for buffer_id in output_buffers:
             if any(intersects(root) for root in readonly_roots(plan, plan.buffer_map[buffer_id])):
                 raise CodegenError("A readonly device-layout root escapes as a program output.")
-    device_layout = {"schema": READONLY_DEVICE_LAYOUT_SCHEMA, "buffers": list(ordered)}
-    data = {"schema": SCHEMA, "policy": policy.to_data(), "module_semantic_hash": module.semantic_hash,
-            "device_layout": device_layout,
-            "bindings": [views[k].to_data() for k in sorted(views)]}
-    data["plan_sha256"] = digest(data)
-    return ReadonlyDevicePlan(MappingProxyType(views), MappingProxyType(data))
 
 
 def finish_layout_data(plan, descriptor_specs):

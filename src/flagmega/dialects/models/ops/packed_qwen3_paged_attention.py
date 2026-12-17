@@ -4,8 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.ir.paged_attention_layout import unpack_split_k_qkv_weight as unpack_split_k_qkv_weight
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.memory_effect import MemoryEffect
@@ -18,10 +17,11 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
-from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 from flagmega.ir.ops.tensors._k_major import (
     parse_qkv_split_k_layout,
 )
+from flagmega.ir.paged_attention_layout import unpack_split_k_qkv_weight as unpack_split_k_qkv_weight
+from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 
 @op_definition(

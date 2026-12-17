@@ -11,17 +11,9 @@ from flagmega.importer.checkpoint import (
     TensorInfo,
     checkpoint_from_path,
 )
-from flagmega.importer.source import (
-    ImportSourceLocation,
-    SOURCE_LOCATION_SCHEMA,
-    attach_import_source_locations,
-    source_location_of,
-)
-from flagmega.importer.model import apply_numerical_profile, import_model, import_model_layer, importer_registry
-from flagmega.importer.qwen3_5_mtp import Qwen35MTPImporter, import_qwen35_mtp
 from flagmega.importer.dflash import DFlashImporter, import_dflash
-from flagmega.importer.numerics import VLLM_INDUCTOR_LEVEL3, VLLM_AE10_INDUCTOR_LEVEL3
-from flagmega.importer.registry import ModelImporterRegistry, ModelImporterSpec
+from flagmega.importer.model import apply_numerical_profile, import_model, import_model_layer, importer_registry
+from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3, VLLM_INDUCTOR_LEVEL3
 from flagmega.importer.qwen3 import (
     Qwen3LayerConfig,
     Qwen3LayerImporter,
@@ -32,6 +24,14 @@ from flagmega.importer.qwen3 import (
 from flagmega.importer.qwen3_5 import Qwen35Layer0Importer, Qwen35LayerConfig, import_qwen3_8_layer0
 from flagmega.importer.qwen3_5_dense import supports_sm120_ordinary_decode as supports_sm120_ordinary_decode
 from flagmega.importer.qwen3_5_moe import Qwen35MoeConfig, Qwen35MoeImporter
+from flagmega.importer.qwen3_5_mtp import Qwen35MTPImporter, import_qwen35_mtp
+from flagmega.importer.registry import ModelImporterRegistry, ModelImporterSpec
+from flagmega.importer.source import (
+    SOURCE_LOCATION_SCHEMA,
+    ImportSourceLocation,
+    attach_import_source_locations,
+    source_location_of,
+)
 
 __all__ = [
     "Checkpoint",

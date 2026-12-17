@@ -5,15 +5,17 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
+from flagmega.contracts.target import ModuleProfile
 from flagmega.contracts.tir_backend import default_tir_backend
-from flagmega.errors import CodegenError as CodegenError, IRSchemaError
+from flagmega.errors import CodegenError as CodegenError
+from flagmega.errors import IRSchemaError
 from flagmega.ir import Placement
+from flagmega.targets.ftt_options import FttTargetOptions
 from flagmega.targets.nvidia.machine import NvidiaSm90Machine
 from flagmega.targets.pyftt import PyFttTarget
-from flagmega.targets.ftt_options import FttTargetOptions
 
 
 @dataclass(frozen=True)
@@ -132,7 +134,7 @@ class IluvatarBiV150Capability:
         return self.to_data()
 
     @classmethod
-    def from_data(cls, data: Mapping[str, object]) -> "IluvatarBiV150Capability":
+    def from_data(cls, data: Mapping[str, object]) -> IluvatarBiV150Capability:
         if data.get("schema") != "flagmega.iluvatar-bi-v150-capability/v1":
             raise IRSchemaError(f"Unsupported BI-V150 capability schema {data.get('schema')!r}.")
         return cls(
@@ -234,7 +236,7 @@ class _IluvatarTargetConfiguration:
             target.codegen_backend = self.codegen_backend
         return target
 
-    def for_module(self, module):
+    def for_profile(self, profile: ModuleProfile):
         if self._explicit_config or self._explicit_implementation_model:
             return self
         config = IluvatarTargetConfig.from_env_or_defaults()
@@ -250,10 +252,13 @@ class IluvatarBiV150Target(_IluvatarTargetConfiguration, PyFttTarget):
     def __init__(
         self, capability: IluvatarBiV150Capability | None = None, *,
         options: FttTargetOptions | None = None,
-        config: IluvatarTargetConfig | None = None, triton_implementation_model=None, **kwargs,
+        config: IluvatarTargetConfig | None = None, triton_implementation_model=None,
+        module_profile: ModuleProfile | None = None, **kwargs,
     ):
         self._explicit_config = config is not None
         self._explicit_implementation_model = triton_implementation_model is not None
+        if module_profile is not None and config is None:
+            config = IluvatarTargetConfig.from_env_or_defaults()
         machine = IluvatarBiV150Machine(capability, config=config, implementation_model=triton_implementation_model)
         super().__init__(machine, target_name=self.name, policy_version=self.policy_version,
                          options=options or machine.default_ftt_options(),

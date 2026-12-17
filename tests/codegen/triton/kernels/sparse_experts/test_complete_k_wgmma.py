@@ -47,7 +47,7 @@ def compile_complete(graph, mesh, task_n, stages=1, warps=8):
 
 @pytest.fixture(scope="module")
 def complete_raw():
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
 
     mesh = fm.Placement((4, 8, 16), "cyx", "cbb")
     module = compile_complete(stage_graph(placement=mesh, packed=True, readonly=True, rows=2048, reduction=512), mesh,
@@ -98,7 +98,7 @@ def test_complete_k_peer_output_retains_chip_route_row_and_lanes(complete_raw, c
 @pytest.mark.parametrize("chip", [0, 3])
 def test_complete_k_internal_output_substitutes_full_owner_coordinates(chip):
     import torch
-    from flagmega.codegen.triton.abi.call_abi import describe_kernel_call_abis
+    from flagmega.abi.call_abi import describe_kernel_call_abis
     from flagmega.codegen.triton.renderers.moe.gate_up import sparse_experts_gate_up_call
 
     mesh = fm.Placement((4, 8, 16), "cyx", "cbb")

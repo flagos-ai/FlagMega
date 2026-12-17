@@ -3,9 +3,15 @@
 
 from .l2_normalization_renderer import l2_normalization_call
 from .norm import (
-    _add_norm_stats_call, _canonical_norm_stats_execution_active, _gated_norm_apply_call,
-    _gather_reduce_add_norm_apply_call, _gather_reduce_add_norm_stats_call,
-    _gather_reduce_norm_apply_call, _norm_apply_call, _norm_stats_call, _rms_norm_call,
+    _add_norm_stats_call,
+    _canonical_norm_stats_execution_active,
+    _gated_norm_apply_call,
+    _gather_reduce_add_norm_apply_call,
+    _gather_reduce_add_norm_stats_call,
+    _gather_reduce_norm_apply_call,
+    _norm_apply_call,
+    _norm_stats_call,
+    _rms_norm_call,
     _sm120_norm_q8_call,
 )
 from .vectorized_add_norm_stats_renderer import vectorized_add_norm_stats_call

@@ -7,7 +7,7 @@ from dataclasses import replace
 from itertools import product
 from math import prod
 
-from flagmega.ir import ContiguousSplit, DistributedType, ParameterKind, RefType, SBP, SBPSplit, TensorType, TupleType
+from flagmega.ir import SBP, ContiguousSplit, DistributedType, ParameterKind, RefType, SBPSplit, TensorType, TupleType
 from flagmega.ir.region import is_region
 from flagmega.passes.functions import function_nodes
 
@@ -30,7 +30,7 @@ def eligible_sharded_callees(module, placement):
         for node in function_nodes(module, function) if node.op == "builtin.call"
     }
     multi_chip = any(level in {"c", "d"} and extent > 1
-                     for level, extent in zip(placement.hierarchy_levels, placement.hierarchy))
+                     for level, extent in zip(placement.hierarchy_levels, placement.hierarchy, strict=True))
     return {
         function.name: tuple(sites)
         for function in module.functions
@@ -51,7 +51,7 @@ def _constant_argument(module, node_id, constant_ids):
 
 
 def _chip_splits(tensor, placement, split_provider):
-    for axis, (level, owners) in enumerate(zip(placement.hierarchy_levels, placement.hierarchy)):
+    for axis, (level, owners) in enumerate(zip(placement.hierarchy_levels, placement.hierarchy, strict=True)):
         if level not in {"c", "d"} or owners <= 1:
             continue
         for tensor_axis, extent in enumerate(tensor.shape):
@@ -128,7 +128,7 @@ def _bounded_layouts(choices, carry_pairs):
         values[largest] = values[largest][:-1]
     for selected in product(*values):
         signature = [None] * len(choices)
-        for group, value in zip(groups, selected):
+        for group, value in zip(groups, selected, strict=True):
             for index in group:
                 signature[index] = value
         yield tuple(signature)

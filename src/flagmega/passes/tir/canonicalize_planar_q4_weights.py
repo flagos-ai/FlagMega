@@ -6,29 +6,46 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 
 from flagmega.abi.planar_q4_layout import (
-    _parameter_arguments as _parameter_arguments,
-    _is_readonly_weight as _is_readonly_weight,
-    is_planar_q4_weight_candidate as is_planar_q4_weight_candidate,
-    planar_q4_0_weight_layout as planar_q4_0_weight_layout,
-    _storage_layout as _storage_layout,
-    _FP16_CODES as _FP16_CODES,
-    _TILED as _TILED,
     _FP16_CODE_BLOCK_BYTES as _FP16_CODE_BLOCK_BYTES,
 )
-
+from flagmega.abi.planar_q4_layout import (
+    _FP16_CODES as _FP16_CODES,
+)
+from flagmega.abi.planar_q4_layout import (
+    _TILED as _TILED,
+)
+from flagmega.abi.planar_q4_layout import (
+    _is_readonly_weight as _is_readonly_weight,
+)
+from flagmega.abi.planar_q4_layout import (
+    _parameter_arguments as _parameter_arguments,
+)
+from flagmega.abi.planar_q4_layout import (
+    _storage_layout as _storage_layout,
+)
+from flagmega.abi.planar_q4_layout import (
+    is_planar_q4_weight_candidate as is_planar_q4_weight_candidate,
+)
+from flagmega.abi.planar_q4_layout import (
+    planar_q4_0_weight_layout as planar_q4_0_weight_layout,
+)
 from flagmega.errors import IRVerificationError
 from flagmega.ir import (
-    DistributedType, IRModule, Node, get_definition,
-    kernel_dispatch_of, logical_type, tensor_type,
+    DistributedType,
+    IRModule,
+    Node,
+    get_definition,
+    kernel_dispatch_of,
+    logical_type,
+    tensor_type,
 )
+from flagmega.ir.graph_walk import callee_first_functions
 from flagmega.ir.ops.math._quantized import BLOCK_BYTES
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
-from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.ops.nn.quantized.swiglu_block_scaled_matmul import SwigluBlockScaledMatMul
+from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
 from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 from flagmega.passes.constants import ConstantPhase, constant_phase, freeze_constant_islands, thaw_constant_islands
-from flagmega.ir.graph_walk import callee_first_functions
-
 
 _WEIGHT_INDEX = BlockScaledMatMul.weight.input_index
 _SHARED_WEIGHTS = {
@@ -107,23 +124,7 @@ def canonicalize_planar_q4_weights(module: IRModule) -> IRModule:
     packed_matrix = {node.id for node in module.nodes if node.metadata.get("planar_q4_0_layout") == "matrix"}
     legacy_matrix = {node.attrs["callee"] for node in module.nodes
                      if packed_matrix and node.op == "tir.call" and packed_matrix.intersection(node.inputs)}
-    for name, function in module.kernel_callable_map.items():
-        dispatch = kernel_dispatch_of(function)
-        if (dispatch is None or dispatch.microkernel is None
-                or dispatch.microkernel.parameters.get("planar_q4_0") is not True):
-            continue
-        if dispatch.semantic_op in _SHARED_WEIGHTS:
-            shared_callees.add(name)
-            indices = _SHARED_WEIGHTS[dispatch.semantic_op]
-            layout, tile = _shared_planar_layout(function, dispatch, indices, legacy_matrix, module.stage)
-            layouts[name] = layout, tile, indices
-        elif (dispatch.semantic_op == "math.block_scaled_matmul"
-              and dispatch.semantic_attrs.get("weight_encoding") == "Q4_0"):
-            parameters = dispatch.microkernel.parameters
-            projection = parameters.get("wide_schedule") == "proj"
-            layout = parameters.get("planar_q4_layout", "matrix") if projection else parameters.get("planar_q4_0_layout")
-            tile = parameters.get("planar_q4_tile_n") if projection else parameters["tile_n"]
-            layouts[name] = _storage_layout(layout), tile, (_WEIGHT_INDEX,)
+    _collect_planar_q4_kernels(module, shared_callees, legacy_matrix, layouts)
     if not layouts:
         return module
 
@@ -151,6 +152,76 @@ def canonicalize_planar_q4_weights(module: IRModule) -> IRModule:
                 calls[node.id, index] = source_id, layout, tile_n if layout in _TILED else None
     definitions = dict(module.kernel_callable_map)
     repacked_callees = {module.node_map[call_id].attrs["callee"] for call_id, _ in calls}
+    _plan_planar_q4_parameter_rewrites(layouts, definitions, shared_callees, repacked_callees)
+    if not calls:
+        return replace_kernel_callables(module, tuple(definitions.values()))
+    refreeze = constant_phase(module) == ConstantPhase.FROZEN
+    if refreeze:
+        module = thaw_constant_islands(module)
+    occupied = set(module.node_map)
+    materialized = {}
+    helpers_before = defaultdict(list)
+    parameters_after = defaultdict(list)
+    extra_parameters = defaultdict(list)
+    extra_arguments = defaultdict(list)
+    rewritten_parameters = defaultdict(list)
+
+    materialize = _planar_q4_weight_materializer(
+        materialized,
+        module,
+        parameter_arguments,
+        occupied,
+        parameters_after,
+        extra_parameters,
+        rewritten_parameters,
+        extra_arguments,
+        helpers_before,
+    )
+
+    replacements = defaultdict(dict)
+    for (call_id, index), spec in calls.items():
+        replacements[call_id][index] = materialize(*spec, call_id)
+    nodes = []
+    for node in module.nodes:
+        nodes.extend(helpers_before.get(node.id, ()))
+        inputs = list(node.inputs)
+        for index, source in replacements.get(node.id, {}).items():
+            inputs[index] = source
+        inputs.extend(extra_arguments.get(node.id, ()))
+        nodes.append(replace(node, inputs=tuple(inputs)) if tuple(inputs) != node.inputs else node)
+        nodes.extend(parameters_after.get(node.id, ()))
+    functions = tuple(replace(function, parameters=(*function.parameters, *extra_parameters[function.name]))
+                      if function.name in extra_parameters else function for function in module.functions)
+    # Drop the native argument when its planar replacement is the sole use.
+    # Process callees first so forwarded native arguments can also disappear.
+    nodes, functions = _retype_planar_q4_call_abis(rewritten_parameters, module, definitions, nodes, functions)
+    result = replace_kernel_callables(module, definitions.values(), nodes=tuple(nodes), functions=functions)
+    return freeze_constant_islands(result) if refreeze else result
+
+
+def _collect_planar_q4_kernels(module, shared_callees, legacy_matrix, layouts):
+    for name, function in module.kernel_callable_map.items():
+        dispatch = kernel_dispatch_of(function)
+        if (dispatch is None or dispatch.microkernel is None
+                or dispatch.microkernel.parameters.get("planar_q4_0") is not True):
+            continue
+        if dispatch.semantic_op in _SHARED_WEIGHTS:
+            shared_callees.add(name)
+            indices = _SHARED_WEIGHTS[dispatch.semantic_op]
+            layout, tile = _shared_planar_layout(function, dispatch, indices, legacy_matrix, module.stage)
+            layouts[name] = layout, tile, indices
+        elif (dispatch.semantic_op == "math.block_scaled_matmul"
+              and dispatch.semantic_attrs.get("weight_encoding") == "Q4_0"):
+            parameters = dispatch.microkernel.parameters
+            projection = parameters.get("wide_schedule") == "proj"
+            layout = (
+                parameters.get("planar_q4_layout", "matrix") if projection else parameters.get("planar_q4_0_layout")
+            )
+            tile = parameters.get("planar_q4_tile_n") if projection else parameters["tile_n"]
+            layouts[name] = _storage_layout(layout), tile, (_WEIGHT_INDEX,)
+
+
+def _plan_planar_q4_parameter_rewrites(layouts, definitions, shared_callees, repacked_callees):
     for name, (layout, tile_n, indices) in layouts.items():
         if layout is None:
             continue
@@ -177,19 +248,19 @@ def canonicalize_planar_q4_weights(module: IRModule) -> IRModule:
                                semantic_parameters=semantic)
             function = replace_kernel_dispatch(function, dispatch, parameters=parameters)
         definitions[name] = function
-    if not calls:
-        return replace_kernel_callables(module, tuple(definitions.values()))
-    refreeze = constant_phase(module) == ConstantPhase.FROZEN
-    if refreeze:
-        module = thaw_constant_islands(module)
-    occupied = set(module.node_map)
-    materialized = {}
-    helpers_before = defaultdict(list)
-    parameters_after = defaultdict(list)
-    extra_parameters = defaultdict(list)
-    extra_arguments = defaultdict(list)
-    rewritten_parameters = defaultdict(list)
 
+
+def _planar_q4_weight_materializer(
+    materialized,
+    module,
+    parameter_arguments,
+    occupied,
+    parameters_after,
+    extra_parameters,
+    rewritten_parameters,
+    extra_arguments,
+    helpers_before,
+):
     def materialize(source_id, layout, tile_n, consumer):
         key = source_id, layout, tile_n
         if key in materialized:
@@ -217,23 +288,10 @@ def canonicalize_planar_q4_weights(module: IRModule) -> IRModule:
             identifier = packed.id
         materialized[key] = identifier
         return identifier
+    return materialize
 
-    replacements = defaultdict(dict)
-    for (call_id, index), spec in calls.items():
-        replacements[call_id][index] = materialize(*spec, call_id)
-    nodes = []
-    for node in module.nodes:
-        nodes.extend(helpers_before.get(node.id, ()))
-        inputs = list(node.inputs)
-        for index, source in replacements.get(node.id, {}).items():
-            inputs[index] = source
-        inputs.extend(extra_arguments.get(node.id, ()))
-        nodes.append(replace(node, inputs=tuple(inputs)) if tuple(inputs) != node.inputs else node)
-        nodes.extend(parameters_after.get(node.id, ()))
-    functions = tuple(replace(function, parameters=(*function.parameters, *extra_parameters[function.name]))
-                      if function.name in extra_parameters else function for function in module.functions)
-    # Drop the native argument when its planar replacement is the sole use.
-    # Process callees first so forwarded native arguments can also disappear.
+
+def _retype_planar_q4_call_abis(rewritten_parameters, module, definitions, nodes, functions):
     if rewritten_parameters:
         updated = replace_kernel_callables(module, definitions.values(), nodes=tuple(nodes), functions=functions)
         uses = Counter(value for node in nodes for value in node.inputs)
@@ -261,8 +319,7 @@ def canonicalize_planar_q4_weights(module: IRModule) -> IRModule:
         nodes = [replace(node, inputs=replacements_by_call[node.id])
                  if node.id in replacements_by_call else node for node in nodes if node.id not in removed_parameters]
         functions = tuple(updated_functions.get(function.name, function) for function in functions)
-    result = replace_kernel_callables(module, definitions.values(), nodes=tuple(nodes), functions=functions)
-    return freeze_constant_islands(result) if refreeze else result
+    return nodes, functions
 
 
 def _claim_id(prefix, occupied):

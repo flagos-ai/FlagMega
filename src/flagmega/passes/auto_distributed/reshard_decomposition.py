@@ -5,8 +5,8 @@
 from __future__ import annotations
 
 from flagmega.ir import (
-    DistributedType,
     SBP,
+    DistributedType,
     SBPBroadCast,
     SBPPartial,
     SBPSplit,
@@ -44,7 +44,7 @@ def get_partial_reduce_scatter_intermediates(
         divisor *= source.placement.hierarchy[placement_axis]
     values: list[DistributedType] = []
     for tensor_axis, (source_policy, target_policy) in enumerate(
-        zip(source.axis_policies, target.axis_policies)
+        zip(source.axis_policies, target.axis_policies, strict=True)
     ):
         if not isinstance(source_policy, SBPBroadCast) or not isinstance(target_policy, SBPBroadCast):
             continue
@@ -72,7 +72,7 @@ def _validate_partial_transition(
     if not partial_axes or any(axis < 0 or axis >= source.placement.rank for axis in partial_axes):
         return ()
     target_split_axes: set[int] = set()
-    for source_policy, target_policy in zip(source.axis_policies, target.axis_policies):
+    for source_policy, target_policy in zip(source.axis_policies, target.axis_policies, strict=True):
         if isinstance(source_policy, SBPBroadCast) and isinstance(target_policy, SBPBroadCast):
             continue
         if isinstance(source_policy, SBPBroadCast) and isinstance(target_policy, SBPSplit):

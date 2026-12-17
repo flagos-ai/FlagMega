@@ -29,9 +29,10 @@ def fixed_candidate_domains(buckets, fixed_selections, *, stage):
 
 
 def propagate_domains(graph, fixed_selections, site_map):
-    from .search import function_boundary_id, function_output_type
-    from .call_boundaries import call_binding_relations, call_output_relations
     from flagmega.ir.region import is_region
+
+    from .call_boundaries import call_binding_relations, call_output_relations
+    from .search import function_boundary_id, function_output_type
 
     buckets = graph.bucket_map
     domains = fixed_candidate_domains(buckets, fixed_selections, stage=graph.module.stage)
@@ -111,6 +112,11 @@ def propagate_domains(graph, fixed_selections, site_map):
 
     pending = deque(buckets)
     queued = set(buckets)
+    _propagate_compatibility_queue(pending, queued, domains, graph, neighbors)
+    return {name: tuple(sorted(values)) for name, values in domains.items()}
+
+
+def _propagate_compatibility_queue(pending, queued, domains, graph, neighbors):
     while pending:
         name = pending.popleft()
         queued.remove(name)
@@ -125,7 +131,6 @@ def propagate_domains(graph, fixed_selections, site_map):
                 if other not in queued:
                     pending.append(other)
                     queued.add(other)
-    return {name: tuple(sorted(values)) for name, values in domains.items()}
 
 
 __all__ = ["propagate_domains"]

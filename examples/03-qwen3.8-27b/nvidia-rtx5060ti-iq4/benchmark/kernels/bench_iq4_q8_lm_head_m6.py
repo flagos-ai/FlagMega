@@ -23,9 +23,9 @@ from bench_iq4_q8_lm_head import (
     FLUSH_BYTES, K, N, _capture, _environment, _fill_input, _fill_weights,
     _independent_reference, _resources, _times, _write,
 )
-from flagmega.codegen.triton.renderers.quantized import iq4_q8_lm_head as kernels
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_glu_wpr import q8_prepare_w8
-from flagmega.codegen.triton.renderers.quantized.iq4_q8_kernels import dp4a_single_row, q8_prepare
+from flagmega.runtime.triton_kernels import iq4_q8_lm_head as kernels
+from flagmega.runtime.triton_kernels.iq4_q8_glu_wpr import q8_prepare_w8
+from flagmega.runtime.triton_kernels.iq4_q8_kernels import dp4a_single_row, q8_prepare
 from flagmega.codegen.triton.renderers.quantized.iq4_q8_lm_head_renderer import MULTIROW_CONFIG, MultirowConfig
 
 BOUNDARY = (

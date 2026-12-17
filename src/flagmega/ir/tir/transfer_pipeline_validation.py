@@ -7,7 +7,10 @@ from math import prod
 from flagmega.errors import IRVerificationError
 from flagmega.ir.distributed_type import SBPSplit
 from flagmega.ir.memory_effect import (
-    MemoryAccessMode, MemoryEffectKind, MemoryOwnerAccess, expand_memory_effect,
+    MemoryAccessMode,
+    MemoryEffectKind,
+    MemoryOwnerAccess,
+    expand_memory_effect,
 )
 from flagmega.ir.model import DistributedType, RefType, TensorType, logical_type
 from flagmega.ir.types import VectorType
@@ -28,7 +31,9 @@ def transfer_dtype_mismatch(implementation, argument_types):
         )
         for source, workspace in pairs:
             if source >= len(argument_types):
-                raise IRVerificationError(f"Transfer channel {channel.name!r} has invalid transfer source operand {source}.")
+                raise IRVerificationError(
+                    f"Transfer channel {channel.name!r} has invalid transfer source operand {source}."
+                )
             tensor = argument_types[source]
             if channel.inplace_partition is not None:
                 try:
@@ -91,8 +96,10 @@ def verify_transfer_sources(function, dispatch, implementation, *, check_alignme
                 mutable_leaves.add(key)
             alignment = function.parameter_map[name].alignment_bytes
             if check_alignment and alignment is not None and channel.source_alignment_bytes > alignment:
-                fail(f"implementation exceeds the declared alignment of {name!r}: "
-                     f"{channel.source_alignment_bytes} bytes required, exceeding its {alignment}-byte storage contract.")
+                fail(
+                    f"implementation exceeds the declared alignment of {name!r}: "
+                    f"{channel.source_alignment_bytes} bytes required, exceeding its {alignment}-byte storage contract."
+                )
     mismatch = transfer_dtype_mismatch(
         implementation, tuple(function.parameter_map[name].type for name in dispatch.arguments)
     )

@@ -4,8 +4,8 @@
 
 from dataclasses import replace
 
-from flagmega.ir import DistributedType, verify_module
 from flagmega.errors import StageError
+from flagmega.ir import DistributedType, verify_module
 from flagmega.ir.distributed_type import local_shape
 from flagmega.ir.op_fusion import has_ops
 from flagmega.ir.ops.tir.buffer_subspan import dense_subspan_offset, slice_subspan_attrs
@@ -32,7 +32,9 @@ def _preserves_snapshot(module, view_id):
     for node in module.nodes[indices[view_id] + 1:last_use + 1]:
         dispatch = kernel_dispatch_for_call(module, node)
         if dispatch is not None:
-            writes = [value for name, value in zip(dispatch.arguments, node.inputs) if name in dispatch.writes]
+            writes = [
+                value for name, value in zip(dispatch.arguments, node.inputs, strict=True) if name in dispatch.writes
+            ]
         elif node.op == "tir.call" and node.effect.kind.value in {"write", "read_write"}:
             writes = node.inputs
         else:

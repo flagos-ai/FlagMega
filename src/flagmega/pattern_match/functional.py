@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from inspect import Parameter, Signature
-from typing import Callable
 
 from flagmega.ir.functional import _FunctionalNamespace
 from flagmega.ir.model import Node

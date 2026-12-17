@@ -11,12 +11,7 @@ import pytest
 import flagmega
 from flagmega import ir as fm
 from flagmega.artifacts import write_artifact
-from flagmega.codegen.triton.amd_uniform_parameters import (
-    HELPER,
-    add_uniform_parameter_prologue,
-    amd_uniform_parameters,
-    skipped_symbols,
-)
+from flagmega.codegen.triton.layout.amd_uniform_parameters import HELPER, add_uniform_parameter_prologue, amd_uniform_parameters, skipped_symbols
 from flagmega.compiler import Compiler
 from flagmega.options import CompileOptions
 

@@ -23,6 +23,8 @@ from flagmega.ir.ops.core import (
 )
 from flagmega.ir.partial_materialization import (
     can_materialize_packed_qkv as can_materialize_packed_qkv,
+)
+from flagmega.ir.partial_materialization import (
     can_materialize_qkv_field as can_materialize_qkv_field,
 )
 from flagmega.ir.type_pattern import is_ir_type
@@ -94,7 +96,7 @@ class PackedQKVParallelLinearCombine(OpDefinition):
         if not can_materialize_packed_qkv(source, return_type):
             return None
         loads = stores = additions = 0
-        for before, after in zip(source.fields, return_type.fields):
+        for before, after in zip(source.fields, return_type.fields, strict=True):
             local = local_tensor_type(after)
             size = tensor_nbytes(local)
             if size is None:

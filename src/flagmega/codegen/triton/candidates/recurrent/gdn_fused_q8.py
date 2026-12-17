@@ -5,13 +5,12 @@
 from dataclasses import replace
 
 from flagmega.codegen.triton.implementation import TritonImplementation
-from flagmega.ir import DType
-
 from flagmega.dialects.quantized_hw.ops.gdn_fused_q8 import (
     GdnGeometry,
     geometry_from_types,
     native_geometry_supported,
 )
+from flagmega.ir import DType
 
 
 def workspaces_for(rows, conv_channels=10240, num_value_heads=48, value_dim=128):

@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from flagmega.ir.model import IRModule, Node
 from flagmega.ir.builder import make_node as _make_node
+from flagmega.ir.model import IRModule, Node
 
 
 def make_node(

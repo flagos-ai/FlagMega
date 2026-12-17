@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
 from collections import Counter
-from typing import TYPE_CHECKING, Any, Mapping, Protocol
+from collections.abc import Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Protocol
 
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.evaluator.context import EvaluationContext
@@ -17,12 +17,12 @@ from flagmega.evaluator.support import inspect_evaluation_support
 from flagmega.ir import (
     AnyType,
     CallableType,
-    DType,
     DataType,
     DistributedType,
+    DType,
+    InvalidType,
     IRModule,
     IRType,
-    InvalidType,
     Node,
     NoneType,
     RefType,
@@ -32,7 +32,6 @@ from flagmega.ir import (
     verify_module,
 )
 from flagmega.ir.ops.core import get_definition
-
 
 if TYPE_CHECKING:
     from flagmega.io.checkpoint_storage import CheckpointStorage
@@ -117,7 +116,7 @@ class TorchEvaluator:
                     f"Function @{function_name} expects {len(function.parameters)} arguments, "
                     f"got {len(arguments)}."
                 )
-            local = dict(zip(function.parameters, arguments))
+            local = dict(zip(function.parameters, arguments, strict=True))
             remaining = Counter()
             if not retain_trace:
                 scoped = set(function.parameters)
@@ -144,48 +143,7 @@ class TorchEvaluator:
                     dump_token = dump_writer.before(function_name, node, node_arguments)
                     with context.call_scope(node, node_arguments, evaluate_node):
                         if node.op == "control.for":
-                            lower, upper, step = (int(value) for value in node_arguments[:3])
-                            count = int(node.attrs["iter_count"])
-                            value = tuple(node_arguments[3:3 + count])
-                            captures = node_arguments[3 + count:]
-                            region = module.function_map[str(node.attrs["callee"])]
-                            # Dimension-valued uses of the induction variable
-                            # (a layer id, for example) are symbolised from the
-                            # loop node, which need not match the region's
-                            # positional parameter name, so bind both.
-                            iv_symbols = {
-                                str(region.parameters[0]),
-                                f"{node.id}_iv",
-                            }
-                            previous = {
-                                symbol: context.dimension_bindings.get(symbol)
-                                for symbol in iv_symbols
-                            }
-                            try:
-                                for index in range(lower, upper, step):
-                                    # Values derived from the induction
-                                    # variable as a dimension (a layer id, for
-                                    # example) resolve through the dimension
-                                    # bindings, so the trip has to publish it
-                                    # there as well as pass it positionally.
-                                    for symbol in iv_symbols:
-                                        context.dimension_bindings[symbol] = index
-                                    iv = context.torch.tensor(
-                                        index, dtype=context.torch.int64,
-                                        device=getattr(
-                                            next((v for v in value
-                                                  if hasattr(v, "device")), None),
-                                            "device", None),
-                                    )
-                                    value = evaluate_function(
-                                        str(node.attrs["callee"]), (iv, *value, *captures)
-                                    )
-                            finally:
-                                for symbol, old_value in previous.items():
-                                    if old_value is None:
-                                        context.dimension_bindings.pop(symbol, None)
-                                    else:
-                                        context.dimension_bindings[symbol] = old_value
+                            value = _evaluate_loop(node_arguments, node, module, context, evaluate_function)
                         elif node.op == "builtin.call":
                             callee_outputs = evaluate_function(
                                 str(node.attrs["callee"]), node_arguments
@@ -236,6 +194,52 @@ class TorchEvaluator:
             # run context even when evaluation raises; a returned trace owns
             # its independent mapping and intentionally retains its values.
             evaluate_function = None
+
+
+def _evaluate_loop(node_arguments, node, module, context, evaluate_function):
+    lower, upper, step = (int(value) for value in node_arguments[:3])
+    count = int(node.attrs["iter_count"])
+    value = tuple(node_arguments[3:3 + count])
+    captures = node_arguments[3 + count:]
+    region = module.function_map[str(node.attrs["callee"])]
+    # Dimension-valued uses of the induction variable
+    # (a layer id, for example) are symbolised from the
+    # loop node, which need not match the region's
+    # positional parameter name, so bind both.
+    iv_symbols = {
+        str(region.parameters[0]),
+        f"{node.id}_iv",
+    }
+    previous = {
+        symbol: context.dimension_bindings.get(symbol)
+        for symbol in iv_symbols
+    }
+    try:
+        for index in range(lower, upper, step):
+            # Values derived from the induction
+            # variable as a dimension (a layer id, for
+            # example) resolve through the dimension
+            # bindings, so the trip has to publish it
+            # there as well as pass it positionally.
+            for symbol in iv_symbols:
+                context.dimension_bindings[symbol] = index
+            iv = context.torch.tensor(
+                index, dtype=context.torch.int64,
+                device=getattr(
+                    next((v for v in value
+                          if hasattr(v, "device")), None),
+                    "device", None),
+            )
+            value = evaluate_function(
+                str(node.attrs["callee"]), (iv, *value, *captures)
+            )
+    finally:
+        for symbol, old_value in previous.items():
+            if old_value is None:
+                context.dimension_bindings.pop(symbol, None)
+            else:
+                context.dimension_bindings[symbol] = old_value
+    return value
 
 
 def materialize_constant_assets(module: IRModule, weights: WeightResolver) -> Mapping[str, Any]:
@@ -329,11 +333,11 @@ def _evaluate_constant_recipes(
     for recipe in module.constant_recipes:
         cached = fingerprint_cache.get(recipe.fingerprint)
         if cached is not None and len(cached) == len(recipe.outputs):
-            outputs.update(zip(recipe.outputs, cached))
+            outputs.update(zip(recipe.outputs, cached, strict=True))
             continue
         materialized = _evaluate_constant_recipe(recipe, context, dump_writer)
         fingerprint_cache[recipe.fingerprint] = materialized
-        outputs.update(zip(recipe.outputs, materialized))
+        outputs.update(zip(recipe.outputs, materialized, strict=True))
 
 
 def _evaluate_constant_recipe(
@@ -418,7 +422,7 @@ def _validate_ir_value(
             field_types = (value_type.fields[0],) * len(value)
         else:
             field_types = value_type.fields
-        for index, (field_type, field_value) in enumerate(zip(field_types, value)):
+        for index, (field_type, field_value) in enumerate(zip(field_types, value, strict=True)):
             _validate_ir_value(
                 field_type,
                 field_value,
@@ -429,6 +433,10 @@ def _validate_ir_value(
         return
     if not isinstance(value_type, TensorType):
         return
+    _validate_tensor_value(value, path, node_id, value_type, dimension_bindings)
+
+
+def _validate_tensor_value(value, path, node_id, value_type, dimension_bindings):
     if not hasattr(value, "shape") or not hasattr(value, "dtype"):
         raise EvaluationError(f"Value {path!r} expects a tensor.", node_id=node_id)
     actual_shape = tuple(int(dimension) for dimension in value.shape)
@@ -439,7 +447,9 @@ def _validate_ir_value(
             f"Value {path!r} expects rank {expected_rank}, got shape {actual_shape}.",
             node_id=node_id,
         )
-    for index, (dimension, actual) in enumerate(zip(value_type.shape, actual_shape)):
+    for index, (dimension, actual) in enumerate(
+        zip(value_type.shape, actual_shape[: len(value_type.shape)], strict=True)
+    ):
         if dimension.value is not None:
             expected = dimension.value
         elif dimension.name is not None:

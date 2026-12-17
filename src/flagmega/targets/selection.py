@@ -10,7 +10,6 @@ from typing import Protocol
 from flagmega.contracts.requirements import (
     candidate_requirements as candidate_requirements,
 )
-
 from flagmega.errors import IRVerificationError
 from flagmega.ir import IRModule, SelectionPoint, SelectionRecord
 

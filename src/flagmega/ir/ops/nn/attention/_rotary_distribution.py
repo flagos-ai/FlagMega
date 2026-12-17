@@ -6,8 +6,8 @@ from functools import lru_cache
 from itertools import product
 
 from flagmega.ir.distributed_type import SBPSplit
-from flagmega.ir.model import DistributedType, TensorType
 from flagmega.ir.local_shard import local_shard_descriptor
+from flagmega.ir.model import DistributedType, TensorType
 from flagmega.ir.types import VectorType
 
 

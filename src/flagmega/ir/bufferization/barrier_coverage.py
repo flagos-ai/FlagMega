@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 
 from flagmega.ir.model import DistributedType, Placement
 
-
 SynchronizationRequirement = tuple[str, tuple[int, ...], Placement | None]
 
 
@@ -28,7 +27,12 @@ class BarrierCoverage:
             return self.device_synchronized
         if self.full_chip_synchronized:
             return True
-        return bool(axes) and placement is not None and placement == self.placement and self.axis_group_axes.issuperset(axes)
+        return (
+            bool(axes)
+            and placement is not None
+            and placement == self.placement
+            and self.axis_group_axes.issuperset(axes)
+        )
 
     def apply(self, requirement: SynchronizationRequirement, distributed_type: DistributedType | None) -> None:
         scope, axes, placement = requirement

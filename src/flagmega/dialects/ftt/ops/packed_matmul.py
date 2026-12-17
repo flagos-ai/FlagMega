@@ -7,13 +7,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from math import prod
 
-from flagmega.ir.ops.distributed.boxing import chip_local_bytes
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import placement_of, tensor_of
 from flagmega.ir.distributed_type import SBP, SBPPartial, SBPSplit, scale_split_units
 from flagmega.ir.model import (
-    DType,
     DistributedType,
+    DType,
     IRType,
     Node,
     NoneType,
@@ -29,9 +28,10 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.ops.distributed.boxing import chip_local_bytes
+from flagmega.ir.ops.math.matmul import matmul_value, normalize_reduction_order, validate_reduction_order
 from flagmega.ir.type_pattern import is_none, is_tensor
 from flagmega.ir.types import VectorType
-from flagmega.ir.ops.math.matmul import matmul_value, normalize_reduction_order, validate_reduction_order
 from flagmega.ir.vector_layout import split_vector_lanes
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
@@ -142,22 +142,7 @@ class PackedMatMul(OpDefinition):
                 partial = SBPPartial(reduction_axes)
             result = DistributedType(output, (lhs_m, rhs_n), placement, partial=partial, exclusive=exclusive)
 
-        scale_type = cls.scale.type_of(inputs)
-        if not isinstance(scale_type, NoneType):
-            scale = tensor_of(scale_type)
-            if scale.rank != 0:
-                raise IRSchemaError("PackedMatMul scale must be None or a scalar tensor.")
-            if isinstance(scale_type, DistributedType):
-                if (not isinstance(result, DistributedType) or scale_type.placement != result.placement
-                        or scale_type.partial is not None
-                        or scale_type.exclusive is not None and scale_type.exclusive != result.exclusive):
-                    raise IRSchemaError("PackedMatMul scale must be available at every result owner.")
-        addend_type = cls.addend.type_of(inputs)
-        if not isinstance(addend_type, NoneType):
-            if addend_type != result:
-                raise IRSchemaError("PackedMatMul addend must have exactly the packed output type.")
-            if isinstance(result, DistributedType) and result.partial is not None:
-                raise IRSchemaError("PackedMatMul cannot add to an unmaterialized partial.")
+        _verify_packed_matmul_epilogue(cls, inputs, result)
         return result
 
     @classmethod
@@ -291,6 +276,27 @@ class PackedMatMul(OpDefinition):
             chip_global_memory_store_bytes=chip_store,
             grid_synchronizations=grid_synchronizations,
         )
+
+
+def _verify_packed_matmul_epilogue(cls, inputs, result):
+    scale_type = cls.scale.type_of(inputs)
+    if not isinstance(scale_type, NoneType):
+        scale = tensor_of(scale_type)
+        if scale.rank != 0:
+            raise IRSchemaError("PackedMatMul scale must be None or a scalar tensor.")
+        if (isinstance(scale_type, DistributedType)) and (
+            not isinstance(result, DistributedType)
+            or scale_type.placement != result.placement
+            or scale_type.partial is not None
+            or (scale_type.exclusive is not None and scale_type.exclusive != result.exclusive)
+        ):
+            raise IRSchemaError("PackedMatMul scale must be available at every result owner.")
+    addend_type = cls.addend.type_of(inputs)
+    if not isinstance(addend_type, NoneType):
+        if addend_type != result:
+            raise IRSchemaError("PackedMatMul addend must have exactly the packed output type.")
+        if isinstance(result, DistributedType) and result.partial is not None:
+            raise IRSchemaError("PackedMatMul cannot add to an unmaterialized partial.")
 
 
 def _local_cost_tensor(value: IRType) -> TensorType:

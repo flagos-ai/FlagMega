@@ -3,37 +3,50 @@
 """Assemble entry and device-function source schedules."""
 
 from __future__ import annotations
+
 import ast
-from typing import (
-    Callable,
-    Mapping,
-)
+from collections.abc import Callable, Mapping
+
 from flagmega.abi.descriptor_resources import DescriptorResources
 from flagmega.abi.function_pool_abi import (
-    ROW_INDEX,
     OFFSET_TABLE,
+    ROW_INDEX,
     bank_row_strides,
     function_pool_aliases,
     function_pool_signature,
     plan_function_pool_abis,
-)
-from flagmega.errors import CodegenError
-from flagmega.ir import (
-    IRModule,
-    verify_buffer_plan,
 )
 from flagmega.codegen.triton.programs.pipeline_schedule_builder import (
     _PipelineSourceBuilder as _PipelineSourceBuilder,
 )
 from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     KernelEventFactory as KernelEventFactory,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _Context as _Context,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _elide_redundant_source_barriers as _elide_redundant_source_barriers,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _identifier as _identifier,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _induction_formal as _induction_formal,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _reuse_straight_line_resources as _reuse_straight_line_resources,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     _top_level_region as _top_level_region,
+)
+from flagmega.codegen.triton.programs.pipeline_transfer_emit import (
     source_signature_probe as source_signature_probe,
+)
+from flagmega.errors import CodegenError
+from flagmega.ir import (
+    IRModule,
+    verify_buffer_plan,
 )
 
 
@@ -177,13 +190,26 @@ def _compact_duplicate_function_actuals(root_schedule, definitions):
     at the kernel-function boundary. Expressions with loads or calls are not
     SSA identity proofs and are deliberately excluded here.
     """
-    schedules = tuple({id(schedule): schedule for schedule in (
-        root_schedule, *(definition["schedule"] for definition in definitions),
-        *(schedule for definition in definitions for schedule in definition.get('native_program_schedules', {}).values())
-    )}.values())
-    events = [event for schedule in schedules
-              for role in ("consumer", "producer", "auxiliary")
-              for event in schedule[f"{role}_events"]]
+    schedules = tuple(
+        {
+            id(schedule): schedule
+            for schedule in (
+                root_schedule,
+                *(definition["schedule"] for definition in definitions),
+                *(
+                    schedule
+                    for definition in definitions
+                    for schedule in definition.get("native_program_schedules", {}).values()
+                ),
+            )
+        }.values()
+    )
+    events = [
+        event
+        for schedule in schedules
+        for role in ("consumer", "producer", "auxiliary")
+        for event in schedule[f"{role}_events"]
+    ]
     for definition in definitions:
         if definition.get('host_control_scope'):
             continue

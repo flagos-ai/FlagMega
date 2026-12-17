@@ -12,29 +12,30 @@ remain in the selected implementation catalog.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from flagmega.ir.tir.kernel_definition import replace_kernel_dispatch, replace_kernel_callables
 from math import prod
 
 from flagmega.errors import IRVerificationError
 from flagmega.ir import (
     DistributedType,
     Function,
-    IRType,
     IRModule,
+    IRType,
     Node,
     TensorType,
     kernel_dispatch_of,
     local_shape,
     logical_type,
 )
+from flagmega.ir.ops.core import get_definition
 from flagmega.ir.tir import (
     PrimFunction,
     PrimParameter,
 )
-from flagmega.ir.ops.core import get_definition
+from flagmega.ir.tir.kernel_definition import replace_kernel_callables, replace_kernel_dispatch
 
 PackedQKVParallelLinear = get_definition("ftt.packed_qkv_parallel_linear")
 RMSPackedQKVParallelLinear = get_definition("ftt.rms_packed_qkv_parallel_linear")
+from flagmega.ir.graph_walk import callee_first_functions, function_nodes
 from flagmega.ir.types import VectorType
 from flagmega.passes.constants import (
     ConstantPhase,
@@ -42,8 +43,6 @@ from flagmega.passes.constants import (
     freeze_constant_islands,
     thaw_constant_islands,
 )
-from flagmega.passes.functions import callee_first_functions, function_nodes
-
 
 _PACKED_QKV_FUSED_RHS = {
     "ftt.packed_qkv_parallel_linear": "ftt.packed_qkv_parallel_linear_fused_rhs",
@@ -413,7 +412,7 @@ def _discover_parameter_group(module, plan, call, call_group, parameter_indices)
             stage=module.stage,
             node_id=call.id,
         )
-    for input_index, adapters in zip(call_group.indices, adapter_chains):
+    for input_index, adapters in zip(call_group.indices, adapter_chains, strict=True):
         if not adapters:
             plan.allowed_parameter_uses.add((call.id, input_index))
             continue
@@ -700,7 +699,7 @@ def _rewrite_call_inputs(node, groups, plan, module, fused_values):
             materialize = get_definition("distributed.materialize_local_shards")
             local_values = []
             for ordinal, (source, desired_type) in enumerate(zip(
-                actual_nodes, group.materialization_types
+                actual_nodes, group.materialization_types, strict=True
             )):
                 assert isinstance(desired_type, DistributedType)
                 materialize_source = source

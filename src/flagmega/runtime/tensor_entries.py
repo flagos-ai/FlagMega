@@ -3,22 +3,24 @@
 """Friendly tensor and recurrent invocation signatures."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from typing import Any
+
 from flagmega.errors import ArtifactError, RuntimeContractError
 from flagmega.ir import RefType, TensorType, logical_type
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateKind
+from flagmega.runtime.states.entry_configs import (
+    _gdn_state_config_from_entry,
+)
+from flagmega.runtime.states.recurrent import (
+    GatedDeltaNetState,
+)
 from flagmega.runtime.tensor_abi import (
     _allocate_tensor,
     _single_tensor_output,
     _torch,
     _validate_ir_tensor,
-)
-from flagmega.runtime.states.recurrent import (
-    GatedDeltaNetState,
-)
-from flagmega.runtime.states.entry_configs import (
-    _gdn_state_config_from_entry,
 )
 
 

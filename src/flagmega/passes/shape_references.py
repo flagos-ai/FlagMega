@@ -59,6 +59,23 @@ def rebind_shape_only_view_users(module, *, view_id, replacement_id):
     anchor = min(users, key=lambda n: order[n.id]).id
     moving, active = set(), set()
     allowed = {'tensors.cast', 'distributed.sharded_view', 'tensors.bitcast', 'ftt.vectorized_cast'}
+    dependencies = _shape_view_dependency_resolver(view, order, anchor, moving, active, nodes, allowed)
+    dependencies(replacement.id)
+    moved = tuple(n for n in module.nodes if n.id in moving)
+    result = []
+    for node in module.nodes:
+        if node.id == anchor:
+            result.extend(moved)
+        if node.id != view.id and node.id not in moving:
+            result.append(updated.get(node.id, node))
+    invalidated = {view.id, *updated}
+    points = tuple(p for p in module.selection_points if p.owner not in invalidated)
+    point_ids = {p.id for p in points}
+    return verify_module(replace(module, nodes=tuple(result), selection_points=points,
+                                 selections=tuple(s for s in module.selections if s.point_id in point_ids)))
+
+
+def _shape_view_dependency_resolver(view, order, anchor, moving, active, nodes, allowed):
     def dependencies(key):
         if key == view.id:
             raise IRSchemaError('The replacement depends on the old shape view.')
@@ -74,19 +91,7 @@ def rebind_shape_only_view_users(module, *, view_id, replacement_id):
             dependencies(source)
         active.remove(key)
         moving.add(key)
-    dependencies(replacement.id)
-    moved = tuple(n for n in module.nodes if n.id in moving)
-    result = []
-    for node in module.nodes:
-        if node.id == anchor:
-            result.extend(moved)
-        if node.id != view.id and node.id not in moving:
-            result.append(updated.get(node.id, node))
-    invalidated = {view.id, *updated}
-    points = tuple(p for p in module.selection_points if p.owner not in invalidated)
-    point_ids = {p.id for p in points}
-    return verify_module(replace(module, nodes=tuple(result), selection_points=points,
-                                 selections=tuple(s for s in module.selections if s.point_id in point_ids)))
+    return dependencies
 
 
 __all__ = ['rebind_shape_only_view_users']

@@ -4,5 +4,4 @@
 
 from flagmega.ir.graph_walk import callee_first_functions, function_nodes
 
-
 __all__ = ["callee_first_functions", "function_nodes"]

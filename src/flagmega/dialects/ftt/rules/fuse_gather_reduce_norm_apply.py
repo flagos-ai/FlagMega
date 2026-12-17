@@ -4,18 +4,23 @@
 
 from __future__ import annotations
 
-from flagmega.rules.neutral._utility import (
-    _is_zero_splat as _is_zero_splat,
-    _SPLAT_PRESERVING_VIEWS as _SPLAT_PRESERVING_VIEWS,
-    _users as _users,
-)
 from dataclasses import replace
 
-from flagmega.rules.core import RewriteResult, RewriteRule
+from flagmega.dialects.ftt.ops.gather_reduce_norm_apply import GatherReduceNormApply
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule
 from flagmega.pattern_match import F, wildcard
-from flagmega.dialects.ftt.ops.gather_reduce_norm_apply import GatherReduceNormApply
+from flagmega.rules.core import RewriteResult, RewriteRule
+from flagmega.rules.neutral._utility import (
+    _SPLAT_PRESERVING_VIEWS as _SPLAT_PRESERVING_VIEWS,
+)
+from flagmega.rules.neutral._utility import (
+    _is_zero_splat as _is_zero_splat,
+)
+from flagmega.rules.neutral._utility import (
+    _users as _users,
+)
+
 
 def fuse_gather_reduce_norm_apply_rule() -> RewriteRule:
     """Fuse one private materialization and its consumer; shared uses stay intact."""

@@ -11,17 +11,18 @@ from math import prod
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.distributed_type import (
+    SBP,
     ReduceOp,
     SBPBroadCast,
-    SBP,
     SBPPartial,
     SBPSplit,
     local_tensor_type,
     scale_split_units,
 )
+from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.model import (
-    DType,
     DistributedType,
+    DType,
     IRType,
     Node,
     NoneType,
@@ -37,13 +38,12 @@ from flagmega.ir.ops.core import (
     input_parameter,
     op_definition,
 )
+from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
 from flagmega.ir.ops.nn.matmul.qkv_parallel_linear import _check_heads, _project
-from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
-from flagmega.ir.types import VectorType
-from flagmega.ir.memory_effect import MemoryEffect
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.tensors.bitcast import Bitcast
-from flagmega.ir.ops.math.matmul import normalize_reduction_order, validate_reduction_order
+from flagmega.ir.type_pattern import has_rank, is_none, is_tensor
+from flagmega.ir.types import VectorType
 
 _OPTIONAL_TENSOR = is_tensor() | is_none()
 
@@ -133,7 +133,7 @@ class PackedQKVParallelLinear(OpDefinition):
         _check_heads(logical_outputs, int(attrs["num_heads"]), int(attrs["num_kv_heads"]))
         for bias_parameter, output in zip(
             (cls.q_bias, cls.k_bias, cls.v_bias),
-                outputs,
+                outputs, strict=True,
         ):
             bias = bias_parameter.type_of(inputs)
             if isinstance(bias, NoneType):
@@ -171,7 +171,7 @@ class PackedQKVParallelLinear(OpDefinition):
         input_m = input_type.axis_policies[0]
         input_k = input_type.axis_policies[1]
         distributed_outputs: list[DistributedType] = []
-        for index, (weight_type, output) in enumerate(zip(weight_types, outputs)):
+        for index, (weight_type, output) in enumerate(zip(weight_types, outputs, strict=True)):
             assert isinstance(weight_type, DistributedType)
             weight_k, weight_n = weight_type.axis_policies
             logical_weight_k = (scale_split_units(weight_k, k_pack *
@@ -215,7 +215,9 @@ class PackedQKVParallelLinear(OpDefinition):
                 cls.v_weight,
             ))
         logical_weights = tuple(
-            _unpack_k_major(weight, weight_type) for weight, weight_type in zip(packed_weights, weight_types))
+            _unpack_k_major(weight, weight_type)
+            for weight, weight_type in zip(packed_weights, weight_types, strict=True)
+        )
         output_dtype = context.torch_dtype(DType(node.attrs["output_data_type"]))
         logical = tuple(
             _project(
@@ -230,7 +232,7 @@ class PackedQKVParallelLinear(OpDefinition):
                 logical_weights,
                 (cls.q_bias, cls.k_bias, cls.v_bias),
                 (cls.q_input_scale, cls.k_input_scale, cls.v_input_scale),
-                (cls.q_weight_scale, cls.k_weight_scale, cls.v_weight_scale),
+                (cls.q_weight_scale, cls.k_weight_scale, cls.v_weight_scale), strict=True,
             ))
         n_vector = weight_types[0].dtype.lanes[0]
         return tuple(value.reshape(value.shape[0], value.shape[1] // n_vector, n_vector) for value in logical)
@@ -243,8 +245,8 @@ class PackedQKVParallelLinear(OpDefinition):
     def cost_factors(cls, inputs, attrs, return_type):
         from flagmega.dialects.ftt.ops.packed_matmul import (
             PackedMatMul,
-            _local_cost_tensor,
             _fixed_tensor_nbytes,
+            _local_cost_tensor,
         )
 
         if len(inputs) != 13 or not isinstance(return_type, TupleType):
@@ -352,15 +354,24 @@ class RMSPackedQKVParallelLinear(OpDefinition):
         dtype = tensor.dtype.elem_type if isinstance(tensor.dtype, VectorType) else tensor.dtype
         split = raw.type.axis_policies[1]
         local_k = local_tensor_type(raw.type).shape[-1].value
-        if (dtype != DType.BFLOAT16 or tensor.shape[0].value != 1
-                or raw.type.partial is not None or raw.type.exclusive is not None
-                or any(level != "b" for level in raw.type.placement.hierarchy_levels)
-                or not isinstance(split, SBPSplit) or not split.is_contiguous or local_k is None
-                or tensor.shape[-1].value != local_k * prod(raw.type.placement.hierarchy[axis]
-                                                            for axis in split.hierarchy_axes)
-                or scale.type.tensor.shape != tensor.shape[1:] or scale.type.tensor.dtype != tensor.dtype
-                or stats.type.exclusive is not None):
-            raise IRSchemaError("RMSPackedQKVParallelLinear requires uniformly owned BF16 decode tiles and matching scale.")
+        if (
+            dtype != DType.BFLOAT16
+            or tensor.shape[0].value != 1
+            or raw.type.partial is not None
+            or raw.type.exclusive is not None
+            or any(level != "b" for level in raw.type.placement.hierarchy_levels)
+            or not isinstance(split, SBPSplit)
+            or not split.is_contiguous
+            or local_k is None
+            or tensor.shape[-1].value
+            != local_k * prod(raw.type.placement.hierarchy[axis] for axis in split.hierarchy_axes)
+            or scale.type.tensor.shape != tensor.shape[1:]
+            or scale.type.tensor.dtype != tensor.dtype
+            or stats.type.exclusive is not None
+        ):
+            raise IRSchemaError(
+                "RMSPackedQKVParallelLinear requires uniformly owned BF16 decode tiles and matching scale."
+            )
         if stats.type.partial is not None and (
             stats.type.partial.reduce_op is not ReduceOp.SUM
             or any(not isinstance(policy, SBPBroadCast) for policy in stats.type.axis_policies)

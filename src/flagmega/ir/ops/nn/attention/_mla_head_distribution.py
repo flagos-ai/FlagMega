@@ -6,7 +6,13 @@ from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_type import (
-    BlockCyclicSplit, ContiguousSplit, SBP, SBPBroadCast, SBPSplit, SplitStage, scale_split_units,
+    SBP,
+    BlockCyclicSplit,
+    ContiguousSplit,
+    SBPBroadCast,
+    SBPSplit,
+    SplitStage,
+    scale_split_units,
 )
 from flagmega.ir.model import DistributedType, NoneType
 

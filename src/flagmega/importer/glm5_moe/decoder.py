@@ -82,7 +82,8 @@ def build_mla_attention(value, state, layer_id, advance, weights, config, *, pre
     cache write, so the standard paged attention serves as-is; with
     ``qk_rope_head_dim == 0`` there is no rotary stage at all.
     """
-    w = lambda name: weights[f"self_attn.{name}"]
+    def w(name):
+        return weights[f"self_attn.{name}"]
     c = config
     tokens = value.type.shape[0].fixed_value
     heads = c.num_attention_heads
@@ -117,8 +118,12 @@ def build_mla_attention(value, state, layer_id, advance, weights, config, *, pre
         # Separate projections retain the single-field API; only V advances.
         packed_k, packed_v = (F.tensors.pack(item, 8, axis=-1) for item in (key, val))
         no_advance = F.builtin.scalar_const(tensor_type("bool", ()), False)
-        state = F.nn.update_paged_attention_kv_cache(packed_k, state, layer_id, no_advance, cache_kind="key", layout=layout)
-        state = F.nn.update_paged_attention_kv_cache(packed_v, state, layer_id, advance, cache_kind="value", layout=layout)
+        state = F.nn.update_paged_attention_kv_cache(
+            packed_k, state, layer_id, no_advance, cache_kind="key", layout=layout
+        )
+        state = F.nn.update_paged_attention_kv_cache(
+            packed_v, state, layer_id, advance, cache_kind="value", layout=layout
+        )
     output_topk = topk
     updated_dsa = dsa_state
     if c.indexer_types:
@@ -165,7 +170,8 @@ def build_kda_attention(value, conv_state, recurrent_state, weights, config, *, 
     per-head sigmoid write strength, L2-normalized q/k, and a gated RMSNorm on
     the output before the out projection.
     """
-    w = lambda name: weights[f"self_attn.{name}"]
+    def w(name):
+        return weights[f"self_attn.{name}"]
     c = config
     tokens = value.type.shape[0].fixed_value
     heads = c.kda_num_heads

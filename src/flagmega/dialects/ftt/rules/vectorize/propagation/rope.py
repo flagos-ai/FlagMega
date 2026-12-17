@@ -6,15 +6,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from flagmega.dialects.ftt.rules.vectorize.utility import (
+    propagation_helper_metadata,
+    propagation_result_metadata,
+)
 from flagmega.errors import IRSchemaError
 from flagmega.ir import IRModule, Node, TensorType, get_definition
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.rules import RewriteResult, RewriteRule
-from flagmega.dialects.ftt.rules.vectorize.utility import (
-    propagation_helper_metadata,
-    propagation_result_metadata,
-)
 
 
 def _make(

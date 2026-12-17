@@ -20,8 +20,8 @@ from flagmega.importer.qwen4_moe.importer import Qwen4MoeImporter
 from flagmega.importer.qwen4_moe.ple_staging import PleHostTable
 from flagmega.ir import DType, load_module
 from flagmega.ir.ops.math._quantized import decode_native_rows
-from flagmega.ir.ops.nn.recurrent._gdn_state import create_gdn_state
-from flagmega.ir.ops.nn.attention._paged_attention_state import create_paged_attention_state
+from flagmega.runtime.states.gdn import create_gdn_state
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
 
 gguf = pytest.importorskip("gguf")
 
@@ -260,27 +260,27 @@ def test_qwen4_gguf_preserves_reference_activation_types(split_checkpoint):
     assert kv_cache.dtype.elem_type == DType.FLOAT16
 
 
-def test_imported_host_staging_matches_legacy_gguf_lookup(split_checkpoint):
-    from dataclasses import replace
-
-    from flagmega.artifacts.host_staging import resolve_legacy_host_staging, verify_host_staging_abi
+def test_imported_host_staging_matches_gguf_lookup(split_checkpoint):
+    from flagmega.artifacts.host_staging import verify_host_staging_abi
 
     shards, sidecar, _ = split_checkpoint
-    graph = import_model(GGUFCheckpoint(shards[0]))
-    metadata = dict(graph.metadata)
-    staging = metadata.pop("host_staging_tables")
-    assert metadata["ple_layer_ids"] == (1,)
-    assert metadata["model_prefix"] == PREFIX
+    checkpoint = GGUFCheckpoint(shards[0])
+    graph = import_model(checkpoint)
+    staging = graph.metadata["host_staging_tables"]
+    assert graph.metadata["ple_layer_ids"] == (1,)
+    assert graph.metadata["model_prefix"] == PREFIX
     verify_host_staging_abi(graph, staging)
     assert [dict(source) for source in staging["sources"]] == [{"path": str(sidecar)}]
-    legacy = resolve_legacy_host_staging(replace(graph, metadata=metadata))
-    assert legacy["sources"] == [{"external_path": str(sidecar), "nbytes": sidecar.stat().st_size}]
-    for actual, expected in zip(legacy["tables"], staging["tables"], strict=True):
-        for name, value in expected.items():
-            if isinstance(value, tuple):
-                assert tuple(actual[name]) == value
-            else:
-                assert actual[name] == value
+    [table] = staging["tables"]
+    [shard] = table["shards"]
+    key = f"{PREFIX}layers.0.ple.ple_embedding.weight"
+    span = checkpoint.tensor_byte_range(key)
+    assert shard["source"] == 0
+    assert (shard["offset"], shard["nbytes"], shard["row_end"]) == (span.offset, span.nbytes, 8)
+    assert (table["multipliers"], table["sizes"], table["offsets"]) == ((3, 5, 7), (4, 4), (0, 4))
+    assert table["host_dtype"] == "uint8"
+    assert table["host_shape"] == (2, 72)
+    assert table["row_bytes"] == 72
 
 
 def test_qwen4_cli_stops_and_resumes_with_host_staging(split_checkpoint, tmp_path, capsys):

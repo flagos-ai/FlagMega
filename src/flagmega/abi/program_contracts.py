@@ -9,8 +9,6 @@ from pathlib import PurePath
 from flagmega.abi.package_plan import plain_package_value
 from flagmega.errors import ArtifactError, CodegenError
 
-LEGACY_PROGRAM_SOURCE_LAYOUT = "flagmega.triton-program-sources/v1"
-
 PROGRAM_SOURCE_LAYOUT = "flagmega.triton-program-sources/v2"
 
 
@@ -57,7 +55,7 @@ def program_source_records(codegen):
         if "program_sources" in codegen or "program_entry_aliases" in codegen:
             raise ArtifactError("Program sources require a declared source layout.")
         return ()
-    if codegen["program_source_layout"] not in {LEGACY_PROGRAM_SOURCE_LAYOUT, PROGRAM_SOURCE_LAYOUT}:
+    if codegen["program_source_layout"] != PROGRAM_SOURCE_LAYOUT:
         raise ArtifactError("Unsupported Triton program source layout.")
     records = codegen.get("program_sources")
     aliases = codegen.get("program_entry_aliases", {})
@@ -101,7 +99,7 @@ def program_source_records(codegen):
 
 def verify_source_program_literals(codegen, raw, kernels):
     records = program_source_records(codegen)
-    scoped = codegen.get("program_source_layout") == PROGRAM_SOURCE_LAYOUT
+    scoped = bool(records)
     exports = {name: record for record in records for name in record["symbols"]}
     aliases = codegen.get("program_entry_aliases", {})
 

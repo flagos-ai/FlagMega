@@ -6,12 +6,12 @@ Prefill is a causal scan using the compiled one-token entry, not a separate
 framework forward or a claimed batched-prefill implementation.
 """
 
-from contextlib import nullcontext
 import ctypes
 import hashlib
 import os
-from pathlib import Path
 import time
+from contextlib import nullcontext
+from pathlib import Path
 
 from .sampling import SamplingConfig, sample_logits
 
@@ -310,25 +310,35 @@ class ArtifactBackend:
         for source in sorted(Path(__file__).parent.glob("*.py")):
             serving_source.update(source.name.encode())
             serving_source.update(source.read_bytes())
-        return {"backend": "flagmega", "prefill": "compiled_token_scan", "vllm": False,
-                "device": str(self.device),
-                "gpu": torch.cuda.get_device_name(self.device) if self.device.type == "cuda" else None,
-                "cuda_graph": self.graph is not None, "capacity": self.capacity,
-                "num_layers": self.model.state_config.num_layers, "vocab_size": self.vocab_size,
-                "load_ms": self.load_ms, "prepare_ms": self.prepare_ms,
-                "allocated_bytes": torch.cuda.memory_allocated(self.device) if self.device.type == "cuda" else None,
-                "peak_allocated_bytes": torch.cuda.max_memory_allocated(self.device) if self.device.type == "cuda" else None,
-                # The generated source's filename depends on the codegen
-                # backend (`generated_kernels.py` for Triton, `.cpp` for the
-                # C++/FTT backend), so take it from the manifest's own codegen
-                # descriptor rather than assuming one.
-                "artifact_source_sha256": hashlib.sha256(
-                    (artifact / str(self.model.manifest["codegen"]["source"])).read_bytes()
-                ).hexdigest(),
-                "artifact_semantic_hash": self.model.manifest["semantic_hash"],
-                "serving_source_sha256": serving_source.hexdigest(),
-                "numerical_contract": self.model.ir_module.metadata.get("numerical_contract"),
-                "resource": self.model.resource_report, "torch": torch.__version__}
+        return {
+            "backend": "flagmega",
+            "prefill": "compiled_token_scan",
+            "vllm": False,
+            "device": str(self.device),
+            "gpu": torch.cuda.get_device_name(self.device) if self.device.type == "cuda" else None,
+            "cuda_graph": self.graph is not None,
+            "capacity": self.capacity,
+            "num_layers": self.model.state_config.num_layers,
+            "vocab_size": self.vocab_size,
+            "load_ms": self.load_ms,
+            "prepare_ms": self.prepare_ms,
+            "allocated_bytes": torch.cuda.memory_allocated(self.device) if self.device.type == "cuda" else None,
+            "peak_allocated_bytes": torch.cuda.max_memory_allocated(self.device)
+            if self.device.type == "cuda"
+            else None,
+            # The generated source's filename depends on the codegen
+            # backend (`generated_kernels.py` for Triton, `.cpp` for the
+            # C++/FTT backend), so take it from the manifest's own codegen
+            # descriptor rather than assuming one.
+            "artifact_source_sha256": hashlib.sha256(
+                (artifact / str(self.model.manifest["codegen"]["source"])).read_bytes()
+            ).hexdigest(),
+            "artifact_semantic_hash": self.model.manifest["semantic_hash"],
+            "serving_source_sha256": serving_source.hexdigest(),
+            "numerical_contract": self.model.ir_module.metadata.get("numerical_contract"),
+            "resource": self.model.resource_report,
+            "torch": torch.__version__,
+        }
 
     def _require_open(self):
         if self.closed:

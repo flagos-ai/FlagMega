@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check module names, reviewed relocations and source layout."""
+"""Check module names, import hooks and source layout."""
 
 from __future__ import annotations
 
@@ -10,19 +10,10 @@ from collections import defaultdict
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from flagmega._module_relocations import (
-    _INTERMEDIATE_RUNTIME_ALIASES,
-    _SHADOWED_MODULE_RELOCATIONS,
-    _TRANSITIVE_MODULE_ALIASES,
-    RELOCATED_MODULE_ALIASES,
-)
 from flagmega.lint.sources import SOURCE_DIRECTORY, Finding, PythonSource, imports
 from flagmega.lint.taxonomy import check_taxonomy
 
 MODULE_HYGIENE = "arch/module-hygiene"
-_LEGACY_MODULES = (
-    RELOCATED_MODULE_ALIASES.keys() | _TRANSITIVE_MODULE_ALIASES.keys() | _INTERMEDIATE_RUNTIME_ALIASES.keys()
-)
 _FACADE_LIMITS = {
     "ir/functional.py": 200,
     "pattern_match/functional.py": 200,
@@ -87,42 +78,52 @@ def _check_shadows(sources: Mapping[str, PythonSource]) -> Iterator[Finding]:
                 yield source.finding(MODULE_HYGIENE, line, f"Package binding shadows submodule {child}")
 
 
-def _check_relocations(source_root: Path) -> Iterator[Finding]:
-    canonical = RELOCATED_MODULE_ALIASES
-    transitive = _TRANSITIVE_MODULE_ALIASES
-    relocation_path = (SOURCE_DIRECTORY / "_module_relocations.py").as_posix()
-    if (len(set(canonical.values())) != len(canonical) or len(set(transitive.values())) != len(transitive)
-            or canonical.keys() & transitive.keys() or not set(transitive.values()) <= set(canonical.values())):
-        yield Finding(MODULE_HYGIENE, relocation_path, 1, "Relocated module aliases are not one-to-one")
-    intermediate = _INTERMEDIATE_RUNTIME_ALIASES
-    if (intermediate.keys() & (canonical.keys() | transitive.keys())
-            or any(old.removeprefix("flagmega.abi.") != new.removeprefix("flagmega.runtime.")
-                   for old, new in intermediate.items())
-            or set(intermediate.values()) != {
-                name for name in canonical.values() if name.startswith("flagmega.runtime.triton_kernels.")
-            }):
-        yield Finding(MODULE_HYGIENE, relocation_path, 1, "Intermediate kernel aliases differ from the runtime move")
-    for old, new in {**canonical, **transitive, **intermediate}.items():
-        old_path = source_root.joinpath(*old.split(".")[1:])
-        candidates = [old_path.with_suffix(".py")]
-        if not new.startswith(old + "."):
-            candidates.append(old_path / "__init__.py")
-        for path in candidates:
-            if path.is_file():
-                rel = SOURCE_DIRECTORY / path.relative_to(source_root)
-                yield Finding(MODULE_HYGIENE, rel.as_posix(), 1, f"Disk shim for relocated module {old}")
+_META_PATH_MUTATORS = frozenset({
+    "append", "clear", "extend", "insert", "pop", "remove", "reverse", "sort",
+    "__delitem__", "__iadd__", "__imul__", "__setitem__",
+})
 
 
-def _legacy_name(name: str, parent: str | None, modules: set[str]) -> str | None:
-    if parent is not None and name.rsplit(".", 1)[-1] in _SHADOWED_MODULE_RELOCATIONS.get(
-        parent.removeprefix("flagmega."), {},
-    ):
-        return None
-    if name in _LEGACY_MODULES:
-        return name
-    if parent in _LEGACY_MODULES and name not in modules:
-        return parent
-    return None
+def _check_meta_path(source: PythonSource) -> Iterator[Finding]:
+    nodes = tuple(ast.walk(source.tree))
+    sys_names = {"sys"}
+    path_names = set()
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            sys_names.update(alias.asname or alias.name for alias in node.names if alias.name == "sys")
+        elif isinstance(node, ast.ImportFrom) and node.module == "sys":
+            path_names.update(alias.asname or alias.name for alias in node.names if alias.name == "meta_path")
+
+    def sys_module(node: ast.AST) -> bool:
+        return isinstance(node, ast.Name) and node.id in sys_names
+
+    def meta_path(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Attribute) and node.attr == "meta_path" and sys_module(node.value)
+            or isinstance(node, ast.Name) and node.id in path_names
+        )
+
+    for node in nodes:
+        if _mutates_meta_path(node, sys_module, meta_path):
+            yield source.finding(MODULE_HYGIENE, node.lineno, "Do not mutate sys.meta_path")
+
+
+def _mutates_meta_path(node, sys_module, meta_path) -> bool:
+    if isinstance(node, ast.Attribute) and meta_path(node):
+        return isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, ast.Subscript) and meta_path(node.value):
+        return isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, ast.AugAssign) and meta_path(node.target):
+        return True
+    if not isinstance(node, ast.Call):
+        return False
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr in _META_PATH_MUTATORS and meta_path(node.func.value)
+    return (
+        isinstance(node.func, ast.Name) and node.func.id in {"setattr", "delattr"}
+        and len(node.args) >= 2 and sys_module(node.args[0])
+        and isinstance(node.args[1], ast.Constant) and node.args[1].value == "meta_path"
+    )
 
 
 def _check_template_imports(path: Path, source_root: Path, modules: set[str]) -> Iterator[Finding]:
@@ -146,10 +147,10 @@ def _check_template_imports(path: Path, source_root: Path, modules: set[str]) ->
             yield Finding(MODULE_HYGIENE, (SOURCE_DIRECTORY / relative).as_posix(), line_offset + 1, str(error))
             continue
         for edge in edges:
-            legacy = _legacy_name(edge.name, edge.parent, modules)
-            if legacy is not None:
+            target = edge.parent or edge.name
+            if target.startswith("flagmega.") and target not in modules and "_template_expression" not in target:
                 yield Finding(MODULE_HYGIENE, (SOURCE_DIRECTORY / relative).as_posix(), line_offset + edge.line,
-                              f"Use canonical imports for {legacy}")
+                              f"Template imports an unknown module {target}")
 
 
 def check_hygiene(
@@ -157,12 +158,12 @@ def check_hygiene(
 ) -> Iterator[Finding]:
     modules = set(sources)
     yield from _check_shadows(sources)
-    yield from _check_relocations(source_root)
+    retired = source_root / "_module_relocations.py"
+    if retired.exists():
+        path = SOURCE_DIRECTORY / retired.relative_to(source_root)
+        yield Finding(MODULE_HYGIENE, path.as_posix(), 1, "Module relocation hooks are forbidden")
     for source in sources.values():
-        for edge in source.imports:
-            legacy = _legacy_name(edge.name, edge.parent, modules)
-            if legacy is not None:
-                yield source.finding(MODULE_HYGIENE, edge.line, f"Use canonical imports for {legacy}")
+        yield from _check_meta_path(source)
         cap = _FACADE_LIMITS.get(source.path.as_posix())
         if cap is None and SOURCE_DIRECTORY / source.path in changed:
             cap = _MAX_MODULE_LINES

@@ -14,7 +14,7 @@ from flagmega.ir.tir.prim_call_binding import PrimCallBinding
 
 
 @tir_node("prim_function_call")
-@dataclass(frozen=True, init=False)
+@dataclass(frozen=True)
 class PrimFunctionCall(TIRStmt):
     """Invoke a kernel or another execution function with physical bindings.
 
@@ -39,59 +39,12 @@ class PrimFunctionCall(TIRStmt):
     memory_pools: tuple[MemoryPoolFrame, ...] = ()
     dependencies: tuple[str, ...] = ()
 
-    def __init__(
-        self,
-        call_id: str,
-        callee: str,
-        arguments: tuple[PrimCallBinding, ...] = (),
-        results: tuple[PrimCallBinding, ...] = (),
-        workspaces: tuple[PrimCallBinding, ...] = (),
-        shared_workspace_buffers: tuple[Buffer, ...] = (),
-        transfer_sources: tuple[str, ...] = (),
-        reads: tuple[str, ...] = (),
-        writes: tuple[str, ...] = (),
-        effect_kind: str = "pure",
-        effect_resource: str | None = None,
-        workspace_offset: int = 0,
-        workspace_nbytes: int = 0,
-        dependencies: tuple[str, ...] = (),
-        *,
-        memory_pools: tuple[MemoryPoolFrame, ...] | None = None,
-    ) -> None:
-        if memory_pools is not None and (workspace_offset or workspace_nbytes):
-            raise IRSchemaError(
-                "PrimFunctionCall memory_pools cannot be combined with legacy "
-                "workspace fields."
-            )
-        pools = (
-            tuple(memory_pools)
-            if memory_pools is not None
-            else (
-                MemoryPoolFrame(
-                    "workspace", None, workspace_offset, workspace_nbytes
-                ),
-            )
-            if workspace_offset or workspace_nbytes
-            else ()
-        )
-        object.__setattr__(self, "call_id", call_id)
-        object.__setattr__(self, "callee", callee)
-        object.__setattr__(self, "arguments", tuple(arguments))
-        object.__setattr__(self, "results", tuple(results))
-        object.__setattr__(self, "workspaces", tuple(workspaces))
-        object.__setattr__(
-            self, "shared_workspace_buffers", tuple(shared_workspace_buffers)
-        )
-        object.__setattr__(self, "transfer_sources", tuple(transfer_sources))
-        object.__setattr__(self, "reads", tuple(reads))
-        object.__setattr__(self, "writes", tuple(writes))
-        object.__setattr__(self, "effect_kind", effect_kind)
-        object.__setattr__(self, "effect_resource", effect_resource)
-        object.__setattr__(self, "memory_pools", pools)
-        object.__setattr__(self, "dependencies", tuple(dependencies))
-        self.__post_init__()
-
     def __post_init__(self) -> None:
+        for name in (
+            "arguments", "results", "workspaces", "shared_workspace_buffers",
+            "transfer_sources", "reads", "writes", "memory_pools", "dependencies",
+        ):
+            object.__setattr__(self, name, tuple(getattr(self, name)))
         validate_physical_bindings(self)
 
     @property

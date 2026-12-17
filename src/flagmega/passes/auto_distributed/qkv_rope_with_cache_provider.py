@@ -4,34 +4,34 @@
 
 from __future__ import annotations
 
-from itertools import product
 from dataclasses import replace
+from itertools import product
 from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import (
+    SBP,
     DistributedType,
     IRType,
     Node,
+    ParameterKind,
     RefType,
     TensorType,
     TupleType,
     get_definition,
     local_tensor_type,
-    ParameterKind,
-    SBP,
 )
 from flagmega.ir.distributed_inference import broadcast_type
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
-from flagmega.passes.auto_distributed.rotary_layouts import coupled_rotary_layouts
+from flagmega.passes.auto_distributed.candidate_identity import (
+    distributed_candidate_id,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
 )
-from flagmega.passes.auto_distributed.candidate_identity import (
-    distributed_candidate_id,
-)
+from flagmega.passes.auto_distributed.rotary_layouts import coupled_rotary_layouts
 
 
 class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
@@ -59,7 +59,7 @@ class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
         for index, (values, input_id, parameter) in enumerate(zip(
             context.available_input_types[:10],
             node.inputs[:10],
-            definition.input_parameters[:10],
+            definition.input_parameters[:10], strict=True,
         )):
             logical = context.module.node_map[input_id].type
             if index == 0:
@@ -82,7 +82,7 @@ class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
             stats = tuple(NormStats.infer_type(
                 (Node(f"<qkv.{role}>", "builtin.var", (), field),),
                 {"axis": node.attrs[f"{role}_axis"], "use_mean": node.attrs[f"{role}_use_mean"]},
-            ) for role, field in zip(("q", "k"), input_types[0].fields[:2]))
+            ) for role, field in zip(("q", "k"), input_types[0].fields[:2], strict=True))
             input_types = (*input_types, *(replace(value, partial=None) for value in stats))
             typed_inputs = tuple(
                 Node(

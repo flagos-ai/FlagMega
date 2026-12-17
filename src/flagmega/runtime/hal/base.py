@@ -42,6 +42,7 @@ class DeviceHal(Protocol):
         launch_pdl: bool | None = None,
     ) -> dict[str, object]: ...
     def supports_triton_step_graph(self, device: Any) -> bool: ...
+    def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int: ...
     def triton_program_context(self, module: Any) -> Any: ...
     def triton_program_grid(self, grid: tuple, partition: Mapping, device: Any) -> tuple: ...
     def triton_program_options(self, module: Any, target: str, device: Any, spec: Mapping, grid: tuple,
@@ -114,6 +115,10 @@ class BaseDeviceHal:
 
     def supports_triton_step_graph(self, device):
         return False
+
+    def minimum_workspace_bytes(self, codegen: Mapping[str, object]) -> int:
+        """Return the device-specific minimum for private trace workspace."""
+        return 0
 
     def triton_program_context(self, module):
         return None

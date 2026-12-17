@@ -217,141 +217,19 @@ def build_search_graph(
             tuple(candidate.return_type for candidate in available[input_id])
             for input_id in node.inputs
         )
-        if node.op == "control.for":
-            from .loops import loop_candidates
-            candidates = loop_candidates(module, node, placement, available, registry.split_candidate_provider)
-            executable = False
-        elif node.op == "builtin.tuple":
-            values: list[DistributedCandidate] = []
-            for input_types in product(*input_candidates):
-                return_type = TupleType(tuple(input_types))
-                if any(
-                    candidate.return_type == return_type
-                    and candidate.input_types == tuple(input_types)
-                    for candidate in values
-                ):
-                    continue
-                values.append(DistributedCandidate(
-                    distributed_candidate_id(
-                        node.id,
-                        "tuple-structural-construction",
-                        return_type,
-                        tuple(input_types),
-                    ),
-                    return_type,
-                    tuple(input_types),
-                    0,
-                    "tuple-structural-construction",
-                    objective_kind="analytic",
-                    objective_model="flagmega.structural-zero/v1",
-                    objective_evidence=("structural-tuple",),
-                ))
-            candidates = tuple(values)
-            executable = False
-        elif node.op == "builtin.get_item":
-            index = int(node.attrs["index"])
-            values: list[DistributedCandidate] = []
-            for source in available[node.inputs[0]]:
-                if not isinstance(source.return_type, TupleType):
-                    continue
-                return_type = source.return_type.fields[index]
-                if not any(
-                    candidate.return_type == return_type and candidate.input_types == (source.return_type,)
-                    for candidate in values
-                ):
-                    values.append(DistributedCandidate(
-                        distributed_candidate_id(
-                            node.id,
-                            f"tuple-field-{index}",
-                            return_type,
-                            (source.return_type,),
-                        ),
-                        return_type,
-                        (source.return_type,),
-                        0,
-                        f"tuple-field-{index}",
-                    ))
-            candidates = tuple(values)
-            executable = False
-        else:
-            provider = registry.try_get(node.op)
-            if provider is None:
-                is_originator = not node.inputs
-                is_structural_call = node.op in {"builtin.call", "control.bank_get"}
-                if not is_originator and not is_structural_call:
-                    raise IRVerificationError(
-                        f"AutoDistributed has no reviewed candidate provider for "
-                        f"compute op {node.op!r} at {node.id!r}.",
-                        stage=module.stage,
-                        node_id=node.id,
-                    )
-                return_type = node.type if is_originator else _interface_type(
-                    node.type, placement
-                )
-                if is_originator:
-                    # A parameter bank is the one originator whose reference
-                    # gets destructured downstream, so its element tuple has
-                    # to carry the same broadcast contract the rows will be
-                    # read at.  Otherwise the row is distributed while its
-                    # handle stays logical, and that pairing cannot survive
-                    # a write-out/read-back of the IR.
-                    return_type = _broadcast_bank_ref(return_type, placement)
-                if node.op == "control.bank_get":
-                    # A row's broadcast return type must stay derivable from
-                    # the bank handle, because `BankGet.infer_type` rebuilds
-                    # it from the handle's element whenever the IR is written
-                    # out and read back.  Broadcasting the result while
-                    # leaving the handle logical makes the row distributed in
-                    # memory and logical after a round trip, so the call's
-                    # arguments silently stop matching the callee's ABI.
-                    input_types = tuple(
-                        _broadcast_bank_ref(module.node_map[value].type, placement)
-                        for value in node.inputs
-                    )
-                elif is_structural_call:
-                    callee = str(node.attrs["callee"])
-                    parameter_kinds = function_parameter_kinds[callee]
-                    input_types = tuple(
-                        module.node_map[value].type
-                        if parameter_kind == ParameterKind.ATTRIBUTE
-                        else _interface_type(module.node_map[value].type, placement)
-                        for value, parameter_kind in zip(
-                            node.inputs, parameter_kinds
-                        )
-                    )
-                else:
-                    input_types = ()
-                candidates = (DistributedCandidate(
-                    f"distribution.{node.id}.{'originator' if is_originator else 'broadcast'}",
-                    return_type,
-                    input_types,
-                    0,
-                    "logical-originator" if is_originator else "function-call-abi-propagation",
-                    objective_model="flagmega.structural-distribution/v1",
-                ),)
-                executable = False
-            else:
-                context = DistributedCandidateContext(
-                    module,
-                    node,
-                    node_placement,
-                    input_candidates,
-                    registry.split_candidate_provider,
-                    reshard_cost_model or DistributedReshardCostModel(),
-                    operation_cost_model or DistributedOperationCostModel(),
-                    type_inference_memo=type_inference_memo,
-                )
-                candidates = _provider_candidates(provider, context, node.type)
-                if not candidates and not provider.is_exhaustive:
-                    candidates = (DistributedCandidate(
-                        f"distribution.{node.id}.logical",
-                        node.type,
-                        tuple(module.node_map[value].type for value in node.inputs),
-                        0,
-                        "non-exhaustive-provider-fallback",
-                        node.op,
-                    ),)
-                executable = True
+        candidates, executable = _node_distribution_candidates(
+            node,
+            module,
+            placement,
+            available,
+            registry,
+            input_candidates,
+            function_parameter_kinds,
+            node_placement,
+            reshard_cost_model,
+            operation_cost_model,
+            type_inference_memo,
+        )
         if not candidates:
             raise IRVerificationError(
                 f"AutoDistributed produced no candidates for {node.id!r}.", stage=module.stage, node_id=node.id)
@@ -369,7 +247,10 @@ def build_search_graph(
     from .loops import add_binding_candidates
     buckets = add_binding_candidates(module, buckets)
     from .call_boundaries import (
-        add_call_boundary_candidates, call_output_edges, call_output_type, eligible_sharded_callees,
+        add_call_boundary_candidates,
+        call_output_edges,
+        call_output_type,
+        eligible_sharded_callees,
     )
     sharded_callees = eligible_sharded_callees(module, placement)
     if sharded_callees:
@@ -386,6 +267,198 @@ def build_search_graph(
     fixed = dict(fixed_selections or {})
     domains = fixed_candidate_domains(bucket_map, fixed, stage=module.stage)
     sites: list[ReshardSite] = []
+    _collect_operand_reshard_sites(
+        module, bucket_map, domains, reshard_plans, realization_policy, sites, node_invocations
+    )
+    # A Yield targets the body's selected iter argument, not a DAG input of
+    # the loop. Shared bodies have one backedge ABI and one physical adapter.
+    _collect_boundary_reshard_sites(
+        module,
+        bucket_map,
+        domains,
+        reshard_plans,
+        realization_policy,
+        sites,
+        node_invocations,
+        call_output_edges,
+        sharded_callees,
+        call_output_type,
+        function_invocations,
+        is_region,
+        placement,
+    )
+    graph = SearchGraph(
+        module,
+        placement,
+        tuple(buckets),
+        tuple(sites),
+        realization_policy,
+        node_invocations,
+        constant_ids,
+        reshard_cost_model or DistributedReshardCostModel(),
+        operation_cost_model or DistributedOperationCostModel(),
+        tuple(sorted(fixed.items())),
+    )
+    # Keep planning's exact type/ownership proofs for costing and extraction.
+    # Replacing/reconstructing a graph creates a fresh analysis snapshot.
+    object.__setattr__(graph, "realization_analysis", realization_analysis)
+    return graph
+
+
+def _node_distribution_candidates(
+    node,
+    module,
+    placement,
+    available,
+    registry,
+    input_candidates,
+    function_parameter_kinds,
+    node_placement,
+    reshard_cost_model,
+    operation_cost_model,
+    type_inference_memo,
+):
+    if node.op == "control.for":
+        from .loops import loop_candidates
+        candidates = loop_candidates(module, node, placement, available, registry.split_candidate_provider)
+        executable = False
+    elif node.op == "builtin.tuple":
+        values: list[DistributedCandidate] = []
+        for input_types in product(*input_candidates):
+            return_type = TupleType(tuple(input_types))
+            if any(
+                candidate.return_type == return_type
+                and candidate.input_types == tuple(input_types)
+                for candidate in values
+            ):
+                continue
+            values.append(DistributedCandidate(
+                distributed_candidate_id(
+                    node.id,
+                    "tuple-structural-construction",
+                    return_type,
+                    tuple(input_types),
+                ),
+                return_type,
+                tuple(input_types),
+                0,
+                "tuple-structural-construction",
+                objective_kind="analytic",
+                objective_model="flagmega.structural-zero/v1",
+                objective_evidence=("structural-tuple",),
+            ))
+        candidates = tuple(values)
+        executable = False
+    elif node.op == "builtin.get_item":
+        index = int(node.attrs["index"])
+        values: list[DistributedCandidate] = []
+        for source in available[node.inputs[0]]:
+            if not isinstance(source.return_type, TupleType):
+                continue
+            return_type = source.return_type.fields[index]
+            if not any(
+                candidate.return_type == return_type and candidate.input_types == (source.return_type,)
+                for candidate in values
+            ):
+                values.append(DistributedCandidate(
+                    distributed_candidate_id(
+                        node.id,
+                        f"tuple-field-{index}",
+                        return_type,
+                        (source.return_type,),
+                    ),
+                    return_type,
+                    (source.return_type,),
+                    0,
+                    f"tuple-field-{index}",
+                ))
+        candidates = tuple(values)
+        executable = False
+    else:
+        provider = registry.try_get(node.op)
+        if provider is None:
+            is_originator = not node.inputs
+            is_structural_call = node.op in {"builtin.call", "control.bank_get"}
+            if not is_originator and not is_structural_call:
+                raise IRVerificationError(
+                    f"AutoDistributed has no reviewed candidate provider for "
+                    f"compute op {node.op!r} at {node.id!r}.",
+                    stage=module.stage,
+                    node_id=node.id,
+                )
+            return_type = node.type if is_originator else _interface_type(
+                node.type, placement
+            )
+            if is_originator:
+                # A parameter bank is the one originator whose reference
+                # gets destructured downstream, so its element tuple has
+                # to carry the same broadcast contract the rows will be
+                # read at.  Otherwise the row is distributed while its
+                # handle stays logical, and that pairing cannot survive
+                # a write-out/read-back of the IR.
+                return_type = _broadcast_bank_ref(return_type, placement)
+            if node.op == "control.bank_get":
+                # A row's broadcast return type must stay derivable from
+                # the bank handle, because `BankGet.infer_type` rebuilds
+                # it from the handle's element whenever the IR is written
+                # out and read back.  Broadcasting the result while
+                # leaving the handle logical makes the row distributed in
+                # memory and logical after a round trip, so the call's
+                # arguments silently stop matching the callee's ABI.
+                input_types = tuple(
+                    _broadcast_bank_ref(module.node_map[value].type, placement)
+                    for value in node.inputs
+                )
+            elif is_structural_call:
+                callee = str(node.attrs["callee"])
+                parameter_kinds = function_parameter_kinds[callee]
+                input_types = tuple(
+                    module.node_map[value].type
+                    if parameter_kind == ParameterKind.ATTRIBUTE
+                    else _interface_type(module.node_map[value].type, placement)
+                    for value, parameter_kind in zip(
+                        node.inputs, parameter_kinds, strict=True
+                    )
+                )
+            else:
+                input_types = ()
+            candidates = (DistributedCandidate(
+                f"distribution.{node.id}.{'originator' if is_originator else 'broadcast'}",
+                return_type,
+                input_types,
+                0,
+                "logical-originator" if is_originator else "function-call-abi-propagation",
+                objective_model="flagmega.structural-distribution/v1",
+            ),)
+            executable = False
+        else:
+            context = DistributedCandidateContext(
+                module,
+                node,
+                node_placement,
+                input_candidates,
+                registry.split_candidate_provider,
+                reshard_cost_model or DistributedReshardCostModel(),
+                operation_cost_model or DistributedOperationCostModel(),
+                type_inference_memo=type_inference_memo,
+            )
+            candidates = _provider_candidates(provider, context, node.type)
+            if not candidates and not provider.is_exhaustive:
+                candidates = (DistributedCandidate(
+                    f"distribution.{node.id}.logical",
+                    node.type,
+                    tuple(module.node_map[value].type for value in node.inputs),
+                    0,
+                    "non-exhaustive-provider-fallback",
+                    node.op,
+                ),)
+            executable = True
+    return candidates, executable
+
+
+def _collect_operand_reshard_sites(
+    module, bucket_map, domains, reshard_plans, realization_policy, sites, node_invocations
+):
     for consumer in module.nodes:
         if consumer.op == "builtin.get_item":
             # Tuple projection is structural: adapting the whole tuple here
@@ -432,8 +505,23 @@ def build_search_graph(
                             DistributedReshardUsageKind.INTERNAL.value,
                             node_invocations.get(consumer.id, 1),
                         ))
-    # A Yield targets the body's selected iter argument, not a DAG input of
-    # the loop. Shared bodies have one backedge ABI and one physical adapter.
+
+
+def _collect_boundary_reshard_sites(
+    module,
+    bucket_map,
+    domains,
+    reshard_plans,
+    realization_policy,
+    sites,
+    node_invocations,
+    call_output_edges,
+    sharded_callees,
+    call_output_type,
+    function_invocations,
+    is_region,
+    placement,
+):
     from .loops import loop_edges
     for parameter, output, yield_index in loop_edges(module):
         for consumer_index, candidate in enumerate(bucket_map[parameter].candidates):
@@ -503,22 +591,6 @@ def build_search_graph(
                         usage.value,
                         function_invocations.get(function.name, 1),
                     ))
-    graph = SearchGraph(
-        module,
-        placement,
-        tuple(buckets),
-        tuple(sites),
-        realization_policy,
-        node_invocations,
-        constant_ids,
-        reshard_cost_model or DistributedReshardCostModel(),
-        operation_cost_model or DistributedOperationCostModel(),
-        tuple(sorted(fixed.items())),
-    )
-    # Keep planning's exact type/ownership proofs for costing and extraction.
-    # Replacing/reconstructing a graph creates a fresh analysis snapshot.
-    object.__setattr__(graph, "realization_analysis", realization_analysis)
-    return graph
 
 
 def _infer_function_parameter_kinds(
@@ -601,6 +673,140 @@ def solve_search_graph(
     site_map = {site.indexed_key: site for site in graph.reshard_sites}
     from .search_domains import propagate_domains
     domains = propagate_domains(graph, fixed, site_map)
+    variables = _build_candidate_variables(graph, domains, bucket_map, model, cp_model)
+
+    (
+        objective_terms,
+        objective_weights,
+        simplicity_weights,
+        offline_variant_buckets,
+        simplicity_scale,
+        fusion_variables,
+        runtime_invocations,
+    ) = _build_candidate_objective(graph, domains, variables, model)
+
+    # Index producer candidates by return type, and by reshard-site edge, once.
+    # The producer/consumer compatibility constraints below otherwise re-scan
+    # every producer candidate for every consumer-candidate/input edge, which is
+    # quadratic in a node's candidate count -- the dominant cost for graphs with
+    # many distribution candidates (e.g. multi-token prefill). The lookups below
+    # reproduce the exact same compatible sets, in the same ascending order.
+    producers_by_return_type: dict[str, dict[object, list[int]]] = {}
+    for bucket in graph.buckets:
+        by_type: dict[object, list[int]] = {}
+        for producer_index in sorted(domains[bucket.node_id]):
+            by_type.setdefault(
+                bucket.candidates[producer_index].return_type, []
+            ).append(producer_index)
+        producers_by_return_type[bucket.node_id] = by_type
+    reshard_producers: dict[tuple[object, object, int, int], list[int]] = {}
+    for producer_id, producer_index, consumer_id, consumer_index, input_index in site_map:
+        if producer_index in domains[producer_id]:
+            reshard_producers.setdefault(
+                (producer_id, consumer_id, consumer_index, input_index), []
+            ).append(producer_index)
+    from .search_relations import add_reshard_relations
+    # Feasibility needs candidate compatibility and fusion constraints, while
+    # path prices/publication choices are auxiliary optimization variables.
+    candidate_model = cp_model.CpModel()
+    candidate_model.Proto().CopyFrom(model.Proto())
+    plan_variables, independent_paths, edge_costs, publications, view_publications = add_reshard_relations(
+        model, graph, domains, variables)
+    objective_terms.extend(edge_costs)
+    objective_weights.extend((1,) * len(edge_costs))
+    simplicity_weights.extend((0,) * len(edge_costs))
+    # Carry the existing layout through a zero-copy view when publication
+    # has the same runtime cost at the reader.
+    objective_terms.extend(view_publications)
+    objective_weights.extend((0,) * len(view_publications))
+    simplicity_weights.extend((simplicity_scale,) * len(view_publications))
+
+    _add_operand_objective(
+        graph,
+        bucket_map,
+        domains,
+        variables,
+        producers_by_return_type,
+        reshard_producers,
+        model,
+        candidate_model,
+        plan_variables,
+        publications,
+        objective_terms,
+        objective_weights,
+        simplicity_weights,
+    )
+
+    _add_abi_solver_constraints(model, candidate_model, graph, domains, variables, site_map, bucket_map)
+
+    # Keep the analytic/agent supplied objective primary.  When it cannot
+    # distinguish two complete plans, prefer the simpler contiguous storage
+    # contract deterministically.  Block-cyclic candidates stay in the graph
+    # and remain selectable by editing the checkpoint or supplying stronger
+    # objective evidence; this is a default tie-break, not target legality.
+    maximum_simplicity = sum(
+        max(
+            _candidate_distribution_complexity(candidate)
+            for candidate in bucket.candidates
+        )
+        for bucket in graph.buckets
+    )
+    primary_scale = (maximum_simplicity + len(view_publications)) * simplicity_scale + offline_variant_buckets + 1
+    objective_coefficients: list[int] = []
+    _bind_solver_objective(
+        objective_weights,
+        simplicity_weights,
+        primary_scale,
+        objective_terms,
+        objective_coefficients,
+        model,
+        graph,
+        candidate_model,
+    )
+    solver, status_value = _solve_distribution_model(cp_model, model, graph)
+    status = solver.StatusName(status_value)
+    selected = {
+        bucket.node_id: next(
+            candidate
+            for index, candidate in enumerate(bucket.candidates)
+            if index in domains[bucket.node_id] and solver.BooleanValue(variables[(bucket.node_id, index)])
+        )
+        for bucket in graph.buckets
+    }
+    selected_indexes = {
+        bucket.node_id: next(
+            index for index, _ in enumerate(bucket.candidates)
+            if index in domains[bucket.node_id] and solver.BooleanValue(variables[(bucket.node_id, index)])
+        )
+        for bucket in graph.buckets
+    }
+    selected_reshards, primary_objective, selected_fusions = _realize_selected_plans(
+        graph,
+        selected_indexes,
+        solver,
+        plan_variables,
+        independent_paths,
+        runtime_invocations,
+        selected,
+        fusion_variables,
+    )
+    result = SearchResult(
+        graph,
+        selected,
+        selected_reshards,
+        primary_objective,
+        status,
+        selected_fusions,
+    )
+    if dump_subdirectory is None:
+        _dump_search(result)
+    else:
+        with DumpScope(dump_subdirectory):
+            _dump_search(result)
+    return result
+
+
+def _build_candidate_variables(graph, domains, bucket_map, model, cp_model):
     variables = {}
     for bucket in graph.buckets:
         node = graph.module.node_map[bucket.node_id]
@@ -633,7 +839,10 @@ def solve_search_graph(
     )
     model.AddDecisionStrategy(list(dict.fromkeys(ordered_choices)),
                               cp_model.CHOOSE_FIRST, cp_model.SELECT_MAX_VALUE)
+    return variables
 
+
+def _build_candidate_objective(graph, domains, variables, model):
     objective_terms = []
     objective_weights = []
     simplicity_weights = []
@@ -702,43 +911,32 @@ def solve_search_graph(
                     + int(index in offline_variants.get(bucket.node_id, ()))
                 )
             )
+    return (
+        objective_terms,
+        objective_weights,
+        simplicity_weights,
+        offline_variant_buckets,
+        simplicity_scale,
+        fusion_variables,
+        runtime_invocations,
+    )
 
-    # Index producer candidates by return type, and by reshard-site edge, once.
-    # The producer/consumer compatibility constraints below otherwise re-scan
-    # every producer candidate for every consumer-candidate/input edge, which is
-    # quadratic in a node's candidate count -- the dominant cost for graphs with
-    # many distribution candidates (e.g. multi-token prefill). The lookups below
-    # reproduce the exact same compatible sets, in the same ascending order.
-    producers_by_return_type: dict[str, dict[object, list[int]]] = {}
-    for bucket in graph.buckets:
-        by_type: dict[object, list[int]] = {}
-        for producer_index in sorted(domains[bucket.node_id]):
-            by_type.setdefault(
-                bucket.candidates[producer_index].return_type, []
-            ).append(producer_index)
-        producers_by_return_type[bucket.node_id] = by_type
-    reshard_producers: dict[tuple[object, object, int, int], list[int]] = {}
-    for producer_id, producer_index, consumer_id, consumer_index, input_index in site_map:
-        if producer_index in domains[producer_id]:
-            reshard_producers.setdefault(
-                (producer_id, consumer_id, consumer_index, input_index), []
-            ).append(producer_index)
-    from .search_relations import add_reshard_relations
-    # Feasibility needs candidate compatibility and fusion constraints, while
-    # path prices/publication choices are auxiliary optimization variables.
-    candidate_model = cp_model.CpModel()
-    candidate_model.Proto().CopyFrom(model.Proto())
-    plan_variables, independent_paths, edge_costs, publications, view_publications = add_reshard_relations(
-        model, graph, domains, variables)
-    objective_terms.extend(edge_costs)
-    objective_weights.extend((1,) * len(edge_costs))
-    simplicity_weights.extend((0,) * len(edge_costs))
-    # Carry the existing layout through a zero-copy view when publication
-    # has the same runtime cost at the reader.
-    objective_terms.extend(view_publications)
-    objective_weights.extend((0,) * len(view_publications))
-    simplicity_weights.extend((simplicity_scale,) * len(view_publications))
 
+def _add_operand_objective(
+    graph,
+    bucket_map,
+    domains,
+    variables,
+    producers_by_return_type,
+    reshard_producers,
+    model,
+    candidate_model,
+    plan_variables,
+    publications,
+    objective_terms,
+    objective_weights,
+    simplicity_weights,
+):
     for consumer in graph.module.nodes:
         consumer_bucket = bucket_map[consumer.id]
         for consumer_index, candidate in enumerate(consumer_bucket.candidates):
@@ -751,10 +949,7 @@ def solve_search_graph(
                 site_matches = reshard_producers.get(
                     (producer_id, consumer.id, consumer_index, input_index), ()
                 )
-                if site_matches:
-                    compatible = sorted(set(type_matches).union(site_matches))
-                else:
-                    compatible = list(type_matches)
+                compatible = sorted(set(type_matches).union(site_matches)) if site_matches else list(type_matches)
                 if not compatible:
                     model.Add(consumer_var == 0)
                     candidate_model.Add(consumer_var == 0)
@@ -779,6 +974,8 @@ def solve_search_graph(
         objective_weights.append(cost * invocations)
         simplicity_weights.append(0)
 
+
+def _add_abi_solver_constraints(model, candidate_model, graph, domains, variables, site_map, bucket_map):
     from flagmega.ir.region import is_region
 
     from .loops import add_solver_constraints
@@ -802,23 +999,20 @@ def solve_search_graph(
                 if (output_id, producer_index, consumer_id, None, output_index) not in site_map:
                     model.Add(variables[(output_id, producer_index)] == 0)
 
-    # Keep the analytic/agent supplied objective primary.  When it cannot
-    # distinguish two complete plans, prefer the simpler contiguous storage
-    # contract deterministically.  Block-cyclic candidates stay in the graph
-    # and remain selectable by editing the checkpoint or supplying stronger
-    # objective evidence; this is a default tie-break, not target legality.
-    maximum_simplicity = sum(
-        max(
-            _candidate_distribution_complexity(candidate)
-            for candidate in bucket.candidates
-        )
-        for bucket in graph.buckets
-    )
-    primary_scale = (maximum_simplicity + len(view_publications)) * simplicity_scale + offline_variant_buckets + 1
-    objective_coefficients: list[int] = []
+
+def _bind_solver_objective(
+    objective_weights,
+    simplicity_weights,
+    primary_scale,
+    objective_terms,
+    objective_coefficients,
+    model,
+    graph,
+    candidate_model,
+):
     maximum_objective = 0
     for index, (primary, simplicity) in enumerate(zip(
-        objective_weights, simplicity_weights
+        objective_weights, simplicity_weights, strict=True
     )):
         coefficient = primary_scale * primary + simplicity
         _require_cp_sat_int64(
@@ -832,30 +1026,18 @@ def solve_search_graph(
     model.Minimize(sum(
         coefficient * variable
         for coefficient, variable in zip(
-            objective_coefficients, objective_terms
+            objective_coefficients, objective_terms, strict=True
         )
     ))
     validation = model.Validate()
     if validation:
         raise IRVerificationError(f"AutoDistributed CP-SAT model is invalid: {validation}", stage=graph.module.stage)
     model._flagmega_candidate_model = candidate_model
-    solver, status_value = _solve_distribution_model(cp_model, model, graph)
-    status = solver.StatusName(status_value)
-    selected = {
-        bucket.node_id: next(
-            candidate
-            for index, candidate in enumerate(bucket.candidates)
-            if index in domains[bucket.node_id] and solver.BooleanValue(variables[(bucket.node_id, index)])
-        )
-        for bucket in graph.buckets
-    }
-    selected_indexes = {
-        bucket.node_id: next(
-            index for index, _ in enumerate(bucket.candidates)
-            if index in domains[bucket.node_id] and solver.BooleanValue(variables[(bucket.node_id, index)])
-        )
-        for bucket in graph.buckets
-    }
+
+
+def _realize_selected_plans(
+    graph, selected_indexes, solver, plan_variables, independent_paths, runtime_invocations, selected, fusion_variables
+):
     selected_reshards = {}
     selected_reshard_sites: dict[
         tuple[str, str, int], ReshardSite
@@ -890,20 +1072,7 @@ def solve_search_graph(
                 cost -= shared[1]
             selected_publications.add(shared[0])
         primary_objective += cost * site.invocation_count
-    result = SearchResult(
-        graph,
-        selected,
-        selected_reshards,
-        primary_objective,
-        status,
-        selected_fusions,
-    )
-    if dump_subdirectory is None:
-        _dump_search(result)
-    else:
-        with DumpScope(dump_subdirectory):
-            _dump_search(result)
-    return result
+    return selected_reshards, primary_objective, selected_fusions
 
 
 def _solve_distribution_model(cp_model, model, graph: SearchGraph):
@@ -1180,10 +1349,15 @@ def _dump_search(result: SearchResult) -> None:
                          f"standalone_cost={fusion.standalone_cost} invocations={fusion.invocation_count}\n")
         stream.write("Reshards:\n")
         selected_sites = {
-            site.key: site for site in result.graph.reshard_sites
-            if result.selected[site.producer_id] == result.graph.bucket_map[site.producer_id].candidates[site.producer_index]
-            and (site.consumer_index is None or result.selected[site.consumer_id]
-                 == result.graph.bucket_map[site.consumer_id].candidates[site.consumer_index])
+            site.key: site
+            for site in result.graph.reshard_sites
+            if result.selected[site.producer_id]
+            == result.graph.bucket_map[site.producer_id].candidates[site.producer_index]
+            and (
+                site.consumer_index is None
+                or result.selected[site.consumer_id]
+                == result.graph.bucket_map[site.consumer_id].candidates[site.consumer_index]
+            )
         }
         publications = {}
         for (producer_id, consumer_id, input_index), plan in sorted(result.selected_reshards.items()):

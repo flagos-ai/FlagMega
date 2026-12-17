@@ -15,8 +15,8 @@ import torch
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
 from flagmega.passes.rewriter import DataflowPass
-from flagmega.rules.ftt.vectorize.propagation.binary import binary_propagation_rules
-from flagmega.rules.ftt.vectorize.propagation.producer_demand import final_axis_pack_demand
+from flagmega.dialects.ftt.rules.vectorize.propagation.binary import binary_propagation_rules
+from flagmega.dialects.ftt.rules.vectorize.propagation.producer_demand import final_axis_pack_demand
 
 PACK = {"lanes": (8, ), "axes": (1, )}
 VECTOR = fm.tensor_type(fm.vector_type("bfloat16", (8, )), (1, 4))

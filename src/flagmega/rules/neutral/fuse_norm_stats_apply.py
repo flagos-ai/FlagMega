@@ -12,7 +12,6 @@ from flagmega.pattern_match import F, wildcard
 from flagmega.rules import RewriteRule
 from flagmega.rules.neutral._utility import decomposition_metadata
 
-
 _TRANSPARENT = frozenset({"distributed.boxing", "distributed.sharded_view"})
 
 
@@ -41,7 +40,9 @@ def fuse_norm_stats_apply_rule() -> RewriteRule:
             return source
         value_tensor = tensor_of(value.type)
         input_dtype = source.attrs.get("input_dtype")
-        scalar_dtype = value_tensor.dtype.elem_type if isinstance(value_tensor.dtype, VectorType) else value_tensor.dtype
+        scalar_dtype = (
+            value_tensor.dtype.elem_type if isinstance(value_tensor.dtype, VectorType) else value_tensor.dtype
+        )
         if input_dtype is not None and input_dtype != scalar_dtype.value:
             # RMSNorm derives statistics from the same value it normalizes.
             # A converted numerator with original external stats is different.

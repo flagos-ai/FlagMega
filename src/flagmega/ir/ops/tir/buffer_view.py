@@ -2,12 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Typed alias of an already planned physical buffer span."""
 
-from typing import Mapping, Sequence
-
-from flagmega.errors import IRSchemaError, IRVerificationError
+from collections.abc import Mapping, Sequence
 from functools import reduce
 from operator import mul
 
+from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir.dim_expr import dim
 from flagmega.ir.distributed_type import local_shape
 from flagmega.ir.model import (
@@ -19,8 +18,8 @@ from flagmega.ir.model import (
     logical_type,
 )
 from flagmega.ir.ops.core import (
-    OpCost,
     NodeRef,
+    OpCost,
     OpDefinition,
     PythonCall,
     attribute_parameter,

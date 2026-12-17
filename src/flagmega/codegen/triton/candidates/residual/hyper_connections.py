@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 from __future__ import annotations
-from flagmega.ir.distributed_inference import tensor_of
+
 from flagmega.codegen.triton.candidates.core import _default_proposal, _proposal
 from flagmega.codegen.triton.renderers.residual.hyper_inject_renderer import ascend_hyper_inject_tiles
+from flagmega.ir.distributed_inference import tensor_of
 
 
 class HcPreCandidateProvider:

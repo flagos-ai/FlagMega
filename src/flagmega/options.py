@@ -65,7 +65,9 @@ class CompileOptions:
     def __post_init__(self) -> None:
         if self.topology is not None and (not isinstance(self.topology, str) or not self.topology.strip()):
             raise ValueError("topology must be 'auto' or a non-empty registered preset name.")
-        if self.heterogeneous_protocol is not None and (not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()):
+        if self.heterogeneous_protocol is not None and (
+            not isinstance(self.heterogeneous_protocol, str) or not self.heterogeneous_protocol.strip()
+        ):
             raise ValueError("heterogeneous_protocol must be a non-empty protocol name.")
         if self.codegen_backend is not None and (
                 not isinstance(self.codegen_backend, str) or not self.codegen_backend.strip()):

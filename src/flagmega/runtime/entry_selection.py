@@ -3,21 +3,22 @@
 """Select a backend-independent entry interface by its structural TIR ABI."""
 
 from __future__ import annotations
+
 from flagmega.ir import DType, RefType, TensorType, TupleType, logical_type, tensor_type
+from flagmega.runtime.composite_entry import (
+    CompositeModelEntry,
+    _is_composite_model_entry,
+)
+from flagmega.runtime.paged_entries import (
+    PagedAttentionLayerEntry,
+    PagedAttentionModelEntry,
+)
 from flagmega.runtime.tensor_abi import (
     _named_tensor_outputs,
 )
 from flagmega.runtime.tensor_entries import (
     GatedDeltaNetEntry,
     SingleTensorEntry,
-)
-from flagmega.runtime.paged_entries import (
-    PagedAttentionLayerEntry,
-    PagedAttentionModelEntry,
-)
-from flagmega.runtime.composite_entry import (
-    CompositeModelEntry,
-    _is_composite_model_entry,
 )
 
 

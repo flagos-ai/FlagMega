@@ -1,3 +1,6 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
 """Typed configuration and descriptors for the IQ4/Q8 transport variants."""
 
 from __future__ import annotations
@@ -6,9 +9,9 @@ import os
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields, replace
 
+from flagmega.abi.iq4_q8_launch_recipes import ROW_PROTOCOL_SM_COUNT, TransportRowLaunchRecipe
 from flagmega.errors import CodegenError
 from flagmega.ir import tensor_type
-from flagmega.ir.launch_recipe import TransportRowLaunchRecipe
 from flagmega.ir.tir import (
     TIRSharedWorkspaceDescriptor,
     TIRTransferPipelineChannel,
@@ -18,7 +21,6 @@ from flagmega.ir.tir import (
 from . import iq4_q8_persistent_renderer as persistent
 from . import iq4_q8_pipeline_renderer as prior
 from . import iq4_q8_renderer as accepted
-
 
 TRANSPORT_CONFIG_KEY = "transport_config"
 
@@ -197,7 +199,7 @@ class Iq4TransportConfig:
     @property
     def recipe(self) -> TransportRowLaunchRecipe:
         return TransportRowLaunchRecipe(
-            self.n, 1, "persistent", self.grid, (self.grid + 35) // 36,
+            self.n, 1, "persistent", self.grid, (self.grid + ROW_PROTOCOL_SM_COUNT - 1) // ROW_PROTOCOL_SM_COUNT,
             capacity=self.capacity, whole_row=self.stage >= 2,
         )
 
@@ -287,11 +289,15 @@ def parameters(family, *, config: Iq4TransportConfig | None = None):
 def implementations(*, config: Iq4TransportConfig | None = None):
     active = Iq4TransportConfig.from_env_or_defaults() if config is None else config
     capacity = active.capacity
-    if active.producer_pipeline != "serial" and (not active.single_epoch or not active.cp_aligned_carrier or active.issue_credits):
+    if active.producer_pipeline != "serial" and (
+        not active.single_epoch or not active.cp_aligned_carrier or active.issue_credits
+    ):
         raise CodegenError("producer reservation window requires the qualified paired epoch")
     if active.reserve_depth > capacity:
         raise CodegenError("reservation depth exceeds capacity")
-    if active.single_epoch and (active.transport_kind != "cp_mbarrier" or not active.cp_aligned_carrier or active.producer_warps != 1):
+    if active.single_epoch and (
+        active.transport_kind != "cp_mbarrier" or not active.cp_aligned_carrier or active.producer_warps != 1
+    ):
         raise CodegenError("single epoch requires the qualified one-producer aligned gate/up carrier")
     if active.issue_credits and (not active.single_epoch or active.issue_credits > capacity):
         raise CodegenError("issuance credits require a single epoch and cannot exceed capacity")
@@ -385,7 +391,7 @@ def _validate_raw(raw, active: Iq4TransportConfig):
         raise CodegenError("transport contract mismatch")
     if len(raw["shared_workspaces"]) != len(implementation.shared_workspaces):
         raise CodegenError("transport workspace count")
-    for actual, expected in zip(raw["shared_workspaces"], implementation.shared_workspaces):
+    for actual, expected in zip(raw["shared_workspaces"], implementation.shared_workspaces, strict=True):
         if (tuple(actual["shape"]) != tuple(dim.fixed_value for dim in expected.type.shape)
                 or actual["dtype"] != "uint8" or not actual["matrix_compatible"]):
             raise CodegenError("transport staging ABI " + repr((actual, expected.type.shape)))

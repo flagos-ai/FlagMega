@@ -80,7 +80,9 @@ class UpdatePagedAttentionKVCachePair(OpDefinition):
                 or slots.shape[layout.index("head")].fixed_value != config.num_kv_heads
                 or slots.shape[layout.index("dim")].fixed_value * lanes != fields * config.head_dim):
             width = "D" if fields == 1 else "2D"
-            raise IRSchemaError(f"UpdatePagedAttentionKVCachePair slots must have scalar shape [T, H, {width}] matching the cache.")
+            raise IRSchemaError(
+                f"UpdatePagedAttentionKVCachePair slots must have scalar shape [T, H, {width}] matching the cache."
+            )
         if isinstance(slots_type, DistributedType):
             if slots_type.partial is not None:
                 raise IRSchemaError("UpdatePagedAttentionKVCachePair requires materialized slots.")

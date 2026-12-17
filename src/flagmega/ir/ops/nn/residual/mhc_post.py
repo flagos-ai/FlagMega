@@ -16,7 +16,7 @@ single pass, matching vLLM ``mhc_post``/``MHCPostOp``.
 
 from __future__ import annotations
 
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of

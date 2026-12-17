@@ -4,16 +4,18 @@
 # SPDX-License-Identifier: MIT
 """Read checkpoint-native n-gram rows into the Qwen4 decode input."""
 
+import os
 from bisect import bisect_right
 from collections.abc import Sequence
-import os
 
 from flagmega.errors import ImporterError
 from flagmega.ir.host_staging_schema import (
     HOST_STAGING_DIMENSIONS,
     build_host_staging_metadata,
-    packed_ngram_row_bytes as _compat_packed_ngram_row_bytes,
     read_ngram_table,
+)
+from flagmega.ir.host_staging_schema import (
+    packed_ngram_row_bytes as _compat_packed_ngram_row_bytes,
 )
 
 packed_ple_row_bytes = _compat_packed_ngram_row_bytes
@@ -28,7 +30,9 @@ def _read_ple_table(checkpoint, config, model_prefix, layer):
     )
 
 
-def build_ple_host_staging_metadata(checkpoint, config, model_prefix: str, ple_layer_ids: Sequence[int]) -> dict[str, object]:
+def build_ple_host_staging_metadata(
+    checkpoint, config, model_prefix: str, ple_layer_ids: Sequence[int]
+) -> dict[str, object]:
     """Describe checkpoint-backed rows in the same order as the decode ABI."""
     tables = [_read_ple_table(checkpoint, config, model_prefix, layer - 1) for layer in ple_layer_ids]
     dimensions = {name: int(getattr(config, name)) for name in HOST_STAGING_DIMENSIONS}

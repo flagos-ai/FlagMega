@@ -86,7 +86,12 @@ def _selected_module(*, independent_q_use=False, repeat_decode_call=False):
     output_names = ("result_0", "result_1", "result_2")
     dispatch = fm.KernelDispatch(
         semantic_op="ftt.packed_qkv_parallel_linear",
-        candidate="tir.packed_qkv.reference",
+        semantic_candidate="tir.packed_qkv.reference",
+        microkernel=fm.TIRMicroKernelSelection(
+            "tir.packed_qkv.reference",
+            "ftt.packed_qkv_parallel_linear",
+            "tir.packed_qkv.reference",
+        ),
         arguments=argument_names,
         outputs=output_names,
         semantic_attrs={

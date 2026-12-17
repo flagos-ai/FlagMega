@@ -3,11 +3,12 @@
 """Paged decode."""
 
 from __future__ import annotations
+
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
-    _checked_native_views,
     _buffers,
+    _checked_native_views,
     _pointer,
     _scalar_expression,
     _static_shape,
@@ -84,13 +85,19 @@ def _ordinary_paged_attention_call(raw) -> dict[str, object]:
     lanes = q_abi.get("scalar_lane_count", 1)
     dim = q_shape[dim_axis] * lanes
     kv_heads = cache_shape[-2]
-    if (q_shape[layout.index("seq")] != 1 or heads % kv_heads or dim != cache_shape[-1] * cache_abi.get("scalar_lane_count", 1)
-            or q_abi["scalar_dtype"] not in ("float16", "bfloat16")
-            or result_abi["scalar_dtype"] != q_abi["scalar_dtype"]
-            or _static_shape(result_abi, "logical_shape") != q_shape
-            or any(_static_shape(abi, "local_capacity_shape") != q_shape for abi in (q_abi, result_abi))
-            or raw["semantic_attrs"].get("probability_rounding") != "none"):
-        raise CodegenError("Ordinary split-KV requires complete single-token low-precision heads and FP32 probabilities.")
+    if (
+        q_shape[layout.index("seq")] != 1
+        or heads % kv_heads
+        or dim != cache_shape[-1] * cache_abi.get("scalar_lane_count", 1)
+        or q_abi["scalar_dtype"] not in ("float16", "bfloat16")
+        or result_abi["scalar_dtype"] != q_abi["scalar_dtype"]
+        or _static_shape(result_abi, "logical_shape") != q_shape
+        or any(_static_shape(abi, "local_capacity_shape") != q_shape for abi in (q_abi, result_abi))
+        or raw["semantic_attrs"].get("probability_rounding") != "none"
+    ):
+        raise CodegenError(
+            "Ordinary split-KV requires complete single-token low-precision heads and FP32 probabilities."
+        )
 
     def offset(abi):
         lanes = abi.get("scalar_lane_count", 1)

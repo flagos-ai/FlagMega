@@ -3,14 +3,15 @@
 """Reference handlers for recurrent operations."""
 
 from __future__ import annotations
-import math
 
+import math
 from dataclasses import replace
+from types import SimpleNamespace
+
 from flagmega.abi.states.gdn import GatedDeltaNetState
 from flagmega.errors import EvaluationError
 from flagmega.evaluator.providers.tensor_helpers import reference_torch
 from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateDimKind
-from types import SimpleNamespace
 
 
 def evaluate_delta_rule_gates(cls, node, arguments, context):
@@ -169,7 +170,12 @@ def evaluate_gdn_fused_q8(cls, node, arguments, context):
     value_width = value_heads * value_dim
     key_heads = (qkv.shape[-1] - value_width) // (2 * key_dim)
     qkv, _ = gated_delta_net_convolution(
-        qkv=qkv, state=state, conv_weight=weight, conv_kernel_size=weight.shape[-1], torch=context.torch, state_out=state_out,
+        qkv=qkv,
+        state=state,
+        conv_weight=weight,
+        conv_kernel_size=weight.shape[-1],
+        torch=context.torch,
+        state_out=state_out,
         **{name: node.attrs[name] for name in cls.convolution_attributes},
     )
     attrs = {name: node.attrs[name] for name in cls.recurrent_attributes}

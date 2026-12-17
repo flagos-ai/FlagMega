@@ -3,14 +3,15 @@
 """Explicit owner-local broadcasting, preserving outer/vector units."""
 
 from math import prod
+
 from flagmega.codegen.triton.layout.fusion import decode_fusion_attrs, emit_body, raw_semantics, triton_type
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset, emit_scalar_immediate
 from flagmega.codegen.triton.renderers.tensor.tensor_transform_renderers import _tensor_type
 from flagmega.errors import CodegenError
 from flagmega.ir import Node
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 from flagmega.ir.op_fusion import has_ops
+from flagmega.ir.ops.tensors.broadcast_to import BroadcastTo
 
 
 def broadcast_to_call(raw):

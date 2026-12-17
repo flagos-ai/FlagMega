@@ -4,9 +4,8 @@
 
 from __future__ import annotations
 
-from flagmega.ir.partial_materialization import can_materialize_sum_partial as can_materialize_sum_partial
+from collections.abc import Mapping, Sequence
 from math import prod
-from typing import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
@@ -28,6 +27,7 @@ from flagmega.ir.ops.nn.norm._norm import (
     unpack_default_vector,
 )
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
+from flagmega.ir.partial_materialization import can_materialize_sum_partial as can_materialize_sum_partial
 from flagmega.ir.type_pattern import is_tensor
 
 

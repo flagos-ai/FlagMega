@@ -3,9 +3,19 @@
 """Paged combine."""
 
 from __future__ import annotations
+
 from flagmega.codegen.triton.layout.physical_access import (
     emit_local_scalar_offset,
     emit_storage_pointer,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_result_access as _attention_result_access,
+)
+from flagmega.codegen.triton.renderers.attention.layout import (
+    _attention_scalar_domain as _attention_scalar_domain,
+)
+from flagmega.codegen.triton.renderers.attention.paged_partial import (
+    _compact_context_shards as _compact_context_shards,
 )
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
@@ -22,13 +32,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _single_partial_hierarchy_axis,
 )
 from flagmega.errors import CodegenError
-from flagmega.codegen.triton.renderers.attention.layout import (
-    _attention_result_access as _attention_result_access,
-    _attention_scalar_domain as _attention_scalar_domain,
-)
-from flagmega.codegen.triton.renderers.attention.paged_partial import (
-    _compact_context_shards as _compact_context_shards,
-)
 
 
 def _paged_attention_combine_call(raw) -> dict[str, object]:

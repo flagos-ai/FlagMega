@@ -8,7 +8,6 @@ import subprocess
 import sys
 from importlib import import_module
 from importlib.util import resolve_name
-from inspect import signature
 from pathlib import Path
 from types import ModuleType
 
@@ -74,45 +73,27 @@ def _imports(file, source=None):
             yield node.lineno, parent, tuple(f"{parent}.{alias.name}" for alias in node.names)
 
 
-def test_reviewed_relocations_import_without_disk_shims():
-    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _TRANSITIVE_MODULE_ALIASES
-
-    assert len(RELOCATED_MODULE_ALIASES) == len(set(RELOCATED_MODULE_ALIASES.values()))
-    assert sum(name.startswith("flagmega.ir.ops.nn.") for name in RELOCATED_MODULE_ALIASES) == 90
-    assert len(_TRANSITIVE_MODULE_ALIASES) == 82
-    assert sum(name.startswith("flagmega.runtime.triton_kernels.")
-               for name in _TRANSITIVE_MODULE_ALIASES.values()) == 25
-    assert _TRANSITIVE_MODULE_ALIASES.keys().isdisjoint(RELOCATED_MODULE_ALIASES)
-    assert len(set(_TRANSITIVE_MODULE_ALIASES.values())) == len(_TRANSITIVE_MODULE_ALIASES)
-    assert set(_TRANSITIVE_MODULE_ALIASES.values()) <= set(RELOCATED_MODULE_ALIASES.values())
-    for old, new in {**RELOCATED_MODULE_ALIASES, **_TRANSITIVE_MODULE_ALIASES}.items():
-        old_path = SOURCE.joinpath(*old.split(".")[1:])
-        assert not old_path.with_suffix(".py").exists(), old
-        if not new.startswith(old + "."):
-            assert not (old_path / "__init__.py").exists(), old
-        canonical = import_module(new)
-        legacy = import_module(old)
-        assert legacy is not canonical
-        assert legacy.__name__ == legacy.__spec__.name == old
-        assert canonical.__name__ == canonical.__spec__.name == new
+@pytest.mark.parametrize("module_name", [
+    "flagmega._module_relocations",
+    "flagmega.ir.ops.nn.softmax",
+    "flagmega.ir.norm_q8_contract",
+    "flagmega.abi.triton_kernels.dp4a",
+    "flagmega.codegen.triton.abi.call_abi",
+    "flagmega.targets.portable_triton_implementations",
+    "flagmega.codegen.triton.candidates.simple",
+    "flagmega.codegen.triton.iq4_streaming_renderer",
+    "flagmega.codegen.triton.renderers.sparse_experts",
+    "flagmega.passes.tir.materialize_execution_functions",
+])
+def test_retired_module_paths_are_rejected(module_name):
+    with pytest.raises(ModuleNotFoundError):
+        import_module(module_name)
 
 
-def test_phase_5_catalog_module_aliases_keep_original_exports():
-    portable_model = import_module("flagmega.codegen.triton.catalogs.core")
-    legacy_model = import_module("flagmega.targets.portable_triton_implementations")
-    for name in portable_model.__all__:
-        assert getattr(legacy_model, name) is getattr(portable_model, name)
-
-    portable = import_module("flagmega.codegen.triton.catalogs.portable")
-    legacy_portable = import_module("flagmega.codegen.triton.portable_implementations")
-    assert legacy_portable.__all__ == portable.__all__
-    for name in portable.__all__:
-        assert getattr(legacy_portable, name) is getattr(portable, name)
-
-    gdn = import_module("flagmega.codegen.triton.catalogs.recurrent.gdn")
-    for legacy_name in ("flagmega.targets.nvidia.gdn", "flagmega.targets.nvidia.ops.recurrent.gdn"):
-        legacy = import_module(legacy_name)
-        assert legacy.gdn_sm120_implementations is gdn.gdn_sm120_implementations
+def test_no_legacy_module_relocation_system_or_meta_path_hooks():
+    assert not (SOURCE / "_module_relocations.py").exists()
+    assert not (SOURCE / "dialects/quantized_hw/ops/_legacy_norm_q8_contract.py").exists()
+    assert all(not type(finder).__module__.startswith("flagmega") for finder in sys.meta_path)
 
 
 def test_all_source_modules_are_reachable_through_package_attributes():
@@ -146,99 +127,37 @@ def _isolated_xdg_cache(tmp_path, monkeypatch):
 def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
     _isolated_xdg_cache, tmp_path, monkeypatch, materialized_source_example,
 ):
-    import json
-
     from flagmega.artifacts import materialized_source, write_artifact
     from flagmega.evaluator.materialization_contract import (
         MATERIALIZATION_CONTRACT_SCHEMA,
         current_materialization_contract,
     )
+    from tests.artifacts.test_materialized_source_negative import _verify_cli, _write_with_recorded_contract
 
-    checkpoint, old, current, _, lineage_pin, prior_manifest_pin = materialized_source_example
-    artifact = tmp_path / "historical-contract"
-    # Stamp the historical contract during fixture creation. The verifier runs in a fresh process.
-    with monkeypatch.context() as historical_writer:
-        historical_writer.setattr(
-            materialized_source, "numerical_contract", lambda root=None: _PRE_RELOCATION_NUMERICAL_CONTRACT,
-        )
-        source = materialized_source.verify_materialized_source(
-            old, checkpoint, lineage_pin=lineage_pin, prior_manifest_pin=prior_manifest_pin,
-        )
-        write_artifact(
-            current, artifact, target="nvidia-sm120", checkpoint=checkpoint, readonly_source=source,
-            rdata_cache_dir=tmp_path / "historical-cache",
-        )
-
-    index = json.loads((artifact / "assets" / "rdata.index.json").read_text())
-    [table] = index["materialized_sources"]
-    assert table["numerical_contract"] == _PRE_RELOCATION_NUMERICAL_CONTRACT
-    result = subprocess.run([
-        sys.executable, "-m", "flagmega", "artifact", "verify", str(artifact), "--json",
-    ], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(REPO / "src")})
-    assert result.returncode == 0, result.stdout + result.stderr
     assert materialized_source.numerical_contract() == current_materialization_contract().to_data()
     assert materialized_source.numerical_contract()["schema"] == MATERIALIZATION_CONTRACT_SCHEMA
+    checkpoint, _, current, source, _, _ = materialized_source_example
+    canonical = tmp_path / "canonical-contract"
+    write_artifact(current, canonical, target="nvidia-sm120", checkpoint=checkpoint, readonly_source=source)
+    _verify_cli(canonical)
+
+    historical = tmp_path / "historical-contract"
+    _write_with_recorded_contract(
+        materialized_source_example, historical, _PRE_RELOCATION_NUMERICAL_CONTRACT, monkeypatch,
+    )
+    _verify_cli(historical, error="numerical implementation contract changed")
 
 
-def test_relocated_module_names_preserve_callable_package_exports():
-    from flagmega._module_relocations import _SHADOWED_MODULE_RELOCATIONS
-
-    for package, aliases in _SHADOWED_MODULE_RELOCATIONS.items():
-        facade = import_module(f"flagmega.{package}")
-        for name in aliases:
-            legacy_module = import_module(f"{facade.__name__}.{name}")
-            function = vars(facade)[name]
-            assert callable(function) and function is getattr(legacy_module, name)
-
-
-def test_relocated_package_loader_preserves_child_modules(monkeypatch):
-    from flagmega._module_relocations import _RelocatedModuleLoader
-
-    package = ModuleType("example")
-    child = ModuleType("example.child")
-    child.child = object()
-    monkeypatch.setitem(sys.modules, child.__name__, child)
-
-    class PackageLoader:
-        def exec_module(self, module):
-            module.child = child
-
-    _RelocatedModuleLoader(child.__name__, PackageLoader()).exec_module(package)
-    assert package.child is child
-
-
-def test_legacy_split_renderer_exports():
-    prefix = "flagmega.codegen.triton."
-    iq4_q8 = import_module(prefix + "iq4_q8_renderer")
-    dispatch = import_module(prefix + "renderers.quantized.iq4_q8_dispatch")
-    for name in ("register", "q8_program_options", "_dispatch", "_dispatch_validate"):
-        assert getattr(iq4_q8, name) is getattr(dispatch, name)
-
-    streaming = import_module(prefix + "iq4_streaming_renderer")
-    assert streaming.interleaved is import_module(
-        prefix + "renderers.matmul.interleaved_projection_renderer",
-    ).interleaved
-
-    misc = import_module(prefix + "renderers.misc")
-    common = import_module(prefix + "renderers.common")
-    boxing = import_module(prefix + "renderers.distributed.boxing")
-    assert misc._local_domain is common._local_domain
-    assert misc._next_power_of_two is common._next_power_of_two
-    assert misc._canonical_writer_active is boxing._canonical_writer_active
-    assert misc._chip_local_owner_group is boxing._chip_local_owner_group
-    assert misc._mesh_coordinate is boxing._mesh_coordinate
-
-
-def test_legacy_iq4_streaming_register():
-    from flagmega.codegen.triton import iq4_streaming_renderer as streaming
+def test_iq4_streaming_registers_its_encoders():
+    from flagmega.codegen.triton.renderers.quantized import iq4_streaming_renderer as streaming
     from flagmega.codegen.triton.renderers.common import _FAMILY_ENCODERS, _LOCAL_FAMILY_ENCODERS
 
-    assert str(signature(streaming.register)) == "()"
+    from flagmega.codegen.triton.renderers.matmul.interleaved_projection_renderer import interleaved
     encoders = _FAMILY_ENCODERS.copy()
     local_encoders = _LOCAL_FAMILY_ENCODERS.copy()
     try:
-        streaming.register()
-        for family, encoder in zip(streaming.FAMILIES, (streaming.projection, streaming.glu, streaming.interleaved)):
+        streaming.register(interleaved)
+        for family, encoder in zip(streaming.FAMILIES, (streaming.projection, streaming.glu, interleaved), strict=True):
             assert family in _FAMILY_ENCODERS
             assert _LOCAL_FAMILY_ENCODERS[family] == (encoder, streaming.SCHEMA, streaming.validate_raw)
     finally:
@@ -248,8 +167,8 @@ def test_legacy_iq4_streaming_register():
         _LOCAL_FAMILY_ENCODERS.update(local_encoders)
 
 
-def test_legacy_iq4_streaming_encode_default(monkeypatch):
-    from flagmega.codegen.triton import iq4_streaming_renderer as streaming
+def test_iq4_streaming_default_encoding(monkeypatch):
+    from flagmega.codegen.triton.renderers.quantized import iq4_streaming_renderer as streaming
     from flagmega.codegen.triton.renderers.matmul import interleaved_projection_renderer
 
     raw = {
@@ -263,81 +182,9 @@ def test_legacy_iq4_streaming_encode_default(monkeypatch):
         return {"output_lanes": [[8], [8]]}
 
     monkeypatch.setattr(interleaved_projection_renderer, "interleaved_projection_call", encode_interleaved)
-    assert str(signature(streaming.encode_default)) == "(raw)"
-    assert streaming.encode_default(raw) == {
+    assert streaming.encode_default(raw, interleaved_call=interleaved_projection_renderer.interleaved_projection_call) == {
         "schema": "flagmega.iq4-streaming-native/v4", "output_lanes": [[8], [8]],
     }
-
-
-def test_legacy_simple_candidates_star_import_keeps_its_exports():
-    from flagmega.codegen.triton.abi import vectorization
-    from flagmega.codegen.triton.candidates.simple import ELEMENTWISE_OP_NAMES
-
-    assert ELEMENTWISE_OP_NAMES is vectorization.ELEMENTWISE_OP_NAMES
-    legacy = import_module("flagmega.codegen.triton.candidates.simple")
-    assert legacy.__all__ == [
-        "BlockFp8CandidateProvider",
-        "ElementwiseCandidateProvider",
-        "EmbeddingCandidateProvider",
-        "GdnCandidateProvider",
-        "GreedySampleCandidateProvider",
-        "MatmulGluCandidateProvider",
-        "RmsNormCandidateProvider",
-    ]
-    for name in legacy.__all__:
-        assert hasattr(legacy, name)
-
-
-def test_legacy_sparse_experts_star_import_keeps_its_original_exports():
-    namespace = {}
-    exec("from flagmega.codegen.triton.renderers.sparse_experts import *", namespace)
-    namespace.pop("__builtins__")
-    moe = import_module("flagmega.codegen.triton.renderers.moe")
-    assert namespace == {
-        "routed_bank_down_call": moe.routed_bank_down_call,
-        "routed_bank_gate_up_call": moe.routed_bank_gate_up_call,
-        "routing_call": moe.routing_call,
-        "sparse_experts_down_call": moe.sparse_experts_down_call,
-        "sparse_experts_gate_up_call": moe.sparse_experts_gate_up_call,
-        "sparse_experts_routes_call": moe.sparse_experts_routes_call,
-    }
-    assert set(moe.__all__) == {*namespace, "fp32_router_logits_call"}
-
-
-def test_legacy_attention_star_import_uses_the_relocated_modules_exports():
-    namespace = {}
-    exec("from flagmega.codegen.triton.renderers.attention import *", namespace)
-    namespace.pop("__builtins__")
-    target = import_module("flagmega.codegen.triton.renderers.attention.attention")
-    assert namespace == {name: value for name, value in vars(target).items() if not name.startswith("_")}
-    assert import_module("flagmega.codegen.triton.renderers.attention").attention is target
-
-
-@pytest.mark.parametrize(("legacy_name", "symbols"), [
-    ("flagmega.codegen.triton.candidates.routing", ("KdaCandidateProvider", "MhcCandidateProvider")),
-    ("flagmega.codegen.triton.candidates.shared_expert_and_inject", ("GatedResidualInjectCandidateProvider",)),
-    ("flagmega.codegen.triton.iq4_q8_renderer", ("register", "q8_program_options")),
-    ("flagmega.codegen.triton.iq4_streaming_renderer", ("interleaved", "register", "encode_default")),
-    ("flagmega.targets.nvidia.shared_expert_and_inject", ("INJECT_IMPLEMENTATIONS",)),
-    ("flagmega.codegen.triton.renderers.misc", ("Mapping",)),
-])
-def test_legacy_split_exports_are_available_through_star_import(legacy_name, symbols):
-    namespace = {}
-    exec(f"from {legacy_name} import *", namespace)
-    legacy = import_module(legacy_name)
-    for name in symbols:
-        assert namespace[name] is getattr(legacy, name)
-    assert all(not name.startswith("_") for name in namespace if name != "__builtins__")
-
-
-def test_all_split_exports_resolve_to_the_destination_symbol():
-    from flagmega._module_relocations import RELOCATED_MODULE_ALIASES, _SPLIT_EXPORTS, _TRANSITIVE_MODULE_ALIASES
-
-    assert _SPLIT_EXPORTS.keys() <= RELOCATED_MODULE_ALIASES.keys() | _TRANSITIVE_MODULE_ALIASES.keys()
-    for legacy_name, exports in _SPLIT_EXPORTS.items():
-        legacy = import_module(legacy_name)
-        for name, destination in exports.items():
-            assert getattr(legacy, name) is getattr(import_module(destination), name), (legacy_name, name)
 
 
 _TEMPLATE_IMPORT = re.compile(
@@ -347,13 +194,7 @@ _TEMPLATE_IMPORT = re.compile(
 _JINJA_TAG = re.compile(r"(?P<expression>\{\{.*?\}\})|\{%.*?%\}|\{#.*?#\}", re.DOTALL)
 
 
-def test_compiler_and_templates_only_import_canonical_relocation_paths():
-    from flagmega._module_relocations import (
-        RELOCATED_MODULE_ALIASES, _SHADOWED_MODULE_RELOCATIONS, _TRANSITIVE_MODULE_ALIASES,
-    )
-
-    legacy_paths = RELOCATED_MODULE_ALIASES.keys() | _TRANSITIVE_MODULE_ALIASES.keys()
-
+def test_compiler_and_templates_import_existing_modules():
     violations = []
     files = list(_live_files_under(SOURCE))
     canonical_modules = {
@@ -376,44 +217,19 @@ def test_compiler_and_templates_only_import_canonical_relocation_paths():
         else:
             continue
         for lineno, parent, names in imports:
-            for imported in names:
-                if parent is not None and imported.rsplit(".", 1)[-1] in _SHADOWED_MODULE_RELOCATIONS.get(
-                    parent.removeprefix("flagmega."), {},
-                ):
-                    # A from-import of a facade callable does not import the legacy module.
-                    continue
-                # A from-import can resolve to a canonical child of a legacy package.
-                if imported in legacy_paths:
-                    name = imported
-                elif parent in legacy_paths and imported not in canonical_modules:
-                    name = parent
-                else:
-                    continue
-                violations.append((str(file.relative_to(SOURCE)), lineno, name))
+            targets = (parent,) if parent is not None else names
+            for module in targets:
+                if (module.startswith("flagmega.") and module not in canonical_modules
+                        and "_template_expression" not in module):
+                    violations.append((str(file.relative_to(SOURCE)), lineno, module))
     assert not violations
 
 
-def test_relocation_loader_delegates_lazy_attributes_and_installs_once(monkeypatch):
-    from flagmega._module_relocations import install_relocation_finder
-
-    finders = sys.meta_path.copy()
-    install_relocation_finder()
-    install_relocation_finder()
-    assert sys.meta_path == finders
-
-    legacy = import_module("flagmega.ir.ops.nn.softmax")
-    canonical = import_module("flagmega.ir.ops.nn.elementwise.softmax")
-    symbol = object()
-    def lazy_attribute(name):
-        if name == "lazy":
-            return symbol
-        raise AttributeError(name)
-
-    monkeypatch.setattr(canonical, "__getattr__", lazy_attribute, raising=False)
-    assert legacy.lazy is canonical.lazy is symbol
-
-
-def test_verify_checkpoint_with_legacy_softmax_import(tmp_path):
+@pytest.mark.parametrize(("module", "expected"), [
+    ("flagmega.ir.ops.nn.elementwise.softmax", 0),
+    ("flagmega.ir.ops.nn.softmax", 10),
+])
+def test_verify_checkpoint_softmax_import(tmp_path, module, expected):
     from flagmega import IRBuilder, emit_module
     from flagmega.ir import tensor_type
 
@@ -424,18 +240,13 @@ def test_verify_checkpoint_with_legacy_softmax_import(tmp_path):
     builder.function("main", [value], [result])
     checkpoint = emit_module(builder.build(entry="main"), tmp_path / "softmax.py")
     with checkpoint.open("a", encoding="utf-8") as handle:
-        handle.write("\nfrom flagmega.ir.ops.nn.softmax import Softmax\n")
+        handle.write(f"\nfrom {module} import Softmax\n")
 
     result = subprocess.run([
         sys.executable, "-m", "flagmega", "verify", str(checkpoint),
         "--expect-stage", "imported", "--expect-dialect", "high_level", "--json",
     ], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    legacy = import_module("flagmega.ir.ops.nn.softmax")
-    canonical = import_module("flagmega.ir.ops.nn.elementwise.softmax")
-    assert legacy.Softmax is canonical.Softmax
-    assert legacy.__name__ == legacy.__spec__.name == "flagmega.ir.ops.nn.softmax"
-    assert canonical.__name__ == canonical.__spec__.name == "flagmega.ir.ops.nn.elementwise.softmax"
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(("paths", "forbidden"), [
@@ -697,7 +508,7 @@ def test_op_categorized_directory_taxonomy():
         "models": "packed_qwen3_paged_attention qwen3_paged_attention qwen4_hc_pre",
         "nvidia_sm90": "dense_projection quantization shared_layout sm90_pdl_backend sm90_pdl_frontend",
         "quantized_hw": """
-            _legacy_norm_q8_contract add_rms_norm_q8_prepare dual_rms_norm_q8_prepare gdn_fused_q8
+            add_rms_norm_q8_prepare dual_rms_norm_q8_prepare gdn_fused_q8
             gdn_programs iq4_q8_common iq4_xs_q8_1_glu
             iq4_xs_q8_1_interleaved_projection iq4_xs_q8_1_matmul norm_apply_q8_prepare nvfp4
             norm_q8_symbols norm_q8_types nvfp4_layout nvfp4_packing q6_k_q8_1_prepare q8_1_prepare

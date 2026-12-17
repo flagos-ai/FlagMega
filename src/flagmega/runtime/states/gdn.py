@@ -4,5 +4,7 @@
 
 from flagmega.abi.states.gdn import (
     GatedDeltaNetState as GatedDeltaNetState,
+)
+from flagmega.abi.states.gdn import (
     create_gdn_state as create_gdn_state,
 )

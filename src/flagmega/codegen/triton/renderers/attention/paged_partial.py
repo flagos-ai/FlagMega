@@ -3,7 +3,9 @@
 """Paged partial."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
+
 from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
@@ -18,7 +20,6 @@ from flagmega.codegen.triton.renderers.distributed.boxing import (
     _single_partial_hierarchy_axis,
 )
 from flagmega.errors import CodegenError
-
 
 _COMPACT_CONTEXT_SHARD_LIMIT = 8
 
@@ -209,8 +210,10 @@ def _paged_attention_partial_call(raw) -> dict[str, object]:
     result.update({
         # A decode combine can probe one row only when the mode is uniform
         # across the complete query. Multi-token chunks use the standard ABI.
-        "compact_context_shards": _compact_context_shards(int(attrs["split_count"])) if query_shape[layout.index("seq")] == 1
-                                  else int(attrs["split_count"]),
+        "compact_context_shards": (
+            _compact_context_shards(int(attrs["split_count"]))
+            if query_shape[layout.index("seq")] == 1 else int(attrs["split_count"])
+        ),
         "single_pass_max_tokens": block_n if query_shape[layout.index("seq")] == 1 else 0,
         "host_tensor_descriptor_requests": (
             {

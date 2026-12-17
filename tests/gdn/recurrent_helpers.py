@@ -5,7 +5,8 @@
 import torch
 
 from flagmega import ir as fm
-from flagmega.ir.ops.nn.recurrent._gdn_state import GatedDeltaNetStateConfig, create_gdn_state
+from flagmega.ir.state_schemas.gdn import GatedDeltaNetStateConfig
+from flagmega.runtime.states.gdn import create_gdn_state
 
 
 def recurrent_case(*, tokens=3, dimension=8, value_dimension=None, **attributes):

@@ -3,24 +3,16 @@
 """Composite decode invocation and state validation."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
+
 from flagmega.errors import ArtifactError, EvaluationError, RuntimeContractError
-from flagmega.ir import DType, DistributedType, RefType, TensorType, logical_type, tensor_type
-from flagmega.runtime.states.dsa_indexer import create_dsa_indexer_state
-from flagmega.runtime.states.kda import create_kda_state
+from flagmega.ir import DistributedType, DType, RefType, TensorType, logical_type, tensor_type
 from flagmega.ir.state_schemas.kda import KdaStateConfig
-from flagmega.runtime.states.paged_attention import create_paged_attention_state
-from flagmega.runtime.state_storage import tensor_state_storage_type
 from flagmega.runtime.paged_entries import _serialize_paged_cli_state
-from flagmega.runtime.tensor_abi import (
-    _allocate_tensor,
-    _bind_ref_buffers,
-    _runtime_chip_index,
-    _torch,
-    _validate_ir_tensor,
-)
+from flagmega.runtime.state_storage import tensor_state_storage_type
 from flagmega.runtime.states.composite import (
     CompositeModelState,
     _dsa_state_config_from_entry,
@@ -28,8 +20,18 @@ from flagmega.runtime.states.composite import (
     _materialized_state_type,
     _paged_state_values,
 )
+from flagmega.runtime.states.dsa_indexer import create_dsa_indexer_state
 from flagmega.runtime.states.entry_configs import (
     _paged_state_config_from_entry,
+)
+from flagmega.runtime.states.kda import create_kda_state
+from flagmega.runtime.states.paged_attention import create_paged_attention_state
+from flagmega.runtime.tensor_abi import (
+    _allocate_tensor,
+    _bind_ref_buffers,
+    _runtime_chip_index,
+    _torch,
+    _validate_ir_tensor,
 )
 
 
@@ -73,50 +75,7 @@ class CompositeModelEntry:
                     or isinstance(phase_type, DistributedType)
                     and (phase_type.partial is not None or phase_type.exclusive is not None)):
                 raise ArtifactError("Composite prefill input must be a replicated rank-zero bool tensor.")
-        self._state_specs: dict[object, tuple[TensorType, TensorType]] = {}
-        self._state_logical_specs = {}
-        self._state_inputs: dict[object, tuple[object, object]] = {}
-        self._state_outputs: dict[object, tuple[object, object]] = {}
-        state_buffers = dict((*self.buffer_plan.function_map[ir_module.entry].parameters,
-                              *self.buffer_plan.function_map[ir_module.entry].outputs))
-        bindings = abi.get("tensor_states")
-        if not isinstance(bindings, (tuple, list)) or not bindings:
-            raise ArtifactError("Composite ABI requires non-empty tensor_states bindings.")
-        for binding in bindings:
-            if not isinstance(binding, Mapping):
-                raise ArtifactError("Composite tensor state binding must be a mapping.")
-            state_id = binding.get("state_id")
-            input_names = tuple(str(value) for value in binding.get("input", ()))
-            output_names = tuple(str(value) for value in binding.get("output", ()))
-            if len(input_names) != 2 or len(output_names) != 2:
-                raise ArtifactError("Composite tensor state bindings require two inputs and outputs.")
-            try:
-                input_values = tuple(by_name[name] for name in input_names)
-                output_values = tuple(output_by_name[name] for name in output_names)
-            except KeyError as error:
-                raise ArtifactError(f"Composite ABI references an unknown tensor state: {error}") from error
-            input_logical = tuple(_materialized_state_type(ir_module.node_map[value].type) for value in input_values)
-            output_logical = tuple(_materialized_state_type(ir_module.node_map[value].type) for value in output_values)
-            if not all(isinstance(logical_type(value), TensorType) for value in (*input_logical, *output_logical)):
-                raise ArtifactError(f"Composite tensor state {state_id!r} must use tensor values.")
-            if input_logical != output_logical:
-                raise ArtifactError(f"Composite tensor state {state_id!r} changes shape, dtype or ownership across carry.")
-            physical = []
-            for values in (input_values, output_values):
-                tensors = []
-                for value in values:
-                    buffers = state_buffers[value]
-                    if len(buffers) != 1:
-                        raise ArtifactError(f"Composite tensor state {state_id!r} must bind one buffer per tensor.")
-                    tensors.append(tensor_state_storage_type(self.buffer_plan.buffer_map[buffers[0]]))
-                physical.append(tuple(tensors))
-            input_types, output_types = physical
-            if input_types != output_types:
-                raise ArtifactError(f"Composite tensor state {state_id!r} changes physical layout across carry.")
-            self._state_specs[state_id] = input_types
-            self._state_logical_specs[state_id] = input_logical
-            self._state_inputs[state_id] = input_values
-            self._state_outputs[state_id] = output_values
+        self._bind_tensor_states(ir_module, abi, by_name, output_by_name)
         paged_binding = abi.get("paged_state")
         if not isinstance(paged_binding, Mapping):
             raise ArtifactError("Composite ABI requires a paged_state binding.")
@@ -125,7 +84,9 @@ class CompositeModelEntry:
             self._paged_output = output_by_name[str(paged_binding["output"])]
         except KeyError as error:
             raise ArtifactError(f"Composite ABI references an unknown paged state: {error}") from error
-        if not isinstance(ir_module.node_map[self._paged_param].type, RefType) or not isinstance(ir_module.node_map[self._paged_output].type, RefType):
+        if not isinstance(ir_module.node_map[self._paged_param].type, RefType) or not isinstance(
+            ir_module.node_map[self._paged_output].type, RefType
+        ):
             raise ArtifactError("Composite paged_state binding must connect RefType values.")
         dsa_binding = abi.get("dsa_state")
         self._dsa_param = self._dsa_output = None
@@ -159,6 +120,54 @@ class CompositeModelEntry:
         self._paged_config = _paged_state_config_from_entry(ir_module)
         self._dsa_config = (_dsa_state_config_from_entry(ir_module, self._dsa_param)
                             if self._dsa_param is not None else None)
+
+    def _bind_tensor_states(self, ir_module, abi, by_name, output_by_name):
+        self._state_specs: dict[object, tuple[TensorType, TensorType]] = {}
+        self._state_logical_specs = {}
+        self._state_inputs: dict[object, tuple[object, object]] = {}
+        self._state_outputs: dict[object, tuple[object, object]] = {}
+        state_buffers = dict((*self.buffer_plan.function_map[ir_module.entry].parameters,
+                              *self.buffer_plan.function_map[ir_module.entry].outputs))
+        bindings = abi.get("tensor_states")
+        if not isinstance(bindings, (tuple, list)) or not bindings:
+            raise ArtifactError("Composite ABI requires non-empty tensor_states bindings.")
+        for binding in bindings:
+            if not isinstance(binding, Mapping):
+                raise ArtifactError("Composite tensor state binding must be a mapping.")
+            state_id = binding.get("state_id")
+            input_names = tuple(str(value) for value in binding.get("input", ()))
+            output_names = tuple(str(value) for value in binding.get("output", ()))
+            if len(input_names) != 2 or len(output_names) != 2:
+                raise ArtifactError("Composite tensor state bindings require two inputs and outputs.")
+            try:
+                input_values = tuple(by_name[name] for name in input_names)
+                output_values = tuple(output_by_name[name] for name in output_names)
+            except KeyError as error:
+                raise ArtifactError(f"Composite ABI references an unknown tensor state: {error}") from error
+            input_logical = tuple(_materialized_state_type(ir_module.node_map[value].type) for value in input_values)
+            output_logical = tuple(_materialized_state_type(ir_module.node_map[value].type) for value in output_values)
+            if not all(isinstance(logical_type(value), TensorType) for value in (*input_logical, *output_logical)):
+                raise ArtifactError(f"Composite tensor state {state_id!r} must use tensor values.")
+            if input_logical != output_logical:
+                raise ArtifactError(
+                    f"Composite tensor state {state_id!r} changes shape, dtype or ownership across carry."
+                )
+            physical = []
+            for values in (input_values, output_values):
+                tensors = []
+                for value in values:
+                    buffers = state_buffers[value]
+                    if len(buffers) != 1:
+                        raise ArtifactError(f"Composite tensor state {state_id!r} must bind one buffer per tensor.")
+                    tensors.append(tensor_state_storage_type(self.buffer_plan.buffer_map[buffers[0]]))
+                physical.append(tuple(tensors))
+            input_types, output_types = physical
+            if input_types != output_types:
+                raise ArtifactError(f"Composite tensor state {state_id!r} changes physical layout across carry.")
+            self._state_specs[state_id] = input_types
+            self._state_logical_specs[state_id] = input_logical
+            self._state_inputs[state_id] = input_values
+            self._state_outputs[state_id] = output_values
 
     def load(self, device: str = "cuda:0", *, shared_rdata=None) -> CompositeModelEntry:
         super().load(device, shared_rdata=shared_rdata)
@@ -262,6 +271,11 @@ class CompositeModelEntry:
             raise RuntimeContractError("This composite artifact has no request-phase input.")
         plan = self.buffer_plan.function_map[self.ir_module.entry]
         values: dict[str, object] = {}
+        self._bind_entry_inputs(plan, values, state, input_ids, prefill)
+        self._bind_entry_outputs(plan, values, state, logits, next_token)
+        return values
+
+    def _bind_entry_inputs(self, plan, values, state, input_ids, prefill):
         for value, buffers in plan.parameters:
             value_type = self.ir_module.node_map[value].type
             if isinstance(value_type, RefType):
@@ -298,6 +312,8 @@ class CompositeModelEntry:
                     break
             if not matched:
                 raise RuntimeContractError(f"Composite ABI does not bind entry parameter {value!r}.")
+
+    def _bind_entry_outputs(self, plan, values, state, logits, next_token):
         for value, buffers in plan.outputs:
             value_type = self.ir_module.node_map[value].type
             if isinstance(value_type, RefType):
@@ -318,7 +334,9 @@ class CompositeModelEntry:
                     for slot, output_value in enumerate(output_values):
                         if value == output_value:
                             if len(buffers) != 1:
-                                raise RuntimeContractError(f"Composite state {state_id!r} has a non-scalar output tuple.")
+                                raise RuntimeContractError(
+                                    f"Composite state {state_id!r} has a non-scalar output tuple."
+                                )
                             values[buffers[0]] = (
                                 state.next_kda.convolution_layer(state_id)
                                 if slot == 0 else state.next_kda.recurrent_layer(state_id)
@@ -329,7 +347,6 @@ class CompositeModelEntry:
                         break
                 if not matched:
                     raise RuntimeContractError(f"Composite ABI does not bind entry output {value!r}.")
-        return values
 
     def _validate_state(self, input_ids, state, *, dynamic_values=True):
         if not isinstance(state, CompositeModelState):

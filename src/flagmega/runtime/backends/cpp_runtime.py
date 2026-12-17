@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 import ctypes as ctypes
+from collections.abc import Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Mapping
 
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, RuntimeContractError
@@ -156,7 +156,9 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         if self.codegen.get("operator_profile") is not None:
             sink = getattr(self, "_operator_profile_sink", None)
             if not callable(sink) or getattr(self, "_operator_profile_sink_failed", False):
-                raise RuntimeContractError("Diagnostic artifact requires an explicit healthy eager token sink; graph profiling unsupported.")
+                raise RuntimeContractError(
+                    "Diagnostic artifact requires an explicit healthy eager token sink; graph profiling unsupported."
+                )
             epoch, raw = self.launch_profiled(external_arguments, stream=stream)
             try:
                 ack=sink(epoch, raw)  # Binary+index persistence before buffer reuse.
@@ -192,8 +194,9 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             )
 
     def _prepare_cpp_programs(self, external_arguments):
-        from flagmega.runtime.cpp_programs import CppProgramFrame, CppCounterEpochFrame
         import torch
+
+        from flagmega.runtime.cpp_programs import CppCounterEpochFrame, CppProgramFrame
         self._require_loaded()
         self._validate_external_arguments(external_arguments)
         old = getattr(self, '_cpp_program_frame', None)
@@ -276,15 +279,23 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             frame = self._cpp_program_frame
             roots = (*external_arguments, *(self._pool_values[str(p['name'])] for p in self.runtime_binding['pools']))
             frame.bind(roots)
-            frame.enqueue(int(selected.cuda_stream), capturing=torch.cuda.is_current_stream_capturing(), trace_epoch=epoch)
+            frame.enqueue(
+                int(selected.cuda_stream), capturing=torch.cuda.is_current_stream_capturing(), trace_epoch=epoch
+            )
 
     def collect_cpp_program_trace(self, stream, *, epoch):
         import struct
+
         import torch
+
         from flagmega.abi.cpp_program_profile import validate_observation
         frame = self._cpp_program_frame
-        if torch.cuda.is_current_stream_capturing() or not frame.trace_pending or int(stream.cuda_stream) != frame.stream:
-            raise RuntimeContractError('Trace collection requires its owned stream outside capture.')
+        if (
+            torch.cuda.is_current_stream_capturing()
+            or not frame.trace_pending
+            or int(stream.cuda_stream) != frame.stream
+        ):
+            raise RuntimeContractError("Trace collection requires its owned stream outside capture.")
         stream.synchronize()
         raw = self._cpp_program_trace.view(torch.uint8).cpu().numpy().tobytes()
         profile = self._cpp_library().profile
@@ -294,7 +305,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             records = []
             for index in range(min(count, scope['capacity'])):
                 values = struct.unpack_from('<QQIIII', raw, scope['offset'] + 16 + index * 32)
-                record = dict(zip(('tick','epoch','entry_id','invocation','warp','event'),values))
+                record = dict(zip(('tick','epoch','entry_id','invocation','warp','event'),values, strict=True))
                 if record['epoch'] != epoch:
                     raise RuntimeContractError('Trace contains a different capture epoch.')
                 records.append(record)
@@ -322,8 +333,12 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         """Retire a native frame after its owned stream and graph lifetime."""
         import torch
         frame = self._cpp_program_frame
-        if torch.cuda.is_current_stream_capturing() or not hasattr(stream, 'synchronize') or int(stream.cuda_stream) != frame.stream:
-            raise RuntimeContractError('Native completion requires its owned stream outside capture.')
+        if (
+            torch.cuda.is_current_stream_capturing()
+            or not hasattr(stream, "synchronize")
+            or int(stream.cuda_stream) != frame.stream
+        ):
+            raise RuntimeContractError("Native completion requires its owned stream outside capture.")
         if frame.library.counter_epoch_plan is not None:
             if graph_released:
                 raise RuntimeContractError('A boolean cannot certify graph retirement; close its owned wrapper.')
@@ -334,7 +349,11 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
     @property
     def profile_identity(self):
         from flagmega.runtime.operator_profile import loaded_identity
-        return {**loaded_identity(self.artifact,self.manifest,self._cpp_library().path),**self._operator_profile_device_identity}
+
+        return {
+            **loaded_identity(self.artifact, self.manifest, self._cpp_library().path),
+            **self._operator_profile_device_identity,
+        }
 
     @property
     def profile_event_observation(self):
@@ -476,7 +495,8 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
 
     def acknowledge_clock(self,epoch,durable_pin):
         """Release calibration cells only after the exact observation is persisted."""
-        import hashlib,json
+        import hashlib
+        import json
         state=self._operator_clock_state
         if not state['pending'] or not state['known_complete'] or state.get('epoch')!=epoch:
             raise RuntimeContractError('No completed matching clock observation.')
@@ -520,10 +540,15 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         session=getattr(self,'_operator_profile_session',None)
         clock=getattr(self,'_operator_clock_state',None)
         if session is not None and not session.safe_release:
-            raise RuntimeContractError('Pending/failed diagnostic resources quarantined; archive/owned stream completion required before release.')
-        if clock and clock['pending']:
-            raise RuntimeContractError('Clock resources quarantined after failure; owned child completion/archive required.')
-        for event in getattr(self,'_operator_profile_events',[]):
+            raise RuntimeContractError(
+                "Pending/failed diagnostic resources quarantined; archive/owned stream completion required before "
+                "release."
+            )
+        if clock and clock["pending"]:
+            raise RuntimeContractError(
+                "Clock resources quarantined after failure; owned child completion/archive required."
+            )
+        for event in getattr(self, "_operator_profile_events", []):
             self._cpp_library().profile_event_destroy(event)
         self._operator_profile_events=[]
         self._cpp_program_frame = None

@@ -9,9 +9,10 @@ import runpy
 import pytest
 
 from flagmega import ir
+from flagmega.contracts.target import ModuleProfile
 from flagmega.ir.python_ir import load_module
 from flagmega.optimize.generalization_gate import scan_source_hygiene
-from flagmega.passes.graph.matmul.form_sm90_pdl_backend import form_sm90_pdl_backend
+from flagmega.targets.nvidia.passes.form_sm90_pdl_backend import form_sm90_pdl_backend
 from flagmega.codegen.triton.catalogs.matmul.sm90_pdl_gemv import (
     DEFAULT_GEOMETRIES, Geometry, rms_lm_head_argmax_grid, rms_lm_head_argmax_workspaces,
     sm90_pdl_gemv_implementations, sm90_pdl_gemv_workspaces,
@@ -76,7 +77,7 @@ def test_trusted_imported_checkpoint(decomposed):
         from flagmega.targets.nvidia_sm90 import NvidiaSm90Target
 
         source = decompose_complex_ops(source)
-        fused = prepare_ordinary_decode(source, NvidiaSm90Target().for_module(source))
+        fused = prepare_ordinary_decode(source, NvidiaSm90Target().for_profile(ModuleProfile.from_module(source)))
         assert fused.metadata["sm90_pdl_ordinary_decode"] is True
         assert {"nn.rms_qkv_proj", "nn.rope_kv_cache_gqa_decode"} <= {node.op for node in fused.nodes}
     else:
@@ -913,7 +914,7 @@ def test_backend_rounding_opt_in_respects_fp_contract(monkeypatch, strict):
     module = form_sm90_pdl_backend(model(), force=True)
     if strict:
         module = replace(module, metadata={**module.metadata, "floating_point_contract": "strict"})
-    target = NvidiaSm90Target().for_module(module)
+    target = NvidiaSm90Target().for_profile(ModuleProfile.from_module(module))
     implementations = SimpleNamespace(find=lambda *args, **kwargs: sm90_pdl_gemv_implementations())
     context = TritonCandidateContext(module, target, {}, {}, {}, frozenset(), False, implementations)
     for variant in ("rms_dense_matmul_glu", "rms_lm_head_argmax"):

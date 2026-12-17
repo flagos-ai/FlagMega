@@ -3,7 +3,8 @@
 """NormStats owns exact BF16 widening before FP32 square/reduction."""
 
 from math import prod
-from flagmega.ir import DType, VectorType, TensorLayout
+
+from flagmega.ir import DType, TensorLayout, VectorType
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.ops.nn.norm._norm import normalize_axis, scalar_dtype
 from flagmega.ir.tensor_geometry import cast_vector_axes

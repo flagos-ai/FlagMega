@@ -7,7 +7,6 @@ from pathlib import Path
 
 from flagmega.errors import ArtifactError
 from flagmega.runtime.backends.cpp_runtime import create_cpp_tir_runtime
-from flagmega.runtime.backends.elementwise_runtime import GeneratedAddModule, GeneratedElementwiseModule
 from flagmega.runtime.backends.triton_runtime import create_triton_tir_runtime
 from flagmega.runtime.hal import builtin_device_hals
 from flagmega.runtime.hal.base import DeviceHal
@@ -32,9 +31,6 @@ class RuntimeHost:
         for pattern in ("nvidia-*", "iluvatar-*"):
             host.packages.register("tir_call_graph_cpp/v1", pattern, create_cpp_tir_runtime,
                                    configure_host=True, python_source=False)
-        for pattern in ("nvidia-sm90", "nvidia-sm120", "iluvatar-*", "ascend-*"):
-            host.packages.register("elementwise_add/v1", pattern, GeneratedAddModule, configure_host=True)
-            host.packages.register("elementwise/v2", pattern, GeneratedElementwiseModule, configure_host=True)
         return host
 
     def register_hal(self, hal: DeviceHal) -> None:

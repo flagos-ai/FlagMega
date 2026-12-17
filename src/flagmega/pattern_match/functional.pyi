@@ -2,10 +2,10 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from flagmega.ir.model import Effect, IRType, Node
-
 from flagmega.pattern_match.call_pattern import CallPattern
 from flagmega.pattern_match.pattern import Pattern
 
@@ -35,7 +35,12 @@ class _builtin:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
-    def is_none(*, target_name: str | None = ..., call_name: str | None = ..., condition: Condition = ...) -> CallPattern: ...
+    def is_none(
+        *,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
     @staticmethod
     def is_parameter_bank(
         result_type: Any = ...,

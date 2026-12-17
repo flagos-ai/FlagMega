@@ -23,10 +23,11 @@ from dataclasses import dataclass, replace
 from flagmega.errors import IRSchemaError, IRVerificationError
 from flagmega.ir import PURE, Function, IRModule, Node, TensorLayout, TupleType, verify_module
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.graph_walk import function_nodes
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.tensors.pack import normalize_axes
 from flagmega.ir.types import VectorType, data_type_to_data
-from flagmega.ir.graph_walk import function_nodes
+from flagmega.passes.functions.boundary_layout.iteration import selected_call_results
 from flagmega.passes.vector_contracts import (
     is_transient_vectorization_boundary,
     retained_vectorization_roots,
@@ -140,37 +141,257 @@ def _propagate_one_iteration(
 
     # Plan raw typed projections before rewriting call sites, so a later call
     # can consume a previous call's packed result without Pack(Unpack(...)).
+    raw_projection_ids, projection_layouts = _plan_packed_projections(module, layouts, occupied, node_map)
+
+    (
+        removed_substitutions,
+        removed_owners,
+        parameter_types,
+        packed_input_views,
+        raw_parameter_restores,
+        raw_parameter_use_nodes,
+        output_replacements,
+    ) = _plan_packed_boundary_views(layouts, module, node_map, users, occupied)
+
+    # Fold a matching caller transform over the compatibility view emitted
+    # for a newly transformed tuple field.
+    for node in module.nodes:
+        if len(node.inputs) != 1:
+            continue
+        raw_id = raw_projection_ids.get(node.inputs[0])
+        if raw_id is None:
+            continue
+        output = projection_layouts[node.inputs[0]]
+        if (
+            node.op == output.source_op
+            and node.type == output.packed_type
+            and node.attrs == output.pack_attrs
+        ):
+            removed_substitutions[node.id] = raw_id
+            removed_owners[node.id] = raw_id
+
+    source_packs = _plan_source_packs(layouts)
+
+    function_output_roots = {output for function in module.functions for output in function.outputs}
+    nodes = _rewrite_packed_boundary_nodes(
+        source_packs,
+        removed_substitutions,
+        removed_owners,
+        module,
+        packed_input_views,
+        parameter_types,
+        raw_parameter_restores,
+        layouts,
+        raw_projection_ids,
+        projection_layouts,
+        node_map,
+        occupied,
+        users,
+        function_output_roots,
+        raw_parameter_use_nodes,
+    )
+
+    functions = _rewritten_functions(module, layouts)
+    functions = tuple(replace(
+        function,
+        outputs=tuple(
+            _resolve(
+                output_replacements.get(
+                    (function.name, index),
+                    raw_parameter_restores[output].id
+                    if output in raw_parameter_restores else output,
+                ),
+                removed_substitutions,
+            )
+            for index, output in enumerate(function.outputs)
+        ),
+        attrs={
+            **dict(function.attrs),
+            **({
+                "function_boundary_layout": {
+                    "inputs": tuple(sorted(layouts[function.name].inputs)),
+                    "outputs": tuple(sorted(layouts[function.name].outputs)),
+                }
+            } if function.name in layouts else {}),
+        },
+    ) for function in functions)
+
+    points = tuple(
+        replace(point, owner=_resolve(point.owner, removed_owners))
+        if point.owner in removed_owners else point
+        for point in module.selection_points
+    )
+    choices = dict(module.metadata.get("function_boundary_layout_choices", {}))
+    for function_name in layouts:
+        choices.pop(function_name, None)
+    decisions = list(module.metadata.get("function_boundary_layout_decisions", ()))
+    decisions.extend(
+        {
+            "function": function_name,
+            "candidate": layout.candidate_id,
+            "solver": "ortools-cp-sat",
+        }
+        for function_name, layout in sorted(layouts.items())
+    )
+    metadata = dict(module.metadata)
+    if choices:
+        metadata["function_boundary_layout_choices"] = choices
+    else:
+        metadata.pop("function_boundary_layout_choices", None)
+    metadata["function_boundary_layout_decisions"] = tuple(decisions)
+    return verify_module(replace(
+        module,
+        nodes=tuple(nodes),
+        functions=functions,
+        selection_points=points,
+        metadata=metadata,
+    ))
+
+
+def _rewrite_packed_boundary_nodes(
+    source_packs,
+    removed_substitutions,
+    removed_owners,
+    module,
+    packed_input_views,
+    parameter_types,
+    raw_parameter_restores,
+    layouts,
+    raw_projection_ids,
+    projection_layouts,
+    node_map,
+    occupied,
+    users,
+    function_output_roots,
+    raw_parameter_use_nodes,
+):
+    nodes: list[Node] = []
+
+    def append_projection_source_packs(node, raw, output):
+        for source_pack in source_packs.get(node.id, ()):
+            if (source_pack.type == output.packed_type
+                    and source_pack.op == output.source_op
+                    and source_pack.attrs == output.pack_attrs):
+                # A forwarded packed call result already implements this
+                # caller-demand transform. Resolve the outer function's
+                # output to it instead of leaving a never-emitted helper.
+                removed_substitutions[source_pack.id] = raw.id
+                removed_owners[source_pack.id] = raw.id
+            else:
+                nodes.append(replace(source_pack, inputs=(node.id,)))
+
+    def projection_needs_source_view(node, output):
+        return any(pack.type != output.packed_type or pack.op != output.source_op or pack.attrs != output.pack_attrs
+                   for pack in source_packs.get(node.id, ()))
+
+    for node in module.nodes:
+        node = packed_input_views.get(node.id, node)
+        if node.id in removed_substitutions:
+            continue
+        if node.id in parameter_types:
+            nodes.append(replace(
+                node,
+                type=parameter_types[node.id],
+                metadata={
+                    **dict(node.metadata),
+                    "boundary_layout": "packed",
+                    "introduced_by": "FunctionBoundaryLayoutPropagation",
+                },
+            ))
+            if node.id in raw_parameter_restores:
+                nodes.append(raw_parameter_restores[node.id])
+            for source_pack in source_packs.get(node.id, ()):
+                source_input = (
+                    raw_parameter_restores[node.id].id
+                    if node.id in raw_parameter_restores else node.id
+                )
+                nodes.append(replace(source_pack, inputs=(source_input,)))
+            continue
+        if node.op == "builtin.call" and str(node.attrs["callee"]) in layouts:
+            _rewrite_packed_call(
+                layouts,
+                node,
+                raw_projection_ids,
+                projection_layouts,
+                removed_substitutions,
+                node_map,
+                occupied,
+                nodes,
+                module,
+                users,
+                function_output_roots,
+                projection_needs_source_view,
+                removed_owners,
+                append_projection_source_packs,
+            )
+            continue
+        if node.id in raw_projection_ids:
+            output = projection_layouts[node.id]
+            raw = Node(
+                raw_projection_ids[node.id],
+                "builtin.get_item",
+                node.inputs,
+                output.packed_type,
+                PURE,
+                node.attrs,
+                {
+                    **dict(node.metadata),
+                    "introduced_by": "FunctionBoundaryLayoutPropagation",
+                    "boundary_layout": "packed",
+                },
+            )
+            nodes.append(raw)
+            if _needs_logical_projection(
+                node, users, removed_substitutions, layouts, function_output_roots
+            ) or projection_needs_source_view(node, output):
+                nodes.append(Node(
+                    node.id,
+                    output.restore_op,
+                    (raw.id,),
+                    output.logical_type,
+                    PURE,
+                    output.unpack_attrs,
+                    {
+                        **dict(node.metadata),
+                        "introduced_by": "FunctionBoundaryLayoutPropagation",
+                        "boundary_layout": "logical_view",
+                    },
+                ))
+            else:
+                removed_substitutions[node.id] = raw.id
+                removed_owners[node.id] = raw.id
+            append_projection_source_packs(node, raw, output)
+            continue
+        rewritten = replace(
+            node,
+            inputs=tuple(
+                raw_parameter_restores[value].id
+                if value in raw_parameter_restores
+                and node.id in raw_parameter_use_nodes[value]
+                else _resolve(value, removed_substitutions)
+                for value in node.inputs
+            ),
+        )
+        nodes.append(rewritten)
+        for source_pack in source_packs.get(node.id, ()):
+            nodes.append(replace(source_pack, inputs=(rewritten.id,)))
+    return nodes
+
+
+def _plan_packed_projections(module, layouts, occupied, node_map):
     raw_projection_ids: dict[str, str] = {}
     projection_layouts: dict[str, _OutputLayout] = {}
-    for node in module.nodes:
-        if node.op == "builtin.call":
-            layout = layouts.get(str(node.attrs["callee"]))
-            if (
-                layout is not None
-                and len(layout.function.outputs) == 1
-                and 0 in layout.outputs
-            ):
-                raw_id = _fresh_id(f"{node.id}.boundary_packed", occupied)
-                occupied.add(raw_id)
-                raw_projection_ids[node.id] = raw_id
-                projection_layouts[node.id] = layout.outputs[0]
-            continue
-        if node.op != "builtin.get_item" or len(node.inputs) != 1:
-            continue
-        producer = node_map[node.inputs[0]]
-        if producer.op != "builtin.call":
-            continue
-        layout = layouts.get(str(producer.attrs["callee"]))
-        if layout is None:
-            continue
-        output = layout.outputs.get(int(node.attrs["index"]))
+    for node, _, output in selected_call_results(module.nodes, node_map, layouts):
         if output is None:
             continue
         raw_id = _fresh_id(f"{node.id}.boundary_packed", occupied)
         occupied.add(raw_id)
         raw_projection_ids[node.id] = raw_id
         projection_layouts[node.id] = output
+    return raw_projection_ids, projection_layouts
 
+
+def _plan_packed_boundary_views(layouts, module, node_map, users, occupied):
     removed_substitutions: dict[str, str] = {}
     removed_owners: dict[str, str] = {}
     parameter_types: dict[str, object] = {}
@@ -241,24 +462,18 @@ def _propagate_one_iteration(
             if item.unpack_id is not None:
                 removed_substitutions[item.unpack_id] = item.packed_id
                 removed_owners[item.unpack_id] = item.packed_id
+    return (
+        removed_substitutions,
+        removed_owners,
+        parameter_types,
+        packed_input_views,
+        raw_parameter_restores,
+        raw_parameter_use_nodes,
+        output_replacements,
+    )
 
-    # Fold a matching caller transform over the compatibility view emitted
-    # for a newly transformed tuple field.
-    for node in module.nodes:
-        if len(node.inputs) != 1:
-            continue
-        raw_id = raw_projection_ids.get(node.inputs[0])
-        if raw_id is None:
-            continue
-        output = projection_layouts[node.inputs[0]]
-        if (
-            node.op == output.source_op
-            and node.type == output.packed_type
-            and node.attrs == output.pack_attrs
-        ):
-            removed_substitutions[node.id] = raw_id
-            removed_owners[node.id] = raw_id
 
+def _plan_source_packs(layouts):
     source_packs: dict[str, list[Node]] = {}
     for name, layout in layouts.items():
         for item in layout.outputs.values():
@@ -278,262 +493,127 @@ def _propagate_one_iteration(
                     "output_index": item.index,
                 },
             ))
+    return source_packs
 
-    function_output_roots = {
-        output for function in module.functions for output in function.outputs
-    }
-    nodes: list[Node] = []
 
-    def append_projection_source_packs(node, raw, output):
-        for source_pack in source_packs.get(node.id, ()):
-            if (source_pack.type == output.packed_type
-                    and source_pack.op == output.source_op
-                    and source_pack.attrs == output.pack_attrs):
-                # A forwarded packed call result already implements this
-                # caller-demand transform. Resolve the outer function's
-                # output to it instead of leaving a never-emitted helper.
-                removed_substitutions[source_pack.id] = raw.id
-                removed_owners[source_pack.id] = raw.id
-            else:
-                nodes.append(replace(source_pack, inputs=(node.id,)))
-
-    def projection_needs_source_view(node, output):
-        return any(pack.type != output.packed_type or pack.op != output.source_op or pack.attrs != output.pack_attrs
-                   for pack in source_packs.get(node.id, ()))
-
-    for node in module.nodes:
-        node = packed_input_views.get(node.id, node)
-        if node.id in removed_substitutions:
+def _rewrite_packed_call(
+    layouts,
+    node,
+    raw_projection_ids,
+    projection_layouts,
+    removed_substitutions,
+    node_map,
+    occupied,
+    nodes,
+    module,
+    users,
+    function_output_roots,
+    projection_needs_source_view,
+    removed_owners,
+    append_projection_source_packs,
+):
+    layout = layouts[str(node.attrs["callee"])]
+    helpers: list[Node] = []
+    arguments = list(node.inputs)
+    for index, item in layout.inputs.items():
+        original_argument_id = arguments[index]
+        raw_id = raw_projection_ids.get(original_argument_id)
+        if raw_id is not None and projection_layouts[original_argument_id].packed_type == item.packed_type:
+            arguments[index] = raw_id
             continue
-        if node.id in parameter_types:
-            nodes.append(replace(
-                node,
-                type=parameter_types[node.id],
-                metadata={
-                    **dict(node.metadata),
-                    "boundary_layout": "packed",
-                    "introduced_by": "FunctionBoundaryLayoutPropagation",
-                },
-            ))
-            if node.id in raw_parameter_restores:
-                nodes.append(raw_parameter_restores[node.id])
-            for source_pack in source_packs.get(node.id, ()):
-                source_input = (
-                    raw_parameter_restores[node.id].id
-                    if node.id in raw_parameter_restores else node.id
+        argument_id = _resolve(original_argument_id, removed_substitutions)
+        # A projection may already have been rewritten earlier in the
+        # node list. Its type is known by the precomputed plan even
+        # though the helper does not exist in the original node_map.
+        if argument_id in raw_projection_ids.values():
+            arguments[index] = argument_id
+            continue
+        argument = node_map[argument_id]
+        if argument.type == item.packed_type:
+            arguments[index] = argument_id
+        elif (
+            argument.op == item.restore_op
+            and argument.attrs == item.restore_attrs
+            and node_map[argument.inputs[0]].type == item.packed_type
+        ):
+            arguments[index] = argument.inputs[0]
+        else:
+            helper_id = _fresh_id(
+                f"{node.id}.arg{index}.boundary_pack", occupied)
+            occupied.add(helper_id)
+            helper_type = get_definition(item.transform_op).infer_type(
+                (argument,), item.pack_attrs)
+            if helper_type != item.packed_type:
+                # Discovery proves the callee contract, but this call
+                # may carry an incompatible symbolic/alternate layout.
+                # Keep the original function untouched rather than
+                # fabricating a coercion.
+                raise ValueError(
+                    f"Call {node.id!r} argument {index} cannot satisfy the unique "
+                    f"packed boundary of @{layout.function.name}."
                 )
-                nodes.append(replace(source_pack, inputs=(source_input,)))
-            continue
-        if node.op == "builtin.call" and str(node.attrs["callee"]) in layouts:
-            layout = layouts[str(node.attrs["callee"])]
-            helpers: list[Node] = []
-            arguments = list(node.inputs)
-            for index, item in layout.inputs.items():
-                original_argument_id = arguments[index]
-                raw_id = raw_projection_ids.get(original_argument_id)
-                if raw_id is not None and projection_layouts[original_argument_id].packed_type == item.packed_type:
-                    arguments[index] = raw_id
-                    continue
-                argument_id = _resolve(original_argument_id, removed_substitutions)
-                # A projection may already have been rewritten earlier in the
-                # node list. Its type is known by the precomputed plan even
-                # though the helper does not exist in the original node_map.
-                if argument_id in raw_projection_ids.values():
-                    arguments[index] = argument_id
-                    continue
-                argument = node_map[argument_id]
-                if argument.type == item.packed_type:
-                    arguments[index] = argument_id
-                elif (
-                    argument.op == item.restore_op
-                    and argument.attrs == item.restore_attrs
-                    and node_map[argument.inputs[0]].type == item.packed_type
-                ):
-                    arguments[index] = argument.inputs[0]
-                else:
-                    helper_id = _fresh_id(
-                        f"{node.id}.arg{index}.boundary_pack", occupied)
-                    occupied.add(helper_id)
-                    helper_type = get_definition(item.transform_op).infer_type(
-                        (argument,), item.pack_attrs)
-                    if helper_type != item.packed_type:
-                        # Discovery proves the callee contract, but this call
-                        # may carry an incompatible symbolic/alternate layout.
-                        # Keep the original function untouched rather than
-                        # fabricating a coercion.
-                        raise ValueError(
-                            f"Call {node.id!r} argument {index} cannot satisfy the unique "
-                            f"packed boundary of @{layout.function.name}."
-                        )
-                    helper = Node(
-                        helper_id,
-                        item.transform_op,
-                        (argument_id,),
-                        helper_type,
-                        PURE,
-                        item.pack_attrs,
-                        {
-                            "introduced_by": "FunctionBoundaryLayoutPropagation",
-                            "callee": layout.function.name,
-                            "parameter_index": index,
-                        },
-                    )
-                    helpers.append(helper)
-                    arguments[index] = helper_id
-            nodes.extend(helpers)
-            rewritten_call = replace(
-                node,
-                # Output-only ABI rewrites may remove a previous call's
-                # compatibility view even when this callee's inputs did not
-                # change. Resolve every argument, not just layout.inputs.
-                inputs=tuple(_resolve(value, removed_substitutions) for value in arguments),
-                type=_result_type_after_layout(module, layout),
-                metadata={
-                    **dict(node.metadata),
-                    "introduced_by": "FunctionBoundaryLayoutPropagation",
-                },
-            )
-            if node.id not in raw_projection_ids:
-                nodes.append(rewritten_call)
-                continue
-            output = projection_layouts[node.id]
-            raw = replace(
-                rewritten_call,
-                id=raw_projection_ids[node.id],
-                type=output.packed_type,
-                metadata={
-                    **dict(rewritten_call.metadata),
-                    "boundary_layout": "packed",
-                },
-            )
-            nodes.append(raw)
-            if _needs_logical_projection(
-                node, users, removed_substitutions, layouts, function_output_roots
-            ) or projection_needs_source_view(node, output):
-                nodes.append(Node(
-                    node.id,
-                    output.restore_op,
-                    (raw.id,),
-                    output.logical_type,
-                    PURE,
-                    output.unpack_attrs,
-                    {
-                        **dict(node.metadata),
-                        "introduced_by": "FunctionBoundaryLayoutPropagation",
-                        "boundary_layout": "logical_view",
-                    },
-                ))
-            else:
-                removed_substitutions[node.id] = raw.id
-                removed_owners[node.id] = raw.id
-            append_projection_source_packs(node, raw, output)
-            continue
-        if node.id in raw_projection_ids:
-            output = projection_layouts[node.id]
-            raw = Node(
-                raw_projection_ids[node.id],
-                "builtin.get_item",
-                node.inputs,
-                output.packed_type,
+            helper = Node(
+                helper_id,
+                item.transform_op,
+                (argument_id,),
+                helper_type,
                 PURE,
-                node.attrs,
+                item.pack_attrs,
                 {
-                    **dict(node.metadata),
                     "introduced_by": "FunctionBoundaryLayoutPropagation",
-                    "boundary_layout": "packed",
+                    "callee": layout.function.name,
+                    "parameter_index": index,
                 },
             )
-            nodes.append(raw)
-            if _needs_logical_projection(
-                node, users, removed_substitutions, layouts, function_output_roots
-            ) or projection_needs_source_view(node, output):
-                nodes.append(Node(
-                    node.id,
-                    output.restore_op,
-                    (raw.id,),
-                    output.logical_type,
-                    PURE,
-                    output.unpack_attrs,
-                    {
-                        **dict(node.metadata),
-                        "introduced_by": "FunctionBoundaryLayoutPropagation",
-                        "boundary_layout": "logical_view",
-                    },
-                ))
-            else:
-                removed_substitutions[node.id] = raw.id
-                removed_owners[node.id] = raw.id
-            append_projection_source_packs(node, raw, output)
-            continue
-        rewritten = replace(
-            node,
-            inputs=tuple(
-                raw_parameter_restores[value].id
-                if value in raw_parameter_restores
-                and node.id in raw_parameter_use_nodes[value]
-                else _resolve(value, removed_substitutions)
-                for value in node.inputs
-            ),
-        )
-        nodes.append(rewritten)
-        for source_pack in source_packs.get(node.id, ()):
-            nodes.append(replace(source_pack, inputs=(rewritten.id,)))
-
-    functions = _rewritten_functions(module, layouts)
-    functions = tuple(replace(
-        function,
-        outputs=tuple(
-            _resolve(
-                output_replacements.get(
-                    (function.name, index),
-                    raw_parameter_restores[output].id
-                    if output in raw_parameter_restores else output,
-                ),
-                removed_substitutions,
-            )
-            for index, output in enumerate(function.outputs)
-        ),
-        attrs={
-            **dict(function.attrs),
-            **({
-                "function_boundary_layout": {
-                    "inputs": tuple(sorted(layouts[function.name].inputs)),
-                    "outputs": tuple(sorted(layouts[function.name].outputs)),
-                }
-            } if function.name in layouts else {}),
+            helpers.append(helper)
+            arguments[index] = helper_id
+    nodes.extend(helpers)
+    rewritten_call = replace(
+        node,
+        # Output-only ABI rewrites may remove a previous call's
+        # compatibility view even when this callee's inputs did not
+        # change. Resolve every argument, not just layout.inputs.
+        inputs=tuple(_resolve(value, removed_substitutions) for value in arguments),
+        type=_result_type_after_layout(module, layout),
+        metadata={
+            **dict(node.metadata),
+            "introduced_by": "FunctionBoundaryLayoutPropagation",
         },
-    ) for function in functions)
-
-    points = tuple(
-        replace(point, owner=_resolve(point.owner, removed_owners))
-        if point.owner in removed_owners else point
-        for point in module.selection_points
     )
-    choices = dict(module.metadata.get("function_boundary_layout_choices", {}))
-    for function_name in layouts:
-        choices.pop(function_name, None)
-    decisions = list(module.metadata.get("function_boundary_layout_decisions", ()))
-    decisions.extend(
-        {
-            "function": function_name,
-            "candidate": layout.candidate_id,
-            "solver": "ortools-cp-sat",
-        }
-        for function_name, layout in sorted(layouts.items())
+    if node.id not in raw_projection_ids:
+        nodes.append(rewritten_call)
+        return
+    output = projection_layouts[node.id]
+    raw = replace(
+        rewritten_call,
+        id=raw_projection_ids[node.id],
+        type=output.packed_type,
+        metadata={
+            **dict(rewritten_call.metadata),
+            "boundary_layout": "packed",
+        },
     )
-    metadata = dict(module.metadata)
-    if choices:
-        metadata["function_boundary_layout_choices"] = choices
+    nodes.append(raw)
+    if _needs_logical_projection(
+        node, users, removed_substitutions, layouts, function_output_roots
+    ) or projection_needs_source_view(node, output):
+        nodes.append(Node(
+            node.id,
+            output.restore_op,
+            (raw.id,),
+            output.logical_type,
+            PURE,
+            output.unpack_attrs,
+            {
+                **dict(node.metadata),
+                "introduced_by": "FunctionBoundaryLayoutPropagation",
+                "boundary_layout": "logical_view",
+            },
+        ))
     else:
-        metadata.pop("function_boundary_layout_choices", None)
-    metadata["function_boundary_layout_decisions"] = tuple(decisions)
-    return verify_module(replace(
-        module,
-        nodes=tuple(nodes),
-        functions=functions,
-        selection_points=points,
-        metadata=metadata,
-    ))
+        removed_substitutions[node.id] = raw.id
+        removed_owners[node.id] = raw.id
+    append_projection_source_packs(node, raw, output)
 
 
 def _collect_candidate_layouts(

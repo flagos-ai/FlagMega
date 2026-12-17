@@ -5,8 +5,15 @@
 from flagmega.errors import IRSchemaError
 from flagmega.ir.dim_expr import Dimension
 from flagmega.ir.distributed_inference import tensor_of
-from flagmega.ir.model import DistributedType, SBP, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.model import SBP, DistributedType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.type_pattern import is_tensor
 from flagmega.ir.types import VectorType
 
@@ -49,19 +56,21 @@ class BroadcastTo(OpDefinition):
         value = tensor_of(source)
         input_lanes = getattr(value.dtype, "lanes", ())
         lanes = input_lanes if attrs.get("output_lanes") is None else tuple(attrs["output_lanes"])
-        if len(lanes) < len(input_lanes) or any(old not in (1, new)
-                                                for old, new in zip(reversed(input_lanes), reversed(lanes))):
+        compatible_lanes = lanes[len(lanes) - len(input_lanes):]
+        if len(lanes) < len(input_lanes) or any(
+            old not in (1, new) for old, new in zip(reversed(input_lanes), reversed(compatible_lanes), strict=True)
+        ):
             raise IRSchemaError("BroadcastTo vector element lanes are not broadcastable to output_lanes.")
         element_type = value.dtype.elem_type if isinstance(value.dtype, VectorType) else value.dtype
         output = tensor_type(VectorType(element_type, lanes) if lanes else element_type, attrs["shape"])
         offset = output.rank - value.rank
         if offset < 0 or any(old != new and old != tensor_type(value.dtype, (1, )).shape[0]
-                             for old, new in zip(value.shape, output.shape[offset:])):
+                             for old, new in zip(value.shape, output.shape[offset:], strict=True)):
             raise IRSchemaError("BroadcastTo source is not broadcastable to the requested shape.")
         if not isinstance(source, DistributedType):
             return output
         if any(old != new and policy != SBP.broadcast()
-               for old, new, policy in zip(value.shape, output.shape[offset:], source.axis_policies)):
+               for old, new, policy in zip(value.shape, output.shape[offset:], source.axis_policies, strict=True)):
             raise IRSchemaError("Expanding a split BroadcastTo axis requires explicit Boxing.")
         return DistributedType(output, (SBP.broadcast(), ) * offset + source.axis_policies, source.placement,
                                source.partial, source.exclusive)

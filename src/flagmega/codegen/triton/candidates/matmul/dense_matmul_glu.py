@@ -4,28 +4,41 @@
 
 from __future__ import annotations
 
+from flagmega.abi.vectorization import consumed_vector_contracts
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
-    _supports_packed_contiguous_descriptor_tiles as _supports_packed_contiguous_descriptor_tiles,
-    _is_k_major_weight as _is_k_major_weight,
     _axis_has_contiguous_local_order as _axis_has_contiguous_local_order,
+)
+from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+    _is_k_major_weight as _is_k_major_weight,
+)
+from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
     _local_scalar_last_axis_extent,
     dense_glu_implementation_applicable,
 )
+from flagmega.dialects.nvidia_sm90.ops.dense_projection import (
+    _supports_packed_contiguous_descriptor_tiles as _supports_packed_contiguous_descriptor_tiles,
+)
 from flagmega.errors import IRSchemaError as IRSchemaError
-from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
-from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir import (
     DistributedType as DistributedType,
+)
+from flagmega.ir import (
     Node,
-    TensorType as TensorType,
-    VectorType as VectorType,
     logical_type,
 )
-from flagmega.ir.distributed_type import SBPBroadCast as SBPBroadCast, SBPSplit as SBPSplit, local_shape as local_shape
+from flagmega.ir import (
+    TensorType as TensorType,
+)
+from flagmega.ir import (
+    VectorType as VectorType,
+)
+from flagmega.ir.distributed_type import SBPBroadCast as SBPBroadCast
+from flagmega.ir.distributed_type import SBPSplit as SBPSplit
+from flagmega.ir.distributed_type import local_shape as local_shape
+from flagmega.ir.execution_mesh import ExecutionMesh, effective_execution_mesh
+from flagmega.ir.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.ops.tensors._k_major import parse_k_major_layout as parse_k_major_layout
-from flagmega.abi.vectorization import consumed_vector_contracts
-
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 
 
 class DenseMatmulGluCandidateProvider:

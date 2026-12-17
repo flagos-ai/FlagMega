@@ -10,28 +10,29 @@ from math import prod
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import (
+    SBP,
     DistributedType,
     IRType,
     Node,
     TupleType,
     local_tensor_type,
-    SBP,
 )
 from flagmega.ir.distributed_inference import tensor_of
+from flagmega.ir.ops.core import get_definition
 from flagmega.ir.ops.nn.norm.gated_norm_apply import GatedNormApply
 from flagmega.ir.ops.nn.norm.norm_apply import NormApply
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.partial_materialization import can_materialize_sum_partial
-from flagmega.ir.ops.core import get_definition
 
 AddNormStats = get_definition("ftt.add_norm_stats")
+from flagmega.passes.auto_distributed.candidate_identity import (
+    distributed_candidate_id,
+)
 from flagmega.passes.auto_distributed.candidates import (
     DistributedCandidate,
     DistributedCandidateContext,
     DistributedCandidateProviderBase,
 )
-from flagmega.passes.auto_distributed.candidate_identity import (
-    distributed_candidate_id, )
 
 
 class NormStatsCandidateProvider(DistributedCandidateProviderBase):

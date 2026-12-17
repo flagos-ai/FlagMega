@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
 from flagmega.errors import ImporterError
 from flagmega.importer.checkpoint import Checkpoint, DirectoryCheckpoint, TensorInfo
@@ -21,12 +22,12 @@ from flagmega.ir import (
     tensor_type,
     verify_module,
 )
+from flagmega.ir.ops.tensors.pack import Pack
+from flagmega.ir.ops.tensors.unpack import Unpack
 from flagmega.ir.state_schemas.paged_attention import (
     PagedAttentionStateConfig,
     paged_attention_state_config_from_type,
 )
-from flagmega.ir.ops.tensors.pack import Pack
-from flagmega.ir.ops.tensors.unpack import Unpack
 
 
 @dataclass(frozen=True)

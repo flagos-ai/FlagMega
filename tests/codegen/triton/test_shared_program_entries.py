@@ -42,7 +42,7 @@ def test_shared_entry_rejects_forged_manifest_and_source_binding(tmp_path, chang
     forged = deepcopy(package)
     spec = forged["kernels"][-1] if change == "record" else forged["kernels"][6]
     if change == "record":
-        from flagmega.codegen.triton.abi.function_pool_abi import CALL_RECORD
+        from flagmega.abi.function_pool_abi import CALL_RECORD
 
         binding = spec["argument_bindings"][kernels[-1].arg_names.index(CALL_RECORD)]
         assert binding["kind"] == "immediate" and binding["dtype"] == "int64"

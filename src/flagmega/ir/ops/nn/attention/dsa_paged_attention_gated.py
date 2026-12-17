@@ -5,13 +5,13 @@
 from flagmega.errors import EvaluationError, IRSchemaError
 from flagmega.ir.distributed_inference import tensor_of
 from flagmega.ir.memory_effect import MemoryEffect
-from flagmega.ir.model import DType, DistributedType
+from flagmega.ir.model import DistributedType, DType
 from flagmega.ir.ops.core import ParameterKind, attribute_parameter, input_parameter, op_definition
 from flagmega.ir.ops.nn.attention._head_window import head_window_type, head_window_view, normalize_head_window
-from flagmega.ir.ops.nn.norm._norm import scalar_dtype
 from flagmega.ir.ops.nn.attention.dsa_paged_attention import DsaPagedAttention
-from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
+from flagmega.ir.ops.nn.norm._norm import scalar_dtype
+from flagmega.ir.state_schemas.paged_attention import paged_attention_state_config_from_type
 from flagmega.ir.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
 

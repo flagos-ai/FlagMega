@@ -26,13 +26,12 @@ from __future__ import annotations
 
 import ctypes
 import os
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from math import prod
 
 from flagmega.errors import RuntimeContractError
 from flagmega.runtime.hal.base import BaseDeviceHal
-from dataclasses import replace
-from contextlib import contextmanager
 
 # LDS per workgroup processor on RDNA3 (gfx11) and RDNA4 (gfx12).
 RDNA_LDS_BYTES_PER_WGP = 128 * 1024

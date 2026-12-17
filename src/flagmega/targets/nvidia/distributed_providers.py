@@ -58,8 +58,11 @@ def register_warp_row_distribution(registry):
             ),)
 
     provider = WarpRowProvider()
-    provider.op_names = frozenset(op for op, family in OPS.items()
-                                  if family in {"q8_1_prepare", "iq4_q8_projection", "iq4_q8_interleaved"} and registry.try_get(op) is None)
+    provider.op_names = frozenset(
+        op
+        for op, family in OPS.items()
+        if family in {"q8_1_prepare", "iq4_q8_projection", "iq4_q8_interleaved"} and registry.try_get(op) is None
+    )
     registry.add(provider)
 
 
