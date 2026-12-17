@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from math import prod
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from tests.qwen4 import performance_gate as gate
-from tests.qwen4.full_checkpoint import LAYERS, METADATA, model_tensors, write_checkpoint_file
+from tests.qwen4.full_checkpoint import LAYERS, METADATA, PLE_ROWS, model_tensors, write_checkpoint_file
 
 
 @pytest.mark.parametrize("quant", ["IQ4_XS", "Q4_0"])
@@ -25,6 +26,13 @@ def test_full_model_has_seeded_packed_weights_and_all_decoder_layers(tmp_path, q
         assert prefix + ("attn_q.weight" if ratio else "attn_qkv_gate.weight") in tensors
     layers = METADATA["ple.layers"]
     assert len(layers) == 1 and f"blk.{layers[0]}.ple_key.weight" in tensors
+    assert tensors["token_embd.weight"][0] == (248320, 2048)
+    assert sum(prod(shape) for shape, _ in tensors.values()) + PLE_ROWS * 128 > 35_000_000_000
+    assert PLE_ROWS == 160_003_584
+
+    expected_down = "Q5_K" if quant == "IQ4_XS" else "Q4_0"
+    assert tensors["blk.4.ffn_down_exps.weight"][1] == expected_down
+    assert tensors["blk.5.ffn_down_exps.weight"][1] == quant
 
     checkpoints = []
     recipe = [("routed.weight", (2, 2, 2048), quant), ("scales.weight", (3,), "F32")]
