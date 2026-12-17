@@ -155,6 +155,9 @@ def test_numerical_contract_matches_head_and_verifies_materialized_artifact(
     changed = deepcopy(_PRE_RELOCATION_NUMERICAL_CONTRACT)
     changed["writer_functions"]["_tensor_buffer"] = "0" * 64
     assert not materialized_source.compatible_numerical_contract(changed, current_contract)
+    current = materialized_source.numerical_contract()
+    changed = {**current, "writer_functions": {**current["writer_functions"], "_tensor_buffer": "0" * 64}}
+    assert not materialized_source.compatible_numerical_contract(_PRE_RELOCATION_NUMERICAL_CONTRACT, changed)
 
 
 def test_relocated_module_names_preserve_callable_package_exports():

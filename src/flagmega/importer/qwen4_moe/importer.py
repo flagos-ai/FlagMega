@@ -20,6 +20,7 @@ from flagmega.importer.qwen4_moe.decoder import (
     INT8_BLOCK_K, dense_shared_expert, full_attention, hyper_inject, hyper_mix, int8_block_k, linear,
     linear_attention, nvfp4_route_apply, nvfp4_route_plan, packed_moe, ple,
 )
+from flagmega.importer.qwen4_moe.ple_staging import packed_ple_row_bytes
 from flagmega.importer.source import attach_import_source_locations
 from flagmega.ir import DType, F, Module, TupleType, effect, tensor_type, verify_module
 from flagmega.ir.ops.math._quantized import BLOCK_BYTES, block_elements
@@ -506,19 +507,21 @@ class Qwen4MoeImporter:
                 paged = self.input("paged_attention_state", importer.paged_config.ref_type, id="paged_state")
                 index = self.input("qsa_index_state", importer.index_config.ref_type, id="qsa_index_state")
                 params = [ids, gdn, paged, index]
+                prefix = importer.model_prefix
                 ple_inputs = {}
-                rows_type = tensor_type("bfloat16", (1, c.ple_embed_dim))
-                if importer.gguf and importer.ple_layers:
-                    width = c.ple_embed_dim // c.ngram_heads
-                    block = block_elements("IQ4_NL")
-                    if width % block:
-                        raise ImporterError("Qwen4 PLE requires complete IQ4_NL blocks per n-gram head.")
-                    rows_type = tensor_type("uint8", (c.ngram_heads, width // block * BLOCK_BYTES["IQ4_NL"]))
                 for layer in importer.ple_layers:
+                    rows_type = tensor_type("bfloat16", (1, c.ple_embed_dim))
+                    encoding = None
+                    if importer.gguf:
+                        key = f"{prefix}layers.{layer}.ple.ple_embedding.weight"
+                        info = importer.checkpoint.tensor_info(key)
+                        row_bytes = packed_ple_row_bytes(info, c.ple_embed_dim // c.ngram_heads)
+                        rows_type = tensor_type("uint8", (c.ngram_heads, row_bytes))
+                        encoding = info.quant_type
                     rows = self.input(f"ple_rows_{layer}", rows_type, id=f"ple_rows_{layer}")
                     history = self.input(f"ple_history_{layer}", tensor_type(importer.activation_dtype, (c.ple_history, c.hc_width)),
                                          id=f"ple_history_{layer}")
-                    ple_inputs[layer] = rows, history
+                    ple_inputs[layer] = rows, history, encoding
                     params.extend((rows, history))
 
                 if importer.host_token_embedding:
@@ -533,7 +536,6 @@ class Qwen4MoeImporter:
                             roots[name] = self.input(name, tensor_type(root.dtype, root.shape), id=name)
                     params.extend(roots.values())
 
-                prefix = importer.model_prefix
                 embedding_key = prefix + "embed_tokens.weight"
                 embedding_type = tensor_type("bfloat16", (c.vocab_size, c.hidden_size))
                 if not importer.host_token_embedding:
@@ -560,12 +562,12 @@ class Qwen4MoeImporter:
                     kind = c.layer_types[layer]
                     layer_prefix = f"{prefix}layers.{layer}."
                     if layer in ple_inputs:
-                        rows, history = ple_inputs[layer]
-                        if importer.gguf:
+                        rows, history, encoding = ple_inputs[layer]
+                        if encoding is not None:
                             head_ids = [F.builtin.splat_const(tensor_type("int32", (1,)), i)
                                         for i in range(c.ngram_heads)]
                             head_ids = head_ids[0] if len(head_ids) == 1 else F.tensors.concat(*head_ids, axis=0)
-                            rows = F.tensors.reshape(F.nn.embedding(head_ids, rows, weight_encoding="IQ4_NL",
+                            rows = F.tensors.reshape(F.nn.embedding(head_ids, rows, weight_encoding=encoding,
                                                                                  output_data_type=importer.activation_dtype),
                                                      (1, c.ple_embed_dim))
                         weights = {key: self.projection_at(layer_prefix + key, type_, name=key)
