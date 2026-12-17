@@ -1154,6 +1154,15 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def hc_gate_scale(
+        inject: Node,
+        value: Node,
+        *,
+        gate_multiplier: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def hc_pre_collapse(
         norm_x: Node,
         up: Node,
@@ -1478,6 +1487,7 @@ class _nn:
         epsilon: Any,
         use_mean: Any,
         round_before_scale: Any = ...,
+        wider_parameters: Any = ...,
         output_dtype: Any = ...,
         input_dtype: Any = ...,
         math_mode: Any = ...,
@@ -1697,7 +1707,26 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def ple_convolution(
+        normalized: Node,
+        state: Node,
+        conv_weight: Node,
+        *,
+        conv_kernel_size: Any,
+        dilation: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def ple_gate(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def ple_gate_arm(
+        value: Node,
+        *,
+        floor_epsilon: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def ple_gated_norm(
         gate: Node,
@@ -1731,6 +1760,8 @@ class _nn:
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
+    @staticmethod
+    def ple_state_slice(state: Node, layer_id: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def pointwise_activation(value: Node, *, mode: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -1821,6 +1852,67 @@ class _nn:
         theta: Any,
         epsilon: Any,
         selection_order: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_decode(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        *,
+        top_k: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_packed_shared_decode(
+        value: Node,
+        router_weight: Node,
+        expert_bank: Node,
+        shared_gate_weight: Node,
+        shared_up_weight: Node,
+        shared_down_weight: Node,
+        shared_gate_row: Node,
+        *,
+        top_k: Any,
+        intermediate_size: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        shared_gate_weight_encoding: Any = ...,
+        shared_up_weight_encoding: Any = ...,
+        shared_down_weight_encoding: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def quantized_moe_shared_decode(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        shared_gate_weight: Node,
+        shared_up_weight: Node,
+        shared_down_weight: Node,
+        shared_gate_row: Node,
+        *,
+        top_k: Any,
+        activation: Any = ...,
+        gate_weight_encoding: Any = ...,
+        up_weight_encoding: Any = ...,
+        down_weight_encoding: Any = ...,
+        shared_gate_weight_encoding: Any = ...,
+        shared_up_weight_encoding: Any = ...,
+        shared_down_weight_encoding: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

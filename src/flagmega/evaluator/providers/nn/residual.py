@@ -225,12 +225,23 @@ def evaluate_hc8_up_collapse(cls, node, arguments, context):
     return collapsed * float(node.attrs["stream_scale"])
 
 
+def evaluate_hc_gate_scale(cls, node, arguments, context):
+    inject = cls.inject.read(arguments)
+    value = cls.value.read(arguments)
+    multiplier = float(node.attrs.get("gate_multiplier", 2.0))
+    sigmoid = context.torch.sigmoid(inject.float()).to(inject.dtype)
+    gate = (sigmoid.float() * multiplier).to(inject.dtype)
+    output = gate.float().unsqueeze(-1) * value.float().unsqueeze(-2)
+    return output.to(value.dtype)
+
+
 HANDLERS = {
     "nn.gated_residual_inject": evaluate_gated_residual_inject,
     "nn.hc_pre_norm": evaluate_hc_pre_norm,
     "nn.hc_pre_down_gate": evaluate_hc_pre_down_gate,
     "nn.hc_pre_collapse": evaluate_hc_pre_collapse,
     "nn.hc8_up_collapse": evaluate_hc8_up_collapse,
+    "nn.hc_gate_scale": evaluate_hc_gate_scale,
     "nn.hc_norm_down_gate": evaluate_hc_norm_down_gate,
     "nn.hc_up_collapse": evaluate_hc_up_collapse,
     "nn.hyper_inject": evaluate_hyper_inject,

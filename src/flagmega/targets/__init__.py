@@ -24,6 +24,9 @@ _EXPORT_MODULES = {
     "Ascend910Capability": "flagmega.targets.ascend",
     "Ascend910Machine": "flagmega.targets.ascend",
     "Ascend910Target": "flagmega.targets.ascend.c220.target",
+    "CpuAarch64Capability": "flagmega.targets.cpu.aarch64.target",
+    "CpuAarch64Machine": "flagmega.targets.cpu.aarch64.target",
+    "CpuAarch64Target": "flagmega.targets.cpu.aarch64.target",
     "DEVICE_TOPOLOGY_SCHEMA": "flagmega.targets.core.topology",
     "DeviceTopologyProfile": "flagmega.targets.core.topology",
     "FttTarget": "flagmega.targets.ftt.ftt",
@@ -66,6 +69,7 @@ _BUILTIN_TARGETS = (
     "AmdGfx1100Target",
     "AmdGfx1201Target",
     "Ascend910Target",
+    "CpuAarch64Target",
 )
 _BUILTIN_TARGETS_LOCK = RLock()
 _BUILTIN_TARGETS_REGISTERED = False
@@ -101,6 +105,9 @@ __all__ = [
     "Ascend910Capability",
     "Ascend910Machine",
     "Ascend910Target",
+    "CpuAarch64Capability",
+    "CpuAarch64Machine",
+    "CpuAarch64Target",
     "DEVICE_TOPOLOGY_SCHEMA",
     "DeviceTopologyProfile",
     "H800_SXM_132SM",

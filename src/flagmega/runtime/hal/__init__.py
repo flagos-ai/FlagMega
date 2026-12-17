@@ -6,12 +6,13 @@ from flagmega.runtime.hal.amd.hal import AmdDeviceHal
 from flagmega.runtime.hal.ascend.hal import AscendDeviceHal
 from flagmega.runtime.hal.base import BaseDeviceHal, DeviceHal
 from flagmega.runtime.hal.base import DeviceProperties as DeviceProperties
+from flagmega.runtime.hal.cpu.hal import CpuDeviceHal
 from flagmega.runtime.hal.iluvatar.hal import IluvatarDeviceHal
 from flagmega.runtime.hal.nvidia.hal import NvidiaDeviceHal
 
 
 def builtin_device_hals() -> tuple[DeviceHal, ...]:
-    return NvidiaDeviceHal(), AmdDeviceHal(), AscendDeviceHal(), IluvatarDeviceHal()
+    return NvidiaDeviceHal(), AmdDeviceHal(), AscendDeviceHal(), IluvatarDeviceHal(), CpuDeviceHal()
 
 
 _BUILTIN_HALS = builtin_device_hals()

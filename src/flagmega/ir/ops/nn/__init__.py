@@ -22,6 +22,7 @@ from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache import (
 )
 from flagmega.ir.ops.nn.attention.update_paged_attention_kv_cache_pair import UpdatePagedAttentionKVCachePair
 from flagmega.ir.ops.nn.elementwise.elu import Elu
+from flagmega.ir.ops.nn.elementwise.ple_gate_arm import PleGateArm
 from flagmega.ir.ops.nn.elementwise.softmax import Softmax
 from flagmega.ir.ops.nn.embedding.token_embedding import Embedding
 from flagmega.ir.ops.nn.matmul.dense_matmul_glu import DenseMatMulGlu
@@ -33,6 +34,11 @@ from flagmega.ir.ops.nn.moe import fp32_router_logits as fp32_router_logits
 from flagmega.ir.ops.nn.moe import routed_experts as routed_experts
 from flagmega.ir.ops.nn.moe import sparse_experts_common as sparse_experts_common
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
+from flagmega.ir.ops.nn.moe.quantized_moe_decode import (
+    QuantizedMoeDecode,
+    QuantizedMoePackedSharedDecode,
+    QuantizedMoeSharedDecode,
+)
 from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown as RoutedBankDown
 from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp as RoutedBankGateUp
 from flagmega.ir.ops.nn.moe.router_staged_topk import RouterStagedTopK as RouterStagedTopK
@@ -81,9 +87,12 @@ from flagmega.ir.ops.nn.recurrent.kda_input_projection import KdaInputProjection
 from flagmega.ir.ops.nn.recurrent.ple import PleGate as PleGate
 from flagmega.ir.ops.nn.recurrent.ple import PleGatedNorm, PleGroupedGate
 from flagmega.ir.ops.nn.recurrent.ple import PleShortConv as PleShortConv
+from flagmega.ir.ops.nn.recurrent.ple_convolution import PleConvolution
+from flagmega.ir.ops.nn.recurrent.ple_state_slice import PleStateSlice
 from flagmega.ir.ops.nn.residual import mhc_contiguous_projection as mhc_contiguous_projection
 from flagmega.ir.ops.nn.residual import mhc_ordered_projection as mhc_ordered_projection
 from flagmega.ir.ops.nn.residual.gated_residual_inject import GatedResidualInject
+from flagmega.ir.ops.nn.residual.hc_gate_scale import HcGateScale
 from flagmega.ir.ops.nn.residual.hc_pre import HcPreCollapse as HcPreCollapse
 from flagmega.ir.ops.nn.residual.hc_pre import HcPreDownGate as HcPreDownGate
 from flagmega.ir.ops.nn.residual.hc_pre import HcPreNorm as HcPreNorm
@@ -139,6 +148,9 @@ from .elementwise import (
     elu as elu,
 )
 from .elementwise import (
+    ple_gate_arm as ple_gate_arm,
+)
+from .elementwise import (
     softmax as softmax,
 )
 from .matmul import (
@@ -158,6 +170,9 @@ from .matmul import (
 )
 from .moe import (
     partitioned_sparse_experts_down as partitioned_sparse_experts_down,
+)
+from .moe import (
+    quantized_moe_decode as quantized_moe_decode,
 )
 from .moe import (
     routed_bank_down as routed_bank_down,
@@ -267,8 +282,17 @@ from .recurrent import (
 from .recurrent import (
     ple as ple,
 )
+from .recurrent import (
+    ple_convolution as ple_convolution,
+)
+from .recurrent import (
+    ple_state_slice as ple_state_slice,
+)
 from .residual import (
     gated_residual_inject as gated_residual_inject,
+)
+from .residual import (
+    hc_gate_scale as hc_gate_scale,
 )
 from .residual import (
     hc_pre as hc_pre,
@@ -321,7 +345,14 @@ __all__ = [
     "MatMulGlu",
     "PackedMatMulGlu",
     "PackedDenseMatMulGlu",
+    "QuantizedMoeDecode",
+    "QuantizedMoePackedSharedDecode",
+    "QuantizedMoeSharedDecode",
     "PagedAttention",
+    "PleConvolution",
+    "HcGateScale",
+    "PleGateArm",
+    "PleStateSlice",
     "RoPE",
     "RotaryEmbedding",
     "UpdatePagedAttentionKVCache",
