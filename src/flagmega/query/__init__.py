@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read-only source introspection and architecture documentation."""
 
+from flagmega.query.artifact import query_artifact, query_kernel
 from flagmega.query.atlas import render_atlas_pages
 from flagmega.query.domain import (
     query_deps,
@@ -19,8 +20,10 @@ from flagmega.query.graph import CodebaseGraph, build_codebase_graph
 __all__ = [
     "CodebaseGraph",
     "build_codebase_graph",
+    "query_artifact",
     "query_deps",
     "query_ext",
+    "query_kernel",
     "query_op",
     "query_radar",
     "query_recipe",
