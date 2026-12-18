@@ -70,7 +70,6 @@ put E2E/SOTA/numerics harnesses and `prompts.json` / `reference_tokens.json` in
 (never dump `bench_*.py`, `benchmark*.py`, or `numerics*.py` flat in `DIR/`).
 Commit curated scripts, reports, and SVGs. Git ignores generated
 `artifacts/**/*.py` and `figures/**/*.json` for local publication and verification.
-Migrate legacy `DIR/optimize/` runs when idle.
 
 `examples/03-qwen3.8-27b/nvidia-rtx5060ti-iq4/` is a full worked run on one
 RTX 5060 Ti. Start your work dir from it when the task is similar.

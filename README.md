@@ -210,7 +210,7 @@ Start with the path that matches what you are doing:
 | Path | Start here | Time |
 | --- | --- | --- |
 | Run a model | [Installation](docs/start/installation.md) → [Quickstart](docs/start/quickstart.md) → [First model](docs/start/first-model.md) | ~30 min |
-| Understand the compiler | [Pipeline](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [Targets](docs/concepts/targets.md) | ~40 min |
+| Understand the compiler | [Architecture](docs/concepts/architecture.md) → [Pipeline](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [Targets](docs/concepts/targets.md) | ~50 min |
 | Change decisions | [Edit and resume](docs/guides/edit-and-resume.md) → [Artifacts](docs/guides/artifacts.md) | ~20 min |
 | Drive it with an agent | [Agent guide](docs/agents/README.md) → [Prompts](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 min |
 | Look up a command | [CLI reference](docs/reference/cli.md) → [Stages](docs/reference/stages.md) | — |

@@ -41,6 +41,7 @@ nav:
       - Quickstart: start/quickstart.md
       - First model: start/first-model.md
   - Concepts:
+      - Architecture: concepts/architecture.md
       - Pipeline: concepts/pipeline.md
       - IR: concepts/ir.md
       - Targets: concepts/targets.md

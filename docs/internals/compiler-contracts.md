@@ -13,6 +13,10 @@ inspect a checkpoint, edit it, override a selection and resume through the CLI.
 
 ## Architecture layers
 
+For the full design philosophy (L0–L6 dependency DAG, zero-legacy boundary contracts,
+5-axis directory taxonomy, and the 16-rule `flagmega lint` gate), see
+[Architecture and design philosophy](../concepts/architecture.md).
+
 | Layer | Responsibility |
 | --- | --- |
 | L0 | `io` owns checkpoint storage, byte ranges, hashing, and atomic file writes. |
@@ -121,14 +125,14 @@ native consumer. Install dependencies through the `flagmega` package extra.
 | Area | Implemented responsibilities |
 | --- | --- |
 | `importer` | Checkpoint-backed model import; Qwen3 entry/decode function separation during import, embedding, paged attention, FFN, final projection and sampling. |
-| `ir` | Per-operation modules; colocated operation semantics and parameter/type contracts; handwritten functional builders; symbolic dimensions, vector/distributed types, graph functions and TIR. |
+| `ir` | Per-operation modules; colocated operation semantics and parameter/type contracts; `@op_definition` registry with generated `.pyi` builder/pattern stubs (`scripts/generate_op_stubs.py`); symbolic dimensions, vector/distributed types, graph functions and TIR. |
 | `pattern_match`, `rules` | Typed patterns, parameter descriptors, dataflow rewrites and reusable rule/pass-level tests. |
 | `egraph` | Typed equality saturation and OR-Tools CP-SAT extraction, including acyclic extraction constraints; graph/cost/pick diagnostics. |
 | `passes` | TargetIndependent, TargetDependent, AutoPacking, AutoDistribution and TIR pass groups; real vectorization, packing, distribution and bufferization transformations. |
 | `diagnostics` | Pass/stage Before and After directories, per-function names, dump flags, editable Python IR and readable `.il`/`.script` companions. |
 | `evaluator`, `artifacts` | Lazy constant islands compatible with graph/egraph rewriting, reference evaluation, readonly-data materialization/cache, section hashes and artifact validation. |
 | `targets` | Target-machine capabilities, selection policies, implementation catalogs and launch/package contracts, separated from model import. |
-| `codegen/triton` | Templates in `kernels/<category>/<family>/` and operation-specific modules in `renderers/<category>/`, `candidates/<category>/`, and `microkernels/<category>/`. Shared infrastructure lives in `abi/`, `layout/`, `descriptors/`, and `programs/`. |
+| `codegen/triton` | Templates in `kernels/<category>/<family>/` (with platform overrides in `platforms/<vendor>/<arch>/` and shared partials in `kernels/_shared/`), native CUDA assets in `assets/cuda/<vendor>/<arch>/`, and operation-specific modules in `renderers/<category>/`, `candidates/<category>/`, `microkernels/<category>/`, and `catalogs/`. Shared lowering infrastructure lives in `layout/`, `descriptors/`, `programs/`, and `entrypoints/`; the execution ABI lives in L2 `abi/`, and runtime `@triton.jit` helpers live in L5 `runtime/backends/triton/kernels/`. |
 | `runtime` | Prepared launches, argument binding, persistent state, descriptors, compiler scratch and explicit resource/spill validation. |
 | `serving` | Standalone artifact-only prompt prefill and decode, chat templates, prefix-cache reuse, sampling, interactive CLI and per-turn performance metrics. |
 
@@ -143,8 +147,10 @@ Triton code generation emits each independently compiled program namespace in
 inspection. Artifact manifests describe and hash every program file; the normal
 loader imports these files and resolves shared entry aliases to the same JIT
 object. Codegen refresh preserves readonly data and stores the new program files
-under their source hashes. Legacy artifacts containing one source file continue
-to load through their original format. The renderer prepares each program
+under their source hashes. Executable Triton artifacts require this v2 per-program source
+layout (`flagmega.triton-program-sources/v2`) together with `abi.package/v1`,
+`abi.programs/v1`, and `launch_contract_sha256` attestation; single-file v1 fallback loading
+is not supported. The renderer prepares each program
 namespace once and reuses it for the complete source and its independent file.
 Kernel schedule transforms run while preparing a concrete namespace; assembling
 the package wrapper does not replay them. Descriptor overrides should use
@@ -450,7 +456,7 @@ facts = {
 
 Here unlisted inputs retain chip visibility, while `value` retains the
 operation's own visibility requirement. An inferred override does not erase a
-scope required by the semantic operation. Both legacy kernel materialization
+scope required by the semantic operation. Both direct kernel materialization
 and semantic microkernel selection transfer these declarations into typed
 memory effects before storage and synchronization planning. The complete input
 schema rejects unknown names, output names and invalid scopes. A logical-only

@@ -182,14 +182,18 @@ See [kernel traces](kernel-trace-method.md).
 | L1 | Typed IR and generic patterns in `ir/` and `pattern_match/`. Extension protocols in `contracts/`. |
 | L2 | Execution ABI in `abi/`. Reference implementations in `evaluator/providers/` and rewrite engines in `rules/` and `egraph/`. |
 | L3 | Shared passes in `passes/` and stage contracts in `stages.py`. |
-| L4 | Custom operators in `dialects/`. Target passes in `targets/<vendor>/passes/` registered via `TargetPipelineExtension`. Backend implementations in `codegen/<backend>/`. |
-| L5 | Runtime adapters in `runtime/backends/`. Device launch knobs in `runtime/hal/`. |
+| L4 | Custom operators in `dialects/` (`dialects/hardware/<vendor>/<arch>/`). Target policies and passes in `targets/<vendor>/<arch>/` and `targets/<vendor>/passes/` registered via `TargetPipelineExtension`. Backend emission in `codegen/<backend>/` (platform templates under `platforms/<vendor>/<arch>/`, quantized renderers under `renderers/quantized/<format>/`, native CUDA assets under `codegen/triton/assets/cuda/<vendor>/<arch>/`). |
+| L5 | Runtime adapters in `runtime/backends/` (Triton runtime kernels under `runtime/backends/triton/kernels/{portable,<vendor>/<arch>}/`). Device launch knobs in `runtime/hal/<vendor>/`. |
 | L6 | Host composition in `hosting/`. Application entry points and gates in `compiler.py`, `cli.py`, `optimize/`, and `lint/`. |
 
 Keep hardware and backend dispatch out of core operators and generic stages.
-Write one Python statement per line. Run `flagmega lint --json` from the
-updated checkout before a full-model build, and regenerate stubs with
-`python scripts/generate_op_stubs.py --write` after changing operator definitions.
+Follow the 5-axis taxonomy (`Layer × Role × Platform × OpCategory × DataType/Format`):
+no deprecated `corex`/`ascend_910` paths, no redundant role/platform affixes, verb-first
+pass/rule filenames, and at most 20 direct `.py` files per non-op-enum directory.
+Write one Python statement per line. Run `flagmega lint --json` (all 16 rules across
+`arch`, `taxonomy`, `static`, and `style`) from the updated checkout before a full-model
+build, and regenerate stubs with `python scripts/generate_op_stubs.py --write` after
+changing operator definitions.
 
 ## Stopping and `DONE` closure
 

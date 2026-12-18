@@ -8,11 +8,11 @@ prerequisites, what you will have at the end, and where to go next.
 | You are… | Read this, in order | You will end with |
 | --- | --- | --- |
 | **Running a model** | [Installation](start/installation.md) → [Quickstart](start/quickstart.md) → [First model](start/first-model.md) | A verified artifact and one decode step on a real checkpoint |
-| **Understanding the compiler** | [Pipeline](concepts/pipeline.md) → [IR](concepts/ir.md) → [Targets](concepts/targets.md) → [Numerical contracts](concepts/numerical-contracts.md) | A mental model of stages, decisions, and artifacts |
+| **Understanding the compiler** | [Architecture](concepts/architecture.md) → [Pipeline](concepts/pipeline.md) → [IR](concepts/ir.md) → [Targets](concepts/targets.md) → [Numerical contracts](concepts/numerical-contracts.md) | A mental model of layers, taxonomy, stages, decisions, and artifacts |
 | **Changing compiler decisions** | [Import](guides/import.md) → [Edit and resume](guides/edit-and-resume.md) → [Artifacts](guides/artifacts.md) | A hand-edited IR checkpoint that compiles and verifies |
 | **Serving text** | [Serving](guides/serving.md) → [Benchmarking](guides/benchmarking.md) | A chat CLI run with per-response metrics |
 | **Driving it with an agent** | [Agent guide](agents/README.md) → [Prompts](agents/prompts.md) → [Skill](agents/skill.md) → [`AGENTS.md`](https://github.com/flagos-ai/FlagMega/blob/main/AGENTS.md) | An agent that compiles, edits, verifies, and measures without hand-holding |
-| **Extending the compiler** | [Compiler contracts](internals/compiler-contracts.md) → [`CONTRIBUTING.md`](https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md) → [Stages reference](reference/stages.md) | A new pass, target, or backend with tests |
+| **Extending the compiler** | [Architecture](concepts/architecture.md) → [Compiler contracts](internals/compiler-contracts.md) → [`CONTRIBUTING.md`](https://github.com/flagos-ai/FlagMega/blob/main/CONTRIBUTING.md) → [Stages reference](reference/stages.md) | A new pass, target, or backend that passes all lint and test gates |
 
 ## Full map
 
@@ -24,6 +24,7 @@ prerequisites, what you will have at the end, and where to go next.
 
 ### Concepts
 
+- [Architecture](concepts/architecture.md) — L0–L6 layer DAG, zero-legacy boundary contracts, 5-axis directory taxonomy, and `flagmega lint` gates.
 - [Pipeline](concepts/pipeline.md) — stage groups, where the editable boundaries are, and how resume works.
 - [IR](concepts/ir.md) — typed Python IR, builders, dialects, semantic hashes, and text dumps.
 - [Targets](concepts/targets.md) — the target matrix, what a target owns, placement, and selection points.
@@ -66,6 +67,8 @@ prerequisites, what you will have at the end, and where to go next.
 - [Compiler contracts](internals/compiler-contracts.md) — the long-form engineering reference moved
   from the package README: IR semantics, packing, distribution, FTT, numerical behavior, and
   validated state. It is precise, dense, and not the first thing to read.
+- [Kernel families](internals/kernels.md) — optional Triton and C++ kernel variants, category
+  import ordering, and template/runtime-kernel layout.
 
 ## Documentation conventions
 

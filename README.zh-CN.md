@@ -186,7 +186,7 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 | 你在做什么 | 从这里开始 | 时间 |
 | --- | --- | --- |
 | 跑一个模型 | [安装](docs/start/installation.md) → [快速开始](docs/start/quickstart.md) → [第一个模型](docs/start/first-model.md) | ~30 分钟 |
-| 理解编译器 | [流水线](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [目标](docs/concepts/targets.md) | ~40 分钟 |
+| 理解编译器 | [架构与设计哲学](docs/concepts/architecture.md) → [流水线](docs/concepts/pipeline.md) → [IR](docs/concepts/ir.md) → [目标](docs/concepts/targets.md) | ~50 分钟 |
 | 改编译决策 | [编辑与继续](docs/guides/edit-and-resume.md) → [Artifact](docs/guides/artifacts.md) | ~20 分钟 |
 | 用 agent 驱动 | [Agent 指南](docs/agents/README.md) → [提示词](docs/agents/prompts.md) → [Skill](docs/agents/skill.md) | ~15 分钟 |
 | 查命令 | [CLI 参考](docs/reference/cli.md) → [阶段表](docs/reference/stages.md) | — |
