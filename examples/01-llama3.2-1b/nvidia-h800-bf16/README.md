@@ -108,16 +108,24 @@ Consistent with prior cooperative-megakernel profiling (~`193–295 us/tok` of 1
 
 ### CI decode gate with random weights
 
-The NVIDIA FlagMega test workflow generates a seeded BF16 safetensors checkpoint for the full
-16-layer model. It compiles batch-one decode for `nvidia-sm90`, verifies the executable and
-its PDL launches, then checks finite logits, greedy token selection, and KV cache lengths over
-128 prompt tokens and 100 greedy decode steps.
+The NVIDIA FlagMega test workflow selects `llama` in the shared
+[example gate runner](../../../ci/run-performance-gates.py). The gate generates a seeded BF16
+safetensors checkpoint for the full 16-layer model, compiles batch-one decode for `nvidia-sm90`,
+and verifies the executable and its PDL launches. It checks finite logits, greedy token selection,
+and KV cache lengths over 128 prompt tokens and 100 greedy decode steps.
+
+After those checks pass, five samples measure synchronized host time for 100 greedy decode steps
+with in-device token feedback. Each sample starts after the same 128 prompt tokens. The median
+is compared with a recorded baseline for the same GPU and application clocks when available.
+The performance gate allows up to 10% slowdown. Other SM90 configurations report their measured
+latency in the CI table.
 
 Run the gate from the repository root with FlagTree, FlagMega, PyTorch, and `safetensors` installed:
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 FLAGTREE_TLE=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
-  python examples/01-llama3.2-1b/nvidia-h800-bf16/benchmark/random_weights_gate.py
+CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+  python ci/run-performance-gates.py --model llama --candidate-revision "$FLAGTREE_COMMIT" \
+  --candidate-flagmega "$(git rev-parse HEAD)"
 ```
 
 ## 5. Reproduction

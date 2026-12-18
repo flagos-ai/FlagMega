@@ -1,9 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from pathlib import Path
 import runpy
+from types import SimpleNamespace
 
+import pytest
 import torch
 from safetensors.torch import load_file
 
@@ -34,3 +37,35 @@ def test_checkpoint_uses_full_llama_geometry_and_seeded_bf16_weights(tmp_path):
     assert all(weight.dtype == torch.bfloat16 and torch.equal(weight, second[name]) for name, weight in first.items())
     assert first["model.layers.1.self_attn.k_proj.weight"].shape == (8, 16)
     assert not torch.equal(first["model.layers.0.self_attn.q_proj.weight"], first["model.layers.1.self_attn.q_proj.weight"])
+
+
+@pytest.mark.parametrize(("gpu", "clocks", "regressed", "reference"), [
+    ("NVIDIA H800", [1980, 2619], True, 1.0),
+    ("NVIDIA H800", [1900, 2619], False, None),
+    ("NVIDIA H100 80GB HBM3", [1980, 2619], False, None),
+])
+def test_llama_latency_reports_samples_and_compares_only_matching_baselines(
+    tmp_path, monkeypatch, gpu, clocks, regressed, reference,
+):
+    gate = runpy.run_path(str(GATE))
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"workload": gate["WORKLOAD"], "baselines": [{
+        "gpu": "NVIDIA H800", "sm_count": 132, "application_clocks_mhz": [1980, 2619],
+        "samples_ms_per_token": [1.0] * 5,
+    }]}))
+    result = tmp_path / "result.json"
+    args = SimpleNamespace(baseline=baseline, candidate_revision="tree", candidate_flagmega="mega", result_json=result)
+    samples = [1.21, 1.20, 1.22, 1.19, 1.18]
+    run_gate = gate["run_gate"]
+    monkeypatch.setitem(run_gate.__globals__, "measure", lambda work: ("candidate", samples))
+    hardware = {"gpu": gpu, "sm_count": 132, "application_clocks_mhz": clocks}
+    if regressed:
+        with pytest.raises(SystemExit, match="performance regressed"):
+            run_gate(args, tmp_path, hardware)
+    else:
+        run_gate(args, tmp_path, hardware)
+
+    report = json.loads(result.read_text())
+    assert report["samples_ms_per_token"] == samples
+    assert report["candidate_median_ms_per_token"] == 1.20
+    assert report["baseline_median_ms_per_token"] == reference
