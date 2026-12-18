@@ -1984,6 +1984,7 @@ class _nn:
         output_dtype: Any = ...,
         math_mode: Any = ...,
         inverse_frequencies: Any = ...,
+        broadcast_heads: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

@@ -211,7 +211,7 @@ def _proposal(
 
 def propose_ragged(node, context, family, work, *, tile=1):
     implementations = context.implementations(family, node=node)
-    if context.codegen_backend != "triton" or not implementations:
+    if context.codegen_backend not in (None, "triton") or not implementations:
         raise CodegenError(f"{node.op} requires a Triton implementation for ragged execution.", node_id=node.id)
     from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 

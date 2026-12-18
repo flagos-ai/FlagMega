@@ -16,6 +16,7 @@ from flagmega.runtime.states.entry_configs import (
 )
 from flagmega.runtime.states.recurrent import (
     GatedDeltaNetState,
+    create_gdn_state,
 )
 
 
@@ -163,18 +164,13 @@ class GatedDeltaNetEntry:
         torch = _torch()
         self._require_loaded()
         config = self._state_config
-        return GatedDeltaNetState(
-            torch.zeros(
-                config.storage_shape(GatedDeltaNetStateKind.CONVOLUTION),
-                dtype=torch.bfloat16,
-                device=self._device,
-            ),
-            torch.zeros(
-                config.storage_shape(GatedDeltaNetStateKind.RECURRENT),
-                dtype=torch.float32,
-                device=self._device,
-            ),
-        )
+        state = create_gdn_state(config, device=self._device)
+        if config.is_ragged:
+            state = state.bind_batch(
+                state_slots=torch.zeros(1, dtype=torch.int32, device=self._device),
+                query_start_loc=torch.arange(2, dtype=torch.int32, device=self._device),
+            )
+        return state
 
     def prepare(self, input_ids, state: GatedDeltaNetState, *, output=None):
         torch = _torch()
@@ -227,9 +223,10 @@ class GatedDeltaNetEntry:
             buffers for value, buffers in function.parameters
             if isinstance(self.ir_module.node_map[value].type, RefType)
         )
+        state_values = tuple(state.tensor_fields().values())
         values.update(dict(zip(
             state_buffers,
-            (state.convolution, state.recurrent),
+            state_values,
             strict=True,
         )))
         for value, buffers in function.outputs:
@@ -237,7 +234,7 @@ class GatedDeltaNetEntry:
             if isinstance(value_type, RefType):
                 values.update(dict(zip(
                     buffers,
-                    (state.convolution, state.recurrent),
+                    state_values,
                     strict=True,
                 )))
             else:

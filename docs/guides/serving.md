@@ -18,7 +18,7 @@ python -m flagmega.serving.chat_cli \
   --metrics-file .local/chat.jsonl
 ```
 
-The artifact must be an executable decode artifact for the model. The checkpoint supplies
+Compile the single-token entry with `flagmega compile --full-model --bucket decode`. The checkpoint supplies
 the tokenizer and configuration; it does not supply weights to the runtime, because the
 weights are already packed into the artifact.
 

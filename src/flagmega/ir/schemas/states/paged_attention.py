@@ -39,6 +39,10 @@ class PagedAttentionStateConfig:
     def is_ragged(self) -> bool:
         return self.max_num_seqs is not None
 
+    @property
+    def is_singleton_ragged(self) -> bool:
+        return self.is_ragged and self.tokens.value == self.num_seqs.value == 1
+
     def __post_init__(self) -> None:
         values = (self.num_layers, self.num_kv_heads, self.head_dim, self.block_size, self.num_blocks, self.lanes)
         if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in values):

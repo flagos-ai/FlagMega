@@ -63,6 +63,10 @@ class PagedAttention(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> IRType:
+        return cls._infer_type(inputs, attrs)
+
+    @classmethod
+    def _infer_type(cls, inputs: Sequence[Node], attrs: Mapping[str, object], *, singleton_split=False) -> IRType:
         query_type = cls.q.type_of(inputs)
         query = tensor_of(query_type)
         scalar = query.dtype.elem_type if isinstance(query.dtype, VectorType) else query.dtype
@@ -86,17 +90,18 @@ class PagedAttention(OpDefinition):
         state = cls.state.type_of(inputs)
         if is_ragged_paged_type(state):
             config = paged_attention_state_config_from_type(state)
-            if isinstance(query_type, DistributedType) and not all_broadcast(query_type):
+            if singleton_split and not config.is_singleton_ragged:
+                raise IRSchemaError("Ragged split attention requires one sequence and one token.")
+            if (not singleton_split and isinstance(query_type, DistributedType) and not all_broadcast(query_type)):
                 raise IRSchemaError("Ragged PagedAttention requires each chip to receive the complete query.")
             tokens, heads, width = (query.shape[layout.index(axis)] for axis in ("seq", "head", "dim"))
             lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
             if (layout[0] != "seq" or tokens != config.tokens or not heads.is_fixed
                     or heads.fixed_value % config.num_kv_heads
                     or not width.is_fixed or width.fixed_value * lanes != config.head_dim
-                    or attrs.get("probability_rounding", "normalized") != "normalized"
                     or attrs.get("compute_profile", "default") != "default"):
                 raise IRSchemaError(
-                    "Ragged PagedAttention requires matching token and head axes and normalized probabilities.")
+                    "Ragged PagedAttention requires matching token and head axes and the default compute profile.")
         head_axis = layout.index("head")
         dim_axis = layout.index("dim")
         if (

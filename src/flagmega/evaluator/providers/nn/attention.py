@@ -480,7 +480,8 @@ def evaluate_rotary_embedding(cls, node, arguments, context):
         positions = state
     head_dim = int(node.attrs["head_dim"])
     lanes = tuple(node.attrs.get("output_lanes", ()))
-    shape = (sequence, *((1,) if legacy else ()), head_dim // prod(lanes), *lanes)
+    shape = (sequence, *((1,) if legacy or node.attrs.get("broadcast_heads") else ()),
+             head_dim // prod(lanes), *lanes)
     caches = cls.cache.read(arguments)
     if caches:
         cache = caches[0].to(reference.device)

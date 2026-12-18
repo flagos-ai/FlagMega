@@ -78,7 +78,7 @@ def paged_attention_work(module: IRModule) -> PagedAttentionWork | None:
     for node in module.nodes:
         if node.op not in {"nn.paged_attention", PagedAttentionPartial.op_name}:
             continue
-        if is_ragged_paged_type(module.node_map[node.inputs[1]].type):
+        if _is_non_singleton_ragged(module.node_map[node.inputs[1]].type):
             continue
         found.add(_work_of_attention_node(node, module))
     if not found:
@@ -87,6 +87,11 @@ def paged_attention_work(module: IRModule) -> PagedAttentionWork | None:
         raise ValueError("PyFTT paged-attention decomposition requires one attention "
                          f"workload per module, got {sorted(map(repr, found))}.")
     return next(iter(found))
+
+
+def _is_non_singleton_ragged(state_type):
+    return (is_ragged_paged_type(state_type)
+            and not paged_attention_state_config_from_type(state_type).is_singleton_ragged)
 
 
 def _work_of_attention_node(node: Node, module: IRModule) -> PagedAttentionWork:
@@ -260,7 +265,7 @@ def decompose_paged_attention_rule(
             return source
         q = result["q"]
         state = result["state"]
-        if is_ragged_paged_type(state.type):
+        if _is_non_singleton_ragged(state.type):
             return source
         layer_id = result["layer_id"]
         assert all(isinstance(value, Node) for value in (source, q, state, layer_id))

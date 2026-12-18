@@ -18,8 +18,10 @@ from flagmega.ir import (
     local_tensor_type,
     logical_type,
 )
+from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.shape_bucket import interval_cost_point
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_of
 from flagmega.ir.tir.kernels.microkernel_registry import MicroKernelCostContext
 
@@ -65,7 +67,8 @@ def _bytes(value, rows):
 
 
 def _workload(context, family):
-    rows = context.module.metadata.get("tokens_per_call", 1)
+    axis = entry_token_dimension(context.module)
+    rows = 1 if axis is None or axis.maximum is None else interval_cost_point(axis.minimum or 1, axis.maximum)
     if isinstance(context, CostContext):
         node = context.node
         inputs = tuple(context.module.node_map[name].type for name in node.inputs)

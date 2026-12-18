@@ -1049,12 +1049,14 @@ def _matmul_glu_call(raw) -> dict[str, object]:
     # Same row contract as block_fp8: the SIMT template replays decode-1's K
     # order once per owner-local row; every other variant stays single-row.
     local_m = prod(result_local[:-1], start=1)
+    active_rows = emit_active_extent(result_abi, 0)
+    dynamic_rows = result_abi.get("active_shape_data") and active_rows != str(local_m)
     multirow_capable = raw.get("family") == "matmul_glu" and raw.get("variant") == "simt"
     if local_m != 1 and not multirow_capable:
         raise CodegenError(
             f"TIR MatMulGlu {raw.get('variant')!r} variant requires exactly one owner-local row; got {local_m}."
         )
-    if local_m > _MAX_OWNER_LOCAL_ROWS:
+    if local_m > _MAX_OWNER_LOCAL_ROWS and not dynamic_rows:
         raise CodegenError(f"TIR MatMulGlu supports at most {_MAX_OWNER_LOCAL_ROWS} owner-local rows; got {local_m}.")
     if local_m != 1 and prod(value_local[:-1], start=1) != local_m:
         raise CodegenError("TIR MatMulGlu activation/result owner-local rows must match.")
@@ -1124,6 +1126,7 @@ def _matmul_glu_call(raw) -> dict[str, object]:
         "value": _pointer(value),
         "value_row": (_pointer(value) if local_m == 1 else f"({_pointer(value)} + ({value_domain['offset']}))"),
         "local_m": local_m,
+        **({"active_rows": active_rows} if dynamic_rows else {}),
         "local_names": local_names,
         "gate_weight": _pointer(gate_weight),
         "up_weight": _pointer(up_weight),

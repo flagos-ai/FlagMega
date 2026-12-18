@@ -63,12 +63,14 @@ class RotaryEmbedding(OpDefinition):
     output_dtype = attribute_parameter(default=DType.FLOAT32)
     math_mode = attribute_parameter(default="fast")
     inverse_frequencies = attribute_parameter(default=())
+    broadcast_heads = attribute_parameter(default=False)
 
     @classmethod
     def construct_functional(cls, reference: Node | None = None, state: Node | None = None, *cache: Node,
                              positions: Node | None = None, head_dim, theta, attention_scaling=1.0,
                              output_lanes=(), output_dtype=DType.FLOAT32, math_mode="fast",
-                             inverse_frequencies=(), name: str | None = None, metadata=None) -> Node:
+                             inverse_frequencies=(), broadcast_heads=False, name: str | None = None,
+                             metadata=None) -> Node:
         if positions is not None:
             if state is not None:
                 raise IRSchemaError("RotaryEmbedding accepts a single position source.")
@@ -78,7 +80,8 @@ class RotaryEmbedding(OpDefinition):
             state = reference
         return cls.construct(reference, state, *cache, head_dim=head_dim, theta=theta,
                              attention_scaling=attention_scaling, output_lanes=output_lanes, output_dtype=output_dtype,
-                             math_mode=math_mode, inverse_frequencies=inverse_frequencies, name=name, metadata=metadata)
+                             math_mode=math_mode, inverse_frequencies=inverse_frequencies,
+                             broadcast_heads=broadcast_heads, name=name, metadata=metadata)
 
     functional_signature = signature(construct_functional.__func__)
     functional_signature = functional_signature.replace(parameters=tuple(functional_signature.parameters.values())[1:])
@@ -129,6 +132,10 @@ class RotaryEmbedding(OpDefinition):
             result["math_mode"] = math_mode
         if frequencies:
             result["inverse_frequencies"] = frequencies
+        if type(attrs["broadcast_heads"]) is not bool:
+            raise IRSchemaError("RotaryEmbedding broadcast_heads must be a boolean.")
+        if attrs["broadcast_heads"]:
+            result["broadcast_heads"] = True
         return result
 
     @classmethod
@@ -169,7 +176,8 @@ class RotaryEmbedding(OpDefinition):
         dtype = DType(attrs.get("output_dtype", DType.FLOAT32))
         result = tensor_type(
             VectorType(dtype, lanes) if lanes else dtype,
-            (reference.shape[0], *((1,) if not explicit else ()), int(attrs["head_dim"]) // prod(lanes)),
+            (reference.shape[0], *((1,) if not explicit or attrs.get("broadcast_heads") else ()),
+             int(attrs["head_dim"]) // prod(lanes)),
         )
         return TupleType((result, result))
 

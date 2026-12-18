@@ -16,6 +16,7 @@ from flagmega.ir.formats.block_formats import (
 )
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
+from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     effective_execution_mesh,
@@ -26,7 +27,7 @@ from flagmega.ir.schemas.paged_attention_layout import (
     ordinary_paged_attention_domain as ordinary_paged_attention_domain,
 )
 from flagmega.ir.schemas.paged_attention_layout import ordinary_paged_attention_supported
-from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
+from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type, is_singleton_ragged_gdn
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 
 _STANDALONE_MESHES = {
@@ -145,7 +146,7 @@ def _select_row_tasks(
             or (attrs.get("weight_block_n"), attrs.get("weight_block_k")) != (1, trait.superblock_k)):
         return False
     activation, weight = (module.node_map[value].type for value in node.inputs[:2])
-    activation_shape = _matrix_extents(activation, known_rows=module.metadata.get("tokens_per_call"))
+    activation_shape = _matrix_extents(activation, known_rows=(1 if is_exact_single_token(module) else None))
     weight_shape = _matrix_extents(weight)
     if activation_shape is None or weight_shape is None or logical_type(weight).dtype != DType.UINT8:
         return False
@@ -274,7 +275,7 @@ def _dense_task_legal(node, module, implementations):
     lhs, rhs, result = (logical_type(value) for value in (
         *(module.node_map[operand].type for operand in node.inputs[:2]), node.type))
     transpose_b = node.op != "math.matmul" or node.attrs.get("transpose_b", False)
-    return _dense_task_geometry_legal(lhs, rhs, result, transpose_b, module.metadata.get("tokens_per_call"),
+    return _dense_task_geometry_legal(lhs, rhs, result, transpose_b, (1 if is_exact_single_token(module) else None),
                                       implementations)
 
 
@@ -320,7 +321,7 @@ def _qkv_tasks_legal(node, module, implementations):
         _dense_task_geometry_legal(
             lhs_type, logical_type(weight.type), logical_type(result),
             weight.op == "builtin.weight" or _is_transposed_qkv_weight(weight),
-            module.metadata.get("tokens_per_call"), implementations, logical_kn=True,
+            (1 if is_exact_single_token(module) else None), implementations, logical_kn=True,
         )
         for weight, result in zip(weights, logical_type(node.type).fields, strict=True)
     )
@@ -331,7 +332,7 @@ def supports_ordinary_dense_decode(module, target):
     placements = getattr(getattr(target, "options", None), "placements", ())
     if (not placements or any(placement.physical_level_size("c") * placement.physical_level_size("d") != 1
                               for placement in placements)
-            or module.metadata.get("mode") != "decode-1" or module.metadata.get("tokens_per_call") != 1
+            or not is_exact_single_token(module)
             or module.metadata.get("kernel_program_kind") not in (None, "ordinary")):
         return False
     catalog = target.implementation_catalog()
@@ -585,7 +586,13 @@ def _ragged_task_domain(node, module):
     if node.op == "nn.rotary_embedding":
         return not isinstance(module.node_map[node.inputs[1]].type, RefType)
     if node.op in {"nn.gdn_convolution", "nn.gdn_recurrent_core"}:
-        return is_ragged_gdn_type(module.node_map[node.inputs[int(node.op == "nn.gdn_convolution")]].type)
+        convolution = node.op == "nn.gdn_convolution"
+        state = module.node_map[node.inputs[int(convolution)]].type
+        tokens = logical_type(module.node_map[node.inputs[int(not convolution)]].type).shape[0]
+        return is_ragged_gdn_type(state) and not (
+            len(node.inputs) == (3 if convolution else 9)
+            and not module.metadata.get("pinned_readonly") and is_singleton_ragged_gdn(state, tokens)
+        )
     if node.op == "tensors.gather":
         value, indices = (logical_type(module.node_map[arg].type) for arg in node.inputs)
         return value.rank > 1 and indices.rank == 1
@@ -629,7 +636,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         and node.metadata.get("execution_mesh") is None
         and node.metadata.get("kernel_program_kind") in (None, "ordinary")
         and (_matrix_extents(module.node_map[node.inputs[0]].type,
-                             known_rows=module.metadata.get("tokens_per_call")) or (None,))[0] == 1
+                             known_rows=(1 if is_exact_single_token(module) else None)) or (None,))[0] == 1
     }
     def standalone(node):
         mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)

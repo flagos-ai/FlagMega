@@ -23,6 +23,7 @@ from flagmega.errors import CodegenError
 from flagmega.ir import (
     DistributedBufferStorageKind,
     IRModule,
+    RefType,
     VectorType,
     block_owner_axes,
     block_owner_count,
@@ -848,7 +849,8 @@ def _bind_parameter(
         "role": formal.role.value,
         "actual_value": actual_node_id,
         "buffers": buffers,
-        **({"type": plain_package_value(formal.type.to_data())} if not buffers else {}),
+        **({"type": plain_package_value(formal.type.to_data())}
+           if not buffers or isinstance(formal.type, RefType) else {}),
     }
 
 

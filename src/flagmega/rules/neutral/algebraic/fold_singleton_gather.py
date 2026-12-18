@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Remove a singleton gather when its only row is selected by a constant."""
+"""Remove gathers known to select the only row."""
 
 from flagmega.ir.types.axis import normalize_axis
 from flagmega.ir.types.distributed_inference import tensor_of
@@ -13,10 +13,12 @@ def fold_singleton_gather_rule():
 
     def rewrite(match, module):
         root, source, indices = match["root"], match["value"], match["indices"]
-        if root.type == source.type and indices.op == "builtin.splat_const" and indices.attrs["value"] == 0:
+        zero = indices.op == "builtin.splat_const" and indices.attrs["value"] == 0
+        scheduler_indices = root.metadata.get("valid_logits_indices") is True
+        if root.type == source.type and (zero or scheduler_indices):
             value = tensor_of(source.type)
             axis = normalize_axis(root.attrs["axis"], value.rank)
-            if value.shape[axis].fixed_value == 1:
+            if value.shape[axis].is_fixed and value.shape[axis].fixed_value == 1:
                 return RewriteRedirect(source.id)
         return root
 

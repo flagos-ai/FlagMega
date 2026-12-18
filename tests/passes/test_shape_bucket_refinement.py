@@ -9,6 +9,7 @@ import torch
 from flagmega import ir
 from flagmega.errors import IRSchemaError
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
+from flagmega.ir.schemas.decode_geometry import entry_token_dimension
 from flagmega.ir.schemas.shape_bucket import (
     DECLARATION_SCHEMA_V2,
     REFINEMENT_SCHEMA,
@@ -241,7 +242,8 @@ def test_refinement_accepts_fixed_only_bindings_and_undeclared_static_modules():
     })
     refined = refine_shape_bucket(source)
     assert refined.node_map["rows"].type.shape[0] == ir.DimConst(7)
-    assert refined.metadata["tokens_per_call"] == 7
+    assert refined.metadata["shape_bucket_binding"]["fix_var_map"]["tokens"] == 7
+    assert entry_token_dimension(refined) == ir.DimConst(7)
     assert refined.metadata["shape_bucket_binding"]["is_static_point"] is True
     static = replace(refined, metadata={})
     assert refine_shape_bucket(static) is static

@@ -38,16 +38,12 @@ def evaluate_delta_rule_block_update(cls, node, arguments, context):
     except (KeyError, AttributeError) as error:
         raise EvaluationError(f"DeltaRuleBlockUpdate state has no field {field!r}.") from error
     unpacked = unpack_physical(storage, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else storage
-    order = tuple(spec.axes.index(axis) for axis in ("head", "value", "key"))
-    if "layer" in spec.axes:
-        order = (spec.axes.index("layer"), *order)
+    order = tuple(spec.axes.index(axis) for axis in spec.canonical_axes)
     initial = unpacked.permute(order).reshape(value.shape[1], value.shape[2], key.shape[2])
     output, final = delta_rule_block_update(query, key, value, coefficients, log_prefix, initial,
                                             scale=node.attrs["scale"], torch=context.torch)
-    canonical_axes = ("head", "value", "key")
-    if "layer" in spec.axes:
-        final = final.unsqueeze(0)
-        canonical_axes = ("layer", *canonical_axes)
+    canonical_axes = spec.canonical_axes
+    final = final.reshape((1,) * (len(canonical_axes) - 3) + final.shape)
     final = final.permute(tuple(canonical_axes.index(axis) for axis in spec.axes)).contiguous()
     packed = pack_physical(final, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else final
     storage.copy_(packed)
@@ -80,9 +76,8 @@ def evaluate_delta_rule_chunked_block_update(cls, node, arguments, context):
                                                 initial if chunk == 0 else fixed[chunk - 1],
                                                 scale=node.attrs["scale"], torch=context.torch)
         outputs.append(output)
-    axes = ("head", "value", "key")
-    if "layer" in spec.axes:
-        final, axes = final.unsqueeze(0), ("layer", *axes)
+    axes = spec.canonical_axes
+    final = final.reshape((1,) * (len(axes) - 3) + final.shape)
     final = final.permute(tuple(axes.index(a) for a in spec.axes)).contiguous()
     storage.copy_(pack_physical(final, len(spec.axes), spec.lanes, spec.vector_axes) if spec.lanes else final)
     return context.torch.cat(outputs), state

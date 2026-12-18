@@ -120,7 +120,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             else partial_type
         )
         from math import prod as _prod
-        local_rows = _prod(dim.fixed_value for dim in local_partial.shape[:-1]) if local_partial.shape[:-1] else 1
+        local_rows = _prod(dim.maximum for dim in local_partial.shape[:-1])
         partials_shape = (mesh_size,) if local_rows == 1 else (mesh_size, local_rows)
         workspace("norm_stats_partials", DType.FLOAT32, partials_shape, 128)
 

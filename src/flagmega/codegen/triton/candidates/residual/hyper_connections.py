@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from flagmega.codegen.triton.candidates.core import _default_proposal, _proposal
 from flagmega.codegen.triton.renderers.residual.hyper_inject import ascend_hyper_inject_tiles
+from flagmega.ir.types.dim_expr import dim_min
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -37,7 +38,7 @@ class HcPreCandidateProvider:
                 and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()):
             streams = tensor_of(context.module.node_map[node.inputs[0]].type)
             rows, packed = streams.shape
-            tokens = rows.fixed_value if rows.is_fixed else context.module.metadata.get("tokens_per_call")
+            tokens = rows
             count = int(node.attrs["hc_count"])
             width = packed.fixed_value // count
 
@@ -46,13 +47,13 @@ class HcPreCandidateProvider:
             if impl.variant in ("norm_down_gate", "up_collapse"):
                 continue
             semantic = {}
-            if type(tokens) is int and tokens > 0:
+            if tokens is not None and tokens.maximum is not None:
                 tile = int(impl.parameters["elements_per_program"])
                 tasks_per_token = count if node.op == "nn.hc_pre_norm" else (width + tile - 1) // tile
                 tasks = tokens * tasks_per_token
                 if impl.contract.get("cap_vector_tasks"):
                     # AIVs own disjoint hidden tiles and can stride over extra rows.
-                    tasks = min(tasks, context.target.capability.vector_core_num)
+                    tasks = dim_min(tasks, context.target.capability.vector_core_num)
                 recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
                 semantic["task_mapping"] = recipe.to_data()
             elif impl.contract.get("cap_vector_tasks"):

@@ -114,7 +114,7 @@ class NvidiaSm120Target(PyFttTarget):
         metadata = profile.metadata_flags
         share_preparation = metadata.get("iq4_q8_share_same_source") is True
         shared_insertion = metadata.get("iq4_q8_insertion", {}).get("sharing") == "same-source"
-        ordinary = not profile.has_kernel_program_partition and supports_sm120_ordinary_decode(metadata)
+        ordinary = not profile.has_kernel_program_partition and supports_sm120_ordinary_decode(profile.module)
         has_gdn_fused = "nn.gdn_fused_q8" in profile.ops
         has_gqa = "nn.gqa_decode_attn" in profile.ops
         has_fused_norm = not profile.ops.isdisjoint(FUSED_OPS)

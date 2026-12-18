@@ -2260,6 +2260,7 @@ class _nn:
         output_dtype: Any = ...,
         math_mode: Any = ...,
         inverse_frequencies: Any = ...,
+        broadcast_heads: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

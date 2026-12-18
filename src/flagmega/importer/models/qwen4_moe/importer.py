@@ -102,7 +102,7 @@ NUMERICAL_ACCEPTANCE = {
     "finite_fp32_self_argmax": {"prompt_lengths": [32, 128, 1024, 2048], "steps": 3484},
     "cross_engine_trajectory": (
         "Different engines use batched prefill or host-side execution for cold experts, whereas FlagMega "
-        "uses sequential decode-1 prefill and GPU Triton-TLE for mapped cold experts. Rounding and "
+        "uses a sequential token scan and GPU Triton-TLE for mapped cold experts. Rounding and "
         "accumulation differences can change a near-tied argmax, and each subsequent greedy step "
         "conditions on that choice. First-token agreement and logit cosine use fixed FlagMega references, "
         "and teacher-forced perplexity measures next-token likelihood on identical inputs. "
@@ -362,9 +362,6 @@ class Qwen4MoeImporter:
         metadata = {
             "architecture": "Qwen4MoeForConditionalGeneration",
             "model_type": "qwen4_moe",
-            "mode": "decode-1",
-            "execution_phase": "decode",
-            "tokens_per_call": 1,
             "scope": "text-decoder",
             "revision": self.revision,
             "model_prefix": self.model_prefix,

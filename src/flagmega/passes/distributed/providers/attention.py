@@ -37,7 +37,7 @@ from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.schemas.partial_materialization import can_materialize_packed_qkv
 from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.dim_cost import shape_cost_elements
-from flagmega.ir.types.distributed_inference import broadcast_ir_type, broadcast_type, tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, broadcast_type, tensor_of
 from flagmega.passes.distributed.materialize.rotary_layouts import coupled_rotary_layouts, rotary_layouts
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider, memory_cost_factors
 from flagmega.passes.distributed.providers.core import _candidate_id as _candidate_id
@@ -842,7 +842,7 @@ class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
                     distribute=parameter.parameter_kind == ParameterKind.INPUT,
                 ))
         choices = tuple(choices)
-        for input_types in product(*choices):
+        for input_types in _qkv_rope_input_types(choices, node):
             if not isinstance(input_types[0], TupleType) or len(input_types[0].fields) != 3:
                 continue
             stats = tuple(NormStats.infer_type(
@@ -900,6 +900,25 @@ class QKVRoPEWithCacheCandidateProvider(DistributedCandidateProviderBase):
                 )
             )
         return tuple(results)
+
+
+def _qkv_rope_input_types(choices, node):
+    # RoPE requires replicated tables. A nonreplicated normalization parameter
+    # must have the same owner axes as its Q or K suffix.
+    tables = tuple(tuple(value for value in values if all_broadcast(value)) for values in choices[5:7])
+    for qkv in choices[0]:
+        if not isinstance(qkv, TupleType) or len(qkv.fields) != 3:
+            continue
+        parameters = []
+        for index, values in enumerate(choices[1:5]):
+            head = qkv.fields[index % 2]
+            role = ("q", "k")[index % 2]
+            axis = node.attrs[f"{role}_axis"] % head.tensor.rank
+            owners = tuple(getattr(policy, "hierarchy_axes", ()) for policy in head.axis_policies[axis:])
+            parameters.append(tuple(value for value in values if all_broadcast(value) or owners == tuple(
+                getattr(policy, "hierarchy_axes", ()) for policy in value.axis_policies
+            )))
+        yield from ((qkv, *values) for values in product(*parameters, *tables, *choices[7:]))
 
 
 def _local_bytes(value: IRType, dim_bindings) -> int:

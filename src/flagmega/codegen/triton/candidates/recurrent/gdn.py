@@ -13,7 +13,7 @@ from flagmega.codegen.triton.candidates.core import (
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
-from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
+from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type, is_singleton_ragged_gdn
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit, is_fully_sharded_across_placement
 
@@ -30,7 +30,10 @@ class GdnCandidateProvider:
             "nn.gdn_recurrent_core": "gdn_recurrent",
         }[node.op]
         state_type = context.module.node_map[node.inputs[1 if family == "gdn_convolution" else 0]].type
-        if is_ragged_gdn_type(state_type):
+        ragged = is_ragged_gdn_type(state_type)
+        singleton = is_singleton_ragged_gdn(state_type, tensor_of(node.type.fields[0]).shape[0])
+        if ragged and (not singleton or len(node.inputs) in (4, 10)
+                       or context.module.metadata.get("pinned_readonly")):
             config = gdn_state_config_from_type(state_type)
             if family == "gdn_convolution":
                 channels_per_cta = 64
@@ -46,6 +49,8 @@ class GdnCandidateProvider:
             return _proposal((context.configure_implementation(implementation),))
         candidates = []
         for implementation in context.implementations(family, node=node):
+            if ragged and (implementation.variant != "persistent" or implementation.contract.get("scalar_head_gates")):
+                continue
             if implementation.id == gdn_head_cta.SM120_IMPLEMENTATION.id or not _gdn_applicable(
                 node, context, implementation
             ):

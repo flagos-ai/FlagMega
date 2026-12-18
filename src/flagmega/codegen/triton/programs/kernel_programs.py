@@ -43,6 +43,7 @@ from flagmega.ir.formats.block_formats import (
 from flagmega.ir.formats.block_formats import (
     q5_v4_geometry_supports_k as q5_v4_geometry_supports_k,
 )
+from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.ir.schemas.launch_geometry import is_register_budget as is_register_budget
 
 
@@ -1318,7 +1319,7 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
     if vectorized:
         from flagmega.ir import verify_buffer_plan
 
-        if module.metadata.get("tokens_per_call") != 1:
+        if not is_exact_single_token(module):
             raise CodegenError("Vectorized Q8_0 requires batch-one decode.")
         buffer_plan = verify_buffer_plan(module)
     vectorized_set = set(vectorized)

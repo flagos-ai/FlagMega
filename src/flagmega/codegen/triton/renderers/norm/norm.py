@@ -181,7 +181,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
     residual_abi = residual["abi"]
     result_abi = result["abi"]
     stats_abi = stats["abi"]
-    shape = _static_shape(result_abi, "logical_shape")
+    shape = tuple(axis.maximum for axis in _logical_dimensions(result_abi))
     lane_count = int(result_abi.get("scalar_lane_count", 1))
     lane_shape = tuple(result_abi.get("scalar_lane_shape", ()))
     if lane_count <= 0:
@@ -214,7 +214,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
         return {
             "source": _pointer(source), "residual": _pointer(residual),
             "result": _pointer(result), "stats": _pointer(stats), "partials": None,
-            "rows": prod(local_shape[:-1]), "columns": columns, "mode": "local_rows_rms",
+            "rows": _active_prefix_size(result_abi, -1), "columns": columns, "mode": "local_rows_rms",
             "active": domain["active"],
             "source_offset": _access_in_result_domain(source_abi, result_abi, domain,
                                                        lane_coordinate=domain["lane_coordinate"]),
@@ -317,6 +317,7 @@ def _add_norm_stats_call(raw) -> dict[str, object]:
             "partials": None,
             "mode": "local_partial_rms",
             "local_m": local_m,
+            "active_m": _active_prefix_size(result_abi, -1),
             "local_capacity": local_capacity,
             "active": domain["active"],
             "source_offset": _access_in_result_domain(
@@ -416,7 +417,7 @@ def _gather_reduce_add_norm_stats_call(raw) -> dict[str, object]:
         stats_abi, "0", row_coordinate=stats_finalize_row
     )
     stats_partial_token = _flatten_leading_logical_row(
-        _static_shape(stats_abi, "logical_shape"),
+        tuple(axis.maximum for axis in _logical_dimensions(stats_abi)),
         stats_finalize_domain["logical_coordinates"],
     )
     if bool(raw.get("semantic_attrs", {}).get("use_mean", False)):
@@ -568,6 +569,8 @@ def _gather_reduce_add_norm_stats_call(raw) -> dict[str, object]:
         "local_capacity": scalar_capacity,
         "local_m": local_m,
         "stats_local_m": stats_local_m,
+        "active_m": _active_prefix_size(partial_abi, -1),
+        "stats_active_m": _active_prefix_size(stats_abi, -1),
         "stats_partial_token": stats_partial_token,
         "stats_partials_store_offset": (
             "shard_index" if local_m == 1

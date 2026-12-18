@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Byte layout and constant recipe identity of a readonly arena."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from hashlib import sha256
 from itertools import pairwise
 
@@ -63,9 +63,15 @@ class PinnedReadonlyPlan:
             )
         for identity, owner in actual.items():
             if owner != expected[identity]:
+                baseline = expected[identity]
+                differences = [field.name for field in fields(owner)
+                               if getattr(owner, field.name) != getattr(baseline, field.name)]
+                if "buffer" in differences:
+                    differences.extend(field.name for field in fields(owner.buffer)
+                                       if getattr(owner.buffer, field.name) != getattr(baseline.buffer, field.name))
                 raise IRVerificationError(
-                    f"Pinned readonly layout, offset or constant fingerprint differs for {identity!r}.",
-                    stage=stage, node_id=identity,
+                    f"Pinned readonly layout, offset or constant fingerprint differs for {identity!r} "
+                    f"({', '.join(differences)}).", stage=stage, node_id=identity,
                 )
 
 

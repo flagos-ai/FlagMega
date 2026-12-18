@@ -310,6 +310,8 @@ class MatmulGluCandidateProvider:
                 getattr(context.target, "codegen_architecture", None)):
             raise CodegenError("SM90 reciprocal activation quantization requires the NVIDIA SM90 target.")
         gguf = _is_gguf_block_scaled(node.attrs)
+        output = tensor_of(node.type)
+        dynamic_rows = output.rank == 2 and not output.shape[0].is_fixed
         candidates = tuple(
             context.configure_implementation(
                 implementation,
@@ -319,6 +321,7 @@ class MatmulGluCandidateProvider:
             )
             for implementation in context.implementations("matmul_glu")
             if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
+            and (not dynamic_rows or implementation.variant == "simt")
             and (not implementation.contract.get("requires_chip_glu_blocks", False)
                  or _supports_chip_glu_blocks(node, context)))
         if not candidates:

@@ -18,6 +18,7 @@ from flagmega.codegen.triton.renderers.common import (
     _buffers,
     _checked_native_views,
     _next_power_of_two,
+    _parameter,
     _pointer,
     _static_shape,
     _unflattened_coordinates,
@@ -25,6 +26,17 @@ from flagmega.codegen.triton.renderers.common import (
 from flagmega.codegen.triton.renderers.distributed.boxing import _distributed_unique_writer_active
 from flagmega.errors import CodegenError
 from flagmega.ir import DType, type_from_data
+from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
+
+
+def _gdn_state_pointer(raw, state):
+    state_type = _parameter(raw, "inputs", "state").get("type")
+    pointer = _pointer(state)
+    if state_type is None or not is_ragged_gdn_type(type_from_data(state_type)):
+        return pointer
+    slots = _pointer(_buffer(raw, "inputs", "state", 2))
+    slot_stride = state["abi"]["scalar_storage_strides"][1]
+    return f"({pointer} + tl.load({slots}).to(tl.int64) * {slot_stride})"
 
 
 def _gdn_sm120_views(raw, specs):
@@ -65,7 +77,7 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
         }
     return {
         "qkv": _pointer(qkv),
-        "state": _pointer(state),
+        "state": _gdn_state_pointer(raw, state),
         "weight": _pointer(weight),
         "result": _pointer(result),
         # Logical channel ownership and physical storage are independent:
@@ -221,7 +233,7 @@ def _gdn_recurrent_call(raw) -> dict[str, object]:
     contiguous = variant == "contiguous"
     scratch = None if contiguous else _buffer(raw, "workspaces", "core_scratch")
     result_context = {
-        "state": _pointer(state),
+        "state": _gdn_state_pointer(raw, state),
         "qkv": qkv_base,
         "z": _pointer(z),
         "projection_input": projection_base,

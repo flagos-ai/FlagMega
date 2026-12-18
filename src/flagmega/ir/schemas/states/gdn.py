@@ -222,6 +222,11 @@ def is_ragged_gdn_type(value_type) -> bool:
             and "state_slots" in dict(value_type.fields))
 
 
+def is_singleton_ragged_gdn(value_type, token_dimension: Dimension) -> bool:
+    return (is_ragged_gdn_type(value_type) and token_dimension.value == 1
+            and dict(value_type.fields)["state_slots"].shape[0].value == 1)
+
+
 def gdn_state_config_from_type(value_type, *, hidden_size: int | None = None) -> GatedDeltaNetStateConfig:
     if not isinstance(value_type, RefType) or value_type.name != GDN_STATE_REF_KIND:
         raise IRSchemaError("Expected a configured GDN state reference.")

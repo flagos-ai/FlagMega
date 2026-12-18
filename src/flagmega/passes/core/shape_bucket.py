@@ -37,12 +37,14 @@ from flagmega.ir.schemas.shape_bucket import (
     bucket_index_for,
     compute_segment_list,
     module_dimension_symbols,
+    module_dimension_variables,
     parse_shape_bucket,
     shape_bucket_bindings,
     shape_bucket_declaration,
     shape_bucket_segments,
     shape_bucket_specs,
 )
+from flagmega.ir.types.dim_expr import dim_variable_bounds
 
 
 def _bind_value_type(value_type, bindings: Mapping[str, int | Dimension]):
@@ -118,6 +120,10 @@ def _bind_module_types(module: IRModule, bindings: Mapping[str, int | Dimension]
         if value_type is node.type and attrs is node.attrs:
             nodes.append(node)
             continue
+        if node.op == "tensors.reshape":
+            attrs = {**attrs, "shape": tuple(
+                axis.fixed_value if isinstance(axis, Dimension) and axis.is_fixed else axis for axis in attrs["shape"]
+            )}
         if node.op == "tensors.broadcast_to":
             tensor = value_type.tensor if isinstance(value_type, DistributedType) else value_type
             shape = tuple(extent.fixed_value if extent.is_fixed else extent for extent in tensor.shape)
@@ -161,12 +167,17 @@ def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) ->
             f"Module is already bound to shape bucket {previous.get('bucket_id', previous.get('segment'))!r}; "
             f"refine the original module to select {selected.id!r}.")
 
+    for name, (low, high) in dim_variable_bounds(module_dimension_variables(module)).items():
+        requested = substitutions[name]
+        if (low is not None and requested.minimum < low or high is not None and requested.maximum > high):
+            raise IRSchemaError(f"Shape bucket {selected.id!r} widens the declared interval for {name!r}.")
     metadata = {**module.metadata, BINDING_KEY: binding}
-    tokens = substitutions.get("tokens")
-    if isinstance(tokens, DimConst):
-        metadata["tokens_per_call"] = tokens.fixed_value
-    elif tokens is not None:
-        metadata.pop("tokens_per_call", None)
+    if "tokens_per_call" in metadata and "tokens" in substitutions:
+        tokens = substitutions["tokens"]
+        if tokens.is_fixed:
+            metadata["tokens_per_call"] = tokens.fixed_value
+        else:
+            del metadata["tokens_per_call"]
     return replace(_bind_module_types(module, substitutions), metadata=metadata)
 
 

@@ -45,7 +45,7 @@ artifact contains the C++ source and a compiled shared library, both recorded as
 | `final_ir` | Relative path to the Python checkpoint. |
 | `final_text` | Relative path to the text companion. |
 | `selections` | Chosen candidates and rationales. |
-| `metadata` | Import mode, token extent, numerical contract, and stage metadata. |
+| `metadata` | Shape-bucket binding, numerical contract, and stage metadata. |
 | `rdata` | Packed image descriptor: index, image, size, digest kind. |
 | `host_staging` | `flagmega.host-staging/v1` descriptor required for host-staged decode. |
 | `codegen` | Backend descriptor: source, program sources, library, optional trace. |
@@ -116,6 +116,10 @@ recurrent states. Each state uses `query_start_loc` to delimit the active token
 rows for every sequence.
 
 ## Multi-bucket executables
+
+`flagmega compile --emit-executable` emits v3 when the imported declaration has multiple
+enabled buckets and the compile selects the full declaration. `--bucket decode` emits the
+single-token package. `--no-shape-bucket` emits one bounded dynamic package.
 
 `Compiler.compile_buckets` compiles the intervals declared by `flagmega.shape-bucket/v2`.
 Select a subset by bucket ID or index. The compiler refines the original symbolic checkpoint
