@@ -1,21 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Bind one declared shape-bucket specialization before target lowering.
-
-FlagMega imports a bucketed input extent (today ``tokens``) as a symbolic
-``DimVar`` carrying the declared ``[minimum, maximum]`` range.  nncase's
-ShapeBucket compiles one static specialization per segment of such a range and
-dispatches at runtime on the actual extent.  This pass is that specialization
-step: it substitutes every symbolic dimension with the segment's upper bound,
-so every later pass (vectorization, packing, AutoDistributed, Bufferize, TIR
-selection and codegen) sees the fixed geometry it already requires.
-
-The declaration lives in the imported module's metadata and mirrors
-``nncase.ShapeBucketOptions``.  The selected specialization is recorded in
-``shape_bucket_binding`` so a checkpoint or artifact states which bucket it
-targets.  A module with no declaration and no symbolic dimension is returned
-unchanged (the existing static import path).
-"""
+"""Apply shape-bucket interval refinement or legacy static specialization."""
 
 from __future__ import annotations
 
@@ -25,8 +10,13 @@ from dataclasses import replace
 from flagmega.errors import IRSchemaError
 from flagmega.ir import (
     CallableType,
+    DimConst,
+    Dimension,
+    DimVar,
     DistributedType,
     IRModule,
+    IRType,
+    LogicalExpr,
     RefType,
     TensorType,
     TupleType,
@@ -37,8 +27,13 @@ from flagmega.ir.schemas.shape_bucket import (
     BINDING_SCHEMA,
     DECLARATION_KEY,
     DECLARATION_SCHEMA,
+    DECLARATION_SCHEMA_V2,
+    REFINEMENT_SCHEMA,
     ShapeBucketSegment,
+    ShapeBucketSpec,
+    _bucket_spec_index,
     _segment_index,
+    bucket_cost_bindings,
     bucket_index_for,
     compute_segment_list,
     module_dimension_symbols,
@@ -46,10 +41,11 @@ from flagmega.ir.schemas.shape_bucket import (
     shape_bucket_bindings,
     shape_bucket_declaration,
     shape_bucket_segments,
+    shape_bucket_specs,
 )
 
 
-def _bind_value_type(value_type, bindings: Mapping[str, int]):
+def _bind_value_type(value_type, bindings: Mapping[str, int | Dimension]):
     if isinstance(value_type, TensorType):
         shape = tuple(substitute_dim(dimension, bindings) for dimension in value_type.shape)
         return value_type if shape == value_type.shape else replace(value_type, shape=shape)
@@ -74,19 +70,7 @@ def _bind_value_type(value_type, bindings: Mapping[str, int]):
     return value_type
 
 
-def bind_shape_buckets(
-    module: IRModule,
-    *,
-    segment: int | None = None,
-) -> IRModule:
-    """Substitute the selected bucket's values into every symbolic dimension.
-
-    A module without a declaration and without symbolic dimensions is returned
-    unchanged, so the static ``seq_len=1`` import path is byte-identical.  A
-    module with symbolic dimensions but no declaration is an error: nothing
-    declares which specialization to compile.
-    """
-
+def _enabled_declaration(module: IRModule) -> dict[str, object] | None:
     declaration = shape_bucket_declaration(module)
     if declaration is None:
         missing = module_dimension_symbols(module)
@@ -95,19 +79,115 @@ def bind_shape_buckets(
                 "Symbolic dimensions "
                 f"{list(missing)} have no shape-bucket declaration; add a "
                 f"{DECLARATION_KEY!r} metadata entry before compilation.")
-        return module
+        return None
     if not declaration["enable"]:
+        return None
+    return declaration
+
+
+def _require_covered_symbols(
+    module: IRModule, bindings: Mapping[str, int | Dimension], range_key: str,
+) -> None:
+    missing = tuple(symbol for symbol in module_dimension_symbols(module) if symbol not in bindings)
+    if missing:
+        raise IRSchemaError(
+            f"Shape-bucket declaration does not bind symbolic dimensions {list(missing)}; "
+            f"add them to {range_key} or fix_var_map.")
+
+
+def _bind_attribute(value: object, bindings: Mapping[str, int | Dimension]) -> object:
+    if isinstance(value, (Dimension, LogicalExpr)):
+        return value.substitute(bindings)
+    if isinstance(value, IRType):
+        return _bind_value_type(value, bindings)
+    if isinstance(value, Mapping):
+        return {name: _bind_attribute(item, bindings) for name, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(_bind_attribute(item, bindings) for item in value)
+    return value
+
+
+def _bind_module_types(module: IRModule, bindings: Mapping[str, int | Dimension]) -> IRModule:
+    nodes = []
+    changed = False
+    for node in module.nodes:
+        value_type = _bind_value_type(node.type, bindings)
+        attrs = {name: _bind_attribute(value, bindings) for name, value in node.attrs.items()}
+        if attrs == node.attrs:
+            attrs = node.attrs
+        if value_type is node.type and attrs is node.attrs:
+            nodes.append(node)
+            continue
+        if node.op == "tensors.broadcast_to":
+            tensor = value_type.tensor if isinstance(value_type, DistributedType) else value_type
+            shape = tuple(extent.fixed_value if extent.is_fixed else extent for extent in tensor.shape)
+            attrs = {**attrs, "shape": shape}
+        nodes.append(replace(node, type=value_type, attrs=attrs))
+        changed = True
+    return replace(module, nodes=tuple(nodes)) if changed else module
+
+
+def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) -> IRModule:
+    """Narrow each symbolic dimension to its selected bucket's inclusive interval."""
+
+    declaration = _enabled_declaration(module)
+    if declaration is None:
         return module
+    specs = shape_bucket_specs(declaration)
+    if bucket is None:
+        bucket = declaration.get("bucket", declaration.get("segment"))
+    selected = specs[_bucket_spec_index(tuple(spec.id for spec in specs), bucket)]
+    substitutions = {
+        name: DimConst(low) if low == high else DimVar(name, low, high)
+        for name, (low, high) in selected.ranges.items()
+    }
+    substitutions.update({name: DimConst(value) for name, value in selected.fix_var_map.items()})
+    _require_covered_symbols(module, substitutions, "ranges")
+
+    binding = {
+        "schema": REFINEMENT_SCHEMA,
+        "bucket_id": selected.id,
+        "segment": selected.index,
+        "ranges": dict(selected.ranges),
+        "fix_var_map": dict(selected.fix_var_map),
+        "is_static_point": selected.is_static_point,
+        "cost_bindings": bucket_cost_bindings(selected, policy=declaration.get("cost_point_policy", "geomean")),
+    }
+    previous = module.metadata.get(BINDING_KEY)
+    if previous is not None:
+        if previous == binding:
+            return module
+        raise IRSchemaError(
+            f"Module is already bound to shape bucket {previous.get('bucket_id', previous.get('segment'))!r}; "
+            f"refine the original module to select {selected.id!r}.")
+
+    metadata = {**module.metadata, BINDING_KEY: binding}
+    tokens = substitutions.get("tokens")
+    if isinstance(tokens, DimConst):
+        metadata["tokens_per_call"] = tokens.fixed_value
+    elif tokens is not None:
+        metadata.pop("tokens_per_call", None)
+    return replace(_bind_module_types(module, substitutions), metadata=metadata)
+
+
+def bind_shape_buckets(
+    module: IRModule,
+    *,
+    segment: int | str | None = None,
+) -> IRModule:
+    """Apply interval refinement for v2 or static specialization for v1."""
+
+    declaration = _enabled_declaration(module)
+    if declaration is None:
+        return module
+    if declaration["schema"] == DECLARATION_SCHEMA_V2:
+        return refine_shape_bucket(module, bucket=segment)
     segments = shape_bucket_segments(declaration)
     index = _segment_index(declaration, segments, segment)
     selected = segments[index]
     bindings = dict(selected.bindings)
 
-    missing = tuple(symbol for symbol in module_dimension_symbols(module) if symbol not in bindings)
-    if missing:
-        raise IRSchemaError(
-            f"Shape-bucket declaration does not bind symbolic dimensions {list(missing)}; "
-            f"add them to range_info or fix_var_map.")
+    _require_covered_symbols(module, bindings, "range_info")
 
     previous_binding = module.metadata.get(BINDING_KEY)
     if previous_binding is not None:
@@ -121,24 +201,7 @@ def bind_shape_buckets(
                 f"{previous_values} and its dimensions are fixed; it cannot be "
                 f"re-specialized to {bindings}.")
 
-    nodes = []
-    changed = False
-    for node in module.nodes:
-        value_type = _bind_value_type(node.type, bindings)
-        if value_type is node.type:
-            nodes.append(node)
-        else:
-            attrs = node.attrs
-            if node.op == "tensors.broadcast_to":
-                tensor = value_type.tensor if isinstance(value_type, DistributedType) else value_type
-                shape = tuple(extent.fixed_value if extent.is_fixed else extent for extent in tensor.shape)
-                attrs = {**attrs, "shape": shape}
-            nodes.append(replace(node, type=value_type, attrs=attrs))
-            changed = True
-    if changed:
-        module = replace(module, nodes=tuple(nodes))
-
-    previous = module.metadata.get(BINDING_KEY)
+    module = _bind_module_types(module, bindings)
     binding = {
         "schema": BINDING_SCHEMA,
         "segment": index,
@@ -153,7 +216,7 @@ def bind_shape_buckets(
         # The imported model uses the conventional token-count key; an
         # artifact must never claim the unbound range after specialization.
         metadata["tokens_per_call"] = bindings["tokens"]
-    if previous == binding and metadata.get("tokens_per_call") == module.metadata.get("tokens_per_call"):
+    if previous_binding == binding and metadata.get("tokens_per_call") == module.metadata.get("tokens_per_call"):
         return module
     return replace(module, metadata=metadata)
 
@@ -163,13 +226,19 @@ __all__ = [
     "BINDING_SCHEMA",
     "DECLARATION_KEY",
     "DECLARATION_SCHEMA",
+    "DECLARATION_SCHEMA_V2",
+    "REFINEMENT_SCHEMA",
     "ShapeBucketSegment",
+    "ShapeBucketSpec",
     "bind_shape_buckets",
+    "bucket_cost_bindings",
     "bucket_index_for",
     "compute_segment_list",
     "module_dimension_symbols",
     "parse_shape_bucket",
+    "refine_shape_bucket",
     "shape_bucket_bindings",
     "shape_bucket_declaration",
     "shape_bucket_segments",
+    "shape_bucket_specs",
 ]

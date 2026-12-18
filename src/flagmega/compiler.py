@@ -13,6 +13,7 @@ from flagmega.diagnostics import DiagnosticSession, DumpFlags, StageReport
 from flagmega.errors import ReviewRequired, StageError
 from flagmega.hosting import CompilerHost, default_compiler_host
 from flagmega.ir import IRModule, emit_module, load_module, verify_module
+from flagmega.ir.schemas.shape_bucket import BINDING_KEY, DECLARATION_KEY, DECLARATION_SCHEMA_V2
 from flagmega.options import CompileOptions
 from flagmega.passes import (
     FunctionalPass,
@@ -23,6 +24,7 @@ from flagmega.passes.core.shape_bucket import (
     module_dimension_symbols,
     shape_bucket_declaration,
     shape_bucket_segments,
+    shape_bucket_specs,
 )
 from flagmega.passes.distributed.search.proposal_analysis import PROPOSAL_ANALYSIS
 from flagmega.selection import SelectionPlan, apply_plan
@@ -115,19 +117,21 @@ class Compiler:
             raise StageError(
                 "CompileOptions.shape_bucket_segment requires a module with a "
                 "shape-bucket ('shape_bucket') metadata declaration.", stage=module.stage)
-        segments = shape_bucket_segments(declaration)
-        if index >= len(segments):
+        is_v2 = declaration["schema"] == DECLARATION_SCHEMA_V2
+        count = len(shape_bucket_specs(declaration) if is_v2 else shape_bucket_segments(declaration))
+        if index >= count:
             raise StageError(
                 f"shape_bucket_segment {index} is outside the declared range "
-                f"0..{len(segments) - 1}.")
-        binding = module.metadata.get("shape_bucket_binding")
+                f"0..{count - 1}.")
+        binding = module.metadata.get(BINDING_KEY)
         if binding is not None and int(binding["segment"]) != index:
             raise StageError(
                 f"Module is already specialized to shape-bucket segment "
                 f"{binding['segment']}; it cannot be re-specialized to {index}.",
                 stage=module.stage)
-        selected = {**dict(module.metadata["shape_bucket"]), "segment": index}
-        return replace(module, metadata={**dict(module.metadata), "shape_bucket": selected})
+        selector_key = "bucket" if is_v2 else "segment"
+        selected = {**module.metadata[DECLARATION_KEY], selector_key: index}
+        return replace(module, metadata={**module.metadata, DECLARATION_KEY: selected})
 
     def compile(
         self, module: IRModule, *, stop_after: str | None = None,

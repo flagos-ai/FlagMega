@@ -536,9 +536,13 @@ class AliasSolver:
             bound = self.bindings[index_id]
             if len(bound) != 1 or self.descriptors[bound[0]].storage != "scalar":
                 raise IRVerificationError("RefSlice index requires a scalar buffer binding.", node_id=node.id)
-            symbol = "ref_index_" + bound[0].encode("utf-8").hex()
-            coordinate = DimVar(symbol, 0, extent - length)
-            offset_bindings = ((symbol, bound[0]), )
+            if extent == length:
+                # A full-length slice starts at zero, so its offset has no runtime symbol.
+                coordinate = dim(0)
+            else:
+                symbol = "ref_index_" + bound[0].encode("utf-8").hex()
+                coordinate = DimVar(symbol, 0, extent - length)
+                offset_bindings = ((symbol, bound[0]), )
         views = []
         leaves = _leaf_types(node.id, node.type)
         for source_buffer_id, (buffer_id, value_type, field) in zip(self.bindings[source_id], leaves, strict=True):
