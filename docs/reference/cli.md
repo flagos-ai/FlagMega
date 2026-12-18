@@ -66,7 +66,7 @@ Accepted by `stage`, `compile`, `resume`, and `replay`:
 | Option | Meaning |
 | --- | --- |
 | `--target NAME` | Target; default `nvidia-sm90`. Choices include `ascend-910` for Ascend 910B and 910C. |
-| `--topology PROFILE` | Select a device topology preset for the target platform. `auto` probes the first visible NPU for Ascend or the first visible CUDA device for NVIDIA. NVIDIA detection requires an exact compute capability match. See [Targets](../concepts/targets.md#device-topology) for preset names. The topology updates the default cooperative placement unless `--placement` is also provided. |
+| `--topology PROFILE` | Select a device topology preset for the target platform. `auto` probes the first visible NPU for Ascend or the first visible CUDA device for NVIDIA. NVIDIA detection requires an exact compute capability match. See [Targets](../vendors/index.md#device-topology) for preset names. The topology updates the default cooperative placement unless `--placement` is also provided. |
 | `--placement SPEC` | Explicit physical placement, e.g. `cyx=4x8x16/cbb`; target must support it. |
 | `--work-dir DIR` | Dump/diagnostic directory; required when dump flags are set. |
 | `--bufferize-opt-level {fast,optimized}` | Allocation policy; must be set before bufferize. |

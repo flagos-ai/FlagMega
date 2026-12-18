@@ -12,7 +12,7 @@ An anchor is accepted if it matches a heading slug or an explicit HTML anchor
 
 Exit code 0 means every relative link and anchor resolved.
 Relative links in docs/ must also stay within the MkDocs documentation directory.
-Code Atlas pages are rendered from the checkout and checked in memory.
+Generated Atlas and portal pages and assets are checked in memory.
 """
 
 from __future__ import annotations
@@ -77,20 +77,23 @@ def collect_anchors(content: str) -> set[str]:
     return found
 
 
-def atlas_pages(root: Path) -> dict[Path, str]:
+def virtual_docs(root: Path) -> tuple[dict[Path, str], set[Path]]:
     if not (root / "src" / "flagmega").is_dir():
-        return {}
+        return {}, set()
 
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from flagmega.query.atlas import render_atlas_pages
+    from flagmega.query import render_atlas_pages, render_portal_pages
 
-    return {root / "docs" / uri: markdown for uri, markdown in render_atlas_pages(root).items()}
+    docs = root / "docs"
+    portal, assets = render_portal_pages(root)
+    pages = {**render_atlas_pages(root), **portal}
+    return {docs / uri: markdown for uri, markdown in pages.items()}, {docs / uri for uri in assets}
 
 
 def check(root: Path) -> list[str]:
     docs_dir = root / "docs"
     errors: list[str] = []
-    pages = atlas_pages(root)
+    pages, assets = virtual_docs(root)
     for path in markdown_files(root):
         try:
             pages[path] = path.read_text(encoding="utf-8")
@@ -122,7 +125,7 @@ def check(root: Path) -> list[str]:
             if docs_dir in path.parents and not dest.is_relative_to(docs_dir):
                 errors.append(f"{rel}: link escapes docs/: {target}")
                 continue
-            if dest not in pages and not dest.exists():
+            if dest not in pages and dest not in assets and not dest.exists():
                 errors.append(f"{rel}: missing target {target}")
                 continue
             if anchor and dest.suffix == ".md" and dest in anchors and anchor not in anchors[dest]:

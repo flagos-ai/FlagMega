@@ -16,10 +16,12 @@ from flagmega.query.domain import (
     query_where,
 )
 from flagmega.query.graph import CodebaseGraph, build_codebase_graph
+from flagmega.query.portal import load_example_catalog, render_portal_pages
 
 __all__ = [
     "CodebaseGraph",
     "build_codebase_graph",
+    "load_example_catalog",
     "query_artifact",
     "query_deps",
     "query_ext",
@@ -32,4 +34,5 @@ __all__ = [
     "query_target",
     "query_where",
     "render_atlas_pages",
+    "render_portal_pages",
 ]
