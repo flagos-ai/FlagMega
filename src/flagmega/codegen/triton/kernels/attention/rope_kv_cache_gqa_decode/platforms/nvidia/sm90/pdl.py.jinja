@@ -308,9 +308,9 @@ for tile in range(oproj_pid + {{ call.oproj_ctas }}, {{ call.oproj_tiles }}, {{ 
     oproj_rows = tile * OPROJ_TN + lane_n
     oproj_skip = tl.load({{ call.oproj_residual }} + oproj_rows, oproj_rows < OPROJ_N, 0, eviction_policy="evict_last")
     oproj_acc = tle.gpu.set_layout(tl.zeros((OPROJ_TN, OPROJ_BK), tl.float32), OPROJ_LAYOUT)
-    # The handoff has completed. Keep each K tile's weights with its FMA.
-    for step in tl.static_range(OPROJ_STEPS):
-{{ oproj_accumulate(call, "step", prefetched=false) | trim | indent(8, true) }}
+    # Keep the tail loop rolled so only one K tile's weights are live at once.
+    for tail_step in tl.range(OPROJ_STEPS, loop_unroll_factor=1):
+{{ oproj_accumulate(call, "tail_step", prefetched=false) | trim | indent(8, true) }}
 {{ oproj_store(call) | trim | indent(4, true) }}
     {% if call.oproj_sharded_sum_output %}
     cta_sum_sq += sum_sq
