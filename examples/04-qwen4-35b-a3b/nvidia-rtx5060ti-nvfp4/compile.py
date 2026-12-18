@@ -138,7 +138,7 @@ def main() -> int:
     placement = ["--placement", args.placement] if args.placement is not None else []
     dump_stages = ["--dump-stages", args.dump_stages] if args.dump_stages is not None else []
     compile_model = [sys.executable, "-m", "flagmega", "compile", "--model", str(args.checkpoint.resolve()),
-                     "--full-model", "--mode", "decode-1", "--target", "nvidia-sm120", "--topology",
+                     "--full-model", "--target", "nvidia-sm120", "--topology",
                      "nvidia-rtx5060ti", *placement, *dump_stages, "--codegen-backend", "triton", "--json"]
     if args.checkpoint_integrity_report is not None:
         compile_model += ["--checkpoint-integrity-report", str(args.checkpoint_integrity_report.resolve())]
@@ -178,12 +178,12 @@ def main() -> int:
             with TemporaryDirectory(prefix=".compile-ir-", dir=output.parent) as scratch:
                 module = str(Path(scratch) / "imported.py")
                 status = run([sys.executable, "-m", "flagmega", "import", "--model", str(args.checkpoint.resolve()),
-                              "--full-model", "--mode", "decode-1", "--output", module, "--json"], root, env)
+                              "--full-model", "--output", module, "--json"], root, env)
                 if not status:
                     status = run([sys.executable, "-m", "flagmega", "verify", module, "--expect-stage", "imported",
                                   "--expect-dialect", "high_level", "--json"], root, env)
                 if not status:
-                    status = run([sys.executable, "-m", "flagmega", "compile", "--input", module, "--mode", "decode-1",
+                    status = run([sys.executable, "-m", "flagmega", "compile", "--input", module,
                                   "--target", "nvidia-sm120", "--topology", "nvidia-rtx5060ti", *placement,
                                   "--codegen-backend", "triton", "--dump-stages", "none", "--output", scratch,
                                   "--json"], root, env)

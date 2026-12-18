@@ -337,7 +337,11 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
     verify_structured_schedule(module, codegen.get("program_execution"), raw, message=message)
     by_calls = {(request["function"], tuple(request["calls"])): request for request in requests}
     selected = _selected_parameters(module)
-    phases = Counter(_invocation_key(spec) for spec in raw if spec.get("invocation_kind") == "program")
+    call_phases = Counter(
+        (call, tuple(spec["call_path"]))
+        for spec in raw if spec.get("invocation_kind") == "program"
+        for call in spec.get("calls", ())
+    )
     result = []
     for spec in raw:
         grid = spec["grid"]
@@ -351,7 +355,8 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
         # projection may also combine adjacent typed program steps.
         matches = [request for (_, owned), request in by_calls.items() if calls == owned]
         if len(matches) == 1:
-            _verify_structured_launch(spec, matches[0], abi, selected, phases[calls, path], message)
+            phase_count = max((call_phases[call, path] for call in calls), default=1)
+            _verify_structured_launch(spec, matches[0], abi, selected, phase_count, message)
             _verify_dynamic_grid(spec, matches[0])
         elif "dynamic_grid_expressions" in spec:
             raise ArtifactError("Dynamic launch has no unique typed program.")
@@ -380,7 +385,14 @@ def _verify_structured_launch(spec, request, abi, selected, phase_count, message
         if type(cores) is int and cores > 0:
             grid_override = [min(cores, request["tasks_per_owner"]), 1, 1]
     _verify_task_owner(spec, request, abi, grid_override=grid_override, check_grid=False)
-    if spec["num_warps"] != request["num_warps"]:
+    screened_argmax = (
+        len(request["calls"]) == 1
+        and selected.get(request["calls"][0], {}).get("family") == "greedy_sample"
+        and selected.get(request["calls"][0], {}).get("variant") == "distributed_argmax"
+        and list(spec["grid"]) == [1, 1, 1]
+        and spec["num_warps"] == 1
+    )
+    if spec["num_warps"] != request["num_warps"] and not screened_argmax:
         raise ArtifactError(message)
 
 
