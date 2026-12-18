@@ -22,7 +22,7 @@ extension can insert a stage on a branch (marked **ext**).
 
 | Stage | States | Purpose |
 | --- | --- | --- |
-| `bind-shape-buckets` | `imported → shape_buckets_bound` | Specialize declared shape buckets. |
+| `bind-shape-buckets` | `imported → shape_buckets_bound` | Refine symbolic bounds for v2 interval buckets and specialize v1 buckets. |
 | `decompose-gdn` | `shape_buckets_bound → decomposed` | Lower gated delta-net blocks. |
 | `form-dense-routing` | `decomposed → dense_routing_formed` | Form dense routing from compatible routing primitives. |
 | `form-parallel-ple` **(ext)** | `dense_routing_formed → dense_routing_formed` | Form parallel per-layer embedding operations. |

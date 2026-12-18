@@ -38,6 +38,8 @@ from flagmega.ir import (
     local_shape as distributed_local_shape,
 )
 from flagmega.ir.core.graph_walk import function_nodes
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.dim_expr import Dimension
 
 CALL_ABI_SCHEMA = "flagmega.triton-call-abi/v1"
 LOCAL_BUFFER_ABI_SCHEMA = "flagmega.local-buffer-abi/v2"
@@ -150,8 +152,10 @@ def describe_function_call_abi(
             f"calls={sorted(described_nested_ids - event_nested_ids)}."
         )
 
+    launches = _symbolic_program_launches(module, function_name)
     return {
         "schema": FUNCTION_CALL_ABI_SCHEMA,
+        **({"program_launches": launches} if launches else {}),
         **({"loop_buffers": {
             buffer_id: {"actual": buffer_id, "abi": describe_local_buffer_abi(
                 plan.buffer_map[buffer_id], plan, pool_scope_count=pool_scope_counts.get(
@@ -198,6 +202,25 @@ def describe_function_call_abi(
         "kernel_calls": list(kernel_calls),
         "events": events,
     }
+
+
+def _symbolic_program_launches(module, function_name):
+    launches = []
+    for program in module.metadata.get("kernel_program_partition", ()):
+        if program.get("function", module.entry) != function_name or "launch_recipe" not in program:
+            continue
+        recipe = TaskLaunchRecipe.from_data(program["launch_recipe"])
+        tasks = recipe.task_count
+        token_rows = getattr(recipe, "token_rows", None)
+        if isinstance(recipe.work_size, Dimension) or isinstance(token_rows, Dimension):
+            launches.append({
+                "symbol": program["symbol"],
+                "grid": list(recipe.grid_upper_bound),
+                "launch_recipe": recipe.to_data(),
+                **({"dynamic_grid_expressions": [tasks.to_data(), 1, 1]}
+                   if isinstance(tasks, Dimension) and not tasks.is_fixed else {}),
+            })
+    return launches
 
 
 def describe_kernel_call_abis(
@@ -589,6 +612,13 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
     )
     scalar_strides = tuple(value * lane_count for value in buffer.strides)
     distributed = buffer.distributed_type
+    logical_shape = buffer.logical_shape
+    if logical_shape is None and distributed is not None:
+        logical_shape = distributed.tensor.shape
+    logical_fields = (
+        {"logical_shape_data": [axis.to_data() for axis in logical_shape]}
+        if logical_shape is not None and any(not axis.is_fixed for axis in logical_shape) else {}
+    )
     if distributed is None:
         return {
             "schema": LOCAL_BUFFER_ABI_SCHEMA,
@@ -601,8 +631,12 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
             "scalar_dtype": scalar_dtype.value,
             "scalar_itemsize": scalar_dtype.itemsize,
             "logical_shape": tuple(buffer.shape),
+            **logical_fields,
             "local_capacity_shape": tuple(buffer.shape),
-            "active_shape_expressions": tuple(str(value) for value in buffer.shape),
+            "active_shape_expressions": (
+                tuple(emit_dimension(axis) for axis in logical_shape)
+                if logical_shape is not None else tuple(str(value) for value in buffer.shape)
+            ),
             "logical_coordinate_expressions": tuple(f"local_coord_{axis}" for axis in range(len(buffer.shape))),
             "storage_coordinate_expressions": tuple(f"local_coord_{axis}" for axis in range(len(buffer.shape))),
             "storage_strides": tuple(buffer.strides),
@@ -684,6 +718,7 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
         scalar_dtype.itemsize,
         "logical_shape":
         tuple(buffer.shape),
+        **logical_fields,
         "local_capacity_shape":
         local_shape,
         "active_shape_expressions":

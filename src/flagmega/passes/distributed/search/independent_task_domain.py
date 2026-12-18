@@ -754,6 +754,12 @@ def _independent_task_assignment(
                 and node.metadata.get("kernel_program_kind") in (None, "ordinary")
                 and (dense_gemv(node) or single_row_routing(node))):
             return _ordinary(node, dynamic=True)
+        if node.op in ELEMENTWISE_OP_NAMES and isinstance(node.type, TensorType):
+            shape = node.type.shape
+            if (any(not axis.is_fixed for axis in shape)
+                    and all(axis.minimum is not None and axis.minimum > 0 and axis.maximum is not None
+                            for axis in shape)):
+                return _ordinary(node, dynamic=True)
         if node.op == "nn.gdn_recurrent_core":
             # The whole-head call already exposes independent work on its
             # state. A one-owner launch keeps the same tensor views and does

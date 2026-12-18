@@ -1772,6 +1772,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
                     byte_size=source.nbytes,
                     source_node=node.id,
                     role="parameter_bank_row",
+                    logical_shape=source.logical_shape,
                 )
                 self.descriptors[buffer_id] = view
                 self.alias_analysis.add_alias(

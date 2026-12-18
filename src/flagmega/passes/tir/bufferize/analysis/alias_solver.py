@@ -30,6 +30,7 @@ from flagmega.ir.types.distributed_type import (
 from flagmega.passes.tir.bufferize.allocators.arena import _component_shape as _component_shape
 from flagmega.passes.tir.bufferize.allocators.arena import _dense_strides as _dense_strides
 from flagmega.passes.tir.bufferize.analysis.liveness import _descriptor_matches_type as _descriptor_matches_type
+from flagmega.passes.tir.bufferize.analysis.liveness import _dynamic_logical_shape
 from flagmega.passes.tir.bufferize.analysis.liveness import _leaf_types as _leaf_types
 from flagmega.passes.tir.bufferize.analysis.liveness import _maximum_shape as _maximum_shape
 from flagmega.passes.tir.bufferize.analysis.liveness import _tensor_type as _tensor_type
@@ -552,7 +553,8 @@ class AliasSolver:
             view = source.subview(buffer_id, dtype=source.dtype, shape=shape, strides=source.strides,
                                   byte_offset=coordinate * row_bytes, byte_size=length * row_bytes,
                                   alignment=gcd(source.alignment, row_bytes), source_node=node.id, field=field,
-                                  role="reference_view", offset_bindings=offset_bindings)
+                                  role="reference_view", offset_bindings=offset_bindings,
+                                  logical_shape=_dynamic_logical_shape(value_type))
             self.descriptors[buffer_id] = view
             self.alias_analysis.add_alias(buffer_id, source_buffer_id, byte_offset=coordinate * row_bytes,
                                           nbytes=length * row_bytes, kind=AliasKind.VIEW)
@@ -583,6 +585,7 @@ class AliasSolver:
                               byte_offset=offset, byte_size=size, alignment=alignment, source_node=node.id,
                               role="tensor_subspan")
         view = replace(view, distributed_type=node.type if isinstance(node.type, DistributedType) else None,
+                       logical_shape=_dynamic_logical_shape(node.type),
                        distributed_storage_kind=source.distributed_storage_kind, distributed_backing_type=backing,
                        owner_stride_bytes=(source.component_stride_bytes if source.distributed_storage_kind
                                            in {

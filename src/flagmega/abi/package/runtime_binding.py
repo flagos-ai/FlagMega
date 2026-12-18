@@ -13,7 +13,8 @@ from flagmega.abi.package.call_abi import describe_function_call_abi
 from flagmega.abi.package.dim_format import emit_dimension, emit_logical
 from flagmega.errors import CodegenError
 from flagmega.ir import IRModule, verify_buffer_plan
-from flagmega.ir.types.dim_expr import Dimension
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.dim_expr import Dimension, dim, dim_variable_bounds, iter_dim_vars
 from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
 from flagmega.ir.types.distributed_type import launch_chip_count
 from flagmega.ir.types.logical_expr import LogicalExpr
@@ -127,6 +128,7 @@ def describe_function_runtime_binding(
             value["alias"] = True
 
     _bind_call_buffers(module, plan, name, call_abi, pool_by_storage, argument_by_physical)
+    dynamic_shapes = _runtime_shape_binding(plan, function_plan, value_bindings, call_abi)
 
     return {
         "schema": FUNCTION_RUNTIME_BINDING_SCHEMA,
@@ -139,6 +141,55 @@ def describe_function_runtime_binding(
             for value in (*arguments, *pools)
         ],
         "call_abi": call_abi,
+        **dynamic_shapes,
+    }
+
+
+def _buffer_logical_shape(buffer):
+    if buffer.logical_shape is not None:
+        return buffer.logical_shape
+    if buffer.distributed_type is not None:
+        return buffer.distributed_type.tensor.shape
+    return tuple(dim(capacity) for capacity in buffer.shape)
+
+
+def _runtime_shape_binding(plan, function_plan, value_bindings, call_abi):
+    buffer_ids = {buffer for _, buffers in function_plan.values for buffer in buffers}
+    buffer_ids.update(value["buffer"] for value in value_bindings)
+    dimensions = [axis for buffer_id in buffer_ids for axis in _buffer_logical_shape(plan.buffer_map[buffer_id])]
+    for launch in call_abi.get("program_launches", ()):
+        recipe = TaskLaunchRecipe.from_data(launch["launch_recipe"])
+        dimensions.extend(axis for axis in (recipe.work_size, getattr(recipe, "token_rows", None))
+                          if isinstance(axis, Dimension))
+    bounds = dim_variable_bounds(variable for axis in dimensions for variable in iter_dim_vars(axis))
+    if not bounds:
+        return {}
+
+    external = []
+    for value in value_bindings:
+        buffer = plan.buffer_map[value["buffer"]]
+        if _is_runtime_pool_storage(plan, buffer.storage) or buffer.storage == "scalar":
+            continue
+        shape = _buffer_logical_shape(buffer)
+        external.append({
+            "name": value["runtime_argument"],
+            "role": value["role"],
+            "value": value["value"],
+            "buffer": buffer.id,
+            "rank": len(shape),
+            "capacity_shape": list(buffer.shape),
+            "strides": list(buffer.strides),
+            "logical_shape": [axis.to_data() for axis in shape],
+            "axes": [
+                {"axis": index, "expression": axis.to_data(),
+                 "symbols": sorted({variable.symbol for variable in iter_dim_vars(axis)})}
+                for index, axis in enumerate(shape)
+            ],
+        })
+    return {
+        "runtime_dim_symbols": sorted(bounds),
+        "dim_bounds": {symbol: list(bounds[symbol]) for symbol in sorted(bounds)},
+        "external_dim_bindings": external,
     }
 
 

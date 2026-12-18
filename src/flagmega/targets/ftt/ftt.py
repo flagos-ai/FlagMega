@@ -428,8 +428,10 @@ def _launch_cta_caps(recipe: TaskLaunchRecipe) -> tuple[int, ...]:
         cap = max(effective // divisor, 1)
         if cap < effective and cap not in caps:
             caps.append(cap)
-    if effective < recipe.task_count:
-        caps.append(recipe.task_count)
+    tasks = recipe.task_count
+    full_grid = tasks if isinstance(tasks, int) else tasks.maximum
+    if full_grid is not None and effective < full_grid:
+        caps.append(full_grid)
     return tuple(caps)
 
 

@@ -6,15 +6,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from math import isqrt
 from typing import Final
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir import (
     CallableType,
     DimCompare,
-    DimExpr,
-    DimVar,
     DistributedType,
     IRModule,
     LogicalNot,
@@ -23,6 +20,8 @@ from flagmega.ir import (
     TensorType,
     TupleType,
 )
+from flagmega.ir.types.dim_cost import interval_cost_point
+from flagmega.ir.types.dim_expr import Dimension, iter_dim_vars
 
 DECLARATION_SCHEMA: Final[str] = "flagmega.shape-bucket/v1"
 DECLARATION_SCHEMA_V2: Final[str] = "flagmega.shape-bucket/v2"
@@ -321,11 +320,7 @@ def bucket_cost_bindings(spec: ShapeBucketSpec, *, policy: str = "geomean") -> d
         elif policy == "midpoint":
             costs[name] = (low + high) // 2
         else:
-            product = low * high
-            root = isqrt(product)
-            # Round sqrt(product) using integers to preserve precision at large bounds.
-            rounded = root + (product > root * (root + 1))
-            costs[name] = min(max(rounded, low), high)
+            costs[name] = interval_cost_point(low, high)
     costs.update(spec.fix_var_map)
     return costs
 
@@ -415,40 +410,42 @@ def _segment_index(
     return int(segment)
 
 
-def _dimension_symbols(value: object, result: set[str]) -> None:
-    if isinstance(value, DimVar):
-        result.add(value.symbol)
+def _dimension_variables(value: object):
+    if isinstance(value, Dimension):
+        yield from iter_dim_vars(value)
     elif isinstance(value, TensorType):
-        _dimension_symbols(value.shape, result)
+        yield from _dimension_variables(value.shape)
     elif isinstance(value, DistributedType):
-        _dimension_symbols(value.tensor, result)
+        yield from _dimension_variables(value.tensor)
     elif isinstance(value, (TupleType, RefType)):
-        _dimension_symbols(value.fields, result)
+        yield from _dimension_variables(value.fields)
     elif isinstance(value, CallableType):
-        _dimension_symbols(value.return_type, result)
-        _dimension_symbols(value.parameters, result)
+        yield from _dimension_variables(value.return_type)
+        yield from _dimension_variables(value.parameters)
     elif isinstance(value, DimCompare):
-        _dimension_symbols((value.lhs, value.rhs), result)
+        yield from _dimension_variables((value.lhs, value.rhs))
     elif isinstance(value, LogicalNot):
-        _dimension_symbols(value.operand, result)
-    elif isinstance(value, (DimExpr, LogicalOp)):
-        _dimension_symbols(value.operands, result)
+        yield from _dimension_variables(value.operand)
+    elif isinstance(value, LogicalOp):
+        yield from _dimension_variables(value.operands)
     elif isinstance(value, Mapping):
         for field in value.values():
-            _dimension_symbols(field, result)
-    elif isinstance(value, tuple):
+            yield from _dimension_variables(field)
+    elif isinstance(value, (tuple, list)):
         for field in value:
-            _dimension_symbols(field, result)
+            yield from _dimension_variables(field)
+
+
+def module_dimension_variables(module: IRModule):
+    for node in module.nodes:
+        yield from _dimension_variables(node.type)
+        yield from _dimension_variables(node.attrs)
 
 
 def module_dimension_symbols(module: IRModule) -> tuple[str, ...]:
     """Every symbolic dimension name carried by graph node types and attributes."""
 
-    symbols: set[str] = set()
-    for node in module.nodes:
-        _dimension_symbols(node.type, symbols)
-        _dimension_symbols(node.attrs, symbols)
-    return tuple(sorted(symbols))
+    return tuple(sorted({variable.symbol for variable in module_dimension_variables(module)}))
 
 
 __all__ = [

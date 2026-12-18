@@ -9,7 +9,7 @@ equivalence; no SymPy object is serialized into compiler checkpoints.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache, reduce
@@ -451,6 +451,27 @@ def evaluate_dim(value: DimensionLike, bindings: Mapping[str, int]) -> int:
     if value.op.startswith("select_"):
         return values[2] if _compare_values(value.op, values[0], values[1]) else values[3]
     raise IRSchemaError(f"Cannot evaluate dimension op {value.op!r}.")
+
+
+def iter_dim_vars(value: Dimension) -> Iterator[DimVar]:
+    if isinstance(value, DimVar):
+        yield value
+    elif isinstance(value, DimExpr):
+        for operand in value.operands:
+            yield from iter_dim_vars(operand)
+
+
+def dim_variable_bounds(variables: Iterable[DimVar]) -> dict[str, tuple[int | None, int | None]]:
+    """Intersect the constraints carried by occurrences of each symbol."""
+    result = {}
+    for variable in variables:
+        previous_min, previous_max = result.get(variable.symbol, (None, None))
+        minimum = max((x for x in (previous_min, variable.minimum) if x is not None), default=None)
+        maximum = min((x for x in (previous_max, variable.maximum) if x is not None), default=None)
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise IRSchemaError(f"Dimension {variable.symbol!r} has conflicting bounds.")
+        result[variable.symbol] = minimum, maximum
+    return result
 
 
 def _evaluate_dimension_variable(value, bindings):
