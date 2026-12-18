@@ -23,11 +23,12 @@ def on_files(files, config):
     if source not in sys.path:
         sys.path.insert(0, source)
 
-    from flagmega.query import render_atlas_pages, render_portal_pages
+    from flagmega.query import build_codebase_graph, render_atlas_pages, render_portal_pages
 
     ref = os.environ.get("FLAGMEGA_DOCS_GITHUB_REF") or "main"
-    portal, assets = render_portal_pages(root, github_ref=ref)
-    for uri, markdown in {**render_atlas_pages(root, github_ref=ref), **portal}.items():
+    graph = build_codebase_graph(root)
+    portal, assets = render_portal_pages(root, github_ref=ref, graph=graph)
+    for uri, markdown in {**render_atlas_pages(root, github_ref=ref, graph=graph), **portal}.items():
         inclusion = InclusionLevel.NOT_IN_NAV if _is_example(uri) else InclusionLevel.UNDEFINED
         files.append(File.generated(config, uri, content=markdown, inclusion=inclusion))
     for uri, path in assets.items():

@@ -17,6 +17,7 @@ Generated Atlas and portal pages and assets are checked in memory.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -60,11 +61,12 @@ def slug(text: str) -> str:
 
 
 def markdown_files(root: Path) -> list[Path]:
-    return sorted(
-        path
-        for path in root.rglob("*.md")
-        if not any(part in SKIP_DIRS for part in path.relative_to(root).parts)
-    )
+    found: list[Path] = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+        directory = Path(current)
+        found.extend(directory / name for name in sorted(files) if name.endswith(".md"))
+    return found
 
 
 def collect_anchors(content: str) -> set[str]:
@@ -82,11 +84,12 @@ def virtual_docs(root: Path) -> tuple[dict[Path, str], set[Path]]:
         return {}, set()
 
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from flagmega.query import render_atlas_pages, render_portal_pages
+    from flagmega.query import build_codebase_graph, render_atlas_pages, render_portal_pages
 
     docs = root / "docs"
-    portal, assets = render_portal_pages(root)
-    pages = {**render_atlas_pages(root), **portal}
+    graph = build_codebase_graph(root)
+    portal, assets = render_portal_pages(root, graph=graph)
+    pages = {**render_atlas_pages(root, graph=graph), **portal}
     return {docs / uri: markdown for uri, markdown in pages.items()}, {docs / uri for uri in assets}
 
 

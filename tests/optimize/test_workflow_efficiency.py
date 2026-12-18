@@ -87,8 +87,9 @@ def _codex_receipts(work):
     directory.mkdir(parents=True)
     _write(directory / "command.json", {"action": "codex", "label": "build", "model": "model-before",
                                         "effort": "xhigh", "worktree": str(work), "argv": ["RAW PROMPT"]})
-    _write(directory / "done.json", {"schema": jobs.DONE_SCHEMA, "status": "failed", "exit_code": 4,
-                                     "started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T00:00:05Z"})
+    _write(directory / "done.json", {"schema": jobs.DONE_SCHEMA, "job_id": "previous", "status": "failed",
+                                     "exit_code": 4, "started_at": "2026-01-01T00:00:00Z",
+                                     "finished_at": "2026-01-01T00:00:05Z"})
     _write(directory / "result.json", {"status": "failed", "summary": "x" * 2000, "prompt": "RAW PROMPT",
                                        "metrics": {"input_tokens": 12, "stdout": "RAW PROMPT"},
                                        "files_changed": ["examples/file.py"] * 1000})
@@ -210,6 +211,20 @@ def test_context_pack_roles(harness, tmp_path, role, kind, capsys, request):
     capsys.readouterr()
     assert _opt(h.work, "context-pack", "--role", role) == 0
     assert json.loads(capsys.readouterr().out)["context_pack"]["output_schema"]["kind"] == kind
+
+
+def test_find_repo_root_falls_back_to_cwd_for_external_work_dir(tmp_path, monkeypatch):
+    from flagmega.lint import sources
+
+    repo = tmp_path / "checkout"
+    (repo / "src" / "flagmega").mkdir(parents=True)
+    external = tmp_path / "external_run"
+    external.mkdir()
+    fake_installed = tmp_path / "venv" / "lib" / "python" / "site-packages" / "flagmega" / "lint" / "sources.py"
+    fake_installed.parent.mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(sources, "__file__", str(fake_installed))
+    assert sources.find_repo_root(external) == repo
 
 
 def test_eval_fail_fast_continue_and_bounded_logs(tmp_path):

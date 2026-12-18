@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from flagmega.query.domain import query_ext, query_target
-from flagmega.query.graph import build_codebase_graph
+from flagmega.query.graph import CodebaseGraph, build_codebase_graph
 from flagmega.query.placement import query_where
 from flagmega.query.recipes import query_recipe
 
@@ -366,8 +366,8 @@ def _matrix_recipe(task: str, ref: str) -> str:
     ))
 
 
-def _vendor_page(root: Path, ref: str) -> str:
-    graph = build_codebase_graph(root)
+def _vendor_page(root: Path, ref: str, graph: CodebaseGraph | None = None) -> str:
+    graph = graph or build_codebase_graph(root)
     return "\n\n".join((
         "# Live target and extension matrix",
         "[Vendor integration guide](index.md)",
@@ -378,6 +378,7 @@ def _vendor_page(root: Path, ref: str) -> str:
 
 def render_portal_pages(
     root: str | Path, github_ref: str = "main", flagrelease_index: Mapping | str | Path | None = None,
+    graph: CodebaseGraph | None = None,
 ) -> tuple[dict[str, str], dict[str, Path]]:
     """Return virtual Markdown and original SVG paths keyed by their docs URIs."""
     root = Path(root).resolve()
@@ -385,7 +386,7 @@ def render_portal_pages(
     pages = {
         "models/index.md": _catalog_page(entries),
         **{f'models/{entry["id"]}.md': _detail_page(entry, root, github_ref) for entry in entries},
-        "vendors/matrix.md": _vendor_page(root, github_ref),
+        "vendors/matrix.md": _vendor_page(root, github_ref, graph=graph),
     }
     assets = {
         f'models/assets/{entry["id"]}/{path.name}': _figure(entry["directory"], f"figures/{path.name}")
