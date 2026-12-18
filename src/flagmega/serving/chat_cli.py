@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Standalone interactive text generation from a FlagMega executable artifact.
 
-Prompt/system messages, chat templates and per-turn eval timings follow the
-interaction style of llama.cpp's CLI. No vLLM or model-forward framework is
-used: prefill is an explicit causal scan of the compiled single-token entry.
+Supports chat templates, raw prompts and per-turn timings for compiled
+single-token and multi-bucket text decoders.
 """
 
 import argparse
@@ -104,7 +103,8 @@ def main(argv=None):
             output = args.metrics_file.open("x")
             output.write(json.dumps({"event": "load", **info}) + "\n")
             output.flush()
-        print(f"FlagMega | {info['gpu']} | context {engine.capacity} | prefill: compiled token scan\n"
+        prefill = info.get("prefill", "compiled_token_scan").replace("_", " ")
+        print(f"FlagMega | {info['gpu']} | context {engine.capacity} | prefill: {prefill}\n"
               f"load {backend.load_ms:.2f} ms; prepare/JIT/graph {backend.prepare_ms:.2f} ms",
               file=sys.stderr, flush=True)
         last = None

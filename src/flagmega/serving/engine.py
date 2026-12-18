@@ -80,14 +80,16 @@ class TextGenerationEngine:
             # Even an entirely cached prompt needs its final token evaluated:
             # the logits buffer may currently describe a later cached position.
             common = min(common, len(prompt) - 1)
+            if not getattr(self.backend, "supports_prefix_reuse", True):
+                common = 0
             self.backend.rewind(common)
             del self._consumed[common:]
             self.backend.synchronize()
             prefill_started = time.perf_counter()
             batched = getattr(self.backend, "prefill", None)
-            if common == 0 and callable(batched):
-                batched(prompt)
-                self._consumed.extend(prompt)
+            if callable(batched) and (common == 0 or getattr(self.backend, "supports_incremental_prefill", False)):
+                batched(prompt[common:])
+                self._consumed.extend(prompt[common:])
             else:
                 for token in prompt[common:]:
                     self.backend.append(token)

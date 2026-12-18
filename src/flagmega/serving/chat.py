@@ -14,7 +14,7 @@ def load_tokenizer(checkpoint, backend):
     config = config.get("text_config", config)
     if config.get("vocab_size") != backend.vocab_size:
         raise ValueError("Tokenizer checkpoint and artifact vocabulary sizes differ")
-    if config.get("num_hidden_layers") != backend.model.state_config.num_layers:
+    if config.get("num_hidden_layers") != backend.num_layers:
         raise ValueError("Text serving requires the complete checkpoint, not a layer-only artifact")
     tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True, trust_remote_code=False)
     generation = checkpoint / "generation_config.json"

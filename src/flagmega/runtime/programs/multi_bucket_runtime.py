@@ -152,11 +152,11 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         dims = self._infer_dims(inputs, self._input_indices)
         return self._submit(self.select_bucket(dims), inputs, dims=dims, stream=stream)
 
-    def run_into(self, *arguments, stream=None):
+    def run_into(self, *arguments, stream=None, cuda_graph=True):
         dims = self._infer_dims(arguments, range(len(self._arguments)))
-        self._submit(self.select_bucket(dims), arguments, stream=stream)
+        self._submit(self.select_bucket(dims), arguments, stream=stream, cuda_graph=cuda_graph)
 
-    def _submit(self, bucket_id, arguments, *, dims=None, stream=None):
+    def _submit(self, bucket_id, arguments, *, dims=None, stream=None, cuda_graph=True):
         with self._lock:
             self._require_loaded()
             torch = _torch()
@@ -184,7 +184,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                     self._last_stream = launch_stream
                     if not runtime.prepared:
                         runtime.prepare(*arguments)
-                    if self._descriptors[bucket_id]["execution_mode"] == "cuda_graph":
+                    if cuda_graph and self._descriptors[bucket_id]["execution_mode"] == "cuda_graph":
                         runtime.run_into(*arguments)
                     else:
                         runtime._launch_external_eager(arguments)
