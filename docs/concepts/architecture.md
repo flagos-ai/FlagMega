@@ -1,5 +1,8 @@
 # Architecture and design philosophy
 
+> For a visual review with source drill-downs, start at the
+> [Design Review Hub](../design/index.md) and the live [Code Atlas](../atlas/index.md).
+
 > **Outcome:** You will understand FlagMega's L0–L6 layered architecture, strong-contract
 > boundary rules, 5-axis directory and filename taxonomy, and the code-enforced lint and
 > verification gates that keep the codebase coherent.

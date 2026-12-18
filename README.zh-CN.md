@@ -129,6 +129,8 @@ of what you changed and why.
 完整的 agent 接入方式见 [`docs/agents/`](docs/agents/README.md)，现成提示词见
 [提示词库](docs/agents/prompts.md)。
 
+在源码仓库中用 [`flagmega query`](docs/reference/cli.md#query) 查找算子、编译目标、阶段和源码符号。
+
 ## 社区
 
 - **QQ 群：[1085142103](docs/community/qq.md)**——讨论 FlagTree/FlagMega、贴 trace、报后端问题的
@@ -180,6 +182,10 @@ Qwen3.8 27B IQ4_XS，单张 **RTX 5060 Ti 16 GB**，默认频率，greedy 采样
 后端。两者消费同一套 buffer plan 和调用 ABI。
 
 ## 文档
+
+[FlagMega 文档站](https://flagos-ai.github.io/FlagMega/)提供英文原版的
+[设计评审首页](docs/design/index.md)和构建时生成的
+[代码图谱](https://flagos-ai.github.io/FlagMega/atlas/)。可使用浏览器翻译阅读。
 
 按你正在做的事选入口：
 

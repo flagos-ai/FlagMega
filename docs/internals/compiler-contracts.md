@@ -1,5 +1,10 @@
 # Compiler contracts
 
+!!! info "Architecture review and source lookup"
+    Start with the [Design Review Hub](../design/index.md) for boundaries and trade-offs,
+    then open the [Code Atlas](../atlas/index.md) for dependencies, types, and symbols.
+    Coding agents can use [`flagmega query`](../reference/cli.md#query) for structured lookup.
+
 > **Long-form engineering reference.** This is the dense document on IR semantics,
 > packing, distribution, FTT, numerical behavior, and validated state. Read the
 > [documentation map](../README.md) first if you are new. Every statement here is a
