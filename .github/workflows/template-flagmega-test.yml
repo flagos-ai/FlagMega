@@ -322,7 +322,7 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Restore historical example publications
+      - name: Restore pinned example publications
         run: bash ci/restore-example-publications.sh
 
       - name: Download FlagTree wheel
