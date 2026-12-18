@@ -21,12 +21,12 @@ from flagmega.abi.package.runtime_binding import (
 )
 from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
 from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError, RuntimeContractError
-from flagmega.ir import VectorType, verify_buffer_plan
+from flagmega.ir import RefType, VectorType, verify_buffer_plan
 from flagmega.ir.types.dim_expr import Dimension, DimVar, evaluate_dim
 from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
 from flagmega.runtime.core.scalar import validate_scalar_argument
-from flagmega.runtime.entries.tensor_abi import _resolve_runtime_device, _runtime_chip_index, _torch
+from flagmega.runtime.entries.tensor_abi import _bind_ref_buffers, _resolve_runtime_device, _runtime_chip_index, _torch
 from flagmega.runtime.entries.tensor_descriptor import TensorDescriptorCache
 from flagmega.runtime.hal import builtin_device_hal
 from flagmega.runtime.hal.base import DeviceHal
@@ -225,6 +225,33 @@ class BaseCallGraphRuntime(RuntimeModule):
     @property
     def external_arguments(self) -> tuple[Mapping[str, object], ...]:
         return tuple(self.runtime_binding["arguments"])
+
+    def bind_inputs(self, inputs: Mapping[str, object]) -> tuple[object, ...]:
+        """Expand named entry tensors and bound state objects into the flat input ABI."""
+        bound_states = {}
+        arguments = []
+        for edge in self.external_arguments:
+            if edge["role"] != "parameter":
+                continue
+            node = self.ir_module.node_map[edge["value"]]
+            name = node.attrs.get("name", node.id)
+            if name not in inputs:
+                raise RuntimeContractError(f"Missing entry input {name!r}.")
+            value = inputs[name]
+            if isinstance(node.type, RefType):
+                if node.id not in bound_states:
+                    config = getattr(value, "config", None)
+                    if getattr(config, "ref_type", None) != node.type or not hasattr(value, "tensor_fields"):
+                        raise RuntimeContractError(f"Entry state {name!r} must match the compiled reference type.")
+                    fields = value.tensor_fields()
+                    buffers = tuple(dict(self.buffer_plan.function_map[self.ir_module.entry].parameters)[node.id])
+                    bound_states[node.id] = _bind_ref_buffers(node.type, buffers, fields)
+                value = bound_states[node.id][edge["buffer"]]
+                if value is None:
+                    raise RuntimeContractError(
+                        f"Entry state {name!r} needs compact scheduler metadata from bind_batch.")
+            arguments.append(value)
+        return tuple(arguments)
 
     @property
     def prepare_arguments(self) -> tuple[Mapping[str, object], ...]:

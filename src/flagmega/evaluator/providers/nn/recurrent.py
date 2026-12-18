@@ -22,7 +22,6 @@ from flagmega.ir.ops.nn.recurrent.kda_gated_recurrent_core import KdaGatedRecurr
 from flagmega.ir.ops.nn.recurrent.kda_input_projection import _NO_LANES
 from flagmega.ir.ops.tensors.pack import pack_physical
 from flagmega.ir.ops.tensors.unpack import unpack_physical
-from flagmega.ir.schemas.states.gdn import GatedDeltaNetStateDimKind
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -314,6 +313,18 @@ def gated_delta_net_convolution(
         raise EvaluationError(
             f"GatedDeltaNet state must be GatedDeltaNetState, got {type(state).__name__}."
         )
+    if state.config.is_ragged:
+        target = state if state_out is None else state_out
+        outputs = [
+            gated_delta_net_convolution(
+                qkv=qkv[begin:end], state=state.slot_view(slot), conv_weight=conv_weight,
+                conv_kernel_size=conv_kernel_size, round_products=round_products,
+                round_before_activation=round_before_activation, accumulation_order=accumulation_order,
+                torch=torch, state_out=target.slot_view(slot),
+            )[0]
+            for slot, (begin, end) in state.sequence_ranges(qkv.shape[0])
+        ]
+        return torch.cat(outputs), target
     conv_dim = int(qkv.shape[-1])
     if state.config.conv_dim != conv_dim or state.config.conv_kernel_size != conv_kernel_size:
         raise EvaluationError(
@@ -371,12 +382,7 @@ def evaluate_gdn_state_slice(cls, node, arguments, context):
     if not isinstance(state, GatedDeltaNetState):
         raise EvaluationError("GatedDeltaNetStateSlice requires GatedDeltaNetState backing.")
     layer_id = int(cls.layer_id.read(arguments).item())
-    state._validate_layer(layer_id)
-    if any(layout[0] != GatedDeltaNetStateDimKind.NUM_LAYERS
-           for layout in (state.config.convolution_layout, state.config.recurrent_layout)):
-        raise EvaluationError("GatedDeltaNetStateSlice requires a leading layer axis.")
-    return GatedDeltaNetState(state.convolution[layer_id:layer_id + 1], state.recurrent[layer_id:layer_id + 1],
-                              replace(state.config, num_layers=1))
+    return state.__flagmega_ref_slice__(layer_id)
 
 
 def evaluate_gdn_fused_q8(cls, node, arguments, context):
@@ -429,6 +435,20 @@ def gated_delta_net_recurrent_core(
     torch = torch or reference_torch("Gated delta net evaluation requires PyTorch.")
     if not isinstance(state, GatedDeltaNetState):
         raise EvaluationError(f"GatedDeltaNet state must be GatedDeltaNetState, got {type(state).__name__}.")
+    if state.config.is_ragged:
+        target = state if state_out is None else state_out
+        preprojected = attrs.get("preprojected_gates", False)
+        outputs = [
+            gated_delta_net_recurrent_core(
+                state=state.slot_view(slot), qkv=qkv[begin:end], z=z[begin:end],
+                projection_input=projection_input[begin:end],
+                b_weight=b_weight[begin:end] if preprojected else b_weight,
+                a_weight=a_weight[begin:end] if preprojected else a_weight, a_log=a_log, dt_bias=dt_bias,
+                norm_weight=norm_weight, attrs=attrs, torch=torch, state_out=target.slot_view(slot),
+            )[0]
+            for slot, (begin, end) in state.sequence_ranges(qkv.shape[0])
+        ]
+        return torch.cat(outputs), target
     num_key_heads = int(attrs["num_key_heads"])
     num_value_heads = int(attrs["num_value_heads"])
     key_head_dim = int(attrs["key_head_dim"])

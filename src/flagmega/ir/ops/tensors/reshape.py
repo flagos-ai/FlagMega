@@ -130,12 +130,12 @@ class Reshape(OpDefinition):
             source.dtype != target.dtype
             or source.layout != TensorLayout()
             or target.layout != TensorLayout()
-            or any(not dimension.is_fixed for tensor in (source, target) for dimension in tensor.shape)
         ):
             return None
-        if prod(d.fixed_value for d in source.shape) != prod(d.fixed_value for d in target.shape):
+        if (any(not dimension.is_fixed for tensor in (source, target) for dimension in tensor.shape[1:])
+                or not equivalent_dim(dim_mul(*source.shape), dim_mul(*target.shape))):
             return None
-        # Verified reshape inference already proves the distributed owners.
+        # Dense leading-axis views share both their capacity and active byte prefix.
         return 0
 
 
@@ -182,14 +182,16 @@ def _reshape_axis_policies(
     stages produced by PyFTT's hierarchy-aware split provider.
     """
 
+    if source.tensor.shape == output.shape:
+        return source.axis_policies
+    if all(isinstance(policy, SBPBroadCast) for policy in source.axis_policies):
+        return tuple(SBP.broadcast() for _ in output.shape)
+    if any(not axis.is_fixed for axis in (*source.tensor.shape, *output.shape)):
+        raise _distributed_reshape_error(source, output)
     input_shape = tuple(dimension.fixed_value for dimension in source.tensor.shape)
     output_shape = tuple(dimension.fixed_value for dimension in output.shape)
-    if input_shape == output_shape:
-        return source.axis_policies
     matrix = _reshape_shape_map_matrix(input_shape, output_shape)
     if matrix is None:
-        if all(isinstance(policy, SBPBroadCast) for policy in source.axis_policies):
-            return tuple(SBP.broadcast() for _ in output_shape)
         raise _distributed_reshape_error(source, output)
 
     forward, backward = _complete_shape_map(matrix)

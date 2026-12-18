@@ -234,3 +234,18 @@ def gather_call(raw):
         "tile":
         int(raw["parameters"]["elements_per_program"]),
     }
+
+
+def gather_rows_call(raw):
+    from math import prod
+
+    from flagmega.codegen.triton.renderers.common import _buffer, _next_power_of_two, _pointer, _static_shape
+
+    source = _buffer(raw, "inputs", "value")
+    indices = _buffer(raw, "inputs", "indices")
+    result = _buffer(raw, "outputs", "result")
+    width = prod(_static_shape(result["abi"], "local_capacity_shape")[1:])
+    return {
+        "source": _pointer(source), "indices": _pointer(indices), "result": _pointer(result),
+        "width": width, "tile": min(256, _next_power_of_two(width)), "tokens": emit_active_extent(source["abi"], 0),
+    }

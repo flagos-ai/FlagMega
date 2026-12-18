@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from flagmega.dialects.ftt.ops.paged_attention_partial import PagedAttentionPartial
 from flagmega.ir import IRModule, Node
-from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.pattern_match import F, wildcard
 from flagmega.rules import (
@@ -77,6 +77,8 @@ def paged_attention_work(module: IRModule) -> PagedAttentionWork | None:
     found: set[PagedAttentionWork] = set()
     for node in module.nodes:
         if node.op not in {"nn.paged_attention", PagedAttentionPartial.op_name}:
+            continue
+        if is_ragged_paged_type(module.node_map[node.inputs[1]].type):
             continue
         found.add(_work_of_attention_node(node, module))
     if not found:
@@ -258,6 +260,8 @@ def decompose_paged_attention_rule(
             return source
         q = result["q"]
         state = result["state"]
+        if is_ragged_paged_type(state.type):
+            return source
         layer_id = result["layer_id"]
         assert all(isinstance(value, Node) for value in (source, q, state, layer_id))
         layout = tuple(source.attrs["layout"])

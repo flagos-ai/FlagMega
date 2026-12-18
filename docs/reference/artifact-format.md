@@ -103,6 +103,18 @@ and pass runtime integer dimensions to the kernel. Triton disables argument
 specialization for those dimensions. CUDA Graph capture for runtime steps
 requires a fixed-shape entry.
 
+### Ragged state bindings
+
+Ragged references have fixed cache or recurrent state pools and compact scheduler
+tensors for the current batch. Allocate a pool once with the state factory, then
+call `bind_batch` with the scheduler tensors for each step. The bound state
+shares the original pool. For a dynamic call-graph entry, pass named model inputs
+and bound state objects to `runtime.bind_inputs(inputs)`, then pass the returned
+tuple to `runtime.run(*args)`. The scheduler supplies post-update `seq_lens`
+and per-token `slot_mapping` for paged states, and unique `state_slots` for
+recurrent states. Each state uses `query_start_loc` to delimit the active token
+rows for every sequence.
+
 ## Read-only data
 
 The packed image is described by an index. The index carries the physical layout and digests;

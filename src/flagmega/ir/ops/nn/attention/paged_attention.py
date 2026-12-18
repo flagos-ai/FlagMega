@@ -19,9 +19,9 @@ from flagmega.ir.ops.core import (
     op_definition,
 )
 from flagmega.ir.ops.nn.attention.attention_layout import normalize_attention_layout
-from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.types import VectorType
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast
 from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
@@ -83,6 +83,20 @@ class PagedAttention(OpDefinition):
                 raise IRSchemaError(
                     "PagedAttention native profile requires its exact F32 query count and compatible F16 KV heads."
                 )
+        state = cls.state.type_of(inputs)
+        if is_ragged_paged_type(state):
+            config = paged_attention_state_config_from_type(state)
+            if isinstance(query_type, DistributedType) and not all_broadcast(query_type):
+                raise IRSchemaError("Ragged PagedAttention requires each chip to receive the complete query.")
+            tokens, heads, width = (query.shape[layout.index(axis)] for axis in ("seq", "head", "dim"))
+            lanes = query.dtype.lane_count if isinstance(query.dtype, VectorType) else 1
+            if (layout[0] != "seq" or tokens != config.tokens or not heads.is_fixed
+                    or heads.fixed_value % config.num_kv_heads
+                    or not width.is_fixed or width.fixed_value * lanes != config.head_dim
+                    or attrs.get("probability_rounding", "normalized") != "normalized"
+                    or attrs.get("compute_profile", "default") != "default"):
+                raise IRSchemaError(
+                    "Ragged PagedAttention requires matching token and head axes and normalized probabilities.")
         head_axis = layout.index("head")
         dim_axis = layout.index("dim")
         if (
@@ -102,6 +116,17 @@ class PagedAttention(OpDefinition):
                 raise IRSchemaError(
                     "PagedAttention head-dimension axis cannot be split.")
         return query_type
+
+    @classmethod
+    def input_memory_effect(cls, parameter, value_type):
+        if parameter is cls.state and is_ragged_paged_type(value_type):
+            return MemoryEffect.for_fields(
+                kv_caches=MemoryEffect.CHIP_READ.partitioned_by_argument(2),
+                query_start_loc=MemoryEffect.CHIP_READ,
+                seq_lens=MemoryEffect.CHIP_READ,
+                block_table=MemoryEffect.CHIP_READ,
+            )
+        return super().input_memory_effect(parameter, value_type)
 
     @classmethod
     def infer_effect(cls, inputs: Sequence[Node], attrs: Mapping[str, object]) -> Effect:

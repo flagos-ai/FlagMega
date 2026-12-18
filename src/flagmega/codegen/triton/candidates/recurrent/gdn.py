@@ -5,9 +5,15 @@ from __future__ import annotations
 
 from math import prod
 
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, _proposal
+from flagmega.codegen.triton.candidates.core import (
+    TritonCandidateContext,
+    TritonCandidateProposal,
+    _proposal,
+    propose_ragged,
+)
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
+from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit, is_fully_sharded_across_placement
 
@@ -23,6 +29,14 @@ class GdnCandidateProvider:
             "nn.gdn_convolution": "gdn_convolution",
             "nn.gdn_recurrent_core": "gdn_recurrent",
         }[node.op]
+        state_type = context.module.node_map[node.inputs[1 if family == "gdn_convolution" else 0]].type
+        if is_ragged_gdn_type(state_type):
+            config = gdn_state_config_from_type(state_type)
+            if family == "gdn_convolution":
+                channels_per_cta = 64
+                tiles = (config.conv_dim + channels_per_cta - 1) // channels_per_cta
+                return propose_ragged(node, context, "ragged_gdn_convolution", config.num_seqs * tiles)
+            return propose_ragged(node, context, "ragged_gdn_recurrent", config.num_seqs * config.num_value_heads)
         from . import gdn_head_cta
         if family == "gdn_recurrent" and node.metadata.get(gdn_head_cta.OPT_IN) is True:
             implementation = context.implementation_model.implementation(gdn_head_cta.SM120_IMPLEMENTATION.id)

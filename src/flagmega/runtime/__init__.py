@@ -31,11 +31,13 @@ from flagmega.runtime.programs.speculative import SpeculativeStep, longest_greed
 from flagmega.runtime.states import (
     DsaIndexerState,
     DsaIndexerStateConfig,
+    GatedDeltaNetStateConfig,
     KdaState,
     KdaStateConfig,
     PagedAttentionState,
     PagedAttentionStateConfig,
     create_dsa_indexer_state,
+    create_gdn_state,
     create_kda_state,
     create_paged_attention_state,
 )
@@ -58,6 +60,8 @@ __all__ = [
     "PreparedKernel",
     "SharedReadonlyPool",
     "GatedDeltaNetState",
+    "GatedDeltaNetStateConfig",
+    "create_gdn_state",
     "KdaState",
     "KdaStateConfig",
     "create_kda_state",

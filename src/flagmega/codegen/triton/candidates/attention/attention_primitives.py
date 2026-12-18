@@ -4,8 +4,8 @@
 
 from __future__ import annotations
 
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
-from flagmega.ir import Candidate, Node
+from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, propose_ragged
+from flagmega.ir import Candidate, Node, RefType
 from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     ExecutionMeshKind,
@@ -13,6 +13,7 @@ from flagmega.ir.schemas.execution_mesh import (
     node_execution_mesh,
 )
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -27,6 +28,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
 
     op_names = frozenset({
         "nn.rotary_embedding",
+        "nn.paged_attention",
         "nn.rope",
         "nn.update_paged_attention_kv_cache",
         "nn.update_paged_attention_kv_cache_pair",
@@ -44,9 +46,24 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
     def propose(
         self,
         node: Node,
-        context: TritonCandidateContext,
+        context: TritonCandidateContext | None,
     ) -> TritonCandidateProposal | None:
         if node.op not in self.op_names:
+            return None
+        if context is not None and node.op == "nn.rotary_embedding":
+            source = context.module.node_map[node.inputs[1]].type
+            if not isinstance(source, RefType):
+                return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+        if context is not None and node.op in {"nn.paged_attention", "nn.update_paged_attention_kv_cache",
+                       "nn.update_paged_attention_kv_cache_pair"}:
+            state = context.module.node_map[node.inputs[1]].type
+            if is_ragged_paged_type(state):
+                if node.op == "nn.paged_attention":
+                    query = tensor_of(context.module.node_map[node.inputs[0]].type)
+                    heads = query.shape[node.attrs["layout"].index("head")].fixed_value
+                    return propose_ragged(node, context, "ragged_paged_attention", query.shape[0] * heads)
+                return propose_ragged(node, context, "ragged_kv_update", dict(state.fields)["slot_mapping"].shape[0])
+        if node.op == "nn.paged_attention":
             return None
         if node.op in {"nn.ple_short_conv", "nn.ple_grouped_gate", "nn.ple_gated_norm"}:
             mesh = effective_execution_mesh(context.module, node)

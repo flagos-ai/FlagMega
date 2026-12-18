@@ -2947,6 +2947,7 @@ class _tir:
         index: PatternInput = ...,
         *,
         length: Any = ...,
+        passthrough_fields: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

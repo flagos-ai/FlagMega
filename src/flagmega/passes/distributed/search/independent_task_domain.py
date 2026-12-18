@@ -7,7 +7,7 @@ from dataclasses import replace
 from functools import cache
 from math import prod
 
-from flagmega.ir import DType, IRModule, TensorType, TupleType, VectorType, logical_type
+from flagmega.ir import DType, IRModule, RefType, TensorType, TupleType, VectorType, logical_type
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.formats.block_formats import (
     get_block_format_trait,
@@ -26,6 +26,8 @@ from flagmega.ir.schemas.paged_attention_layout import (
     ordinary_paged_attention_domain as ordinary_paged_attention_domain,
 )
 from flagmega.ir.schemas.paged_attention_layout import ordinary_paged_attention_supported
+from flagmega.ir.schemas.states.gdn import is_ragged_gdn_type
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 
 _STANDALONE_MESHES = {
     "nn.swiglu_block_scaled_matmul": ExecutionMesh.dynamic(),
@@ -576,6 +578,20 @@ def _ple_domains(module):
             visit(node)
     return found
 
+def _ragged_task_domain(node, module):
+    if node.op in {"nn.paged_attention", "nn.update_paged_attention_kv_cache",
+                   "nn.update_paged_attention_kv_cache_pair"}:
+        return is_ragged_paged_type(module.node_map[node.inputs[1]].type)
+    if node.op == "nn.rotary_embedding":
+        return not isinstance(module.node_map[node.inputs[1]].type, RefType)
+    if node.op in {"nn.gdn_convolution", "nn.gdn_recurrent_core"}:
+        return is_ragged_gdn_type(module.node_map[node.inputs[int(node.op == "nn.gdn_convolution")]].type)
+    if node.op == "tensors.gather":
+        value, indices = (logical_type(module.node_map[arg].type) for arg in node.inputs)
+        return value.rank > 1 and indices.rank == 1
+    return False
+
+
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return module
@@ -616,7 +632,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                              known_rows=module.metadata.get("tokens_per_call")) or (None,))[0] == 1
     }
     def standalone(node):
-        mesh = _STANDALONE_MESHES.get(node.op)
+        mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
         if (
             mesh is None
             or node_execution_mesh(node) is not None

@@ -155,13 +155,15 @@ def _block_fp8_call(raw) -> dict[str, object]:
     # does. The SIMT template owns that row loop, so only it may accept M>1;
     # every other variant keeps the single-row contract.
     multirow_capable = raw.get("family") == "block_fp8" and raw.get("variant") == "simt"
+    active_rows = emit_active_extent(result_abi, 0)
+    dynamic_rows = result_abi.get("active_shape_data") and active_rows != str(local_m)
     if local_m != 1 and not multirow_capable:
         raise CodegenError(
             f"TIR block-FP8 {raw.get('variant')!r} variant requires exactly one owner-local row; got {local_m}."
         )
     # IQ4_XS SIMT can replay every row when the row-limited Q8 variants are
     # inapplicable. The native one-row schedules check their shape below.
-    if local_m > _MAX_OWNER_LOCAL_ROWS and encoding != "IQ4_XS":
+    if local_m > _MAX_OWNER_LOCAL_ROWS and encoding != "IQ4_XS" and not dynamic_rows:
         raise CodegenError(f"TIR block-FP8 supports at most {_MAX_OWNER_LOCAL_ROWS} owner-local rows; got {local_m}.")
     if local_m != 1 and prod(value_local[:-1], start=1) != local_m:
         raise CodegenError("TIR block-FP8 activation/result owner-local rows must match.")
@@ -202,6 +204,7 @@ def _block_fp8_call(raw) -> dict[str, object]:
         # own activation row otherwise.
         "value_row": (value_base if local_m == 1 else f"({_pointer(value)} + ({value_domain['offset']}))"),
         "local_m": local_m,
+        **({"active_rows": active_rows} if dynamic_rows else {}),
         "local_names": local_names,
         "weight": _pointer(weight),
         "scale": _pointer(scale),

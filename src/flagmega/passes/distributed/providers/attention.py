@@ -35,6 +35,7 @@ from flagmega.ir import (
 from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.ops.nn.norm.norm_stats import NormStats
 from flagmega.ir.schemas.partial_materialization import can_materialize_packed_qkv
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
 from flagmega.ir.types.dim_cost import shape_cost_elements
 from flagmega.ir.types.distributed_inference import broadcast_ir_type, broadcast_type, tensor_of
 from flagmega.passes.distributed.materialize.rotary_layouts import coupled_rotary_layouts, rotary_layouts
@@ -680,6 +681,19 @@ def _have_coupled_qkv_output_policies(
         )
         for policy in policies[1:]
     )
+
+
+class RaggedPagedAttentionCandidateProvider(TypeInferenceCandidateProvider):
+    """Admit compact ragged batches directly to AutoDistributed."""
+
+    def __init__(self) -> None:
+        super().__init__(frozenset({"nn.paged_attention"}))
+
+    def _enumerate_candidates(self, context: DistributedCandidateContext) -> tuple[DistributedCandidate, ...]:
+        state = context.module.node_map[context.source_call.inputs[1]].type
+        if not is_ragged_paged_type(state):
+            return ()
+        return super()._enumerate_candidates(context)
 
 
 class PagedAttentionPartialCandidateProvider(TypeInferenceCandidateProvider):

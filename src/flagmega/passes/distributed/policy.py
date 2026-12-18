@@ -17,6 +17,7 @@ from flagmega.passes.distributed.providers.attention import (
     PagedAttentionCombineCandidateProvider,
     PagedAttentionPartialCandidateProvider,
     QKVRoPEWithCacheCandidateProvider,
+    RaggedPagedAttentionCandidateProvider,
     RoPECandidateProvider,
 )
 from flagmega.passes.distributed.providers.core import TypeInferenceCandidateProvider
@@ -132,6 +133,7 @@ class FttDistributionPolicy:
         registry.add(BindNormStatsCandidateProvider())
         registry.add(AddNormStatsCandidateProvider())
         registry.add(PagedAttentionPartialCandidateProvider())
+        registry.add(RaggedPagedAttentionCandidateProvider())
         registry.add(PagedAttentionCombineCandidateProvider())
         registry.add(QKVRoPEWithCacheCandidateProvider())
         registry.add(RoPECandidateProvider())

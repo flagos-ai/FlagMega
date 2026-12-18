@@ -529,7 +529,8 @@ class AliasSolver:
         source_type = self.module.node_map[source_id].type
         index = self.module.node_map[index_id]
         length = int(node.attrs["length"])
-        extent = source_type.fields[0][1].shape[0].fixed_value
+        passthrough = set(node.attrs.get("passthrough_fields", ()))
+        extent = next(field.shape[0].fixed_value for name, field in source_type.fields if name not in passthrough)
         offset_bindings = ()
         if index.op in {"builtin.scalar_const", "tir.scalar_const"}:
             coordinate = dim(int(index.attrs["value"]))
@@ -547,6 +548,9 @@ class AliasSolver:
         views = []
         leaves = _leaf_types(node.id, node.type)
         for source_buffer_id, (buffer_id, value_type, field) in zip(self.bindings[source_id], leaves, strict=True):
+            if buffer_id.rsplit(".", 1)[-1] in passthrough:
+                views.append(source_buffer_id)
+                continue
             source = self.descriptors[source_buffer_id]
             shape = _maximum_shape(value_type, self.module.stage, node.id)
             row_bytes = source.strides[0] * source.dtype.itemsize

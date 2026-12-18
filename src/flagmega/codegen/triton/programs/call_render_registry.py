@@ -31,6 +31,11 @@ from flagmega.codegen.triton.renderers.attention.platforms.nvidia.sm90.pdl_front
     rms_qkv_proj_call,
     rope_kv_cache_gqa_decode_call,
 )
+from flagmega.codegen.triton.renderers.attention.ragged import (
+    ragged_kv_update_call,
+    ragged_paged_attention_call,
+    rotary_positions_call,
+)
 from flagmega.codegen.triton.renderers.common import (
     _FAMILY_ENCODERS,
     _ascend_encoder_arguments,
@@ -217,6 +222,7 @@ from flagmega.codegen.triton.renderers.recurrent import (
     kda_input_projection_call,
     kda_recurrent_call,
 )
+from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call, ragged_gdn_recurrent_call
 from flagmega.codegen.triton.renderers.residual import (
     gated_residual_inject_call,
     hc_pre_collapse_call,
@@ -235,6 +241,7 @@ from flagmega.codegen.triton.renderers.tensor import (
     vector_relayout_call,
 )
 from flagmega.codegen.triton.renderers.tensor.static_tensor import static_tensor_call
+from flagmega.codegen.triton.renderers.tensor.tensor_transform import gather_rows_call
 from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update(dict.fromkeys(FAMILIES, static_tensor_call))
@@ -289,6 +296,12 @@ _FAMILY_ENCODERS.update({
     "gated_residual_inject": gated_residual_inject_call,
     "interleaved_projection": interleaved_projection_call,
     "distributed_boxing": _boxing_call,
+    "rotary_positions": rotary_positions_call,
+    "ragged_kv_update": ragged_kv_update_call,
+    "ragged_paged_attention": ragged_paged_attention_call,
+    "ragged_gdn_convolution": ragged_gdn_convolution_call,
+    "ragged_gdn_recurrent": ragged_gdn_recurrent_call,
+    "gather_rows": gather_rows_call,
     "gdn_convolution": _gdn_convolution_call,
     "gdn_recurrent": _gdn_recurrent_call,
     "add_norm_stats": _add_norm_stats_call,

@@ -162,10 +162,12 @@ def _rope_call(raw) -> dict[str, object]:
             if str(abi["coordinate_space"]) == "canonical_global"
             else local_coordinates
         )
-        start = len(shape) - len(table_shape)
+        table_coordinates = result_coordinates
+        if len(table_shape) == 2:
+            table_coordinates = (result_coordinates[0], result_coordinates[-1])
         coordinates = [
-            "0" if extent.is_fixed and extent.fixed_value == 1 else result_coordinates[start + axis]
-            for axis, extent in enumerate(table_shape)
+            "0" if extent.is_fixed and extent.fixed_value == 1 else coordinate
+            for extent, coordinate in zip(table_shape, table_coordinates, strict=True)
         ]
         table_lane = None
         if table_lane_count == 1:

@@ -68,6 +68,7 @@ class BlockFp8CandidateProvider:
         q6_swiglu = paired_swiglu and node.attrs.get("weight_encoding") == "Q6_K"
         screen = node.attrs.get("int8_plane_screen", False)
         output = tensor_of(node.type)
+        dynamic_rows = output.rank == 2 and not output.shape[0].is_fixed
         width = output.shape[-1].value
         if width is not None and isinstance(output.dtype, VectorType):
             width *= prod(output.dtype.lanes)
@@ -96,6 +97,7 @@ class BlockFp8CandidateProvider:
             )
             for implementation in context.implementations("block_fp8")
             if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
+            and (not dynamic_rows or implementation.variant == "simt")
             and ("min_output_width" not in implementation.contract
                  or width is not None and width >= implementation.contract["min_output_width"])
             and ("max_output_width" not in implementation.contract

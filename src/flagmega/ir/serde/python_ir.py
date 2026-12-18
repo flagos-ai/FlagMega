@@ -484,7 +484,8 @@ def _type_expr(value: IRType, *, expand_alias: bool = False) -> str:
             ))
             for name, field in value.fields
         ])
-        return _call_expr("fm.RefType", positional=(repr(value.name), fields))
+        return _call_expr("fm.RefType", positional=(repr(value.name), fields),
+                          keywords=(("parameters", _literal_expr(value.parameters)),) if value.parameters else ())
     if isinstance(value, DistributedType):
         keywords = []
         if value.partial is not None:

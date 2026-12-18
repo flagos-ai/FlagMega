@@ -1973,9 +1973,10 @@ class _nn:
     ) -> Node: ...
     @staticmethod
     def rotary_embedding(
-        reference: Node,
-        state: Node,
+        reference: Node | None = ...,
+        state: Node | None = ...,
         *cache: Node,
+        positions: Node | None = ...,
         head_dim: Any,
         theta: Any,
         attention_scaling: Any = ...,
@@ -2314,7 +2315,7 @@ class _nn:
         slots: Node,
         state: Node,
         layer_id: Node,
-        advance_sequence: Node,
+        advance_sequence: Node | None = ...,
         *,
         cache_kind: Any,
         layout: Any,
@@ -2326,7 +2327,7 @@ class _nn:
         slots: Node,
         state: Node,
         layer_id: Node,
-        advance_sequence: Node,
+        advance_sequence: Node | None = ...,
         *,
         layout: Any,
         shared_kv: Any = ...,
@@ -2546,6 +2547,7 @@ class _tir:
         index: Node,
         *,
         length: Any = ...,
+        passthrough_fields: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
