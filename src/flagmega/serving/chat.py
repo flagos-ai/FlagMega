@@ -4,6 +4,7 @@
 
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -16,7 +17,10 @@ def load_tokenizer(checkpoint, backend):
         raise ValueError("Tokenizer checkpoint and artifact vocabulary sizes differ")
     if config.get("num_hidden_layers") != backend.num_layers:
         raise ValueError("Text serving requires the complete checkpoint, not a layer-only artifact")
-    tokenizer = AutoTokenizer.from_pretrained(checkpoint, local_files_only=True, trust_remote_code=False)
+    tokenizer_root = checkpoint
+    if not (checkpoint / "tokenizer.json").is_file() and (checkpoint / "tokenizer-compat" / "tokenizer.json").is_file():
+        tokenizer_root = checkpoint / "tokenizer-compat"
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_root, local_files_only=True, trust_remote_code=False)
     generation = checkpoint / "generation_config.json"
     generation = json.loads(generation.read_text()) if generation.exists() else {}
     eos = generation.get("eos_token_id", config.get("eos_token_id", tokenizer.eos_token_id))
@@ -71,6 +75,10 @@ class ChatSession:
         messages = [*self.messages, {"role": "user", "content": text}]
         prompt = self.tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
                                                     **self.template_kwargs)
+        if isinstance(prompt, Mapping) and "input_ids" in prompt:
+            prompt = prompt["input_ids"]
+        if prompt and isinstance(prompt[0], (list, tuple)):
+            prompt = prompt[0]
         tokenization_ms = (time.perf_counter() - started) * 1000
         stream = TextStream(self.tokenizer, write)
         result = self.engine.generate(prompt, max_new_tokens=max_new_tokens, on_token=stream.put,

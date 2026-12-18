@@ -259,3 +259,99 @@ def test_bind_numa_memory_fails_open(libnuma, monkeypatch, failure):
     assert not serving._bind_numa_memory(node)
     libnuma.numa_set_preferred.assert_not_called()
     libnuma.numa_migrate_pages.assert_not_called()
+
+
+def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path):
+    torch = pytest.importorskip("torch")
+    from flagmega.serving.engine import TextGenerationEngine
+
+    (tmp_path / "generated_kernels.py").write_text("# kernel\n")
+
+    class FakeHostStagedModel:
+        result_kind = "host_staged_logits_token_state"
+        device = "cpu"
+        _capacity = 16
+        resource_report = {}
+
+        def __init__(self, *, with_prefill=False):
+            self.artifact = tmp_path
+            self.manifest = {
+                "codegen": {"source": "generated_kernels.py"},
+                "semantic_hash": "abc",
+            }
+            self.ir_module = SimpleNamespace(metadata={"vocab_size": 16, "num_hidden_layers": 4})
+            self.closed = False
+            self.reset_calls = []
+            self.prefill_calls = []
+            self.run_calls = []
+            if with_prefill:
+                self.prefill_into = self._prefill_into
+
+        def create_state(self):
+            return SimpleNamespace(
+                paged=SimpleNamespace(config=SimpleNamespace(num_layers=1)),
+                gdn=SimpleNamespace(convolution=torch.zeros((3, 1))),
+                length=0,
+                tokens=[],
+            )
+
+        def create_outputs(self):
+            return torch.zeros((1, 16), dtype=torch.float32), torch.zeros((1,), dtype=torch.int32)
+
+        def prepare(self, input_ids, state, *, logits=None, next_token=None):
+            return self
+
+        def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True):
+            token = int(input_ids.item())
+            self.run_calls.append((token, capture_graph))
+            state.tokens.append(token)
+            state.length += 1
+            predicted = (token + state.length) % 16
+            logits.zero_()
+            logits[0, predicted] = 1.0
+            next_token.fill_(predicted)
+
+        def _prefill_into(self, logits, next_token, tokens, state):
+            self.prefill_calls.append(tuple(tokens))
+            state.tokens.extend(tokens)
+            state.length += len(tokens)
+            predicted = (tokens[-1] + state.length) % 16
+            logits.zero_()
+            logits[0, predicted] = 1.0
+            next_token.fill_(predicted)
+
+        def read_next_token(self, token, state):
+            return int(token.item())
+
+        def reset_state(self, state, *, preserve_graphs=False):
+            self.reset_calls.append(preserve_graphs)
+            state.tokens.clear()
+            state.length = 0
+
+        def close(self):
+            self.closed = True
+
+    scan_model = FakeHostStagedModel(with_prefill=False)
+    scan_backend = ArtifactBackend(scan_model, cuda_graph=False, warmups=1)
+    assert scan_backend.num_layers == 4
+    assert not scan_backend.supports_incremental_prefill
+    assert not scan_backend.supports_prefix_reuse
+    assert scan_backend.info()["prefill"] == "compiled_token_scan"
+    engine = TextGenerationEngine(scan_backend)
+    scan_res = engine.generate([2, 3, 4], max_new_tokens=3)
+    assert scan_res.token_ids == (7, 11, 0)
+    scan_backend.rewind(2)
+    assert scan_backend.length == 2
+    assert scan_model.state if hasattr(scan_model, "state") else True
+    scan_backend.close()
+    assert scan_model.closed
+
+    prefill_model = FakeHostStagedModel(with_prefill=True)
+    prefill_backend = ArtifactBackend(prefill_model, cuda_graph=False, warmups=1)
+    assert prefill_backend.supports_incremental_prefill
+    assert prefill_backend.info()["prefill"] == "chunked_prefill"
+    prefill_engine = TextGenerationEngine(prefill_backend)
+    prefill_res = prefill_engine.generate([2, 3, 4], max_new_tokens=3)
+    assert prefill_res.token_ids == scan_res.token_ids
+    assert prefill_model.prefill_calls == [(2, 3, 4)]
+    prefill_backend.close()

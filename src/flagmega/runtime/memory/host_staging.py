@@ -383,11 +383,15 @@ class HostStagedDecodeEntry:
         )
         return state
 
-    def reset_state(self, state):
+    def reset_state(self, state, *, preserve_graphs=False):
         """Restore the initial decode state using the existing device buffers."""
         self._require_loaded()
-        self._clear_cuda_graphs()
-        self._clear_step_graphs()
+        if preserve_graphs:
+            if state.length % 2:
+                state.history, state.next_history = state.next_history, state.history
+        else:
+            self._clear_cuda_graphs()
+            self._clear_step_graphs()
         self._synchronize_device(_torch())
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
@@ -703,8 +707,8 @@ class HostStagedDecodeEntry:
         caller.wait_stream(stream)
         return True
 
-    def run_into(self, logits, next_token, input_ids, state, *, stream=None):
-        self._run_into(logits, next_token, input_ids, state, stream=stream, capture_graph=True)
+    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True):
+        self._run_into(logits, next_token, input_ids, state, stream=stream, capture_graph=capture_graph)
 
     def _run_into(self, logits, next_token, input_ids, state, *, stream, capture_graph):
         if stream is not None:

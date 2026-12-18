@@ -154,7 +154,10 @@ class ArtifactBackend:
         self._has_logits = False
         self.load_ms = 0.0
         self._ragged = None
+        self._host_staged = False
+        self._use_cuda_graph = bool(cuda_graph)
         self.input_ids = None
+        self._history = []
         _bind_pcie_local_cpu_affinity(self.device)
         if cuda_graph and self.device.type != "cuda":
             raise ValueError("CUDA graph execution requires a CUDA device; select eager explicitly")
@@ -162,6 +165,8 @@ class ArtifactBackend:
             raise ValueError("warmups must be nonnegative")
         if is_ragged_runtime(model):
             self._initialize_ragged(cuda_graph, warmups)
+        elif getattr(model, "result_kind", None) == "host_staged_logits_token_state":
+            self._initialize_host_staged(cuda_graph, warmups)
         else:
             self._initialize_legacy(cuda_graph, warmups)
 
@@ -237,12 +242,46 @@ class ArtifactBackend:
         self._ragged.buckets_used.clear()
         self.prepare_ms = (time.perf_counter() - started) * 1000
 
+    def _initialize_host_staged(self, cuda_graph, warmups):
+        import torch
+
+        model = self.model
+        self._host_staged = True
+        self._use_cuda_graph = bool(cuda_graph)
+        self.state = model.create_state()
+        self.capacity = model._capacity
+        metadata = model.ir_module.metadata
+        state_layers = self.state.paged.config.num_layers + int(self.state.gdn.convolution.shape[0])
+        self.num_layers = metadata.get("num_layers", metadata.get("num_hidden_layers", state_layers))
+        self.input_ids = torch.zeros((1,), dtype=torch.int32, device=self.device)
+        self.logits, self.token = model.create_outputs()
+        vocab = metadata.get("vocab_size")
+        if not isinstance(vocab, int) or tuple(self.logits.shape) != (1, vocab):
+            raise ValueError("Artifact must return full vocabulary logits, not layer hidden states")
+        self.vocab_size = vocab
+        self._builtin_token = True
+        self._initialize_sampling()
+        started = time.perf_counter()
+        model.prepare(self.input_ids, self.state, logits=self.logits, next_token=self.token)
+        # Warm up both parity phases (even & odd history slots) so two-phase CUDA Graphs are captured.
+        warmup_steps = max(4, warmups) if cuda_graph else warmups
+        for _ in range(warmup_steps):
+            self.input_ids.zero_()
+            model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=cuda_graph)
+        model.reset_state(self.state, preserve_graphs=cuda_graph)
+        self.synchronize()
+        self.prepare_ms = (time.perf_counter() - started) * 1000
+
     @property
     def supports_incremental_prefill(self):
-        return self._ragged is not None
+        return self._ragged is not None or (
+            self._host_staged and callable(getattr(self.model, "prefill_into", None))
+        )
 
     @property
     def supports_prefix_reuse(self):
+        if self._host_staged:
+            return False
         return self._ragged is None or not self._ragged.recurrent
 
     @property
@@ -314,6 +353,14 @@ class ArtifactBackend:
             raise ValueError("Token ID is outside the artifact vocabulary")
         if self.length >= self.capacity:
             raise ValueError("Context capacity exhausted; reset the conversation")
+        if self._host_staged:
+            self.input_ids.fill_(token)
+            self.model.run_into(self.logits, self.token, self.input_ids, self.state,
+                                capture_graph=self._use_cuda_graph)
+            self._history.append(token)
+            self.length = self.state.length
+            self._has_logits = True
+            return
         self.input_ids.fill_(token)
         self._replay()
         self.length += 1
@@ -322,6 +369,24 @@ class ArtifactBackend:
     def prefill(self, prompt_tokens):
         """Consume a suffix using the artifact's available token intervals."""
         self._require_open()
+        if self._host_staged:
+            tokens = tuple(prompt_tokens)
+            if any(type(token) is not int or not 0 <= token < self.vocab_size for token in tokens):
+                raise ValueError("Token ID is outside the artifact vocabulary")
+            if self.length + len(tokens) > self.capacity:
+                raise ValueError("Context capacity exhausted; reset the conversation")
+            if not tokens:
+                return
+            prefill_into = getattr(self.model, "prefill_into", None)
+            if callable(prefill_into) and len(tokens) >= 2:
+                prefill_into(self.logits, self.token, tokens, self.state)
+                self._history.extend(tokens)
+                self.length = self.state.length
+                self._has_logits = True
+                return
+            for token in tokens:
+                self.append(token)
+            return
         if self._ragged is None:
             for token in prompt_tokens:
                 self.append(token)
@@ -348,6 +413,8 @@ class ArtifactBackend:
         self._require_open()
         if not self._has_logits:
             raise ValueError("Sampling requires logits from the current prefix")
+        if self._host_staged and self.sampling.temperature == 0:
+            return int(self.model.read_next_token(self.token, self.state))
         if self.sampling.temperature != 0:
             self.token.copy_(sample_logits(self.logits, self.sampling, generator=self.generator))
         self._cpu_token.copy_(self.token, non_blocking=self.device.type == "cuda")
@@ -358,6 +425,16 @@ class ArtifactBackend:
         self._require_open()
         if not 0 <= length <= self.length:
             raise ValueError("Cannot rewind beyond the cached prefix")
+        if self._host_staged:
+            if length == self.length:
+                self._has_logits = False
+                return
+            history = tuple(self._history[:length])
+            self.reset()
+            if history:
+                self.prefill(history)
+            self._has_logits = False
+            return
         if self._ragged is None:
             self.state.seq_lens.fill_(length)
         elif self._ragged.recurrent and 0 < length < self.length:
@@ -371,6 +448,12 @@ class ArtifactBackend:
 
     def reset(self):
         self._require_open()
+        if self._host_staged:
+            self.model.reset_state(self.state, preserve_graphs=self._use_cuda_graph)
+            self._history.clear()
+            self.length = 0
+            self._has_logits = False
+            return
         if self._ragged is not None:
             self._ragged.synchronize()
         self.state.kv_caches.zero_()
@@ -397,13 +480,18 @@ class ArtifactBackend:
             serving_source.update(source.read_bytes())
         manifest = self.model.manifest
         graph_active = self.graph is not None
-        if self._ragged is not None and "buckets" in manifest:
+        if self._host_staged:
+            graph_active = bool(self._use_cuda_graph and (
+                getattr(self.model, "_step_graphs", None) or getattr(self.model, "_cuda_graphs", None)
+            ))
+        elif self._ragged is not None and "buckets" in manifest:
             graph_active = any(self.model.bucket_runtime(bucket).captured_graph_count
                                for bucket in self.model.bucket_ids)
             manifest = self._ragged.binding.manifest
+        prefill_kind = "chunked_prefill" if self.supports_incremental_prefill else "compiled_token_scan"
         return {
             "backend": "flagmega",
-            "prefill": "compiled_token_scan" if self._ragged is None else "chunked_prefill",
+            "prefill": prefill_kind,
             "vllm": False,
             "device": str(self.device),
             "gpu": torch.cuda.get_device_name(self.device) if self.device.type == "cuda" else None,
