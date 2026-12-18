@@ -82,6 +82,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 abi_version=int(self.codegen.get("launch_abi_version", 1)),
                 resource_admission=self.codegen.get("launch_admission") == "cuda-occupancy-cooperative/v1",
                 operator_profile=self.codegen.get("operator_profile"),
+                runtime_dim_count=len(self._runtime_dim_names),
             )
             self._library_handle = library
         return library
@@ -168,7 +169,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 self._operator_profile_session.fail(error,raw=raw,stage='durable_sink',failure_sink=getattr(self,'_operator_profile_failure_sink',None))
                 raise
             return
-        self._validate_external_arguments(external_arguments)
+        dims = self._validate_external_arguments(external_arguments)
         pool_arguments = tuple(
             self._pool_values[str(pool["name"])]
             for pool in self.runtime_binding["pools"]
@@ -188,17 +189,27 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             self._cpp_scratch_stream = int(stream)
         import torch
         with torch.cuda.device(self._device):
+            options = {}
+            if dims:
+                if torch.cuda.is_current_stream_capturing():
+                    raise RuntimeContractError("Native runtime dimensions require an eager launch.")
+                options["runtime_dims"] = tuple(dims[symbol] for symbol in self._runtime_dim_names)
             self._cpp_library().launch(
                 tuple(_device_pointer(value) for value in (*external_arguments, *pool_arguments)),
-                int(stream), scratch=0 if scratch is None else _device_pointer(scratch),
+                int(stream), scratch=0 if scratch is None else _device_pointer(scratch), **options,
             )
+
+    def _cpp_program_roots(self, external_arguments):
+        dims = self._validate_external_arguments(external_arguments)
+        return (*external_arguments, *(self._pool_values[p["name"]] for p in self.runtime_binding["pools"]),
+                *(dims[symbol] for symbol in self._runtime_dim_names))
 
     def _prepare_cpp_programs(self, external_arguments):
         import torch
 
         from flagmega.runtime.programs.cpp_programs import CppCounterEpochFrame, CppProgramFrame
         self._require_loaded()
-        self._validate_external_arguments(external_arguments)
+        roots = self._cpp_program_roots(external_arguments)
         old = getattr(self, '_cpp_program_frame', None)
         if old is not None:
             old.require_releasable()
@@ -212,7 +223,6 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             self._cpp_resource_report = library.prepare(device=device)
             size = max((e['scratch_nbytes'] for e in library.manifest['entries']), default=0)
             self._cpp_scratch = torch.empty((size,), dtype=torch.uint8, device=self._device) if size else None
-            roots = (*external_arguments, *(self._pool_values[str(p['name'])] for p in self.runtime_binding['pools']))
             if library.counter_epoch_plan is not None:
                 self._cpp_program_frame = CppCounterEpochFrame(library, roots, device=device,
                     scratch=self._cpp_scratch.data_ptr(), scratch_bytes=size,
@@ -230,15 +240,17 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
 
     def _launch_cpp_programs(self, external_arguments, *, stream=None):
         import torch
-        self._validate_external_arguments(external_arguments)
+        roots = self._cpp_program_roots(external_arguments)
         with _cpp_program_stream(torch, self._device, stream) as selected:
             frame = self._cpp_program_frame
-            roots = (*external_arguments, *(self._pool_values[str(p['name'])] for p in self.runtime_binding['pools']))
+            capturing = torch.cuda.is_current_stream_capturing()
+            if capturing and self._runtime_dim_names:
+                raise RuntimeContractError("Native runtime dimensions require an eager launch.")
             if frame.library.counter_epoch_plan is not None:
-                frame.submit(roots, selected, capturing=torch.cuda.is_current_stream_capturing())
+                frame.submit(roots, selected, capturing=capturing)
             else:
                 frame.bind(roots)
-                frame.enqueue(int(selected.cuda_stream), capturing=torch.cuda.is_current_stream_capturing())
+                frame.enqueue(int(selected.cuda_stream), capturing=capturing)
 
     def capture_cpp_programs(self, external_arguments, *, stream=None, before=None, after=None, keepalive=()):
         """Capture the complete normal plan and return its managed replay owner.
@@ -251,6 +263,8 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         self._require_prepared()
         import torch
         frame = self._cpp_program_frame
+        if self._runtime_dim_names:
+            raise RuntimeContractError("Native runtime dimensions require an eager launch.")
         if frame.library.counter_epoch_plan is None:
             raise RuntimeContractError('Managed counter epoch capture requires an explicit normal plan.')
         self._validate_external_arguments(external_arguments)
@@ -274,10 +288,9 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         """Enqueue into preallocated ranges; collection is a separate completion boundary."""
         self._require_prepared()
         import torch
-        self._validate_external_arguments(external_arguments)
+        roots = self._cpp_program_roots(external_arguments)
         with _cpp_program_stream(torch, self._device, stream) as selected:
             frame = self._cpp_program_frame
-            roots = (*external_arguments, *(self._pool_values[str(p['name'])] for p in self.runtime_binding['pools']))
             frame.bind(roots)
             frame.enqueue(
                 int(selected.cuda_stream), capturing=torch.cuda.is_current_stream_capturing(), trace_epoch=epoch

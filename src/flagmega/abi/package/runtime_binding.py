@@ -26,6 +26,11 @@ DEVICE_CONTEXT_MODE = "device_context_mode"
 DEVICE_CONTEXT_ARGUMENTS = (*DEVICE_CONTEXT_HANDLES, DEVICE_CONTEXT_MODE)
 
 
+def runtime_dimension_arguments(binding) -> dict[str, str]:
+    """Map ABI symbols to their physical scalar parameters in canonical order."""
+    return {symbol: f"dim_{symbol}" for symbol in binding.get("runtime_dim_symbols", ())}
+
+
 def describe_function_runtime_binding(
     module: IRModule,
     *,
@@ -568,7 +573,14 @@ def _package_argument_names(
     out of its way, as `tl` does, rather than pushing the pool to a suffix.
     """
     taken = {"device_dptr", *DEVICE_CONTEXT_ARGUMENTS}
-    pool_stems = frozenset(
+    dim_names = frozenset(
+        f"dim_{variable.symbol}"
+        for buffer in plan.buffers
+        for axis in _buffer_logical_shape(buffer)
+        for variable in iter_dim_vars(axis)
+    )
+    taken.update(dim_names)
+    pool_stems = dim_names | frozenset(
         _argument_stem(storage) for storage in plan.memory_space_map if _is_runtime_pool_storage(plan, storage))
     names: dict[str, dict[tuple[str, str, int], str]] = {}
     pending: list[tuple[str, tuple[str, str, int], str]] = []
@@ -601,7 +613,7 @@ def _package_argument_names(
         if not _is_runtime_pool_storage(plan, storage):
             continue
         base = _argument_stem(storage)
-        base = _moved_stem(base) or base
+        base = _moved_stem(base, dim_names) or base
         result, ordinal = base, 1
         while result in taken:
             result = f"{base}_{ordinal}"

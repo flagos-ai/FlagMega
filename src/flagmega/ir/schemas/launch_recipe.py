@@ -77,9 +77,12 @@ class TaskLaunchRecipe:
             raise IRSchemaError('Runtime CTA cap must be a positive integer.')
         count = self.task_count
         if isinstance(count, Dimension):
-            if runtime_dims is None:
+            if count.is_fixed:
+                count = count.fixed_value
+            elif runtime_dims is not None:
+                count = evaluate_dim(count, runtime_dims)
+            else:
                 raise IRSchemaError("Symbolic task launch requires runtime dimension bindings.")
-            count = evaluate_dim(count, runtime_dims)
         if self.program_kind is KernelProgramKind.ORDINARY:
             if max_ctas is not None:
                 raise IRSchemaError('Ordinary mapping cannot change its one-CTA-per-task grid.')

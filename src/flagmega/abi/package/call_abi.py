@@ -204,21 +204,27 @@ def describe_function_call_abi(
     }
 
 
+def dynamic_grid_expressions(recipe: TaskLaunchRecipe) -> list[object] | None:
+    tasks = recipe.task_count
+    if isinstance(tasks, Dimension) and not tasks.is_fixed:
+        return [tasks.to_data(), 1, 1]
+    return None
+
+
 def _symbolic_program_launches(module, function_name):
     launches = []
     for program in module.metadata.get("kernel_program_partition", ()):
         if program.get("function", module.entry) != function_name or "launch_recipe" not in program:
             continue
         recipe = TaskLaunchRecipe.from_data(program["launch_recipe"])
-        tasks = recipe.task_count
+        grid = dynamic_grid_expressions(recipe)
         token_rows = getattr(recipe, "token_rows", None)
         if isinstance(recipe.work_size, Dimension) or isinstance(token_rows, Dimension):
             launches.append({
                 "symbol": program["symbol"],
                 "grid": list(recipe.grid_upper_bound),
                 "launch_recipe": recipe.to_data(),
-                **({"dynamic_grid_expressions": [tasks.to_data(), 1, 1]}
-                   if isinstance(tasks, Dimension) and not tasks.is_fixed else {}),
+                **({"dynamic_grid_expressions": grid} if grid is not None else {}),
             })
     return launches
 
@@ -632,6 +638,7 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
             "scalar_itemsize": scalar_dtype.itemsize,
             "logical_shape": tuple(buffer.shape),
             **logical_fields,
+            **({"active_shape_data": logical_fields["logical_shape_data"]} if logical_fields else {}),
             "local_capacity_shape": tuple(buffer.shape),
             "active_shape_expressions": (
                 tuple(emit_dimension(axis) for axis in logical_shape)
@@ -719,6 +726,7 @@ def _describe_local_buffer_abi_base(buffer) -> dict[str, object]:
         "logical_shape":
         tuple(buffer.shape),
         **logical_fields,
+        **({"active_shape_data": [axis.to_data() for axis in shard.active_shape]} if logical_fields else {}),
         "local_capacity_shape":
         local_shape,
         "active_shape_expressions":

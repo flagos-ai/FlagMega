@@ -5,8 +5,13 @@
 from collections import Counter
 from collections.abc import Mapping
 
+from flagmega.abi.package.call_abi import dynamic_grid_expressions
 from flagmega.abi.package.package_plan import plain_package_value, verify_program_mesh
-from flagmega.abi.package.runtime_binding import DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES
+from flagmega.abi.package.runtime_binding import (
+    DEVICE_CONTEXT_ARGUMENTS,
+    DEVICE_CONTEXT_HANDLES,
+    runtime_dimension_arguments,
+)
 from flagmega.abi.programs.contracts import (
     ASCEND_PROGRAM_OPTIONS,
     KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA,
@@ -21,6 +26,7 @@ from flagmega.abi.programs.contracts import (
 )
 from flagmega.abi.programs.dependencies import verify_program_dependencies
 from flagmega.errors import ArtifactError
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.program_execution import CallInvocation, LoopInvocation, verify_program_execution
 from flagmega.ir.schemas.program_order import program_stream_indices
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
@@ -172,6 +178,7 @@ def _verify_flat_programs(codegen, module, abi, raw, requests, schema, allow_lau
     selected = _selected_parameters(module)
     result = []
     for spec, request in zip(raw, requests, strict=True):
+        grid_fields = _verify_dynamic_grid(spec, request)
         options = _program_options(spec, request, selected, abi.target_platform, allow_launch_options)
         if mesh_programs:
             verify_program_mesh(module, request)
@@ -187,7 +194,7 @@ def _verify_flat_programs(codegen, module, abi, raw, requests, schema, allow_lau
                 | ({'execution_mesh', 'program_kind', 'data_placement'} if mesh_programs else set())
                 | ({'launch_recipe'} if mesh_programs and 'launch_recipe' in request else set())
                 | ({'maxnreg'} if 'maxnreg' in request else set())
-                | options)
+                | grid_fields | options)
             or spec.get("symbol") != request.get("symbol")
             or spec.get("num_warps") != request.get("num_warps")
             or spec.get('maxnreg') != request.get('maxnreg')
@@ -232,6 +239,20 @@ def _verify_flat_programs(codegen, module, abi, raw, requests, schema, allow_lau
         result.append({**spec, "grid": tuple(grid), "dynamic_argument_indices": tuple(dynamic)})
     return tuple(result)
 
+
+
+def _verify_dynamic_grid(spec, request):
+    raw_recipe = request.get("launch_recipe")
+    expected = dynamic_grid_expressions(TaskLaunchRecipe.from_data(raw_recipe)) if raw_recipe else None
+    if plain_package_value(spec.get("dynamic_grid_expressions")) != expected:
+        raise ArtifactError("Kernel program dynamic grid differs from the typed task recipe.")
+    if expected is None:
+        return set()
+    if (plain_package_value(spec.get("launch_recipe")) != plain_package_value(raw_recipe)
+            or tuple(spec["grid"]) != TaskLaunchRecipe.from_data(raw_recipe).grid_upper_bound
+            or spec.get("requires_grid_wide_sync")):
+        raise ArtifactError("Symbolic task recipe requires a verified upper grid and an independent launch.")
+    return {"dynamic_grid_expressions"}
 
 
 def _selected_parameters(module):
@@ -331,6 +352,9 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
         matches = [request for (_, owned), request in by_calls.items() if calls == owned]
         if len(matches) == 1:
             _verify_structured_launch(spec, matches[0], abi, selected, phases[calls, path], message)
+            _verify_dynamic_grid(spec, matches[0])
+        elif "dynamic_grid_expressions" in spec:
+            raise ArtifactError("Dynamic launch has no unique typed program.")
         result.append({**spec, "grid": tuple(grid),
                        "dynamic_argument_indices": tuple(spec["dynamic_argument_indices"])})
     return tuple(result)
@@ -378,6 +402,8 @@ def verify_launch_resources(codegen, abi, *, backend):
     verify_runtime_binding(codegen.get("runtime_binding"), binding)
     if backend == "cpp":
         _verify_cpp_root_threads(codegen, abi)
+        if runtime_dimension_arguments(binding):
+            _verify_root_signature(codegen, binding, device_context=False)
         return
     warp_size = abi.capability_snapshot.get("warp_size")
     if "block_threads" in codegen and (
@@ -418,12 +444,14 @@ def _verify_root_signature(codegen, binding, *, device_context):
     physical = [part for name in root for part in (handles if name == "device_dptr" else (name,))]
     descriptors = codegen.get("host_tensor_descriptor_specs", ())
     tables = codegen.get("function_offset_tables", ())
-    signature = [*physical, *(spec["name"] for spec in descriptors), *(table["name"] for table in tables)]
+    dimensions = tuple(runtime_dimension_arguments(binding).values())
+    signature = [*physical, *(spec["name"] for spec in descriptors), *(table["name"] for table in tables), *dimensions]
     if list(codegen["signature_arguments"]) != signature:
         raise ArtifactError("Executable signature_arguments differs from its typed runtime binding.")
     external = {arg["name"] for arg in binding["arguments"]}
     expected = [*range(len(external)), *(len(physical) + i for i, desc in enumerate(descriptors)
-                                       if desc["source"] in external)]
+                                       if desc["source"] in external),
+                *range(len(signature) - len(dimensions), len(signature))]
     dynamic = codegen["dynamic_argument_indices"]
     if not isinstance(dynamic, (tuple, list)) or any(type(i) is not int for i in dynamic) or list(dynamic) != expected:
         raise ArtifactError("Executable dynamic_argument_indices differs from its typed runtime binding.")

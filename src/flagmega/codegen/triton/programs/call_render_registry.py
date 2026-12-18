@@ -36,6 +36,7 @@ from flagmega.codegen.triton.renderers.common import (
     _ascend_encoder_arguments,
     _bind_explicit_task_recipe,
     _bind_rendered_operands,
+    bind_active_shape,
     register_family_encoder,
     supports_vectorized_q8,
 )
@@ -344,6 +345,7 @@ def prepare_kernel_calls(
     readonly_device_views=None,
     owned_pool_origins=None,
     platform=None,
+    runtime_dimensions=None,
 ) -> list[dict[str, object]]:
     """Lower bufferized PrimFunction calls to structured template operands."""
 
@@ -366,6 +368,22 @@ def prepare_kernel_calls(
         if encoder is None:
             raise CodegenError(f"TIR call {call['call']!r} has no renderer for {family}/{call['variant']}.")
         encoder_raw = encoder_arguments(raw, family, owned_pool_origins, readonly_device_views)
+        if runtime_dimensions:
+            encoder_raw = {
+                **encoder_raw,
+                **{
+                    group: [
+                        {**parameter, "buffers": [
+                            {**binding, "abi": bind_active_shape(binding["abi"], runtime_dimensions)}
+                            for binding in parameter["buffers"]
+                        ]}
+                        for parameter in encoder_raw[group]
+                    ]
+                    for group in ("inputs", "outputs", "workspaces")
+                },
+            }
+            call["arguments"].extend(runtime_dimensions.values())
+            call["signature"] = ", ".join(call["arguments"])
         if platform == "ascend":
             encoder_raw = _ascend_encoder_arguments(encoder_raw)
         call.update(encoder(encoder_raw))

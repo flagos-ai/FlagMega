@@ -11,7 +11,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if not call.cache_table %}
     rotary_position = rotary_base_position.to(tl.float32)
 {% endif %}
-    for rotary_start in tl.range(0, {{ call.local_capacity }}, {{ call.tile }}):
+    for rotary_start in tl.range(0, {{ call.active_elements | default(call.local_capacity) }}, {{ call.tile }}):
         rotary_offsets = rotary_start + tl.arange(0, {{ call.tile }})
         rotary_mask = (
             (rotary_offsets < {{ call.local_capacity }}) & ({{ call.active }})

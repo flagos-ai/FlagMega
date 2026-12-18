@@ -8,14 +8,21 @@ import os
 from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
+from math import prod
 from pathlib import Path
 from threading import RLock
 from typing import NamedTuple
 
-from flagmega.abi.package.runtime_binding import DEVICE_CONTEXT_ABI, DEVICE_CONTEXT_ARGUMENTS, DEVICE_CONTEXT_HANDLES
+from flagmega.abi.package.runtime_binding import (
+    DEVICE_CONTEXT_ABI,
+    DEVICE_CONTEXT_ARGUMENTS,
+    DEVICE_CONTEXT_HANDLES,
+    runtime_dimension_arguments,
+)
 from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
-from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
+from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError, RuntimeContractError
 from flagmega.ir import VectorType, verify_buffer_plan
+from flagmega.ir.types.dim_expr import Dimension, DimVar, evaluate_dim
 from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
 from flagmega.runtime.core.scalar import validate_scalar_argument
@@ -57,6 +64,11 @@ class BaseCallGraphRuntime(RuntimeModule):
         if not isinstance(binding, Mapping):
             raise ArtifactError("TIR call-graph artifact has no runtime binding.")
         self.runtime_binding = binding
+        self._runtime_dim_names = runtime_dimension_arguments(binding)
+        self._external_shapes = tuple(
+            (edge, tuple(Dimension.from_data(axis) for axis in edge["logical_shape"]))
+            for edge in binding.get("external_dim_bindings", ())
+        )
         self.buffer_plan = verify_buffer_plan(ir_module)
         self._expert_bank = self.buffer_plan.expert_bank if ir_module.metadata.get("expert_bank") is not None else None
         if self._expert_bank is not None:
@@ -169,6 +181,7 @@ class BaseCallGraphRuntime(RuntimeModule):
             *self._counter_argument_names,
             *descriptor_names,
             *(spec["name"] for spec in self._function_offset_specs),
+            *self._runtime_dim_names.values(),
         )
         codegen_signature = tuple(
             str(value) for value in self.codegen.get(
@@ -193,6 +206,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 descriptor_base + index
                 for index in self._dynamic_descriptor_indices
             ),
+            *range(len(expected_codegen_signature) - len(self._runtime_dim_names), len(expected_codegen_signature)),
         )
         dynamic = tuple(
             int(value)
@@ -450,6 +464,10 @@ class BaseCallGraphRuntime(RuntimeModule):
         return self
 
     def run_into(self, *external_arguments, stream=None) -> None:
+        if self._runtime_dim_names and not self.prepared:
+            with self._step_graph_lock:
+                if not self.prepared:
+                    self._prepare_external(external_arguments)
         self._launch_external(tuple(external_arguments), stream=stream)
 
     def diagnostic_workspace(self, *, clone: bool = False) -> dict[str, object]:
@@ -724,8 +742,9 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._require_prepared()
         if self._prepared is None:
             raise RuntimeContractError("Artifact must be prepared before launch.")
+        runtime_dims = {}
         if getattr(self, "_expert_bank", None) is None:
-            self._validate_external_arguments(external_arguments)
+            runtime_dims = self._validate_external_arguments(external_arguments)
         if dynamic_descriptors is None:
             dynamic_descriptors = self._materialize_dynamic_tensor_descriptors(external_arguments)
             if dynamic_descriptors:
@@ -738,7 +757,8 @@ class BaseCallGraphRuntime(RuntimeModule):
                         if not isinstance(caller, torch.cuda.Stream):
                             caller = torch.cuda.ExternalStream(caller, device=self._device)
                         descriptor.record_stream(caller)
-        self._launch_prepared(external_arguments, stream=stream, dynamic_descriptors=dynamic_descriptors)
+        options = {"runtime_dims": runtime_dims} if runtime_dims else {}
+        self._launch_prepared(external_arguments, stream=stream, dynamic_descriptors=dynamic_descriptors, **options)
 
     @contextmanager
     def _bank_submission(self, stream, *, skip_idle_wait=False):
@@ -816,9 +836,71 @@ class BaseCallGraphRuntime(RuntimeModule):
             sources,
         )
 
+    def _resolve_runtime_dims(self, bound_tensors_by_arg) -> dict[str, int]:
+        """Unify free variables before evaluating axes derived from them."""
+        torch = _torch()
+        bindings = {}
+        bound_shapes = []
+        for edge, shape in self._external_shapes:
+            name = edge["name"]
+            if name not in bound_tensors_by_arg:
+                continue
+            tensor = bound_tensors_by_arg[name]
+            buffer = self.buffer_plan.buffer_map[edge["buffer"]]
+            lanes = buffer.dtype.lanes if isinstance(buffer.dtype, VectorType) else ()
+            if not isinstance(tensor, torch.Tensor) or tensor.ndim != len(shape) + len(lanes):
+                raise RuntimeContractError(f"External tensor {name!r} requires rank {len(shape) + len(lanes)}.")
+            bound_shapes.append((edge, shape, tensor, buffer, lanes))
+            for size, expression in zip(tensor.shape[:len(shape)], shape, strict=True):
+                if isinstance(expression, DimVar):
+                    previous = bindings.setdefault(expression.symbol, size)
+                    if previous != size:
+                        raise RuntimeContractError(
+                            f"Runtime dimension {expression.symbol!r} has conflicting values {previous} and {size}."
+                        )
+        for symbol in self._runtime_dim_names:
+            if symbol not in bindings:
+                raise RuntimeContractError(f"No external tensor axis binds runtime dimension {symbol!r}.")
+            value = bindings[symbol]
+            low, high = self.runtime_binding["dim_bounds"][symbol]
+            if (low is not None and value < low) or (high is not None and value > high) or value > 2**31 - 1:
+                raise RuntimeContractError(f"Runtime dimension {symbol!r}={value} is outside [{low}, {high}].")
+        for edge, shape, tensor, buffer, lanes in bound_shapes:
+            expected = self._evaluate_external_shape(edge, shape, bindings)
+            lane_count = prod(lanes)
+            lane_strides = tuple(prod(lanes[axis + 1:]) for axis in range(len(lanes)))
+            strides = (*[stride * lane_count for stride in edge["strides"]], *lane_strides)
+            dtype = buffer.dtype.elem_type if lanes else buffer.dtype
+            if tuple(tensor.shape) != (*expected, *lanes) or tensor.dtype != getattr(torch, dtype.value):
+                raise RuntimeContractError(
+                    f"External tensor {edge['name']!r} requires shape {(*expected, *lanes)} and dtype {dtype.value}."
+                )
+            if tuple(tensor.stride()) != strides:
+                raise RuntimeContractError(f"External tensor {edge['name']!r} requires strides {strides}.")
+        return bindings
+
+    @staticmethod
+    def _evaluate_external_shape(edge, shape, bindings):
+        try:
+            result = tuple(evaluate_dim(axis, bindings) for axis in shape)
+        except (IRSchemaError, ArithmeticError) as error:
+            raise RuntimeContractError(f"Cannot evaluate the shape of external tensor {edge['name']!r}.") from error
+        if any(size < 0 or size > capacity
+               for size, capacity in zip(result, edge["capacity_shape"], strict=True)):
+            raise RuntimeContractError(f"External tensor {edge['name']!r} exceeds its compiled capacity.")
+        return result
+
+    def _runtime_dims_for_arguments(self, external_arguments):
+        if not self._runtime_dim_names:
+            return {}
+        return self._resolve_runtime_dims({
+            arg["name"]: value for arg, value in zip(self.external_arguments, external_arguments, strict=True)
+            if arg.get("runtime_value_kind") != "scalar"
+        })
+
     def _validate_external_arguments(
         self, external_arguments: tuple[object, ...]
-    ) -> None:
+    ) -> dict[str, int]:
         if len(external_arguments) != len(self.external_arguments):
             raise RuntimeContractError(
                 f"TIR entry expects {len(self.external_arguments)} external "
@@ -859,6 +941,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 end = max(end, limit)
                 if writable:
                     write_end = limit
+        return self._runtime_dims_for_arguments(external_arguments)
 
     def _load_rdata(self, torch, device: str, expected_nbytes: int, *, shared_rdata=None):
         if shared_rdata is not None and self._has_readonly_device_layout():
@@ -1019,12 +1102,38 @@ class BaseCallGraphRuntime(RuntimeModule):
         return self.ir_module.metadata.get("target_capability")
 
     def run(self, *external_arguments, stream=None):
-        """Submit the flattened ABI using caller-owned argument and output storage."""
-        self.run_into(*external_arguments, stream=stream)
+        """For dynamic entries, allocate and return the outputs when given inputs alone."""
+        if not self._runtime_dim_names or len(external_arguments) == len(self.external_arguments):
+            return self.run_into(*external_arguments, stream=stream)
+        inputs = tuple(arg for arg in self.external_arguments if arg["role"] == "parameter")
+        if len(inputs) != len(external_arguments):
+            raise RuntimeContractError(f"TIR entry expects {len(inputs)} inputs, got {len(external_arguments)}.")
+        self._require_loaded()
+        values = {arg["name"]: value for arg, value in zip(inputs, external_arguments, strict=True)}
+        dims = self._resolve_runtime_dims(values)
+        outputs = []
+        for arg in self.external_arguments:
+            if arg["role"] != "result":
+                continue
+            output = self._allocate_runtime_output(arg["name"], dims)
+            values[arg["name"]] = output
+            outputs.append(output)
+        self.run_into(*(values[arg["name"]] for arg in self.external_arguments), stream=stream)
+        return tuple(outputs)
+
+    def _allocate_runtime_output(self, name, dims):
+        edge, shape = next((edge, shape) for edge, shape in self._external_shapes if edge["name"] == name)
+        extents = self._evaluate_external_shape(edge, shape, dims)
+        dtype = self.buffer_plan.buffer_map[edge["buffer"]].dtype
+        if isinstance(dtype, VectorType):
+            extents += dtype.lanes
+            dtype = dtype.elem_type
+        torch = _torch()
+        return torch.empty(extents, dtype=getattr(torch, dtype.value), device=self._device)
 
     def _prepare_runtime_arguments(self, external_arguments):
         self._require_loaded()
-        self._validate_external_arguments(external_arguments)
+        dims = self._validate_external_arguments(external_arguments)
         # All caller-owned tensors (including adapter-created outputs and
         # state) must exist before FlagCX registers its symmetric window.
         # FlagCX's registration changes the CUDA allocation state and a later
@@ -1068,6 +1177,8 @@ class BaseCallGraphRuntime(RuntimeModule):
             self._counter_values.zero_()
             arguments = (*arguments, self._counter_values)
         arguments = (*arguments, *descriptors, *self._function_offset_values)
+        if dims:
+            arguments += tuple(dims[symbol] for symbol in self._runtime_dim_names)
         return arguments
 
     def _prepare_backend(self, external_arguments) -> None:

@@ -86,6 +86,23 @@ launch geometry, runtime bindings, and program scheduling against the final IR.
 Triton also verifies the launch declarations in the generated source. Split
 Triton sources use `flagmega.triton-program-sources/v2`.
 
+## Bounded dynamic shapes
+
+An executable with free dimensions records ordered `runtime_dim_symbols`, their
+`dim_bounds`, and `external_dim_bindings` in the function runtime ABI. The
+external bindings describe the logical axes, capacity, and physical strides.
+The runtime obtains symbols from external tensor shapes and checks derived axes
+using the same values. A compact tensor with a dynamic leading axis binds
+directly when its strides match the compiled layout. The runtime sizes allocated
+outputs from the resolved logical shape. Workspace offsets and capacities come
+from the compiled buffer plan.
+
+Independent programs with symbolic task counts store `dynamic_grid_expressions`
+in the launch ABI. Their host launchers evaluate the grid for each invocation
+and pass runtime integer dimensions to the kernel. Triton disables argument
+specialization for those dimensions. CUDA Graph capture for runtime steps
+requires a fixed-shape entry.
+
 ## Read-only data
 
 The packed image is described by an index. The index carries the physical layout and digests;

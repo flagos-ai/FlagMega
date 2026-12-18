@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from flagmega.errors import ArtifactError
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.runtime.core.prepared import _BASE_PREPARED_LAUNCH, PreparedKernel, prepare_jit_kernel
 from flagmega.runtime.entries.tensor_abi import _device_core_count, _torch
 from flagmega.runtime.hal import builtin_device_hal
@@ -184,13 +185,18 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         target = self.manifest.get("target", "")
         program_context = self._triton_hal_method("triton_program_context")(self.ir_module)
         with self._device_hal.compilation_knobs(target):
-            prepared = []
+            prepared, grid_functions = [], []
             for index, (kernel, spec) in enumerate(zip(self.kernels, specs, strict=True)):
                 grid = spec['grid']
-                if 'launch_recipe' in spec:
-                    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-                    grid = TaskLaunchRecipe.from_data(spec['launch_recipe']).resolve(
-                        sm_count=_device_core_count(_torch(), self._device))
+                grid_function = None
+                if "launch_recipe" in spec:
+                    recipe = TaskLaunchRecipe.from_data(spec["launch_recipe"])
+                    cores = _device_core_count(_torch(), self._device)
+                    if "dynamic_grid_expressions" in spec:
+                        grid_function = self._runtime_grid_function(kernel, spec, recipe, cores)
+                    else:
+                        grid = recipe.resolve(sm_count=cores)
+                grid_functions.append(grid_function)
                 partition = spec.get("task_owner_partition", {})
                 grid = self._triton_hal_method("triton_program_grid")(grid, partition, self._device)
                 context = getattr(self, "_diagnostic_resources", None)
@@ -251,15 +257,31 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                     specs, tuple(prepared), device=self._device, target=self.manifest.get("target"),
                     hal=self._device_hal,
                 )
+            self._runtime_grids = tuple(grid_functions)
             self._prepared = tuple(prepared)
             self._step_graph_compatible = (
-                self._triton_hal_method("supports_triton_step_graph")(self._device)
+                not self.runtime_binding.get("runtime_dim_symbols")
+                and self._triton_hal_method("supports_triton_step_graph")(self._device)
                 and self._program_dag is None and not self._needs_device_dptr and len(prepared) > 1
                 and all(self._step_graph_kernel_compatible(kernel) for kernel in prepared)
             )
 
         self.prepare_count += 1
         self._mark_prepared()
+
+    def _runtime_grid_function(self, kernel, spec, recipe, cores):
+        if recipe.program_kind.value == "ordinary":
+            name = f"_flagmega_grid_{spec['symbol']}"
+            function = getattr(getattr(kernel, "fn", kernel), "__globals__", {}).get(name)
+            if not callable(function):
+                raise ArtifactError(f"Missing verified runtime grid function {name!r}.")
+
+            def resolve(dims):
+                return function(*(dims[symbol] for symbol in self._runtime_dim_names))
+        else:
+            def resolve(dims):
+                return recipe.resolve(sm_count=cores, runtime_dims=dims)
+        return resolve
 
     def _step_graph_kernel_compatible(self, kernel):
         metadata = kernel.compiled_kernel.metadata
@@ -274,7 +296,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         return not kernel.contract.requires_grid_wide_sync and not cooperative and kernel._global_scratch is None
 
 
-    def _launch_prepared(self, external_arguments, *, stream=None, dynamic_descriptors=()):
+    def _launch_prepared(self, external_arguments, *, stream=None, dynamic_descriptors=(), runtime_dims=None):
         # Launched in order on the caller's stream (or the current stream,
         # when `stream` is None -- see PreparedKernel.launch). CUDA/CoreX
         # serializes kernel launches on one stream by construction: by the
@@ -284,8 +306,13 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         # the cross-CTA visibility guarantee an in-kernel grid barrier would
         # have provided, via a mechanism this backend actually supports
         # (see ITERATION.md Trial 31's hardware-measured validation).
+        grids = None
+        if runtime_dims:
+            dynamic_descriptors = (*dynamic_descriptors, *(runtime_dims[symbol] for symbol in self._runtime_dim_names))
+            grids = tuple(resolve(runtime_dims) if resolve else None for resolve in self._runtime_grids)
         if self._program_dag is not None:
-            self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream)
+            options = {"grids": grids} if grids is not None else {}
+            self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream, **options)
             return
         if self._bank_gather_schedule:
             caller = self._bank_stream
@@ -299,11 +326,13 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                     *external_arguments, *dynamic_descriptors,
                     stream=(gather if stream_index == 1 else caller).cuda_stream)
             return
-        for prepared in self._prepared:
+        for index, prepared in enumerate(self._prepared):
+            options = {"grid": grids[index]} if grids is not None and grids[index] is not None else {}
             prepared.launch(
                 *external_arguments,
                 *dynamic_descriptors,
                 stream=stream,
+                **options,
             )
 
     def _can_capture_backend(self) -> bool:

@@ -15,12 +15,15 @@ from flagmega.codegen.triton.renderers.attention.dsa import (
 )
 from flagmega.codegen.triton.renderers.common import (
     _access_in_result_domain,
+    _active_prefix_size,
     _bounded_vector_tile,
     _buffer,
     _contiguous_vector_strides,
+    _logical_dimensions,
     _next_power_of_two,
     _pointer,
     _scalar_local_domain,
+    _scalar_logical_axis_extent,
     _static_shape,
     _triton_dtype,
 )
@@ -75,6 +78,8 @@ def _rotary_embedding_call(raw) -> dict[str, object]:
         "cosine_writer_active": _tensor_output_writer_active(cosine_abi),
         "sine_writer_active": _tensor_output_writer_active(sine["abi"]),
         "local_capacity": domain["capacity"],
+        **({"active_elements": _active_prefix_size(cosine_abi, None, scale=lanes)}
+           if cosine_abi.get("active_shape_data") else {}),
         "active": domain["active"],
         "local_coordinates": domain["local_coordinates"],
         "logical_coordinates": domain["logical_coordinates"],
@@ -109,7 +114,7 @@ def _rope_call(raw) -> dict[str, object]:
     # tensor rank.  Iterate scalar payload coordinates so the same local-shard
     # renderer handles both nn.rope and ftt.vectorized_rope.
     domain = _scalar_local_domain(result_abi, "rope_offsets")
-    shape = _static_shape(result_abi, "logical_shape")
+    shape = _logical_dimensions(result_abi)
     if len(shape) < 3:
         raise CodegenError("RoPE TIR requires [sequence, head, dimension].")
     local_coordinates = domain["local_coordinates"]
@@ -124,7 +129,7 @@ def _rope_call(raw) -> dict[str, object]:
             f"+ ({lane_coordinate}))"
         )
     )
-    head_dim = shape[-1] * result_lane_count
+    head_dim = _scalar_logical_axis_extent(result_abi, -1)
     rotary_dim = raw.get("semantic_attrs", {}).get("rotary_dim")
     if rotary_dim is None:
         rotary_dim = head_dim
@@ -148,7 +153,7 @@ def _rope_call(raw) -> dict[str, object]:
 
     def table_offset(binding: Mapping[str, object]) -> str:
         abi = binding["abi"]
-        table_shape = _static_shape(abi, "logical_shape")
+        table_shape = _logical_dimensions(abi)
         if len(table_shape) > len(shape):
             raise CodegenError("RoPE rotary table rank exceeds the result rank.")
         table_lane_count = int(abi.get("scalar_lane_count", 1))
@@ -159,7 +164,7 @@ def _rope_call(raw) -> dict[str, object]:
         )
         start = len(shape) - len(table_shape)
         coordinates = [
-            "0" if extent == 1 else result_coordinates[start + axis]
+            "0" if extent.is_fixed and extent.fixed_value == 1 else result_coordinates[start + axis]
             for axis, extent in enumerate(table_shape)
         ]
         table_lane = None
@@ -182,6 +187,8 @@ def _rope_call(raw) -> dict[str, object]:
         "sine": _pointer(sine),
         "result": _pointer(result),
         "local_capacity": domain["capacity"],
+        **({"active_elements": _active_prefix_size(result_abi, None, scale=result_lane_count)}
+           if result_abi.get("active_shape_data") else {}),
         "active": domain["active"],
         "dimension": dimension,
         "head_dim": head_dim,
