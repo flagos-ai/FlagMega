@@ -747,3 +747,21 @@ def test_no_nvidia_ptx_in_portable_triton_amd_renders():
         registry.resolve(KernelTemplateSpec(*family.split("/")[-2:], "amd", "gfx1100"))
         for family in key_families
     } <= seen
+
+
+def test_all_python_package_directories_have_init_for_wheel_packaging():
+    """setuptools uses namespaces = false; every Python package directory needs __init__.py."""
+    needed = set()
+    for py_file in SOURCE.rglob("*.py"):
+        if "__pycache__" in py_file.parts:
+            continue
+        directory = py_file.parent
+        while directory != SOURCE.parent:
+            needed.add(directory)
+            directory = directory.parent
+    missing = sorted(
+        str(directory.relative_to(SOURCE.parent))
+        for directory in needed
+        if not (directory / "__init__.py").is_file()
+    )
+    assert not missing, f"Python package directories missing __init__.py: {missing}"
