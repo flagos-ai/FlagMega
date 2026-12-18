@@ -166,14 +166,15 @@ def device_info(torch):
     if torch.version.hip or torch.cuda.device_count() != 1 or torch.cuda.get_device_capability(0) != (9, 0):
         raise RuntimeError("Expose exactly one NVIDIA SM90 GPU to the Llama 3.2 1B gate.")
     props = torch.cuda.get_device_properties(0)
-    driver, sm, memory = subprocess.check_output([
+    driver, sm, memory, power_limit = subprocess.check_output([
         "nvidia-smi", "-i", f"GPU-{props.uuid}",
-        "--query-gpu=driver_version,clocks.applications.graphics,clocks.applications.memory",
+        "--query-gpu=driver_version,clocks.applications.graphics,clocks.applications.memory,power.limit",
         "--format=csv,noheader,nounits",
     ], text=True).strip().split(", ")
     return {
         "gpu": props.name, "sm_count": props.multi_processor_count,
         "application_clocks_mhz": [int(clock) if clock.isdecimal() else None for clock in (sm, memory)],
+        "power_limit_w": float(power_limit) if power_limit.replace(".", "", 1).isdecimal() else None,
         "driver": driver, "pytorch": torch.__version__, "cuda": torch.version.cuda,
     }
 
@@ -191,7 +192,10 @@ def find_baseline(path, hardware):
     if data["workload"] != WORKLOAD:
         raise ValueError(f"Llama workload differs from the baseline in {path}.")
     fields = ("gpu", "sm_count", "application_clocks_mhz")
-    return next((entry for entry in data["baselines"] if all(entry[key] == hardware[key] for key in fields)), None)
+    return next((entry for entry in data["baselines"]
+                 if all(entry[key] == hardware[key] for key in fields)
+                 and (entry.get("power_limit_w") is None or entry["power_limit_w"] == hardware.get("power_limit_w"))),
+                None)
 
 
 def run_gate(args, work, hardware):
@@ -207,12 +211,15 @@ def run_gate(args, work, hardware):
         "flagtree_revision": args.candidate_revision, "flagmega_revision": args.candidate_flagmega,
         "source": source,
         "samples_ms_per_token": samples, "candidate_median_ms_per_token": candidate,
+        "candidate_tokens_per_second": 1000 / candidate,
         "baseline_median_ms_per_token": reference, "max_slowdown": MAX_SLOWDOWN if baseline else None,
+        "baseline_tokens_per_second": 1000 / reference if reference is not None else None,
     }
     if baseline:
         print(f"Matched baseline {json.dumps(baseline)}", flush=True)
     else:
-        print("No recorded Llama baseline matches this GPU and application clocks. Reporting measured latency.",
+        print("No recorded Llama baseline matches this GPU, application clocks, and recorded power cap. "
+              "Reporting measured latency.",
               flush=True)
     print(json.dumps(report, indent=2), flush=True)
     if args.result_json:

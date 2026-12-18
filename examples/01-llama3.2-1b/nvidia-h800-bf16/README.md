@@ -115,10 +115,13 @@ and verifies the executable and its PDL launches. It checks finite logits, greed
 and KV cache lengths over 128 prompt tokens and 100 greedy decode steps.
 
 After those checks pass, five samples measure synchronized host time for 100 greedy decode steps
-with in-device token feedback. Each sample starts after the same 128 prompt tokens. The median
-is compared with a recorded baseline for the same GPU and application clocks when available.
-The performance gate allows up to 10% slowdown. Other SM90 configurations report their measured
-latency in the CI table.
+with GPU token selection and feedback. Each sample starts after the same 128 prompt tokens.
+Checkpoint generation, compilation, loading, JIT, and prompt ingestion occur before timing.
+The gate compares the median with the [recorded baseline](benchmark/random_weights_baseline.json)
+for the same GPU, SM count, application clocks, and power cap when the baseline records it.
+The limit is 10% median slowdown. The original H800 baseline did not record the power cap.
+Other SM90 configurations report their measured latency in the CI table. The catalog result above
+uses the Instruct checkpoint and measures CUDA Graph replay with host token delivery.
 
 Run the gate from the repository root with FlagTree, FlagMega, PyTorch, and `safetensors` installed:
 
@@ -127,6 +130,12 @@ CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=
   python ci/run-performance-gates.py --model llama --candidate-revision "$FLAGTREE_COMMIT" \
   --candidate-flagmega "$(git rev-parse HEAD)"
 ```
+
+Run the command twice for local comparisons and retain both logs. Each log includes the five
+samples, median throughput in tokens/s, artifact hash, workload, hardware, power cap, driver,
+PyTorch, CUDA, and both source revisions.
+Use `--record-baseline --result-json <path>` on `benchmark/random_weights_gate.py` to collect
+samples for a new SM90 configuration. Record the FlagTree build and power cap with the baseline.
 
 ## 5. Reproduction
 
