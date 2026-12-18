@@ -112,7 +112,7 @@ def classify_module(module_name: str) -> tuple[str, str]:
         return "L4", top
     if top == "runtime":
         return "L5", top
-    if top in {"hosting", "serving", "analyze", "optimize", "lint"} or rel in {
+    if top in {"hosting", "serving", "analyze", "optimize", "lint", "query"} or rel in {
         "__init__", "__main__", "compiler", "cli", "options",
     }:
         return "L6", top

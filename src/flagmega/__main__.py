@@ -18,6 +18,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser = ArgumentParser(prog="flagmega lint", description=command.HELP)
         command.add_options(parser)
         return command.run(parser.parse_args(arguments[1:]))
+    if arguments[:1] == ["query"]:
+        from argparse import ArgumentParser
+
+        from flagmega.query.command import add_query_subparser, run_query_command
+
+        parser = ArgumentParser(prog="flagmega")
+        add_query_subparser(parser.add_subparsers(required=True))
+        return run_query_command(parser.parse_args(arguments))
     from flagmega.cli import main as compiler_main
 
     return compiler_main(arguments)

@@ -9,12 +9,14 @@ from collections.abc import Iterator, Mapping
 from hashlib import sha256
 from importlib.metadata import version
 from pathlib import Path
-
-from jinja2 import Environment, TemplateSyntaxError, meta, nodes
+from typing import TYPE_CHECKING
 
 from flagmega.lint.architecture import name_of
 from flagmega.lint.cache import ParseCache
 from flagmega.lint.sources import SOURCE_DIRECTORY, SPDX, Finding, PythonSource
+
+if TYPE_CHECKING:
+    from jinja2 import Environment, nodes
 
 JINJA_AST = "static/jinja-ast"
 STUBS_AND_TYPES = "static/stubs-and-types"
@@ -38,6 +40,8 @@ def _template_root(path: Path, codegen: Path) -> Path:
 
 
 def _template_references(expression: nodes.Expr) -> Iterator[tuple[str | None, str | None]]:
+    from jinja2 import meta, nodes
+
     if isinstance(expression, nodes.Name):
         yield expression.name, None
     elif isinstance(expression, nodes.Filter) and expression.name == "default":
@@ -53,6 +57,8 @@ def _template_references(expression: nodes.Expr) -> Iterator[tuple[str | None, s
 def _template_parse(
     text: str, relative: Path, environment: Environment,
 ) -> list[list]:
+    from jinja2 import nodes
+
     tree = environment.parse(text, filename=relative.as_posix())
     assignments = [
         [assignment.target.name, assignment.node.value]
@@ -85,6 +91,8 @@ def _check_template(
 
 
 def check_jinja(repo_root: Path) -> Iterator[Finding]:
+    from jinja2 import Environment, TemplateSyntaxError
+
     codegen = repo_root / SOURCE_DIRECTORY / "codegen"
     environment = Environment(extensions=("jinja2.ext.do",))
     digest = sha256(Path(__file__).read_bytes()).hexdigest()

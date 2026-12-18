@@ -34,6 +34,7 @@ from flagmega.lint.command import CLI_SCHEMA
 from flagmega.optimize import cli as _optimize_cli
 from flagmega.optimize import stage_ir
 from flagmega.options import CompileOptions, parse_placement
+from flagmega.query.command import add_query_subparser, run_query_command
 from flagmega.runtime import load as load_runtime
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
@@ -203,6 +204,7 @@ def _parser() -> argparse.ArgumentParser:
     from flagmega.lint import command as lint_command
 
     lint_command.add_options(subparsers.add_parser("lint", help=lint_command.HELP))
+    add_query_subparser(subparsers)
 
     opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
     _optimize_cli.add_parser(opt)
@@ -896,6 +898,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "opt":
         return _optimize_cli.main(args)
+    if args.command == "query":
+        return run_query_command(args)
     if args.command == "lint":
         from flagmega.lint import command as lint_command
 

@@ -49,6 +49,7 @@ trace`. Run targeted tests during kernel iteration. Run the full non-GPU CPU
 use targeted tests.
 
 Follow the [L0–L6 placement rules](references/workflow.md#source-placement-and-verification).
+Orchestrators and executors use `flagmega query` with `--json` before grepping (where, op, target, deps, symbols).
 Refresh operator stubs with `python scripts/generate_op_stubs.py --write` when definitions change.
 Run `flagmega lint --json` in the edited worktree before a full-model build and final handoff.
 

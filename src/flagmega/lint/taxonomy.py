@@ -187,6 +187,9 @@ _PASS_BASES = frozenset({
 })
 _RUNTIME_KERNELS = Path("runtime/backends/triton/kernels")
 _FROZEN_IQ4_Q8_KERNEL_FAMILIES = frozenset({"iq4_q8_glu", "iq4_q8_interleaved", "iq4_q8_projection"})
+QUANTIZATION_FORMATS = frozenset({
+    "block_fp8", "iq4_xs", "iq4_xs_q8_1", "nvfp4", "q4_0", "q5_k", "q6_k", "q6_k_q8_1", "q8_0", "q8_1",
+})
 _QUANTIZED_KERNELS = ("codegen", "triton", "kernels", "quantized")
 _NATIVE_ROOTS = tuple(Path(path) for path in ("codegen/triton/assets", "codegen/cpp/ftt", "optimize/assets"))
 _NATIVE_SUFFIXES = frozenset({".cu", ".cuh", ".cpp", ".h", ".hpp"})

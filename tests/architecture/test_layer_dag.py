@@ -15,6 +15,7 @@ KNOWN_LEGACY_VIOLATIONS = frozenset()
 def test_layer_dag_has_no_legacy_violations():
     assert KNOWN_LEGACY_VIOLATIONS == frozenset()
     assert classify_module("flagmega.lint") == ("L6", "lint")
+    assert classify_module("flagmega.query.graph") == ("L6", "query")
     evidence = evaluate_lint_gate(REPO, rules=(LAYER_DAG,))
     assert evidence["ok"], evidence["findings"]
 

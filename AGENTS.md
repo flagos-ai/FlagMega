@@ -16,7 +16,8 @@ Python checkpoint.
 1. [`README.md`](README.md) — what it is and the three entry paths.
 2. [`docs/README.md`](docs/README.md) — the documentation map.
 3. This file — the working contract.
-4. For optimization work: [`skills/flagmega-developer/SKILL.md`](skills/flagmega-developer/SKILL.md).
+4. Use [`flagmega query`](docs/reference/cli.md#query) for source lookup before grepping.
+5. For optimization work: [`skills/flagmega-developer/SKILL.md`](skills/flagmega-developer/SKILL.md).
 
 ## Hard rules
 
@@ -39,6 +40,13 @@ Python checkpoint.
 ```sh
 # Install check
 flagmega --help
+
+# Source lookup
+flagmega query where --role microkernel --platform nvidia/sm120 --category quantized --json
+flagmega query op nn.rms_norm --json
+flagmega query target nvidia-sm120 --json
+flagmega query deps targets.nvidia.sm120 --json
+flagmega query symbols targets.nvidia.sm120.target --json
 
 # Import and inspect
 flagmega import --model "$CHECKPOINT" --full-model --mode decode-1 --output "$WORK/imported.py"
