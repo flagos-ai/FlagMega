@@ -6,6 +6,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import mmap
+from bisect import bisect_right
 from contextlib import ExitStack
 from itertools import pairwise
 from math import prod
@@ -196,7 +197,7 @@ def _copy_verified_image(path, nbytes, digest, write):
 class _PinnedBankArena:
     """Private CUDA-mapped allocation, published once after a verified fill."""
 
-    def __init__(self, path, nbytes, digest):
+    def __init__(self, path, nbytes, digest, *, shadow_nbytes=0):
         driver = ctypes.CDLL("libcuda.so.1")
         allocate = driver.cuMemHostAlloc
         allocate.argtypes = (ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint)
@@ -207,17 +208,14 @@ class _PinnedBankArena:
         host = ctypes.c_void_p()
         # CU_MEMHOSTALLOC_DEVICEMAP. The context retains the allocation until
         # all graph and eager readers have retired.
-        result = allocate(ctypes.byref(host), nbytes, 0x02)
+        result = allocate(ctypes.byref(host), nbytes + shadow_nbytes, 0x02)
         if result:
             raise ArtifactError(f"CUDA cannot allocate the pinned expert arena: driver status {result}.")
         self._host = host
         self.registered = True
 
-        def write(offset, data):
-            ctypes.memmove(host.value + offset, ctypes.addressof(ctypes.c_char.from_buffer(data)), len(data))
-
         try:
-            _copy_verified_image(path, nbytes, digest, write)
+            _copy_verified_image(path, nbytes, digest, self.write)
             pointer = ctypes.c_uint64()
             result = get_pointer(ctypes.byref(pointer), host, 0)
             if result or not pointer.value:
@@ -226,6 +224,12 @@ class _PinnedBankArena:
         except BaseException:
             self.close()
             raise
+
+    def write(self, offset, data):
+        ctypes.memmove(self._host.value + offset, ctypes.addressof(ctypes.c_char.from_buffer(data)), len(data))
+
+    def view(self, offset, count):
+        return (ctypes.c_ubyte * count).from_address(self._host.value + offset)
 
     def close(self):
         if not self.registered:
@@ -251,7 +255,8 @@ def _verify_bank_addresses(bank, values):
             raise ArtifactError(f"Relocated expert bank roots {left!r} and {right!r} overlap.")
 
 
-def load_expert_bank(artifact, descriptor, bank, *, device):
+def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False, extra_resident_experts=None,
+                     dynamic_slots=None, victim_layers=None):
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
 
@@ -260,34 +265,67 @@ def load_expert_bank(artifact, descriptor, bank, *, device):
     paths, tables = read_expert_bank_assets(artifact, descriptor, bank)
     values = {}
     mapping = None
+    shadows, shadow_starts = [], []
+    slot_bytes = 0
+    cache_data = None
+    resident_bytes = bank.resident_bytes
+    resident_ranges = [(0, 0, resident_bytes)]
+    promotions = []
+    if extra_resident_experts is not None:
+        from flagmega.runtime.memory.expert_cache import extend_resident_experts
+
+        if not dynamic_cache or bank.nvfp4 is None:
+            raise ArtifactError("Extra resident experts require the NVFP4 dynamic cache.")
+        tables, resident_bytes, resident_ranges, promotions = extend_resident_experts(
+            bank.nvfp4, tables, extra_resident_experts,
+        )
     with torch.cuda.device(device), ExitStack() as unwind:
+        if bank.nvfp4 is not None:
+            free, _ = torch.cuda.mem_get_info(device)
+            required = resident_bytes - bank.resident_bytes + sum(
+                root.nbytes for name, root in bank.roots.items() if name != "cold_mapped_base" or not bank.cold_bytes
+            )
+            if required > free:
+                raise ArtifactError(f"ModelOpt expert bank requires {required} available device bytes, found {free}.")
+        if dynamic_cache:
+            from flagmega.runtime.memory.expert_cache import cache_tables
+
+            resident = torch.empty(max(resident_bytes, bank.roots["resident_base"].nbytes),
+                                   dtype=torch.uint8, device=device)
+            values["resident_base"] = resident
+            cache_data, shadows = cache_tables(
+                bank.nvfp4, tables["expert_offsets"], resident.data_ptr(), bank.cold_bytes,
+                extended_descriptors=tables["layer_desc"] if promotions else None,
+                dynamic_slots=dynamic_slots, victim_layers=victim_layers,
+            )
+            slot_bytes = bank.nvfp4.slot_bytes
+            shadow_starts = [offset for offset, _ in shadows]
+            if shadows or promotions:
+                asset = descriptor["roots"]["cold_mapped_base"]
+                mapping = _PinnedBankArena(paths["cold_mapped_base"], bank.cold_bytes, asset["sha256"],
+                                           shadow_nbytes=len(shadows) * slot_bytes)
+                unwind.callback(mapping.close)
         for name, root in bank.roots.items():
             dtype = getattr(torch, root.dtype)
             asset = descriptor["roots"][name]
             if name == "cold_mapped_base":
-                if paths[name].stat().st_size != asset["file_nbytes"]:
-                    raise ArtifactError("C3_ASSET_HASH: expert bank cold image size differs from its manifest.")
-                if bank.cold_bytes:
-                    try:
-                        mapping = _RegisteredFile(paths[name], nbytes=bank.cold_bytes)
-                    except _ReadonlyRegistrationUnsupportedError:
-                        mapping = _PinnedBankArena(paths[name], bank.cold_bytes, asset["sha256"])
-                        unwind.callback(mapping.close)
-                    else:
-                        unwind.callback(mapping.close)
-                        if hashlib.sha256(mapping.array).hexdigest() != asset["sha256"]:
-                            raise ArtifactError("C3_ASSET_HASH: expert bank cold image hash differs from its manifest.")
-                    values[name] = _MappedBankPointer(mapping, dtype)
+                pointer, mapping = _load_mapped_bank_root(paths[name], bank.cold_bytes, dtype, asset, mapping, unwind)
+                if pointer is not None:
+                    values[name] = pointer
                     continue
-                if asset["sha256"] != hashlib.sha256(b"").hexdigest():
-                    raise ArtifactError("C3_ASSET_HASH: empty cold image hash differs from its manifest.")
-            value = torch.empty(root.shape, dtype=dtype, device=device)
+            value = values.get(name)
+            if name == "expert_offsets" and cache_data is not None:
+                # Keep the published root shape and append runtime-only cache state.
+                storage = torch.frombuffer(bytearray(cache_data), dtype=dtype).to(device=device)
+                values[name] = storage[:root.nbytes // 8].reshape(root.shape)
+                continue
+            if value is None:
+                value = torch.empty(root.shape, dtype=dtype, device=device)
             if name == "resident_base":
-                def write(offset, data, value=value):
-                    value.narrow(0, offset, len(data)).copy_(torch.frombuffer(data, dtype=torch.uint8),
-                                                           non_blocking=False)
-
-                _copy_verified_image(paths[name], bank.resident_bytes, asset["sha256"], write)
+                _load_resident_bank_root(
+                    torch, value, mapping, paths[name], bank.resident_bytes, asset["sha256"],
+                    resident_ranges, promotions, shadows, shadow_starts, slot_bytes,
+                )
             elif name in tables:
                 value.copy_(torch.frombuffer(bytearray(tables[name]), dtype=dtype).reshape(root.shape),
                             non_blocking=False)
@@ -295,6 +333,61 @@ def load_expert_bank(artifact, descriptor, bank, *, device):
         _verify_bank_addresses(bank, values)
         unwind.pop_all()
     return values, mapping
+
+
+def _load_mapped_bank_root(path, cold_bytes, dtype, asset, mapping, unwind):
+    if path.stat().st_size != asset["file_nbytes"]:
+        raise ArtifactError("C3_ASSET_HASH: expert bank cold image size differs from its manifest.")
+    if cold_bytes:
+        if mapping is not None:
+            return _MappedBankPointer(mapping, dtype), mapping
+        try:
+            mapping = _RegisteredFile(path, nbytes=cold_bytes)
+        except _ReadonlyRegistrationUnsupportedError:
+            mapping = _PinnedBankArena(path, cold_bytes, asset["sha256"])
+            unwind.callback(mapping.close)
+        else:
+            unwind.callback(mapping.close)
+            if hashlib.sha256(mapping.array).hexdigest() != asset["sha256"]:
+                raise ArtifactError("C3_ASSET_HASH: expert bank cold image hash differs from its manifest.")
+        return _MappedBankPointer(mapping, dtype), mapping
+    if asset["sha256"] != hashlib.sha256(b"").hexdigest():
+        raise ArtifactError("C3_ASSET_HASH: empty cold image hash differs from its manifest.")
+    return None, mapping
+
+
+def _load_resident_bank_root(
+    torch, value, mapping, path, resident_bytes, digest, resident_ranges,
+    promotions, shadows, shadow_starts, slot_bytes,
+):
+    def write_resident(offset, data):
+        if shadows:
+            end = offset + len(data)
+            index = bisect_right(shadow_starts, offset - slot_bytes)
+            while index < len(shadows) and shadow_starts[index] < end:
+                start, destination = shadows[index]
+                begin, limit = max(start, offset), min(start + slot_bytes, end)
+                mapping.write(destination + begin - start, data[begin - offset:limit - offset])
+                index += 1
+        value.narrow(0, offset, len(data)).copy_(torch.frombuffer(data, dtype=torch.uint8),
+                                               non_blocking=False)
+
+    starts = [start for start, _, _ in resident_ranges]
+
+    def write(offset, data):
+        index = bisect_right(starts, offset) - 1
+        while data:
+            start, destination, length = resident_ranges[index]
+            size = min(len(data), start + length - offset)
+            write_resident(destination + offset - start, data[:size])
+            offset += size
+            data = data[size:]
+            index += 1
+
+    _copy_verified_image(path, resident_bytes, digest, write)
+    for source, destination in promotions:
+        data = torch.frombuffer(mapping.view(source, slot_bytes), dtype=torch.uint8)
+        value.narrow(0, destination, slot_bytes).copy_(data, non_blocking=False)
 
 
 def _selected_physical_chunks(chunks, ranges):

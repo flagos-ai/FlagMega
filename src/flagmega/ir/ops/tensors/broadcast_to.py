@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Explicit broadcasting keeps elementwise operand ABIs unambiguous."""
 
-from flagmega.errors import IRSchemaError
+from flagmega.errors import IRSchemaError, NumpyMaterializationUnsupported
 from flagmega.ir.core.model import SBP, DistributedType, tensor_type
 from flagmega.ir.ops.core import (
     OpCost,
@@ -12,7 +12,7 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
-from flagmega.ir.types import VectorType
+from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.dim_expr import Dimension
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.type_pattern import is_tensor
@@ -26,6 +26,7 @@ class BroadcastTo(OpDefinition):
     value = input_parameter(is_tensor())
     shape = attribute_parameter()
     output_lanes = attribute_parameter(default=None)
+    output_dtype = attribute_parameter(default=None)
 
     @classmethod
     def normalize_attrs(cls, attributes):
@@ -44,11 +45,17 @@ class BroadcastTo(OpDefinition):
                     isinstance(lane, bool) or not isinstance(lane, int) or lane <= 0 for lane in lanes):
                 raise IRSchemaError("BroadcastTo output_lanes must contain positive integers.")
             lanes = tuple(lanes)
-        return {"shape": shape, "output_lanes": lanes}
+        dtype = attrs["output_dtype"]
+        if dtype is not None:
+            try:
+                dtype = DType(dtype).value
+            except (TypeError, ValueError) as error:
+                raise IRSchemaError("BroadcastTo output_dtype must be a scalar dtype.") from error
+        return {"shape": shape, "output_lanes": lanes, "output_dtype": dtype}
 
     @classmethod
     def ir_attrs(cls, attrs):
-        return {key: value for key, value in attrs.items() if key != "output_lanes" or value is not None}
+        return {key: value for key, value in attrs.items() if value is not None}
 
     @classmethod
     def infer_type(cls, inputs, attrs):
@@ -61,7 +68,8 @@ class BroadcastTo(OpDefinition):
             old not in (1, new) for old, new in zip(reversed(input_lanes), reversed(compatible_lanes), strict=True)
         ):
             raise IRSchemaError("BroadcastTo vector element lanes are not broadcastable to output_lanes.")
-        element_type = value.dtype.elem_type if isinstance(value.dtype, VectorType) else value.dtype
+        element_type = DType(attrs["output_dtype"]) if attrs.get("output_dtype") else (
+            value.dtype.elem_type if isinstance(value.dtype, VectorType) else value.dtype)
         output = tensor_type(VectorType(element_type, lanes) if lanes else element_type, attrs["shape"])
         offset = output.rank - value.rank
         if offset < 0 or any(old != new and old != tensor_type(value.dtype, (1, )).shape[0]
@@ -75,6 +83,7 @@ class BroadcastTo(OpDefinition):
         return DistributedType(output, (SBP.broadcast(), ) * offset + source.axis_policies, source.placement,
                                source.partial, source.exclusive)
 
+
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
         import numpy as np
@@ -82,6 +91,13 @@ class BroadcastTo(OpDefinition):
         source = tensor_of(context.types[cls.value.read(node.inputs)])
         value = cls.value.read(arguments)
         shape = tuple(dim.fixed_value for dim in tensor.shape)
+        if node.attrs.get("output_dtype"):
+            src_dtype = source.dtype.elem_type if isinstance(source.dtype, VectorType) else source.dtype
+            dst_dtype = tensor.dtype.elem_type if isinstance(tensor.dtype, VectorType) else tensor.dtype
+            if src_dtype == DType.BFLOAT16 and dst_dtype == DType.FLOAT32:
+                value = (value.astype(np.uint32) << 16).view(np.float32)
+            elif src_dtype != dst_dtype:
+                raise NumpyMaterializationUnsupported("BroadcastTo NumPy casting requires BF16 to FP32.")
         return context.as_contiguous(
             np.broadcast_to(value.reshape(_input_physical_shape(value.shape, source, tensor)),
                             (*shape, *getattr(tensor.dtype, "lanes", ()))))

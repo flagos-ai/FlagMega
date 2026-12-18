@@ -3,15 +3,17 @@
 """Form execution programs from edited IR, before allocation and scheduling."""
 from collections.abc import Mapping
 from dataclasses import replace
+from math import prod
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import ORDINARY_VARIANTS
 from flagmega.abi.package.package_plan import selected_task_recipe, verify_program_mesh
 from flagmega.abi.package.package_plan import task_recipe as task_recipe
 from flagmega.abi.programs.composition import ascend_sibling_tasks
+from flagmega.abi.programs.routed_experts import NATIVE_FAMILIES, launch_grid
 from flagmega.dialects.hardware.nvidia.sm120.ops.gdn_programs import VARIANTS
 from flagmega.dialects.hardware.nvidia.sm120.ops.norm_q8_symbols import native_norm_entry
 from flagmega.errors import IRVerificationError
-from flagmega.ir import DistributedType, TupleType
+from flagmega.ir import DistributedType, TupleType, local_tensor_type
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
@@ -32,10 +34,7 @@ def _tile_one_owner_programs(module, target, kernels):
 
     requests = module.metadata['kernel_program_partition']
     structured = 'kernel_program_execution' in module.metadata
-    has_dependencies = any('depends_on' in req for req in requests)
-    if has_dependencies and any(
-            tuple(req.get('depends_on', (None,))) != (() if i == 0 else (requests[i - 1]['symbol'],))
-            for i, req in enumerate(requests)):
+    if _has_nonserial_dependencies(requests):
         return module
     catalog = target.implementation_catalog("triton")
     catalog = catalog() if callable(catalog) else catalog
@@ -60,16 +59,9 @@ def _tile_one_owner_programs(module, target, kernels):
     changed = False
     for request in requests:
         calls = tuple(request['calls'])
-        tiled_calls = {
-            call for call in calls if call in tasks and (
-                tasks[call].symbol_kind in (
-                    "ascend_rows", "ascend_greedy_sample", "rms_norm_rope", "gqa_split_kv", "qsa",
-                ) and request["num_warps"] == 32 and getattr(target, "codegen_platform", None) == "ascend"
-                or request["num_warps"] in (4, tasks[call].num_warps)
-            )
-        }
+        owner_count, tiled_calls = _tiled_calls_for_request(request, calls, tasks, target)
         if ('tasks_per_owner' in request or 'launch_recipe' in request
-                or tuple(request.get('grid', ())) != (1, 1, 1)
+                or not owner_count
                 or request.get('requires_grid_wide_sync') is not None
                 or not tiled_calls):
             programs.append(dict(request))
@@ -77,8 +69,8 @@ def _tile_one_owner_programs(module, target, kernels):
         mesh_fields = {}
         if 'execution_mesh' in request:
             mesh, placement = verify_program_mesh(module, request)
-            if (mesh.kind is not ExecutionMeshKind.FIXED or mesh.fixed_size != 1 or mesh.mapping != 'row_major'
-                    or placement.physical_level_size('b') != 1):
+            if (mesh.kind is not ExecutionMeshKind.FIXED or mesh.fixed_size != owner_count
+                    or mesh.mapping != 'row_major' or placement.physical_level_size('b') != owner_count):
                 programs.append(dict(request))
                 continue
             mesh_fields['program_kind'] = KernelProgramKind.ORDINARY.value
@@ -105,7 +97,7 @@ def _tile_one_owner_programs(module, target, kernels):
                 symbol = request['symbol']
             compile_fields = {'maxnreg': cap} if cap is not None and 'maxnreg' not in request else {}
             programs.append(dict(request, symbol=symbol, calls=(call,),
-                                 grid=(cut.task_count, 1, 1), num_warps=cut.num_warps,
+                                 grid=(owner_count * cut.task_count, 1, 1), num_warps=cut.num_warps,
                                  tasks_per_owner=cut.task_count, **call_fields, **compile_fields))
             if call in vectorized:
                 vectorized_calls.append(call)
@@ -132,6 +124,30 @@ def _tile_one_owner_programs(module, target, kernels):
             "requested": "vectorized", "resolved": "vectorized", "vectorized_calls": vectorized_calls,
         }
     return replace(module, metadata=metadata)
+
+
+def _tiled_calls_for_request(request, calls, tasks, target):
+    tiled_calls = {
+        call for call in calls if call in tasks and (
+            tasks[call].symbol_kind in (
+                "ascend_rows", "ascend_greedy_sample", "rms_norm_rope", "gqa_split_kv", "qsa",
+            ) and request["num_warps"] == 32 and getattr(target, "codegen_platform", None) == "ascend"
+            or request["num_warps"] in (4, tasks[call].num_warps)
+        )
+    }
+    base_grid = tuple(request.get('grid', ()))
+    owner_count = base_grid[0] if len(base_grid) == 3 and base_grid[1:] == (1, 1) else 0
+    if owner_count != 1:
+        tiled_calls = {call for call in tiled_calls if tasks[call].symbol_kind in ('int8_gemv', 'nvfp4_gemv')}
+    return owner_count, tiled_calls
+
+
+def _has_nonserial_dependencies(requests):
+    has_dependencies = any('depends_on' in req for req in requests)
+    return has_dependencies and any(
+        tuple(req.get("depends_on", (None,))) != (() if i == 0 else (requests[i - 1]["symbol"],))
+        for i, req in enumerate(requests)
+    )
 
 
 def _plan_one_owner_kernels(
@@ -267,6 +283,9 @@ def _execution_policy(module, node, default):
                 stage=module.stage,
                 node_id=node.id,
             )
+    family = dispatch.microkernel.family if dispatch is not None and dispatch.microkernel is not None else None
+    if family in NATIVE_FAMILIES:
+        return mesh, KernelProgramKind.ORDINARY, 4, None, launch_grid(family, dispatch, node, module.node_map), None
     static_shared = node.metadata.get("kernel_enable_static_shared")
     if parameters.get("variant") in ORDINARY_VARIANTS:
         warps = parameters["num_warps"] if warps is None else warps
@@ -281,9 +300,38 @@ def _isolated_native(node):
 
     parameters = node.attrs.get("parameters", {})
     return (parameters.get("variant") in (*VARIANTS, "sm120_two_pass")
-            or parameters.get("family") in {"gqa_decode_attn", "gdn_fused_q8", "paged_attention_split",
-                                             "rms_qkv_proj", "rope_kv_cache_gqa_decode", "sm90_pdl_gemv"}
+             or parameters.get("family") in {
+                 "gqa_decode_attn", "gdn_fused_q8", "paged_attention_split",
+                 "rms_qkv_proj", "rope_kv_cache_gqa_decode", "sm90_pdl_gemv",
+             }
+             or parameters.get("family") in NATIVE_FAMILIES
             or native_norm_entry(parameters) is not None)
+
+
+def _has_tiled_weight_only_gemv(module, members):
+    from flagmega.abi.platforms.nvidia.sm120.projection import int8_gemv_task_geometry, nvfp4_gemv_task_geometry
+    from flagmega.ir import VectorType
+
+    for node in members:
+        parameters = node.attrs.get("parameters", {})
+        nvfp4 = parameters.get("nvfp4_gemv", False)
+        if not nvfp4 and not parameters.get("int8_chunk_k"):
+            continue
+        value = module.node_map[node.inputs[0]].type
+        source = local_tensor_type(value) if isinstance(value, DistributedType) else value
+        output = local_tensor_type(node.type) if isinstance(node.type, DistributedType) else node.type
+        owners = node.type.placement.physical_level_size('b') if isinstance(node.type, DistributedType) else 1
+        if not all(dim.is_fixed for dim in (*source.shape, *output.shape)):
+            continue
+        lanes = output.dtype.lanes if isinstance(output.dtype, VectorType) else ()
+        rows, width = (dim.fixed_value for dim in output.shape)
+        k, width = source.shape[-1].fixed_value, width * prod(lanes)
+        if (nvfp4_gemv_task_geometry(rows, width, k) if nvfp4
+                else int8_gemv_task_geometry(rows, width, k, owners,
+                                             shape_tuning=parameters.get("int8_shape_tuning", False),
+                                             reuse_rows=parameters.get("int8_reuse_rows", False))):
+            return True
+    return False
 
 
 def _root_unit(module, node, kernels, default, function_name=None, *, structured=False):
@@ -301,6 +349,7 @@ def _root_unit(module, node, kernels, default, function_name=None, *, structured
         raise IRVerificationError('Execution region policy differs from its call closure; replan distribution.',
                                   stage=module.stage, node_id=node.id)
     if (structured or first[0].fusion_key is None or any(policy != first for policy in policies[1:])
+            or _has_tiled_weight_only_gemv(module, members)
             or any(_isolated_native(member) for member in members)):
         from flagmega.ir.schemas.program_execution import CallInvocation, loop_invocation
         return (loop_invocation(module, node) if node.op == 'control.for'
@@ -396,7 +445,8 @@ def plan_execution_programs(module, target, kernels):
     if data is None and ordinary:
         data = target.distributed_placements(module)[0].to_data()
     if data is None and isolated:
-        placements = {node.type.fields[0].placement for node in kernels if node.id in isolated}
+        placements = {(node.type.fields[0] if isinstance(node.type, TupleType) else node.type).placement
+                      for node in kernels if node.id in isolated}
         if len(placements) == 1:
             data = next(iter(placements)).to_data()
     if not isinstance(data, Mapping):
@@ -497,6 +547,8 @@ def _finish_program_plan_metadata(
             for dispatch in (kernel_dispatch_for_call(module, module.node_map[node.id]),)
         )
     metadata = {**module.metadata, 'kernel_program_partition': programs}
+    if ordinary_decode and metadata.get("expert_bank", {}).get("nvfp4") is not None:
+        metadata.update(nvfp4_expert_cache=True, nvfp4_routed_full_k=True)
     if ordinary_decode:
         metadata['sm120_ordinary_decode'] = True
     if sm90_pdl:
@@ -567,5 +619,3 @@ def _extend_program_group(unit, ordinary, isolated, target, name, module, ordina
     group['nodes'].extend(members)
     group['calls'].append(identity)
     return group
-
-

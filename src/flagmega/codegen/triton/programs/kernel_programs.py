@@ -10,12 +10,16 @@ Explicit concurrency requires the corresponding lifetime/dependency proof.
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.formats.q8_0.schedule import q8_k256_tile as q8_k256_tile
 from flagmega.abi.formats.q8_0.schedule import verify_vectorized_q8_views
 from flagmega.abi.package.package_plan import plain_package_value
+from flagmega.abi.platforms.nvidia.sm120.projection import int8_gemv_task_geometry as int8_gemv_task_geometry
+from flagmega.abi.platforms.nvidia.sm120.projection import nvfp4_gemv_schedule as nvfp4_gemv_schedule
+from flagmega.abi.platforms.nvidia.sm120.projection import nvfp4_gemv_task_geometry as nvfp4_gemv_task_geometry
 from flagmega.abi.programs.contracts import ASCEND_PROGRAM_OPTIONS as ASCEND_PROGRAM_OPTIONS
 from flagmega.abi.programs.contracts import (
     KERNEL_PROGRAM_DAG_COMPLETION_SCHEMA,
@@ -103,6 +107,12 @@ def _entry_item_id(event, function):
     # Match the structured identity used by describe_function_schedule.
     # A loop is one indivisible region; its body is never unrolled for cuts.
     return f"{function}.{event['loop_var']}" if event["kind"] == "loop" else str(event["call"])
+
+
+
+
+
+
 
 
 def native_gemv_task_geometry(
@@ -418,39 +428,35 @@ def _verify_owner_local_task_writes(request, logical, selected, tasks, vectorize
     if len(selected) == 1 and selected[0]["family"] in ("block_fp8", "gated_block_fp8", "interleaved_projection"):
         call = selected[0]
         width = call["local_n_capacity"]
-        geometry = native_gemv_task_geometry(
-            call["weight_encoding"],
-            call["local_m"],
-            width,
-            call["tile_n"],
-            q8_k=call["k"] if vectorized else None,
-            q5_tile=call.get("dp4a_tile_n"),
-            q5_warps=call.get("dp4a_warps"),
-            iq4_tile=call.get("dp4a_tile_n") if call.get("iq4_xs_dp4a") else None,
-            iq4_warps=call.get("dp4a_warps") if call.get("iq4_xs_dp4a") else None,
-            iq4_gated=call["family"] == "gated_block_fp8",
-            iq4_scheduled=bool(call.get("iq4_schedule")),
-            prepared_warps=request["num_warps"] if call.get("q6_k_dp4a_prequantized") else None,
-        )
-        mesh = request.get("execution_mesh", {})
-        if (
-            call["variant"] != "simt"
-            or logical != [1, 1, 1]
-            or geometry != (tasks, request["num_warps"])
-            or request.get("program_kind", "ordinary") != "ordinary"
-            or mesh.get("kind", "fixed") != "fixed"
-            or mesh.get("mapping") not in (None, "row_major")
-        ):
-            raise CodegenError("Native GEMV tasks must partition one owner into complete N tiles.")
-        call = {
-            **call,
-            "task_partition": {
-                "tasks_per_owner": tasks,
-                "disjoint_writes": True,
-                "owner_extent": width,
-                "task_extent": width // tasks,
-            },
-        }
+        int8 = call.get("int8_chunk_k")
+        geometry = int8_gemv_task_geometry(
+            call["local_m"], width, call["k"], logical[0], shape_tuning=call.get("int8_shape_tuning", False),
+            legacy_hc=request["num_warps"] == 1,
+            reuse_rows=call["parameters"].get("int8_reuse_rows", False),
+        ) if int8 else None
+        nvfp4 = call.get("nvfp4_weight_only", False)
+        if nvfp4:
+            geometry = nvfp4_gemv_task_geometry(call["local_m"], width, call["k"])
+        elif not int8:
+            geometry = native_gemv_task_geometry(call["weight_encoding"], call["local_m"], width, call["tile_n"],
+                                                 q8_k=call["k"] if vectorized else None,
+                                                 q5_tile=call.get("dp4a_tile_n"),
+                                                 q5_warps=call.get("dp4a_warps"),
+                                                 iq4_tile=call.get("dp4a_tile_n") if call.get("iq4_xs_dp4a") else None,
+                                                 iq4_warps=call.get("dp4a_warps") if call.get("iq4_xs_dp4a") else None,
+                                                 iq4_gated=call["family"] == "gated_block_fp8",
+                                                 iq4_scheduled=bool(call.get('iq4_schedule')),
+                                                 prepared_warps=request["num_warps"]
+                                                 if call.get("q6_k_dp4a_prequantized") else None)
+        mesh = request.get('execution_mesh', {})
+        if (call["variant"] != "simt" or not (int8 or nvfp4) and logical != [1, 1, 1]
+                or geometry != (tasks, request["num_warps"])
+                or request.get('program_kind', 'ordinary') != 'ordinary'
+                or mesh.get('kind', 'fixed') != 'fixed'
+                or mesh.get('mapping') not in (None, 'row_major')):
+            raise CodegenError("Native GEMV tasks must partition each supported owner into complete N tiles.")
+        call = {**call, "task_partition": {"tasks_per_owner": tasks, "disjoint_writes": True,
+                                          "owner_extent": width, "task_extent": width // tasks}}
         selected = [call]
     if not selected or any(
         c.get("task_partition", {}).get("tasks_per_owner") != tasks
@@ -830,6 +836,7 @@ def _fuse_structured_hc_epilogues(module, projected):
             start = intermediate.mem_span.buffer.live_start
             elided = {intermediate.mem_span.buffer.id, *(v.mem_span.buffer.id for v in outputs)}
             geometry = {}
+            int8 = ca.get("int8_weight_only") and ca.get("int8_chunk_k") and ca.get("int8_vector_load")
             if down_gate:
                 if (
                     cb["rank"] != n
@@ -839,85 +846,111 @@ def _fuse_structured_hc_epilogues(module, projected):
                     continue
                 metadata = {key: cb[key] for key in ("up_rank", "down_scale", "inject_in_scale", "inject_out_scale")}
                 metadata["up_result"] = cb["result"]
+                metadata["rank"] = cb["rank"]
                 if "inject" in cb:
                     metadata["inject_result"] = cb["inject"]
+                if int8 and ca["parameters"].get("int8_reuse_rows") and ca["k"] == 8192 and tile == 4:
+                    metadata["k_unroll"] = 4
+                    if module.metadata.get("dense_projection_encoding") == "Q6_K":
+                        metadata["k_unroll"] = 2
+                        geometry["maxnreg"] = 80
+                    elif module.metadata.get("sm120_decode_tuning") == "seeded":
+                        metadata["k_unroll"] = 2
+                        geometry["maxnreg"] = 72
+                    elif module.metadata.get("sm120_decode_tuning") is True:
+                        metadata["k_unroll"] = 2
+                        geometry["num_warps"] = 8
+                    pa = {**pa, **geometry}
                 programs[a] = _hc_epilogue_program(pa, ca, pb, cb, fused_down_gate=metadata)
                 gates[b] = (a, source, intermediate, outputs)
             else:
-                count, width = cb["hc_count"], cb["width"]
-                tile_c = tile // count
-                if ca["k"] != 256 or n != count * width or tile % count or width % tile_c or width == tile_c:
-                    continue
-                (result,) = outputs
-                norm = _hc_static_view(_buffer(cb, "inputs", "norm_x"), buffers.buffer_map)
-                if norm is None or _hc_overlaps(norm, result):
-                    continue
-                if _hc_overlaps(source, result):
-                    # The immediately preceding gate may write a replacement
-                    # activation into the otherwise dead up projection slot.
-                    gate = gates.get(steps[step_index - 1].get("symbol")) if step_index else None
-                    if gate is None:
-                        continue
-                    down_symbol, down_norm, down, (up_act, *inject) = gate
-                    if (
-                        not _hc_same_value(source, up_act)
-                        or readers[source.mem_span.buffer.id] != 1
-                        or intermediate.mem_span.nbytes < up_act.mem_span.nbytes
-                        or result_binding["abi"]["alignment_bytes"] < source_binding["abi"]["alignment_bytes"]
-                        or any(_hc_overlaps(intermediate, v) for v in (down_norm, *inject, norm, result))
-                        or not _hc_available_earlier(
-                            intermediate,
-                            down.mem_span.buffer.live_start,
-                            {intermediate.mem_span.buffer.id, down.mem_span.buffer.id},
-                            allocations,
-                        )
-                    ):
-                        continue
-                    elided.add(source.mem_span.buffer.id)
-                    down_program = programs[down_symbol]
-                    (down_call,) = down_program["render_calls"]
-                    pool = result_binding["runtime_argument"]
-                    if (
-                        pool not in down_call["arguments"]
-                        or pool not in ca["arguments"]
-                        or _hc_arguments(down_program, down_call)[pool] != _hc_arguments(pa, ca)[pool]
-                    ):
-                        continue
-                    redirect = _pointer(result_binding)
-                else:
-                    redirect = None
-                if not _hc_available_earlier(result, start, elided, allocations):
-                    continue
-                if redirect is not None:
-                    gate_fields = {**down_call["fused_down_gate"], "up_result": redirect}
-                    programs[down_symbol] = {
-                        **down_program,
-                        "render_calls": [{**down_call, "fused_down_gate": gate_fields}],
-                    }
-                    ca = {**ca, "value": redirect}
-                tasks = width // tile_c
-                geometry = {"grid": [tasks, 1, 1]}
-                pa = {**pa, **geometry, "tasks_per_owner": tasks}
-                programs[a] = _hc_epilogue_program(
-                    pa,
-                    ca,
-                    pb,
-                    cb,
-                    fused_collapse={
-                        **{key: cb[key] for key in ("norm", "result", "width", "hc_count", "stream_scale")},
-                        "tile_c": tile_c,
-                    },
+                previous_gate = gates.get(steps[step_index - 1].get("symbol")) if step_index else None
+                geometry = _fuse_hc_collapse(
+                    match, int8, programs, buffers, readers, allocations, previous_gate,
+                    launches[indices[a][0]]["task_owner_partition"], _buffer, _pointer,
                 )
-                geometry["task_owner_partition"] = {
-                    **launches[indices[a][0]]["task_owner_partition"],
-                    "tasks_per_owner": tasks,
-                }
+                if geometry is None:
+                    continue
             for i, j in zip(indices[a], indices[b], strict=True):
                 launches[i] = {**launches[i], **geometry, "calls": [*launches[i]["calls"], *launches[j]["calls"]]}
             programs[a]["calls"] = launches[indices[a][0]]["calls"]
             removed.add(b)
 
     return _finalize_hc_epilogue_rewrites(removed, projected, programs, launches)
+
+
+def _fuse_hc_collapse(
+    match, int8, programs, buffers, readers, allocations, previous_gate, owner_partition, _buffer, _pointer,
+):
+    a, _, pa, pb, ca, cb, _, tile, n, source_binding, result_binding, source, intermediate, outputs = match
+    start = intermediate.mem_span.buffer.live_start
+    elided = {intermediate.mem_span.buffer.id, *(v.mem_span.buffer.id for v in outputs)}
+    count, width = cb["hc_count"], cb["width"]
+    tile_c = max(1, tile // count)
+    quantized = "q8_result" in cb
+    if (ca["k"] != 256 or n != count * width or tile % count or width % tile_c
+            or width == tile_c or quantized and (not int8 or width % 32)):
+        return
+    if quantized:
+        tile_c = 32
+    result, *packed = outputs
+    norm = _hc_static_view(_buffer(cb, "inputs", "norm_x"), buffers.buffer_map)
+    if norm is None or any(_hc_overlaps(norm, v) for v in outputs):
+        return
+    if any(_hc_overlaps(source, v) for v in packed):
+        return
+    if _hc_overlaps(source, result):
+        # The immediately preceding gate may write a replacement
+        # activation into the otherwise dead up projection slot.
+        gate = previous_gate
+        if gate is None:
+            return
+        down_symbol, down_norm, down, (up_act, *inject) = gate
+        if (not _hc_same_value(source, up_act) or readers[source.mem_span.buffer.id] != 1
+                or intermediate.mem_span.nbytes < up_act.mem_span.nbytes
+                or result_binding["abi"]["alignment_bytes"] < source_binding["abi"]["alignment_bytes"]
+                or any(_hc_overlaps(intermediate, v) for v in (down_norm, *inject, norm, *outputs))
+                or not _hc_available_earlier(
+                    intermediate, down.mem_span.buffer.live_start,
+                    {intermediate.mem_span.buffer.id, down.mem_span.buffer.id}, allocations)):
+            return
+        elided.add(source.mem_span.buffer.id)
+        down_program = programs[down_symbol]
+        (down_call,) = down_program["render_calls"]
+        pool = result_binding["runtime_argument"]
+        if (
+            pool not in down_call["arguments"]
+            or pool not in ca["arguments"]
+            or _hc_arguments(down_program, down_call)[pool] != _hc_arguments(pa, ca)[pool]
+        ):
+            return
+        redirect = _pointer(result_binding)
+    else:
+        redirect = None
+    if not all(_hc_available_earlier(v, start, elided, allocations) for v in outputs):
+        return
+    if redirect is not None:
+        gate_fields = {**down_call["fused_down_gate"], "up_result": redirect}
+        programs[down_symbol] = {
+            **down_program,
+            "render_calls": [{**down_call, "fused_down_gate": gate_fields}],
+        }
+        ca = {**ca, "value": redirect}
+        if "value_row" in ca:
+            ca["value_row"] = redirect
+    tasks = width // tile_c
+    geometry = {"grid": [tasks, 1, 1]}
+    if quantized:
+        geometry["num_warps"] = 4
+    pa = {**pa, **geometry, "tasks_per_owner": tasks}
+    collapse_fields = ("norm", "result", "width", "hc_count", "stream_scale")
+    if quantized:
+        collapse_fields += ("q8_result",)
+    programs[a] = _hc_epilogue_program(
+        pa, ca, pb, cb, fused_collapse={**{key: cb[key] for key in collapse_fields}, "tile_c": tile_c})
+    geometry["task_owner_partition"] = {**owner_partition,
+                                        "tasks_per_owner": tasks}
+    return geometry
 
 
 def _finalize_hc_epilogue_rewrites(removed, projected, programs, launches):
@@ -1011,16 +1044,17 @@ def _match_hc_epilogue(
     iq4 = ca.get("weight_encoding") == "IQ4_XS" and ca.get("iq4_schedule") == "fp32_simt"
     q5 = ca.get("weight_encoding") == "Q5_K" and ca.get("q5_k_dp4a_v4")
     ascend = ca.get("wide_schedule") == "proj" and ca.get("weight_encoding") in ("Q4_0", "Q8_0") and down_gate
-    if not (iq4 or down_gate and q5 or ascend):
+    int8 = ca.get("int8_weight_only") and ca.get("int8_chunk_k") and ca.get("int8_vector_load")
+    if not (int8 or iq4 or down_gate and q5 or ascend):
         return
-    tile = ca["tile_n"] if ascend else ca["dp4a_tile_n"]
     n = ca["local_n_capacity"]
+    tile = n // pa.get("tasks_per_owner", 1) if int8 else (ca["tile_n"] if ascend else ca["dp4a_tile_n"])
     if ascend:
         # Each tile completes K before either gate is computed. The
         # head/gate boundary must be aligned, but the last tile may be masked.
         if ca.get("ascend_split_k_vocab") or cb["up_rank"] % tile or ca["active_n"] != str(n):
             return
-    elif pa.get("tasks_per_owner", 1) * tile != n:
+    elif pa.get("tasks_per_owner", 1) <= 1 or pa["tasks_per_owner"] * tile != n:
         return
     source_binding = _buffer(ca, "inputs", "value")
     result_binding = _buffer(ca, "outputs", "result")
@@ -1103,6 +1137,10 @@ def describe_kernel_programs(module, plan, descriptor):
 
         projected = describe_structured_programs(module, plan, descriptor)
         projected = _fuse_structured_hc_epilogues(module, projected)
+        if module.metadata.get("sm120_ordinary_decode"):
+            _reuse_screened_candidates(projected["programs"], projected["kernels"])
+        if module.metadata.get("sm120_nvfp4_overlap_gather"):
+            return _overlap_nvfp4_gather(module, projected, descriptor["runtime_binding"])
         if descriptor.get("platform") == "ascend":
             return _project_inline_f16_arguments(projected)
         return projected
@@ -1121,6 +1159,108 @@ def describe_kernel_programs(module, plan, descriptor):
     for program, launch in zip(projected["programs"], projected["kernels"], strict=True):
         launch.update(ascend_program_options(descriptor.get("platform"), program["render_calls"]))
     return projected
+
+
+def _overlap_nvfp4_gather(module, projected, runtime_binding):
+    """Fork between route selection and the first routed projection."""
+    from flagmega.abi.programs.dependencies import verify_program_dependencies
+
+    launches = projected["kernels"]
+    by_entry = {program["symbol"]: program for program in projected["programs"]}
+    starts = [i for i, launch in enumerate(launches) if launch.get("expert_cache_phase") == "plan"]
+    split_hits = module.metadata.get("sm120_nvfp4_overlap_hits") is True
+    gates = [i for i, launch in enumerate(launches) if launch.get("expert_projection_phase") != "miss" and any(
+        call["family"] == "routed_experts_nvfp4_gate_up"
+        for call in by_entry[launch["entry_symbol"]]["render_calls"])]
+    if not starts or len(starts) != len(gates):
+        raise CodegenError("Overlapped NVFP4 gather requires one cache plan and routed gate per layer.")
+    proof = []
+    prior_layer = []
+    for start, gate in zip(starts, gates, strict=True):
+        plan, copy = launches[start:start + 2]
+        shared = launches[start + 2:gate]
+        plan_call, = by_entry[plan["entry_symbol"]]["render_calls"]
+        layer = plan_call["constexprs"]["LAYER"]
+        shared_gate = f"layer_{layer}_shared_gate_up"
+        if (copy.get("expert_cache_phase") != "copy" or not shared
+                or any(launch["requires_grid_wide_sync"] or launch["call_path"]
+                       or launch.get("invocation_kind") != "program" for launch in (plan, copy, *shared))
+                or not any(call in (shared_gate, f"{shared_gate}.packed")
+                           for launch in shared for call in launch["calls"])):
+            raise CodegenError("NVFP4 gather and the shared expert must form adjacent ordinary branches.")
+        proof.extend((
+            {"symbol": plan["symbol"], "calls": plan["calls"], "depends_on": prior_layer},
+            {"symbol": copy["symbol"], "calls": copy["calls"], "depends_on": [plan["symbol"]]},
+        ))
+        previous = [plan["symbol"]] if split_hits else prior_layer
+        for launch in shared:
+            proof.append({"symbol": launch["symbol"], "calls": launch["calls"], "depends_on": previous})
+            previous = [launch["symbol"]]
+        prior_layer = [copy["symbol"], *previous]
+        if split_hits:
+            gate_hit, gate_miss, down_hit, down_miss = launches[gate:gate + 4]
+            phases = (gate_hit, gate_miss, down_hit, down_miss)
+            calls = [by_entry[p["entry_symbol"]]["render_calls"][0] for p in phases]
+            _, layers, offsets, ids, stage = plan_call["pointers"]
+            if (tuple(p.get("expert_projection_phase") for p in phases) != ("hit", "miss", "hit", "miss")
+                    or any(p["call_path"] or p["requires_grid_wide_sync"] for p in phases)
+                    or any(c["constexprs"]["LAYER"] != layer for c in calls)
+                    or any(c["pointers"][1:5] != [stage, layers, offsets, ids] for c in calls)
+                    or any(c["family"] != "routed_experts_nvfp4_down" for c in calls[2:])):
+                details = [(p["entry_symbol"], p.get("expert_projection_phase"), c["family"])
+                           for p, c in zip(phases, calls, strict=True)]
+                raise CodegenError(
+                    f"NVFP4 cache overlap requires adjacent gate and down phases for layer {layer}. "
+                    f"Found {details}."
+                )
+            # The copy only touches missed routes' Stage slices or cache slots.
+            # The planner excludes all selected experts' slots from eviction.
+            # Hit kernels read resident slots only, and gate/down writes are
+            # indexed by route. A miss can read fetched weights after the join.
+            launches[start + 1] = {**copy, "stream_index": 1, "fork_gather": True}
+            launches[gate:gate + 4] = [gate_hit, down_hit, {**gate_miss, "join_gather": True}, down_miss]
+        else:
+            launches[start] = {**plan, "stream_index": 1, "fork_gather": True}
+            launches[start + 1] = {**copy, "stream_index": 1}
+            launches[gate] = {**launches[gate], "join_gather": True}
+    _, completion = verify_program_dependencies(module, proof, runtime_binding, with_device_completion=True)
+    if any(completion.values()):
+        raise CodegenError("Overlapped NVFP4 gather cannot cross a device completion boundary.")
+    if split_hits and (module.metadata.get("nvfp4_dynamic_slots") == 0 or "nvfp4_cache_victims" in module.metadata):
+        _fuse_expert_plans(projected, by_entry, starts)
+    return projected
+
+
+def _fuse_expert_plans(projected, programs, starts):
+    """Pass the selected IDs directly from the routing warp to the cache planner."""
+    launches = projected["kernels"]
+    removed = set()
+    for start in starts:
+        route, plan = launches[start - 1:start + 1]
+        route_program, plan_program = (programs[k["entry_symbol"]] for k in (route, plan))
+        call = _hc_single_call(route_program)
+        cache, = plan_program["render_calls"]
+        constants = cache["constexprs"]
+        _, _, offsets, ids, _ = cache["pointers"]
+        if (call is None or call["family"] != "staged_routing" or call["variant"] != "warp"
+                or call["rows"] != 1 or call["k"] != constants["TOP_K"]
+                or call["capacity"] != constants["NUM_EXPERTS"] or call["indices_pointer"] != ids
+                or route["grid"] != [1, 1, 1] or route["requires_grid_wide_sync"]
+                or route["call_path"] or route.get("stream_index", 0) or route.get("invocation_kind") != "program"
+                or route["argument_bindings"] != plan["argument_bindings"]
+                or route_program["signature_arguments"] != plan_program["signature_arguments"]):
+            continue
+        fused = _hc_epilogue_program(route_program, call, plan_program, cache, expert_cache_plan={
+            "offsets": offsets, "layer": constants["LAYER"], "layers": constants["NUM_LAYERS"],
+            "slot_bytes": constants["STAGE_SLOT_BYTES"], "slot_tile": constants["SLOT_TILE"],
+            "ranked": constants.get("RANKED_VICTIMS", False),
+        })
+        combined_calls = [*route["calls"], *plan["calls"]]
+        route_program.update(fused, calls=combined_calls)
+        launches[start - 1] = {**route, "calls": combined_calls, "expert_cache_phase": "plan"}
+        removed.add(plan["entry_symbol"])
+    projected["programs"] = [p for p in projected["programs"] if p["symbol"] not in removed]
+    projected["kernels"] = [k for k in launches if k["entry_symbol"] not in removed]
 
 
 def _describe_program_partition(module, raw, descriptor, *, function_name=None, complete_scope=True):
@@ -1266,6 +1406,11 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         )
     _verify_program_stream_channels(streams, program_ancestors, raw, device_channels, seen_vectorized, vectorized)
     programs, launches = _expand_phased_programs(programs, streams, module, launches)
+    if module.metadata.get("sm120_ordinary_decode"):
+        tile_convolution = not module.metadata.get("untiled_gdn_convolution", False)
+        tiled = [_tile_decode_elementwise(program, launch, tile_gdn_convolution=tile_convolution)
+                 for program, launch in zip(programs, launches, strict=True)]
+        programs, launches = (list(values) for values in zip(*tiled, strict=True))
     from flagmega.codegen.triton.programs.function_programs import (
         KERNEL_PROGRAM_FUNCTION_SCHEMA,
         project_function_programs,
@@ -1280,7 +1425,11 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
         and (not has_mesh or expert_bank)
         and project_function_programs(module, descriptor, programs, launches)
     )
-    if expert_bank and not shared:
+    structured_bank = (
+        expert_bank and module.metadata["expert_bank"].get("nvfp4") is not None
+        and "kernel_program_execution" in module.metadata
+    )
+    if expert_bank and not shared and not structured_bank:
         raise CodegenError("Expert bank programs require a verified function projection and dependency DAG.")
     if any(p.get("tasks_per_owner", 1) > 1 and p.get("scoped_entry_arguments") for p in programs):
         raise CodegenError("Task-to-owner programs cannot share writable CTA-private entry frames.")
@@ -1316,7 +1465,6 @@ def _verify_program_stream_channels(streams, program_ancestors, raw, device_chan
                 raise CodegenError("Unordered device rendezvous require distinct distributed synchronization channels.")
     if tuple(seen_vectorized) != vectorized:
         raise CodegenError("Vectorized Q8_0 schedule differs from its ordered launch bindings.")
-
 
 def _slice_program_events(
     request,
@@ -1364,6 +1512,7 @@ def _slice_program_events(
     return segment, cursor, completion_elisions
 
 
+
 def _project_program_calls(
     calls, definitions, segment, vectorized_set, descriptor, buffer_plan, seen_vectorized, module, complete_entry
 ):
@@ -1397,6 +1546,7 @@ def _project_program_calls(
         module, descriptor["pipeline_schedule"], segment, complete_entry=complete_entry
     )
     return selected, used_functions, visited_events, pipeline
+
 
 
 def _resolve_task_owner_geometry(
@@ -1466,6 +1616,7 @@ def _resolve_task_owner_geometry(
     return mesh_context, task_owner, contiguous_gdn, attention_head_mesh
 
 
+
 def _build_program_launch(
     streams,
     device_completion,
@@ -1502,7 +1653,8 @@ def _build_program_launch(
     )
     synchronized |= any(
         int(c.get("facts", {}).get("internal_grid_barriers", 0)) > 0
-        or "grid_sync" in c.get("facts", {}).get("requires", ())
+        # Boxing orders peer reads through the emitted barriers and program dependencies.
+        or (c.get("family") != "distributed_boxing" and "grid_sync" in c.get("facts", {}).get("requires", ()))
         for c in selected.values()
     )
     synchronized |= completes_device
@@ -1554,6 +1706,7 @@ def _build_program_launch(
     if contiguous_gdn:
         launch["compile_options"] = {"num_stages": contiguous_gdn["num_stages"]}
     return launch
+
 
 
 def _emit_program_definition(
@@ -1647,25 +1800,36 @@ def _emit_program_definition(
     )
 
 
-def _expand_phased_programs(programs, streams, module, launches):
-    from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import expand_rms_lm_head_argmax_phases
 
-    if any(
-        _is_phased_greedy_sample(program)
-        or any(
-            call.get("phased_whole_head")
-            or call.get("phased_qsa")
+def _expand_phased_programs(programs, streams, module, launches):
+    from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import (
+        expand_rms_lm_head_argmax_phases,
+    )
+
+    cache_layout = (module.metadata.get("expert_bank", {}).get("nvfp4")
+                    if streams is None and "kernel_program_execution" in module.metadata
+                    and module.metadata.get("nvfp4_expert_cache") is True else None)
+    full_k_down = module.metadata.get("nvfp4_routed_full_k") is True
+    overlap_hits = module.metadata.get("sm120_nvfp4_overlap_hits") is True
+    if any(_is_phased_greedy_sample(program) or any(
+            call.get("phased_whole_head") or call.get("phased_qsa") or call.get("int8_plane_screen")
             or call.get("ascend_split_k_vocab")
             or call.get("routed_partials")
             or call.get("swiglu_split_k")
             or call.get("gdn_split_v")
-            or call.get("family") == "sm90_pdl_gemv"
-            for call in program["render_calls"]
-        )
-        for program in programs
-    ):
+             or call.get("family") == "sm90_pdl_gemv"
+            for call in program["render_calls"])
+           or cache_layout is not None and any(
+               "nvfp4_cache_top_k" in call for call in program["render_calls"])
+           or full_k_down and any(call["family"] == "routed_experts_nvfp4_down"
+                                  for call in program["render_calls"])
+           or overlap_hits and any(call["family"] in ("routed_experts_nvfp4_gate_up", "routed_experts_nvfp4_down")
+                                   for call in program["render_calls"])
+           for program in programs):
         if streams is not None or "kernel_program_execution" not in module.metadata:
             raise CodegenError("Phased kernels require serial structured program execution.")
+        from flagmega.codegen.triton.renderers.moe.routed import expert_cache_phases
+
         expanded = [
             phase
             for program, launch in zip(programs, launches, strict=True)
@@ -1675,11 +1839,91 @@ def _expand_phased_programs(programs, streams, module, launches):
             for vocab_program, vocab_launch in _expand_ascend_vocab_phases(greedy_program, greedy_launch)
             for routed_program, routed_launch in _expand_routed_bank_phases(vocab_program, vocab_launch)
             for swiglu_program, swiglu_launch in _expand_swiglu_phases(routed_program, routed_launch)
-            for gdn_program, gdn_launch in _expand_gdn_recurrent_phases(swiglu_program, swiglu_launch)
-            for phase in expand_rms_lm_head_argmax_phases(gdn_program, gdn_launch)
+            for recurrent_program, recurrent_launch in _expand_gdn_recurrent_phases(swiglu_program, swiglu_launch)
+            for screen_program, screen_launch in _expand_int8_head_phases(
+                recurrent_program, recurrent_launch, module.metadata.get("sm120_decode_tuning"))
+            for cache_program, cache_launch in expert_cache_phases(
+                screen_program, screen_launch, cache_layout, full_k_down,
+                module.metadata.get("sm120_nvfp4_overlap_gather") is True,
+                overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
+                module.metadata.get("sm120_decode_tuning"))
+            for phase in expand_rms_lm_head_argmax_phases(cache_program, cache_launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     return programs, launches
+
+
+def _reuse_screened_candidates(programs, launches):
+    entries = {p["symbol"]: i for i, p in enumerate(programs)}
+    launch_counts = Counter(launch["entry_symbol"] for launch in launches)
+    for index in range(1, len(launches)):
+        before, after = launches[index - 1:index + 1]
+        if (before["call_path"] or after["call_path"] or launch_counts[after["entry_symbol"]] != 1
+                or before["invocation_kind"] != "program" or after["invocation_kind"] != "program"
+                or before["argument_bindings"] != after["argument_bindings"]):
+            continue
+        producer = programs[entries[before["entry_symbol"]]]
+        consumer_index = entries[after["entry_symbol"]]
+        consumer = programs[consumer_index]
+        producer_calls, consumer_calls = producer["render_calls"], consumer["render_calls"]
+        if len(producer_calls) != 1 or len(consumer_calls) != 1:
+            continue
+        head, = producer_calls
+        sample, = consumer_calls
+        if (head.get("screen_phase") != "refine" or sample["family"] != "greedy_sample"
+                or sample["variant"] != "distributed_argmax" or not sample["single_owner"]
+                or len(consumer["entry_events"]) != 1 or consumer["device_functions"]
+                or consumer["pipeline_schedule"] is not None or launches[index]["requires_grid_wide_sync"]
+                or launches[index]["grid"] != [1, 1, 1]
+                or sample["batch_capacity"] != 1 or sample["result_capacity"] != 1
+                or head["result"] != sample["logits"] or head["local_n_capacity"] != sample["vocab_size"]):
+            continue
+        # Direct consecutive invocations share the same physical frame.
+        # Greedy writes only its scalar result and leaves the head workspace live.
+        bounds = head["int8_plane_screen"]
+        programs[consumer_index] = {**consumer, "num_warps": 1, "render_calls": [
+            {**sample, "screened_candidates": bounds.get("final_candidates", bounds["candidates"]),
+             "screened_count": bounds.get("final_count", bounds["count"])},
+        ]}
+        launches[index] = {**launches[index], "num_warps": 1}
+
+
+def _tile_decode_elementwise(program, launch, *, tile_gdn_convolution):
+    calls = program["render_calls"]
+    if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
+            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
+            or launch.get("program_kind") != "ordinary"
+            or launch.get("execution_mesh", {}).get("shape") != [1]):
+        return program, launch
+    call, = calls
+    partition = launch.get("task_owner_partition")
+    if (call["family"] == "block_fp8" and call.get("int8_weight_only") and call["local_m"] == 1
+            and call["k"] == 2048 and call["local_n_capacity"] in (2048, 8192)
+            and call["parameters"].get("int8_reuse_rows") and partition is not None
+            and launch["num_warps"] == 1):
+        width = call["local_n_capacity"]
+        tile, warps = 8, 2
+        tasks = width // tile
+        geometry = {"grid": [tasks, 1, 1], "num_warps": warps}
+        return ({**program, **geometry, "tasks_per_owner": tasks,
+                 "render_calls": [{**call, "int8_preserve_k_fold": True}]},
+                {**launch, **geometry, "task_owner_partition": {**partition, "tasks_per_owner": tasks}})
+    if launch["grid"] != [1, 1, 1]:
+        return program, launch
+    if tile_gdn_convolution and call["family"] == "gdn_convolution" and call["variant"] == "persistent":
+        width = call["local_capacity"]
+        flag = "channel_tile_cta"
+    elif call["family"] == "hyper_inject" and call["variant"] == "local":
+        width = call["local_width"]
+        flag = "element_tile_cta"
+    else:
+        return program, launch
+    if call["tokens"] != 1 or width < 2048:
+        return program, launch
+    tile = 256
+    geometry = {"grid": [-(-width // tile), 1, 1]}
+    return ({**program, **geometry, "render_calls": [{**call, "tile": tile, flag: True}]},
+            {**launch, **geometry})
 
 
 def _is_phased_greedy_sample(program):
@@ -1690,6 +1934,49 @@ def _is_phased_greedy_sample(program):
         and calls[0]["family"] == "greedy_sample"
         and calls[0]["variant"] == "distributed_argmax"
     )
+
+
+def _expand_int8_head_phases(program, launch, cascade=False):
+    calls = program["render_calls"]
+    if not any(call.get("int8_plane_screen") for call in calls):
+        yield program, launch
+        return
+    if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
+            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
+            or launch.get("program_kind") != "ordinary" or "launch_recipe" in launch):
+        raise CodegenError("INT8 head screening requires one isolated ordinary projection.")
+    call, = calls
+    parent = program["symbol"]
+    n = call["local_n_capacity"]
+    tighten_ctas = 256
+    compact_ctas = -(-n // 1024)
+    seeded = cascade == "seeded"
+    if seeded:
+        phases = (
+            ("screen", n // 8, 2), ("select_seeds", compact_ctas, 4),
+            ("seed", -(-compact_ctas // 8), 2), ("threshold", 1, 1),
+            ("compact", compact_ctas, 4), ("tighten", tighten_ctas, 2),
+            ("tightened_threshold", 1, 4), ("compact_final", compact_ctas, 4), ("refine", 64, 2),
+        )
+    else:
+        phases = (
+            ("screen", n // 8, 2), ("max", call["screen_partial_size"], 4),
+            ("threshold", 1, 1), ("compact", compact_ctas, 4),
+        )
+    if cascade and not seeded:
+        phases += (("tighten", tighten_ctas, 2), ("tightened_threshold", 1, 4), ("refine", 256, 2))
+    elif not cascade:
+        phases += (("refine", 64, 2),)
+    for phase, grid, warps in phases:
+        symbol = parent if phase == "screen" else f"{parent}_{phase}"
+        geometry = {"symbol": symbol, "grid": [grid, 1, 1], "num_warps": warps}
+        phase_launch = {**launch, **geometry}
+        phase_launch.pop("task_owner_partition", None)
+        yield ({**program, **geometry, "phased_parent": parent, "tasks_per_owner": 1,
+                "render_calls": [{**call, "screen_phase": phase,
+                                  **({"screen_tighten_ctas": tighten_ctas} if cascade else {}),
+                                  **({"screen_seed_count": compact_ctas} if seeded else {}),
+                                  "screen_refine_ctas": grid if phase == "refine" else 0}]}, phase_launch)
 
 
 def _expand_routed_bank_phases(program, launch):
@@ -1907,15 +2194,11 @@ def _expand_whole_head_phases(program, launch):
             "render_calls": [{**call, "whole_head_phase": phase}],
         }
         if phase == "core" and "whole_head_core_operands" in call:
-            (event,) = program["entry_events"]
-            core = {
-                **event["whole_head_core_operands"],
-                "grid": tasks,
-                "warps": warps,
-                "load_modifier": call["state_load_modifier"],
-                "store_modifier": call["state_store_modifier"],
-                **{key: call[key] for key in ("key_heads", "value_heads", "key_dim", "value_dim")},
-            }
+            event, = program["entry_events"]
+            core = {**event["whole_head_core_operands"], "grid": tasks, "warps": warps,
+                    "load_modifier": call["state_load_modifier"], "store_modifier": call["state_store_modifier"],
+                    "grouped_value_heads": call["grouped_value_heads"],
+                    **{key: call[key] for key in ("key_heads", "value_heads", "key_dim", "value_dim")}}
             phase_program["entry_events"] = [{**event, "whole_head_core": core}]
         phase_options = ascend_launch_options(call.get("phase_options", {}).get(phase, {}))
         phase_launch = {**launch, **geometry, **phase_options}

@@ -52,6 +52,7 @@ Exit codes are part of the contract:
 | `resume` | Continue from a Python checkpoint. |
 | `replay` | Alias of `resume` with the same behavior. |
 | `artifact verify` | Verify an artifact directory. |
+| `artifact refresh-codegen` | Rebuild Triton code against verified readonly assets. |
 | `artifact run` | Run an executable artifact on a device; optionally dump TTGIR. |
 | `analyze` | Analyze every kernel of an artifact; collect pinned TTGIR evidence. |
 | `opt` | Drive an optimization run (task contract, loops, jobs, gates, figures). |
@@ -210,6 +211,18 @@ flagmega artifact verify PATH [--json]
 
 Loads the manifest and final IR, checks the artifact/schema version, and verifies recorded
 sections. It does not re-run codegen.
+
+## artifact refresh-codegen
+
+```sh
+flagmega artifact refresh-codegen PATH --target TARGET --codegen-backend triton \
+  [--input BUFFERIZED.py] [--json]
+```
+
+Re-render an executable Triton artifact using its existing verified readonly assets.
+A replacement `bufferized_tir` checkpoint can change transient allocations and launch
+boundaries while preserving readonly recipes, host staging, and checkpoint identity.
+The target must match the existing artifact.
 
 ## artifact run
 

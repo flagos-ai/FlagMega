@@ -596,6 +596,8 @@ class _math:
         activation_quantization: Any = ...,
         weight_dequant_dtype: Any = ...,
         native_compute_profile: Any = ...,
+        paired_swiglu: Any = ...,
+        int8_plane_screen: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1211,6 +1213,7 @@ class _nn:
         a_weight_encoding: Any = ...,
         value_head_order: Any = ...,
         packed_projection_q8_1: Any = ...,
+        preprojected_gates: Any = ...,
         phase_plan: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
@@ -1268,6 +1271,7 @@ class _nn:
         inject_pre_scale: Any = ...,
         inject_post_scale: Any = ...,
         gate_reduction: Any = ...,
+        round_output_bf16: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1384,6 +1388,7 @@ class _nn:
         value: PatternInput = ...,
         injection: PatternInput = ...,
         *,
+        round_output_bf16: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -1769,6 +1774,35 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_pack_int8_weight(
+        weight: PatternInput = ...,
+        *,
+        block_k: Any = ...,
+        scale_dtype: Any = ...,
+        bit_planes: Any = ...,
+        rounding: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_pack_nvfp4_weight(
+        weight: PatternInput = ...,
+        *,
+        scale_policy: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_pack_q6_k_weight(
+        weight: PatternInput = ...,
+        *,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_packed_dense_matmul_glu(
         value: PatternInput = ...,
         gate_weight: PatternInput = ...,
@@ -2147,6 +2181,8 @@ class _nn:
         weight_bias: Any = ...,
         compute_profile: Any = ...,
         output_dtype: Any = ...,
+        norm_dtype: Any = ...,
+        input_round_dtype: Any = ...,
         rope_input_dtype: Any = ...,
         value_window: Any = ...,
         output_lanes: Any = ...,
@@ -2332,6 +2368,37 @@ class _nn:
     def is_routed_experts_hidden_q8(
         hidden: PatternInput = ...,
         *,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_routed_experts_nvfp4_down(
+        resident_base: PatternInput = ...,
+        stage_base: PatternInput = ...,
+        layer_desc: PatternInput = ...,
+        expert_offsets: PatternInput = ...,
+        ids: PatternInput = ...,
+        gate_up: PatternInput = ...,
+        *,
+        layer_id: Any = ...,
+        hidden_dim: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
+    def is_routed_experts_nvfp4_gate_up(
+        resident_base: PatternInput = ...,
+        stage_base: PatternInput = ...,
+        layer_desc: PatternInput = ...,
+        expert_offsets: PatternInput = ...,
+        ids: PatternInput = ...,
+        hidden: PatternInput = ...,
+        *,
+        layer_id: Any = ...,
+        intermediate_dim: Any = ...,
+        preactivated: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,
@@ -2632,6 +2699,7 @@ class _tensors:
         *,
         shape: Any = ...,
         output_lanes: Any = ...,
+        output_dtype: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

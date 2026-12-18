@@ -98,6 +98,11 @@ def _native_formal_alignment(node, name):
         return 4 if name == ("result_1" if tuple_result else "result") else None
     if op == "math.q6_k_q8_1_prepare":
         return 16 if name == "result" else 4
+    parameters = node.attrs.get("parameters", node.attrs.get("semantic_parameters", {}))
+    if parameters.get("q8_1_epilogue") and (op, name) in {
+        ("nn.hc_pre_collapse", "result_1"), ("nn.gdn_recurrent_core", "result_0"),
+    }:
+        return 16
     if name == "value" and node.attrs.get("parameters", {}).get("prequantize_q8_1"):
         return 16
     if op == "nn.swiglu_block_scaled_matmul":

@@ -30,9 +30,21 @@ def evaluate_block_scaled_mat_mul(cls, node, arguments, context):
             "no software evaluator is registered."
         )
     dtype = tensor_of(node.type).dtype
+    weight = cls.weight.read(arguments)
+    if node.attrs.get("int8_plane_screen"):
+        n, k = weight.shape
+        packed = weight.flatten()
+        segments = packed.split((n * k // 2, n * k // 4, n * k // 4))
+        decoded = context.torch.zeros_like(weight)
+        for segment, bits, shift in zip(segments, (4, 2, 2), (4, 2, 0), strict=True):
+            group = 8 // bits
+            shifts = context.torch.arange(group, dtype=context.torch.uint8, device=weight.device) * bits
+            fields = (segment.reshape(n, k // group, 1) >> shifts) & ((1 << bits) - 1)
+            decoded |= fields.reshape(n, k) << shift
+        weight = decoded
     output = block_scaled_linear(
         cls.value.read(arguments),
-        cls.weight.read(arguments),
+        weight,
         cls.weight_scale.read(arguments),
         block_n=int(cls.weight_block_n.read(arguments, node.attrs)),
         block_k=int(cls.weight_block_k.read(arguments, node.attrs)),
@@ -41,6 +53,9 @@ def evaluate_block_scaled_mat_mul(cls, node, arguments, context):
         weight_dequant_dtype=node.attrs.get("weight_dequant_dtype"),
         weight_encoding=node.attrs.get("weight_encoding"),
     )
+    if node.attrs.get("paired_swiglu"):
+        gate, up = output.chunk(2, dim=-1)
+        output = context.torch.nn.functional.silu(gate) * up
     lanes = tuple(node.attrs.get("output_lanes", ()))
     return output.reshape(output.shape[0], output.shape[1] // prod(lanes), *lanes)
 

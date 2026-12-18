@@ -8,6 +8,7 @@ from math import prod
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from flagmega.abi.package.package_plan import plain_package_value
 from flagmega.artifacts.manifest import record_section, resolve_artifact_path
 from flagmega.artifacts.source_verification import (
     remember_snapshot_digest,
@@ -24,7 +25,7 @@ from flagmega.ir.schemas.host_staging import host_staging_table_indices as _tabl
 HOST_STAGING_SCHEMA = "flagmega.host-staging/v1"
 HOST_STAGING_SOURCE_KIND = "host_staging.source/v1"
 
-_HOST_DTYPES = {"uint8": DType.UINT8, "bfloat16": DType.BFLOAT16}
+_HOST_DTYPES = {"uint8": DType.UINT8, "bfloat16": DType.BFLOAT16, "float32": DType.FLOAT32}
 
 
 def _object_list(value, label):
@@ -37,6 +38,7 @@ def _generic_tables(metadata):
     """Read the descriptor-shaped IR metadata, with paths to checkpoint sources."""
     if not isinstance(metadata, Mapping):
         raise ArtifactError("Host staging metadata must be an object.")
+    metadata = plain_package_value(metadata)
     paths = []
     for source in _object_list(metadata.get("sources"), "metadata sources"):
         path = source.get("path")
@@ -44,33 +46,87 @@ def _generic_tables(metadata):
             raise ArtifactError("Host staging metadata source needs a checkpoint path.")
         paths.append(Path(path).resolve())
     tables = []
-    for index, table in enumerate(_object_list(metadata.get("tables"), "metadata tables")):
-        tables.append({**_table_indices(index), **table,
-                       "shards": [dict(shard) for shard in _object_list(table.get("shards"), "table shards")]})
-    return {name: metadata.get(name) for name in _DIMENSIONS}, paths, tables
+    embedding = dict(metadata["token_embedding"]) if "token_embedding" in metadata else None
+    values = metadata.get("tables")
+    if values or embedding is None:
+        values = _object_list(values, "metadata tables")
+    for index, table in enumerate(values):
+        tables.append({
+            **_table_indices(index), **table,
+            "shards": [dict(shard) for shard in _object_list(table.get("shards"), "table shards")],
+        })
+    return {name: metadata.get(name) for name in _DIMENSIONS}, paths, tables, embedding
 
 
-def _descriptor(config, sources, tables):
-    return {"schema": HOST_STAGING_SCHEMA, **config, "sources": sources, "tables": tables}
+def _descriptor(config, sources, tables, embedding=None):
+    return {"schema": HOST_STAGING_SCHEMA, **config, "sources": sources, "tables": tables,
+            **({"token_embedding": embedding} if embedding is not None else {})}
+
+
+def _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding):
+    from flagmega.artifacts.host_q8_0 import snapshot_q8_0_table
+
+    sources, sections = [], []
+
+    def snapshot(records, width, rows, name, *, fp8=False):
+        index = len(sources)
+        target = directory / f"{index:04d}.bin"
+        row_bytes = width // 32 * 34
+        nbytes = rows * row_bytes
+        if width <= 0 or width % 32:
+            raise ArtifactError("Q8_0 host staging requires complete K32 blocks per row.")
+        digest = snapshot_q8_0_table(checkpoint, paths, records, width, nbytes, name, target, fp8=fp8)
+        sources.append({"path": target.relative_to(destination).as_posix(), "nbytes": nbytes, "sha256": digest})
+        sections.append(record_section(
+            destination, target, name=f"host_staging.source.{index}", kind=HOST_STAGING_SOURCE_KIND,
+            known_sha256=digest, known_nbytes=nbytes,
+        ))
+        return {"source": index, "offset": 0, "nbytes": nbytes}, row_bytes
+
+    if embedding is None:
+        raise ArtifactError("Q8_0 host table staging requires a host token embedding.")
+    span, row_bytes = snapshot([embedding], embedding["host_shape"][1], config["vocab_size"], "token_embd_q8_0.bin")
+    embedding.update(span, encoding="q8_0", block_size=32, row_bytes=row_bytes)
+    for index, table in enumerate(tables):
+        if table.get("source_dtype") != "float8_e4m3fn":
+            raise ArtifactError("Q8_0 host table staging requires FP8 checkpoint PLE tables.")
+        rows = table["shards"][-1]["row_end"]
+        suffix = f"_{index}" if index else ""
+        span, row_bytes = snapshot(table["shards"], table["row_bytes"], rows, f"ple_ngram_q8_0{suffix}.bin", fp8=True)
+        table.update(encoding="q8_0", block_size=32, row_bytes=row_bytes, source_dtype="q8_0",
+                     shards=[{**span, "row_end": rows}])
+    descriptor = _descriptor(config, sources, tables, embedding)
+    _validate_descriptor(descriptor)
+    verify_host_staging_abi(module, descriptor)
+    return descriptor, sections
 
 
 def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, require_reflink=False):
     generic = module.metadata.get("host_staging_tables")
     if generic is None:
         return None, []
-    config, paths, tables = _generic_tables(generic)
+    config, paths, tables, embedding = _generic_tables(generic)
 
     destination = Path(destination)
     directory = destination / "assets" / "host_tables"
     directory.mkdir(parents=True, exist_ok=True)
+    if module.metadata.get("host_table_storage") == "q8_0":
+        return _pack_q8_0_host_staging(module, checkpoint, destination, directory, config, paths, tables, embedding)
+
     unique_paths = sorted(set(paths))
     source_indices = {path: index for index, path in enumerate(unique_paths)}
+    spans = [] if embedding is None else [embedding]
     for table in tables:
         for shard in table["shards"]:
-            index = shard.get("source")
-            if type(index) is not int or not 0 <= index < len(paths):
-                raise ArtifactError("Host staging shard source is out of bounds.")
-            shard["source"] = source_indices[paths[index]]
+            spans.append(shard)
+            if "weight_scale" in shard:
+                shard["weight_scale"] = dict(shard["weight_scale"])
+                spans.append(shard["weight_scale"])
+    for record in spans:
+        index = record.get("source")
+        if type(index) is not int or not 0 <= index < len(paths):
+            raise ArtifactError("Host staging source is out of bounds.")
+        record["source"] = source_indices[paths[index]]
 
     sources, sections = [], []
     with TemporaryDirectory(prefix=".host-table-snapshots-", dir=directory) as temporary:
@@ -79,21 +135,29 @@ def pack_host_staging(module, checkpoint: CheckpointStorage, destination, *, req
         for index, source in enumerate(unique_paths):
             before = file_identity(source)
             digest = checkpoint.source_file_digest(source)
-            snapshot = staging / f"{index:04d}.bin"
-            clone_file(source, snapshot, require_reflink=require_reflink)
+            target = directory / f"{index:04d}.bin"
+            existing = file_identity(target) if not require_reflink and target.is_file() else None
+            if (existing is not None and existing[2] == before[2]
+                    and verified_source_digest(target, digest, hash_file) == digest):
+                snapshot, identity = target, existing
+            else:
+                snapshot = staging / target.name
+                clone_file(source, snapshot, require_reflink=require_reflink)
+                identity = file_identity(snapshot)
             if file_identity(source) != before:
                 raise ArtifactError(f"Source {source} changed while snapshotting host staging data.")
-            sources.append({"path": f"assets/host_tables/{snapshot.name}", "nbytes": before[2], "sha256": digest})
-            snapshots.append((snapshot, file_identity(snapshot)))
+            sources.append({"path": f"assets/host_tables/{target.name}", "nbytes": before[2], "sha256": digest})
+            snapshots.append((snapshot, identity))
 
-        descriptor = _descriptor(config, sources, tables)
+        descriptor = _descriptor(config, sources, tables, embedding)
         _validate_descriptor(descriptor)
         verify_host_staging_abi(module, descriptor)
         for index, (source, (snapshot, identity)) in enumerate(zip(sources, snapshots, strict=True)):
             target = destination / source["path"]
-            os.replace(snapshot, target)
+            if snapshot != target:
+                os.replace(snapshot, target)
             relocated = file_identity(target)
-            if relocated[:4] != identity[:4]:
+            if (relocated != identity if snapshot == target else relocated[:4] != identity[:4]):
                 raise ArtifactError(f"Host staging source snapshot changed while publishing: {target}.")
             remember_snapshot_digest(target, source["sha256"], relocated)
             sections.append(record_section(
@@ -119,49 +183,136 @@ def _validate_descriptor(descriptor):
     if not _integers([source.get("nbytes") for source in sources], len(sources), minimum=1):
         raise ArtifactError("Host staging source sizes must be positive integers.")
     used_sources = set()
-    for index, table in enumerate(_object_list(descriptor.get("tables"), "tables")):
+    tables = descriptor.get("tables")
+    embedding = descriptor.get("token_embedding")
+    if tables or embedding is None or not isinstance(tables, (tuple, list)):
+        tables = _object_list(tables, "tables")
+    if embedding is not None:
+        used_sources.add(_validate_token_embedding(embedding, sources, vocab, len(tables)))
+    for index, table in enumerate(tables):
         if any(type(table.get(key)) is not int or table[key] != value
                for key, value in _table_indices(index).items()):
             raise ArtifactError("Invalid host staging entry indices.")
         row_bytes, dtype, shape = (table.get(key) for key in ("row_bytes", "host_dtype", "host_shape"))
+        source_dtype = table.get("source_dtype", dtype)
+        fp8 = source_dtype == "float8_e4m3fn"
+        encoding = table.get("encoding")
+        q8_0 = encoding == "q8_0"
         if (type(row_bytes) is not int or row_bytes <= 0 or not _integers(shape, 2, minimum=1)
                 or not isinstance(dtype, str) or dtype not in _HOST_DTYPES
-                or prod(shape) * _HOST_DTYPES[dtype].itemsize != heads * row_bytes
+                or (fp8 and (dtype == "uint8" or tuple(shape) != (1, heads * row_bytes)))
+                or encoding not in (None, "q8_0")
+                or (q8_0 and (source_dtype != "q8_0" or dtype == "uint8" or type(table.get("block_size")) is not int
+                              or table["block_size"] != 32 or row_bytes % 34
+                              or tuple(shape) != (1, heads * (row_bytes // 34) * 32)))
+                or (not fp8 and not q8_0 and (source_dtype != dtype or dtype == "float32"
+                                 or prod(shape) * _HOST_DTYPES[dtype].itemsize != heads * row_bytes))
                 or (dtype == "uint8" and tuple(shape) != (heads, row_bytes))
-                or (dtype == "bfloat16" and (shape[0] != 1 or row_bytes % 2))):
+                or (dtype != "uint8" and shape[0] != 1)
+                or (not fp8 and dtype == "bfloat16" and row_bytes % 2)):
             raise ArtifactError("Invalid host staging row storage.")
         multipliers, sizes, offsets = (table.get(key) for key in ("multipliers", "sizes", "offsets"))
         if (not _integers(multipliers, ngram) or not _integers(sizes, heads, minimum=1)
                 or not _integers(offsets, heads, minimum=0)):
             raise ArtifactError("Invalid host staging n-gram lookup parameters.")
-        previous_end = 0
-        for shard in _object_list(table.get("shards"), "table shards"):
-            source, offset, nbytes, row_end = (shard.get(key) for key in ("source", "offset", "nbytes", "row_end"))
-            if (not _integers((source, offset, nbytes, row_end), 4, minimum=0)
-                    or source >= len(sources) or row_end <= previous_end
-                    or nbytes != (row_end - previous_end) * row_bytes
-                    or offset + nbytes > sources[source]["nbytes"]):
-                raise ArtifactError("Invalid host staging shard byte range.")
-            used_sources.add(source)
-            previous_end = row_end
-        if any(size + offset > previous_end for size, offset in zip(sizes, offsets, strict=True)):
-            raise ArtifactError("Host staging lookup exceeds its sharded table.")
+        _validate_table_shards(table, sources, used_sources, row_bytes, fp8, q8_0, sizes, offsets)
     if used_sources != set(range(len(sources))):
         raise ArtifactError("Host staging contains an unused source.")
+
+
+def _validate_token_embedding(embedding, sources, vocab, table_count):
+    if not isinstance(embedding, Mapping):
+        raise ArtifactError("Host token embedding must be an object.")
+    source, offset, nbytes, parameter = (embedding.get(key) for key in
+                                        ("source", "offset", "nbytes", "rows_parameter_index"))
+    shape = embedding.get("host_shape")
+    padding = embedding.get("padding_idx")
+    encoding = embedding.get("encoding")
+    q8_0 = encoding == "q8_0"
+    width = shape[1] if _integers(shape, 2, minimum=1) else 0
+    row_bytes = embedding.get("row_bytes") if q8_0 else width * DType.BFLOAT16.itemsize
+    if (not _integers((source, offset, nbytes, parameter), 4, minimum=0)
+            or source >= len(sources) or not _integers(shape, 2, minimum=1) or shape[0] != 1
+            or encoding not in (None, "q8_0")
+            or (q8_0 and (type(row_bytes) is not int or width % 32 or row_bytes != width // 32 * 34
+                          or type(embedding.get("block_size")) is not int
+                          or embedding["block_size"] != 32 or offset != 0 or nbytes != sources[source]["nbytes"]))
+            or nbytes != vocab * row_bytes
+            or offset + nbytes > sources[source]["nbytes"] or parameter != 4 + 2 * table_count
+            or (padding is not None and (type(padding) is not int or not 0 <= padding < vocab))):
+        raise ArtifactError("Invalid host token embedding range or entry index.")
+    return source
+
+
+def _validate_table_shards(table, sources, used_sources, row_bytes, fp8, q8_0, sizes, offsets):
+    previous_end = 0
+    for shard in _object_list(table.get("shards"), "table shards"):
+        source, offset, nbytes, row_end = (shard.get(key) for key in ("source", "offset", "nbytes", "row_end"))
+        if (not _integers((source, offset, nbytes, row_end), 4, minimum=0)
+                or source >= len(sources) or row_end <= previous_end
+                or nbytes != (row_end - previous_end) * row_bytes
+                or (q8_0 and (offset != 0 or nbytes != sources[source]["nbytes"]))
+                or offset + nbytes > sources[source]["nbytes"]):
+            raise ArtifactError("Invalid host staging shard byte range.")
+        used_sources.add(source)
+        scale = shard.get("weight_scale")
+        if fp8:
+            if not isinstance(scale, Mapping) or type(scale.get("per_row")) is not bool:
+                raise ArtifactError("FP8 host staging requires a scalar or per-row FP32 weight scale.")
+            source, offset, nbytes = (scale.get(key) for key in ("source", "offset", "nbytes"))
+            count = row_end - previous_end if scale["per_row"] else 1
+            if (not _integers((source, offset, nbytes), 3, minimum=0) or source >= len(sources)
+                    or nbytes != 4 * count or offset + nbytes > sources[source]["nbytes"]):
+                raise ArtifactError("Invalid FP8 host staging weight scale byte range.")
+            used_sources.add(source)
+        elif scale is not None:
+            raise ArtifactError("Host staging weight scales require FP8 rows.")
+        previous_end = row_end
+    if any(size + offset > previous_end for size, offset in zip(sizes, offsets, strict=True)):
+        raise ArtifactError("Host staging lookup exceeds its sharded table.")
+
 
 
 def verify_host_staging_abi(module, descriptor):
     tables = descriptor["tables"]
     entry = module.function_map[module.entry]
-    if len(entry.parameters) != 4 + 2 * len(tables) or len(entry.outputs) != 5 + len(tables):
+    bank = module.metadata.get("expert_bank")
+    if bank is not None:
+        from flagmega.ir.bufferization.memory_pool import ExpertBank
+
+        internal = ExpertBank.from_data(bank).roots.keys() - {"stage_base"}
+        parameters = tuple(value for value in entry.parameters if value not in internal)
+    else:
+        parameters = entry.parameters
+    embedding = descriptor.get("token_embedding")
+    metadata = module.metadata.get("host_token_embedding")
+    if (embedding is None) != (metadata is None):
+        raise ArtifactError("Host token embedding descriptor does not match the entry ABI.")
+    if module.metadata.get("host_table_storage") == "q8_0" and (
+            embedding is None or embedding.get("encoding") != "q8_0"
+            or any(table.get("encoding") != "q8_0" for table in tables)
+    ):
+        raise ArtifactError("Q8_0 host table staging requires Q8_0 storage descriptors.")
+    if len(parameters) != 4 + 2 * len(tables) + (embedding is not None) or len(entry.outputs) != 5 + len(tables):
         raise ArtifactError("Host staging table count does not match the entry ABI.")
     logits = logical_type(module.node_map[entry.outputs[0]].type)
     expected_shape = (1, descriptor["vocab_size"])
     if (not isinstance(logits, TensorType)
             or tuple(dim.fixed_value if dim.is_fixed else None for dim in logits.shape) != expected_shape):
         raise ArtifactError("Host staging vocabulary does not match the entry logits shape.")
+    if embedding is not None:
+        parameter = parameters[embedding["rows_parameter_index"]]
+        row = logical_type(module.node_map[parameter].type)
+        shape = tuple(dim.value for dim in row.shape) if isinstance(row, TensorType) else ()
+        if (parameter != "token_embedding_row" or not isinstance(row, TensorType) or row.dtype not in
+                ((DType.BFLOAT16, DType.FLOAT32) if embedding.get("encoding") == "q8_0" else (DType.BFLOAT16,))
+                or row.dtype.value != embedding.get("host_dtype", "bfloat16")
+                or shape != tuple(embedding["host_shape"])
+                or metadata.get("width") != embedding["host_shape"][1]
+                or metadata.get("padding_idx") != embedding["padding_idx"]):
+            raise ArtifactError("Host token embedding row does not match the entry ABI.")
     for table in tables:
-        rows, history = (logical_type(module.node_map[entry.parameters[table[key]]].type)
+        rows, history = (logical_type(module.node_map[parameters[table[key]]].type)
                          for key in _INDEX_FIELDS[:2])
         next_history = logical_type(module.node_map[entry.outputs[table[_INDEX_FIELDS[2]]]].type)
         if (not isinstance(rows, TensorType) or rows.dtype != _HOST_DTYPES[table["host_dtype"]]
@@ -173,6 +324,8 @@ def verify_host_staging_abi(module, descriptor):
 def verify_host_staging_payload(artifact, sources):
     for source in sources:
         path = resolve_artifact_path(artifact, source["path"])
+        if path.stat().st_size != source["nbytes"]:
+            raise ArtifactError(f"Host staging source size mismatch: {source['path']}.")
         if verified_source_digest(path, source["sha256"], hash_file) != source["sha256"]:
             raise ArtifactError(f"Host staging source hash mismatch: {source['path']}.")
 

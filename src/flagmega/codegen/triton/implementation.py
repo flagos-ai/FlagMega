@@ -36,7 +36,7 @@ from flagmega.abi.platforms.ascend.geometry import (
     ascend_wide_proj_geometry as ascend_wide_proj_geometry,
 )
 from flagmega.errors import CodegenError
-from flagmega.ir import VectorType, logical_type
+from flagmega.ir import DType, VectorType, logical_type
 from flagmega.ir.tir.kernels.microkernel_selection import TIRMicroKernelSelection
 from flagmega.ir.tir.memory.shared_workspace_descriptor import TIRSharedWorkspaceDescriptor
 from flagmega.ir.tir.pipeline.transfer_pipeline_contract import TIRTransferPipelineContract
@@ -391,8 +391,52 @@ def _plan_fp32_router_logits(self, request):
     result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
     if not isinstance(result, TensorType) or result.rank != 2 or not result.shape[1].is_fixed:
         return None
-    geometry = result.shape[1].fixed_value, params["num_warps"]
+    experts = result.shape[1].fixed_value
+    weights = logical_type(request.input_types[1])
+    rows_per_cta = (
+        4 if weights.dtype == DType.BFLOAT16 and experts % 4 == 0
+        and weights.shape[-1].fixed_value % 256 == 0 and params["tile_k"] == 256 else 1
+    )
+    geometry = experts // rows_per_cta, params["num_warps"]
     kind = "router_logits"
+    return geometry, kind
+
+
+def _plan_weight_only_gemv(self, request):
+    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+
+    params = request.params
+    result_type = request.result_type
+    input_types = request.input_types
+    semantic_attrs = request.semantic_attrs
+
+    from flagmega.codegen.triton.programs.kernel_programs import (
+        int8_gemv_task_geometry,
+        nvfp4_gemv_task_geometry,
+    )
+
+    result = local_tensor_type(result_type) if isinstance(result_type, DistributedType) else result_type
+    if (not isinstance(result, TensorType) or result.rank != 2
+            or any(not dim.is_fixed for dim in result.shape)):
+        return None
+    rows, width = (dim.fixed_value for dim in result.shape)
+    width *= prod(semantic_attrs.get("output_lanes", ()))
+    value = input_types[0]
+    value = local_tensor_type(value) if isinstance(value, DistributedType) else value
+    if not isinstance(value, TensorType) or value.rank != 2 or not value.shape[-1].is_fixed:
+        return None
+    owners = (result_type.placement.physical_level_size("b")
+              if isinstance(result_type, DistributedType) else 1)
+    if params.get("nvfp4_gemv"):
+        geometry = nvfp4_gemv_task_geometry(rows, width, value.shape[-1].fixed_value)
+        kind = "nvfp4_gemv"
+    else:
+        geometry = int8_gemv_task_geometry(
+            rows, width, value.shape[-1].fixed_value, owners,
+            shape_tuning=params.get("int8_shape_tuning", False),
+            reuse_rows=params.get("int8_reuse_rows", False),
+        )
+        kind = "int8_gemv" if width < 32768 else "gemv"
     return geometry, kind
 
 
@@ -661,6 +705,11 @@ _TASK_LAUNCH_PLANNERS = {
     "dsa_split_kv": (
         lambda self, request: self.family == "dsa_paged_attention" and self.variant == "gqa_split_kv",
         _plan_dsa_split_kv,
+    ),
+    "weight_only_gemv": (
+        lambda self, request: self.family == "block_fp8"
+        and (request.params.get("int8_chunk_k") or request.params.get("nvfp4_gemv")),
+        _plan_weight_only_gemv,
     ),
     "fp32_router_logits": (
         lambda self, request: self.family == "fp32_router_logits",

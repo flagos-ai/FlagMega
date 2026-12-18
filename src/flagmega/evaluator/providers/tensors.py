@@ -45,7 +45,9 @@ def evaluate_broadcast_to(cls, node, arguments, context):
     source = tensor_of(context.types[cls.value.read(node.inputs)])
     shape = tuple(dim.fixed_value if dim.is_fixed else dim.evaluate(context.dimension_bindings)
                   for dim in tensor.shape)
-    return value.reshape(_input_physical_shape(value.shape, source, tensor)).expand((*shape, *lanes)).contiguous()
+    dtype = tensor.dtype.elem_type if lanes else tensor.dtype
+    return (value.to(context.torch_dtype(dtype))
+            .reshape(_input_physical_shape(value.shape, source, tensor)).expand((*shape, *lanes)).contiguous())
 
 
 def evaluate_cast(cls, node, arguments, context):

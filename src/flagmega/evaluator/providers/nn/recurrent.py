@@ -450,8 +450,11 @@ def gated_delta_net_recurrent_core(
                                      output_dtype=torch.float32)
             return native_linear(projection_input, weight, encoding, output_dtype=projection_input.dtype)
         return torch.matmul(projection_input, weight.to(projection_input.dtype).transpose(0, 1))
-    b_projection = project(b_weight, attrs.get("b_weight_encoding"))
-    a_projection = project(a_weight, attrs.get("a_weight_encoding"))
+    if attrs.get("preprojected_gates"):
+        b_projection, a_projection = b_weight, a_weight
+    else:
+        b_projection = project(b_weight, attrs.get("b_weight_encoding"))
+        a_projection = project(a_weight, attrs.get("a_weight_encoding"))
     outputs = []
     for token in range(qkv.shape[0]):
         current = qkv[token]

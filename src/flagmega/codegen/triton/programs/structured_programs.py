@@ -173,8 +173,10 @@ class _StructuredPrograms:
                 for call in descriptor["render_calls"]
                 if call["variant"] in (*VARIANTS, "sm120_two_pass")
                 or call["family"] in {"gqa_decode_attn", "gdn_fused_q8", "rms_qkv_proj", "rope_kv_cache_gqa_decode"}
+                or "routed_grid" in call
                 or native_norm_entry(call)
             }
+
             independent_entries = {
                 p['calls'][0]: p['symbol'] for p in local
                 if p.get('execution_mesh', {}).get('kind') == 'dynamic'

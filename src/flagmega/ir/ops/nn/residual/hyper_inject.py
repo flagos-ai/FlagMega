@@ -4,21 +4,39 @@
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType
-from flagmega.ir.ops.core import OpCost, OpDefinition, input_parameter, op_definition, tensor_nbytes
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.types import DType, VectorType
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 
 @op_definition("nn.hyper_inject", namespace="nn", functional_name="hyper_inject", display_name="NN.HyperInject")
+
+
 class HyperInject(OpDefinition):
     """Add value[t, h] * injection[t, q] to streams[t, q * H + h]."""
 
     streams = input_parameter(is_tensor() & has_rank(2))
     value = input_parameter(is_tensor() & has_rank(2))
     injection = input_parameter(is_tensor() & has_rank(2))
+    round_output_bf16 = attribute_parameter(default=False)
     const_evaluable = True
     numpy_materializable = True
+
+    @classmethod
+    def normalize_attrs(cls, attributes):
+        attrs = super().normalize_attrs(attributes)
+        rounded = attrs["round_output_bf16"]
+        if type(rounded) is not bool:
+            raise IRSchemaError("HyperInject round_output_bf16 must be boolean.")
+        return {"round_output_bf16": True} if rounded else {}
 
     @classmethod
     def infer_type(cls, inputs, attrs):
@@ -43,6 +61,8 @@ class HyperInject(OpDefinition):
         ):
             raise IRSchemaError("HyperInject requires replicated value and gate operands with complete streams.")
         return stream_type
+
+
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):

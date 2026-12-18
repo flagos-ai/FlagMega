@@ -147,8 +147,11 @@ def _done_action(state: Mapping[str, Any], work_dir: Path | None = None) -> str:
         if root is None and isinstance(report_rec, Mapping) and report_rec.get("sha256") and report_rec.get("path"):
             root = Path(str(report_rec["path"])).parent
         if (
-            (root is not None and ((root / 'artifacts').is_dir() or (state.get('artifacts') or {}).get('published')))
-            and (artifacts_mod.verify_published(root / 'artifacts', expected_best_sha256=best_digest))
+            root is not None
+            and ((root / "artifacts").is_dir() or (state.get("artifacts") or {}).get("published"))
+            and artifacts_mod.verify_published(
+                root / "artifacts", expected_best_sha256=best_digest, allow_superseded=True,
+            )
         ):
             return "publish lightweight reviewable artifacts for the best build: `flagmega opt artifact publish`"
 

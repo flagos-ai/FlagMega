@@ -93,6 +93,8 @@ class MatMulCandidateProvider(DistributedCandidateProviderBase):
             weight_n_axis = 0 if transpose_b else 1
             weight_k_axis = 1 if transpose_b else 0
         values = [_replicated(context, 0)]
+        if node.attrs.get("paired_swiglu") or node.attrs.get("int8_plane_screen"):
+            return tuple(_cost_candidate(context, candidate, preserve_unit_heuristic=True) for candidate in values)
 
         if node.op == "math.vectorized_matmul":
             m = value.shape[1 if transpose_a else 0]

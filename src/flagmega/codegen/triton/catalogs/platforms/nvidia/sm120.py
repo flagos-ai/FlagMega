@@ -35,8 +35,25 @@ def sm120_catalog(base, capability):
         for value in (*base.implementations, *implementations(), SM120_IMPLEMENTATION, GDN_HEAD_CTA))
     bounded = tuple(
         replace(value, parameters={**value.parameters, "elements_per_program": 1024})
-        if value.id == "tir.embedding.decode" else value for value in bounded
+        if value.id == "tir.embedding.decode" else
+        replace(value, parameters={**value.parameters, "shared_memory_bytes": capability.max_shared_memory_bytes})
+        if value.family == "dsa_paged_attention" and value.variant == "gqa_split_kv" else value
+        for value in bounded
     )
+    int8_projection = TritonImplementation(
+        "tir.block_fp8.sm120_int8", "block_fp8", "simt",
+        {"tile_n": 16, "int8_chunk_k": 512, "int8_shape_tuning": True, "hc_epilogue_fusion": True},
+        {"weight_storage": "int8"}, facts={"required_codegen_backend": "triton"},
+    )
+    int8_reuse = replace(
+        int8_projection, id="tir.block_fp8.sm120_int8_reuse",
+        parameters={**int8_projection.parameters, "int8_reuse_rows": True},
+    )
+    nvfp4_projection = TritonImplementation(
+        "tir.block_fp8.sm120_nvfp4", "block_fp8", "simt", {"tile_n": 4, "nvfp4_gemv": True},
+        {"weight_storage": "nvfp4"}, facts={"required_codegen_backend": "triton"},
+    )
+    bounded += (int8_projection, int8_reuse, nvfp4_projection)
     flash_attention = TritonImplementation(
         "tir.sequence_attention.sm120_flash", "sequence_attention", "sm120_flash",
         {"num_warps": 4, "block_m": 64, "num_stages": 1,

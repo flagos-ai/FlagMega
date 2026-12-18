@@ -255,14 +255,24 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             self._step_graph_compatible = (
                 self._triton_hal_method("supports_triton_step_graph")(self._device)
                 and self._program_dag is None and not self._needs_device_dptr and len(prepared) > 1
-                and getattr(self, "_expert_bank", None) is None
-                and all(not kernel.contract.requires_grid_wide_sync
-                        and not getattr(kernel.compiled_kernel.metadata, "launch_cooperative_grid", False)
-                        and kernel._global_scratch is None for kernel in prepared)
+                and all(self._step_graph_kernel_compatible(kernel) for kernel in prepared)
             )
 
         self.prepare_count += 1
         self._mark_prepared()
+
+    def _step_graph_kernel_compatible(self, kernel):
+        metadata = kernel.compiled_kernel.metadata
+        cooperative = getattr(metadata, "launch_cooperative_grid", False)
+        if getattr(metadata, "profile_scratch_size", 0):
+            return False
+        if getattr(self, "_expert_bank", None) is not None:
+            # Eager launches and replays share the bank stream, keeping the
+            # prepared TLE barrier scratch private and ordered across invocations.
+            return (kernel.contract.requires_grid_wide_sync == cooperative
+                    and getattr(metadata, "num_ctas", 1) == 1)
+        return not kernel.contract.requires_grid_wide_sync and not cooperative and kernel._global_scratch is None
+
 
     def _launch_prepared(self, external_arguments, *, stream=None, dynamic_descriptors=()):
         # Launched in order on the caller's stream (or the current stream,
@@ -276,6 +286,18 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         # (see ITERATION.md Trial 31's hardware-measured validation).
         if self._program_dag is not None:
             self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream)
+            return
+        if self._bank_gather_schedule:
+            caller = self._bank_stream
+            gather = self._bank_gather_stream
+            for prepared, (stream_index, fork, join) in zip(self._prepared, self._bank_gather_schedule, strict=True):
+                if fork:
+                    gather.wait_stream(caller)
+                if join:
+                    caller.wait_stream(gather)
+                prepared.launch(
+                    *external_arguments, *dynamic_descriptors,
+                    stream=(gather if stream_index == 1 else caller).cuda_stream)
             return
         for prepared in self._prepared:
             prepared.launch(
@@ -301,4 +323,3 @@ def create_triton_tir_runtime(artifact, manifest, ir_module, kernel, *, hal=None
     if hal is None and package_descriptor is None:
         return adapter(artifact, manifest, ir_module, kernel)
     return adapter(artifact, manifest, ir_module, kernel, hal=hal, package_descriptor=package_descriptor)
-

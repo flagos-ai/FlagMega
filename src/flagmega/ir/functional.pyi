@@ -487,6 +487,8 @@ class _math:
         activation_quantization: Any = ...,
         weight_dequant_dtype: Any = ...,
         native_compute_profile: Any = ...,
+        paired_swiglu: Any = ...,
+        int8_plane_screen: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1018,6 +1020,7 @@ class _nn:
         a_weight_encoding: Any = ...,
         value_head_order: Any = ...,
         packed_projection_q8_1: Any = ...,
+        preprojected_gates: Any = ...,
         phase_plan: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
@@ -1071,6 +1074,7 @@ class _nn:
         inject_pre_scale: Any = ...,
         inject_post_scale: Any = ...,
         gate_reduction: Any = ...,
+        round_output_bf16: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1175,6 +1179,7 @@ class _nn:
         value: Node,
         injection: Node,
         *,
+        round_output_bf16: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1538,6 +1543,27 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def pack_int8_weight(
+        weight: Node,
+        *,
+        block_k: Any,
+        scale_dtype: Any = ...,
+        bit_planes: Any = ...,
+        rounding: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def pack_nvfp4_weight(
+        weight: Node,
+        *,
+        scale_policy: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def pack_q6_k_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
     def packed_dense_matmul_glu(
         value: Node,
         gate_weight: Node,
@@ -1883,6 +1909,8 @@ class _nn:
         weight_bias: Any = ...,
         compute_profile: Any = ...,
         output_dtype: Any = ...,
+        norm_dtype: Any = ...,
+        input_round_dtype: Any = ...,
         rope_input_dtype: Any = ...,
         value_window: Any = ...,
         output_lanes: Any = ...,
@@ -2053,6 +2081,35 @@ class _nn:
     ) -> Node: ...
     @staticmethod
     def routed_experts_hidden_q8(hidden: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def routed_experts_nvfp4_down(
+        resident_base: Node,
+        stage_base: Node,
+        layer_desc: Node,
+        expert_offsets: Node,
+        ids: Node,
+        gate_up: Node,
+        *,
+        layer_id: Any,
+        hidden_dim: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def routed_experts_nvfp4_gate_up(
+        resident_base: Node,
+        stage_base: Node,
+        layer_desc: Node,
+        expert_offsets: Node,
+        ids: Node,
+        hidden: Node,
+        *,
+        layer_id: Any,
+        intermediate_dim: Any,
+        preactivated: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
     @staticmethod
     def routed_experts_swiglu_q8(gate_up: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -2311,6 +2368,7 @@ class _tensors:
         *,
         shape: Any,
         output_lanes: Any = ...,
+        output_dtype: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

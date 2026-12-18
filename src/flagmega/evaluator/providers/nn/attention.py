@@ -68,6 +68,8 @@ def evaluate_rms_norm_ro_pe(cls, node, arguments, context):
     )
     attrs = node.attrs
     value = head_window_view(value, node.attrs.get("value_window"))
+    if "input_round_dtype" in attrs:
+        value = value.to(getattr(context.torch, attrs["input_round_dtype"]))
     squares = value.float().square()
     if attrs.get("compute_profile") == "ggml_f32_v1":
         variance = squares.double().mean(-1, keepdim=True).float()
@@ -82,7 +84,10 @@ def evaluate_rms_norm_ro_pe(cls, node, arguments, context):
         norm = norm + bias[0].float()
     result_type = tensor_of(node.type)
     dtype = getattr(context.torch, scalar_dtype(result_type.dtype).value)
-    rope_dtype = getattr(context.torch, attrs.get("rope_input_dtype") or scalar_dtype(result_type.dtype).value)
+    rope_dtype = getattr(
+        context.torch,
+        attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or scalar_dtype(result_type.dtype).value,
+    )
     result = RoPE.apply_rotary(norm.to(rope_dtype), cos, sin, attrs.get("rotary_dim"), context.torch).to(dtype)
     return repack_default_vector(result, result_type)
 

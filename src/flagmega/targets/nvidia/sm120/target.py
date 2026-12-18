@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """SM120 profile for RTX 5060 Ti native quantized kernels."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import ClassVar
 
 from flagmega.abi.formats.iq4_xs_q8_1.contract import FUSED_NORM_OPS as FUSED_OPS
@@ -85,6 +85,10 @@ class NvidiaSm120Target(PyFttTarget):
             if selection is not None:
                 policies = {**policies, "tir_selection_policy": selection}
         self.ordinary_decode = ordinary if ordinary_decode is None else ordinary_decode
+        self.fp32_residual_fusions = (
+            self.ordinary_decode and module_profile is not None
+            and module_profile.metadata_flags.get("fp32_residual_fusions") is True
+        )
         self.enable_iq4_q8_preparation = preparation if enable_iq4_q8_preparation is None else enable_iq4_q8_preparation
         super().__init__(
             machine,
@@ -130,6 +134,36 @@ class NvidiaSm120Target(PyFttTarget):
         super().register_post_decompose_passes(registry)
         if self.enable_iq4_q8_preparation:
             registry.add("InsertIQ4Q8Preparation", "insert-iq4-q8-preparation")
+
+        if self.fp32_residual_fusions:
+            registry.add("FormHyperInject", "form-hyper-inject")
+            registry.add("FormDsaAttention", "form-dsa-attention")
+            registry.add("FormHcPre", "form-hc-pre")
+            registry.add("FuseSharedExpertAndInject", "fuse-shared-expert-and-inject")
+
+    def form_dsa_attention(self, module):
+        from flagmega.passes.graph.attention.form_dsa_attention import form_dsa_attention_blocks
+
+        return form_dsa_attention_blocks(module) if self.fp32_residual_fusions else module
+
+    def lower_to_tir(self, module):
+        if module.metadata.get("sm120_bf16_residual_rounding"):
+            from flagmega.ir import verify_module
+
+            module = verify_module(replace(module, nodes=tuple(
+                replace(node, attrs={**node.attrs, "round_output_bf16": True})
+                if node.op in ("nn.hyper_inject", "nn.gated_residual_inject") else node
+                for node in module.nodes)))
+        if module.metadata.get("sm120_nvfp4_overlap_gather"):
+            from flagmega.passes.graph.moe.plan_expert_gather import schedule_expert_gather
+
+            module = schedule_expert_gather(module)
+        return super().lower_to_tir(module)
+
+    def fuse_shared_expert_and_inject(self, module):
+        from flagmega.passes.graph.residual.fuse_shared_expert_and_inject import fuse_shared_expert_and_inject
+
+        return fuse_shared_expert_and_inject(module) if self.fp32_residual_fusions else module
 
     def register_pre_vectorize_passes(self, registry) -> None:
         super().register_pre_vectorize_passes(registry)

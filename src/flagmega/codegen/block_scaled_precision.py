@@ -7,6 +7,10 @@ from flagmega.ir.ops.compute_profile import compute_profile_supports_target
 
 
 def block_scaled_precision_supports_target(attrs, platform, architecture):
+    if attrs.get("weight_encoding") == "NVFP4":
+        return platform == "nvidia" and architecture == "sm120"
+    if attrs.get("weight_encoding") == "NVFP4":
+        return platform == "nvidia" and architecture == "sm120"
     if not compute_profile_supports_target(attrs, platform, architecture):
         return False
     if attrs.get("activation_quantization") == Q8_1_RNE:

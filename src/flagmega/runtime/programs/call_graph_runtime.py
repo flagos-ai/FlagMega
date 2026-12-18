@@ -62,12 +62,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         if self._expert_bank is not None:
             from flagmega.abi.package.package_plan import plain_package_value
             from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
+            from flagmega.abi.programs.contracts import KERNEL_PROGRAM_STRUCTURED_SCHEMA
 
             expected = describe_function_runtime_binding(ir_module)
+            bank_schemas = {"flagmega.kernel-programs/v4-functions", "flagmega.kernel-programs/v7-mesh-dag"}
+            if self._expert_bank.nvfp4 is not None:
+                bank_schemas = {KERNEL_PROGRAM_STRUCTURED_SCHEMA}
             if (plain_package_value(expected) != plain_package_value(binding)
-                    or self.codegen.get("kernel_program_schema") not in {
-                        "flagmega.kernel-programs/v4-functions", "flagmega.kernel-programs/v7-mesh-dag"
-                    }
+                    or self.codegen.get("kernel_program_schema") not in bank_schemas
                     or self.codegen.get("distributed_device_dptr")
                     or self.codegen.get("device_window_storage") is not None):
                 raise ArtifactError("Expert bank requires its verified single-device function program ABI.")
@@ -96,6 +98,8 @@ class BaseCallGraphRuntime(RuntimeModule):
         # tuple once its entries have been admitted.
         self._prepared: tuple | None = None
         self._program_dag = None
+        self._bank_gather_stream = None
+        self._bank_gather_schedule = ()
         self._step_graphs = OrderedDict()
         self._seen_step_graph_keys = OrderedDict()
         self._step_graph_stream = None
@@ -235,7 +239,10 @@ class BaseCallGraphRuntime(RuntimeModule):
                 raise RuntimeContractError("Expert bank load requires a fresh runtime context.")
             specs = self._kernel_launch_specs()
             self._bank_launch_specs = specs
-            self._bank_external_writes = frozenset(index for spec in specs for index in spec["external_writes"])
+            self._bank_external_writes = (
+                frozenset(index for spec in specs for index in spec["external_writes"])
+                if self._expert_bank.nvfp4 is None else self._structured_bank_external_writes()
+            )
             try:
                 return self._load(device, shared_rdata=shared_rdata)
             except BaseException:
@@ -244,6 +251,22 @@ class BaseCallGraphRuntime(RuntimeModule):
 
     def load_with_shared_rdata(self, device, shared_rdata):
         return self.load(device, shared_rdata=shared_rdata)
+
+    def _structured_bank_external_writes(self):
+        from flagmega.ir.bufferization.access_analysis import _node_accesses
+        from flagmega.ir.bufferization.call_accesses import CallAccessResolver
+        from flagmega.ir.core.graph_walk import function_nodes
+
+        module, plan = self.ir_module, self.buffer_plan
+        entry = module.function_map[module.entry]
+        bindings = dict(plan.function_map[entry.name].values)
+        resolver = CallAccessResolver(module, plan, _node_accesses)
+        written = {access.physical_id for node in function_nodes(module, entry)
+                   if node.op in {"tir.call", "tir.kernel", "builtin.call", "control.for"}
+                   for access in resolver.accesses(entry.name, node, bindings) if access.mode != "read"}
+        return frozenset(index for index, binding in enumerate(self.external_arguments)
+                         if str(plan.buffer_map[binding["buffer"]].physical_id) in written)
+
 
     def _load(self, device, *, shared_rdata, workspace=None):
         torch = _torch()
@@ -332,8 +355,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         if getattr(self, "_expert_bank", None) is not None:
             from flagmega.runtime.memory.source_rdata import load_expert_bank
 
+            dynamic_cache = any(spec.get("expert_cache_phase") == "plan"
+                                for spec in self.codegen.get("kernels", ()))
             values, self._bank_mapping = load_expert_bank(
-                self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device)
+                self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
+                dynamic_cache=dynamic_cache,
+                extra_resident_experts=self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
+                dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
+                victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"))
             pools.update({pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
                           if pool.get("expert_bank") is not None})
         self._pool_values = pools
@@ -529,6 +558,13 @@ class BaseCallGraphRuntime(RuntimeModule):
             with torch.cuda.device(self._device):
                 stream = torch.cuda.Stream(device=self._device)
                 self._prepare_backend(external_arguments)
+                schedule = tuple(
+                    (spec.get("stream_index", 0), spec.get("fork_gather", False), spec.get("join_gather", False))
+                    for spec in self.codegen["kernels"]
+                )
+                if any(fork for _, fork, _ in schedule):
+                    self._bank_gather_stream = torch.cuda.Stream(device=self._device)
+                    self._bank_gather_schedule = schedule
             self._bank_stream = stream
 
     def _launch_external_eager(self, external_arguments: tuple[object, ...], *, stream=None) -> None:
@@ -550,20 +586,76 @@ class BaseCallGraphRuntime(RuntimeModule):
         with self._bank_lock:
             self._require_prepared()
             self._validate_external_arguments(external_arguments)
-            torch = _torch()
             with self._bank_submission(stream):
-                # Keep rebound caller buffers live through work on the bank stream.
-                for value in external_arguments:
-                    if isinstance(value, torch.Tensor):
-                        value.record_stream(self._bank_stream)
-                self._enqueue_external(external_arguments, stream=self._bank_stream.cuda_stream)
+                if capture_graph and self._step_graph_compatible and self._replay_bank_step_graph(external_arguments):
+                    return
+                self._enqueue_bank_eager(external_arguments)
+
+    def _enqueue_bank_eager(self, arguments):
+        torch = _torch()
+        # Keep rebound caller buffers live through work on the bank stream.
+        for value in arguments:
+            if isinstance(value, torch.Tensor):
+                value.record_stream(self._bank_stream)
+        self._enqueue_external(arguments, stream=self._bank_stream.cuda_stream)
+
+
+    @staticmethod
+    def _step_graph_key(torch, stream, arguments):
+        return (stream.cuda_stream, tuple(
+            (value.data_ptr(), value.dtype, tuple(value.shape), tuple(value.stride()))
+            if isinstance(value, torch.Tensor) else (type(value), repr(value))
+            for value in arguments
+        ))
+
+
+    def _step_graph_enabled(self):
+        return os.environ.get("FLAGMEGA_DISABLE_CUDA_GRAPH") != "1" and self._can_capture_backend()
+
+    def _replay_bank_step_graph(self, arguments) -> bool:
+        if not self._step_graph_enabled():
+            return False
+        torch = _torch()
+        stream = self._bank_stream
+        key = self._step_graph_key(torch, stream, arguments)
+        cached = self._step_graphs.get(key)
+        if cached is None:
+            if key not in self._seen_step_graph_keys:
+                self._enqueue_bank_eager(arguments)
+                self._seen_step_graph_keys[key] = None
+                if len(self._seen_step_graph_keys) > 8:
+                    self._seen_step_graph_keys.popitem(last=False)
+                return True
+            descriptors = self._materialize_dynamic_tensor_descriptors(arguments)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream):
+                self._enqueue_external(arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors)
+            self._step_graphs[key] = _CapturedCallGraph(graph, (*arguments, *descriptors), stream)
+            del self._seen_step_graph_keys[key]
+        else:
+            graph = cached.graph
+        self._replay_cached_bank_graph(key, graph)
+        return True
+
+
+    def _replay_cached_bank_graph(self, key, graph):
+        self._step_graphs.move_to_end(key)
+        if len(self._step_graphs) > 8:
+            self._bank_stream.synchronize()
+            self._step_graphs.popitem(last=False)
+        graph.replay()
+
 
     def _clear_step_graphs(self):
         if not hasattr(self, "_step_graph_lock"):
             return
-        with self._step_graph_lock:
+        bank_lock = getattr(self, "_bank_lock", None)
+        with bank_lock if bank_lock is not None else self._step_graph_lock:
             if self._step_graphs:
-                _torch().cuda.synchronize(self._device)
+                if bank_lock is not None:
+                    self._bank_stream.synchronize()
+                else:
+                    _torch().cuda.synchronize(self._device)
                 self._step_graphs.clear()
             self._seen_step_graph_keys.clear()
             self._step_graph_last_stream = None
@@ -649,7 +741,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._launch_prepared(external_arguments, stream=stream, dynamic_descriptors=dynamic_descriptors)
 
     @contextmanager
-    def _bank_submission(self, stream):
+    def _bank_submission(self, stream, *, skip_idle_wait=False):
         torch = _torch()
         if stream is None:
             stream = torch.cuda.current_stream(self._device)
@@ -661,7 +753,7 @@ class BaseCallGraphRuntime(RuntimeModule):
             if torch.cuda.is_current_stream_capturing():
                 raise RuntimeContractError("Use capture_expert_bank for capture of mapped expert roots.")
             join = stream.cuda_stream != self._bank_stream.cuda_stream
-            if join:
+            if join and (not skip_idle_wait or not stream.query()):
                 self._bank_stream.wait_stream(stream)
             try:
                 with torch.cuda.stream(self._bank_stream):
@@ -834,6 +926,8 @@ class BaseCallGraphRuntime(RuntimeModule):
                         self._bank_mapping.close()
                 self._bank_mapping = None
             self._bank_stream = None
+            self._bank_gather_stream = None
+            self._bank_gather_schedule = ()
             self._bank_launch_specs = None
         # ``_device_window`` is assigned before world-size validation and
         # window registration.  Treat that partially initialized state as a

@@ -65,6 +65,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
     a_weight_encoding = attribute_parameter(default=None)
     value_head_order = attribute_parameter(default="grouped")
     packed_projection_q8_1 = attribute_parameter(default=False)
+    preprojected_gates = attribute_parameter(default=False)
     phase_plan = attribute_parameter(default=None)
 
     @classmethod
@@ -115,8 +116,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             raise IRSchemaError("GDN packed_projection_q8_1 must be a boolean.")
         if attrs["packed_projection_q8_1"]:
             values["packed_projection_q8_1"] = True
-        if attrs.get("phase_plan") is not None:
-            raise IRSchemaError("GDN recurrent core requires an ordinary dispatch contract.")
+        _normalize_gdn_projection(attrs, values)
         return values
 
     @classmethod
@@ -131,6 +131,11 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         projection = tensor_of(cls.projection_input.type_of(inputs))
         for parameter, attribute in ((cls.b_weight, "b_weight_encoding"), (cls.a_weight, "a_weight_encoding")):
             encoding = attrs.get(attribute)
+            if attrs.get("preprojected_gates"):
+                gate = tensor_of(parameter.type_of(inputs))
+                expected = tensor_type(projection.dtype, (projection.shape[0], int(attrs["num_value_heads"])))
+                if gate.dtype != expected.dtype or gate.shape != expected.shape:
+                    raise IRSchemaError("Preprojected GDN gates must match the token and value-head dimensions.")
             if encoding is not None:
                 weight = tensor_of(parameter.type_of(inputs))
                 if (matrix_width(weight, encoding) != projection.shape[1]
@@ -193,6 +198,8 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         projection_width = matrix_width(
             tensor_of(inputs[4].type), attrs.get("b_weight_encoding")
         ).value if attrs.get("packed_projection_q8_1") else projection.shape[-1].value
+        if attrs.get("preprojected_gates"):
+            projection_width = 0
         reads = tuple(tensor_nbytes(_local_cost_type(value.type)) for value in inputs[1:9])
         output_bytes = tensor_nbytes(output)
         if None in (heads, key_width, value_width, tokens, local_value, global_value,
@@ -222,6 +229,17 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         )
 
 
+def _normalize_gdn_projection(attrs, values):
+    if type(attrs["preprojected_gates"]) is not bool:
+        raise IRSchemaError("GDN preprojected_gates must be a boolean.")
+    if attrs["preprojected_gates"]:
+        if any(key in values for key in ("b_weight_encoding", "a_weight_encoding", "packed_projection_q8_1")):
+            raise IRSchemaError("Preprojected GDN gates require unencoded activations.")
+        values["preprojected_gates"] = True
+    if attrs.get("phase_plan") is not None:
+        raise IRSchemaError("GDN recurrent core requires an ordinary dispatch contract.")
+
+
 def _verify_gdn_rounding_flags(values):
     for name in ("round_normalized_qk", "round_beta", "round_core"):
         if not isinstance(values[name], bool):
@@ -241,9 +259,6 @@ def gated_delta_net_recurrent_core(*args, **kwargs):
     from flagmega.ir.ops.core import get_evaluation_helper
 
     return get_evaluation_helper("gated_delta_net_recurrent_core")(*args, **kwargs)
-
-
-
 
 def _materialized_or_partial_axes(value: DistributedType, tensor_axis: int) -> tuple[int, ...]:
     placement_axes = set(range(value.placement.rank))

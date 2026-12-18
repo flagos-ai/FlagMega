@@ -13,10 +13,18 @@ from flagmega.runtime.entries.tensor_entries import GatedDeltaNetEntry, SingleTe
 
 def _is_host_staged_decode_entry(ir_module) -> bool:
     function = ir_module.function_map[ir_module.entry]
-    params = tuple(ir_module.node_map[node].type for node in function.parameters)
+    bank = ir_module.metadata.get("expert_bank")
+    internal = set()
+    if bank is not None:
+        from flagmega.ir.bufferization.memory_pool import ExpertBank
+
+        internal = ExpertBank.from_data(bank).roots.keys() - {"stage_base"}
+    params = tuple(ir_module.node_map[node].type for node in function.parameters if node not in internal)
     outputs = tuple(ir_module.node_map[node].type for node in function.outputs)
-    table_count, extra = divmod(len(params) - 4, 2)
-    if table_count < 1 or extra or len(outputs) != 5 + table_count:
+    embedding = ir_module.metadata.get("host_token_embedding") is not None
+    ple_end = len(params) - embedding
+    table_count, extra = divmod(ple_end - 4, 2)
+    if table_count < 0 or not (table_count or embedding) or extra or len(outputs) != 5 + table_count:
         return False
     gdn, paged, index = params[1:4]
     logits = logical_type(outputs[0])
@@ -31,7 +39,7 @@ def _is_host_staged_decode_entry(ir_module) -> bool:
         and all(isinstance(cache, RefType) and cache.name == "paged_attention_kv_cache" for cache in (paged, index))
         and outputs[2:5] == params[1:4]
         and all(isinstance(logical_type(value), TensorType) for value in (*params[4:], *outputs[5:]))
-        and tuple(map(logical_type, params[5::2])) == tuple(map(logical_type, outputs[5:]))
+        and tuple(map(logical_type, params[5:ple_end:2])) == tuple(map(logical_type, outputs[5:]))
     )
 
 

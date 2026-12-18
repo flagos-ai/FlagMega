@@ -15,6 +15,7 @@ from flagmega.ir.formats.block_formats import (
     q5_v4_geometry_supports_k,
 )
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
 from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     effective_execution_mesh,
@@ -29,6 +30,8 @@ from flagmega.ir.schemas.paged_attention_layout import ordinary_paged_attention_
 _STANDALONE_MESHES = {
     "nn.swiglu_block_scaled_matmul": ExecutionMesh.dynamic(),
     "nn.gated_residual_inject": ExecutionMesh.fixed((1,)),
+    # Routed kernels choose their own CTA grids and address one shared buffer per tensor.
+    **dict.fromkeys(ROUTED_STAGES, ExecutionMesh.dynamic()),
 }
 
 _ATTENTION_FAMILIES = {
@@ -729,6 +732,8 @@ def _independent_task_assignment(
     topology,
     sm_waves,
 ):
+    int8_projection = any(impl.parameters.get("int8_chunk_k") for impl in row_impls["math.block_scaled_matmul"])
+
     def assign(node):
         if node.id in ordinary:
             return ordinary[node.id]
@@ -761,6 +766,15 @@ def _independent_task_assignment(
         elif any(impl.matches_whole_head_domain(node, module) for impl in attention_impls.get(node.op, ())):
             return _ordinary(node, axes=("b",))
         elif node.op in row_impls:
+            if (int8_projection and node.op == "math.block_scaled_matmul"
+                    and node.attrs.get("activation_quantization") == "none"
+                    and node.attrs["weight_block_k"] == 128 and node.id in exposed):
+                weight = logical_type(module.node_map[node.inputs[1]].type)
+                extent = _matrix_extents(weight)
+                if (weight.dtype == DType.UINT8 and extent is not None and extent[0] >= 32768
+                        and extent[0] % 8 == 0 and extent[1] % 512 == 0
+                        and (_matrix_extents(node.type) or (None,))[0] == 1):
+                    return _ordinary(node)
             connected = node.op == "math.block_scaled_matmul" and adjacent_ordinary(node)
             isolated = _is_isolated_between_non_persistent(node, fixed_non_persistent_ids, consumers, exposed)
             if _select_row_tasks(node, module, row_impls[node.op], topology, cost_model, sm_waves,

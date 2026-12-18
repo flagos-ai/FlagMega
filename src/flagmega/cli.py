@@ -182,6 +182,13 @@ def _parser() -> argparse.ArgumentParser:
     artifact_verify = artifact_subparsers.add_parser("verify")
     artifact_verify.add_argument("path")
     _json_option(artifact_verify)
+    artifact_refresh = artifact_subparsers.add_parser(
+        "refresh-codegen", help="Recompile a Triton artifact against its existing verified buffer plan")
+    artifact_refresh.add_argument("path")
+    artifact_refresh.add_argument("--target", required=True, choices=target_names())
+    artifact_refresh.add_argument("--codegen-backend", required=True, choices=("triton",))
+    artifact_refresh.add_argument("--input", help="Verified bufferized IR with the same readonly data contract")
+    _json_option(artifact_refresh)
     artifact_run = artifact_subparsers.add_parser("run")
     artifact_run.add_argument("path")
     artifact_run.add_argument("--input", action="append", required=True, dest="inputs")
@@ -552,6 +559,19 @@ def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _handle_artifact_refresh(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.artifacts import refresh_artifact_codegen
+    from flagmega.hosting.compiler_host import default_compiler_host
+
+    artifact = refresh_artifact_codegen(
+        args.path, target=args.target, input_ir=args.input,
+        backend=default_compiler_host().codegen_backends.get(args.codegen_backend),
+    )
+    return _ok(
+        "artifact.refresh-codegen", output=str(artifact), target=args.target, codegen_backend=args.codegen_backend,
+    )
+
+
 def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
     try:
         import torch
@@ -848,6 +868,7 @@ _COMMAND_HANDLERS = {
     'replay': _handle_compile,
     'analyze': _run_analyze,
     ('artifact', 'verify'): _handle_artifact_verify,
+    ('artifact', 'refresh-codegen'): _handle_artifact_refresh,
     ('artifact', 'run'): _handle_artifact_run,
 }
 

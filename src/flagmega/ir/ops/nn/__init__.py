@@ -52,6 +52,9 @@ from flagmega.ir.ops.nn.norm.rms_norm import RMSNorm
 from flagmega.ir.ops.nn.norm.vectorized_rms_norm import VectorizedRMSNorm
 from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockScaledMatMul
 from flagmega.ir.ops.nn.quantized.matmul_glu import MatMulGlu
+from flagmega.ir.ops.nn.quantized.pack_int8_weight import PackInt8Weight
+from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import PackNvfp4Weight
+from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import PackQ6KWeight
 from flagmega.ir.ops.nn.quantized.packed_matmul_glu import PackedMatMulGlu
 from flagmega.ir.ops.nn.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
 from flagmega.ir.ops.nn.quantized.requantize_block_scaled_fp8 import RequantizeBlockScaledFP8
@@ -290,6 +293,9 @@ __all__ = [
     "Softmax", "KdaConvolution", "KdaRecurrentCore", "KdaGatedRecurrentCore", "KdaGatedStep", "StagedRouting",
     "MhcPre", "MhcPost", "GatedBlockScaledMatMul", "HyperInject", "GatedResidualInject", "SwigluBlockScaledMatMul",
     "MlaProjection", "KdaInputProjection", "PartitionedLinear", "PartitionedBlockScaledLinear",
+    "PackInt8Weight",
+    "PackNvfp4Weight",
+    "PackQ6KWeight",
     "RequantizeBlockScaledFP8",
     "Embedding", "InterleavedProjection",
     "DenseMatMulGlu",

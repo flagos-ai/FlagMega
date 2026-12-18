@@ -7,9 +7,10 @@ from __future__ import annotations
 from dataclasses import replace
 from math import prod
 
+from flagmega.errors import NumpyMaterializationUnsupported
 from flagmega.ir.ops.math.block_scaled_matmul import BlockScaledMatMul
 from flagmega.ir.ops.math.matmul import matmul_value
-from flagmega.ir.ops.nn.residual.gated_residual_inject import _down_attrs
+from flagmega.ir.ops.nn.residual.gated_residual_inject import _down_attrs, _reduce_routes
 from flagmega.ir.ops.nn.residual.hc_pre import (
     _HC_COUNT,
     _HC_DOWN_TILE,
@@ -26,10 +27,13 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def evaluate_gated_residual_inject(cls, node, arguments, context):
-    streams, activation, weight, shared, routed, injection, *down = arguments
-    if down:
-        projection = replace(node, attrs=_down_attrs(node.attrs["down_activation_quantization"]))
-        shared = BlockScaledMatMul.evaluate(projection, (shared, *down), context)
+    streams, activation, weight, shared, routed, injection, *extra = arguments
+    weight = weight.float()
+    if mode := node.attrs.get("down_activation_quantization"):
+        projection = replace(node, attrs=_down_attrs(mode))
+        shared = BlockScaledMatMul.evaluate(projection, (shared, *extra), context)
+    elif extra:
+        routed = _reduce_routes(routed, extra[0])
     if node.attrs["gate_reduction"] == "matmul":
         logit = matmul_value(activation, weight.transpose(-2, -1), None, context)
     else:
@@ -40,7 +44,8 @@ def evaluate_gated_residual_inject(cls, node, arguments, context):
     if node.attrs["apply_inject_scale"]:
         gate = (gate * node.attrs["inject_pre_scale"]).sigmoid() * node.attrs["inject_post_scale"]
     merged = routed + shared * logit.sigmoid()
-    return streams + (merged[:, None, :] * gate[:, :, None]).reshape(streams.shape)
+    result = streams + (merged[:, None, :] * gate[:, :, None]).reshape(streams.shape)
+    return result.bfloat16().float() if node.attrs.get("round_output_bf16") else result
 
 
 def evaluate_hc_pre_norm(cls, node, arguments, context):
@@ -120,7 +125,12 @@ def evaluate_hyper_inject(cls, node, arguments, context):
     streams, value, injection = arguments
     tokens, gates = injection.shape
     contribution = value.reshape(tokens, 1, -1) * injection.reshape(tokens, gates, 1)
-    return streams + contribution.reshape(streams.shape)
+    result = streams + contribution.reshape(streams.shape)
+    if node.attrs.get("round_output_bf16"):
+        if not hasattr(context, "torch"):
+            raise NumpyMaterializationUnsupported("BF16 residual rounding uses the PyTorch evaluator.")
+        result = result.bfloat16().float()
+    return result
 
 
 def evaluate_mhc_post(cls, node, arguments, context):

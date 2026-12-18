@@ -37,6 +37,8 @@ def _matches_block_scaled_storage(implementation, gguf, target, attrs):
     storage = implementation.contract.get("weight_storage")
     if not gguf:
         return storage != "gguf"
+    if storage == "int8":
+        return False
     if implementation.variant != "simt":
         return False
     # Preserve explicit NVIDIA plans written against the former shared SIMT
@@ -51,12 +53,20 @@ class BlockFp8CandidateProvider:
     })
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
-        gguf = _is_gguf_block_scaled(node.attrs)
+        nvfp4 = node.attrs.get("weight_encoding") == "NVFP4"
+        gguf = _is_gguf_block_scaled(node.attrs) and not nvfp4
         if not block_scaled_precision_supports_target(
                 node.attrs, getattr(context.target, "codegen_platform", None),
                 getattr(context.target, "codegen_architecture", None)):
-            raise CodegenError("SM90 reciprocal activation quantization requires the NVIDIA SM90 target.")
+            detail = "NVFP4 GEMV requires NVIDIA SM120." if nvfp4 else (
+                "SM90 reciprocal activation quantization requires the NVIDIA SM90 target.")
+            raise CodegenError(detail)
         value_dtype = tensor_of(context.module.node_map[node.inputs[0]].type).dtype
+        weight = tensor_of(context.module.node_map[node.inputs[1]].type)
+        int8 = weight.dtype == DType.UINT8 and node.attrs.get("activation_quantization") == "none"
+        paired_swiglu = node.attrs.get("paired_swiglu", False)
+        q6_swiglu = paired_swiglu and node.attrs.get("weight_encoding") == "Q6_K"
+        screen = node.attrs.get("int8_plane_screen", False)
         output = tensor_of(node.type)
         width = output.shape[-1].value
         if width is not None and isinstance(output.dtype, VectorType):
@@ -86,51 +96,33 @@ class BlockFp8CandidateProvider:
             )
             for implementation in context.implementations("block_fp8")
             if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
-            and (
-                "min_output_width" not in implementation.contract
-                or width is not None
-                and width >= implementation.contract["min_output_width"]
-            )
-            and (
-                "max_output_width" not in implementation.contract
-                or width is not None
-                and width <= implementation.contract["max_output_width"]
-            )
-            and (
-                implementation.parameters.get("wide_schedule") != "vocab" or _supports_ascend_vocab_gemv(node, context)
-            )
-            and (
-                not implementation.parameters.get("planar_q4_0_split_k")
-                or (
-                    value_dtype in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
-                    and output.dtype == DType.FLOAT32
-                    and k is not None
-                    and k >= 256
-                    and k & (k - 1) == 0
-                    and width is not None
-                    and width // implementation.parameters["tile_n"] >= context.target.capability.vector_core_num
-                )
-            )
-            and (
-                not implementation.parameters.get("planar_q4_0")
-                or (
-                    node.op == "math.block_scaled_matmul"
-                    and encoding == "Q4_0"
-                    and value_dtype in (DType.FLOAT32, DType.FLOAT16, DType.BFLOAT16)
-                    and k is not None
-                    and k % 32 == 0
-                    and (
-                        planar_layout := planar_q4_0_weight_layout(
-                            context.module,
-                            node.inputs[1],
-                            implementation.contract.get("weight_layout", "row"),
-                            implementation.parameters["tile_n"],
-                        )
-                    )
-                    is not None
-                    and planar_layout == implementation.contract.get("weight_layout", "row")
-                )
-            )
+            and ("min_output_width" not in implementation.contract
+                 or width is not None and width >= implementation.contract["min_output_width"])
+            and ("max_output_width" not in implementation.contract
+                 or width is not None and width <= implementation.contract["max_output_width"])
+            and (implementation.parameters.get("wide_schedule") != "vocab"
+                 or _supports_ascend_vocab_gemv(node, context))
+            and (not implementation.parameters.get("planar_q4_0_split_k") or (
+                value_dtype in (DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32)
+                and output.dtype == DType.FLOAT32
+                and k is not None and k >= 256 and k & (k - 1) == 0
+                and width is not None
+                and width // implementation.parameters["tile_n"] >= context.target.capability.vector_core_num
+            ))
+            and (not implementation.parameters.get("planar_q4_0")
+                 or (node.op == "math.block_scaled_matmul" and encoding == "Q4_0"
+                     and value_dtype in (DType.FLOAT32, DType.FLOAT16, DType.BFLOAT16)
+                     and k is not None and k % 32 == 0
+                     and (planar_layout := planar_q4_0_weight_layout(
+                         context.module, node.inputs[1], implementation.contract.get("weight_layout", "row"),
+                         implementation.parameters["tile_n"],
+                     )) is not None
+                     and planar_layout == implementation.contract.get("weight_layout", "row")))
+            and (implementation.contract.get("weight_storage") == "nvfp4") == nvfp4
+            and (implementation.contract.get("weight_storage") != "int8" or int8)
+            and (not paired_swiglu or implementation.parameters.get(
+                "prequantize_q8_1" if q6_swiglu else "int8_chunk_k"))
+            and (not screen or implementation.parameters.get("int8_reuse_rows"))
             and (implementation.variant != "mma" or mma_legal)
             and (not implementation.parameters.get("iq4_xs_dp4a")
                  or _supports_iq4_xs_dp4a(node, context, implementation.parameters))
@@ -149,7 +141,11 @@ class BlockFp8CandidateProvider:
                  or _supports_chip_projection_blocks(node, context)))
         if not candidates:
             return None
-        return _proposal(candidates, context.choose_default("block_fp8", candidates, node=node))
+        reuse_rows = screen or context.module.metadata.get("sm120_int8_reuse_rows", False)
+        tuned = next((candidate.id for candidate in candidates
+                      if candidate.parameters.get("int8_chunk_k")
+                      and candidate.parameters.get("int8_reuse_rows", False) == reuse_rows), None)
+        return _proposal(candidates, tuned or context.choose_default("block_fp8", candidates, node=node))
 
 
 class GatedBlockFp8CandidateProvider:
@@ -228,6 +224,7 @@ def _supports_q6_k_dp4a(node, context):
            for tensor in (value, result)):
         return False
     rows, width = (dim.fixed_value for dim in result.shape)
+    width *= prod(node.attrs.get("output_lanes", ()))
     return (rows == value.shape[0].fixed_value == 1 and width > 8 and width % 8 == 0
             and value.shape[1].fixed_value % 512 == 0)
 
@@ -238,7 +235,10 @@ def _supports_prepared_q6_k(node, context):
 
     source = context.module.node_map[node.inputs[0]].type
     value = tensor_of(source)
-    return (value.dtype == tensor_of(node.type).dtype == DType.FLOAT32
+    output_dtype = tensor_of(node.type).dtype
+    if isinstance(output_dtype, VectorType):
+        output_dtype = output_dtype.elem_type
+    return (value.dtype == output_dtype == DType.FLOAT32
             and value.shape[1].fixed_value > 0
             and (not isinstance(source, DistributedType) or all_broadcast(source)))
 

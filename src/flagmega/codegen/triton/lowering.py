@@ -16,6 +16,7 @@ from flagmega.codegen.triton.microkernels.materialization import (
     materialize_shared_workspace_buffers,
     validate_transfer_pipeline,
 )
+from flagmega.codegen.triton.programs.q8_epilogue import fuse_q8_epilogues
 from flagmega.dialects.ftt.ops.packed_projection_argmax import PackedProjectionArgmax
 from flagmega.dialects.quantized.q6_k_q8_1.ops.prepare import Q6KQ8_1Prepare
 from flagmega.errors import IRSchemaError, IRVerificationError
@@ -281,7 +282,10 @@ class TritonTirLoweringPolicy:
             known_values={*(str(value) for value in entry.parameters), *(str(value) for value in entry.outputs)},
             stage=module.stage,
         ))
-        selected = replace(module, nodes=tuple(nodes), functions=functions, metadata=metadata)
+        lowered = tuple(nodes)
+        if target.name == "nvidia-sm120":
+            lowered, functions = fuse_q8_epilogues(lowered, functions, module.entry)
+        selected = replace(module, nodes=lowered, functions=functions, metadata=metadata)
         selected = materialize_kernel_definitions(selected)
         selected = _materialize_direct_implementation_resources(selected, target)
         dispatches = tuple(

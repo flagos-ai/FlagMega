@@ -164,6 +164,8 @@ def _verify_numerical_contract(recorded: object) -> None:
     )
 
 
+
+
 def _literal(node):
     attrs = _plain(node.attrs)
     if node.op == 'builtin.splat_const':

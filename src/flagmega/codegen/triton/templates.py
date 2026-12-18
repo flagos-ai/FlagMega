@@ -133,6 +133,9 @@ class TritonTemplateRegistry:
             ))
         if spec.platform is not None:
             platform_stems = tuple(dict.fromkeys((spec.variant.removeprefix(f"{spec.platform}_"), spec.variant)))
+            common = f"platforms/{spec.platform}/common/"
+            if any((self.root / base / common).is_dir() for base in bases):
+                locations.append((common, platform_stems))
             locations.append((f"platforms/{spec.platform}/", platform_stems))
         locations.append(("", (spec.variant,)))
         return tuple(

@@ -18,6 +18,8 @@ from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
 @op_definition("nn.gated_block_scaled_matmul", namespace="nn", functional_name="gated_block_scaled_matmul",
                display_name="NN.GatedBlockScaledMatMul")
+
+
 class GatedBlockScaledMatMul(OpDefinition):
     """Return four contiguous gate-scaled copies of the FP32 projection."""
 
