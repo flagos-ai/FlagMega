@@ -680,7 +680,9 @@ for s in tl.static_range(NUM_SLICES):
     {% else %}
     for group in tl.static_range(HEADS_PER_CTA):
         query = {{ chunk_query(call, keep_queries) }}
-        maxima += (tl.sum(query * key.to(tl.float32), 0) * {{ call.scale }},)
+        # Keep the self-token score in the same lane layout as the history loads.
+        self_score = tle.gpu.set_layout(query * key.to(tl.float32), tle.gpu.SlicedEncoding(0, layout))
+        maxima += (tl.sum(self_score, 0) * {{ call.scale }},)
         sums += (tl.full((), 1.0, tl.float32),)
         accumulators += (value.to(tl.float32),)
     {% endif %}
