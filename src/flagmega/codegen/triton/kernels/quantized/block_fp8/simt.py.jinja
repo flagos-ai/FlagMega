@@ -623,12 +623,16 @@ def _flagmega_block_linear_local_tile(
         ).to(tl.float32)
         weight_offsets = weight_row_offsets[:, None] + k_offsets[None, :]
         weight_mask = n_mask[:, None] & k_mask[None, :]
+{% if platform | default("") == "nvidia" %}
         if weight.dtype.element_ty == tl.float8e4nv:
             # Load the storage bytes so the masked zero has the FP8 zero bit pattern.
             weight_bytes = tl.load(weight.to(tl.pointer_type(tl.uint8)) + weight_offsets, mask=weight_mask, other=0)
             weight_value = weight_bytes.to(tl.float8e4nv, bitcast=True)
         else:
             weight_value = tl.load(weight + weight_offsets, mask=weight_mask, other=0)
+{% else %}
+        weight_value = tl.load(weight + weight_offsets, mask=weight_mask, other=0)
+{% endif %}
         if ACTIVATION_QUANTIZATION == "none" and weight.dtype.element_ty == tl.uint8:
             weight_value = weight_value.to(tl.int8, bitcast=True)
         weight_value = weight_value.to(tl.float32)

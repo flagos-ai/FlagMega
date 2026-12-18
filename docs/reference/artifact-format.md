@@ -1,9 +1,9 @@
 # Artifact format
 
 An artifact is a directory with a manifest (`artifact.json`), the final IR, generated source,
-and packed read-only data. This page describes the format at `flagmega.artifact/v2`
-(artifact version 2). Treat the manifest as the authority; the set of files depends on the
-backend and the model.
+and packed read-only data. Single-package artifacts use `flagmega.artifact/v2`.
+See [multi-bucket executables](#multi-bucket-executables) for `flagmega.artifact/v3`.
+The manifest records the files required by the backend and model.
 
 ## Directory
 
@@ -114,6 +114,31 @@ tuple to `runtime.run(*args)`. The scheduler supplies post-update `seq_lens`
 and per-token `slot_mapping` for paged states, and unique `state_slots` for
 recurrent states. Each state uses `query_start_loc` to delimit the active token
 rows for every sequence.
+
+## Multi-bucket executables
+
+`Compiler.compile_buckets` compiles the intervals declared by `flagmega.shape-bucket/v2`.
+Select a subset by bucket ID or index. The compiler refines the original symbolic checkpoint
+at the shape-binding boundary, before singleton-specific rewrites. It compiles an anchor
+bucket first and uses its chip-level constant sharding and readonly offsets for the other
+buckets. Block-level sharded views can vary by bucket. Each interval retains its free
+runtime dimensions and plans scratch for its own upper bounds.
+
+`write_multi_bucket_artifact` emits a `flagmega.artifact/v3` executable. Its manifest records
+the ordered buckets, the anchor, and the memory envelope. `assets/rdata.bin` and
+`assets/rdata.index.json` describe the single readonly image. Each `buckets/<id>/` directory
+holds that bucket's final IR and ABI files. Generated source is content-addressed under
+`programs/`. `multi_bucket_abi.json` records the shared external shapes.
+`flagmega artifact verify` checks every bucket's sections, source and launch ABI, then checks
+readonly layouts, offsets, and constant recipe fingerprints against the anchor.
+
+`flagmega.runtime.load` returns a `MultiBucketCallGraphRuntime` for v3. Pass tensors in
+entry parameter order to `run(*inputs)`, which returns a tuple of outputs. Use
+`run_into(*inputs, *outputs)` to supply output buffers. Shapes select the matching bucket
+and set its runtime dimensions. For a singleton bucket in CUDA Graph mode, reuse the same
+input and output allocations with `run_into` to replay the captured launch. The children
+share one device readonly image and one scratch allocation sized to the largest bucket's
+combined workspace pools.
 
 ## Read-only data
 

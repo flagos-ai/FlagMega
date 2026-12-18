@@ -18,6 +18,8 @@ from flagmega.artifacts.host_staging import (
 )
 from flagmega.artifacts.manifest import (
     ARTIFACT_SCHEMA,
+    ARTIFACT_SCHEMA_V3,
+    hash_file,
     module_abi,
     parse_sections,
     record_section,
@@ -26,6 +28,15 @@ from flagmega.artifacts.manifest import (
     section_map,
     write_json_atomic,
 )
+from flagmega.artifacts.multi_bucket import (
+    MULTI_BUCKET_ABI_SCHEMA,
+    MULTI_BUCKET_ABI_SECTION,
+    bucket_abi_facts,
+    bucket_path,
+    external_dim_bounds,
+    external_shape_contract,
+    verify_external_shape_contract,
+)
 from flagmega.artifacts.rdata import pack_rdata, verify_rdata
 from flagmega.contracts.codegen import (
     ArtifactSectionSpec,
@@ -33,7 +44,7 @@ from flagmega.contracts.codegen import (
     CodegenRenderRequest,
     load_codegen_backend_registry,
 )
-from flagmega.errors import ArtifactError, IRSchemaError
+from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError
 from flagmega.ir import (
     IRModule,
     KernelDefinition,
@@ -43,6 +54,8 @@ from flagmega.ir import (
     verify_module,
 )
 from flagmega.ir.core.model import _to_data
+from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
+from flagmega.ir.schemas.shape_bucket import DECLARATION_SCHEMA_V2
 
 if TYPE_CHECKING:
     from flagmega.diagnostics import Dumper
@@ -61,6 +74,7 @@ from flagmega.artifacts.reader import (
     ARTIFACT_VERSION as ARTIFACT_VERSION,
 )
 from flagmega.artifacts.reader import (
+    ARTIFACT_VERSION_V3,
     _image_kind,
     verify_executable,
 )
@@ -181,28 +195,7 @@ def write_artifact(
         ),
     ]
     if rdata is not None:
-        sections.extend((
-            record_section(
-                destination,
-                destination / "assets" / "rdata.index.json",
-                name="rdata.index",
-                kind="rdata.index/v1",
-            ),
-            record_section(
-                destination,
-                destination / "assets" / "rdata.bin",
-                name="rdata.image",
-                kind=_image_kind(rdata.get("digest_kind")),
-                known_sha256=str(rdata["sha256"]),
-                known_nbytes=int(rdata["nbytes"]),
-            ),
-        ))
-        for index, source in enumerate(rdata.get("sources", [])):
-            sections.append(record_section(
-                destination, destination / "assets" / source["path"],
-                name=f"rdata.source.{index}", kind="rdata.source/v1",
-                known_sha256=source["sha256"], known_nbytes=source["nbytes"],
-            ))
+        sections.extend(_readonly_sections(destination, rdata))
     codegen = rendered if emit_executable else None
     abi_section = None
     if codegen is not None:
@@ -249,6 +242,159 @@ def write_artifact(
     }
     write_json_atomic(destination / "artifact.json", manifest)
     return destination
+
+
+def _readonly_sections(destination, rdata):
+    yield record_section(destination, destination / "assets" / "rdata.index.json",
+                         name="rdata.index", kind="rdata.index/v1")
+    yield record_section(
+        destination, destination / "assets" / "rdata.bin", name="rdata.image",
+        kind=_image_kind(rdata.get("digest_kind")), known_sha256=rdata["sha256"], known_nbytes=rdata["nbytes"],
+    )
+    for index, source in enumerate(rdata.get("sources", [])):
+        yield record_section(
+            destination, destination / "assets" / source["path"], name=f"rdata.source.{index}", kind="rdata.source/v1",
+            known_sha256=source["sha256"], known_nbytes=source["nbytes"],
+        )
+
+
+def write_multi_bucket_artifact(
+    result, output_dir: str | Path, *, target: str,
+    checkpoint: CheckpointStorage | None = None, codegen_backend: str = "triton",
+    backend: CodegenBackend | None = None, backend_options: Mapping[str, object] | None = None,
+    rdata_cache_dir: str | Path | None = None,
+) -> Path:
+    """Emit executable bucket packages over one verified readonly byte layout."""
+    backend = _registered_codegen_backend(codegen_backend, backend)
+    if backend.name not in {"triton", "cpp"}:
+        raise ArtifactError("Multi-bucket artifacts require Triton or C++ call-graph codegen.")
+    options = dict(backend_options or {})
+    backend.validate_options(options, target=target, emit_executable=True)
+    anchor = result.anchor
+    if any(bucket.module.stage != "bufferized_tir" for bucket in result.buckets):
+        raise ArtifactError("Executable multi-bucket emission requires bufferized_tir for every bucket.")
+    try:
+        pinned = extract_pinned_readonly_plan(anchor.module)
+        for bucket in result.buckets:
+            pinned.verify_matches(extract_pinned_readonly_plan(bucket.module), stage=bucket.module.stage)
+    except IRVerificationError as error:
+        raise ArtifactError(str(error)) from error
+    if pinned.segment_nbytes and checkpoint is None:
+        raise ArtifactError("Multi-bucket readonly weights require a checkpoint.")
+
+    destination = Path(output_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    descriptors = [
+        _write_bucket_package(destination, bucket, backend, target, options) for bucket in result.buckets
+    ]
+    anchor_descriptor = next(item for item in descriptors if item["id"] == anchor.spec.id)
+    declaration = result.declaration
+    declared = declaration is not None and declaration["schema"] == DECLARATION_SCHEMA_V2 and declaration["enable"]
+    source = result.source_module if declared else anchor.module
+    if not declared:
+        # Publish the unbucketed executable as a single interval contract.
+        declaration = {
+            "schema": DECLARATION_SCHEMA_V2, "enable": False,
+            "buckets": [{"id": anchor.spec.id, "ranges": anchor_descriptor["ranges"]}],
+        }
+    contract = external_shape_contract(source, anchor.module, anchor_descriptor["codegen"])
+    for bucket, descriptor in zip(result.buckets, descriptors, strict=True):
+        verify_external_shape_contract(contract, bucket.spec, bucket.module, descriptor["codegen"])
+
+    shared = {"segment_nbytes": pinned.segment_nbytes}
+    sections = []
+    if checkpoint is not None:
+        index = pack_rdata(anchor.module, checkpoint, destination / "assets", cache_dir=rdata_cache_dir)
+        sections.extend(_readonly_sections(destination, index))
+        shared.update({
+            "index": "assets/rdata.index.json", "image": "assets/rdata.bin", "nbytes": index["nbytes"],
+            "sha256": index["sha256"], "digest_kind": index.get("digest_kind", "sha256"),
+        })
+    max_workspace = max(descriptor["workspace_nbytes"] for descriptor in descriptors)
+    abi_path = destination / "multi_bucket_abi.json"
+    write_json_atomic(abi_path, {
+        "schema": MULTI_BUCKET_ABI_SCHEMA,
+        "entry": anchor.module.entry,
+        "arguments": contract,
+        "dim_bounds": external_dim_bounds(contract),
+        "max_workspace_nbytes": max_workspace,
+        "rdata_segment_nbytes": pinned.segment_nbytes,
+    })
+    sections.append(record_section(destination, abi_path, name=MULTI_BUCKET_ABI_SECTION,
+                                   kind=MULTI_BUCKET_ABI_SCHEMA))
+    write_json_atomic(destination / "artifact.json", {
+        "flagmega_artifact_version": ARTIFACT_VERSION_V3,
+        "schema": ARTIFACT_SCHEMA_V3,
+        "status": "executable",
+        "target": target,
+        "codegen_backend": backend.name,
+        "default_entry": anchor.module.entry,
+        "anchor_bucket_id": anchor.spec.id,
+        "shape_bucket": _to_data(declaration),
+        "shared_readonly": shared,
+        "max_workspace_nbytes": max_workspace,
+        "buckets": descriptors,
+        "sections": [section.to_data() for section in sections],
+        "multi_bucket_abi": MULTI_BUCKET_ABI_SECTION,
+    })
+    return destination
+
+
+def _write_bucket_package(destination, bucket, backend, target, options):
+    module = bucket.module
+    relative = bucket_path(bucket.spec.id)
+    bucket_dir = destination / relative
+    ir_dir = bucket_dir / "ir"
+    ir_dir.mkdir(parents=True, exist_ok=True)
+    final_ir = emit_module(module, ir_dir / "final.py")
+    final_text = final_ir.with_suffix(companion_suffix(module))
+    codegen, extra = backend.render_artifact(CodegenRenderRequest(
+        module, bucket_dir, target, module.metadata.get("target_capability", {}), options, None,
+    ))
+    facts = bucket_abi_facts(bucket.spec, module, codegen)
+    sections = [
+        record_section(destination, final_ir, name="ir.python", kind="ir.python/v1"),
+        record_section(destination, final_text, name="ir.text", kind="ir.text/v1"),
+        _write_package_abi(destination, module, backend, relative=f"{relative}/package_abi.json"),
+    ]
+    source_paths = {codegen["source"], *(record["source"] for record in program_source_records(codegen))}
+    paths = {path: _share_program(destination, bucket_dir / path) for path in source_paths}
+    codegen["source"] = paths[codegen["source"]]
+    if "program_sources" in codegen:
+        codegen["program_sources"] = [
+            {**record, "source": paths[record["source"]]} for record in program_source_records(codegen)
+        ]
+    if "library" in codegen:
+        codegen["library"] = f"{relative}/{codegen['library']}"
+    extra = tuple(
+        replace(section, relative_path=paths.get(section.relative_path, f"{relative}/{section.relative_path}"))
+        for section in extra
+    )
+    sections.extend(_record_codegen_sections(destination, backend, codegen, extra))
+    sections.append(_write_launch_abi(destination, module, codegen, relative=f"{relative}/program_abi.json"))
+    facts[DIGEST_FIELD] = codegen[DIGEST_FIELD]
+    return {
+        **facts, "entry": module.entry, "stage": module.stage, "dialect": module.dialect,
+        "semantic_hash": module.semantic_hash, "abi": module_abi(module), "package_abi": "abi.package",
+        "codegen": codegen, "metadata": _to_data(module.metadata),
+        "ir_path": final_ir.relative_to(destination).as_posix(),
+        "final_text": final_text.relative_to(destination).as_posix(),
+        "sections": [section.to_data() for section in sections],
+    }
+
+
+def _share_program(destination, source):
+    digest = hash_file(source)
+    relative = f"programs/{digest}{source.suffix}"
+    shared = destination / relative
+    shared.parent.mkdir(exist_ok=True)
+    if shared.exists():
+        if hash_file(shared) != digest:
+            raise ArtifactError("Existing shared program source differs from its content identity.")
+        source.unlink()
+    else:
+        os.replace(source, shared)
+    return relative
 
 
 def _pack_expert_assets(

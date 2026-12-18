@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from flagmega.abi.formats.q8_0.schedule import verify_q8_schedule
@@ -29,6 +30,7 @@ from flagmega.artifacts.host_staging import (
 )
 from flagmega.artifacts.manifest import (
     ARTIFACT_SCHEMA,
+    ARTIFACT_SCHEMA_V3,
     module_abi,
     parse_sections,
     require_sections,
@@ -36,15 +38,36 @@ from flagmega.artifacts.manifest import (
     section_map,
     verify_sections,
 )
+from flagmega.artifacts.multi_bucket import (
+    MULTI_BUCKET_ABI_SCHEMA,
+    MULTI_BUCKET_ABI_SECTION,
+    bucket_abi_facts,
+    bucket_path,
+    external_dim_bounds,
+    verify_external_shape_contract,
+)
 from flagmega.artifacts.program_sources import verify_program_source_sections
 from flagmega.artifacts.rdata import RDATA_COMPOSITE_DIGEST_KINDS, verify_rdata
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads
 from flagmega.artifacts.triton_source import verify_triton_source
 from flagmega.contracts.codegen import CodegenBackend
-from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
+from flagmega.errors import ArtifactError, CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, load_module, text_source
+from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
+from flagmega.ir.schemas.shape_bucket import (
+    BINDING_KEY,
+    DECLARATION_SCHEMA_V2,
+    REFINEMENT_SCHEMA,
+    ShapeBucketSpec,
+    parse_shape_bucket,
+    shape_bucket_declaration,
+    shape_bucket_specs,
+)
+from flagmega.ir.types.distributed_storage import DistributedBufferStorageKind
+from flagmega.ir.types.distributed_type import launch_chip_count
 
 ARTIFACT_VERSION = 2
+ARTIFACT_VERSION_V3 = 3
 PACKAGE_ABI_SECTION = "abi.package"
 _BUILTIN_SOURCE_KINDS = {"triton": "codegen.triton-python/v1", "cpp": "codegen.cpp-source/v1"}
 
@@ -208,6 +231,12 @@ def _read_artifact(
 
     artifact = Path(path).resolve()
     manifest = read_artifact_manifest(artifact)
+    if manifest.get("schema") == ARTIFACT_SCHEMA_V3:
+        if expert_bank_pins is not None:
+            raise ArtifactError("Multi-bucket artifacts do not accept expert bank pins.")
+        package = _read_multi_bucket(artifact, manifest, verify_rdata_payload=verify_rdata_payload, backend=backend)
+        anchor = next(bucket for bucket in package.buckets if bucket.spec.id == manifest["anchor_bucket_id"])
+        return manifest, anchor.module, package
     version = manifest.get("flagmega_artifact_version")
     if version != ARTIFACT_VERSION or manifest.get("schema") != ARTIFACT_SCHEMA:
         raise ArtifactError(
@@ -259,6 +288,147 @@ def _read_artifact(
     rdata = rdata_descriptor
     _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload)
     return manifest, module, package
+
+
+@dataclass(frozen=True)
+class VerifiedBucket:
+    spec: ShapeBucketSpec
+    manifest: dict
+    module: IRModule
+    package: VerifiedExecutionPackage
+
+
+@dataclass(frozen=True)
+class VerifiedMultiBucketPackage:
+    abi: dict
+    buckets: tuple[VerifiedBucket, ...]
+
+
+def verify_artifact(path, *, backend=None):
+    """Verify all sections and executable contracts of a v2 or v3 artifact."""
+    return load_artifact(path, backend=backend)
+
+
+def verify_multi_bucket_artifact(path, *, backend=None):
+    artifact = Path(path).resolve()
+    manifest = read_artifact_manifest(artifact)
+    return _read_multi_bucket(artifact, manifest, verify_rdata_payload=True, backend=backend)
+
+
+def _read_multi_bucket(artifact, manifest, *, verify_rdata_payload, backend):
+    try:
+        return _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend)
+    except (OSError, KeyError, TypeError, ValueError, CodegenError, IRSchemaError, IRVerificationError) as error:
+        raise ArtifactError(f"Invalid multi-bucket artifact: {error}") from error
+
+
+def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
+    if (manifest.get("schema") != ARTIFACT_SCHEMA_V3
+            or manifest.get("flagmega_artifact_version") != ARTIFACT_VERSION_V3
+            or manifest.get("status") != "executable"):
+        raise ArtifactError("Expected an executable flagmega.artifact/v3 manifest.")
+    declaration = parse_shape_bucket(manifest["shape_bucket"])
+    if declaration["schema"] != DECLARATION_SCHEMA_V2:
+        raise ArtifactError("Multi-bucket artifact requires a shape-bucket/v2 declaration.")
+    specs = {spec.id: spec for spec in shape_bucket_specs(declaration)}
+    if not declaration["enable"] and len(specs) != 1:
+        raise ArtifactError("An unbucketed artifact requires one executable bucket.")
+
+    sections = parse_sections(manifest["sections"])
+    deferred = frozenset(section.name for section in sections
+                         if section.name == "rdata.image" or section.kind == "rdata.source/v1")
+    verify_sections(artifact, sections, defer_hashes=deferred)
+    by_name = section_map(sections)
+    require_sections(by_name, {MULTI_BUCKET_ABI_SECTION: MULTI_BUCKET_ABI_SCHEMA})
+    abi_section = by_name[MULTI_BUCKET_ABI_SECTION]
+    if manifest["multi_bucket_abi"] != abi_section.name or abi_section.path != "multi_bucket_abi.json":
+        raise ArtifactError("Multi-bucket artifact has an invalid ABI section reference.")
+    abi = strict_json_loads(resolve_artifact_path(artifact, abi_section.path).read_bytes())
+    descriptors = manifest["buckets"]
+    if not isinstance(descriptors, list) or not descriptors:
+        raise ArtifactError("Multi-bucket artifact must contain at least one bucket.")
+    ids = [item["id"] for item in descriptors]
+    if ids != [identity for identity in specs if identity in ids]:
+        raise ArtifactError("Multi-bucket descriptors must be unique and in declaration order.")
+    buckets = tuple(_verify_bucket(artifact, manifest, declaration, specs[item["id"]], item, abi, backend)
+                    for item in descriptors)
+    anchor = next((bucket for bucket in buckets if bucket.spec.id == manifest["anchor_bucket_id"]), None)
+    if anchor is None:
+        raise ArtifactError("Multi-bucket artifact does not identify a compiled anchor bucket.")
+    pinned = extract_pinned_readonly_plan(anchor.module)
+    for bucket in buckets:
+        pinned.verify_matches(extract_pinned_readonly_plan(bucket.module), stage=bucket.module.stage)
+    shared = manifest["shared_readonly"]
+    if type(shared["segment_nbytes"]) is not int or shared["segment_nbytes"] != pinned.segment_nbytes:
+        raise ArtifactError("Shared readonly segment differs from the anchor layout.")
+    if shared.get("image") is not None:
+        require_sections(by_name, {"rdata.index": "rdata.index/v1",
+                                   "rdata.image": _image_kind(shared.get("digest_kind"))})
+        if shared.get("index") != "assets/rdata.index.json" or shared["image"] != "assets/rdata.bin":
+            raise ArtifactError("Multi-bucket artifact requires one top-level rdata index and image.")
+        index = _verify_readonly_artifact_sections(shared, by_name, artifact, anchor.module, verify_rdata_payload)
+        if index["image"] != "rdata.bin":
+            raise ArtifactError("Shared readonly index must identify the top-level rdata image.")
+        compact = any(owner.storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP
+                      for owner in pinned.owners)
+        if compact and any(launch_chip_count(bucket.module) != index["chip_count"] for bucket in buckets):
+            raise ArtifactError("Bucket chip count differs from the shared readonly image.")
+    elif pinned.segment_nbytes or deferred or "rdata.index" in by_name:
+        raise ArtifactError("Multi-bucket artifact is missing its shared readonly image.")
+
+    max_workspace = max(item["workspace_nbytes"] for item in descriptors)
+    if manifest["max_workspace_nbytes"] != max_workspace or abi != {
+        "schema": MULTI_BUCKET_ABI_SCHEMA,
+        "entry": manifest["default_entry"],
+        "arguments": abi["arguments"],
+        "dim_bounds": external_dim_bounds(abi["arguments"]),
+        "max_workspace_nbytes": max_workspace,
+        "rdata_segment_nbytes": pinned.segment_nbytes,
+    }:
+        raise ArtifactError("Multi-bucket ABI does not match its external dimensions or memory envelope.")
+    return VerifiedMultiBucketPackage(abi, buckets)
+
+
+def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend):
+    prefix = bucket_path(spec.id) + "/"
+    sections = parse_sections(descriptor["sections"], allow_shared_programs=True)
+    for section in sections:
+        if section.name.startswith(("rdata.", "expert_bank.", "host_staging.")):
+            raise ArtifactError(f"Bucket {spec.id!r} must use only the shared readonly sections.")
+        source = section.name == "codegen.source" or section.kind == "codegen.triton-program/v1"
+        if source:
+            path = Path(section.path)
+            if path.parent.as_posix() != "programs" or path.stem != section.sha256:
+                raise ArtifactError(f"Bucket {spec.id!r} has an invalid content-addressed program path.")
+        elif not section.path.startswith(prefix):
+            raise ArtifactError(f"Bucket {spec.id!r} section is outside its package directory.")
+    verify_sections(artifact, sections)
+    by_name = section_map(sections)
+    manifest = {**descriptor, "final_ir": descriptor["ir_path"], "target": parent["target"],
+                "status": "executable", "codegen_backend": parent["codegen_backend"]}
+    _, backend_name = _verify_artifact_section_contract(None, manifest, backend, by_name)
+    if backend_name not in _BUILTIN_SOURCE_KINDS:
+        raise ArtifactError("Multi-bucket artifact requires a Triton or C++ call graph.")
+    module = _load_ir(resolve_artifact_path(artifact, descriptor["ir_path"]))
+    _verify_manifest_module_contract(manifest, module)
+    if module.metadata.get("target") != parent["target"]:
+        raise ArtifactError(f"Bucket {spec.id!r} was compiled for a different target.")
+    final_text = resolve_artifact_path(artifact, descriptor["final_text"])
+    if (module.stage != "bufferized_tir" or module.entry != parent["default_entry"]
+            or final_text.read_text(encoding="utf-8") != text_source(module)):
+        raise ArtifactError(f"Bucket {spec.id!r} has a stale IR companion or invalid stage or entry.")
+    if declaration["enable"]:
+        actual = shape_bucket_declaration(module)
+        if (actual is None or {k: v for k, v in actual.items() if k != "bucket"}
+                != {k: v for k, v in declaration.items() if k != "bucket"}
+                or module.metadata.get(BINDING_KEY, {}).get("schema") != REFINEMENT_SCHEMA):
+            raise ArtifactError(f"Bucket {spec.id!r} final IR does not refine the shared shape declaration.")
+    package = verify_executable(artifact, manifest, module, backend_name, by_name, backend)
+    facts = bucket_abi_facts(spec, module, manifest["codegen"])
+    if any(descriptor.get(key) != value for key, value in facts.items()):
+        raise ArtifactError(f"Bucket {spec.id!r} descriptor disagrees with its ranges, launch ABI or workspace.")
+    verify_external_shape_contract(abi["arguments"], spec, module, manifest["codegen"])
+    return VerifiedBucket(spec, manifest, module, package)
 
 
 def _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_name):
@@ -338,6 +508,8 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
             if (section.path != f"assets/{source['path']}" or section.nbytes != source["nbytes"]
                     or section.sha256 != source["sha256"]):
                 raise ArtifactError("FlagMega artifact source section differs from its rdata index.")
+        return index
+    return None
 
 
 def _load_ir(path: Path) -> IRModule:

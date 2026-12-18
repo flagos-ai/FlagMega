@@ -27,6 +27,7 @@ from flagmega.runtime.profiling.workspace_diagnostics import (
     workspace_view_specs,
 )
 from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
+from flagmega.runtime.programs.multi_bucket_runtime import MultiBucketCallGraphRuntime
 from flagmega.runtime.programs.speculative import SpeculativeStep, longest_greedy_prefix, speculative_step
 from flagmega.runtime.states import (
     DsaIndexerState,
@@ -48,6 +49,7 @@ __all__ = [
     "speculative_step",
     "CompositeModelState",
     "BaseCallGraphRuntime",
+    "MultiBucketCallGraphRuntime",
     "PagedAttentionState",
     "PagedAttentionStateConfig",
     "create_paged_attention_state",

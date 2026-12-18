@@ -141,7 +141,15 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
         self.prepare_count += 1
         self._mark_prepared()
 
+    def _can_capture_backend(self) -> bool:
+        # Managed program frames have their own graph lifetime protocol.
+        return (getattr(self, "_fixed_graph_stream", None) is not None and not self._runtime_dim_names
+                and self.codegen.get("cpp_programs") is None and self.codegen.get("operator_profile") is None)
+
     def _launch_external(self, external_arguments, *, stream=None, capture_graph=True):
+        if (capture_graph and self._can_capture_backend()
+                and self._replay_step_graph(external_arguments, stream)):
+            return
         self._launch_prepared(external_arguments, stream=stream)
 
     @property

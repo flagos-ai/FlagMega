@@ -8,7 +8,6 @@ import os
 from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import contextmanager
-from math import prod
 from pathlib import Path
 from threading import RLock
 from typing import NamedTuple
@@ -20,12 +19,13 @@ from flagmega.abi.package.runtime_binding import (
     runtime_dimension_arguments,
 )
 from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
-from flagmega.errors import ArtifactError, IRSchemaError, IRVerificationError, RuntimeContractError
+from flagmega.errors import ArtifactError, IRVerificationError, RuntimeContractError
 from flagmega.ir import RefType, VectorType, verify_buffer_plan
-from flagmega.ir.types.dim_expr import Dimension, DimVar, evaluate_dim
+from flagmega.ir.types.dim_expr import Dimension
 from flagmega.runtime.core.device_backend import device_namespace
 from flagmega.runtime.core.lifecycle import RuntimeModule, RuntimeState
 from flagmega.runtime.core.scalar import validate_scalar_argument
+from flagmega.runtime.entries.shape_unification import evaluate_external_shape, resolve_runtime_dims
 from flagmega.runtime.entries.tensor_abi import _bind_ref_buffers, _resolve_runtime_device, _runtime_chip_index, _torch
 from flagmega.runtime.entries.tensor_descriptor import TensorDescriptorCache
 from flagmega.runtime.hal import builtin_device_hal
@@ -124,6 +124,8 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._tensor_descriptors = TensorDescriptorCache()
         self._function_offset_values = ()
         self.prepare_count = 0
+        self.graph_replay_count = 0
+        self._fixed_graph_stream = None
 
         arguments = tuple(binding.get("arguments", ()))
         pools = tuple(binding.get("pools", ()))
@@ -293,6 +295,19 @@ class BaseCallGraphRuntime(RuntimeModule):
     def load_with_shared_rdata(self, device, shared_rdata):
         return self.load(device, shared_rdata=shared_rdata)
 
+    @property
+    def captured_graph_count(self) -> int:
+        return len(self._step_graphs)
+
+    def memory_pool(self, name):
+        """Return the bound device byte view for a published runtime pool."""
+        self._require_loaded()
+        return self._pool_values[name]
+
+    def _load_bucket_pools(self, device, *, shared_rdata, workspace_pools, graph_stream=None):
+        self._fixed_graph_stream = graph_stream
+        return self._load(device, shared_rdata=shared_rdata, workspace_pools=workspace_pools)
+
     def _structured_bank_external_writes(self):
         from flagmega.ir.bufferization.access_analysis import _node_accesses
         from flagmega.ir.bufferization.call_accesses import CallAccessResolver
@@ -309,7 +324,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                          if str(plan.buffer_map[binding["buffer"]].physical_id) in written)
 
 
-    def _load(self, device, *, shared_rdata, workspace=None):
+    def _load(self, device, *, shared_rdata, workspace=None, workspace_pools=None):
         torch = _torch()
         target = str(self.manifest.get("target") or "")
         hal = self._device_hal
@@ -351,6 +366,13 @@ class BaseCallGraphRuntime(RuntimeModule):
             or sum(pool["storage"] == "workspace" for pool in self.runtime_binding["pools"]) != 1
         ):
             raise RuntimeContractError("Shared workspace requires one ordinary invocation scratch pool.")
+        if workspace_pools is not None and (
+            self._needs_device_dptr or window_storage is not None or persistent is not None
+            or self.codegen.get("continuous_stream_contract") or min_workspace_bytes > 0 or zeroed_spaces
+            or set(workspace_pools) != {pool["name"] for pool in self.runtime_binding["pools"]
+                                        if pool["storage"] != "rdata"}
+        ):
+            raise RuntimeContractError("Multi-bucket workspace requires ordinary invocation scratch pools.")
         for pool in self.runtime_binding["pools"]:
             if getattr(self, "_expert_bank", None) is not None and pool.get("expert_bank") is not None:
                 continue
@@ -371,6 +393,12 @@ class BaseCallGraphRuntime(RuntimeModule):
             )
             if packet_lut:
                 nbytes = max(nbytes, 8192)
+            if workspace_pools is not None and storage != "rdata":
+                tensor = workspace_pools[name]
+                if packet_lut or tensor.numel() != nbytes:
+                    raise RuntimeContractError(f"Shared workspace pool {name!r} differs from its runtime binding.")
+                pools[name] = tensor
+                continue
             self._allocate_bound_pool(
                 storage,
                 workspace,
@@ -739,11 +767,12 @@ class BaseCallGraphRuntime(RuntimeModule):
                             self._seen_step_graph_keys.popitem(last=False)
                         return True
                     if self._step_graph_stream is None:
-                        self._step_graph_stream = torch.cuda.Stream(device=self._device)
+                        self._step_graph_stream = self._fixed_graph_stream or torch.cuda.Stream(device=self._device)
                     capture = self._step_graph_stream
                     with torch.cuda.stream(caller):
                         descriptors = self._materialize_dynamic_tensor_descriptors(arguments)
-                    capture.wait_stream(caller)
+                    if capture.cuda_stream != caller.cuda_stream:
+                        capture.wait_stream(caller)
                     graph = torch.cuda.CUDAGraph()
                     with torch.cuda.graph(graph, stream=capture):
                         self._enqueue_external(arguments, stream=capture.cuda_stream, dynamic_descriptors=descriptors)
@@ -760,6 +789,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                     self._step_graphs.popitem(last=False)
                 with torch.cuda.stream(caller):
                     graph.replay()
+                self.graph_replay_count += 1
                 self._step_graph_last_stream = caller
             return True
 
@@ -864,58 +894,12 @@ class BaseCallGraphRuntime(RuntimeModule):
         )
 
     def _resolve_runtime_dims(self, bound_tensors_by_arg) -> dict[str, int]:
-        """Unify free variables before evaluating axes derived from them."""
-        torch = _torch()
-        bindings = {}
-        bound_shapes = []
-        for edge, shape in self._external_shapes:
-            name = edge["name"]
-            if name not in bound_tensors_by_arg:
-                continue
-            tensor = bound_tensors_by_arg[name]
-            buffer = self.buffer_plan.buffer_map[edge["buffer"]]
-            lanes = buffer.dtype.lanes if isinstance(buffer.dtype, VectorType) else ()
-            if not isinstance(tensor, torch.Tensor) or tensor.ndim != len(shape) + len(lanes):
-                raise RuntimeContractError(f"External tensor {name!r} requires rank {len(shape) + len(lanes)}.")
-            bound_shapes.append((edge, shape, tensor, buffer, lanes))
-            for size, expression in zip(tensor.shape[:len(shape)], shape, strict=True):
-                if isinstance(expression, DimVar):
-                    previous = bindings.setdefault(expression.symbol, size)
-                    if previous != size:
-                        raise RuntimeContractError(
-                            f"Runtime dimension {expression.symbol!r} has conflicting values {previous} and {size}."
-                        )
-        for symbol in self._runtime_dim_names:
-            if symbol not in bindings:
-                raise RuntimeContractError(f"No external tensor axis binds runtime dimension {symbol!r}.")
-            value = bindings[symbol]
-            low, high = self.runtime_binding["dim_bounds"][symbol]
-            if (low is not None and value < low) or (high is not None and value > high) or value > 2**31 - 1:
-                raise RuntimeContractError(f"Runtime dimension {symbol!r}={value} is outside [{low}, {high}].")
-        for edge, shape, tensor, buffer, lanes in bound_shapes:
-            expected = self._evaluate_external_shape(edge, shape, bindings)
-            lane_count = prod(lanes)
-            lane_strides = tuple(prod(lanes[axis + 1:]) for axis in range(len(lanes)))
-            strides = (*[stride * lane_count for stride in edge["strides"]], *lane_strides)
-            dtype = buffer.dtype.elem_type if lanes else buffer.dtype
-            if tuple(tensor.shape) != (*expected, *lanes) or tensor.dtype != getattr(torch, dtype.value):
-                raise RuntimeContractError(
-                    f"External tensor {edge['name']!r} requires shape {(*expected, *lanes)} and dtype {dtype.value}."
-                )
-            if tuple(tensor.stride()) != strides:
-                raise RuntimeContractError(f"External tensor {edge['name']!r} requires strides {strides}.")
-        return bindings
-
-    @staticmethod
-    def _evaluate_external_shape(edge, shape, bindings):
-        try:
-            result = tuple(evaluate_dim(axis, bindings) for axis in shape)
-        except (IRSchemaError, ArithmeticError) as error:
-            raise RuntimeContractError(f"Cannot evaluate the shape of external tensor {edge['name']!r}.") from error
-        if any(size < 0 or size > capacity
-               for size, capacity in zip(result, edge["capacity_shape"], strict=True)):
-            raise RuntimeContractError(f"External tensor {edge['name']!r} exceeds its compiled capacity.")
-        return result
+        return resolve_runtime_dims(
+            ((edge, shape, self.buffer_plan.buffer_map[edge["buffer"]].dtype)
+             for edge, shape in self._external_shapes),
+            bound_tensors_by_arg,
+            {symbol: self.runtime_binding["dim_bounds"][symbol] for symbol in self._runtime_dim_names},
+        )
 
     def _runtime_dims_for_arguments(self, external_arguments):
         if not self._runtime_dim_names:
@@ -982,6 +966,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         # digest to here (see ``verify_rdata(verify_image_bytes=...)``) precisely
         # so the image is hashed once per process rather than once per layer that
         # inspects the artifact, and scoped to the one segment this chip maps.
+        if shared_rdata is not None:
+            from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
+
+            if not isinstance(shared_rdata, SharedReadonlyPool):
+                raise ArtifactError("Shared readonly storage requires a SharedReadonlyPool proof owner.")
+            full_image = shared_rdata._bind_artifact_tensor(self.artifact, device, expected_nbytes)
+            if full_image is not None:
+                return full_image
         assets = self.artifact / "assets"
         published = read_rdata_index(assets)
         chip = _runtime_chip_index(int(published.get("chip_count", 1)))
@@ -991,9 +983,6 @@ class BaseCallGraphRuntime(RuntimeModule):
                          or published.get("digest_kind") == "sha256-source-layout/v1") else None
         index = verify_rdata(assets, module=self.ir_module, segment=scope, reuse_source_proofs=True)
         if shared_rdata is not None:
-            from flagmega.runtime.memory.shared_readonly import SharedReadonlyPool
-            if not isinstance(shared_rdata, SharedReadonlyPool):
-                raise ArtifactError("Shared readonly storage requires a SharedReadonlyPool proof owner.")
             return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
                                                device=device, expected_nbytes=expected_nbytes)
         if index.get("digest_kind") == "sha256-source-layout/v1":
@@ -1020,6 +1009,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._clear_step_graphs()
         self._step_graph_compatible = False
         self._step_graph_stream = None
+        self._fixed_graph_stream = None
         if getattr(self, "_expert_bank", None) is not None:
             if self._device is not None:
                 _torch().cuda.synchronize(self._device)
@@ -1150,7 +1140,7 @@ class BaseCallGraphRuntime(RuntimeModule):
 
     def _allocate_runtime_output(self, name, dims):
         edge, shape = next((edge, shape) for edge, shape in self._external_shapes if edge["name"] == name)
-        extents = self._evaluate_external_shape(edge, shape, dims)
+        extents = evaluate_external_shape(edge, shape, dims)
         dtype = self.buffer_plan.buffer_map[edge["buffer"]].dtype
         if isinstance(dtype, VectorType):
             extents += dtype.lanes

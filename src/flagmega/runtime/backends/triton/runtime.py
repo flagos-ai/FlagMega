@@ -262,7 +262,8 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             self._step_graph_compatible = (
                 not self.runtime_binding.get("runtime_dim_symbols")
                 and self._triton_hal_method("supports_triton_step_graph")(self._device)
-                and self._program_dag is None and not self._needs_device_dptr and len(prepared) > 1
+                and self._program_dag is None and not self._needs_device_dptr
+                and (len(prepared) > 1 or self._fixed_graph_stream is not None)
                 and all(self._step_graph_kernel_compatible(kernel) for kernel in prepared)
             )
 
@@ -288,9 +289,12 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         cooperative = getattr(metadata, "launch_cooperative_grid", False)
         if getattr(metadata, "profile_scratch_size", 0):
             return False
+        if getattr(self, "_fixed_graph_stream", None) is not None:
+            # The static grid was admitted at prepare, including ordinary
+            # launches with a resident TLE barrier. Every invocation uses
+            # this same stream and retains the prepared scratch addresses.
+            return getattr(metadata, "num_ctas", 1) == 1
         if getattr(self, "_expert_bank", None) is not None:
-            # Eager launches and replays share the bank stream, keeping the
-            # prepared TLE barrier scratch private and ordered across invocations.
             return (kernel.contract.requires_grid_wide_sync == cooperative
                     and getattr(metadata, "num_ctas", 1) == 1)
         return not kernel.contract.requires_grid_wide_sync and not cooperative and kernel._global_scratch is None

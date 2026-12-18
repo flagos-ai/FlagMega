@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.artifacts.program_sources import program_source_records
+from flagmega.artifacts.reader import VerifiedMultiBucketPackage
 from flagmega.artifacts.reader import _read_artifact as load_artifact
 from flagmega.contracts.runtime import load_runtime_host
 from flagmega.errors import ArtifactError
@@ -39,6 +40,33 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
     # The runtime adapter digests rdata while mapping its chip segment and
     # expert images while copying the resident tier and registering the cold tier.
     manifest, module, package = load_artifact(artifact, verify_rdata_payload=False, expert_bank_pins=expert_bank_pins)
+    if isinstance(package, VerifiedMultiBucketPackage):
+        if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
+            raise ArtifactError("Multi-bucket artifacts own their shared pools and program contracts.")
+        from flagmega.runtime.programs.multi_bucket_runtime import MultiBucketCallGraphRuntime
+
+        children = tuple(
+            (bucket.spec, _create_runtime(
+                artifact, {**bucket.manifest, "rdata": manifest["shared_readonly"]},
+                bucket.module, bucket.package, packages, resolve_hal, multi_bucket=True,
+            ))
+            for bucket in package.buckets
+        )
+        result = MultiBucketCallGraphRuntime(artifact, manifest, module, package.abi, children)
+        return result.load(device) if device is not None else result
+    result = _create_runtime(
+        artifact, manifest, module, package, packages, resolve_hal,
+        diagnostic_resources=diagnostic_resources, frozen_native=frozen_native,
+    )
+    if shared_rdata is not None:
+        if device is None:
+            raise ArtifactError("Shared readonly loading requires a device and a TIR call graph.")
+        return _bind_context(result, "load_with_shared_rdata", device, shared_rdata)
+    return result.load(device) if device is not None else result
+
+
+def _create_runtime(artifact, manifest, module, package, packages, resolve_hal, *,
+                    multi_bucket=False, diagnostic_resources=None, frozen_native=None):
     codegen = manifest.get("codegen")
     if manifest.get("status") != "executable" or not isinstance(codegen, Mapping):
         raise ArtifactError("FlagMega artifact does not contain an executable package.")
@@ -49,7 +77,7 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
     if diagnostic_resources is not None:
         # Bind source/config/evidence bytes before source import or device load.
         diagnostic_context = diagnostic_resources.bind(artifact, manifest)
-    adapter = packages.resolve(kind, target)
+    adapter = packages.resolve(f"multi_bucket.{kind}" if multi_bucket else kind, target)
     if module is not None and module.metadata.get("expert_bank") is not None and (
             not adapter.supports_specializations or manifest.get("expert_bank") is None):
         raise ArtifactError("Expert bank requires a verified Triton artifact and its packed assets.")
@@ -78,11 +106,7 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
         _bind_context(result, "bind_frozen_native", frozen_context)
     if diagnostic_context is not None:
         _bind_context(result, "bind_diagnostic_resources", diagnostic_context)
-    if shared_rdata is not None:
-        if device is None:
-            raise ArtifactError("Shared readonly loading requires a device and a TIR call graph.")
-        return _bind_context(result, "load_with_shared_rdata", device, shared_rdata)
-    return result.load(device) if device is not None else result
+    return result
 
 
 def _bind_context(runtime, hook, *args):

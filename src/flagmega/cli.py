@@ -552,7 +552,7 @@ def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
 
     descriptor = read_artifact_manifest(Path(args.path).resolve())
     backend = None
-    if descriptor.get("flagmega_artifact_version") == 2 and descriptor.get("status") == "executable":
+    if descriptor.get("flagmega_artifact_version") in (2, 3) and descriptor.get("status") == "executable":
         registry = default_compiler_host().codegen_backends
         name = descriptor.get("codegen_backend")
         if isinstance(name, str) and name in registry.names:
@@ -589,6 +589,8 @@ def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
     inputs = tuple(torch.load(path, map_location=device, weights_only=True) for path in args.inputs)
     if args.steps <= 0:
         raise RuntimeContractError("Artifact run --steps must be positive.")
+    from flagmega.runtime import MultiBucketCallGraphRuntime
+
     runtime = load_runtime(args.path, device=device)
     try:
         if dump_ttgir is not None:
@@ -616,7 +618,10 @@ def _handle_artifact_run(args: argparse.Namespace) -> dict[str, Any]:
         else:
             if args.steps != 1:
                 raise RuntimeContractError("Stateless artifacts only support --steps 1.")
-            if hasattr(runtime, "run"):
+            if isinstance(runtime, MultiBucketCallGraphRuntime):
+                outputs = tuple(output.detach().cpu() for output in runtime.run(*inputs))
+                serialized_output = outputs[0] if len(outputs) == 1 else outputs
+            elif hasattr(runtime, "run"):
                 runtime.prepare(*inputs)
                 serialized_output = runtime.run(*inputs).detach().cpu()
             else:

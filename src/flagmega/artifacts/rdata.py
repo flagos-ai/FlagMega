@@ -58,6 +58,7 @@ from flagmega.io.file_integrity import (
 )
 from flagmega.ir import DistributedBufferStorageKind, IRModule, VectorType, verify_buffer_plan, verify_module
 from flagmega.ir.ops.core import get_definition
+from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
 from flagmega.ir.types import data_type_to_data
 from flagmega.ir.types.distributed_type import block_owner_axes, chip_owner_axes, launch_chip_count
 from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
@@ -95,21 +96,6 @@ def materialize_numpy_recipe(*args, **kwargs):
     from flagmega.evaluator.backends.numpy_backend import materialize_numpy_recipe as materialize
 
     return materialize(*args, **kwargs)
-
-
-def _aliases_rdata_owner(buffer) -> bool:
-    """True when ``buffer`` is a view over bytes another rdata buffer owns.
-
-    A view carries its owner's ``weight_key`` so address resolution can find
-    the tensor behind it, but it holds no storage of its own and must not be
-    packed -- the owner already contributes those bytes.
-    """
-    alias = getattr(buffer, "alias", None)
-    if alias is None:
-        return False
-    from flagmega.ir.bufferization.alias import AliasKind
-
-    return alias.kind == AliasKind.VIEW and bool(alias.source)
 
 
 def _source_tensor(checkpoint, buffer, module=None):
