@@ -68,6 +68,12 @@ class HcPreCandidateProvider:
             elif impl.contract.get("cap_vector_tasks"):
                 continue
             candidates.append(context.configure_implementation(impl, semantic_parameters=semantic))
+        if (node.op == "nn.hc_pre_collapse" and tokens is not None
+                and tokens.minimum is not None and tokens.minimum >= 2
+                and getattr(context.target, "codegen_architecture", None) == "sm120"):
+            preferred = "tir.hc_pre_collapse.local_t1024"
+            if any(candidate.id == preferred for candidate in candidates):
+                return _proposal(tuple(candidates), preferred)
         return _default_proposal(context, node, node.op.removeprefix("nn."), tuple(candidates))
 
 
@@ -82,10 +88,15 @@ class HyperInjectCandidateProvider:
         operands = tuple(context.module.node_map[name].type for name in node.inputs)
         rows, width = tensor_of(operands[0]).shape
         candidates = []
+        batched = (mesh == ExecutionMesh.dynamic() and rows.minimum is not None and rows.minimum >= 2
+                   and rows.maximum is not None and width.is_fixed)
+        preferred = None
         for impl in context.implementations("hyper_inject"):
-            if (impl.variant == "local" and mesh == ExecutionMesh.dynamic()
-                    and rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
-                    and width.is_fixed):
+            if impl.contract.get("batched_streams"):
+                if not batched:
+                    continue
+                preferred = impl.id
+            if impl.variant == "local" and batched:
                 from math import prod
 
                 stream = tensor_of(operands[0])
@@ -101,4 +112,6 @@ class HyperInjectCandidateProvider:
                 and ascend_hyper_inject_tiles(operands, impl.parameters["elements_per_program"]) > 1
             ):
                 candidates.append(context.configure_implementation(impl))
+        if preferred is not None:
+            return _proposal(tuple(candidates), preferred)
         return _default_proposal(context, node, "hyper_inject", tuple(candidates))

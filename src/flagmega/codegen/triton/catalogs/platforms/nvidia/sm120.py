@@ -42,6 +42,11 @@ def sm120_catalog(base, capability):
         if value.family == "dsa_paged_attention" and value.variant == "gqa_split_kv" else value
         for value in bounded
     )
+    prefill_inject = TritonImplementation(
+        "tir.hyper_inject.sm120_prefill", "hyper_inject", "local",
+        {"elements_per_program": 1024}, {"batched_streams": True},
+        facts={"required_codegen_backend": "triton"},
+    )
     int8_projection = TritonImplementation(
         "tir.block_fp8.sm120_int8", "block_fp8", "simt",
         {"tile_n": 16, "int8_chunk_k": 512, "int8_shape_tuning": True, "hc_epilogue_fusion": True},
@@ -55,7 +60,8 @@ def sm120_catalog(base, capability):
         "tir.block_fp8.sm120_nvfp4", "block_fp8", "simt", {"tile_n": 4, "nvfp4_gemv": True},
         {"weight_storage": "nvfp4"}, facts={"required_codegen_backend": "triton"},
     )
-    bounded += (int8_projection, int8_reuse, nvfp4_projection, SM120_HC8_MMA, SM120_MMA, *SM120_PLE_PREFILL)
+    bounded += (int8_projection, int8_reuse, nvfp4_projection,
+                SM120_HC8_MMA, SM120_MMA, prefill_inject, *SM120_PLE_PREFILL)
     flash_attention = TritonImplementation(
         "tir.sequence_attention.sm120_flash", "sequence_attention", "sm120_flash",
         {"num_warps": 4, "block_m": 64, "num_stages": 1,
@@ -73,10 +79,10 @@ def sm120_catalog(base, capability):
         )
         for family, operation, variant, warps, parameters in (
             ("gdn_convolution", "nn.gdn_convolution", "sm120_prefill", 4, {"tile_channels": 64}),
+            ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_chunked_wy", 4,
+             {"tile_state": (128, 32), "num_stages": 1}),
             ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_token_scan", 8,
              {"tile_state": (128, 128), "num_stages": 1}),
-            ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_chunked_wy", 8,
-             {"tile_state": (128, 8), "num_stages": 1}),
             ("rotary_embedding", "nn.rotary_embedding", "sm120_prefill", 4, {"elements_per_program": 128}),
             ("rms_norm_rope", "nn.rms_norm_rope", "sm120_prefill", 4, {}),
             ("update_paged_attention_kv_cache", "nn.update_paged_attention_kv_cache", "sm120_prefill", 4,

@@ -70,8 +70,12 @@ class BlockFp8CandidateProvider:
                     params = implementation.parameters
                     tasks = ceil_div(rows, params["tile_m"]) * ceil_div(width, params["tile_n"])
                     recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
+                    k = tensor_of(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
+                    unpack_tasks = -(-(width.fixed_value * k) // 1024) + -(-(rows.maximum * k) // 1024)
                     return _proposal((context.configure_implementation(
-                        implementation, semantic_parameters={"task_mapping": recipe.to_data()},
+                        implementation, semantic_parameters={
+                            "task_mapping": recipe.to_data(), "unpack_tasks": unpack_tasks,
+                        },
                     ),))
         nvfp4 = node.attrs.get("weight_encoding") == "NVFP4"
         gguf = _is_gguf_block_scaled(node.attrs) and not nvfp4

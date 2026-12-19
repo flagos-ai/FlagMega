@@ -54,8 +54,8 @@ def test_dynamic_prefill_compiles(tmp_path, suite):
     assert all(not launch["requires_grid_wide_sync"] for launch in kernels)
     if suite == "gdn":
         assert "gdn_convolution/sm120_prefill" in source
-        assert "sm120_token_scan" in source and "normalized_qk_v5" in source
-        assert [tuple(launch["grid"]) for launch in kernels] == [(128, 1, 1), (32, 1, 1)]
+        assert "sm120_chunked_wy" in source and "tl.dot" in source
+        assert [tuple(launch["grid"]) for launch in kernels] == [(128, 1, 1), (2048, 1, 1), (128, 1, 1), (2048, 1, 1)]
     else:
         for family in ("rotary_embedding", "rms_norm_rope", "update_paged_attention_kv_cache", "qsa_indexer"):
             assert f"{family}/sm120_prefill" in source
@@ -93,7 +93,7 @@ def test_single_token_keeps_decode_path(tmp_path, suite):
 @pytest.mark.gpu
 @pytest.mark.nvidia
 @pytest.mark.parametrize("suite", ["gdn", "qsa"])
-def test_gpu_prefill_exact_decode_parity(tmp_path, monkeypatch, suite):
+def test_gpu_prefill_decode_parity(tmp_path, monkeypatch, suite):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):
         pytest.skip("Requires an SM120 CUDA device")

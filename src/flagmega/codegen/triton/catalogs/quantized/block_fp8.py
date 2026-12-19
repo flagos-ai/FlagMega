@@ -34,7 +34,7 @@ from flagmega.codegen.triton.programs.kernel_programs import (
 
 SM120_HC8_MMA = TritonImplementation(
     "tir.block_fp8.sm120_hc8_mma", "block_fp8", "hc8_mma",
-    {"tile_m": 16, "tile_n": 64, "tile_k": 64, "compute_num_warps": 4},
+    {"tile_m": 64, "tile_n": 64, "tile_k": 64, "compute_num_warps": 4},
     {"weight_storage": "int8", "architecture": "sm120", "batched_hc8": True},
     facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0},
 )

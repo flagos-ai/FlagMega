@@ -6,7 +6,9 @@
 import argparse
 import hashlib
 import json
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import torch
@@ -127,12 +129,19 @@ def parity_report(args, roots, layout, rng):
             finite = bool(torch.isfinite(reference).all() & torch.isfinite(result).all())
             equal = torch.isclose(reference, result, rtol=0, atol=0)
             error = (reference - result).abs()
+            ref_flat = reference.flatten()
+            output_flat = result.flatten()
+            cosine = float(torch.nn.functional.cosine_similarity(ref_flat, output_flat, dim=0))
+            rel_l2 = float(torch.linalg.vector_norm(error) / torch.linalg.vector_norm(reference))
             entry = {
                 "tokens": t, "residency": "mixed" if mixed else "resident", "finite": finite, "exact": finite and bool(equal.all()),
                 "mismatches": int((~equal).sum()),
                 "max_abs_error": float(error.max()) if finite else None,
                 "rmse": float(error.square().mean().sqrt()) if finite else None,
-                "pass": finite and bool(torch.isclose(result, reference, rtol=args.rtol, atol=args.atol).all()),
+                "cosine": cosine if finite else None,
+                "rel_l2": rel_l2 if finite else None,
+                "pass": (finite and cosine >= 0.995 and rel_l2 <= 0.03
+                         and bool(torch.isclose(result, reference, rtol=args.rtol, atol=args.atol).all())),
             }
             print(json.dumps(entry), flush=True)
             reports.append(entry)
@@ -144,15 +153,19 @@ def measure(args, roots, layout, rng):
     for t in TIMING_TOKENS:
         scratch = None
         grouped, decode = [], []
-        decode_scratch = decode_workspace(layout, args.device)
+        decode_scratch = None if args.skip_decode_timing else decode_workspace(layout, args.device)
         output = torch.empty((t, layout.hidden_dim), dtype=torch.float32, device=args.device)
         for layer in range(layout.num_layers):
             case = make_inputs(t, layout, layer, rng, args.device, mixed=False)
             runner, scratch = grouped_runner(case, roots, layout, layer, args.device, scratch, output=output)
             grouped.append(runner)
-            decode.append(decode_runner(case, roots, layout, layer, args.device,
-                                        scratch=decode_scratch, output=output))
-        for label, launches in (("grouped", grouped), ("decode_token_scan", decode)):
+            if decode_scratch is not None:
+                decode.append(decode_runner(case, roots, layout, layer, args.device,
+                                            scratch=decode_scratch, output=output))
+        implementations = {"grouped": grouped}
+        if decode:
+            implementations["decode_token_scan"] = decode
+        for label, launches in implementations.items():
             for launch in launches:
                 launch()
             torch.cuda.synchronize(args.device)
@@ -177,6 +190,8 @@ def main():
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--runs-json", type=Path)
+    parser.add_argument("--skip-decode-timing", action="store_true",
+                        help="Time grouped prefill only. Decode-one parity is still checked.")
     parser.add_argument("--atol", type=float, default=0, help="Absolute numerical gate tolerance (default exact)")
     parser.add_argument("--rtol", type=float, default=0, help="Relative numerical gate tolerance (default exact)")
     args = parser.parse_args()
@@ -203,6 +218,7 @@ def main():
     if not gpu_uuid.startswith("GPU-"):
         gpu_uuid = f"GPU-{gpu_uuid}"
     report = {
+        "command": shlex.join([sys.executable, *sys.argv]), "unit": "ms", "prompt_len": 1024,
         "artifact": str(artifact), "target": manifest["target"], "device": args.device,
         "artifact_sha256": hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest(),
         "gpu": torch.cuda.get_device_name(args.device), "torch": torch.__version__,
@@ -220,8 +236,12 @@ def main():
     rng = torch.Generator().manual_seed(report["seed"])
     try:
         report["parity"] = parity_report(args, roots, layout, rng)
-        if all(case["pass"] for case in report["parity"]):
-            report["runs"] = measure(args, roots, layout, rng)
+        passed = all(case["pass"] for case in report["parity"])
+        report["numerics"] = "pass" if passed else "fail"
+        if passed:
+            report["timings"] = measure(args, roots, layout, rng)
+            report["runs"] = next(entry["runs_ms"] for entry in report["timings"]
+                                  if entry["tokens"] == 1024 and entry["implementation"] == "grouped")
         torch.cuda.synchronize(args.device)
     finally:
         if mapping is not None:

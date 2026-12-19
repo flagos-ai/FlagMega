@@ -182,8 +182,19 @@ def _hc8_mma_call(raw):
             or dense_row_abi(weight["abi"], "uint8") != (n, k)
             or dense_row_abi(scale["abi"], "float16") != (n, k // 32)):
         raise CodegenError("HC8 MMA requires dense FP32 rows and block-32 INT8 weights.")
+    m = _logical_dimensions(value["abi"])[0].maximum
+    unpack_tasks = -(-(n * k) // 1024) + -(-(m * k) // 1024)
+    if raw["parameters"]["unpack_tasks"] != unpack_tasks:
+        raise CodegenError("HC8 unpack launch must cover both operands.")
+    dense_value = _buffer(raw, "workspaces", "dense_value")
+    dense_weight = _buffer(raw, "workspaces", "dense_weight")
+    for operand, count in ((dense_value, m), (dense_weight, n)):
+        if dense_row_abi(operand["abi"], "bfloat16") != (count, k):
+            raise CodegenError("HC8 MMA requires contiguous BF16 scratch.")
     return {
         "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
+        "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
+        "hc8_unpack_tasks": unpack_tasks,
         "rows": rows, "k": k, "n": n, "tiles_n": (n + raw["parameters"]["tile_n"] - 1) // raw["parameters"]["tile_n"],
     }
 

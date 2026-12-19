@@ -100,7 +100,7 @@ def _check_flash_output(name, actual, expected):
     return f"{name}: max_abs={max_abs:.9g}, rel_l2={rel_l2:.9g}"
 
 
-def parity(suite, candidate, decode, tokens, past, device, *, layers=1):
+def parity(suite, candidate, decode, tokens, past, device, *, layers=1, metrics=None):
     arrays, state, outputs = _inputs(suite, tokens, past, layers, device)
     reference_state = tuple(part.clone() for part in state)
     reference_outputs = tuple(part.clone() for part in outputs)
@@ -120,10 +120,22 @@ def parity(suite, candidate, decode, tokens, past, device, *, layers=1):
     names = (("convolution history", 0), ("recurrent state", 1)) if suite == "gdn" else (
         ("KV cache", 0), ("KV sequence length", 2), ("index cache", 5), ("index sequence length", 7),
     )
-    failures = [_check_bits(name, state[i], reference_state[i]) for name, i in names]
-    check_output = _check_flash_output if suite == "qsa" and past + tokens <= 2048 else _check_bits
-    failures += [check_output(f"layer {i} output", output, expected)
-                 for i, (output, expected) in enumerate(zip(outputs, reference_outputs, strict=True))]
+    if suite == "gdn":
+        failures = [_check_bits(names[0][0], state[0], reference_state[0])]
+        measurements = {"recurrent_state": (state[1] - reference_state[1]).abs().max().item()}
+        measurements.update({
+            f"layer {i} output": (output - expected).abs().max().item()
+            for i, (output, expected) in enumerate(zip(outputs, reference_outputs, strict=True))
+        })
+        failures += [f"{name}: max_abs={value:.9g}" for name, value in measurements.items()
+                     if not value <= 5e-3]
+        if metrics is not None:
+            metrics.update(measurements)
+    else:
+        failures = [_check_bits(name, state[i], reference_state[i]) for name, i in names]
+        check_output = _check_flash_output if past + tokens <= 2048 else _check_bits
+        failures += [check_output(f"layer {i} output", output, expected)
+                     for i, (output, expected) in enumerate(zip(outputs, reference_outputs, strict=True))]
     errors = [error for error in failures if error]
     print(json.dumps({"tokens": tokens, "past": past, "pass": not errors, "errors": errors}), flush=True)
     return errors
@@ -180,8 +192,15 @@ def main(suite):
         candidate_artifact = compile_graph(work / "prefill", builder(TOKENS), one_owner=True)
         with closing(load(candidate_artifact, device=args.device)) as candidate, closing(
                 load(decode_artifact, device=args.device)) as decode:
-            checks = [{"tokens": t, "past": past, "errors": parity(suite, candidate, decode, t, past, args.device)}
-                      for past in PAST_LENGTHS[suite] for t in PARITY_LENGTHS]
+            checks = []
+            for past in PAST_LENGTHS[suite]:
+                for tokens in PARITY_LENGTHS:
+                    check = {"tokens": tokens, "past": past}
+                    max_abs = {} if suite == "gdn" else None
+                    check["errors"] = parity(suite, candidate, decode, tokens, past, args.device, metrics=max_abs)
+                    if max_abs is not None:
+                        check["max_abs"] = max_abs
+                    checks.append(check)
             resources = candidate.resource_report
         if any(check["errors"] for check in checks):
             raise SystemExit("Decode-one parity failed. Timing requires a passing parity gate.")

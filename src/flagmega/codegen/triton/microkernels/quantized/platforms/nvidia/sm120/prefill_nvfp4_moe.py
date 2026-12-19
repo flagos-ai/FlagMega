@@ -54,8 +54,10 @@ def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.con
     row = tl.program_id(0)
     col = tl.arange(0, WIDTH)
     x = tl.load(X + row * WIDTH + col)
+    # A shared row scale lets all planes accumulate into the same MMA tile.
+    global_scale = tl.maximum(tl.div_rn(tl.max(tl.abs(x), 0), 2688.0), 1e-12)
+    tl.store(Globals + row, global_scale)
     for plane in tl.static_range(PLANES):
-        global_scale = tl.maximum(tl.div_rn(tl.max(tl.abs(x), 0), 2688.0), 1e-12)
         maximum = tl.max(tl.reshape(tl.abs(x), (WIDTH // 16, 16)), 1)
         scale = tl.div_rn(maximum, 6.0 * global_scale).to(tl.float8e4nv)
         denom = scale.to(tl.float32) * global_scale
@@ -70,7 +72,6 @@ def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.con
         tl.store(Codes + slot * (WIDTH // 2) + tl.arange(0, WIDTH // 2), packed)
         tl.store(Scales + slot * (WIDTH // 16) + tl.arange(0, WIDTH // 16),
                  scale.to(tl.uint8, bitcast=True))
-        tl.store(Globals + slot, global_scale)
         if plane + 1 < PLANES:
             code = tl.interleave(packed & 15, packed >> 4)
             magnitude = code & 7
@@ -83,9 +84,9 @@ def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.con
 
 @triton.jit
 def _weight_tile(Bank, n, kk, gg, valid_n, N: tl.constexpr, K: tl.constexpr):
-    packed = tl.load(Bank + n[None, :] * (K // 2) + kk[:, None], valid_n[None, :], 0)
+    packed = tl.load(Bank + n[:, None] * (K // 2) + kk[None, :], valid_n[:, None], 0)
     scales = tl.load(Bank + N * (K // 2) + n[:, None] * (K // 16) + gg[None, :], valid_n[:, None], 0)
-    return packed, scales.to(tl.float8e4nv, bitcast=True)
+    return tl.trans(packed), scales.to(tl.float8e4nv, bitcast=True)
 
 
 @triton.jit
@@ -93,7 +94,8 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                     Codes, Scales, Globals, Output, Layer,
                     EXPERTS: tl.constexpr, TOP_K: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
                     GATE_UP: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
-                    PLANES: tl.constexpr = 1):
+                    PLANES: tl.constexpr = 1, STAGES: tl.constexpr = 2,
+                    WARPS_M: tl.constexpr = 1, WARPS_N: tl.constexpr = 4):
     expert = tl.program_id(1)
     start = tl.load(Offsets + expert)
     end = tl.load(Offsets + expert + 1)
@@ -101,12 +103,15 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
         layer = Layers + Layer * 18
         index = ExpertOffsets + 2 * (Layer * EXPERTS + expert)
         resident = tl.load(index)
-        bank = tl.where(resident >= 0, Resident + tl.load(layer + 2) + resident,
-                        Cold + tl.load(layer + 4) + tl.load(index + 1))
-        weight = bank + tl.load(layer + (6 if GATE_UP else 14))
+        # The bank verifier checks page-aligned slots and 128-byte component alignment.
+        base = tl.where(resident >= 0, Resident, Cold)
+        offset = tl.where(resident >= 0, tl.load(layer + 2) + resident,
+                          tl.load(layer + 4) + tl.load(index + 1))
+        bank = base + tl.multiple_of(offset, 128)
+        weight = bank + tl.multiple_of(tl.load(layer + (6 if GATE_UP else 14)), 128)
         wscale = tl.load((weight + N * (K // 2 + K // 16)).to(tl.pointer_type(tl.float32)))
         if GATE_UP:
-            up = bank + tl.load(layer + 10)
+            up = bank + tl.multiple_of(tl.load(layer + 10), 128)
             uscale = tl.load((up + N * (K // 2 + K // 16)).to(tl.pointer_type(tl.float32)))
 
         n = tl.program_id(0) * BN + tl.arange(0, BN)
@@ -114,13 +119,10 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
         for begin in range(start, end, BM):
             m = begin + tl.arange(0, BM)
             source = tl.load(SortedTokens + m, m < end, 0) if GATE_UP else m
-            accumulators = ()
-            up_accumulators = ()
-            for _plane in tl.static_range(PLANES):
-                accumulators += (tl.zeros((BM, BN), tl.float32),)
-                if GATE_UP:
-                    up_accumulators += (tl.zeros((BM, BN), tl.float32),)
-            for k in tl.range(0, K // BK, num_stages=2):
+            result = tl.zeros((BM, BN), tl.float32)
+            if GATE_UP:
+                up_result = tl.zeros((BM, BN), tl.float32)
+            for k in tl.range(0, K // BK, num_stages=STAGES):
                 kk = k * (BK // 2) + tl.arange(0, BK // 2)
                 gg = k * (BK // 16) + tl.arange(0, BK // 16)
                 w, sw = _weight_tile(weight, n, kk, gg, valid_n, N, K)
@@ -131,19 +133,13 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                     a = tl.load(Codes + slot[:, None] * (K // 2) + kk[None, :], m[:, None] < end, 0)
                     sa = tl.load(Scales + slot[:, None] * (K // 16) + gg[None, :], m[:, None] < end, 0)
                     sa = sa.to(tl.float8e4nv, bitcast=True)
-                    dot = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", accumulators[plane])
-                    accumulators = accumulators[:plane] + (dot,) + accumulators[plane + 1:]
+                    result = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", result)
                     if GATE_UP:
-                        dot_up = tl.dot_scaled(a, sa, "e2m1", u, su, "e2m1", up_accumulators[plane])
-                        up_accumulators = up_accumulators[:plane] + (dot_up,) + up_accumulators[plane + 1:]
-            result = tl.zeros((BM, BN), tl.float32)
+                        up_result = tl.dot_scaled(a, sa, "e2m1", u, su, "e2m1", up_result)
+            amax = tl.load(Globals + source, m < end, 0)
+            result *= amax[:, None] * wscale
             if GATE_UP:
-                up_result = tl.zeros((BM, BN), tl.float32)
-            for plane in tl.static_range(PLANES):
-                amax = tl.load(Globals + source * PLANES + plane, m < end, 0)
-                result += accumulators[plane] * (amax[:, None] * wscale)
-                if GATE_UP:
-                    up_result += up_accumulators[plane] * (amax[:, None] * uscale)
+                up_result *= amax[:, None] * uscale
             if GATE_UP:
                 destination = m
                 result = (result / (1.0 + tl.exp(-result))) * up_result
@@ -151,7 +147,7 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                 token = tl.load(SortedTokens + m, m < end, 0)
                 route = tl.load(SortedRoutes + m, m < end, 0)
                 destination = token * TOP_K + route
-            layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [1, 4], [16, 8])
+            layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
             output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
             tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
 
@@ -163,5 +159,5 @@ def combine_routes(Parts, Scores, Output, TOP_K: tl.constexpr, WIDTH: tl.constex
     result = tl.full((BLOCK,), 0, tl.float32)
     for route in tl.static_range(TOP_K):
         pair = token * TOP_K + route
-        result = result + tl.load(Scores + pair) * tl.load(Parts + pair * WIDTH + col, col < WIDTH, 0)
+        result = result + tl.load(Scores + pair) * tl.load(Parts + pair * WIDTH + col, col < WIDTH, 0).to(tl.float32)
     tl.store(Output + token * WIDTH + col, result, col < WIDTH)

@@ -140,8 +140,10 @@ def _gdn_prefill_call(raw):
         ("a_log", "a_log"), ("dt_bias", "dt_bias"), ("norm", "norm_weight"),
     )}
     inputs["state"] = _buffer(raw, "inputs", "state", 1)
-    if raw["variant"] == "sm120_chunked_wy":
+    variant = raw["variant"]
+    if variant == "sm120_chunked_wy":
         inputs["core"] = _buffer(raw, "workspaces", "core_scratch")
+        inputs["wy"] = _buffer(raw, "workspaces", "wy_scratch")
     inputs["result"] = _buffer(raw, "outputs", "result_0")
     attrs = raw["semantic_attrs"]
     return {

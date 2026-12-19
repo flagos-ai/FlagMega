@@ -367,8 +367,11 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             _verify_structured_launch(spec, matches[0], abi, selected, phase_count, message)
             if _is_prefill_cache_update(matches[0], selected, abi.target_platform):
                 _verify_prefill_cache_update(raw, index, matches[0], phase_count)
-            elif unpack_tasks := _q6_k_unpack_tasks(matches[0], selected, abi.target_platform):
-                _verify_ordered_prefill_phase(raw, index, matches[0], phase_count, "unpack", unpack_tasks, 8)
+            elif unpack := _block_unpack_geometry(matches[0], selected, abi.target_platform):
+                tasks, warps = unpack
+                _verify_ordered_prefill_phase(raw, index, matches[0], phase_count, "unpack", tasks, warps)
+            elif wy := _sm120_wy_parameters(matches[0], selected, abi.target_platform):
+                _verify_sm120_wy(raw, index, matches[0], phase_count, wy)
             else:
                 _verify_dynamic_grid(spec, matches[0])
         elif "dynamic_grid_expressions" in spec:
@@ -388,13 +391,43 @@ def _is_prefill_cache_update(request, selected, platform):
     )
 
 
-def _q6_k_unpack_tasks(request, selected, platform):
+def _block_unpack_geometry(request, selected, platform):
     if platform != "nvidia" or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
-    if (params.get("family"), params.get("variant")) == ("block_fp8", "sm120_mma"):
-        return params.get("unpack_tasks")
+    warps = {"sm120_mma": 8, "hc8_mma": 4}.get(params.get("variant"))
+    if params.get("family") == "block_fp8" and warps is not None and params.get("unpack_tasks"):
+        return params["unpack_tasks"], warps
     return None
+
+
+def _sm120_wy_parameters(request, selected, platform):
+    if platform != "nvidia" or len(request["calls"]) != 1:
+        return None
+    params = selected.get(request["calls"][0], {})
+    return params if params.get("variant") == "sm120_chunked_wy" and params.get("wy_chunk_recipe") else None
+
+
+def _verify_sm120_wy(raw, index, request, phase_count, params):
+    parent = request["symbol"]
+    symbols = (f"{parent}_prepare", parent, f"{parent}_finish")
+    entry = raw[index].get("entry_symbol")
+    first = index - symbols.index(entry) if entry in symbols else -1
+    phases = raw[first:first + 3] if first >= 0 else ()
+    if (phase_count != 3 or len(phases) != 3
+            or tuple(phase.get("entry_symbol") for phase in phases) != symbols):
+        raise ArtifactError("SM120 chunked WY requires three ordered launches.")
+    recipe = params["wy_chunk_recipe"]
+    update_tasks = 32 * (128 // params["tile_state"][1])
+    for phase in phases:
+        if (_invocation_key(phase) != _invocation_key(raw[index])
+                or phase["requires_grid_wide_sync"] or phase["num_warps"] != request["num_warps"]):
+            raise ArtifactError("SM120 chunked WY launch differs from its typed schedule.")
+    if tuple(phases[1]["grid"]) != (update_tasks, 1, 1) or "launch_recipe" in phases[1]:
+        raise ArtifactError("SM120 chunked WY update grid differs from its state stripes.")
+    _verify_dynamic_grid(phases[0], {"launch_recipe": recipe})
+    _verify_dynamic_grid(phases[1], {})
+    _verify_dynamic_grid(phases[2], {"launch_recipe": recipe})
 
 
 def _verify_prefill_cache_update(raw, index, request, phase_count):

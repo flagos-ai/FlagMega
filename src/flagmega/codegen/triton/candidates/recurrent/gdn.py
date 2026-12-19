@@ -38,7 +38,7 @@ class GdnCandidateProvider:
             prefill = tuple(impl for impl in prefill
                             if impl.variant != "sm120_token_scan" or _supports_fp32_scan(node, context.module))
             if prefill and (work := prefill[0].prefill_task_work(node, context.module)):
-                return propose_ragged(node, context, family, work[0], tile=work[1], implementations=prefill)
+                return _propose_sm120_prefill(node, context, family, prefill, work)
         if ragged and (not singleton or len(node.inputs) in (4, 10)
                        or context.module.metadata.get("pinned_readonly")):
             config = gdn_state_config_from_type(state_type)
@@ -91,6 +91,23 @@ def _supports_fp32_scan(node, module):
     if len(node.inputs) != 9 or node.attrs.get("round_core") or node.attrs.get("round_normalized_qk"):
         return False
     return all(tensor_of(module.node_map[value].type).dtype == DType.FLOAT32 for value in node.inputs[1:])
+
+
+def _propose_sm120_prefill(node, context, family, implementations, work):
+    if family != "gdn_recurrent":
+        return propose_ragged(node, context, family, work[0], tile=work[1], implementations=implementations)
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+    from flagmega.ir.types.dim_expr import ceil_div
+
+    tokens = tensor_of(node.type.fields[0]).shape[0]
+    mapping = {"task_mapping": TaskLaunchRecipe(work[0], work[1], "ordinary").to_data()}
+    chunk_recipe = TaskLaunchRecipe(ceil_div(tokens, 32) * 32, 1, "ordinary")
+    return _proposal(tuple(context.configure_implementation(
+        impl, semantic_parameters={
+            **mapping,
+            **({"wy_chunk_recipe": chunk_recipe.to_data()} if impl.variant == "sm120_chunked_wy" else {}),
+        },
+    ) for impl in implementations))
 
 
 def gdn_prefill_work(node, module):

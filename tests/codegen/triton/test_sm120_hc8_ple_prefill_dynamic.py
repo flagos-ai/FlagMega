@@ -24,7 +24,7 @@ def suite(monkeypatch):
 @pytest.mark.parametrize(("family", "implementations"), [
     ("hc8", {"tir.block_fp8.sm120_hc8_mma"}),
     ("residual", {"tir.hc_pre_norm.local", "tir.hc_pre_down_gate.local",
-                  "tir.hc_pre_collapse.local_t256", "tir.hyper_inject.local"}),
+                  "tir.hc_pre_collapse.local_t1024", "tir.hyper_inject.sm120_prefill"}),
     ("router", {"tir.fp32_router_logits.sm120_mma"}),
     ("ple", {"tir.ple_short_conv.prefill", "tir.ple_gate.prefill", "tir.ple_grouped_gate.prefill"}),
     ("ple_dilated", {"tir.ple_short_conv.prefill", "tir.ple_gate.prefill", "tir.ple_grouped_gate.prefill"}),
@@ -54,8 +54,10 @@ def test_dynamic_prefill_artifact(tmp_path, capsys, suite, family, implementatio
         for kw in decorator.keywords if kw.arg == "do_not_specialize"
         if "dim_tokens" in ast.literal_eval(kw.value)
     }
-    assert {kernel["symbol"] for kernel in codegen["kernels"]} == dynamic_entries
-    assert all(kernel["dynamic_grid_expressions"] for kernel in codegen["kernels"])
+    assert {kernel.get("entry_symbol", kernel["symbol"]) for kernel in codegen["kernels"]} == dynamic_entries
+    unpack = [kernel for kernel in codegen["kernels"] if kernel.get("entry_symbol", kernel["symbol"]).endswith("_unpack")]
+    assert len(unpack) == (2 if family == "hc8" else 0)
+    assert all(kernel["dynamic_grid_expressions"] for kernel in codegen["kernels"] if kernel not in unpack)
 
 
 @pytest.mark.parametrize(("family", "tokens", "implementation"), [

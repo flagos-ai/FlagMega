@@ -296,7 +296,7 @@ def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
 
 
 def _reserve_block_scaled_workspaces(family, variant, node, module, workspace):
-    if family == "block_fp8" and variant == "sm120_mma":
+    if family == "block_fp8" and variant in ("sm120_mma", "hc8_mma"):
         activation = tensor_of(module.node_map[node.inputs[0]].type)
         packed = tensor_of(module.node_map[node.inputs[1]].type)
         workspace("dense_value", DType.BFLOAT16, (activation.shape[0].maximum, activation.shape[1]))
@@ -330,6 +330,8 @@ def _reserve_recurrent_workspaces(family, node, module, workspace, variant, cand
     if family == "gdn_recurrent" and variant == "sm120_chunked_wy":
         shape = tensor_of(node.type.fields[0]).shape
         workspace("core_scratch", DType.FLOAT32, (shape[0].maximum, shape[1].fixed_value), 128)
+        rows = -(-shape[0].maximum // 32) * 32
+        workspace("wy_scratch", DType.FLOAT16, (32, rows, 336), 128)
     elif family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
         from flagmega.codegen.triton.catalogs.recurrent.gdn import sm90_head_geometry, sm90_phased_scratch_for
 

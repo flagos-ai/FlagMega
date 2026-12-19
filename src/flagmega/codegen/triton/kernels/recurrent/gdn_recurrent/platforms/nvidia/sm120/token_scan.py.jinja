@@ -1,7 +1,7 @@
 # flagmega-kernel: gdn_recurrent/sm120_token_scan platform=nvidia architecture=sm120
 {% import "entrypoints/_common.py.jinja" as entry with context %}
 from flagmega.runtime.backends.triton.kernels.nvidia.sm90.gdn_whole_head_phased import (
-    _sm90_load4, _sm90_sigmoid_v5, normalized_qk_v5,
+    _sm90_load4, _sm90_sigmoid_v5, normalized_qk_v5 as _normalized_qk_v5,
 )
 
 {% for call in render_calls if call.family == "gdn_recurrent" and call.variant == "sm120_token_scan" %}
@@ -28,8 +28,8 @@ def {{ call.symbol }}({{ call.signature }}):
         q_ptr = qkv + (key_head * 128 + lane * 4) * {{ call.qkv_strides[1] }}
         q0, q1, q2, q3 = _sm90_load4(q_ptr, ".cg")
         k0, k1, k2, k3 = _sm90_load4(q_ptr + 2048 * {{ call.qkv_strides[1] }}, ".cg")
-        q0, q1, q2, q3 = normalized_qk_v5(q0, q1, q2, q3, lane, {{ call.qk_epsilon }})
-        k0, k1, k2, k3 = normalized_qk_v5(k0, k1, k2, k3, lane, {{ call.qk_epsilon }})
+        q0, q1, q2, q3 = _normalized_qk_v5(q0, q1, q2, q3, lane, {{ call.qk_epsilon }})
+        k0, k1, k2, k3 = _normalized_qk_v5(k0, k1, k2, k3, lane, {{ call.qk_epsilon }})
         beta = tl.sigmoid(tl.load({{ call.beta }} + t * {{ call.beta_strides[0] }} + head * {{ call.beta_strides[1] }}))
         exponent = tl.load({{ call.decay }} + t * {{ call.decay_strides[0] }} + head * {{ call.decay_strides[1] }}) + time_bias
         softplus = tl.where(exponent > 20.0, exponent, libdevice.log1p(libdevice.exp(exponent)))
