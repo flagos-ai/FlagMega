@@ -167,7 +167,7 @@ def _batched_q6_k_call(raw):
         "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
         "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
         "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired,
-        "q6_k_unpack_tasks": unpack_tasks,
+        "q6_k_unpack_tasks": unpack_tasks, "weight_encoding": "Q6_K",
     }
 
 
@@ -185,6 +185,7 @@ def _hc8_mma_call(raw):
     return {
         "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
         "rows": rows, "k": k, "n": n, "tiles_n": (n + raw["parameters"]["tile_n"] - 1) // raw["parameters"]["tile_n"],
+        "weight_encoding": None,
     }
 
 

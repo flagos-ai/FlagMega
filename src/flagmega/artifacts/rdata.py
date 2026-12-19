@@ -220,7 +220,7 @@ def _pack_rdata_uncached(
     module: IRModule,
     checkpoint: CheckpointStorage,
     output_dir: str | Path,
-    *, readonly_source=None, require_reflink=False,
+    *, readonly_source=None, require_reflink=False, source_snapshot_dir=None,
 ) -> dict[str, object]:
     plan = verify_buffer_plan(module)
     destination = Path(output_dir)
@@ -261,7 +261,8 @@ def _pack_rdata_uncached(
         key=lambda value: (value.offset, value.id),
     )
     programs, sources = prepare_programs(module, checkpoint, ordered_buffers, destination,
-                                        readonly_source=readonly_source, require_reflink=require_reflink)
+                                        readonly_source=readonly_source, require_reflink=require_reflink,
+                                        source_snapshot_dir=source_snapshot_dir)
     buffer_by_id = {buffer.id: buffer for buffer in ordered_buffers}
     virtual_outputs = {buffer_by_id[program["buffer"]].weight_key for program in programs}
     for program in programs:
@@ -821,8 +822,8 @@ def _pack_rdata_cached(
             dir=cache_root,
         ))
         try:
-            index = _pack_rdata_uncached(module, checkpoint, staging,
-                                         readonly_source=readonly_source, require_reflink=require_reflink)
+            index = _pack_rdata_uncached(module, checkpoint, staging, readonly_source=readonly_source,
+                                         require_reflink=require_reflink, source_snapshot_dir=Path(output_dir))
             image = staging / "rdata.bin"
             index_path = staging / "rdata.index.json"
             manifest = {
@@ -876,6 +877,10 @@ def _pack_rdata_cached(
         target = destination / source["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
         original = entry / source["path"]
+        if (not require_reflink and readonly_source is None and target.is_file()
+                and target.stat().st_size == source["nbytes"]
+                and verified_source_digest(target, source["sha256"], hash_file) == source["sha256"]):
+            continue
         before = _verified_snapshot_identity(original, source["sha256"], require_existing=readonly_source is not None)
         if require_reflink or readonly_source is not None:
             _clone_file(original, target, require_reflink=True)

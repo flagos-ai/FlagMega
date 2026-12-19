@@ -109,8 +109,11 @@ def test_committed_figures_exist_and_rerender_when_sources_present(
     assert rendered.read_bytes() == svg.read_bytes()
 
 
+@pytest.mark.parametrize(("prefill", "budget_override", "budget"), [
+    (False, None, "15560"), (True, None, "15100"), (True, "15000", "15000"),
+])
 def test_compile_defaults_to_generalized_hybrid_q6k_q8_profile(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefill, budget_override, budget,
 ) -> None:
     script = EXAMPLE / "compile.py"
     checkpoint = tmp_path / "checkpoint"
@@ -118,9 +121,13 @@ def test_compile_defaults_to_generalized_hybrid_q6k_q8_profile(
     profile = tmp_path / "experts.prof"
     profile.write_text("0 0 1.0\n", encoding="utf-8")
     output = tmp_path / "artifact"
-    (output / "ir").mkdir(parents=True)
-    (output / "ir" / "final.py").write_text("# stub\n", encoding="utf-8")
-    (output / "artifact.json").write_text(json.dumps({"final_ir": "ir/final.py"}), encoding="utf-8")
+    output.mkdir()
+    paths = ["buckets/decode/ir/final.py", "buckets/prefill/ir/final.py"] if prefill else ["ir/final.py"]
+    manifest = (
+        {"schema": "flagmega.artifact/v3", "buckets": [{"ir_path": path} for path in paths]}
+        if prefill else {"schema": "flagmega.artifact/v2", "final_ir": paths[0]}
+    )
+    (output / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     recorded: list[tuple[list[str], dict[str, str]]] = []
 
@@ -129,14 +136,19 @@ def test_compile_defaults_to_generalized_hybrid_q6k_q8_profile(
         return subprocess.CompletedProcess(command, returncode=0)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.delenv("FLAGMEGA_QWEN4_ENABLE_PREFILL", raising=False)
     monkeypatch.setattr(sys, "argv", [
         str(script),
         "--checkpoint", str(checkpoint),
         "--expert-profile", str(profile),
         "--output", str(output),
+        *(["--enable-prefill"] if prefill else []),
+        *(["--weight-budget-mib", budget_override] if budget_override else []),
     ])
     assert runpy.run_path(str(script))["main"]() == 0
-    assert len(recorded) == 3
+    assert len(recorded) == 2 + len(paths)
+    assert [command[4] for command, _ in recorded[1:-1]] == [str(output / path) for path in paths]
+    assert recorded[-1][0][3:5] == ["artifact", "verify"]
     compile_cmd, compile_env = recorded[0]
     assert "compile" in compile_cmd
     assert "--target" in compile_cmd and compile_cmd[compile_cmd.index("--target") + 1] == "nvidia-sm120"
@@ -144,5 +156,6 @@ def test_compile_defaults_to_generalized_hybrid_q6k_q8_profile(
     assert compile_env["FLAGMEGA_QWEN4_HYBRID_Q6K_Q8"] == "1"
     assert compile_env["FLAGMEGA_QWEN4_SM120_DECODE_TUNING"] == "1"
     assert compile_env["FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS"] == "24"
-    assert compile_env["FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB"] == "15560"
+    assert compile_env["FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB"] == budget
+    assert compile_env.get("FLAGMEGA_QWEN4_ENABLE_PREFILL") == ("1" if prefill else None)
     assert "FLAGMEGA_HOST_Q8_CACHE_DIR" in compile_env

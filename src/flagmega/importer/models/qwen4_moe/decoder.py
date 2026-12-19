@@ -30,6 +30,8 @@ def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False):
     encoding = weight.metadata.get("gguf_encoding")
     if encoding is None:
         if weight.metadata.get("bf16_weight_fp32_gemv"):
+            if value.type.shape[0].value != 1:
+                value = F.tensors.cast(value, DType.FLOAT32)
             return F.nn.fp32_router_logits(value, weight, name=name)
         if value.type.dtype != weight.type.dtype:
             weight = F.tensors.cast(weight, value.type.dtype)
@@ -381,9 +383,13 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
     no_advance = F.builtin.scalar_const(tensor_type("bool", ()), False)
     paged = F.nn.update_paged_attention_kv_cache(key, paged, layer_id, no_advance, cache_kind="key", layout=layout)
     paged = F.nn.update_paged_attention_kv_cache(val, paged, layer_id, advance, cache_kind="value", layout=layout)
-    attended = F.nn.dsa_paged_attention(query, indices, paged, layer_id, scale=d**-0.5, layout=layout,
-                                        hidden_size=config.query_size, name=f"{prefix}_attention")
-    gated = F.math.mul(F.tensors.unpack(attended, axis=-1), F.math.sigmoid(gate))
+    attention_attrs = dict(scale=d**-0.5, layout=layout, hidden_size=config.query_size, name=f"{prefix}_attention")
+    if tokens.value != 1 and value.type.dtype == DType.FLOAT32:
+        gated = F.nn.dsa_paged_attention_gated(query, indices, paged, layer_id, gate,
+                                               prefix_topk=True, **attention_attrs)
+    else:
+        attended = F.nn.dsa_paged_attention(query, indices, paged, layer_id, **attention_attrs)
+        gated = F.math.mul(F.tensors.unpack(attended, axis=-1), F.math.sigmoid(gate))
     output = linear(F.tensors.reshape(gated, (tokens, config.query_size)), w("o_proj.weight"),
                     name=f"{prefix}_attention_output")
     return output, paged, index_cache
