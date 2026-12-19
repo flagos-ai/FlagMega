@@ -101,7 +101,7 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
                STAGES=1, WARPS_M=2, WARPS_N=2)
     gate = dict(dot, GATE_UP=True, N=intermediate, K=hidden, BK=min(hidden, 128), SPLIT_M=1)
     if (hidden, intermediate) == (2048, 512):
-        gate.update(BN=128, BK=256, WARPS_M=1, WARPS_N=4, SPLIT_M=1)
+        gate.update(BN=64, BK=256, WARPS_M=1, WARPS_N=4, SPLIT_M=4)
     return (
         ((blocks, 1, 1), "count_routes", ("ids", "counts", "active"), prefix, None),
         ((1, 1, 1), "prefix_routes", ("counts", "offsets", "block_offsets", "active"),
