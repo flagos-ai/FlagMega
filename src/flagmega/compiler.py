@@ -234,23 +234,23 @@ class Compiler:
                 "Multi-bucket fan-out requires a symbolic checkpoint before bucket-specific decomposition.",
                 stage=module.stage,
             )
+        anchor = max(specs, key=lambda spec: (
+            not spec.is_static_point, sum(high for _, high in spec.ranges.values()), spec.index,
+        ))
+        split_fusions = (
+            len(specs) > 1 and stop_after is None and self.options.target == "nvidia-sm120"
+            and self.options.codegen_backend in (None, "triton")
+            and module.metadata.get("fp32_residual_fusions") is True
+            and any(spec.id == "prefill" and not spec.is_static_point for spec in specs)
+        )
+        if split_fusions:
+            return self._compile_prefill_fusion_buckets(module, declaration, specs, anchor, on_boundary)
         packed = None
         if len(specs) > 1 and stop_after is None:
             symbolic = replace(module, metadata={
                 **module.metadata, DECLARATION_KEY: {**declaration, "enable": False}, "pinned_readonly": True,
             })
             packed = self._compile(symbolic, stop_after="packed", on_boundary=on_boundary).module
-        anchor = max(specs, key=lambda spec: (
-            not spec.is_static_point, sum(high for _, high in spec.ranges.values()), spec.index,
-        ))
-        split_fusions = (
-            packed is not None and self.options.target == "nvidia-sm120"
-            and self.options.codegen_backend in (None, "triton")
-            and module.metadata.get("fp32_residual_fusions") is True
-            and any(spec.id == "prefill" and not spec.is_static_point for spec in specs)
-        )
-        if split_fusions:
-            return self._compile_prefill_fusion_buckets(module, packed, declaration, specs, anchor, on_boundary)
         compiled = {}
         locks = pinned = None
         for spec in (anchor, *(spec for spec in specs if spec != anchor)):
@@ -291,14 +291,13 @@ class Compiler:
             tuple(compiled[spec.id] for spec in specs), declaration, anchor.id, locks, pinned, module,
         )
 
-    def _compile_prefill_fusion_buckets(self, module, packed, declaration, specs, anchor, on_boundary):
+    def _compile_prefill_fusion_buckets(self, module, declaration, specs, anchor, on_boundary):
+        # Specialize before graph fusion. Static decode and interval prefill
+        # choose different fusions, then share one readonly layout.
         stages = []
         for spec in specs:
             selected = {**declaration, "bucket": spec.id}
-            prefix = packed if spec.is_static_point else module
-            refined = refine_shape_bucket(replace(prefix, metadata={**prefix.metadata, DECLARATION_KEY: selected}))
-            if spec.is_static_point:
-                refined = DataflowRewriter((fold_singleton_gather_rule(),)).rewrite(refined)
+            refined = refine_shape_bucket(replace(module, metadata={**module.metadata, DECLARATION_KEY: selected}))
             work_dir = self.options.work_dir
             options = replace(self.options, work_dir=None if work_dir is None else work_dir / f"bucket-{spec.index}",
                               shape_bucket_segment=None)

@@ -83,7 +83,10 @@ def test_qwen4_dual_bucket_import(modelopt_checkpoint, monkeypatch, opt_in):  # 
     prefill = ir.verify_module(refine_shape_bucket(source, bucket="prefill"))
     assert decode.node_map["input_ids"].type.shape[0] == ir.DimConst(1)
     assert prefill.node_map["input_ids"].type.shape[0] == ir.DimVar("tokens", 2, 2048)
-    assert decode.node_map["last_streams"].type == prefill.node_map["last_streams"].type
+    last_streams = prefill.node_map["last_streams"]
+    assert last_streams.op == "tensors.slice"
+    assert "last_streams" not in decode.node_map
+    assert decode.node_map[last_streams.inputs[0]].type == last_streams.type
     for key in ("expert_bank", "host_staging_tables", "host_token_embedding"):
         assert decode.metadata[key] == prefill.metadata[key]
     assert "nn.routed_experts_nvfp4_grouped" not in {node.op for node in decode.nodes}

@@ -270,6 +270,10 @@ class ArtifactBackend:
             self.input_ids.zero_()
             model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=cuda_graph)
         model.reset_state(self.state, preserve_graphs=cuda_graph)
+        prefill_into = getattr(model, "prefill_into", None)
+        if warmups > 0 and self.capacity >= 2 and callable(prefill_into):
+            prefill_into(self.logits, self.token, (0, 0), self.state)
+            model.reset_state(self.state, preserve_graphs=True)
         self.synchronize()
         self.prepare_ms = (time.perf_counter() - started) * 1000
 
