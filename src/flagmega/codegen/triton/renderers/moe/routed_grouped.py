@@ -95,6 +95,7 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
             "sorted_tokens", "sorted_routes")
     dot = dict(EXPERTS=experts, TOP_K=top_k, BM=32, BN=128, PLANES=GROUPED_FP4_PLANES,
                STAGES=1, WARPS_M=2, WARPS_N=2)
+    # Gate and up accumulate concurrently, so use a smaller K tile to limit register pressure.
     return (
         ((blocks, 1, 1), "count_routes", ("ids", "counts", "active"), prefix, None),
         ((1, 1, 1), "prefix_routes", ("counts", "offsets", "block_offsets", "active"),
@@ -105,7 +106,7 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
          dict(WIDTH=hidden, PLANES=GROUPED_FP4_PLANES), 1),
         (((intermediate + dot["BN"] - 1) // dot["BN"], experts, 1), "grouped_project",
          (*bank, "hidden_codes", "hidden_scales", "hidden_globals", "activated", layer),
-         dict(dot, GATE_UP=True, N=intermediate, K=hidden, BK=min(hidden, 256)), None),
+         dict(dot, GATE_UP=True, N=intermediate, K=hidden, BK=min(hidden, 128)), None),
         ((routes, 1, 1), "quantize_rows", ("activated", "route_codes", "route_scales", "route_globals"),
          dict(WIDTH=intermediate, PLANES=GROUPED_FP4_PLANES), top_k),
         (((hidden + dot["BN"] - 1) // dot["BN"], experts, 1), "grouped_project",

@@ -279,3 +279,13 @@ def test_grouped_route_count_excludes_padding(tokens):
     counts = torch.empty((experts, blocks), device="cuda", dtype=torch.int32)
     count_routes[(blocks,)](ids, counts, tokens, top_k, experts, experts, GROUPED_ROUTE_BLOCK, blocks)
     assert torch.equal(counts.sum(1), torch.bincount(ids, minlength=experts))
+
+
+def test_grouped_gate_up_uses_smaller_k_tile_than_down():
+    from flagmega.codegen.triton.renderers.moe.routed_grouped import grouped_phases
+
+    phases = grouped_phases(tokens=2048, top_k=8, experts=256, hidden=2048, intermediate=512, layer=1)
+    project = {constants["GATE_UP"]: constants for _, entry, _, constants, _ in phases
+               if entry == "grouped_project"}
+    assert project[True]["BK"] == 128
+    assert project[False]["BK"] == 256
