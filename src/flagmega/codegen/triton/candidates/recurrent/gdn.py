@@ -13,6 +13,7 @@ from flagmega.codegen.triton.candidates.core import (
 )
 from flagmega.errors import CodegenError
 from flagmega.ir import DistributedType, DType, Node, RefType, TensorType, VectorType
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
 from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type, is_singleton_ragged_gdn
 from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit, is_fully_sharded_across_placement
@@ -32,6 +33,10 @@ class GdnCandidateProvider:
         state_type = context.module.node_map[node.inputs[1 if family == "gdn_convolution" else 0]].type
         ragged = is_ragged_gdn_type(state_type)
         singleton = is_singleton_ragged_gdn(state_type, tensor_of(node.type.fields[0]).shape[0])
+        if (effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
+                and (prefill := context.implementations(family, node=node, mode="prefill"))
+                and (work := prefill[0].prefill_task_work(node, context.module))):
+            return propose_ragged(node, context, family, work[0], tile=work[1], implementations=prefill)
         if ragged and (not singleton or len(node.inputs) in (4, 10)
                        or context.module.metadata.get("pinned_readonly")):
             config = gdn_state_config_from_type(state_type)
@@ -50,6 +55,8 @@ class GdnCandidateProvider:
         candidates = []
         for implementation in context.implementations(family, node=node):
             if ragged and (implementation.variant != "persistent" or implementation.contract.get("scalar_head_gates")):
+                continue
+            if implementation.contract.get("mode") == "prefill":
                 continue
             if implementation.id == gdn_head_cta.SM120_IMPLEMENTATION.id or not _gdn_applicable(
                 node, context, implementation
@@ -76,6 +83,35 @@ class GdnCandidateProvider:
             if any(candidate.id == SM90_PHASED_V5.id for candidate in candidates):
                 default = SM90_PHASED_V5.id
         return _proposal(candidates, default)
+
+
+def gdn_prefill_work(node, module):
+    convolution = node.op == "nn.gdn_convolution"
+    state = module.node_map[node.inputs[int(convolution)]].type
+    _, width = tensor_of(node.type.fields[0]).shape
+    if (is_ragged_gdn_type(state) or len(node.inputs) != (3 if convolution else 9)):
+        return None
+    attrs = node.attrs
+    fields = dict(state.fields)
+    if convolution:
+        if (width.fixed_value != 8192 or attrs["conv_kernel_size"] != 4
+                or tuple(d.fixed_value for d in fields["convolution"].shape[-2:]) != (1024, 3)
+                or fields["convolution"].dtype != VectorType(DType.FLOAT32, (8,))):
+            return None
+        work = 8192 // 64
+    else:
+        if (width.fixed_value != 4096 or tuple(d.fixed_value for d in fields["recurrent"].shape[-3:]) != (32, 128, 32)
+                or fields["recurrent"].dtype != VectorType(DType.FLOAT32, (4,))
+                or attrs.get("phase_plan") is not None
+                or attrs.get("gate_math_mode", "accurate") != "accurate"
+                or not all(attrs.get(key) == value for key, value in {
+                    "num_key_heads": 16, "num_value_heads": 32, "key_head_dim": 128,
+                    "value_head_dim": 128, "qk_norm_mode": "add", "output_gate": "sigmoid",
+                    "norm_math_mode": "accurate", "preprojected_gates": True,
+                }.items())):
+            return None
+        work = 32
+    return work, 1
 
 
 def _gdn_q4_gates_applicable(node, context):

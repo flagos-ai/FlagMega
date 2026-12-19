@@ -1706,6 +1706,13 @@ def _build_program_launch(
     _q8_program_options(list(selected.values()), launch)
     if contiguous_gdn:
         launch["compile_options"] = {"num_stages": contiguous_gdn["num_stages"]}
+    stages = {
+        call["parameters"]["num_stages"] for call in selected.values()
+        if call.get("facts", {}).get("independent_prefill") and "num_stages" in call["parameters"]
+    }
+    if stages:
+        (stage_count,) = stages
+        launch["compile_options"] = {"num_stages": stage_count}
     return launch
 
 
@@ -1849,6 +1856,14 @@ def _expand_phased_programs(programs, streams, module, launches):
                 overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
                 module.metadata.get("sm120_decode_tuning"))
             for phase in expand_rms_lm_head_argmax_phases(cache_program, cache_launch)
+        ]
+        programs, launches = (list(values) for values in zip(*expanded, strict=True))
+    if any(call.get("prefill_cache_update") for program in programs for call in program["render_calls"]):
+        if streams is not None:
+            raise CodegenError("Prefill cache update phases require ordered program launches.")
+        expanded = [
+            phase for program, launch in zip(programs, launches, strict=True)
+            for phase in _expand_prefill_cache_update(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     return programs, launches
@@ -2139,6 +2154,27 @@ def _expand_greedy_sample_phases(program, launch):
         },
         finalize_launch,
     )
+
+
+def _expand_prefill_cache_update(program, launch):
+    calls = program["render_calls"]
+    if not any(call.get("prefill_cache_update") for call in calls):
+        yield program, launch
+        return
+    if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
+            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
+            or "launch_recipe" not in launch):
+        raise CodegenError("SM120 prefill cache update requires one isolated task launch.")
+    (call,) = calls
+    parent = program["symbol"]
+    metadata = {"symbol": f"{parent}_metadata", "grid": [1, 1, 1]}
+    metadata_launch = {**launch, **metadata}
+    del metadata_launch["launch_recipe"]
+    yield (
+        {**program, **metadata, "phased_parent": parent, "render_calls": [{**call, "cache_metadata_phase": True}]},
+        metadata_launch,
+    )
+    yield program, launch
 
 
 def _expand_qsa_phases(program, launch):

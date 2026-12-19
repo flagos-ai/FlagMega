@@ -619,6 +619,8 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     ple_ordinary = _ple_domains(module)
     routing_tiles = tuple(impl.parameters["elements_per_program"]
                           for impl in catalog.find("staged_routing", indexing="local"))
+    prefill = {impl.contract["prefill_op"]: impl for impl in catalog.implementations
+               if impl.facts.get("independent_prefill")}
     qsa_ordinary = _qsa_domains(module, row_impls, catalog)
     warp_gemv = any(impl.variant == "warp_gemv" for impl in catalog.find("dense_matmul"))
     whole_heads = tuple(impl for impl in catalog.find("gdn_recurrent") if impl.facts.get("whole_head_cta") is True)
@@ -639,7 +641,11 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
                              known_rows=(1 if is_exact_single_token(module) else None)) or (None,))[0] == 1
     }
     def standalone(node):
-        mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
+        impl = prefill.get(node.op)
+        if impl is not None and impl.prefill_task_work(node, module) is not None:
+            mesh = _DYNAMIC
+        else:
+            mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
         if (
             mesh is None
             or node_execution_mesh(node) is not None

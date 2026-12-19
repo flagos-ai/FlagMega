@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from flagmega.codegen.triton.layout.physical_access import (
+    emit_active_extent,
     emit_global_scalar_offset,
     emit_local_scalar_offset,
 )
@@ -222,23 +223,28 @@ def _rms_norm_rope_call(raw) -> dict[str, object]:
     rope_type = _triton_dtype(attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or result["abi"]["scalar_dtype"])
     cos_shape = _static_shape(cos["abi"], "logical_shape")
     sin_shape = _static_shape(sin["abi"], "logical_shape")
+    prefill = raw["variant"] == "sm120_prefill"
     return {
         "value": value_pointer,
+        "tokens": emit_active_extent(result["abi"], 0),
+        "cos_token_stride": _contiguous_vector_strides(cos)[0] if cos_shape[0] != 1 else 0,
+        "sin_token_stride": _contiguous_vector_strides(sin)[0] if sin_shape[0] != 1 else 0,
         "weight": _pointer(weight),
         "cos": _pointer(cos),
         "sin": _pointer(sin),
         "bias": _pointer(bias) if bias else None,
         "result": _pointer(result),
-        "whole_head_cta": True,
+        "whole_head_cta": not prefill,
         "num_heads": shape[-2],
         "head_dim": dim,
         "padded_head_dim": 1 << (dim - 1).bit_length(),
-        "task_partition": {
+        **({} if prefill else {"task_partition": {
             "tasks_per_owner": tasks,
             "owner_extent": shape[-2] * dim,
             "task_extent": dim,
             "disjoint_writes": True,
-        },
+        }}),
+        "compact_table": cos_shape[-1] * int(cos["abi"]["scalar_lane_count"]) * 2 == (attrs.get("rotary_dim") or dim),
         "rotary_dim": attrs.get("rotary_dim") or dim,
         "tasks": tasks,
         "rope_type": rope_type,

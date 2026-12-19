@@ -62,6 +62,27 @@ def sm120_catalog(base, capability):
         facts={"compact_tensor_tasks": True, "flash_sm120": True, "use_default_ptxas_occupancy": True},
     )
     gdn = tuple(gdn_sm120_implementations())
+    prefill = tuple(
+        TritonImplementation(
+            f"tir.{family}.{variant}", family, variant, {"num_warps": warps, **parameters},
+            {"mode": "prefill", "prefill_op": operation}, facts={
+                "required_codegen_backend": "triton", "internal_grid_barriers": 0, "independent_prefill": True,
+            },
+        )
+        for family, operation, variant, warps, parameters in (
+            ("gdn_convolution", "nn.gdn_convolution", "sm120_prefill", 4, {"tile_channels": 64}),
+            ("gdn_recurrent", "nn.gdn_recurrent_core", "sm120_chunked_wy", 8,
+             {"tile_state": (128, 32), "num_stages": 1}),
+            ("rotary_embedding", "nn.rotary_embedding", "sm120_prefill", 4, {"elements_per_program": 128}),
+            ("rms_norm_rope", "nn.rms_norm_rope", "sm120_prefill", 4, {}),
+            ("update_paged_attention_kv_cache", "nn.update_paged_attention_kv_cache", "sm120_prefill", 4,
+             {"elements_per_program": 256}),
+            ("update_paged_attention_kv_cache_pair", "nn.update_paged_attention_kv_cache_pair", "sm120_prefill", 4,
+             {"elements_per_program": 256}),
+            ("qsa_indexer", "nn.qsa_indexer", "sm120_prefill", 4, {"groups_per_tile": 4}),
+            ("dsa_paged_attention", "nn.dsa_paged_attention_gated", "sm120_paged_flash", 8, {"num_stages": 1}),
+        )
+    )
     return replace(
         base, name="nvidia-sm120", _cost_model_preferences=None,
         iq4_q8_variant=variant, iq4_q8_projection_shapes=supports_projection_shape,
@@ -78,5 +99,5 @@ def sm120_catalog(base, capability):
         implementations=(*bounded, *projections(), *image,
                          *iq4_q8(), *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
                          *GDN_FUSED_Q8,
-                         GREEDY_SAMPLE, *NORM_Q8, flash_attention),
+                         GREEDY_SAMPLE, *NORM_Q8, flash_attention, *prefill),
     )

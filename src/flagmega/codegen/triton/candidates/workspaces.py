@@ -309,7 +309,10 @@ def _reserve_recurrent_workspaces(family, node, module, workspace, variant, cand
         ).items():
             workspace(name, dtype, shape, 128 if name == "core_scratch" else 16)
 
-    if family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
+    if family == "gdn_recurrent" and variant == "sm120_chunked_wy":
+        shape = tensor_of(node.type.fields[0]).shape
+        workspace("core_scratch", DType.FLOAT32, (shape[0].maximum, shape[1].fixed_value), 128)
+    elif family == "gdn_recurrent" and variant in {"whole_head_sm90_phased_v4", "whole_head_sm90_phased_v5"}:
         from flagmega.codegen.triton.catalogs.recurrent.gdn import sm90_head_geometry, sm90_phased_scratch_for
 
         for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():

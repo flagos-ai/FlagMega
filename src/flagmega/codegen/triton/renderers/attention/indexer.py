@@ -110,7 +110,8 @@ def _qsa_indexer_call(raw) -> dict[str, object]:
         abi = value["abi"]
         if _static_shape(abi, "logical_shape") != _static_shape(abi, "local_capacity_shape"):
             raise CodegenError("QSA index selection requires complete owner-local tensors.")
-    if tokens != 1:
+    prefill = raw["variant"] == "sm120_prefill"
+    if tokens != 1 and not prefill:
         raise CodegenError("QSA index selection requires one query token.")
     ratio = int(attrs["compress_ratio"])
     budget = int(attrs["token_budget"])
@@ -158,6 +159,9 @@ def _qsa_indexer_call(raw) -> dict[str, object]:
     warps = int(raw["parameters"].get("compute_num_warps", 4))
     return {
         "phased_qsa": phased and not parallel_merge,
+        "query_stride": int(query["abi"]["scalar_storage_strides"][0]),
+        "output_stride": int(result["abi"]["scalar_storage_strides"][0]),
+        "groups": groups,
         "parallel_merge": parallel_merge,
         **({
             "phased_whole_head": True,

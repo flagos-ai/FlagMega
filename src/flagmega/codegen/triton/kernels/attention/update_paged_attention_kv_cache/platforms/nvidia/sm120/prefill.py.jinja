@@ -1,0 +1,40 @@
+# flagmega-kernel: update_paged_attention_kv_cache/sm120_prefill platform=nvidia architecture=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair") and call.variant == "sm120_prefill" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+{% if call.cache_metadata_phase | default(false) %}
+    base = tl.load({{ call.sequence_lengths }})
+    tl.store({{ call.slot_mapping }}, base)
+    tl.store({{ call.query_start_loc }}, 0)
+    tl.store({{ call.query_start_loc }} + 1, {{ call.tokens }})
+    if {{ call.advance_sequence }}:
+        tl.store({{ call.sequence_lengths }}, base + {{ call.tokens }})
+{% else %}
+    row = tl.program_id(0)
+    position = tl.load({{ call.slot_mapping }}).to(tl.int64) + row
+    page = tl.load({{ call.block_table }} + position // {{ call.block_size }}).to(tl.int64)
+    width: tl.constexpr = {{ call.num_kv_heads * call.head_dim }}
+    columns: tl.constexpr = {{ call.num_kv_heads * call.head_dim * (2 if call.paired and not call.shared_kv else 1) }}
+    element = tl.arange(0, triton.next_power_of_2(columns))
+    head = element // (columns // {{ call.num_kv_heads }})
+    feature = element % (columns // {{ call.num_kv_heads }})
+    source = {{ call.slots }} + row * {{ call.slot_strides[0] }} + head * {{ call.slot_strides[1] }} + feature * {{ call.slot_dim_stride }}
+    value = tl.load(source, element < columns, 0)
+{% if call.paired and not call.shared_kv %}
+    kind = feature // {{ call.head_dim }}
+{% elif call.shared_kv %}
+    kind: tl.constexpr = 0
+{% else %}
+    kind: tl.constexpr = {{ call.cache_index }}
+{% endif %}
+    destination = {{ call.kv_cache }} + ((page * {{ call.num_layers }} + {{ call.layer_id }}) * 2 + kind) * {{ call.block_size }} * width
+    destination += position % {{ call.block_size }} * width + head * {{ call.head_dim }} + feature % {{ call.head_dim }}
+    tl.store(destination, value, element < columns)
+{% if call.shared_kv %}
+    tl.store(destination + {{ call.block_size }} * width, value, element < columns)
+{% endif %}
+{% endif %}
+
+{% endfor %}

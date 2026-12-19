@@ -1,0 +1,83 @@
+# flagmega-kernel: dsa_paged_attention/sm120_paged_flash platform=nvidia architecture=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "dsa_paged_attention" and call.variant == "sm120_paged_flash" %}
+@triton.jit
+def {{ call.symbol }}__cache(cache, table, layer, head, positions, d, valid):
+    page = tl.load(table + positions // 256, valid, 0).to(tl.int64)
+    offset = (page * {{ call.cache_strides[0] }} + layer * {{ call.cache_strides[1] }}
+              + positions % 256 * {{ call.cache_strides[3] }} + head * {{ call.cache_strides[4] }})
+    address = cache + offset[:, None] + d[None, :] * {{ call.cache_dim_stride }}
+    key = tl.load(address, valid[:, None], 0)
+    value = tl.load(address + {{ call.cache_strides[2] }}, valid[:, None], 0)
+    return key, value
+
+
+@triton.jit
+def {{ call.symbol }}__store(result, gate, row, head, d, output, live):
+    gate_offset = row * {{ call.gate_strides[0] }} + head * {{ call.gate_strides[1] }} + d * {{ call.gate_strides[2] }}
+    gate_value = tl.load(gate + gate_offset, live, 0).to(tl.float32)
+    result_offset = row * {{ call.result_strides[0] }} + head * {{ call.result_strides[1] }} + d * {{ call.result_strides[2] }}
+    tl.store(result + result_offset, output * tl.sigmoid(gate_value), live)
+
+
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    head = tl.program_id(0) % 16
+    start = tl.program_id(0) // 16 * 64
+    kv_head = head // 8
+    d = tl.arange(0, 256)
+    base = tl.load({{ call.position }}).to(tl.int32)
+    end = base + {{ call.tokens }}
+    layer = {{ call.layer }}
+    if end <= 2048:
+        token = start + tl.arange(0, 64)
+        live = token < {{ call.tokens }}
+        # Use the final valid row's causal range for padded tensor-core lanes.
+        last = base + tl.minimum(token, {{ call.tokens }} - 1)
+        q_offset = token[:, None] * {{ call.query_strides[0] }} + head * {{ call.query_strides[1] }} + d[None, :] * {{ call.query_strides[2] }}
+        query_tile = tl.load({{ call.query }} + q_offset, live[:, None], 0).to(tl.bfloat16)
+        maximum = tl.full((64,), -float("inf"), tl.float32)
+        denominator = tl.zeros((64,), tl.float32)
+        output = tl.zeros((64, 256), tl.float32)
+        for offset in range(0, tl.minimum(end, base + start + 64), 64):
+            key_position = offset + tl.arange(0, 64)
+            key, value = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer,
+                                                kv_head, key_position, d, key_position < end)
+            score = tl.dot(query_tile, tl.trans(key)) * {{ call.scale }}
+            score = tl.where(key_position[None, :] <= last[:, None], score, -float("inf"))
+            updated = tl.maximum(maximum, tl.max(score, 1))
+            correction = tl.exp(maximum - updated)
+            probability = tl.exp(score - updated[:, None])
+            denominator = denominator * correction + tl.sum(probability, 1)
+            output = tl.dot(probability.to(tl.bfloat16), value, output * correction[:, None])
+            maximum = updated
+        {{ call.symbol }}__store({{ call.result }}, {{ call.gate }}, token[:, None], head, d[None, :],
+                                output / denominator[:, None], live[:, None])
+    else:
+        # Each query owns a different sparse list, including the unpooled tail.
+        for sparse_token in range(start, tl.minimum(start + 64, {{ call.tokens }})):
+            sparse_q_offset = sparse_token * {{ call.query_strides[0] }} + head * {{ call.query_strides[1] }} + d * {{ call.query_strides[2] }}
+            q = tl.load({{ call.query }} + sparse_q_offset).to(tl.float32)
+            sparse_maximum = tl.full((), -float("inf"), tl.float32)
+            sparse_denominator = tl.full((), 0.0, tl.float32)
+            sparse_output = tl.zeros((256,), tl.float32)
+            for sparse_offset in range(0, tl.minimum(base + sparse_token + 1, 2051), 16):
+                slot = sparse_offset + tl.arange(0, 16)
+                index = tl.load({{ call.topk }} + sparse_token * {{ call.topk_strides[0] }} + slot * {{ call.topk_strides[1] }},
+                                slot < 2051, -1)
+                valid = (index >= 0) & (index <= base + sparse_token)
+                sparse_key, sparse_value = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, index, d, valid)
+                sparse_score = tl.sum(sparse_key.to(tl.float32) * q[None, :], 1) * {{ call.scale }}
+                sparse_score = tl.where(valid, sparse_score, -float("inf"))
+                sparse_updated = tl.maximum(sparse_maximum, tl.max(sparse_score, 0))
+                finite = sparse_updated != -float("inf")
+                origin = tl.where(finite, sparse_updated, 0.0)
+                sparse_correction = tl.exp(sparse_maximum - origin)
+                sparse_probability = tl.exp(sparse_score - origin)
+                sparse_denominator = sparse_denominator * sparse_correction + tl.sum(sparse_probability, 0)
+                sparse_output = sparse_output * sparse_correction + tl.sum(sparse_probability[:, None] * sparse_value.to(tl.float32), 0)
+                sparse_maximum = sparse_updated
+            {{ call.symbol }}__store({{ call.result }}, {{ call.gate }}, sparse_token, head, d, sparse_output / sparse_denominator, True)
+
+{% endfor %}

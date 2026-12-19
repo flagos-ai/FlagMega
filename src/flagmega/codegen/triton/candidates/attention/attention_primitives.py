@@ -4,8 +4,12 @@
 
 from __future__ import annotations
 
-from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal, propose_ragged
-from flagmega.ir import Candidate, Node, RefType
+from flagmega.codegen.triton.candidates.core import (
+    TritonCandidateContext,
+    TritonCandidateProposal,
+    propose_ragged,
+)
+from flagmega.ir import Candidate, DType, Node, RefType
 from flagmega.ir.schemas.execution_mesh import (
     ExecutionMesh,
     ExecutionMeshKind,
@@ -13,7 +17,7 @@ from flagmega.ir.schemas.execution_mesh import (
     node_execution_mesh,
 )
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
-from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type
+from flagmega.ir.schemas.states.paged_attention import is_ragged_paged_type, paged_attention_state_config_from_type
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -50,6 +54,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
     ) -> TritonCandidateProposal | None:
         if node.op not in self.op_names:
             return None
+        if context is not None and (prefill := _propose_sm120_prefill(node, context)) is not None:
+            return prefill
         if context is not None and node.op == "nn.rotary_embedding":
             source = context.module.node_map[node.inputs[1]].type
             if not isinstance(source, RefType):
@@ -95,6 +101,71 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         return TritonCandidateProposal(
             (candidate,), candidate.id, selection_kind="semantic_tir"
         )
+
+
+_PREFILL_FAMILIES = {
+    "nn.rotary_embedding": "rotary_embedding",
+    "nn.rms_norm_rope": "rms_norm_rope",
+    "nn.update_paged_attention_kv_cache": "update_paged_attention_kv_cache",
+    "nn.update_paged_attention_kv_cache_pair": "update_paged_attention_kv_cache_pair",
+    "nn.qsa_indexer": "qsa_indexer",
+    "nn.dsa_paged_attention_gated": "dsa_paged_attention",
+}
+
+
+def _propose_sm120_prefill(node, context):
+    family = _PREFILL_FAMILIES.get(node.op)
+    if (family is not None and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
+            and (prefill := context.implementations(family, node=node, mode="prefill"))
+            and (work := prefill[0].prefill_task_work(node, context.module))):
+        return propose_ragged(node, context, family, work[0], tile=work[1], implementations=prefill)
+    return None
+
+
+def attention_prefill_work(node, module):
+    family = _PREFILL_FAMILIES[node.op]
+    inputs = tuple(module.node_map[i].type for i in node.inputs)
+    shape = tensor_of(inputs[0]).shape
+    attrs = node.attrs
+    if attrs.get("layout", ("seq", "head", "dim")) != ("seq", "head", "dim"):
+        return None
+    tokens = shape[0]
+
+    if family == "rms_norm_rope":
+        heads = shape[-2].fixed_value
+        if heads is None:
+            return None
+        work = tokens * heads
+    else:
+        state = inputs[2 if family == "dsa_paged_attention" else 1]
+        if not isinstance(state, RefType) or is_ragged_paged_type(state):
+            return None
+        config = paged_attention_state_config_from_type(state)
+        if config.cache_dtype != DType.BFLOAT16 or config.block_size != 256:
+            return None
+        if family == "rotary_embedding":
+            work = tokens * (attrs["head_dim"] // (2 if attrs.get("compact") else 1))
+            return work, 128
+        if family == "dsa_paged_attention":
+            topk = tensor_of(inputs[1])
+            lanes = getattr(tensor_of(inputs[0]).dtype, "lane_count", 1)
+            if ((config.num_kv_heads, config.head_dim) != (2, 256) or shape[1].fixed_value != 16
+                    or shape[-1].fixed_value * lanes != 256 or topk.shape[0] != tokens
+                    or topk.shape[1].fixed_value != 2051
+                    or not attrs.get("prefix_topk") or attrs.get("index_traversal", "slots") != "slots"):
+                return None
+            from flagmega.ir.types.dim_expr import ceil_div
+
+            work = ceil_div(tokens, 64) * 16
+        elif family == "qsa_indexer":
+            if ((config.num_kv_heads, config.head_dim) != (1, 128)
+                    or shape[1].fixed_value != 4 or attrs["compress_ratio"] != 4
+                    or attrs["token_budget"] != 2048):
+                return None
+            work = tokens
+        else:
+            work = tokens
+    return work, 1
 
 
 def ple_task_recipe(family, first_input_type, parameters):
