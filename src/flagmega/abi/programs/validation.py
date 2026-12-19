@@ -473,7 +473,7 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
                 actual_warps = raw[prepare_index + 1].get("num_warps")
                 compute_warps = (
                     actual_warps
-                    if accepted_tile == (128, 128, 128) and actual_warps in (request["num_warps"], 8)
+                    if accepted_tile in ((128, 128, 128), (64, 128, 64)) and actual_warps in (request["num_warps"], 8)
                     else request["num_warps"]
                 )
                 _verify_ordered_prefill_phase(

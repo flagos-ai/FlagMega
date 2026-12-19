@@ -101,25 +101,23 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
                STAGES=1, WARPS_M=2, WARPS_N=2)
     gate = dict(dot, GATE_UP=True, N=intermediate, K=hidden, BK=min(hidden, 128))
     if (hidden, intermediate) == (2048, 512):
-        gate.update(BK=256, WARPS_M=1, WARPS_N=4)
+        gate.update(BN=64, BK=256, WARPS_M=1, WARPS_N=4)
     return (
         ((blocks, 1, 1), "count_routes", ("ids", "counts", "active"), prefix, None),
         ((1, 1, 1), "prefix_routes", ("counts", "offsets", "block_offsets", "active"),
          dict(prefix, SCAN_BLOCKS=_next_power_of_two(blocks)), None),
         ((blocks, 1, 1), "scatter_routes",
          ("ids", "block_offsets", "sorted_tokens", "sorted_routes", "active"), sort, None),
-        ((tokens, 1, 1), "quantize_rows", ("hidden", "hidden_codes", "hidden_scales", "hidden_globals"),
+        ((tokens, 1, 1), "quantize_rows", ("hidden", "hidden_codes", "hidden_scales", "hidden_globals", "result"),
          dict(WIDTH=hidden, PLANES=GROUPED_FP4_PLANES), 1),
-        (((intermediate + dot["BN"] - 1) // dot["BN"], experts, 1), "grouped_project",
+        (((intermediate + gate["BN"] - 1) // gate["BN"], experts, 1), "grouped_project",
          (*bank, "hidden_codes", "hidden_scales", "hidden_globals", "activated", layer),
          gate, None),
         ((routes, 1, 1), "quantize_rows", ("activated", "route_codes", "route_scales", "route_globals"),
          dict(WIDTH=intermediate, PLANES=GROUPED_FP4_PLANES), top_k),
         (((hidden + dot["BN"] - 1) // dot["BN"], experts, 1), "grouped_project",
-         (*bank, "route_codes", "route_scales", "route_globals", "parts", layer),
+         (*bank, "route_codes", "route_scales", "route_globals", "result", layer, "scores"),
          dict(dot, GATE_UP=False, BM=64, N=hidden, K=intermediate, BK=min(intermediate, 256)), None),
-        (((hidden + 127) // 128, tokens, 1), "combine_routes", ("parts", "scores", "result"),
-         dict(TOP_K=top_k, WIDTH=hidden, BLOCK=128), 0),
     )
 
 

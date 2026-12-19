@@ -19,7 +19,7 @@ def q6_k_affine_projection(width, k, paired):
 
 def q6_k_prefill_tile(width, k, paired):
     if (paired and width >= 256) or (width >= 2048 and k <= 512):
-        return (32, 64, 64)
+        return (64, 128, 64)
     if q6_k_affine_projection(width, k, paired):
         return (128, 128, 128)
     return (64, 64, 64) if width >= 2048 else Q6_K_TILE

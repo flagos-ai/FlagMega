@@ -1972,7 +1972,9 @@ def _expand_sm120_prefill_projection(program, launch):
             break
     recipe = TaskLaunchRecipe.from_data(call["prefill_recipe"])
     geometry = {"grid": list(recipe.grid_upper_bound)}
-    if call.get("q6_k_affine"):
+    if call.get("q6_k_affine") or (
+        call.get("weight_encoding") == "Q6_K" and tuple(call.get("prefill_tile", ())) == (64, 128, 64)
+    ):
         geometry["num_warps"] = 8
     yield {**program, **geometry}, {**launch, **geometry, "launch_recipe": recipe.to_data()}
 

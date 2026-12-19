@@ -262,7 +262,7 @@ def {{ call.symbol }}({{ call.signature }}):
     )
     q_groups = (base_pos + q_start + q_idx + 1) // {{ call.ratio }}
     gn = tl.arange(0, 64)
-    score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    score_u8 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8))
     for it in tl.range(8, num_stages=2):
         pg_idx = page_start + it
         g_start = pg_idx * 64
@@ -276,9 +276,10 @@ def {{ call.symbol }}({{ call.signature }}):
             dots = tl.maximum(tl.dot(q_tile, tl.trans(k_tile), out_dtype=tl.float32), 0.0)
             acc = tl.sum(dots.reshape(32, 4, 64), axis=1) * {{ call.scale }}
             causal_ok = g_idx[None, :] < q_groups[:, None]
-            key16 = tl.where(causal_ok, acc.to(tl.bfloat16).to(tl.uint16, bitcast=True) + 1, 0).to(tl.uint16)
-            tl.store(score_u16 + q_idx[:, None] * {{ call.groups }} + g_idx[None, :],
-                     key16, mask=q_valid[:, None] & g_valid[None, :])
+            bits = acc.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
+            key8 = tl.where(causal_ok, tl.maximum(tl.minimum((bits - 0x3D00) >> 3, 255), 0), 0).to(tl.uint8)
+            tl.store(score_u8 + q_idx[:, None] * {{ call.groups }} + g_idx[None, :],
+                     key8, mask=q_valid[:, None] & g_valid[None, :])
 {% elif qphase == "pooled_radix" %}
     q_start: tl.constexpr = {{ call.strip_start }}
     row = tl.program_id(0)
@@ -296,35 +297,23 @@ def {{ call.symbol }}({{ call.signature }}):
         tl.store(destination + lane, tl.where(lane < length, lane, -1), lane < {{ call.width }})
         return
     k_groups: tl.constexpr = {{ call.budget // call.ratio }}
-    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16)) + row * {{ call.groups }}
+    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8)) + row * {{ call.groups }}
     bins = tl.arange(0, 256)
-    hist0 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 4096):
-        g = off + tl.arange(0, 4096)
+    hist = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 1024):
+        g = off + tl.arange(0, 1024)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
-        hist0 += tl.histogram(k >> 8, 256, mask=valid)
-    tot0 = tl.sum(hist0, axis=0)
-    sa0 = tot0 - tl.cumsum(hist0, axis=0)
-    hi_byte = tl.maximum(tl.max(tl.where(sa0 + hist0 >= k_groups, bins, -1), axis=0), 0)
-    above = tl.sum(tl.where(bins == hi_byte, sa0, 0), axis=0)
-    hist1 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 4096):
-        g = off + tl.arange(0, 4096)
-        valid = g < n_groups
-        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
-        match = valid & ((k >> 8) == hi_byte)
-        hist1 += tl.histogram(k & 255, 256, mask=match)
-    tot1 = tl.sum(hist1, axis=0)
-    sa1 = above + (tot1 - tl.cumsum(hist1, axis=0))
-    lo_byte = tl.maximum(tl.max(tl.where(sa1 + hist1 >= k_groups, bins, -1), axis=0), 0)
-    above = tl.sum(tl.where(bins == lo_byte, sa1, 0), axis=0)
-    thresh = (hi_byte << 8) | lo_byte
+        hist += tl.histogram(k, 256, mask=valid)
+    tot = tl.sum(hist, axis=0)
+    sa = tot - tl.cumsum(hist, axis=0)
+    thresh = tl.maximum(tl.max(tl.where(sa + hist >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == thresh, sa, 0), axis=0)
     tie_budget = k_groups - above
     written = tl.zeros((), tl.int32)
     ties_used = tl.zeros((), tl.int32)
-    for off in range(0, n_groups, 4096):
-        g = off + tl.arange(0, 4096)
+    for off in range(0, n_groups, 1024):
+        g = off + tl.arange(0, 1024)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
         is_gt = valid & (k > thresh)
@@ -354,7 +343,7 @@ def {{ call.symbol }}({{ call.signature }}):
     query = tl.load({{ call.query }} + h[:, None] * {{ call.dim }} + d[None, :],
                     mask=(h[:, None] < {{ call.heads }}) & (d[None, :] < {{ call.dim }}), other=0.0).to(tl.float32)
     groups_per_page: tl.constexpr = {{ call.page_size // call.ratio }}
-    score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    score_u8 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8))
     pid = tl.program_id(0)
     num_tasks: tl.constexpr = {{ call.score_tasks }}
     gn = tl.arange(0, 64)
@@ -368,8 +357,9 @@ def {{ call.symbol }}({{ call.signature }}):
                          mask=g_valid[:, None] & (d[None, :] < {{ call.dim }}), other=0.0).to(tl.float32)
         scores = tl.sum(query[None, :, :] * k_tile[:, None, :], axis=2)
         score = tl.sum(tl.maximum(scores, 0.0), axis=1) * {{ call.scale }}
-        key16 = (score.to(tl.bfloat16).to(tl.uint16, bitcast=True) + 1).to(tl.uint16)
-        tl.store(score_u16 + g_idx, key16, mask=g_valid)
+        bits = score.to(tl.bfloat16).to(tl.uint16, bitcast=True).to(tl.int32)
+        key8 = tl.maximum(tl.minimum((bits - 0x3D00) >> 3, 255), 0).to(tl.uint8)
+        tl.store(score_u8 + g_idx, key8, mask=g_valid)
 {% elif qphase == "pooled_decode_radix" %}
     length = tl.load({{ call.position }}).to(tl.int32) + 1
     n_groups = length // {{ call.ratio }}
@@ -379,36 +369,24 @@ def {{ call.symbol }}({{ call.signature }}):
             tl.store({{ call.result }} + output, tl.where(output < length, output, -1), mask=output < {{ call.width }})
         return
     k_groups: tl.constexpr = {{ call.budget // call.ratio }}
-    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint8))
     bins = tl.arange(0, 256)
-    hist0 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 2048):
-        g = off + tl.arange(0, 2048)
+    hist = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 1024):
+        g = off + tl.arange(0, 1024)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
-        hist0 += tl.histogram(k >> 8, 256, mask=valid)
-    tot0 = tl.sum(hist0, axis=0)
-    sa0 = tot0 - tl.cumsum(hist0, axis=0)
-    hi_byte = tl.maximum(tl.max(tl.where(sa0 + hist0 >= k_groups, bins, -1), axis=0), 0)
-    above = tl.sum(tl.where(bins == hi_byte, sa0, 0), axis=0)
-    hist1 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 2048):
-        g = off + tl.arange(0, 2048)
-        valid = g < n_groups
-        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
-        match = valid & ((k >> 8) == hi_byte)
-        hist1 += tl.histogram(k & 255, 256, mask=match)
-    tot1 = tl.sum(hist1, axis=0)
-    sa1 = above + (tot1 - tl.cumsum(hist1, axis=0))
-    lo_byte = tl.maximum(tl.max(tl.where(sa1 + hist1 >= k_groups, bins, -1), axis=0), 0)
-    above = tl.sum(tl.where(bins == lo_byte, sa1, 0), axis=0)
-    thresh = (hi_byte << 8) | lo_byte
+        hist += tl.histogram(k, 256, mask=valid)
+    tot = tl.sum(hist, axis=0)
+    sa = tot - tl.cumsum(hist, axis=0)
+    thresh = tl.maximum(tl.max(tl.where(sa + hist >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == thresh, sa, 0), axis=0)
     tie_budget = k_groups - above
     if {{ call.writer_active }}:
         written = tl.zeros((), tl.int32)
         ties_used = tl.zeros((), tl.int32)
-        for off in range(0, n_groups, 2048):
-            g = off + tl.arange(0, 2048)
+        for off in range(0, n_groups, 1024):
+            g = off + tl.arange(0, 1024)
             valid = g < n_groups
             k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
             is_gt = valid & (k > thresh)

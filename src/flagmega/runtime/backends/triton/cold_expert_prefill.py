@@ -58,12 +58,12 @@ def cold_stage_groups(kernels, specs, sources, experts):
         if count != experts or not 0 <= layer < len(sources) or not sources[layer]:
             continue
         phases = tuple(getattr(kernels[index + offset], "flagmega_cold_stage", None)
-                       for offset in (3, 4, 5)) if index + 6 < len(kernels) else ()
+                       for offset in (3, 4, 5)) if index + 5 < len(kernels) else ()
         if tuple(phase[:3] if phase else None for phase in phases) != tuple(
             (phase, layer, count) for phase in (4, 5, 6)
         ):
             continue
-        invocation = specs[index:index + 7]
+        invocation = specs[index:index + 6]
         if any(spec.get("calls") != invocation[0].get("calls")
                or spec.get("call_path") != invocation[0].get("call_path")
                or spec.get("requires_grid_wide_sync")
@@ -88,12 +88,18 @@ class ColdExpertPrefillStager:
                 free_bytes, _ = torch.cuda.mem_get_info(device)
             except RuntimeError:
                 free_bytes = 0
-        # Widen staging banks up to 32 slots/bank (64 slots prefetched ahead) when VRAM allows.
-        stage_slots = STAGE_SLOTS
-        for candidate in (MAX_STAGE_SLOTS, 16, STAGE_SLOTS):
-            if free_bytes >= 2 * candidate * self.slot_bytes + 160 * 1024 * 1024:
-                stage_slots = candidate
+        # Prefer 4 staging banks x 32 slots (128 slots ~= 227 MiB) so copy_stream
+        # continuously prefetches cold experts across layer boundaries without stalling
+        # compute on PCIe bubbles. Fall back gracefully when VRAM is tighter.
+        num_banks, stage_slots = 2, STAGE_SLOTS
+        for cand_banks, cand_slots in (
+            (4, MAX_STAGE_SLOTS), (4, 24), (4, 16),
+            (2, MAX_STAGE_SLOTS), (2, 16), (2, STAGE_SLOTS),
+        ):
+            if free_bytes >= cand_banks * cand_slots * self.slot_bytes + 160 * 1024 * 1024:
+                num_banks, stage_slots = cand_banks, cand_slots
                 break
+        self.num_banks = num_banks
         self.stage_slots = stage_slots
         self.sources = mapped_bank.cold_slot_sources
         self.host_base = mapped_bank.host_address
@@ -102,14 +108,16 @@ class ColdExpertPrefillStager:
         self.copy_stream = torch.cuda.Stream(device=device)
         self.routes_ready = torch.cuda.Event()
         self.offsets_ready = torch.cuda.Event()
-        self.cold_copied = (torch.cuda.Event(), torch.cuda.Event())
-        self.cold_consumed = (torch.cuda.Event(), torch.cuda.Event())
+        self.cold_copied = tuple(torch.cuda.Event() for _ in range(self.num_banks))
+        self.cold_consumed = tuple(torch.cuda.Event() for _ in range(self.num_banks))
         self.allocation_ready = torch.cuda.Event()
-        self.staging = torch.empty((2, self.stage_slots * self.slot_bytes), dtype=torch.uint8, device=device).unbind()
+        self.staging = torch.empty((self.num_banks, self.stage_slots * self.slot_bytes),
+                                   dtype=torch.uint8, device=device).unbind()
         # Offset snapshots and slot maps have disjoint device storage. The copy
         # stream may read the snapshot while resident kernels use the bank.
         self.snapshot = torch.empty(self.experts + 1, dtype=torch.int32, device=device)
-        self.stage_map = torch.empty((2, self.experts + self.stage_slots), dtype=torch.int32, device=device).unbind()
+        self.stage_map = torch.empty((self.num_banks, self.experts + self.stage_slots),
+                                     dtype=torch.int32, device=device).unbind()
         self.allocation_ready.record(torch.cuda.current_stream(device))
         self.host_offsets = torch.empty(self.experts + 1, dtype=torch.int32, pin_memory=True)
         self._chunks_per_layer = (self.experts + self.stage_slots - 1) // self.stage_slots
@@ -142,10 +150,16 @@ class ColdExpertPrefillStager:
         return entries
 
     def bind_prepared(self, entries):
+        num_banks = getattr(self, "num_banks", 2)
         for index, (layer, _, _) in self.groups.items():
             prefix, = entries[index]
-            resident, cold_first, cold_second = zip(*(entries[index + offset] for offset in (3, 4, 5)), strict=True)
-            self.groups[index] = (layer, prefix, resident, (cold_first, cold_second))
+            per_phase = [entries[index + offset] for offset in (3, 4, 5)]
+            resident = tuple(phase[0] for phase in per_phase)
+            cold_banks = tuple(
+                tuple(phase[1 + bank] for phase in per_phase)
+                for bank in range(num_banks)
+            )
+            self.groups[index] = (layer, prefix, resident, cold_banks)
 
     @staticmethod
     def phase_grid(phase, grid, experts):
@@ -176,8 +190,9 @@ class ColdExpertPrefillStager:
             return
         group_index, sources, host_map, slot_len = state["queue"][state["enqueued"]]
         state["enqueued"] += 1
+        num_banks = getattr(self, "num_banks", 2)
         bank = state["next_bank"]
-        state["next_bank"] = 1 - bank
+        state["next_bank"] = (bank + 1) % num_banks
         copy = self.copy_stream
         if state["bank_consumed"][bank]:
             copy.wait_event(self.cold_consumed[bank])
@@ -229,16 +244,17 @@ class ColdExpertPrefillStager:
                 (ctypes.c_int32 * len(slots)).from_address(host_map)[:] = slots
                 queue.append((group_index, sources, host_map, len(slots)))
 
+        num_banks = getattr(self, "num_banks", 2)
         state = {
             "queue": queue,
             "counts": counts,
             "enqueued": 0,
             "in_flight": [],
-            "bank_consumed": [False, False],
+            "bank_consumed": [False] * num_banks,
             "next_bank": 0,
         }
         self._lookahead = state
-        while state["enqueued"] < len(queue) and len(state["in_flight"]) < 2:
+        while state["enqueued"] < len(queue) and len(state["in_flight"]) < num_banks:
             self._enqueue_next_lookahead(state)
         return True
 
@@ -282,11 +298,12 @@ class ColdExpertPrefillStager:
 
         self.offsets_ready.synchronize()
         stage_slots = getattr(self, "stage_slots", STAGE_SLOTS)
+        num_banks = getattr(self, "num_banks", 2)
         for chunk_id, (sources, slots) in enumerate(
             cold_chunks(self._offsets, self.sources[layer], self.experts, stage_slots=stage_slots)
         ):
-            bank = chunk_id % 2
-            if chunk_id >= 2:
+            bank = chunk_id % num_banks
+            if chunk_id >= num_banks:
                 copy.wait_event(self.cold_consumed[bank])
             host_map = self.host_maps.data_ptr() + chunk_id * self._map_stride
             (ctypes.c_int32 * len(slots)).from_address(host_map)[:] = slots

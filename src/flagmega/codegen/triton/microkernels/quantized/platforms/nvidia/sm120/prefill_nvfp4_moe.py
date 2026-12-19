@@ -24,19 +24,32 @@ def prefix_routes(Counts, Offsets, BlockOffsets, T, TOP_K: tl.constexpr, EXPERTS
                   EXPERT_TILE: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl.constexpr,
                   SCAN_BLOCKS: tl.constexpr, Snapshot=None, ExpertOffsets=None, Layer=0):
     experts = tl.arange(0, EXPERT_TILE)
-    blocks = tl.arange(0, SCAN_BLOCKS)
-    positions = experts[:, None] * BLOCKS + blocks[None, :]
-    valid = (experts[:, None] < EXPERTS) & (blocks[None, :] < tl.cdiv(T * TOP_K, BLOCK))
-    counts = tl.load(Counts + positions, valid, 0)
-    ends = tl.cumsum(tl.sum(counts, 1))
-    starts = ends - tl.sum(counts, 1)
+    active_blocks = tl.cdiv(T * TOP_K, BLOCK)
+    b_tile: tl.constexpr = 32 if SCAN_BLOCKS > 32 else SCAN_BLOCKS
+    b_off = tl.arange(0, b_tile)
+    totals = tl.zeros((EXPERT_TILE,), tl.int32)
+    for b_start in range(0, SCAN_BLOCKS, b_tile):
+        blocks = b_start + b_off
+        valid = (experts[:, None] < EXPERTS) & (blocks[None, :] < active_blocks)
+        c = tl.load(Counts + experts[:, None] * BLOCKS + blocks[None, :], valid, 0)
+        totals += tl.sum(c, 1)
+    ends = tl.cumsum(totals)
+    starts = ends - totals
+    total_routes = tl.sum(totals, 0)
     tl.store(Offsets + experts, starts, experts < EXPERTS)
-    tl.store(Offsets + EXPERTS, tl.sum(tl.sum(counts, 1), 0))
+    tl.store(Offsets + EXPERTS, total_routes)
     if Snapshot is not None:
         resident = tl.load(ExpertOffsets + 2 * (Layer * EXPERTS + experts), experts < EXPERTS, 0)
         tl.store(Snapshot + experts, tl.where(resident < 0, ~starts, starts), experts < EXPERTS)
-        tl.store(Snapshot + EXPERTS, tl.sum(tl.sum(counts, 1), 0))
-    tl.store(BlockOffsets + positions, starts[:, None] + tl.cumsum(counts, 1) - counts, valid)
+        tl.store(Snapshot + EXPERTS, total_routes)
+    running = starts
+    for b_start in range(0, SCAN_BLOCKS, b_tile):
+        blocks = b_start + b_off
+        valid = (experts[:, None] < EXPERTS) & (blocks[None, :] < active_blocks)
+        pos = experts[:, None] * BLOCKS + blocks[None, :]
+        c = tl.load(Counts + pos, valid, 0)
+        tl.store(BlockOffsets + pos, running[:, None] + tl.cumsum(c, 1) - c, valid)
+        running += tl.sum(c, 1)
 
 
 @triton.jit
@@ -66,10 +79,13 @@ def scatter_routes(Ids, BlockOffsets, SortedTokens, SortedRoutes, T,
 
 
 @triton.jit
-def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.constexpr = 1):
+def quantize_rows(X, Codes, Scales, Globals, ZeroOut=None, WIDTH: tl.constexpr = 0, PLANES: tl.constexpr = 1):
     """Encode the activation and its residuals as additive NVFP4 planes."""
     row = tl.program_id(0) + tl.arange(0, 1)
     _quantize_rows(X, Codes, Scales, Globals, row, row + 1, WIDTH, PLANES, 1)
+    if ZeroOut is not None:
+        col = tl.arange(0, WIDTH)
+        tl.store(ZeroOut + row[:, None] * WIDTH + col[None, :], 0.0)
 
 
 @triton.jit
@@ -77,7 +93,7 @@ def _quantize_rows(X, Codes, Scales, Globals, row, end,
                    WIDTH: tl.constexpr, PLANES: tl.constexpr, ROWS: tl.constexpr):
     col = tl.arange(0, WIDTH)
     active = row < end
-    x = tl.load(X + row[:, None] * WIDTH + col[None, :], active[:, None], 0.0)
+    x = tl.load(X + row[:, None] * WIDTH + col[None, :], active[:, None], 0.0).to(tl.float32)
     # A shared row scale lets all planes accumulate into the same MMA tile.
     global_scale = tl.maximum(tl.div_rn(tl.max(tl.abs(x), 1), 2688.0), 1e-12)
     tl.store(Globals + row, global_scale, active)
@@ -133,9 +149,10 @@ def _weight_tile(Bank, n, kk, gg, valid_n, N: tl.constexpr, K: tl.constexpr):
 
 @triton.jit
 def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens, SortedRoutes,
-                    Codes, Scales, Globals, Output, Layer,
-                    EXPERTS: tl.constexpr, TOP_K: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
-                    GATE_UP: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+                    Codes, Scales, Globals, Output, Layer, Scores=None,
+                    EXPERTS: tl.constexpr = 0, TOP_K: tl.constexpr = 0, N: tl.constexpr = 0, K: tl.constexpr = 0,
+                    GATE_UP: tl.constexpr = False, BM: tl.constexpr = 32,
+                    BN: tl.constexpr = 128, BK: tl.constexpr = 128,
                     PLANES: tl.constexpr = 1, STAGES: tl.constexpr = 2,
                     WARPS_M: tl.constexpr = 1, WARPS_N: tl.constexpr = 4,
                     MODE: tl.constexpr = 0, ColdStaging=None, ColdStageSlots=None,
@@ -198,19 +215,28 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                     if GATE_UP:
                         up_result = tl.dot_scaled(a, sa, "e2m1", u, su, "e2m1", up_result)
             amax = tl.load(Globals + source, m < end, 0)
-            result *= amax[:, None] * wscale
             if GATE_UP:
+                result *= amax[:, None] * wscale
                 up_result *= amax[:, None] * uscale
-            if GATE_UP:
                 destination = m
                 result = (result / (1.0 + tl.exp(-result))) * up_result
+                layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
+                output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
+                tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
             else:
                 token = tl.load(SortedTokens + m, m < end, 0)
                 route = tl.load(SortedRoutes + m, m < end, 0)
-                destination = token * TOP_K + route
-            layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
-            output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
-            tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
+                if Scores is not None:
+                    sc = tl.load(Scores + token * TOP_K + route, m < end, 0.0)
+                    result *= (amax * wscale * sc)[:, None]
+                    tl.atomic_add(Output + token[:, None] * N + n[None, :], result,
+                                  mask=(m[:, None] < end) & valid_n[None, :])
+                else:
+                    result *= amax[:, None] * wscale
+                    destination = token * TOP_K + route
+                    layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
+                    output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
+                    tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
 
 
 @triton.jit

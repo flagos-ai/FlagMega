@@ -240,7 +240,9 @@ def form_hc_pre(module, *, cofusion=False):
     )
 
     if not replacements:
-        return module
+        from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_attention_projections
+
+        return narrow_prefill_attention_projections(module)
     pending = [value for name in replacements for value in nodes[name].inputs]
     while pending:
         value = pending.pop()
@@ -264,6 +266,9 @@ def form_hc_pre(module, *, cofusion=False):
             result.append(node)
             live.update(node.inputs)
     formed = verify_module(replace(module, nodes=tuple(reversed(result)), functions=functions))
+    from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_attention_projections
+
+    formed = narrow_prefill_attention_projections(formed)
     if cofusion is True:
         fused = _cofuse_q4_prologue(formed)
         if fused is not formed:
@@ -428,7 +433,9 @@ def _cofuse_q4_prologue(module):
     _plan_q4_prologue_cofusion(module, nodes, uses, returns, replacements, positions, down_layout, occupied, up_layout)
 
     if not replacements:
-        return module
+        from flagmega.passes.graph.residual.rewrite_prefill_projections import narrow_prefill_attention_projections
+
+        return narrow_prefill_attention_projections(module)
     result = replace(module, nodes=tuple(updated for node in module.nodes
                                          for updated in replacements.get(node.id, (node,))))
     live = {node.id for function in result.functions for node in function_nodes(result, function)}

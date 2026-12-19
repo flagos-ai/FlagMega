@@ -8,33 +8,24 @@ def {{ call.symbol }}({{ call.signature }}):
     pid_m = pid // tiles_n
     pid_n = pid % tiles_n
     m = pid_m * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
-    n = pid_n * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
     m_ok = m < {{ call.tokens }}
+    n = pid_n * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
     n_ok = n < {{ call.width }}
+    k32 = tl.arange(0, 32)
     accum = tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32)
-    k = tl.arange(0, {{ call.block_k }})
-{% set groups_per_blk = call.block_k // 32 %}
-{% if groups_per_blk > 1 %}
-    g_off = tl.arange(0, {{ groups_per_blk }})
-{% endif %}
     for s in range({{ call.hc_count }}):
         w_row = s * {{ call.width }} + n
         logit = tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32)
-        for kb in range({{ call.rank // call.block_k }}):
-            h = tl.load({{ call.head }} + m[:, None] * {{ call.rank }} + (kb * {{ call.block_k }} + k[None, :]),
-                        mask=m_ok[:, None], other=0.0).to(tl.bfloat16)
-            c = tl.load({{ call.weight }} + w_row[:, None] * {{ call.rank }} + (kb * {{ call.block_k }} + k[None, :]),
+        for g in range({{ call.rank // 32 }}):
+            hf = tl.load({{ call.head }} + m[:, None] * {{ call.rank }} + (g * 32 + k32[None, :]),
+                         mask=m_ok[:, None], other=0.0).to(tl.float32)
+            hsc = tl.maximum(tl.max(tl.abs(hf), axis=1) / 127.0, 1e-12)
+            hi = libdevice.rint(hf / hsc[:, None]).to(tl.int8)
+            c = tl.load({{ call.weight }} + w_row[:, None] * {{ call.rank }} + (g * 32 + k32[None, :]),
                         mask=n_ok[:, None], other=0).to(tl.int8, bitcast=True)
-{% if groups_per_blk > 1 %}
-            sc = tl.load({{ call.scale }} + w_row[:, None] * {{ call.rank // 32 }} + (kb * {{ groups_per_blk }} + g_off[None, :]),
-                         mask=n_ok[:, None], other=0.0).to(tl.bfloat16)
-            w = (c.reshape({{ call.tile_n }}, {{ groups_per_blk }}, 32).to(tl.bfloat16) * sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.block_k }})
-{% else %}
-            sc = tl.load({{ call.scale }} + w_row * {{ call.rank // 32 }} + kb,
-                         mask=n_ok, other=0.0).to(tl.bfloat16)
-            w = c.to(tl.bfloat16) * sc[:, None]
-{% endif %}
-            logit = tl.dot(h, tl.trans(w), logit, out_dtype=tl.float32)
+            wsc = tl.load({{ call.scale }} + w_row * {{ call.rank // 32 }} + g,
+                          mask=n_ok, other=0.0).to(tl.float32)
+            logit += tl.dot(hi, tl.trans(c), out_dtype=tl.int32).to(tl.float32) * (hsc[:, None] * wsc[None, :])
         nx = tl.load({{ call.norm }} + m[:, None] * {{ call.packed }} + w_row[None, :],
                      mask=m_ok[:, None] & n_ok[None, :], other=0.0).to(tl.float32)
         accum += nx * tl.sigmoid(logit)

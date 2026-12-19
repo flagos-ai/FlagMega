@@ -11,7 +11,7 @@ def {{ call.symbol }}({{ call.signature }}):
     if pid < {{ call.n }}:
         w_i8 = {{ call.dense_weight }}.to(tl.pointer_type(tl.int8))
         w_sc = ({{ call.dense_weight }}.to(tl.pointer_type(tl.uint8)) + {{ call.n * call.k }}).to(tl.pointer_type(tl.float32))
-        for s in tl.static_range(4):
+        for s in range(4):
             codes = tl.load({{ call.weight }} + pid * {{ call.k }} + s * 2048 + col).to(tl.int8, bitcast=True)
             scales = tl.load({{ call.scale }} + pid * {{ call.k // 32 }} + s * 64 + g64).to(tl.float32)
             deq = (codes.reshape(64, 32).to(tl.float32) * scales[:, None]).reshape(2048)
@@ -25,7 +25,7 @@ def {{ call.symbol }}({{ call.signature }}):
         if row < {{ call.rows }}:
             x_i8 = {{ call.dense_value }}.to(tl.pointer_type(tl.int8))
             x_sc = ({{ call.dense_value }}.to(tl.pointer_type(tl.uint8)) + {{ call.hc8_max_rows * call.k }}).to(tl.pointer_type(tl.float32))
-            for s in tl.static_range(4):
+            for s in range(4):
                 v = tl.load({{ call.value }} + row * {{ call.k }} + s * 2048 + col).to(tl.float32)
                 amax = tl.max(tl.abs(v), axis=0)
                 sc = tl.where(amax > 0.0, amax / 127.0, 1.0)
@@ -48,7 +48,7 @@ def {{ call.symbol }}({{ call.signature }}):
     w_i8 = {{ call.dense_weight }}.to(tl.pointer_type(tl.int8))
     w_sc = ({{ call.dense_weight }}.to(tl.pointer_type(tl.uint8)) + {{ call.n * call.k }}).to(tl.pointer_type(tl.float32))
     acc_f = tl.zeros(({{ bm }}, {{ bn }}), tl.float32)
-    for s in tl.static_range(4):
+    for s in range(4):
         acc_i = tl.zeros(({{ bm }}, {{ bn }}), tl.int32)
         for blk in tl.range({{ 2048 // bk }}, num_stages=2):
             k = s * 2048 + blk * {{ bk }} + lanes_k

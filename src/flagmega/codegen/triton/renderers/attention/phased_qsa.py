@@ -58,7 +58,7 @@ def expand_pooled_qsa_phases(program, launch):
                 {**base_static_launch, **score_geo},
             )
             radix_sym = parent if s == strips - 1 else f"{parent}_radix_{s}"
-            radix_geo = {"symbol": radix_sym, "grid": [strip, 1, 1], "num_warps": 8}
+            radix_geo = {"symbol": radix_sym, "grid": [strip, 1, 1], "num_warps": 4}
             yield (
                 {**program, **radix_geo, "phased_parent": parent,
                  "render_calls": [{**call, "qsa_phase": "pooled_radix", "strip_start": q_start}]},
@@ -83,7 +83,7 @@ def expand_pooled_qsa_phases(program, launch):
                  "render_calls": [{**call, "qsa_phase": "pooled_decode_score"}]},
                 {**launch, **score_geo},
             )
-        merge_geo = {"symbol": parent, "grid": [1, 1, 1], "num_warps": 8}
+        merge_geo = {"symbol": parent, "grid": [1, 1, 1], "num_warps": 4}
         yield (
             {**program, **merge_geo, "phased_parent": parent,
              "render_calls": [{**call, "qsa_phase": "pooled_decode_radix"}]},
