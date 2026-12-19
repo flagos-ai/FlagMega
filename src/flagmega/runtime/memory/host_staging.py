@@ -283,7 +283,8 @@ class ArtifactHostTokenEmbedding:
     def gather_batch_into(self, tokens, context, output):
         torch = _torch()
         torch.index_select(self._weight, 0, tokens, out=output)
-        output.masked_fill_((tokens == self._padding_idx)[:, None], 0)
+        if self._padding_idx is not None:
+            output.masked_fill_((tokens == self._padding_idx)[:, None], 0)
 
     def close(self):
         self._bytes.release()

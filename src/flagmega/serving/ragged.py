@@ -26,9 +26,11 @@ def _entry_signature(runtime):
 
 
 def is_ragged_runtime(runtime):
+    if hasattr(runtime, "result_kind"):
+        return False
     if isinstance(runtime, MultiBucketCallGraphRuntime):
         return True
-    return (isinstance(runtime, BaseCallGraphRuntime) and not hasattr(runtime, "result_kind")
+    return (isinstance(runtime, BaseCallGraphRuntime)
             and any(is_ragged_paged_type(kind) for kind in _entry_signature(runtime).values()))
 
 

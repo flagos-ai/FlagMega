@@ -261,7 +261,8 @@ def test_bind_numa_memory_fails_open(libnuma, monkeypatch, failure):
     libnuma.numa_migrate_pages.assert_not_called()
 
 
-def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path):
+@pytest.mark.parametrize("multi_bucket", [False, True])
+def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, multi_bucket):
     torch = pytest.importorskip("torch")
     from flagmega.serving.engine import TextGenerationEngine
 
@@ -347,11 +348,33 @@ def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path):
     assert scan_model.closed
 
     prefill_model = FakeHostStagedModel(with_prefill=True)
+    if multi_bucket:
+        decode = SimpleNamespace(
+            _capacity=prefill_model._capacity, manifest=prefill_model.manifest, captured_graph_count=2,
+        )
+        prefill_model.manifest = {"buckets": [{"id": "decode"}, {"id": "prefill"}]}
+        prefill_model.bucket_runtime = {"decode": decode}.__getitem__
+        prefill_model._capacity = None
     prefill_backend = ArtifactBackend(prefill_model, cuda_graph=False, warmups=1)
     assert prefill_backend.supports_incremental_prefill
-    assert prefill_backend.info()["prefill"] == "chunked_prefill"
+    info = prefill_backend.info()
+    assert info["prefill"] == "chunked_prefill"
+    assert info["capacity"] == 16
+    assert not info["cuda_graph"]
+    if multi_bucket:
+        prefill_backend._use_cuda_graph = True
+        assert prefill_backend.info()["cuda_graph"]
+        prefill_backend._use_cuda_graph = False
     prefill_engine = TextGenerationEngine(prefill_backend)
     prefill_res = prefill_engine.generate([2, 3, 4], max_new_tokens=3)
     assert prefill_res.token_ids == scan_res.token_ids
     assert prefill_model.prefill_calls == [(2, 3, 4)]
     prefill_backend.close()
+
+
+def test_host_staged_multi_bucket_uses_host_staged_serving():
+    from flagmega.runtime.programs.multi_bucket_runtime import HostStagedMultiBucketRuntime
+    from flagmega.serving.ragged import is_ragged_runtime
+
+    runtime = HostStagedMultiBucketRuntime.__new__(HostStagedMultiBucketRuntime)
+    assert not is_ragged_runtime(runtime)

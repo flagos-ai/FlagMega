@@ -248,8 +248,9 @@ class ArtifactBackend:
         model = self.model
         self._host_staged = True
         self._use_cuda_graph = bool(cuda_graph)
+        self._host_decode = model.bucket_runtime("decode") if "buckets" in model.manifest else model
         self.state = model.create_state()
-        self.capacity = model._capacity
+        self.capacity = self._host_decode._capacity
         metadata = model.ir_module.metadata
         state_layers = self.state.paged.config.num_layers + int(self.state.gdn.convolution.shape[0])
         self.num_layers = metadata.get("num_layers", metadata.get("num_hidden_layers", state_layers))
@@ -481,9 +482,11 @@ class ArtifactBackend:
         manifest = self.model.manifest
         graph_active = self.graph is not None
         if self._host_staged:
+            decode = self._host_decode
             graph_active = bool(self._use_cuda_graph and (
-                getattr(self.model, "_step_graphs", None) or getattr(self.model, "_cuda_graphs", None)
+                getattr(decode, "captured_graph_count", 0) or getattr(decode, "_cuda_graphs", None)
             ))
+            manifest = decode.manifest
         elif self._ragged is not None and "buckets" in manifest:
             graph_active = any(self.model.bucket_runtime(bucket).captured_graph_count
                                for bucket in self.model.bucket_ids)

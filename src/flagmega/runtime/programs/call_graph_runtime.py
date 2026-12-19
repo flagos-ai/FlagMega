@@ -812,9 +812,13 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._require_prepared()
         if self._prepared is None:
             raise RuntimeContractError("Artifact must be prepared before launch.")
-        runtime_dims = {}
-        if getattr(self, "_expert_bank", None) is None:
-            runtime_dims = self._validate_external_arguments(external_arguments)
+        # Expert-bank launches already validated their bindings before taking
+        # the bank stream. Recover the runtime sizes needed by dynamic grids.
+        runtime_dims = (
+            self._validate_external_arguments(external_arguments)
+            if getattr(self, "_expert_bank", None) is None
+            else self._runtime_dims_for_arguments(external_arguments)
+        )
         if dynamic_descriptors is None:
             dynamic_descriptors = self._materialize_dynamic_tensor_descriptors(external_arguments)
             if dynamic_descriptors:

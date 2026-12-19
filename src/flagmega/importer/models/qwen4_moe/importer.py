@@ -526,7 +526,7 @@ class _Qwen4MoeGraph(Module):
         if importer.q6_k_projection(name):
             metadata = {"gguf_encoding": "Q6_K"}
             if group is not None:
-                metadata["rdata_group"] = group
+                metadata["rdata_group"] = {**group, "sources_by_position": True}
             return F.nn.pack_q6_k_weight(source, name=f"{key}.q6_k",
                                          metadata=metadata)
         if importer.nvfp4_projection(name, value_type):
@@ -542,7 +542,7 @@ class _Qwen4MoeGraph(Module):
         fields = []
         for i, component in enumerate(("codes", "scales")):
             metadata = None if group is None else {"rdata_group": {
-                **group, "name": f"{group['name']}.{component}",
+                **group, "name": f"{group['name']}.{component}", "sources_by_position": True,
             }}
             fields.append(F.tensors.get_item(packed, i, name=f"{key}.{component}", metadata=metadata))
         return tuple(fields)
@@ -837,7 +837,7 @@ class _Qwen4MoeGraph(Module):
                 weights[key] = F.tensors.concat(*fields, axis=0, name=layer_prefix + key, metadata={
                     "bf16_weight_fp32_gemv": True,
                     "rdata_group": {"name": f"decoder.{kind}.{key}", "index": ordinal,
-                                    "count": importer.counts[kind]},
+                                    "count": importer.counts[kind], "sources_by_position": True},
                 })
                 continue
             q6_k = importer.q6_k_projection(key)
@@ -858,7 +858,7 @@ class _Qwen4MoeGraph(Module):
             packed = tuple(
                 F.tensors.concat(*operands, axis=0, name=f"{layer_prefix}{key}.{component}", metadata={
                     "rdata_group": {"name": f"decoder.{kind}.{key}.{component}", "index": ordinal,
-                                    "count": importer.counts[kind]},
+                                    "count": importer.counts[kind], "sources_by_position": True},
                     **({"gguf_encoding": "Q6_K"} if q6_k else {}),
                 })
                 for component, operands in zip(components, zip(*fields, strict=True), strict=True)

@@ -321,3 +321,27 @@ def test_q8_staging_batches_unique_misses_and_predecodes_embeddings(tmp_path, mo
         assert batch_sizes == [3, 2, 6]
     finally:
         embedding.close()
+
+
+@pytest.mark.parametrize("padding_idx", [None, 0])
+def test_host_embedding_batch_matches_tokenwise_padding(tmp_path, padding_idx):
+    torch = pytest.importorskip("torch")
+    from flagmega.runtime.memory.host_staging import ArtifactHostTokenEmbedding
+
+    weights = torch.arange(1, 9, dtype=torch.bfloat16).reshape(4, 2)
+    path = tmp_path / "embedding.bin"
+    path.write_bytes(weights.view(torch.uint8).numpy().tobytes())
+    embedding = ArtifactHostTokenEmbedding(
+        path, {"host_shape": [1, 2], "offset": 0, "nbytes": 16, "padding_idx": padding_idx},
+        4, pin_memory=False,
+    )
+    try:
+        tokens = torch.tensor([0, 3, 0, 2])
+        output = torch.empty_like(weights)
+        embedding.gather_batch_into(tokens, (), output)
+        expected = torch.empty_like(output)
+        for index, token in enumerate(tokens.tolist()):
+            embedding.gather_into(token, (), memoryview(expected[index].view(torch.uint8).numpy()).cast("B"))
+        torch.testing.assert_close(output, expected, atol=0, rtol=0)
+    finally:
+        embedding.close()
