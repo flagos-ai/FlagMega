@@ -162,7 +162,10 @@ def _grid(context, impl, params, work, topology, geometry):
     mapping = geometry.task_mapping if geometry and geometry.task_mapping else params.get("task_mapping")
     if mapping and "work_size" in mapping:
         recipe = TaskLaunchRecipe.from_data(mapping)
-        return prod(recipe.resolve(sm_count=topology.sm_count))
+        if isinstance(recipe.task_count, int) or recipe.task_count.is_fixed:
+            return prod(recipe.resolve(sm_count=topology.sm_count))
+        upper = recipe.grid_upper_bound[0]
+        return min(upper, topology.sm_count * recipe.ctas_per_sm) if recipe.program_kind == "persistent" else upper
     if impl.facts.get("whole_head_cta"):
         tasks = impl.facts.get("tasks_per_owner")
         if tasks is not None:

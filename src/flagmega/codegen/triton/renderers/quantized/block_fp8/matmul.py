@@ -159,9 +159,28 @@ def _batched_q6_k_call(raw):
     }
 
 
+def _hc8_mma_call(raw):
+    from flagmega.codegen.triton.renderers.common import dense_row_abi, dense_token_abi
+
+    value, weight, scale = (_buffer(raw, "inputs", name) for name in ("value", "weight", "weight_scale"))
+    result = _buffer(raw, "outputs", "result")
+    rows, k = dense_token_abi(value["abi"], "float32")
+    result_rows, n = dense_token_abi(result["abi"], "float32")
+    if (rows == 1 or k % 32 or result_rows != rows
+            or dense_row_abi(weight["abi"], "uint8") != (n, k)
+            or dense_row_abi(scale["abi"], "float16") != (n, k // 32)):
+        raise CodegenError("HC8 MMA requires dense FP32 rows and block-32 INT8 weights.")
+    return {
+        "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
+        "rows": rows, "k": k, "n": n, "tiles_n": (n + raw["parameters"]["tile_n"] - 1) // raw["parameters"]["tile_n"],
+    }
+
+
 def _block_fp8_call(raw) -> dict[str, object]:
     if raw["variant"] == "sm120_mma":
         return _batched_q6_k_call(raw)
+    if raw["variant"] == "hc8_mma":
+        return _hc8_mma_call(raw)
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")
     scale = _buffer(raw, "inputs", "weight_scale")

@@ -34,13 +34,17 @@ class HcPreCandidateProvider:
             return _proposal(candidates) if candidates else None
 
         tokens = None
-        if (node.op != "nn.hc_pre_down_gate"
-                and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()):
+        if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
+            from math import prod
+
             streams = tensor_of(context.module.node_map[node.inputs[0]].type)
-            rows, packed = streams.shape
-            tokens = rows
-            count = int(node.attrs["hc_count"])
-            width = packed.fixed_value // count
+            rows, *features = streams.shape
+            if node.op != "nn.hc_pre_down_gate":
+                tokens = rows
+                count = int(node.attrs["hc_count"])
+                width = prod(axis.fixed_value for axis in features) // count
+            elif rows.minimum is not None and rows.minimum >= 2:
+                tokens = rows
 
         candidates = []
         for impl in context.implementations(node.op.removeprefix("nn.")):
@@ -49,7 +53,12 @@ class HcPreCandidateProvider:
             semantic = {}
             if tokens is not None and tokens.maximum is not None:
                 tile = int(impl.parameters["elements_per_program"])
-                tasks_per_token = count if node.op == "nn.hc_pre_norm" else (width + tile - 1) // tile
+                if node.op == "nn.hc_pre_norm":
+                    tasks_per_token = count
+                elif node.op == "nn.hc_pre_collapse":
+                    tasks_per_token = (width + tile - 1) // tile
+                else:
+                    tasks_per_token = 1
                 tasks = tokens * tasks_per_token
                 if impl.contract.get("cap_vector_tasks"):
                     # AIVs own disjoint hidden tiles and can stride over extra rows.
@@ -66,16 +75,30 @@ class HyperInjectCandidateProvider:
     op_names = frozenset({"nn.hyper_inject"})
 
     def propose(self, node, context):
-        from flagmega.ir.schemas.execution_mesh import effective_execution_mesh
+        from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         mesh = effective_execution_mesh(context.module, node)
         operands = tuple(context.module.node_map[name].type for name in node.inputs)
-        candidates = tuple(
-            context.configure_implementation(impl)
-            for impl in context.implementations("hyper_inject")
-            if impl.variant != "ascend_tiles" or (
+        rows, width = tensor_of(operands[0]).shape
+        candidates = []
+        for impl in context.implementations("hyper_inject"):
+            if (impl.variant == "local" and mesh == ExecutionMesh.dynamic()
+                    and rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
+                    and width.is_fixed):
+                from math import prod
+
+                stream = tensor_of(operands[0])
+                tile = impl.parameters["elements_per_program"]
+                lanes = prod(getattr(stream.dtype, "lanes", ()))
+                tiles_per_row = (width.fixed_value * lanes + tile - 1) // tile
+                recipe = TaskLaunchRecipe(rows * tiles_per_row, 1, "ordinary")
+                candidates.append(context.configure_implementation(
+                    impl, semantic_parameters={"task_mapping": recipe.to_data()},
+                ))
+            elif impl.variant != "ascend_tiles" or (
                 mesh is not None and mesh.fixed_size == 1 and mesh.mapping == "row_major"
                 and ascend_hyper_inject_tiles(operands, impl.parameters["elements_per_program"]) > 1
-            )
-        )
-        return _default_proposal(context, node, "hyper_inject", candidates)
+            ):
+                candidates.append(context.configure_implementation(impl))
+        return _default_proposal(context, node, "hyper_inject", tuple(candidates))

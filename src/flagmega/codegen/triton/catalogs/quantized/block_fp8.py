@@ -32,6 +32,14 @@ from flagmega.codegen.triton.programs.kernel_programs import (
     Q5_V4_SPLIT_GEOMETRIES,
 )
 
+SM120_HC8_MMA = TritonImplementation(
+    "tir.block_fp8.sm120_hc8_mma", "block_fp8", "hc8_mma",
+    {"tile_m": 16, "tile_n": 64, "tile_k": 64, "compute_num_warps": 4},
+    {"weight_storage": "int8", "architecture": "sm120", "batched_hc8": True},
+    facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0},
+)
+
+
 Q6_K_DP4A = _block_implementation(
     "tir.block_fp8.q6_k_dp4a",
     "block_fp8",

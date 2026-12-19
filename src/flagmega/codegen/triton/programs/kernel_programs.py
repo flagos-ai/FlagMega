@@ -361,7 +361,7 @@ def _verify_whole_head_partition(request, selected, tasks, grid):
 
 
 def _verify_owner_local_task_writes(request, logical, selected, tasks, vectorized):
-    routers = [call for call in selected if call["family"] == "fp32_router_logits"]
+    routers = [call for call in selected if call["family"] == "fp32_router_logits" and call["variant"] == "row_k256_v1"]
     if routers and (
         len(selected) != 1
         or logical != [1, 1, 1]

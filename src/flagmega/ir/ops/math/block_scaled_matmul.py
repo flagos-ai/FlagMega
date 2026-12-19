@@ -181,3 +181,17 @@ class BlockScaledMatMul(OpDefinition):
     def cost(cls, node: Node) -> OpCost:
         output_size = tensor_nbytes(node.type) if hasattr(node.type, "shape") else None
         return OpCost(flops=None, bytes_read=None, bytes_written=output_size, notes=("block-fp8-matmul",))
+
+
+def is_batched_hc8_projection(node, module):
+    if (node.op != "math.block_scaled_matmul" or node.attrs.get("weight_encoding") is not None
+            or node.attrs.get("activation_quantization") != "none" or node.attrs["weight_block_n"] != 1
+            or node.attrs["weight_block_k"] != 32 or node.attrs.get("paired_swiglu")
+            or node.attrs.get("int8_plane_screen")):
+        return False
+    value, codes, scales = (tensor_of(module.node_map[name].type) for name in node.inputs)
+    rows, hidden = value.shape
+    return (rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
+            and hidden.is_fixed and codes.shape[0].is_fixed and codes.shape[0].fixed_value >= 16
+            and value.dtype == tensor_of(node.type).dtype == DType.FLOAT32
+            and codes.dtype == DType.UINT8 and scales.dtype == DType.FLOAT16)
