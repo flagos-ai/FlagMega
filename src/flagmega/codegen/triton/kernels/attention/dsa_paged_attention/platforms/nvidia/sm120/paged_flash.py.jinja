@@ -8,15 +8,15 @@ def {{ call.symbol }}({{ call.signature }}):
     base = tl.load({{ call.position }}).to(tl.int32)
     end = base + {{ call.tokens }}
     tile = tl.program_id(0)
-    q0 = tile * 8
+    q0 = tile * 4
     if q0 >= {{ call.tokens }}:
         return
     if end <= 2048:
-        d_blks = (tl.minimum(end, base + q0 + 8) + 3) // 4
+        d_blks = (tl.minimum(end, base + q0 + 4) + 3) // 4
         b_idx = tl.arange(0, 512)
         b_ok = b_idx < d_blks
-        tl.store({{ call.union_blocks }} + tile * 4096 + b_idx, b_idx, mask=b_ok)
-        tl.store({{ call.union_masks }} + tile * 4096 + b_idx, tl.full((512,), 255, tl.uint8), mask=b_ok)
+        tl.store({{ call.union_blocks }} + tile * 2048 + b_idx, b_idx, mask=b_ok)
+        tl.store({{ call.union_masks }} + tile * 2048 + b_idx, tl.full((512,), 15, tl.uint8), mask=b_ok)
         tl.store({{ call.union_counts }} + tile, d_blks)
         return
     smem = tle.gpu.alloc((4096,), tl.int32, nv_mma_shared_layout=False)
@@ -28,7 +28,7 @@ def {{ call.symbol }}({{ call.signature }}):
     for win_start in range(0, max_g, 4096):
         tl.store(smem_ptr + w_idx, 0)
         tl.debug_barrier()
-        for w in tl.static_range(8):
+        for w in tl.static_range(4):
             if q0 + w < {{ call.tokens }}:
                 tok = tl.load({{ call.topk }} + (q0 + w) * {{ call.topk_strides[0] }} + (lane * 4) * {{ call.topk_strides[1] }})
                 g = tok // 4
@@ -45,10 +45,10 @@ def {{ call.symbol }}({{ call.signature }}):
         cnt = tl.sum(live.to(tl.int32), axis=0)
         if cnt > 0:
             pos = total + tl.cumsum(live.to(tl.int32), axis=0) - 1
-            keep_pos = live & (pos < 4096)
-            tl.store({{ call.union_blocks }} + tile * 4096 + pos, win_start + w_idx, mask=keep_pos)
-            tl.store({{ call.union_masks }} + tile * 4096 + pos, m.to(tl.uint8), mask=keep_pos)
-            total = tl.minimum(total + cnt, 4096)
+            keep_pos = live & (pos < 2048)
+            tl.store({{ call.union_blocks }} + tile * 2048 + pos, win_start + w_idx, mask=keep_pos)
+            tl.store({{ call.union_masks }} + tile * 2048 + pos, m.to(tl.uint8), mask=keep_pos)
+            total = tl.minimum(total + cnt, 2048)
         tl.debug_barrier()
     tl.store({{ call.union_counts }} + tile, total)
 {% else %}
@@ -97,94 +97,29 @@ def {{ call.symbol }}({{ call.signature }}):
 {% if call.has_union_sparse | default(false) %}
     tile = pid // 2
     kv_head = pid % 2
-    q0 = tile * 8
+    q0 = tile * 4
     if q0 >= {{ call.tokens }}:
         return
-    row64 = tl.arange(0, 64)
-    q_local = row64 // 8
+    row32 = tl.arange(0, 32)
+    q_local = row32 // 8
     q_causal = base + tl.minimum(q0 + q_local, {{ call.tokens }} - 1)
     q_bit = (1 << q_local).to(tl.uint8)
-    m_i = tl.full((64,), -float("inf"), tl.float32)
-    l_i = tl.zeros((64,), tl.float32)
-    acc = tl.zeros((64, 256), tl.float32)
-{% if call.kv_quant == "int8_g64" %}
-    d64 = tl.arange(0, 64)
-    q_ptr = ({{ call.query }} + (q0 + q_local[:, None]) * {{ call.query_strides[0] }}
-             + (kv_head * 8 + row64[:, None] % 8) * {{ call.query_strides[1] }})
-    q_in_valid = (q0 + q_local) < {{ call.tokens }}
-    qf0 = tl.load(q_ptr + d64[None, :] * {{ call.query_strides[2] }}, q_in_valid[:, None], 0.0).to(tl.float32)
-    qf1 = tl.load(q_ptr + (64 + d64[None, :]) * {{ call.query_strides[2] }}, q_in_valid[:, None], 0.0).to(tl.float32)
-    qf2 = tl.load(q_ptr + (128 + d64[None, :]) * {{ call.query_strides[2] }}, q_in_valid[:, None], 0.0).to(tl.float32)
-    qf3 = tl.load(q_ptr + (192 + d64[None, :]) * {{ call.query_strides[2] }}, q_in_valid[:, None], 0.0).to(tl.float32)
-    qmax = tl.maximum(
-        tl.maximum(tl.max(tl.abs(qf0), axis=1), tl.max(tl.abs(qf1), axis=1)),
-        tl.maximum(tl.max(tl.abs(qf2), axis=1), tl.max(tl.abs(qf3), axis=1)),
-    )
-    qs_raw = tl.maximum(qmax / 127.0, 1e-12)
-    inv_qs = 1.0 / qs_raw
-    qi0 = libdevice.rint(qf0 * inv_qs[:, None]).to(tl.int8)
-    qi1 = libdevice.rint(qf1 * inv_qs[:, None]).to(tl.int8)
-    qi2 = libdevice.rint(qf2 * inv_qs[:, None]).to(tl.int8)
-    qi3 = libdevice.rint(qf3 * inv_qs[:, None]).to(tl.int8)
-    qs = qs_raw * {{ call.scale_log2 }}
+    m_i = tl.full((32,), -float("inf"), tl.float32)
+    l_i = tl.zeros((32,), tl.float32)
+    acc = tl.zeros((32, 256), tl.float32)
+    q_tile = tl.load(
+        {{ call.query }} + (q0 + q_local[:, None]) * {{ call.query_strides[0] }}
+        + (kv_head * 8 + row32[:, None] % 8) * {{ call.query_strides[1] }} + d[None, :] * {{ call.query_strides[2] }},
+        ((q0 + q_local) < {{ call.tokens }})[:, None], 0.0,
+    ).to(tl.bfloat16)
     ucnt = tl.load({{ call.union_counts }} + tile)
     g_off = tl.arange(0, 16)
     sub = tl.arange(0, 4)
     for u_start in tl.range(0, ucnt, 16, num_stages=1):
         u_pos = u_start + g_off
         u_valid = u_pos < ucnt
-        blk_ids = tl.load({{ call.union_blocks }} + tile * 4096 + u_pos, u_valid, 0)
-        blk_mask = tl.load({{ call.union_masks }} + tile * 4096 + u_pos, u_valid, 0)
-        tok_pos = (blk_ids[:, None] * 4 + sub[None, :]).reshape(64)
-        tok_valid = tl.broadcast_to(u_valid[:, None], (16, 4)).reshape(64) & (tok_pos < end)
-        tok_mask8 = tl.broadcast_to(blk_mask[:, None], (16, 4)).reshape(64)
-        keep = tok_valid[None, :] & ((tok_mask8[None, :] & q_bit[:, None]) != 0) & (tok_pos[None, :] <= q_causal[:, None])
-        page = tl.load({{ call.table }} + tok_pos // {{ call.block_size }}, tok_valid, 0).to(tl.int64)
-        tok_in_pg = (tok_pos % {{ call.block_size }}).to(tl.int64)
-        plane = page * {{ call.cache_strides[0] }} + layer * {{ call.cache_strides[1] }}
-        row_off = tok_in_pg * {{ call.cache_strides[3] }} + kv_head * {{ call.cache_strides[4] }}
-        sc_row = (tok_in_pg * 2 + kv_head) * 4
-        k_base = {{ call.cache }} + plane + row_off
-        ksc_ptr = ({{ call.cache }} + plane + {{ call.scales_offset }}).to(tl.pointer_type(tl.float16)) + sc_row
-        k0 = tl.load(k_base[:, None] + d64[None, :], tok_valid[:, None], 0).to(tl.int8, bitcast=True)
-        ks0 = tl.load(ksc_ptr + 0, tok_valid, 0.0).to(tl.float32)
-        scores = tl.dot(qi0, tl.trans(k0), out_dtype=tl.int32).to(tl.float32) * ks0[None, :]
-        k1 = tl.load(k_base[:, None] + (64 + d64)[None, :], tok_valid[:, None], 0).to(tl.int8, bitcast=True)
-        ks1 = tl.load(ksc_ptr + 1, tok_valid, 0.0).to(tl.float32)
-        scores += tl.dot(qi1, tl.trans(k1), out_dtype=tl.int32).to(tl.float32) * ks1[None, :]
-        k2 = tl.load(k_base[:, None] + (128 + d64)[None, :], tok_valid[:, None], 0).to(tl.int8, bitcast=True)
-        ks2 = tl.load(ksc_ptr + 2, tok_valid, 0.0).to(tl.float32)
-        scores += tl.dot(qi2, tl.trans(k2), out_dtype=tl.int32).to(tl.float32) * ks2[None, :]
-        k3 = tl.load(k_base[:, None] + (192 + d64)[None, :], tok_valid[:, None], 0).to(tl.int8, bitcast=True)
-        ks3 = tl.load(ksc_ptr + 3, tok_valid, 0.0).to(tl.float32)
-        scores += tl.dot(qi3, tl.trans(k3), out_dtype=tl.int32).to(tl.float32) * ks3[None, :]
-        scores = tl.where(keep, scores * qs[:, None], -float("inf"))
-        row_max = tl.max(scores, axis=1)
-        m_new = tl.maximum(m_i, row_max)
-        safe_m = tl.where(m_new == -float("inf"), 0.0, m_new)
-        corr = tl.exp2(m_i - safe_m)
-        p = tl.where(keep, tl.exp2(scores - safe_m[:, None]), 0.0)
-        l_i = l_i * corr + tl.sum(p, axis=1)
-        v_plane = plane + {{ call.cache_strides[2] }}
-        v_codes = tl.load({{ call.cache }} + (v_plane + row_off)[:, None] + d[None, :], tok_valid[:, None], 0).to(tl.int8, bitcast=True)
-        v_sc = tl.load(({{ call.cache }} + v_plane[:, None] + {{ call.scales_offset }}).to(tl.pointer_type(tl.float16)) + sc_row[:, None] + sub[None, :], tok_valid[:, None], 0.0).to(tl.bfloat16)
-        value = (v_codes.reshape(64, 4, 64).to(tl.bfloat16) * v_sc[:, :, None]).reshape(64, 256)
-        acc = tl.dot(p.to(tl.bfloat16), value, acc * corr[:, None], out_dtype=tl.float32)
-        m_i = m_new
-{% else %}
-    q_tile = tl.load(
-        {{ call.query }} + (q0 + q_local[:, None]) * {{ call.query_strides[0] }}
-        + (kv_head * 8 + row64[:, None] % 8) * {{ call.query_strides[1] }} + d[None, :] * {{ call.query_strides[2] }},
-        ((q0 + q_local) < {{ call.tokens }})[:, None], 0,
-    ).to(tl.bfloat16)
-    ucnt = tl.load({{ call.union_counts }} + tile)
-    g_off = tl.arange(0, 16)
-    sub = tl.arange(0, 4)
-    for u_start in tl.range(0, ucnt, 16, num_stages=2):
-        u_pos = u_start + g_off
-        u_valid = u_pos < ucnt
-        blk_ids = tl.load({{ call.union_blocks }} + tile * 4096 + u_pos, u_valid, 0)
-        blk_mask = tl.load({{ call.union_masks }} + tile * 4096 + u_pos, u_valid, 0)
+        blk_ids = tl.load({{ call.union_blocks }} + tile * 2048 + u_pos, u_valid, 0)
+        blk_mask = tl.load({{ call.union_masks }} + tile * 2048 + u_pos, u_valid, 0)
         tok_pos = (blk_ids[:, None] * 4 + sub[None, :]).reshape(64)
         tok_valid = tl.broadcast_to(u_valid[:, None], (16, 4)).reshape(64) & (tok_pos < end)
         tok_mask8 = tl.broadcast_to(blk_mask[:, None], (16, 4)).reshape(64)
@@ -192,17 +127,15 @@ def {{ call.symbol }}({{ call.signature }}):
         key, value = {{ call.symbol }}__cache({{ call.cache }}, {{ call.table }}, layer, kv_head, tok_pos, d, tok_valid)
         scores = tl.dot(q_tile, tl.trans(key), out_dtype=tl.float32) * {{ call.scale_log2 }}
         scores = tl.where(keep, scores, -float("inf"))
-        row_max = tl.max(scores, axis=1)
-        m_new = tl.maximum(m_i, row_max)
+        m_new = tl.maximum(m_i, tl.max(scores, axis=1))
         safe_m = tl.where(m_new == -float("inf"), 0.0, m_new)
         corr = tl.exp2(m_i - safe_m)
         p = tl.where(keep, tl.exp2(scores - safe_m[:, None]), 0.0)
         l_i = l_i * corr + tl.sum(p, axis=1)
         acc = tl.dot(p.to(tl.bfloat16), value, acc * corr[:, None], out_dtype=tl.float32)
         m_i = m_new
-{% endif %}
-    out_q = q0 + row64 // 8
-    out_h = kv_head * 8 + row64 % 8
+    out_q = q0 + row32 // 8
+    out_h = kv_head * 8 + row32 % 8
     {{ call.symbol }}__store({{ call.result }}, {{ call.gate }}, out_q[:, None], out_h[:, None], d[None, :],
                             acc / tl.where(l_i > 0, l_i, 1.0)[:, None], (out_q < {{ call.tokens }})[:, None])
 {% else %}

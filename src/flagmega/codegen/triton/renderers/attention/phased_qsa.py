@@ -26,9 +26,10 @@ def expand_sm120_paged_flash(program, launch):
         {**program, **union_geo, "phased_parent": parent, "render_calls": [{**call, "flash_phase": "union"}]},
         {**launch, **union_geo, "launch_recipe": union_recipe},
     )
+    core_geo = {"num_warps": 4}
     yield (
-        {**program, "phased_parent": parent, "render_calls": [{**call, "flash_phase": "core"}]},
-        launch,
+        {**program, **core_geo, "phased_parent": parent, "render_calls": [{**call, "flash_phase": "core"}]},
+        {**launch, **core_geo},
     )
 
 
@@ -47,7 +48,7 @@ def expand_pooled_qsa_phases(program, launch):
         )
         strip = int(call["pooled_strip"])
         strips = int(call["pooled_strips"])
-        score_grid = [((strip + 31) // 32) * ((int(call["num_pages"]) + 7) // 8), 1, 1]
+        score_grid = [((strip + 31) // 32) * ((int(call["num_pages"]) + 15) // 16), 1, 1]
         base_static_launch = {k: v for k, v in launch.items() if k != "launch_recipe"}
         for s in range(strips):
             q_start = s * strip

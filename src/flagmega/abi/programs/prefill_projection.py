@@ -13,15 +13,15 @@ Q6_K_CAST_BLOCK = 2048
 
 def q6_k_affine_projection(width, k, paired):
     return not paired and (width, k) in {
-        (12352, 2048), (12288, 2048), (9856, 2048), (9216, 2048), (2048, 4096),
+        (12352, 2048), (12288, 2048), (9856, 2048), (9216, 2048), (2048, 4096), (2048, 512),
     }
 
 
 def q6_k_prefill_tile(width, k, paired):
-    if (paired and width >= 256) or (width >= 2048 and k <= 512):
-        return (64, 128, 64)
     if q6_k_affine_projection(width, k, paired):
         return (128, 128, 128)
+    if (paired and width >= 256) or (width >= 2048 and k <= 512):
+        return (64, 128, 64)
     return (64, 64, 64) if width >= 2048 else Q6_K_TILE
 
 

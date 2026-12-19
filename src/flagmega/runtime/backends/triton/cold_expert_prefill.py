@@ -58,12 +58,12 @@ def cold_stage_groups(kernels, specs, sources, experts):
         if count != experts or not 0 <= layer < len(sources) or not sources[layer]:
             continue
         phases = tuple(getattr(kernels[index + offset], "flagmega_cold_stage", None)
-                       for offset in (3, 4, 5)) if index + 5 < len(kernels) else ()
+                       for offset in (3, 4, 5)) if index + 6 < len(kernels) else ()
         if tuple(phase[:3] if phase else None for phase in phases) != tuple(
             (phase, layer, count) for phase in (4, 5, 6)
         ):
             continue
-        invocation = specs[index:index + 6]
+        invocation = specs[index:index + 7]
         if any(spec.get("calls") != invocation[0].get("calls")
                or spec.get("call_path") != invocation[0].get("call_path")
                or spec.get("requires_grid_wide_sync")
@@ -96,7 +96,7 @@ class ColdExpertPrefillStager:
             (4, MAX_STAGE_SLOTS), (4, 24), (4, 16),
             (2, MAX_STAGE_SLOTS), (2, 16), (2, STAGE_SLOTS),
         ):
-            if free_bytes >= cand_banks * cand_slots * self.slot_bytes + 160 * 1024 * 1024:
+            if free_bytes >= cand_banks * cand_slots * self.slot_bytes + 64 * 1024 * 1024:
                 num_banks, stage_slots = cand_banks, cand_slots
                 break
         self.num_banks = num_banks

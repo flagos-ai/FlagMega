@@ -292,6 +292,13 @@ def _match_hc_pre_anchors(
             continue
         streams, weight, count, epsilon, bias = normalization
         residual = streams.op == "math.add" and all(nodes[i].type == streams.type for i in streams.inputs)
+        hyper_inject = (
+            symbolic_only and streams.op == "nn.hyper_inject"
+            and len(streams.inputs) == 3 and not streams.attrs.get("round_output_bf16")
+            and streams.id not in returns and streams.id not in updated_from
+            and all(isinstance(nodes[i].type, TensorType) and nodes[i].type.dtype == DType.FLOAT32
+                    for i in streams.inputs)
+        )
         hc8_down = (
             symbolic_only and down.op == "math.block_scaled_matmul"
             and down.attrs.get("weight_encoding") is None
@@ -318,9 +325,13 @@ def _match_hc_pre_anchors(
         attrs = {"hc_count": count, "epsilon": epsilon, "weight_bias": bias}
         if hc8_down and hc8_up:
             attrs["output_dtype"] = "bfloat16"
-        if residual:
-            operands = tuple(nodes[value] for value in streams.inputs)
-            norm = make_node("nn.hc_pre_norm", fresh(flat.id + ".norm"), (*operands, weight), attrs, flat.metadata)
+        if residual or hyper_inject:
+            if hyper_inject:
+                base_s, sub_out, inj = (nodes[value] for value in streams.inputs)
+                norm_inputs = (base_s, sub_out, weight, inj)
+            else:
+                norm_inputs = (*(nodes[value] for value in streams.inputs), weight)
+            norm = make_node("nn.hc_pre_norm", fresh(flat.id + ".norm"), norm_inputs, attrs, flat.metadata)
             updated = item(norm, 0, fresh(streams.id + ".updated"), streams.metadata)
             actual_flat = item(norm, 1, flat.id, flat.metadata)
             updated_from[streams.id] = (positions[flat.id], updated.id)

@@ -1177,7 +1177,7 @@ class _nn:
         streams: Node,
         residual: Node,
         norm_weight: Node,
-        *,
+        *injection: Node,
         hc_count: Any,
         epsilon: Any,
         weight_bias: Any = ...,

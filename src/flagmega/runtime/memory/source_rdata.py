@@ -345,7 +345,7 @@ def _apply_extra_resident_experts(
 
 def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False, extra_resident_experts=None,
                      dynamic_slots=None, victim_layers=None, kv_reserve_bytes=0,
-                     headroom_bytes=512 * 1024 * 1024, profile_path=None):
+                     headroom_bytes=640 * 1024 * 1024, profile_path=None):
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
 

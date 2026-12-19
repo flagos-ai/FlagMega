@@ -156,7 +156,7 @@ def attention_prefill_work(node, module):
                 return None
             from flagmega.ir.types.dim_expr import ceil_div
 
-            work = ceil_div(tokens, 8) * 2 if config.max_sequence_length > 2048 else ceil_div(tokens, 64) * 16
+            work = ceil_div(tokens, 4) * 2 if config.max_sequence_length > 2048 else ceil_div(tokens, 64) * 16
         elif family == "qsa_indexer":
             if ((config.num_kv_heads, config.head_dim) != (1, 128)
                     or shape[1].fixed_value != 4 or attrs["compress_ratio"] != 4

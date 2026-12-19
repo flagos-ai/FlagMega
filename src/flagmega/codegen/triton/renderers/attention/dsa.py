@@ -221,7 +221,7 @@ def _sm120_paged_flash_call(raw, query, topk, state, layer_id, result, attrs, kv
             "union_blocks": _pointer(_buffer(raw, "workspaces", "union_blocks")),
             "union_masks": _pointer(_buffer(raw, "workspaces", "union_masks")),
             "union_counts": _pointer(_buffer(raw, "workspaces", "union_counts")),
-            "union_recipe": TaskLaunchRecipe(ceil_div(m_axis, 8), 1, "ordinary").to_data(),
+            "union_recipe": TaskLaunchRecipe(ceil_div(m_axis, 4), 1, "ordinary").to_data(),
         }
     return {
         "query": _pointer(query), "result": _pointer(result), "topk": _pointer(topk),

@@ -568,11 +568,11 @@ def _verify_sm120_paged_flash_union(raw, index, request, phase_count, module):
         raise ArtifactError("SM120 sparse union flash attention requires two ordered launches.")
     node = module.node_map[request["calls"][0]]
     tokens = tensor_of(module.node_map[node.inputs[0]].type).shape[0]
-    union_recipe = TaskLaunchRecipe(ceil_div(tokens, 8), 1, "ordinary").to_data()
-    for phase in phases:
-        if (_invocation_key(phase) != _invocation_key(raw[index])
-                or phase["requires_grid_wide_sync"] or phase["num_warps"] != 8):
-            raise ArtifactError("SM120 sparse union flash launch differs from its typed schedule.")
+    union_recipe = TaskLaunchRecipe(ceil_div(tokens, 4), 1, "ordinary").to_data()
+    if (any(_invocation_key(phase) != _invocation_key(raw[index]) or phase["requires_grid_wide_sync"]
+            for phase in phases)
+            or phases[0]["num_warps"] != 8 or phases[1]["num_warps"] not in (4, 8)):
+        raise ArtifactError("SM120 sparse union flash launch differs from its typed schedule.")
     _verify_dynamic_grid(phases[0], {"launch_recipe": union_recipe})
     _verify_dynamic_grid(phases[1], request)
 
@@ -616,6 +616,7 @@ def _verify_pooled_qsa_indexer(raw, index, request, phase_count, module, selecte
                 raise ArtifactError("SM120 pooled prefill QSA launch differs from its typed schedule.")
         _verify_dynamic_grid(phases[0], request)
         score_grids = (
+            (((strip + 31) // 32) * ((config.num_blocks + 15) // 16), 1, 1),
             (((strip + 31) // 32) * ((config.num_blocks + 7) // 8), 1, 1),
             (((strip + 63) // 64) * ((config.num_blocks + 7) // 8), 1, 1),
             (((strip + 63) // 64) * ((config.num_blocks + 3) // 4), 1, 1),

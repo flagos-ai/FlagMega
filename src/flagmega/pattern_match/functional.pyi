@@ -1386,7 +1386,7 @@ class _nn:
         streams: PatternInput = ...,
         residual: PatternInput = ...,
         norm_weight: PatternInput = ...,
-        *,
+        *injection: PatternInput,
         hc_count: Any = ...,
         epsilon: Any = ...,
         weight_bias: Any = ...,

@@ -155,6 +155,7 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                     BN: tl.constexpr = 128, BK: tl.constexpr = 128,
                     PLANES: tl.constexpr = 1, STAGES: tl.constexpr = 2,
                     WARPS_M: tl.constexpr = 1, WARPS_N: tl.constexpr = 4,
+                    SPLIT_M: tl.constexpr = 1,
                     MODE: tl.constexpr = 0, ColdStaging=None, ColdStageSlots=None,
                     SLOT_BYTES: tl.constexpr = 0):
     tl.static_assert(MODE >= 0 and MODE <= 2)
@@ -163,6 +164,7 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
         expert = tl.load(ColdStageSlots + EXPERTS + expert)
     start = tl.load(Offsets + expert)
     end = tl.load(Offsets + expert + 1)
+    first_begin = start + tl.program_id(2) * BM
     index = ExpertOffsets + 2 * (Layer * EXPERTS + expert)
     resident = tl.load(index)
     if MODE == 1:
@@ -172,7 +174,7 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
         enabled = (resident < 0) & (stage_slot >= 0)
     else:
         enabled = True
-    if (start < end) & enabled:
+    if (first_begin < end) & enabled:
         layer = Layers + Layer * 18
         # The bank verifier checks page-aligned slots and 128-byte component alignment.
         if MODE == 1:
@@ -194,7 +196,7 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
 
         n = tl.program_id(0) * BN + tl.arange(0, BN)
         valid_n = n < N
-        for begin in range(start, end, BM):
+        for begin in range(first_begin, end, SPLIT_M * BM):
             m = begin + tl.arange(0, BM)
             source = tl.load(SortedTokens + m, m < end, 0) if GATE_UP else m
             result = tl.zeros((BM, BN), tl.float32)

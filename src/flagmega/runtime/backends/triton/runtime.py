@@ -423,7 +423,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 grid = grids[entry] if grids is not None else None
                 entry = self._prepared[entry]
             else:
-                grid = (entry.grid[0], cold_count, 1) if cold_count is not None else None
+                grid = (entry.grid[0], cold_count, entry.grid[2]) if cold_count is not None else None
             options = {"grid": grid} if grid is not None else {}
             entry.launch(*arguments, stream=stream, **options)
 

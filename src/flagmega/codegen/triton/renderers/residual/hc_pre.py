@@ -50,9 +50,17 @@ def hc_pre_norm_call(raw):
     if residual:
         delta = _buffer(raw, "inputs", "residual")
         updated = _buffer(raw, "outputs", "result_0")
-        if any(dense_token_abi(binding["abi"], "float32") != (tokens, *features) for binding in (delta, updated)):
-            raise CodegenError("HcPreNorm requires full residual and updated stream rows.")
-        optional = {"residual": _pointer(delta), "updated": _pointer(updated)}
+        inj = next((item["buffers"][0] for item in raw["inputs"] if item["formal"] == "injection"), None)
+        if inj is not None:
+            if (dense_token_abi(updated["abi"], "float32") != (tokens, *features)
+                    or dense_token_abi(delta["abi"], "float32") != (tokens, width)
+                    or dense_token_abi(inj["abi"], "float32") != (tokens, attrs["hc_count"])):
+                raise CodegenError("HcPreNorm hyper-injection requires dense FP32 value and injection rows.")
+            optional = {"residual": _pointer(delta), "updated": _pointer(updated), "injection": _pointer(inj)}
+        else:
+            if any(dense_token_abi(binding["abi"], "float32") != (tokens, *features) for binding in (delta, updated)):
+                raise CodegenError("HcPreNorm requires full residual and updated stream rows.")
+            optional = {"residual": _pointer(delta), "updated": _pointer(updated)}
     return {
         **attrs, **optional, "streams": _pointer(streams), "weight": _pointer(weight), "result": _pointer(result),
         "tokens": tokens, "packed": packed, "width": width,

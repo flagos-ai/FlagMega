@@ -44,6 +44,7 @@ def grouped_workspace_shapes(tokens, top_k, experts, hidden, intermediate):
         "route_codes": ("uint8", (routes, GROUPED_FP4_PLANES, intermediate // 2)),
         "route_scales": ("uint8", (routes, GROUPED_FP4_PLANES, intermediate // 16)),
         "route_globals": ("float32", (routes,)),
+        "parts": ("bfloat16", (routes, hidden)),
     }
 
 

@@ -7,7 +7,14 @@ from math import isfinite, prod
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DistributedType, NoneType, TupleType, logical_type, tensor_type
 from flagmega.ir.formats.quantized import BLOCK_BYTES, decode_native_rows
-from flagmega.ir.ops.core import OpDefinition, PythonCall, attribute_parameter, input_parameter, op_definition
+from flagmega.ir.ops.core import (
+    OpDefinition,
+    PythonCall,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    variadic_input_parameter,
+)
 from flagmega.ir.types import DType
 from flagmega.ir.types.distributed_inference import all_broadcast, broadcast_ir_type, placement_of, tensor_of
 from flagmega.ir.types.type_pattern import has_rank, is_none, is_tensor
@@ -61,14 +68,17 @@ def _numpy_sigmoid(value, np):
 @op_definition("nn.hc_pre_norm", namespace="nn", functional_name="hc_pre_norm", display_name="NN.HcPreNorm")
 class HcPreNorm(OpDefinition):
     @classmethod
-    def construct_functional(cls, streams, residual, norm_weight, **kwargs):
+    def construct_functional(cls, streams, residual, norm_weight, *injection, **kwargs):
         from flagmega.ir.ops.builtin.none import NoneValue
 
-        return cls.construct(streams, NoneValue.construct() if residual is None else residual, norm_weight, **kwargs)
+        return cls.construct(
+            streams, NoneValue.construct() if residual is None else residual, norm_weight, *injection, **kwargs,
+        )
 
     streams = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
     residual = input_parameter((is_tensor() & (has_rank(2) | has_rank(3))) | is_none())
     norm_weight = input_parameter(is_tensor())
+    injection = variadic_input_parameter(is_tensor() & has_rank(2))
     hc_count = attribute_parameter()
     epsilon = attribute_parameter()
     weight_bias = attribute_parameter(default=0.0)
@@ -96,10 +106,19 @@ class HcPreNorm(OpDefinition):
             raise IRSchemaError("HcPreNorm requires FP32 streams with fixed feature dimensions.")
         residual_type = cls.residual.type_of(inputs)
         residual = not isinstance(residual_type, NoneType)
-        if residual and tensor_of(residual_type) != streams:
+        width = prod(axis.fixed_value for axis in features)
+        inj_types = cls.injection.type_of(inputs)
+        if len(inj_types) > 1:
+            raise IRSchemaError("HcPreNorm accepts at most one injection tensor.")
+        if inj_types:
+            inj = tensor_of(inj_types[0])
+            if (not residual or inj.dtype != DType.FLOAT32
+                    or inj.shape[0] != tokens or inj.shape[1].value != count
+                    or tensor_of(residual_type) != tensor_type(DType.FLOAT32, (tokens, width // count))):
+                raise IRSchemaError("HcPreNorm hyper-injection requires FP32 value and injection rows.")
+        elif residual and tensor_of(residual_type) != streams:
             raise IRSchemaError("HcPreNorm residual must match streams.")
         weight = tensor_of(cls.norm_weight.type_of(inputs))
-        width = prod(axis.fixed_value for axis in features)
         sizes = {width}
         if tokens.is_fixed:
             sizes.add(tokens.fixed_value * width)
@@ -112,9 +131,15 @@ class HcPreNorm(OpDefinition):
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
-        streams, residual, weight = arguments
+        streams, residual, weight, *injection = arguments
         attrs, np = node.attrs, context.numpy
-        updated = streams if residual is None else streams + residual
+        if injection:
+            updated = (
+                streams.reshape(streams.shape[0], attrs["hc_count"], -1)
+                + injection[0][:, :, None] * residual[:, None, :]
+            ).reshape(streams.shape)
+        else:
+            updated = streams if residual is None else streams + residual
         groups = updated.reshape(updated.shape[0], attrs["hc_count"], -1)
         variance = np.sum(groups * groups, axis=-1, keepdims=True) / groups.shape[-1]
         normalized = groups * np.reciprocal(np.sqrt(variance + attrs["epsilon"]))
