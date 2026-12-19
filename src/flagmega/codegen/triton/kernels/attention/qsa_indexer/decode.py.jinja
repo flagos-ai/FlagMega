@@ -248,7 +248,7 @@ def {{ call.symbol }}({{ call.signature }}):
     q_valid = q_idx < t_strip
     max_q_pos = base_pos + q_start + tl.minimum(pid_m * 64 + 63, t_strip - 1)
     max_q_groups = (max_q_pos + 1) // {{ call.ratio }}
-    page_start = pid_n * 4
+    page_start = pid_n * 8
     if page_start * 64 >= max_q_groups or max_q_groups * {{ call.ratio }} <= {{ call.budget }}:
         return
     d = tl.arange(0, 128)
@@ -260,7 +260,7 @@ def {{ call.symbol }}({{ call.signature }}):
     q_groups = (base_pos + q_start + q_idx + 1) // {{ call.ratio }}
     gn = tl.arange(0, 64)
     score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
-    for it in range(4):
+    for it in range(8):
         pg_idx = page_start + it
         g_start = pg_idx * 64
         if g_start < max_total_groups and g_start < max_q_groups:
@@ -287,6 +287,8 @@ def {{ call.symbol }}({{ call.signature }}):
     if q_start + row >= tokens:
         return
     base_pos = tl.load({{ call.position }}).to(tl.int32)
+    if base_pos + tokens <= {{ call.budget }}:
+        return
     length = base_pos + q_start + row + 1
     n_groups = length // {{ call.ratio }}
     destination = {{ call.result }} + (q_start + row) * {{ call.output_stride }}
@@ -298,8 +300,8 @@ def {{ call.symbol }}({{ call.signature }}):
     s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16)) + row * {{ call.groups }}
     bins = tl.arange(0, 256)
     hist0 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 2048):
-        g = off + tl.arange(0, 2048)
+    for off in range(0, n_groups, 4096):
+        g = off + tl.arange(0, 4096)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
         hist0 += tl.histogram(k >> 8, 256, mask=valid)
@@ -308,8 +310,8 @@ def {{ call.symbol }}({{ call.signature }}):
     hi_byte = tl.maximum(tl.max(tl.where(sa0 + hist0 >= k_groups, bins, -1), axis=0), 0)
     above = tl.sum(tl.where(bins == hi_byte, sa0, 0), axis=0)
     hist1 = tl.zeros((256,), tl.int32)
-    for off in range(0, n_groups, 2048):
-        g = off + tl.arange(0, 2048)
+    for off in range(0, n_groups, 4096):
+        g = off + tl.arange(0, 4096)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
         match = valid & ((k >> 8) == hi_byte)
@@ -322,8 +324,8 @@ def {{ call.symbol }}({{ call.signature }}):
     tie_budget = k_groups - above
     written = tl.zeros((), tl.int32)
     ties_used = tl.zeros((), tl.int32)
-    for off in range(0, n_groups, 2048):
-        g = off + tl.arange(0, 2048)
+    for off in range(0, n_groups, 4096):
+        g = off + tl.arange(0, 4096)
         valid = g < n_groups
         k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
         is_gt = valid & (k > thresh)

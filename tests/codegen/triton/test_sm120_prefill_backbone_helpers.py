@@ -102,5 +102,5 @@ def test_grouped_mma_template_widens_gate_up_bm_for_large_t():
         },
     }])
     assert "elif dim_tokens >= 1024:" in rendered
-    assert "BM=64, BN=128, BK=128, PLANES=2, STAGES=1, WARPS_M=2, WARPS_N=2" in rendered
+    assert "BM=64, BN=128, BK=128, PLANES=1, STAGES=1, WARPS_M=2, WARPS_N=2" in rendered
     ast.parse(rendered)

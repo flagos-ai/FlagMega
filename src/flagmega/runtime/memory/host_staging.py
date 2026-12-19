@@ -196,11 +196,8 @@ class ArtifactHostLookupTable:
         torch = _torch()
         dtype = self._descriptor["host_dtype"]
         width = destination.shape[1]
-        # Small conversions use PyTorch's vector path without scheduling a
-        # separate parallel region for each shard.
-        rows_per_chunk = max(1, 32768 // width)
-        for start in range(0, len(local), rows_per_chunk):
-            end = start + rows_per_chunk
+
+        def decode_range(start, end):
             packed = source[local[start:end]]
             values = q8_0_float_rows(packed, len(packed))
             if dtype == "bfloat16":
@@ -212,6 +209,11 @@ class ArtifactHostLookupTable:
                 values = values.astype("<f4", copy=False)
             rows = slice(start, end) if isinstance(selected, slice) else selected[start:end]
             destination[rows] = values.view(np.uint8).reshape(len(packed), width)
+
+        total = len(local)
+        rows_per_chunk = max(1, 32768 // width)
+        for start in range(0, total, rows_per_chunk):
+            decode_range(start, min(start + rows_per_chunk, total))
 
     def _decode_batch_shard(self, shard, packed, local, size, output_width):
         import numpy as np
@@ -551,7 +553,7 @@ class HostStagedDecodeEntry:
             for (cache, raw, shape, prev) in zip(
                 (state.paged, state.index), (paged_raw, index_raw), (paged_shape, index_shape), saved, strict=True,
             ):
-                dtype = getattr(torch, cache.config.kv_dtype.value)
+                dtype = getattr(torch, cache.config.cache_dtype.value)
                 view = raw.view(dtype).view(shape)
                 view.zero_()
                 if prev is not None:
@@ -574,8 +576,7 @@ class HostStagedDecodeEntry:
         torch = _torch()
         tail_borrow = getattr(self, "_tail_borrow", None)
         borrowed = tail_borrow is not None and tail_borrow.owns_tensor(state.paged.kv_caches)
-        if borrowed:
-            preserve_graphs = False
+        restore_tail = borrowed and not preserve_graphs
         if preserve_graphs:
             if state.length % 2:
                 state.history, state.next_history = state.next_history, state.history
@@ -583,10 +584,10 @@ class HostStagedDecodeEntry:
             self._clear_cuda_graphs()
             self._clear_step_graphs()
         self._synchronize_device(torch)
-        if borrowed:
+        if restore_tail:
             initial_blocks = min(16, self._paged_config.num_blocks)
             for cache in (state.paged, state.index):
-                dtype = getattr(torch, cache.config.kv_dtype.value)
+                dtype = getattr(torch, cache.config.cache_dtype.value)
                 shape = (initial_blocks, *cache.config.storage_shape[1:])
                 cache.kv_caches = torch.zeros(shape, dtype=dtype, device=self._device)
             tail_borrow.restore_all()
@@ -595,7 +596,7 @@ class HostStagedDecodeEntry:
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
         for cache in (state.paged, state.index):
-            if not borrowed:
+            if not restore_tail:
                 cache.kv_caches.zero_()
             cache.seq_lens.zero_()
             cache.slot_mapping.zero_()
@@ -737,44 +738,56 @@ class HostStagedDecodeEntry:
             bindings[outputs[descriptor["next_history_output_index"]][1][0]] = state.next_history[index]
         return runtime._external_values(bindings)
 
-    def _prefill_rows(self, tokens, context, state, capacity):
+    def _prefill_layout(self, size):
         torch = _torch()
         specs = [(torch.int32, ())]
         specs.extend((getattr(torch, descriptor["host_dtype"]), (descriptor["host_shape"][1],))
                      for _, descriptor in self._staged_rows)
+        extent = 0
+        views = []
+        for dtype, widths in specs:
+            start = -(-extent // 256) * 256
+            shape = (size, *widths)
+            extent = start + prod(shape) * dtype.itemsize
+            views.append((start, extent, dtype, shape))
+        return views, extent
 
-        def layout(size):
-            extent = 0
-            views = []
-            for dtype, widths in specs:
-                start = -(-extent // 256) * 256
-                shape = (size, *widths)
-                extent = start + prod(shape) * dtype.itemsize
-                views.append((start, extent, dtype, shape))
-            return views, extent
-
+    def _ensure_prefill_staging(self, state, capacity, *, slots=2):
+        torch = _torch()
         if state.prefill_staging is None:
-            _, extent = layout(capacity)
-            host = torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda)
-            device = torch.empty_like(host, device=self._device) if self._staging_device else host
-            event = make_event(torch, self._device) if self._staging_device else None
-            state.prefill_staging = (host, device, event)
-        host, device, event = state.prefill_staging
+            _, extent = self._prefill_layout(capacity)
+            buffers = []
+            for _ in range(slots):
+                host = torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda)
+                device = torch.empty_like(host, device=self._device) if self._staging_device else host
+                event = make_event(torch, self._device) if self._staging_device else None
+                buffers.append((host, device, event))
+            state.prefill_staging = tuple(buffers)
+        return state.prefill_staging
+
+    def _prefill_rows_host(self, tokens, context, state, capacity, slot=0):
+        host, _, event = self._ensure_prefill_staging(state, capacity)[slot]
         if event is not None:
             event.synchronize()
-        views, extent = layout(tokens.numel())
-        host_views, device_views = (
-            tuple(slab[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
-            for slab in (host, device)
-        )
+        views, extent = self._prefill_layout(tokens.numel())
+        host_views = tuple(host[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
         host_views[0].copy_(tokens)
         for (table, _), output in zip(self._staged_rows, host_views[1:], strict=True):
             table.gather_batch_into(tokens, context, output)
+        return views, extent, slot
+
+    def _prefill_rows_commit(self, views, extent, state, slot=0):
+        host, device, event = state.prefill_staging[slot]
+        device_views = tuple(device[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
         if event is not None:
             device[:extent].copy_(host[:extent], non_blocking=True)
             event.record()
         ids, *rows = device_views
         return ids, rows
+
+    def _prefill_rows(self, tokens, context, state, capacity):
+        views, extent, slot = self._prefill_rows_host(tokens, context, state, capacity, slot=0)
+        return self._prefill_rows_commit(views, extent, state, slot=slot)
 
     def _stage_rows(self, token, state):
         alternate = getattr(state, "alternate_staging", None)

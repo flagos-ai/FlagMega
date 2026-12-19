@@ -1970,6 +1970,8 @@ def _expand_sm120_prefill_projection(program, launch):
                 "render_calls": [{**call, "q6_k_unpack": True}]}, unpack)
     recipe = TaskLaunchRecipe.from_data(call["prefill_recipe"])
     geometry = {"grid": list(recipe.grid_upper_bound)}
+    if call.get("q6_k_affine"):
+        geometry["num_warps"] = 8
     yield {**program, **geometry}, {**launch, **geometry, "launch_recipe": recipe.to_data()}
 
 

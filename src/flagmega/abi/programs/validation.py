@@ -437,10 +437,12 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
     tuned_request = {**request, "launch_recipe": recipe.to_data()}
     if not q6 and phase_count == 1:
         spec = raw[index]
-        previous = prefill_projection_recipe(rows, width, HC8_TILE)
-        if plain_package_value(spec.get("launch_recipe")) == previous.to_data():
-            recipe = previous
-            tuned_request = {**request, "launch_recipe": recipe.to_data()}
+        for alt_tile in (HC8_TILE, (64, 64, 128)):
+            previous = prefill_projection_recipe(rows, width, alt_tile)
+            if plain_package_value(spec.get("launch_recipe")) == previous.to_data():
+                recipe = previous
+                tuned_request = {**request, "launch_recipe": recipe.to_data()}
+                break
         if (spec.get("entry_symbol") != request["symbol"] or spec["requires_grid_wide_sync"]
                 or tuple(spec["grid"]) != recipe.grid_upper_bound):
             raise ArtifactError("SM120 HC8 fused projection differs from its verified schedule.")
@@ -457,9 +459,15 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
         for accepted_tile in accepted_tiles:
             accepted = prefill_projection_recipe(rows, width, accepted_tile, paired)
             if plain_package_value(raw[prepare_index + 1].get("launch_recipe")) == accepted.to_data():
+                actual_warps = raw[prepare_index + 1].get("num_warps")
+                compute_warps = (
+                    actual_warps
+                    if accepted_tile == (128, 128, 128) and actual_warps in (request["num_warps"], 8)
+                    else request["num_warps"]
+                )
                 _verify_ordered_prefill_phase(
-                    raw, index, {**request, "launch_recipe": accepted.to_data()}, phase_count,
-                    "unpack", tuned_tasks, warps,
+                    raw, index, {**request, "num_warps": compute_warps, "launch_recipe": accepted.to_data()},
+                    phase_count, "unpack", tuned_tasks, warps,
                 )
                 if tuple(raw[prepare_index + 1]["grid"]) != accepted.grid_upper_bound:
                     raise ArtifactError("SM120 Q6_K compute grid differs from its verified task recipe.")
@@ -596,10 +604,13 @@ def _verify_pooled_qsa_indexer(raw, index, request, phase_count, module, selecte
             if _invocation_key(phase) != _invocation_key(raw[index]) or phase["requires_grid_wide_sync"]:
                 raise ArtifactError("SM120 pooled prefill QSA launch differs from its typed schedule.")
         _verify_dynamic_grid(phases[0], request)
-        score_grid = (((strip + 63) // 64) * ((config.num_blocks + 3) // 4), 1, 1)
+        score_grids = (
+            (((strip + 63) // 64) * ((config.num_blocks + 7) // 8), 1, 1),
+            (((strip + 63) // 64) * ((config.num_blocks + 3) // 4), 1, 1),
+        )
         for s in range(strips):
             score_p, radix_p = phases[1 + 2 * s], phases[2 + 2 * s]
-            if tuple(score_p["grid"]) != score_grid or tuple(radix_p["grid"]) != (strip, 1, 1):
+            if tuple(score_p["grid"]) not in score_grids or tuple(radix_p["grid"]) != (strip, 1, 1):
                 raise ArtifactError("SM120 pooled prefill QSA strip grid differs from its verified schedule.")
             _verify_dynamic_grid(score_p, {})
             _verify_dynamic_grid(radix_p, {})

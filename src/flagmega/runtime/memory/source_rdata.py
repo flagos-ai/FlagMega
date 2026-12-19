@@ -292,9 +292,60 @@ def _maybe_repack_for_kv_borrowing(
     )
 
 
+def _adjust_victims_for_resident(layout, offsets, victim_layers, dynamic_slots, profile_path):
+    """Ensure every dynamic-cache victim names a currently resident expert."""
+    if victim_layers is None or not dynamic_slots:
+        return victim_layers
+    import struct
+
+    from flagmega.runtime.memory.expert_cache import _profile_ranks
+
+    pairs = list(struct.iter_unpack("<2q", offsets))
+    ranks = _profile_ranks(profile_path, layout.num_layers, layout.num_experts)
+    adjusted = []
+    for layer in range(layout.num_layers):
+        start = layer * layout.num_experts
+        res_set = {e for e, (off, _) in enumerate(pairs[start:start + layout.num_experts]) if off >= 0}
+        target = min(dynamic_slots, len(res_set))
+        kept = [e for e in victim_layers[layer] if e in res_set][:target]
+        if len(kept) < target:
+            kept_set = set(kept)
+            candidates = [e for e in res_set if e not in kept_set]
+            if ranks is not None:
+                candidates.sort(key=lambda e: ranks.get((layer, e), 1 << 30), reverse=True)
+            else:
+                candidates.sort(reverse=True)
+            kept.extend(candidates[:target - len(kept)])
+        adjusted.append(tuple(kept))
+    return tuple(adjusted)
+
+
+def _apply_extra_resident_experts(
+    bank, tables, resident_bytes, resident_ranges, free, other_roots, *,
+    dynamic_cache, extra_resident_experts, kv_reserve_bytes, headroom_bytes,
+    dynamic_slots, victim_layers, profile_path,
+):
+    if extra_resident_experts is None:
+        return tables, resident_bytes, resident_ranges, [], victim_layers
+    from flagmega.runtime.memory.expert_cache import extend_resident_experts
+
+    if not dynamic_cache or bank.nvfp4 is None:
+        raise ArtifactError("Extra resident experts require the NVFP4 dynamic cache.")
+    extra_bytes = sum(len(layer) for layer in extra_resident_experts) * bank.nvfp4.slot_bytes
+    if kv_reserve_bytes > 0 or resident_bytes + extra_bytes + other_roots + headroom_bytes > free:
+        adjusted = _adjust_victims_for_resident(
+            bank.nvfp4, tables["expert_offsets"], victim_layers, dynamic_slots, profile_path,
+        )
+        return tables, resident_bytes, resident_ranges, [], adjusted
+    tables, resident_bytes, resident_ranges, promotions = extend_resident_experts(
+        bank.nvfp4, tables, extra_resident_experts,
+    )
+    return tables, resident_bytes, resident_ranges, promotions, victim_layers
+
+
 def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False, extra_resident_experts=None,
                      dynamic_slots=None, victim_layers=None, kv_reserve_bytes=0,
-                     headroom_bytes=448 * 1024 * 1024, profile_path=None):
+                     headroom_bytes=512 * 1024 * 1024, profile_path=None):
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
 
@@ -313,21 +364,22 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
     promotions = []
     repacked = False
     next_shadow_offset = bank.cold_bytes
-    if extra_resident_experts is not None:
-        from flagmega.runtime.memory.expert_cache import extend_resident_experts
-
-        if not dynamic_cache or bank.nvfp4 is None:
-            raise ArtifactError("Extra resident experts require the NVFP4 dynamic cache.")
-        tables, resident_bytes, resident_ranges, promotions = extend_resident_experts(
-            bank.nvfp4, tables, extra_resident_experts,
-        )
     with torch.cuda.device(device), ExitStack() as unwind:
+        free = 0
+        other_roots = 0
         if bank.nvfp4 is not None:
             free, _ = torch.cuda.mem_get_info(device)
             other_roots = sum(
                 root.nbytes for name, root in bank.roots.items()
                 if name != "resident_base" and (name != "cold_mapped_base" or not bank.cold_bytes)
             )
+        tables, resident_bytes, resident_ranges, promotions, victim_layers = _apply_extra_resident_experts(
+            bank, tables, resident_bytes, resident_ranges, free, other_roots,
+            dynamic_cache=dynamic_cache, extra_resident_experts=extra_resident_experts,
+            kv_reserve_bytes=kv_reserve_bytes, headroom_bytes=headroom_bytes,
+            dynamic_slots=dynamic_slots, victim_layers=victim_layers, profile_path=profile_path,
+        )
+        if bank.nvfp4 is not None:
             plan = _maybe_repack_for_kv_borrowing(
                 bank, tables, resident_bytes, free, other_roots,
                 dynamic_cache=dynamic_cache, promotions=promotions,

@@ -8,24 +8,25 @@ import os
 from flagmega.errors import RuntimeContractError
 
 STAGE_SLOTS = 8
+MAX_STAGE_SLOTS = 32
 QUANTIZE_STRIPES = 8
-LOOKAHEAD_TOKEN_THRESHOLD = 1024
+LOOKAHEAD_TOKEN_THRESHOLD = 2048
 
 
 def cold_stage_enabled():
     return os.environ.get("FLAGMEGA_DISABLE_ASYNC_COLD_STAGE") != "1"
 
 
-def _pack_chunks(active, experts):
-    for begin in range(0, len(active), STAGE_SLOTS):
-        chunk = active[begin:begin + STAGE_SLOTS]
+def _pack_chunks(active, experts, stage_slots=STAGE_SLOTS):
+    for begin in range(0, len(active), stage_slots):
+        chunk = active[begin:begin + stage_slots]
         slots = [-1] * experts
         for slot, (expert, _) in enumerate(chunk):
             slots[expert] = slot
         yield [source for _, source in chunk], slots + [expert for expert, _ in chunk]
 
 
-def cold_chunks(snapshot, sources, experts):
+def cold_chunks(snapshot, sources, experts, *, stage_slots=STAGE_SLOTS):
     # The prefix complements the start of each cold expert. Decode it when
     # using that element as the previous expert's exclusive end.
     active = []
@@ -34,16 +35,16 @@ def cold_chunks(snapshot, sources, experts):
         end = snapshot[expert + 1]
         if start < 0 and (~end if end < 0 else end) > ~start:
             active.append((expert, source))
-    yield from _pack_chunks(active, experts)
+    yield from _pack_chunks(active, experts, stage_slots)
 
 
-def dense_cold_chunks(sources, experts, resident_offsets=None):
-    """Partition all currently cold experts into fixed STAGE_SLOTS batches."""
+def dense_cold_chunks(sources, experts, resident_offsets=None, *, stage_slots=STAGE_SLOTS):
+    """Partition all currently cold experts into fixed stage_slots batches."""
     active = [
         (expert, source) for expert, source in sources.items()
         if resident_offsets is None or resident_offsets[2 * expert] < 0
     ]
-    yield from _pack_chunks(active, experts)
+    yield from _pack_chunks(active, experts, stage_slots)
 
 
 def cold_stage_groups(kernels, specs, sources, experts):
@@ -81,6 +82,19 @@ class ColdExpertPrefillStager:
         self.experts = layout.num_experts
         self.layers = layout.num_layers
         self.slot_bytes = layout.slot_bytes
+        free_bytes = 0
+        if torch.cuda.is_available():
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info(device)
+            except RuntimeError:
+                free_bytes = 0
+        # Widen staging banks up to 32 slots/bank (64 slots prefetched ahead) when VRAM allows.
+        stage_slots = STAGE_SLOTS
+        for candidate in (MAX_STAGE_SLOTS, 16, STAGE_SLOTS):
+            if free_bytes >= 2 * candidate * self.slot_bytes + 160 * 1024 * 1024:
+                stage_slots = candidate
+                break
+        self.stage_slots = stage_slots
         self.sources = mapped_bank.cold_slot_sources
         self.host_base = mapped_bank.host_address
         self.expert_offsets = expert_offsets
@@ -91,15 +105,15 @@ class ColdExpertPrefillStager:
         self.cold_copied = (torch.cuda.Event(), torch.cuda.Event())
         self.cold_consumed = (torch.cuda.Event(), torch.cuda.Event())
         self.allocation_ready = torch.cuda.Event()
-        self.staging = torch.empty((2, STAGE_SLOTS * self.slot_bytes), dtype=torch.uint8, device=device).unbind()
+        self.staging = torch.empty((2, self.stage_slots * self.slot_bytes), dtype=torch.uint8, device=device).unbind()
         # Offset snapshots and slot maps have disjoint device storage. The copy
         # stream may read the snapshot while resident kernels use the bank.
         self.snapshot = torch.empty(self.experts + 1, dtype=torch.int32, device=device)
-        self.stage_map = torch.empty((2, self.experts + STAGE_SLOTS), dtype=torch.int32, device=device).unbind()
+        self.stage_map = torch.empty((2, self.experts + self.stage_slots), dtype=torch.int32, device=device).unbind()
         self.allocation_ready.record(torch.cuda.current_stream(device))
         self.host_offsets = torch.empty(self.experts + 1, dtype=torch.int32, pin_memory=True)
-        self._chunks_per_layer = (self.experts + STAGE_SLOTS - 1) // STAGE_SLOTS
-        self.host_maps = torch.empty((len(self.sources), self._chunks_per_layer, self.experts + STAGE_SLOTS),
+        self._chunks_per_layer = (self.experts + self.stage_slots - 1) // self.stage_slots
+        self.host_maps = torch.empty((len(self.sources), self._chunks_per_layer, self.experts + self.stage_slots),
                                      dtype=torch.int32, pin_memory=True)
         self._offsets = (ctypes.c_int32 * (self.experts + 1)).from_address(self.host_offsets.data_ptr())
         self._map_stride = self.host_maps.shape[-1] * self.host_maps.element_size()
@@ -197,15 +211,18 @@ class ColdExpertPrefillStager:
         queue = []
         counts = {}
         ordered = getattr(self, "ordered_groups", tuple(sorted(self.groups)))
+        stage_slots = getattr(self, "stage_slots", STAGE_SLOTS)
         chunks_per_layer = getattr(self, "_chunks_per_layer",
-                                   (self.experts + STAGE_SLOTS - 1) // STAGE_SLOTS)
+                                   (self.experts + stage_slots - 1) // stage_slots)
         host_maps_base = self.host_maps.data_ptr()
         host_residency = getattr(self, "_expert_offsets", None) if expert_offsets is not None else None
         for group_index in ordered:
             layer = self.groups[group_index][0]
             resident_view = (host_residency[2 * layer * self.experts:2 * (layer + 1) * self.experts]
                              if host_residency is not None else None)
-            layer_chunks = list(dense_cold_chunks(self.sources[layer], self.experts, resident_view))
+            layer_chunks = list(dense_cold_chunks(
+                self.sources[layer], self.experts, resident_view, stage_slots=stage_slots,
+            ))
             counts[group_index] = len(layer_chunks)
             for chunk_id, (sources, slots) in enumerate(layer_chunks):
                 host_map = host_maps_base + (layer * chunks_per_layer + chunk_id) * self._map_stride
@@ -264,7 +281,10 @@ class ColdExpertPrefillStager:
             launch(kernel)
 
         self.offsets_ready.synchronize()
-        for chunk_id, (sources, slots) in enumerate(cold_chunks(self._offsets, self.sources[layer], self.experts)):
+        stage_slots = getattr(self, "stage_slots", STAGE_SLOTS)
+        for chunk_id, (sources, slots) in enumerate(
+            cold_chunks(self._offsets, self.sources[layer], self.experts, stage_slots=stage_slots)
+        ):
             bank = chunk_id % 2
             if chunk_id >= 2:
                 copy.wait_event(self.cold_consumed[bank])

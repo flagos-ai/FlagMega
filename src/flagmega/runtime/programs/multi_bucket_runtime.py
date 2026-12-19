@@ -284,20 +284,49 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
             self._decode.ensure_kv_capacity(state, state.length + tokens.numel())
             runtime = self.bucket_runtime("prefill")
-            for chunk in tokens.to(dtype=torch.int64).split(self.max_prefill_tokens):
-                size = chunk.numel()
-                ids, rows = self._decode._prefill_rows(chunk, state.context, state, self.max_prefill_tokens)
-                if size == 1:
-                    self.run_into(logits, next_token, ids, state)
-                    continue
-                arguments = self._decode._prefill_arguments(runtime, ids, rows, logits, next_token, state)
-                self._submit("prefill", arguments, cuda_graph=False)
-                if size % 2:
-                    state.history, state.next_history = state.next_history, state.history
-                else:
-                    for history, updated in zip(state.history, state.next_history, strict=True):
-                        history.copy_(updated, non_blocking=True)
-                context_size = len(state.context)
-                state.context[:] = (state.context + chunk.tolist())[-context_size:] if context_size else []
-                state.length += size
-                state.staged_token = state.staged_token_value = None
+            chunks = list(tokens.to(dtype=torch.int64).split(self.max_prefill_tokens))
+            context_size = len(state.context)
+            contexts = []
+            cur_ctx = list(state.context)
+            for chunk in chunks:
+                contexts.append(list(cur_ctx))
+                cur_ctx = (cur_ctx + chunk.tolist())[-context_size:] if context_size else []
+            self._decode._ensure_prefill_staging(state, self.max_prefill_tokens, slots=2)
+            from concurrent.futures import ThreadPoolExecutor
+
+            use_prefetch = len(chunks) > 1
+            pool = ThreadPoolExecutor(max_workers=1) if use_prefetch else None
+            try:
+                future = None
+                for idx, (chunk, chunk_ctx) in enumerate(zip(chunks, contexts, strict=True)):
+                    slot = idx & 1
+                    if future is not None:
+                        views, extent, slot = future.result()
+                        future = None
+                    else:
+                        views, extent, slot = self._decode._prefill_rows_host(
+                            chunk, chunk_ctx, state, self.max_prefill_tokens, slot=slot,
+                        )
+                    ids, rows = self._decode._prefill_rows_commit(views, extent, state, slot=slot)
+                    if use_prefetch and idx + 1 < len(chunks) and chunks[idx + 1].numel() > 1:
+                        future = pool.submit(
+                            self._decode._prefill_rows_host,
+                            chunks[idx + 1], contexts[idx + 1], state, self.max_prefill_tokens, (idx + 1) & 1,
+                        )
+                    size = chunk.numel()
+                    if size == 1:
+                        self.run_into(logits, next_token, ids, state)
+                        continue
+                    arguments = self._decode._prefill_arguments(runtime, ids, rows, logits, next_token, state)
+                    self._submit("prefill", arguments, cuda_graph=False)
+                    if size % 2:
+                        state.history, state.next_history = state.next_history, state.history
+                    else:
+                        for history, updated in zip(state.history, state.next_history, strict=True):
+                            history.copy_(updated, non_blocking=True)
+                    state.context[:] = (state.context + chunk.tolist())[-context_size:] if context_size else []
+                    state.length += size
+                    state.staged_token = state.staged_token_value = None
+            finally:
+                if pool is not None:
+                    pool.shutdown(wait=True)

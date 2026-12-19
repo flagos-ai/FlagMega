@@ -29,7 +29,7 @@ def hc8_prefill_tile(width, k):
     if (width, k) == (8192, 256):
         return (64, 128, 64)
     if width in (256, 260) and k == 8192:
-        return (64, 64, 128)
+        return (32, 256, 64)
     return (32, 64, 64) if 128 <= width <= 320 and k >= 4096 else HC8_TILE
 
 

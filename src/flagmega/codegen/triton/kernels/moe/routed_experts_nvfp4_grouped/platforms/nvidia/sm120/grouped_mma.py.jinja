@@ -7,18 +7,20 @@ grouped_project({{ call.pointers | join(", ") }}{% for name, value in call.const
 {% macro run_project(call, mode=none) -%}
 {% if call.constexprs.GATE_UP and call.constexprs.K == 2048 and call.constexprs.N == 512 -%}
 if {{ call.grouped_active_tokens }} <= 128:
-{{ project(call, {"BM": 16, "STAGES": 2}, mode) | indent(4, true) }}
+{{ project(call, {"BM": 16, "STAGES": 2, "PLANES": 1}, mode) | indent(4, true) }}
 elif {{ call.grouped_active_tokens }} >= 1024:
-{{ project(call, {"BM": 64, "BK": 128, "STAGES": 1, "WARPS_M": 2, "WARPS_N": 2}, mode) | indent(4, true) }}
+{{ project(call, {"BM": 64, "BK": 128, "STAGES": 1, "WARPS_M": 2, "WARPS_N": 2, "PLANES": 1}, mode) | indent(4, true) }}
 else:
-{{ project(call, none, mode) | indent(4, true) }}
+{{ project(call, {"PLANES": 1}, mode) | indent(4, true) }}
 {% elif not call.constexprs.GATE_UP and call.constexprs.K == 512 and call.constexprs.N == 2048 -%}
 if {{ call.grouped_active_tokens }} <= 128:
-{{ project(call, {"BM": 16, "BK": 128, "WARPS_M": 1, "WARPS_N": 4}, mode) | indent(4, true) }}
+{{ project(call, {"BM": 16, "BK": 128, "WARPS_M": 1, "WARPS_N": 4, "PLANES": 1}, mode) | indent(4, true) }}
+elif {{ call.grouped_active_tokens }} >= 1024:
+{{ project(call, {"BM": 64, "BK": 256, "STAGES": 2, "WARPS_M": 2, "WARPS_N": 2, "PLANES": 1}, mode) | indent(4, true) }}
 else:
-{{ project(call, none, mode) | indent(4, true) }}
+{{ project(call, {"PLANES": 1}, mode) | indent(4, true) }}
 {% else -%}
-{{ project(call, none, mode) }}
+{{ project(call, {"PLANES": 1}, mode) }}
 {% endif -%}
 {%- endmacro %}
 {% for call in render_calls if call.family == "routed_experts_nvfp4_grouped" %}
@@ -33,9 +35,9 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     if tl.program_id(1) < {{ call.grouped_active_tokens }}:
 {% endif %}
-        {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+        {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ 1 if name == "PLANES" else value }}{% endfor %})
 {% else %}
-    {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+    {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ 1 if name == "PLANES" else value }}{% endfor %})
 {% endif %}
 {% if call.cold_stage_phase is defined %}
 {% set phase = call.cold_stage_phase %}
@@ -49,7 +51,7 @@ def {{ call.symbol }}_stage_{{ mode }}({{ call.signature }}, _fm_stage_map{% if 
 {% set quantize_call -%}
 quantize_expert_rows({{ call.pointers | join(", ") }}, {{ call.grouped_offsets }}, {{ call.grouped_expert_offsets }},
                      {{ call.grouped_layer }}, _fm_stage_map, WIDTH={{ call.constexprs.WIDTH }},
-                     PLANES={{ call.constexprs.PLANES }}, EXPERTS={{ call.grouped_experts }}, MODE={{ mode }}
+                     PLANES=1, EXPERTS={{ call.grouped_experts }}, MODE={{ mode }}
 {%- endset %}
 {% if call.constexprs.WIDTH == 512 %}
     if {{ call.grouped_active_tokens }} > 128:
