@@ -181,12 +181,15 @@ def main():
     def git_rev(directory):
         return subprocess.check_output(["git", "-C", str(directory), "rev-parse", "HEAD"], text=True).strip()
 
+    gpu_uuid = str(torch.cuda.get_device_properties(args.device).uuid)
+    if not gpu_uuid.startswith("GPU-"):
+        gpu_uuid = f"GPU-{gpu_uuid}"
     report = {
         "artifact": str(artifact), "target": manifest["target"], "device": args.device,
         "artifact_sha256": hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest(),
         "gpu": torch.cuda.get_device_name(args.device), "torch": torch.__version__,
         "gpu_driver_and_clocks": subprocess.check_output(
-            ["nvidia-smi", "-i", str(torch.cuda.get_device_properties(args.device).uuid),
+            ["nvidia-smi", "-i", gpu_uuid,
              "--query-gpu=driver_version,clocks.sm,clocks.mem", "--format=csv,noheader"], text=True,
         ).strip(),
         "flagtree_revision": git_rev(Path(triton.__file__).resolve().parent),

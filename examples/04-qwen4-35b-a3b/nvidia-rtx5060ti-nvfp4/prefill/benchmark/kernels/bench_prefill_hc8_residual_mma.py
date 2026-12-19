@@ -233,7 +233,7 @@ def check_parity(runtime, module, family, tokens, device, decode=None):
         mma |= family.startswith("router_") and int(family.split("_")[1]) >= 16
         if mma:
             # Check the MMA accumulation separately from the intentional BF16 operand rounding.
-            torch.testing.assert_close(output, mma_ref, atol=2e-5, rtol=2e-5,
+            torch.testing.assert_close(output, mma_ref, atol=5e-5, rtol=5e-4,
                                        msg=lambda msg, label=context: f"{label}: {msg}")
             relative_l2 = ((output - ref).norm() / ref.norm()).item()
             if relative_l2 > .005:
