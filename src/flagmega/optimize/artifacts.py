@@ -231,11 +231,8 @@ def publish(
     written: list[Path] = []
 
     # 1. Generated Triton kernel package (no binary weights).
-    kernels_src = artifact_dir / "generated_kernels.py"
-    if not kernels_src.is_file():
-        kernels_src = artifact_dir / _PUBLISHED_KERNELS
-    if not kernels_src.is_file():
-        raise TaskError(f"{artifact_dir}: missing generated_kernels.py")
+    anchor_bucket = _v3_anchor_bucket(manifest)
+    kernels_src = _resolve_kernels_source(artifact_dir, anchor_bucket)
     kernels_dst = scope / _PUBLISHED_KERNELS
     kernels = kernels_src.read_bytes()
     provenance = {}
@@ -252,13 +249,7 @@ def publish(
     written.append(kernels_dst)
 
     # 2. Bufferized TIR script dump.
-    script_src = artifact_dir / "ir" / "final.script"
-    if not script_src.is_file():
-        script_src = artifact_dir / "ir" / "bufferized_tir" / "final.script"
-    if script_src.is_file():
-        script_dst = scope / "ir" / "bufferized_tir" / "final.script"
-        _atomic_write_bytes(script_dst, script_src.read_bytes())
-        written.append(script_dst)
+    _write_bufferized_scripts(artifact_dir, manifest, anchor_bucket, scope, written)
 
     # 3. Captured stage IR checkpoints from the job table, if any.
     jobs_dir = jobs.jobs_root(root)
@@ -331,6 +322,79 @@ def publish(
         "files": sorted(rel_files),
         **provenance,
     }
+
+
+def _v3_anchor_bucket(manifest: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    if manifest.get("schema") != "flagmega.artifact/v3":
+        return None
+    anchor_id = manifest.get("anchor_bucket_id")
+    buckets = manifest.get("buckets")
+    if isinstance(buckets, (list, tuple)):
+        for bucket in buckets:
+            if isinstance(bucket, Mapping) and bucket.get("id") == anchor_id:
+                return bucket
+    return None
+
+
+def _resolve_artifact_file(artifact_dir: Path, relative: Any) -> Path | None:
+    if not isinstance(relative, str) or not relative:
+        return None
+    candidate = (artifact_dir / relative).resolve()
+    return candidate if candidate.is_relative_to(artifact_dir) and candidate.is_file() else None
+
+
+def _resolve_kernels_source(artifact_dir: Path, anchor_bucket: Mapping[str, Any] | None) -> Path:
+    for candidate in (artifact_dir / "generated_kernels.py", artifact_dir / _PUBLISHED_KERNELS):
+        if candidate.is_file():
+            return candidate
+    if anchor_bucket is not None:
+        codegen = anchor_bucket.get("codegen")
+        resolved = _resolve_artifact_file(
+            artifact_dir, codegen.get("source") if isinstance(codegen, Mapping) else None
+        )
+        if resolved is not None:
+            return resolved
+    raise TaskError(f"{artifact_dir}: missing generated_kernels.py")
+
+
+def _write_bufferized_scripts(
+    artifact_dir: Path,
+    manifest: Mapping[str, Any],
+    anchor_bucket: Mapping[str, Any] | None,
+    scope: Path,
+    written: list[Path],
+) -> None:
+    script_src = next(
+        (
+            path
+            for path in (
+                artifact_dir / "ir" / "final.script",
+                artifact_dir / "ir" / "bufferized_tir" / "final.script",
+            )
+            if path.is_file()
+        ),
+        None,
+    )
+    if script_src is None and anchor_bucket is not None:
+        script_src = _resolve_artifact_file(artifact_dir, anchor_bucket.get("final_text"))
+    if script_src is not None:
+        script_dst = scope / "ir" / "bufferized_tir" / "final.script"
+        _atomic_write_bytes(script_dst, script_src.read_bytes())
+        written.append(script_dst)
+    if anchor_bucket is None:
+        return
+    for bucket in manifest.get("buckets") or ():
+        if not isinstance(bucket, Mapping):
+            continue
+        bucket_id = str(bucket.get("id") or "")
+        candidate = _resolve_artifact_file(artifact_dir, bucket.get("final_text")) if bucket_id else None
+        if candidate is None:
+            continue
+        bucket_dst = (
+            scope / "ir" / "buckets" / encode_file_component(bucket_id) / "bufferized_tir" / "final.script"
+        )
+        _atomic_write_bytes(bucket_dst, candidate.read_bytes())
+        written.append(bucket_dst)
 
 
 def _read_existing_publication(manifest_file):

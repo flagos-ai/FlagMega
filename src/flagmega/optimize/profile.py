@@ -1121,6 +1121,17 @@ class _ArtifactRunner:
         self.runtime = load_runtime(str(artifact), device=device)
         self.stateful = hasattr(self.runtime, "create_state")
         self.result_kind = getattr(self.runtime, "result_kind", None)
+        self._prefill_mode = bool(
+            self.stateful
+            and hasattr(self.runtime, "prefill_into")
+            and self.inputs
+            and hasattr(self.inputs[0], "ndim")
+            and self.inputs[0].ndim == 1
+            and int(self.inputs[0].numel()) > 1
+        )
+        self._prefill_inputs = (
+            [tensor.detach().cpu() for tensor in self.inputs] if self._prefill_mode else None
+        )
         self.arguments: tuple[Any, ...] | None = None
         if not self.stateful:
             self.arguments = self._stateless_arguments()
@@ -1156,12 +1167,13 @@ class _ArtifactRunner:
         if self.result_kind in _LOGITS_TOKEN_STATE_KINDS:
             if self.outputs is None:
                 self.outputs = self.runtime.create_outputs()
-            self.runtime.prepare(
-                self._input(),
-                self.state,
-                logits=self.outputs[0],
-                next_token=self.outputs[1],
-            )
+            if not self._prefill_mode:
+                self.runtime.prepare(
+                    self._input(),
+                    self.state,
+                    logits=self.outputs[0],
+                    next_token=self.outputs[1],
+                )
         elif self.result_kind == "tensor_state":
             self.outputs = self.runtime.create_outputs()
             self.runtime.prepare(self._input(), self.state, output=self.outputs)
@@ -1181,6 +1193,17 @@ class _ArtifactRunner:
                 # Full-model call-graph artifacts publish ``prepare`` and
                 # ``run_into`` only; the external buffers are the ABI.
                 self.runtime.run_into(*self.arguments)
+            return
+        if self._prefill_mode:
+            assert self._prefill_inputs is not None
+            reset_state = getattr(self.runtime, "reset_state", None)
+            if getattr(self.state, "length", 0) and reset_state is not None:
+                reset_state(self.state)
+            index = min(self._cursor, len(self._prefill_inputs) - 1)
+            self._cursor += 1
+            self.runtime.prefill_into(
+                self.outputs[0], self.outputs[1], self._prefill_inputs[index], self.state
+            )
             return
         if self.result_kind in _LOGITS_TOKEN_STATE_KINDS:
             self.runtime.run_into(self.outputs[0], self.outputs[1], self._input(), self.state)
