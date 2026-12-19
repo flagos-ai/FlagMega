@@ -273,24 +273,9 @@ class BaseCallGraphRuntime(RuntimeModule):
         The caller must order all users of shared scratch on the same stream
         and keep inputs and outputs disjoint from that scratch.
         """
-        if getattr(self, "_expert_bank", None) is None:
-            return self._load(device, shared_rdata=shared_rdata, workspace=workspace)
-        if workspace is not None:
+        if getattr(self, "_expert_bank", None) is not None and workspace is not None:
             raise RuntimeContractError("Expert bank execution requires a private workspace.")
-        with self._bank_lock:
-            if self.runtime_state is not RuntimeState.CREATED:
-                raise RuntimeContractError("Expert bank load requires a fresh runtime context.")
-            specs = self._kernel_launch_specs()
-            self._bank_launch_specs = specs
-            self._bank_external_writes = (
-                frozenset(index for spec in specs for index in spec["external_writes"])
-                if self._expert_bank.nvfp4 is None else self._structured_bank_external_writes()
-            )
-            try:
-                return self._load(device, shared_rdata=shared_rdata)
-            except BaseException:
-                self._release_resources()
-                raise
+        return self._load(device, shared_rdata=shared_rdata, workspace=workspace)
 
     def load_with_shared_rdata(self, device, shared_rdata):
         return self.load(device, shared_rdata=shared_rdata)
@@ -304,9 +289,11 @@ class BaseCallGraphRuntime(RuntimeModule):
         self._require_loaded()
         return self._pool_values[name]
 
-    def _load_bucket_pools(self, device, *, shared_rdata, workspace_pools, graph_stream=None):
+    def _load_bucket_pools(self, device, *, shared_rdata, workspace_pools, graph_stream=None,
+                           shared_expert_bank=None):
         self._fixed_graph_stream = graph_stream
-        return self._load(device, shared_rdata=shared_rdata, workspace_pools=workspace_pools)
+        return self._load(device, shared_rdata=shared_rdata, workspace_pools=workspace_pools,
+                          shared_expert_bank=shared_expert_bank)
 
     def _structured_bank_external_writes(self):
         from flagmega.ir.bufferization.access_analysis import _node_accesses
@@ -324,7 +311,25 @@ class BaseCallGraphRuntime(RuntimeModule):
                          if str(plan.buffer_map[binding["buffer"]].physical_id) in written)
 
 
-    def _load(self, device, *, shared_rdata, workspace=None, workspace_pools=None):
+    def _load(self, device, *, shared_rdata, workspace=None, workspace_pools=None, shared_expert_bank=None):
+        if getattr(self, "_expert_bank", None) is None:
+            return self._load_pools(device, shared_rdata, workspace, workspace_pools, shared_expert_bank)
+        with self._bank_lock:
+            if self.runtime_state is not RuntimeState.CREATED:
+                raise RuntimeContractError("Expert bank load requires a fresh runtime context.")
+            specs = self._kernel_launch_specs()
+            self._bank_launch_specs = specs
+            self._bank_external_writes = (
+                frozenset(index for spec in specs for index in spec["external_writes"])
+                if self._expert_bank.nvfp4 is None else self._structured_bank_external_writes()
+            )
+            try:
+                return self._load_pools(device, shared_rdata, workspace, workspace_pools, shared_expert_bank)
+            except BaseException:
+                self._release_resources()
+                raise
+
+    def _load_pools(self, device, shared_rdata, workspace, workspace_pools, shared_expert_bank):
         torch = _torch()
         target = str(self.manifest.get("target") or "")
         hal = self._device_hal
@@ -370,7 +375,7 @@ class BaseCallGraphRuntime(RuntimeModule):
             self._needs_device_dptr or window_storage is not None or persistent is not None
             or self.codegen.get("continuous_stream_contract") or min_workspace_bytes > 0 or zeroed_spaces
             or set(workspace_pools) != {pool["name"] for pool in self.runtime_binding["pools"]
-                                        if pool["storage"] != "rdata"}
+                                        if pool["storage"] != "rdata" and pool.get("expert_bank") is None}
         ):
             raise RuntimeContractError("Multi-bucket workspace requires ordinary invocation scratch pools.")
         for pool in self.runtime_binding["pools"]:
@@ -422,18 +427,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 "this artifact does not allocate."
             )
         if getattr(self, "_expert_bank", None) is not None:
-            from flagmega.runtime.memory.source_rdata import load_expert_bank
-
-            dynamic_cache = any(spec.get("expert_cache_phase") == "plan"
-                                for spec in self.codegen.get("kernels", ()))
-            values, self._bank_mapping = load_expert_bank(
-                self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
-                dynamic_cache=dynamic_cache,
-                extra_resident_experts=self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
-                dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
-                victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"))
-            pools.update({pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
-                          if pool.get("expert_bank") is not None})
+            pools.update(self._load_bank_pools(device, shared_expert_bank))
         self._pool_values = pools
         self._counter_values = (
             torch.zeros((self._counter_slots,), dtype=torch.int64, device=device)
@@ -441,6 +435,25 @@ class BaseCallGraphRuntime(RuntimeModule):
         )
         self._mark_loaded(device)
         return self
+
+    def _load_bank_pools(self, device, shared_expert_bank):
+        from flagmega.runtime.memory.source_rdata import load_expert_bank
+
+        dynamic_cache = any(spec.get("expert_cache_phase") == "plan"
+                            for spec in self.codegen.get("kernels", ()))
+        values = shared_expert_bank
+        if values is None or not values:
+            values, self._bank_mapping = load_expert_bank(
+                self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
+                dynamic_cache=dynamic_cache,
+                extra_resident_experts=self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
+                dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
+                victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"),
+            )
+            if shared_expert_bank is not None:
+                shared_expert_bank.update(values)
+        return {pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
+                if pool.get("expert_bank") is not None}
 
     def _allocate_bound_pool(
         self,
@@ -937,7 +950,12 @@ class BaseCallGraphRuntime(RuntimeModule):
                 buffer = self.buffer_plan.buffer_map[descriptor["buffer"]]
                 dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
                 extent = buffer.physical_access_span.nbytes
-                if value.dtype != getattr(torch, dtype.value) or value.numel() * value.element_size() < extent:
+                supplied = value.numel() * value.element_size()
+                # Dynamic arguments are dense active prefixes. Shape unification below
+                # validates their exact extent against the checked runtime dimensions.
+                if self._runtime_dim_names:
+                    extent = min(extent, supplied)
+                if value.dtype != getattr(torch, dtype.value) or supplied < extent:
                     raise RuntimeContractError(
                         f"Expert bank external buffer {buffer.id!r} has an invalid dtype or extent."
                     )

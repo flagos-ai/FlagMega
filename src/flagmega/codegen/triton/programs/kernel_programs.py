@@ -1823,6 +1823,7 @@ def _expand_phased_programs(programs, streams, module, launches):
             call.get("phased_whole_head") or call.get("phased_qsa") or call.get("int8_plane_screen")
             or call.get("ascend_split_k_vocab")
             or call.get("routed_partials")
+            or call.get("grouped_phases")
             or call.get("swiglu_split_k")
             or call.get("gdn_split_v")
              or call.get("family") == "sm90_pdl_gemv"
@@ -1837,6 +1838,7 @@ def _expand_phased_programs(programs, streams, module, launches):
         if streams is not None or "kernel_program_execution" not in module.metadata:
             raise CodegenError("Phased kernels require serial structured program execution.")
         from flagmega.codegen.triton.renderers.moe.routed import expert_cache_phases
+        from flagmega.codegen.triton.renderers.moe.routed_grouped import expand_grouped
 
         expanded = [
             phase
@@ -1855,7 +1857,8 @@ def _expand_phased_programs(programs, streams, module, launches):
                 module.metadata.get("sm120_nvfp4_overlap_gather") is True,
                 overlap_hits, module.metadata.get("nvfp4_dynamic_slots"), "nvfp4_cache_victims" in module.metadata,
                 module.metadata.get("sm120_decode_tuning"))
-            for phase in expand_rms_lm_head_argmax_phases(cache_program, cache_launch)
+            for grouped_program, grouped_launch in expand_grouped(cache_program, cache_launch)
+            for phase in expand_rms_lm_head_argmax_phases(grouped_program, grouped_launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("prefill_cache_update") for program in programs for call in program["render_calls"]):

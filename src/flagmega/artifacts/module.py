@@ -36,6 +36,7 @@ from flagmega.artifacts.multi_bucket import (
     external_dim_bounds,
     external_shape_contract,
     verify_external_shape_contract,
+    verify_shared_staging_requests,
 )
 from flagmega.artifacts.rdata import pack_rdata, verify_rdata
 from flagmega.contracts.codegen import (
@@ -51,6 +52,7 @@ from flagmega.ir import (
     companion_suffix,
     emit_module,
     load_module,
+    verify_buffer_plan,
     verify_module,
 )
 from flagmega.ir.core.model import _to_data
@@ -276,6 +278,7 @@ def write_multi_bucket_artifact(
     try:
         pinned = extract_pinned_readonly_plan(anchor.module)
         for bucket in result.buckets:
+            verify_shared_staging_requests(anchor.module, bucket.module)
             pinned.verify_matches(extract_pinned_readonly_plan(bucket.module), stage=bucket.module.stage)
     except IRVerificationError as error:
         raise ArtifactError(str(error)) from error
@@ -310,6 +313,19 @@ def write_multi_bucket_artifact(
             "index": "assets/rdata.index.json", "image": "assets/rdata.bin", "nbytes": index["nbytes"],
             "sha256": index["sha256"], "digest_kind": index.get("digest_kind", "sha256"),
         })
+    bank = verify_buffer_plan(anchor.module).expert_bank
+    bank_descriptor, bank_sections = _pack_expert_assets(
+        anchor.module, bank, checkpoint, destination, True, target, backend, None, None, None, False,
+    )
+    host_staging = None
+    if anchor.module.metadata.get("host_staging_tables") is not None:
+        if checkpoint is None:
+            raise ArtifactError("Host staging requires a checkpoint to snapshot lookup tables.")
+        host_staging, host_sections = pack_host_staging(anchor.module, checkpoint, destination)
+        sections.extend(host_sections)
+        for bucket in result.buckets:
+            verify_host_staging_abi(bucket.module, host_staging)
+    sections.extend(bank_sections)
     max_workspace = max(descriptor["workspace_nbytes"] for descriptor in descriptors)
     abi_path = destination / "multi_bucket_abi.json"
     write_json_atomic(abi_path, {
@@ -332,6 +348,8 @@ def write_multi_bucket_artifact(
         "anchor_bucket_id": anchor.spec.id,
         "shape_bucket": _to_data(declaration),
         "shared_readonly": shared,
+        **({"host_staging": host_staging} if host_staging is not None else {}),
+        **({"expert_bank": bank_descriptor} if bank_descriptor is not None else {}),
         "max_workspace_nbytes": max_workspace,
         "buckets": descriptors,
         "sections": [section.to_data() for section in sections],

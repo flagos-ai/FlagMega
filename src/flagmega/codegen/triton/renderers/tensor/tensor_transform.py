@@ -40,6 +40,8 @@ def tensor_transform_call(raw):
     if raw["semantic_op"] == "tensors.slice":
         for axis, indices in Slice.ranges(input_tensor, attrs):
             starts[axis], steps[axis] = indices.start, indices.step
+        for axis in Slice.dynamic_last_axes(input_tensor, attrs):
+            starts[axis] = f"({emit_active_extent(input_abi, axis)} - 1)"
     forward_slice = (raw["semantic_op"] in {"tensors.slice", "tensors.slice_to_shape"}
                      and all(step >= 1 for step in steps))
     masks = []

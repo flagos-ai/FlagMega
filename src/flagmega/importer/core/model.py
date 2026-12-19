@@ -102,7 +102,9 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
         frozenset({"qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4exp"}),
         lambda source, layer, revision, **options: Qwen4MoeImporter(
             source, layer=layer, revision=revision).import_module(),
-        lambda source, revision, **options: Qwen4MoeImporter(source, revision=revision).import_module(),
+        lambda source, revision, **options: Qwen4MoeImporter(
+            source, revision=revision, buckets=options.get("buckets"),
+        ).import_module(),
     ))
 
 
@@ -170,14 +172,15 @@ def _import(checkpoint, layer, revision, profile, token_limit, seq_limit, shape_
                        RaggedBatch.max_num_seqs if seq_limit is None else seq_limit)
     if layer is None:
         assert spec.import_model is not None
-        module = spec.import_model(source, revision, batch=batch)
+        options = {"buckets": buckets} if spec.name == "qwen4_moe" else {}
+        module = spec.import_model(source, revision, batch=batch, **options)
     else:
         module = spec.import_layer(source, layer, revision, batch=batch)
     module = select_entry(module, entry)
     declaration = module.metadata.get("shape_bucket")
     if declaration is None and (token_limit is not None or seq_limit is not None or shape_bucket is not None):
         raise ImporterError(f"Importer {spec.name!r} does not expose a dynamic batch contract.")
-    if buckets is not None:
+    if buckets is not None and spec.name != "qwen4_moe":
         axes = declaration["variables"]
         declaration = batch.declaration(
             logits="logits_rows" in axes, sequences="num_seqs" in axes,

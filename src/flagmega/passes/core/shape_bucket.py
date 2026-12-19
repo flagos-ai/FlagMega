@@ -17,11 +17,15 @@ from flagmega.ir import (
     IRModule,
     IRType,
     LogicalExpr,
+    Node,
     RefType,
     TensorType,
     TupleType,
+    logical_type,
     substitute_dim,
 )
+from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout
+from flagmega.ir.ops.core import get_definition
 from flagmega.ir.schemas.shape_bucket import (
     BINDING_KEY,
     BINDING_SCHEMA,
@@ -133,6 +137,53 @@ def _bind_module_types(module: IRModule, bindings: Mapping[str, int | Dimension]
     return replace(module, nodes=tuple(nodes)) if changed else module
 
 
+def _restore_singleton_expert_stages(module):
+    """Recover the existing routed FP32 decode projections at a one-token point."""
+    nodes = []
+    values = dict(module.node_map)
+
+    def add(op, name, operands, attrs, metadata):
+        definition = get_definition(f"nn.routed_experts_{op}")
+        normalized = definition.normalize_attrs(attrs)
+        args = tuple(values[value] for value in operands)
+        node = Node(name, definition.op_name, operands, definition.infer_call_type(args, normalized),
+                    definition.infer_effect(args, normalized), definition.ir_attrs(normalized), metadata)
+        nodes.append(node)
+        values[name] = node
+        return name
+
+    for node in module.nodes:
+        if node.op != "nn.routed_experts_nvfp4_grouped" or logical_type(node.type).shape[0] != DimConst(1):
+            nodes.append(node)
+            continue
+        resident, cold, descriptors, offsets, ids, scores, hidden = node.inputs
+        width = logical_type(node.type).shape[1].fixed_value
+        intermediate = node.attrs["intermediate_dim"]
+        layout = NVFP4ExpertLayout(1, 1, 1, width, intermediate, 0)
+        layer = node.attrs["layer_id"]
+
+        def fresh(suffix, identity=node.id):
+            name = f"{identity}.{suffix}"
+            while name in values:
+                name += "_"
+            return name
+
+        stage = add("gather", fresh("gather"), (cold, descriptors, offsets, ids), {
+            "layer_id": layer, "stage_slot_bytes": layout.slot_bytes, "hidden_dim": width,
+            "intermediate_dim": intermediate, "gate_weight_encoding": "NVFP4", "down_weight_encoding": "NVFP4",
+        }, node.metadata)
+        common = (resident, stage, descriptors, offsets, ids)
+        gate_up = add("nvfp4_gate_up", fresh("gate_up"), (*common, hidden), {
+            "layer_id": layer, "intermediate_dim": intermediate,
+            "preactivated": node.attrs.get("preactivated", False),
+        }, node.metadata)
+        down = add("nvfp4_down", fresh("down"), (*common, gate_up), {
+            "layer_id": layer, "hidden_dim": width,
+        }, node.metadata)
+        add("combine", node.id, (down, scores), {}, node.metadata)
+    return module if len(nodes) == len(module.nodes) else replace(module, nodes=tuple(nodes))
+
+
 def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) -> IRModule:
     """Narrow each symbolic dimension to its selected bucket's inclusive interval."""
 
@@ -178,7 +229,10 @@ def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) ->
             metadata["tokens_per_call"] = tokens.fixed_value
         else:
             del metadata["tokens_per_call"]
-    return replace(_bind_module_types(module, substitutions), metadata=metadata)
+    refined = _bind_module_types(module, substitutions)
+    if substitutions.get("tokens") == DimConst(1):
+        refined = _restore_singleton_expert_stages(refined)
+    return replace(refined, metadata=metadata)
 
 
 def bind_shape_buckets(

@@ -33,7 +33,7 @@ from flagmega.importer.models.qwen4_moe.modelopt import (
     validate_quantization,
 )
 from flagmega.importer.models.qwen4_moe.ple_staging import build_ple_host_staging_metadata, packed_ple_row_bytes
-from flagmega.ir import DType, F, Module, TupleType, effect, tensor_type, verify_module
+from flagmega.ir import DimVar, DType, F, Module, TupleType, effect, tensor_type, verify_module
 from flagmega.ir.bufferization.memory_pool import NVFP4ExpertLayout, nvfp4_bank
 from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import nvfp4_weight_types
@@ -129,13 +129,29 @@ _INT8_HC_GROUPS = tuple(
 )
 
 
+QWEN4_BUCKETS = (
+    ("decode", 1, 1),
+    ("prefill", 2, 2048),
+)
+
+
 class Qwen4MoeImporter:
 
     int8_scale_dtype = "float32"
     hybrid_q6k_q8 = False
     pack_dense_q6_k = False
 
-    def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False):
+    def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False,
+                 enable_prefill=None, buckets=None):
+        if buckets is not None and tuple((low, high) for _, low, high in buckets) != tuple(
+            (low, high) for _, low, high in QWEN4_BUCKETS
+        ):
+            raise ImporterError("Qwen4 dual-bucket import requires decode [1,1] and prefill [2,2048].")
+        if enable_prefill is not None and type(enable_prefill) is not bool:
+            raise ImporterError("Qwen4 enable_prefill must be a boolean.")
+        self.enable_prefill = (buckets is not None or os.environ.get("FLAGMEGA_QWEN4_ENABLE_PREFILL") == "1"
+                               if enable_prefill is None else enable_prefill)
+        self.tokens = DimVar("tokens", 1, 2048) if self.enable_prefill else 1
         self.checkpoint = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         self.gguf = self.checkpoint.config.get("gguf")
         modelopt = not self.gguf and bool(quantized_layers(self.checkpoint))
@@ -182,6 +198,14 @@ class Qwen4MoeImporter:
             if self.pack_dense_q6_k and not self.int8_fp32_streams:
                 raise ImporterError("Dense Q6_K requires the packed INT8 FP32 streams profile.")
             self.expert_bank = self.modelopt_expert_bank()
+        if self.enable_prefill:
+            if self.expert_bank is None or use_hc_pre:
+                raise ImporterError("Qwen4 prefill requires ModelOpt NVFP4 experts and primitive HC import.")
+            if self.host_token_embedding is None:
+                self.host_token_embedding = {
+                    "key": self.model_prefix + "embed_tokens.weight", "padding_idx": c.padding_idx,
+                    "width": c.hidden_size,
+                }
         self.counts = counts = Counter(c.layer_types[layer] for layer in self.layers)
         self.gdn_config = GatedDeltaNetStateConfig(max(1, counts["linear_attention"]), c.num_key_heads,
                                                   c.num_value_heads, c.key_head_dim, c.value_head_dim,
@@ -379,6 +403,15 @@ class Qwen4MoeImporter:
             "num_experts_per_tok": c.num_experts_per_tok,
             "numerical_contract": "qwen4-gguf-decode" if self.gguf else "qwen4-bf16-decode",
         }
+        if self.enable_prefill:
+            metadata["shape_bucket"] = {
+                "schema": "flagmega.shape-bucket/v2", "enable": True,
+                "variables": {"tokens": {"min": 1, "max": 2048}},
+                "buckets": [
+                    {"id": "decode", "ranges": {"tokens": [1, 1]}, "execution_mode": "cuda_graph"},
+                    {"id": "prefill", "ranges": {"tokens": [2, 2048]}, "execution_mode": "eager_dynamic"},
+                ],
+            }
         self._describe_expert_bank(metadata)
         overlap_gather = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_OVERLAP_GATHER") == "1"
         screen_head = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1"
@@ -531,7 +564,7 @@ class _Qwen4MoeGraph(Module):
             params.append(node)
             return node
 
-        streams = parameter("streams", tensor_type(importer.activation_dtype, (1, c.hc_width)))
+        streams = parameter("streams", tensor_type(importer.activation_dtype, (importer.tokens, c.hc_width)))
         state = parameter("state", importer.gdn_config.ref_type if is_linear else importer.paged_config.ref_type)
         layer_id = parameter("layer_id", tensor_type("int32", ()))
         if not is_linear:
@@ -619,7 +652,7 @@ class _Qwen4MoeGraph(Module):
         importer, c = self.importer, self.config
         ple_inputs = {}
         for layer in importer.ple_layers:
-            rows_type = tensor_type("bfloat16", (1, c.ple_embed_dim))
+            rows_type = tensor_type("bfloat16", (importer.tokens, c.ple_embed_dim))
             encoding = None
             if importer.gguf:
                 key = f"{prefix}layers.{layer}.ple.ple_embedding.weight"
@@ -640,7 +673,7 @@ class _Qwen4MoeGraph(Module):
     def forward(self):
         importer = self.importer
         c = self.config
-        ids = self.input("input_ids", tensor_type("int32", (1,)), id="input_ids")
+        ids = self.input("input_ids", tensor_type("int32", (importer.tokens,)), id="input_ids")
         gdn = self.input("gated_delta_net_state", importer.gdn_config.ref_type, id="gdn_state")
         paged = self.input("paged_attention_state", importer.paged_config.ref_type, id="paged_state")
         index = self.input("qsa_index_state", importer.index_config.ref_type, id="qsa_index_state")
@@ -650,7 +683,7 @@ class _Qwen4MoeGraph(Module):
         params.extend(value for rows, history, _ in ple_inputs.values() for value in (rows, history))
 
         if importer.host_token_embedding:
-            hidden = self.input("token_embedding_row", tensor_type("bfloat16", (1, c.hidden_size)),
+            hidden = self.input("token_embedding_row", tensor_type("bfloat16", (importer.tokens, c.hidden_size)),
                                 id="token_embedding_row")
             params.append(hidden)
 
@@ -670,10 +703,10 @@ class _Qwen4MoeGraph(Module):
                                     output_data_type=(importer.activation_dtype
                                                       if embedding.metadata.get("gguf_encoding") else None))
         streams = F.tensors.reshape(
-            F.tensors.broadcast_to(F.tensors.reshape(hidden, (1, 1, c.hidden_size)),
-                                   shape=(1, c.hc_count, c.hidden_size),
+            F.tensors.broadcast_to(F.tensors.reshape(hidden, (importer.tokens, 1, c.hidden_size)),
+                                   shape=(importer.tokens, c.hc_count, c.hidden_size),
                                    output_dtype=DType.FLOAT32 if importer.int8_fp32_streams else None),
-            (1, c.hc_width), name="initial_streams")
+            (importer.tokens, c.hc_width), name="initial_streams")
         cos, sin = None, None
         if importer.counts["full_attention"]:
             cos, sin = F.tensors.get_items(
@@ -753,6 +786,8 @@ class _Qwen4MoeGraph(Module):
             else:
                 paged, index = states
 
+        if importer.enable_prefill:
+            streams = F.tensors.slice(streams, starts=(-1,), ends=(None,), axes=(0,), name="last_streams")
         logits, token = self._decode_head(streams, prefix)
         self.function("main", params, (logits, token, gdn, paged, index, *next_history))
 

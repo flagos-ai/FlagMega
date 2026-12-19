@@ -5,6 +5,7 @@
 from dataclasses import replace
 from math import prod
 
+from flagmega.abi.programs.routed_experts import GROUPED_FAMILY, grouped_workspace_shapes
 from flagmega.ir import (
     Candidate,
     DistributedType,
@@ -58,6 +59,14 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
             "alignment": alignment,
             "lifetime": lifetime,
         })
+
+    if family == GROUPED_FAMILY:
+        _, _, _, offsets, ids, _, hidden = (tensor_of(module.node_map[value].type) for value in node.inputs)
+        shapes = grouped_workspace_shapes(ids.shape[0].maximum, ids.shape[1].fixed_value,
+                                          offsets.shape[1].fixed_value, hidden.shape[1].fixed_value,
+                                          node.attrs["intermediate_dim"])
+        for name, (dtype, shape) in shapes.items():
+            workspace(name, dtype, shape)
 
     _reserve_attention_workspaces(family, variant, module, node, topology, candidate, workspace)
 

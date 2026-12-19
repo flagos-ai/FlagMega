@@ -23,6 +23,28 @@ NVFP4_TILE_ROWS = {
     "routed_experts_nvfp4_down": 8,
 }
 NVFP4_COPY_TILE_BYTES = 16384
+GROUPED_FAMILY = "routed_experts_nvfp4_grouped"
+GROUPED_ROUTE_BLOCK = 512
+
+
+def grouped_workspace_shapes(tokens, top_k, experts, hidden, intermediate):
+    routes = tokens * top_k
+    blocks = (routes + GROUPED_ROUTE_BLOCK - 1) // GROUPED_ROUTE_BLOCK
+    return {
+        "counts": ("int32", (experts, blocks)),
+        "offsets": ("int32", (experts + 1,)),
+        "block_offsets": ("int32", (experts, blocks)),
+        "sorted_tokens": ("int32", (routes,)),
+        "sorted_routes": ("int32", (routes,)),
+        "hidden_codes": ("uint8", (tokens, hidden // 2)),
+        "hidden_scales": ("uint8", (tokens, hidden // 16)),
+        "hidden_globals": ("float32", (tokens,)),
+        "activated": ("float32", (routes, intermediate)),
+        "route_codes": ("uint8", (routes, intermediate // 2)),
+        "route_scales": ("uint8", (routes, intermediate // 16)),
+        "route_globals": ("float32", (routes,)),
+        "parts": ("float32", (routes, hidden)),
+    }
 
 
 def encoding_for(family, attrs):
@@ -31,6 +53,8 @@ def encoding_for(family, attrs):
 
 
 def routed_launch(family, attrs, inputs, output, parameters):
+    if family == GROUPED_FAMILY:
+        return ((inputs["ids"][0] * inputs["ids"][1] + GROUPED_ROUTE_BLOCK - 1) // GROUPED_ROUTE_BLOCK, 1, 1), {}
     if family == "routed_experts_hidden_q8":
         return (inputs["hidden"][1] // 128, 1, 1), {}
     if family == "routed_experts_swiglu_q8":
@@ -87,7 +111,8 @@ def launch_grid(family, dispatch, node, nodes):
     stage = NATIVE_FAMILIES[family]
 
     def shape(value):
-        return tuple(dim.fixed_value for dim in logical_type(value).shape)
+        return tuple(dim.maximum if family == GROUPED_FAMILY else dim.fixed_value
+                     for dim in logical_type(value).shape)
 
     inputs = {parameter.name: shape(nodes[value].type)
               for parameter, value in zip(stage.input_parameters, node.inputs, strict=True)}

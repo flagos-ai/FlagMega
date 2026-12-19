@@ -1,0 +1,17 @@
+# flagmega-kernel: routed_experts_nvfp4_grouped/grouped_mma platform=nvidia architecture=sm120
+{% include "microkernels/quantized/platforms/nvidia/sm120/prefill_nvfp4_moe.py" %}
+{% for call in render_calls if call.family == "routed_experts_nvfp4_grouped" %}
+
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+{% if call.grouped_guard is not none %}
+{% if call.grouped_guard %}
+    if tl.program_id(0) < {{ call.grouped_active_tokens }} * {{ call.grouped_guard }}:
+{% else %}
+    if tl.program_id(1) < {{ call.grouped_active_tokens }}:
+{% endif %}
+        {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+{% else %}
+    {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
+{% endif %}
+{% endfor %}

@@ -43,16 +43,24 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
     if isinstance(package, VerifiedMultiBucketPackage):
         if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
             raise ArtifactError("Multi-bucket artifacts own their shared pools and program contracts.")
-        from flagmega.runtime.programs.multi_bucket_runtime import MultiBucketCallGraphRuntime
+        from flagmega.runtime.programs.multi_bucket_runtime import (
+            HostStagedMultiBucketRuntime,
+            MultiBucketCallGraphRuntime,
+        )
+
+        shared = {"rdata": manifest["shared_readonly"]}
+        shared.update({key: manifest[key] for key in ("host_staging", "expert_bank") if key in manifest})
+        host_staged = "host_staging" in shared
 
         children = tuple(
             (bucket.spec, _create_runtime(
-                artifact, {**bucket.manifest, "rdata": manifest["shared_readonly"]},
-                bucket.module, bucket.package, packages, resolve_hal, multi_bucket=True,
+                artifact, {**bucket.manifest, **shared}, bucket.module, bucket.package, packages, resolve_hal,
+                multi_bucket=not (host_staged and bucket.spec.id == "decode"),
             ))
             for bucket in package.buckets
         )
-        result = MultiBucketCallGraphRuntime(artifact, manifest, module, package.abi, children)
+        runtime = HostStagedMultiBucketRuntime if host_staged else MultiBucketCallGraphRuntime
+        result = runtime(artifact, manifest, module, package.abi, children)
         return result.load(device) if device is not None else result
     result = _create_runtime(
         artifact, manifest, module, package, packages, resolve_hal,

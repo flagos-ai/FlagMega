@@ -56,6 +56,7 @@ class ConstnessAnalysis:
                 continue
             if (
                 definition.const_evaluable
+                and not node.metadata.get("defer_constant_materialization")
                 and definition.deterministic
                 and node.effect.is_pure
                 and node.inputs

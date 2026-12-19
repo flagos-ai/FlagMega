@@ -45,14 +45,15 @@ from flagmega.artifacts.multi_bucket import (
     bucket_path,
     external_dim_bounds,
     verify_external_shape_contract,
+    verify_shared_staging_requests,
 )
 from flagmega.artifacts.program_sources import verify_program_source_sections
 from flagmega.artifacts.rdata import RDATA_COMPOSITE_DIGEST_KINDS, verify_rdata
-from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads
+from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads, verify_expert_bank_assets
 from flagmega.artifacts.triton_source import verify_triton_source
 from flagmega.contracts.codegen import CodegenBackend
 from flagmega.errors import ArtifactError, CodegenError, IRSchemaError, IRVerificationError
-from flagmega.ir import IRModule, load_module, text_source
+from flagmega.ir import IRModule, load_module, text_source, verify_buffer_plan
 from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
 from flagmega.ir.schemas.shape_bucket import (
     BINDING_KEY,
@@ -272,9 +273,6 @@ def _read_artifact(
     bank_descriptor = manifest.get("expert_bank")
     bank_request = module.metadata.get("expert_bank")
     if bank_request is not None and manifest["status"] == "executable":
-        from flagmega.artifacts.source_layout import verify_expert_bank_assets
-        from flagmega.ir import verify_buffer_plan
-
         if module.stage != "bufferized_tir" or not _supports_expert_bank(codegen_backend, manifest["target"], backend):
             raise ArtifactError("Expert bank execution requires bufferized SM120 Triton.")
         bank = verify_buffer_plan(module).expert_bank
@@ -337,7 +335,9 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
     sections = parse_sections(manifest["sections"])
     deferred = frozenset(section.name for section in sections
                          if section.name == "rdata.image" or section.kind == "rdata.source/v1")
-    verify_sections(artifact, sections, defer_hashes=deferred)
+    bank_sections = {section.name for section in sections if section.name.startswith("expert_bank.")}
+    host_sections = {section.name for section in sections if section.kind == HOST_STAGING_SOURCE_KIND}
+    verify_sections(artifact, sections, defer_hashes=deferred | bank_sections | host_sections)
     by_name = section_map(sections)
     require_sections(by_name, {MULTI_BUCKET_ABI_SECTION: MULTI_BUCKET_ABI_SCHEMA})
     abi_section = by_name[MULTI_BUCKET_ABI_SECTION]
@@ -357,6 +357,7 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
         raise ArtifactError("Multi-bucket artifact does not identify a compiled anchor bucket.")
     pinned = extract_pinned_readonly_plan(anchor.module)
     for bucket in buckets:
+        verify_shared_staging_requests(anchor.module, bucket.module)
         pinned.verify_matches(extract_pinned_readonly_plan(bucket.module), stage=bucket.module.stage)
     shared = manifest["shared_readonly"]
     if type(shared["segment_nbytes"]) is not int or shared["segment_nbytes"] != pinned.segment_nbytes:
@@ -376,6 +377,8 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
     elif pinned.segment_nbytes or deferred or "rdata.index" in by_name:
         raise ArtifactError("Multi-bucket artifact is missing its shared readonly image.")
 
+    _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_sections, verify_rdata_payload, backend)
+
     max_workspace = max(item["workspace_nbytes"] for item in descriptors)
     if manifest["max_workspace_nbytes"] != max_workspace or abi != {
         "schema": MULTI_BUCKET_ABI_SCHEMA,
@@ -387,6 +390,26 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
     }:
         raise ArtifactError("Multi-bucket ABI does not match its external dimensions or memory envelope.")
     return VerifiedMultiBucketPackage(abi, buckets)
+
+
+def _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_sections, verify_rdata_payload, backend):
+    host_staging = manifest.get("host_staging")
+    if (anchor.module.metadata.get("host_staging_tables") is None) != ("host_staging" not in manifest):
+        raise ArtifactError("Shared host staging descriptor differs from the bucket IR requests.")
+    if "host_staging" in manifest and host_staging is None:
+        raise ArtifactError("Shared host staging descriptor is missing.")
+    verify_host_staging(artifact, host_staging, by_name, verify_payload=verify_rdata_payload)
+    if host_staging is not None:
+        for bucket in buckets:
+            verify_host_staging_abi(bucket.module, host_staging)
+    bank = verify_buffer_plan(anchor.module).expert_bank
+    if bank is not None:
+        if not _supports_expert_bank(manifest["codegen_backend"], manifest["target"], backend):
+            raise ArtifactError("Shared expert bank requires SM120 Triton.")
+        verify_expert_bank_assets(artifact, manifest["expert_bank"], bank, by_name,
+                                  verify_images=verify_rdata_payload)
+    elif "expert_bank" in manifest or bank_sections:
+        raise ArtifactError("Shared expert bank has no bucket binding.")
 
 
 def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend):

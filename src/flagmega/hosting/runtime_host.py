@@ -29,7 +29,7 @@ class RuntimeHost:
         host.packages.register("tir_call_graph/v1", "*", create_triton_tir_runtime,
                                configure_host=True, supports_specializations=True)
         host.packages.register("multi_bucket.tir_call_graph/v1", "*", TritonCallGraphRuntime,
-                               configure_host=True)
+                               configure_host=True, supports_specializations=True)
         for pattern in ("nvidia-*", "iluvatar-*"):
             host.packages.register("tir_call_graph_cpp/v1", pattern, create_cpp_tir_runtime,
                                    configure_host=True, python_source=False)

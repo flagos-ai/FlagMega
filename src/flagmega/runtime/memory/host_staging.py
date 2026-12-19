@@ -21,7 +21,7 @@ from flagmega.artifacts.host_staging import (
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
-from flagmega.ir.formats.host_fp8 import dequantize_q8_0_rows, dequantize_row
+from flagmega.ir.formats.host_fp8 import dequantize_fp8_rows, dequantize_q8_0_rows, dequantize_row
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime.core.device_backend import (
     device_graph_cls,
@@ -61,6 +61,24 @@ def ngram_rows(token, context, *, eos, multipliers, sizes, offsets, heads_per_ng
         end = begin + heads_per_ngram
         rows.extend([signed % sizes[i] + offsets[i] for i in range(begin, end)])
     return rows
+
+
+def ngram_rows_batch(tokens, context, *, eos, multipliers, sizes, offsets, heads_per_ngram):
+    """Vectorize independent token hashes while preserving sequential EOS boundaries."""
+    torch = _torch()
+    width = len(context)
+    sequence = torch.cat((tokens.new_tensor(context), tokens))
+    mixed = tokens * multipliers[0]
+    boundary = torch.zeros_like(tokens, dtype=torch.bool)
+    rows = []
+    for distance in range(1, width + 1):
+        previous = sequence[width - distance:width - distance + tokens.numel()]
+        boundary |= previous == eos
+        mixed = mixed ^ (torch.where(boundary, eos, previous) * multipliers[distance])
+        begin = (distance - 1) * heads_per_ngram
+        end = begin + heads_per_ngram
+        rows.append(mixed[:, None] % tokens.new_tensor(sizes[begin:end]) + tokens.new_tensor(offsets[begin:end]))
+    return torch.cat(rows, dim=1)
 
 
 class ArtifactHostLookupTable:
@@ -120,6 +138,43 @@ class ArtifactHostLookupTable:
             payload = self._cached_row(row)
             start = head * len(payload)
             out_bytes[start:start + len(payload)] = payload
+
+    def gather_batch_into(self, tokens, context, output):
+        rows = ngram_rows_batch(
+            tokens, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
+            offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
+        )
+        import numpy as np
+
+        indices = rows.flatten().numpy()
+        destination = output.view(_torch().uint8).numpy().reshape(indices.size, -1)
+        start = 0
+        for shard in self._shards:
+            end = shard["row_end"]
+            selected = (start <= indices) & (indices < end)
+            local = indices[selected] - start
+            if local.size:
+                with self._read(shard, 0, shard["nbytes"]) as view:
+                    packed = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)[local]
+                destination[selected] = self._decode_batch_shard(
+                    shard, packed, local, end - start, destination.shape[1],
+                )
+            start = end
+
+    def _decode_batch_shard(self, shard, packed, local, size, output_width):
+        import numpy as np
+
+        dtype = self._descriptor["host_dtype"]
+        if self._q8_0:
+            decoded = dequantize_q8_0_rows(packed, local.size, dtype)
+        elif (scale := shard.get("weight_scale")) is not None:
+            with self._read(scale, 0, scale["nbytes"]) as view:
+                weights = np.frombuffer(view, dtype="<f4", count=size if scale["per_row"] else 1)
+                scales = weights[local, None] if scale["per_row"] else weights.copy()
+            decoded = dequantize_fp8_rows(packed, scales, dtype)
+        else:
+            return packed
+        return np.frombuffer(decoded, dtype=np.uint8).reshape(local.size, output_width)
 
     def _row_location(self, row):
         index = bisect_right(self._shard_ends, row)
@@ -225,6 +280,11 @@ class ArtifactHostTokenEmbedding:
         else:
             out_bytes[:] = self._bytes[start:start + self._row_bytes]
 
+    def gather_batch_into(self, tokens, context, output):
+        torch = _torch()
+        torch.index_select(self._weight, 0, tokens, out=output)
+        output.masked_fill_((tokens == self._padding_idx)[:, None], 0)
+
     def close(self):
         self._bytes.release()
         self._weight = None
@@ -254,6 +314,7 @@ class HostStagedDecodeState:
     staged_token_value: int | None = None
     binding_template: dict = field(default_factory=dict, repr=False)
     reference_values: tuple = field(default=(), repr=False)
+    prefill_staging: tuple | None = field(default=None, repr=False)
     alternate_staging: tuple | None = field(default=None, repr=False)
     use_alternate_staging: bool = False
 
@@ -283,6 +344,15 @@ class HostStagedDecodeEntry:
             raise RuntimeContractError(f"Host-staged decode has an invalid cache ABI: {error}") from error
 
     def load(self, device="cuda:0", *, shared_rdata=None):
+        return self._load_host_tables(lambda: super(HostStagedDecodeEntry, self).load(
+            device, shared_rdata=shared_rdata,
+        ))
+
+    def _load_bucket_pools(self, device, **options):
+        load_pools = super()._load_bucket_pools
+        return self._load_host_tables(lambda: load_pools(device, **options))
+
+    def _load_host_tables(self, load_pools):
         if self.runtime_state is not RuntimeState.CREATED:
             raise RuntimeContractError("Host-staged decode load requires a fresh runtime context.")
         descriptor = self.manifest.get("host_staging")
@@ -298,7 +368,7 @@ class HostStagedDecodeEntry:
         self._staged_rows = self._tables
         torch = _torch()
         try:
-            super().load(device, shared_rdata=shared_rdata)
+            load_pools()
             self._staging_cuda = torch.device(self._device).type == "cuda"
             embedding = descriptor.get("token_embedding")
             if embedding is not None:
@@ -518,6 +588,63 @@ class HostStagedDecodeEntry:
             bindings[params[descriptor["history_parameter_index"]][1][0]] = state.history[i]
             bindings[outputs[descriptor["next_history_output_index"]][1][0]] = state.next_history[i]
         return bindings
+
+    def _prefill_arguments(self, runtime, input_ids, rows, logits, next_token, state):
+        function = runtime.buffer_plan.function_map[runtime.ir_module.entry]
+        params, outputs = function.parameters, function.outputs
+        bindings = {params[0][1][0]: input_ids, outputs[0][1][0]: logits, outputs[1][1][0]: next_token}
+        references = (
+            {"convolution": state.gdn.convolution, "recurrent": state.gdn.recurrent},
+            _paged_state_values(state.paged), _paged_state_values(state.index),
+        )
+        for index, values in enumerate(references):
+            for node, buffers in (params[index + 1], outputs[index + 2]):
+                bindings.update(_bind_ref_buffers(runtime.ir_module.node_map[node].type, buffers, values))
+        for row, (_, descriptor) in zip(rows, self._staged_rows, strict=True):
+            bindings[params[descriptor["rows_parameter_index"]][1][0]] = row
+        for index, (_, descriptor) in enumerate(self._tables):
+            bindings[params[descriptor["history_parameter_index"]][1][0]] = state.history[index]
+            bindings[outputs[descriptor["next_history_output_index"]][1][0]] = state.next_history[index]
+        return runtime._external_values(bindings)
+
+    def _prefill_rows(self, tokens, context, state, capacity):
+        torch = _torch()
+        specs = [(torch.int32, ())]
+        specs.extend((getattr(torch, descriptor["host_dtype"]), (descriptor["host_shape"][1],))
+                     for _, descriptor in self._staged_rows)
+
+        def layout(size):
+            extent = 0
+            views = []
+            for dtype, widths in specs:
+                start = -(-extent // 256) * 256
+                shape = (size, *widths)
+                extent = start + prod(shape) * dtype.itemsize
+                views.append((start, extent, dtype, shape))
+            return views, extent
+
+        if state.prefill_staging is None:
+            _, extent = layout(capacity)
+            host = torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda)
+            device = torch.empty_like(host, device=self._device) if self._staging_device else host
+            event = make_event(torch, self._device) if self._staging_device else None
+            state.prefill_staging = (host, device, event)
+        host, device, event = state.prefill_staging
+        if event is not None:
+            event.synchronize()
+        views, extent = layout(tokens.numel())
+        host_views, device_views = (
+            tuple(slab[start:end].view(dtype).view(shape) for start, end, dtype, shape in views)
+            for slab in (host, device)
+        )
+        host_views[0].copy_(tokens)
+        for (table, _), output in zip(self._staged_rows, host_views[1:], strict=True):
+            table.gather_batch_into(tokens, context, output)
+        if event is not None:
+            device[:extent].copy_(host[:extent], non_blocking=True)
+            event.record()
+        ids, *rows = device_views
+        return ids, rows
 
     def _stage_rows(self, token, state):
         alternate = getattr(state, "alternate_staging", None)

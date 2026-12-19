@@ -86,7 +86,7 @@ def _f32_shape(value, *, bounded_batch=False):
     batch, *features = tensor.shape
     if (tensor.dtype != DType.FLOAT32 or any(not d.is_fixed for d in features)
             or (not batch.is_fixed and (not bounded_batch or batch.minimum is None
-                                        or batch.minimum < 2 or batch.maximum is None))):
+                                        or batch.minimum < 1 or batch.maximum is None))):
         raise IRSchemaError("Grouped PLE requires FP32 tensors with fixed features and bounded batch.")
     return (batch.value if batch.is_fixed else batch, *(d.fixed_value for d in features))
 
