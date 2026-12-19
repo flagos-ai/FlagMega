@@ -26,7 +26,7 @@ def toolchain_paths():
 
 def build_runner(source, output, include_dir, provenance, *, isa=None, objects=()):
     cxx, cc = toolchain_paths()
-    isa = os.environ.get("ESP32P4_ISA", BASELINE_ISA) if isa is None else isa
+    isa = os.environ.get("ESP32P4_ISA", FPU_ISA) if isa is None else isa
     if isa not in (BASELINE_ISA, FPU_ISA, PIE_ISA):
         raise CodegenError(f"Unsupported ESP32P4_ISA {isa!r}.")
     runner = Path(__file__).with_name("runner.c")

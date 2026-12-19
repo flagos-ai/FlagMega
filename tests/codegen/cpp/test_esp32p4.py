@@ -3,6 +3,8 @@
 
 import json
 import struct
+import subprocess
+from pathlib import Path
 
 import pytest
 import torch
@@ -38,22 +40,34 @@ def test_elu_reference():
     torch.testing.assert_close(result, torch.nn.functional.elu(sample))
 
 
-def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("n", "k", "isa", "transpose_b"),
+    [
+        pytest.param(3, 3, None, True, id="default-fpu"),
+        pytest.param(3, 3, "rv32imac_zicsr_zifencei", True, id="explicit-soft-float"),
+        pytest.param(19, 225, None, True, id="odd-n-and-k"),
+        pytest.param(19, 225, None, False, id="non-unit-weight-k-stride"),
+    ],
+)
+def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch, n, k, isa, transpose_b):
     if not toolchain_available(TARGET):
         pytest.skip("ESP32-P4 C++ and bFLT toolchains are unavailable")
-    monkeypatch.delenv("ESP32P4_ISA", raising=False)
+    if isa is None:
+        monkeypatch.delenv("ESP32P4_ISA", raising=False)
+    else:
+        monkeypatch.setenv("ESP32P4_ISA", isa)
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    vector = ir.tensor_type("float32", (1, 3))
-    matrix = ir.tensor_type("float32", (3, 3))
-    x = builder.var("x", vector, id="x")
+    vector = ir.tensor_type("float32", (1, n))
+    matrix = ir.tensor_type("float32", (n, k) if transpose_b else (k, n))
+    x = builder.var("x", ir.tensor_type("float32", (1, k)), id="x")
     obs = builder.var("obs", vector, id="obs")
     w = builder.weight("w", matrix, source="safetensors", key="w", id="w")
     b = builder.weight("b", vector, source="safetensors", key="b", id="b")
-    attrs = ir.get_definition("math.matmul").normalize_attrs({"transpose_b": True})
+    attrs = ir.get_definition("math.matmul").normalize_attrs({"transpose_b": transpose_b})
     mul = builder.call("math.matmul", (x, w), vector, id="mul", attrs=attrs)
     add = builder.call("math.add", (mul, b), vector, id="add")
     elu = builder.call("nn.elu", (add,), vector, id="elu")
-    concat = builder.call("tensors.concat", (elu, obs), ir.tensor_type("float32", (1, 6)),
+    concat = builder.call("tensors.concat", (elu, obs), ir.tensor_type("float32", (1, 2 * n)),
                           id="concat", attrs={"axis": -1})
     builder.function("main", (x, obs), (concat,))
     imported = tmp_path / "imported.py"
@@ -61,7 +75,10 @@ def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch):
     checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
     (checkpoint / "config.json").write_text("{}")
-    save_file({"w": torch.eye(3), "b": torch.tensor([[1.0, -2.0, 3.0]])}, checkpoint / "model.safetensors")
+    rows, columns = (n, k) if transpose_b else (k, n)
+    bias = torch.ones(1, n)
+    bias[0, :3] = torch.tensor([1.0, -2.0, 3.0])
+    save_file({"w": torch.eye(rows, columns), "b": bias}, checkpoint / "model.safetensors")
     artifact = tmp_path / "artifact"
     assert main([
         "compile", "--input", str(imported), "--checkpoint", str(checkpoint), "--target", TARGET,
@@ -72,10 +89,23 @@ def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch):
     codegen = manifest["codegen"]
     assert codegen["block_threads"] == 1
     assert codegen["native_runner"]["operators"] == ["mul", "add", "elu", "concat"]
-    assert codegen["build_provenance"]["isa"] == "rv32imac_zicsr_zifencei"
+    provenance = codegen["build_provenance"]
+    assert provenance["isa"] == (isa or "rv32imafc_zicsr_zifencei")
+    runner_command = next(row["argv"] for row in provenance["commands"] if any(
+        Path(arg).name == "runner.c" for arg in row["argv"]
+    ))
+    assert ("-DFLAGMEGA_ENABLE_FPU" in runner_command) == (isa is None)
     assert (artifact / codegen["library"]).read_bytes().startswith(b"bFLT")
     source = (artifact / codegen["source"]).read_text()
+    assert "dense_matmul/gemv platform=espressif/esp32p4" in source
+    assert (f"ftt::arch::gemv_f32_nt<{n}, {k}>" in source) == transpose_b
     assert "flagmega_launch_profiled" in source
+    kernel_command = next(row["argv"] for row in provenance["commands"] if "-std=c++20" in row["argv"])
+    assert "-ffp-contract=off" in kernel_command
+    assembly = tmp_path / "kernels.s"
+    compile_flags = kernel_command[:-4]  # Drop the original -c source -o object arguments.
+    subprocess.run([*compile_flags, "-S", str(artifact / codegen["source"]), "-o", str(assembly)], check=True)
+    assert ("fmadd.s" in assembly.read_text()) == (isa is None and transpose_b)
     assert "expf(lhs_value)" in source
     index = json.loads((artifact / "assets/rdata.index.json").read_text())
     image = (artifact / "assets/rdata.bin").read_bytes()

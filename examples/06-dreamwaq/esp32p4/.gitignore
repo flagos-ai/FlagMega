@@ -1,1 +1,4 @@
 /.local/
+/.local
+/artifacts/**/*.py
+/figures/**/*.json

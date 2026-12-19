@@ -4,6 +4,7 @@
 
 import argparse
 import statistics
+import sys
 from pathlib import Path
 
 from safetensors.torch import load_file
@@ -34,7 +35,8 @@ def timing(binary, weights, args, *, profile=False):
         "device": device_info(env), "environment": env,
         "boundary": BOUNDARY, "warmup": args.warmup, "steps": args.steps,
         "metric": "latency_ms", "unit": "ms/step", "direction": "lower",
-        "runs_ms": runs_ms, "median_ms": median, "runs_ns": totals,
+        "command": [sys.executable, *sys.argv],
+        "runs": runs_ms, "runs_ms": runs_ms, "median_ms": median, "runs_ns": totals,
         "runs_cycles": [row["cycles"] for row in rows], "clock_resolution_ns": resolution,
     }
     print(f"Runs (ms/step): {runs_ms}\nMedian (ms/step): {median}")
