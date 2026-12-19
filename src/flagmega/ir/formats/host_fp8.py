@@ -25,6 +25,11 @@ def dequantize_row(payload, scale_bytes, dtype):
     return staging_row_bytes(values, dtype)
 
 
+def dequantize_fp8_rows(codes, scales, dtype):
+    """Scale a batch of packed FP8 rows in FP32 and round to the staging ABI."""
+    return staging_row_bytes(_e4m3fn_values()[codes] * scales, dtype)
+
+
 def staging_row_bytes(values, dtype):
     if dtype == "float32":
         return values.astype("<f4", copy=False).tobytes()

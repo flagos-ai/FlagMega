@@ -63,12 +63,11 @@ def bucket_abi_facts(spec, module, codegen):
 
 def workspace_layout(module, codegen):
     plan = verify_buffer_plan(module)
-    if (plan.expert_bank is not None or module.metadata.get("host_staging_tables") is not None
-            or any(codegen.get(key) for key in (
+    if any(codegen.get(key) for key in (
                 "distributed_device_dptr", "device_window_storage", "persistent_window_resources",
                 "continuous_stream_contract", "triton_readonly_layout", "triton_readonly_device_layout",
                 "readonly_device_layout",
-            ))):
+            )):
         raise ArtifactError("Multi-bucket executable requires a canonical readonly image and ordinary device pools.")
     binding = codegen["runtime_binding"]
     if any(call.get("parameters", {}).get("packet_mode") == "global_lut"
@@ -82,6 +81,11 @@ def workspace_layout(module, codegen):
             if pool["nbytes"] != plan.rdata_bytes:
                 raise ArtifactError("Bucket readonly binding does not span the shared image segment.")
             continue
+        if pool.get("expert_bank") is not None:
+            root = None if plan.expert_bank is None else plan.expert_bank.roots.get(storage)
+            if root is None or pool["expert_bank"] != root.to_data() or pool["nbytes"] != root.nbytes:
+                raise ArtifactError(f"Bucket expert bank pool {name!r} differs from its shared root.")
+            continue
         space = plan.memory_space_map[storage]
         buffers = [buffer for buffer in plan.buffers if buffer.storage == storage]
         if any(buffer.role == WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role for buffer in buffers):
@@ -91,6 +95,17 @@ def workspace_layout(module, codegen):
         sizes[name] = {"offset": cursor, "nbytes": pool["nbytes"], "alignment": alignment}
         cursor += pool["nbytes"]
     return sizes, cursor
+
+
+def verify_shared_staging_requests(anchor, module):
+    keys = (
+        "expert_bank", "host_staging_tables", "host_token_embedding", "host_table_storage",
+        "ple_layer_ids", "model_prefix", "nvfp4_extra_resident_experts", "nvfp4_dynamic_slots",
+        "nvfp4_cache_victims",
+    )
+    for key in keys:
+        if anchor.metadata.get(key) != module.metadata.get(key):
+            raise ArtifactError(f"Bucket {key} differs from the shared asset contract.")
 
 
 def external_shape_contract(source, module, codegen):
@@ -105,7 +120,7 @@ def external_shape_contract(source, module, codegen):
         if len(leaves) != len(physical):
             raise ArtifactError(f"Bucket entry {role} leaves differ from the source contract.")
         for leaf, edge in zip(leaves, physical, strict=True):
-            if not edge["alias"]:
+            if edge.get("runtime_argument") is not None and not edge.get("alias"):
                 shapes[edge["runtime_argument"]] = [axis.to_data() for axis in leaf.shape]
     arguments = bucket_external_arguments(module, codegen)
     return [{**arg, "shape": shapes[binding["arguments"][index]["name"]]}

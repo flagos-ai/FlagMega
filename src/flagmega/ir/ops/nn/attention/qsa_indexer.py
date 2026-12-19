@@ -73,14 +73,14 @@ class QsaIndexer(OpDefinition):
         query = tensor_of(cls.query.type_of(inputs))
         norm = tensor_of(cls.key_norm.type_of(inputs))
         state = paged_attention_state_config_from_type(cls.state.type_of(inputs))
-        if (state.num_kv_heads != 1 or not all(dim.is_fixed for dim in query.shape)
-                or query.shape[0].fixed_value != 1 or query.shape[-1].fixed_value != state.head_dim
+        if (state.num_kv_heads != 1 or not all(dim.is_fixed for dim in query.shape[1:])
+                or query.shape[-1].fixed_value != state.head_dim
                 or norm.shape != query.shape[-1:]):
-            raise IRSchemaError("QSA expects one query token and index keys and norm matching its feature size.")
+            raise IRSchemaError("QSA requires index keys and norm matching the query feature size.")
         RoPE.rotary_extent(query.shape[-1], attrs)
         types = (cls.query.type_of(inputs), cls.key_norm.type_of(inputs))
         placement = placement_of(*types)
-        result = tensor_type("int32", (1, attrs["token_budget"] + attrs["compress_ratio"] - 1))
+        result = tensor_type("int32", (query.shape[0], attrs["token_budget"] + attrs["compress_ratio"] - 1))
         if placement is None:
             return result
         if not all(all_broadcast(value) for value in types):

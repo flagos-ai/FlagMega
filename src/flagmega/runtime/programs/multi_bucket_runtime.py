@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dispatch compact runtime tensors over one readonly image and scratch arena."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from threading import RLock
 
 from flagmega.errors import IRSchemaError, RuntimeContractError
@@ -90,7 +90,11 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 if torch.device(device).type == "cuda":
                     self._cuda_stream = torch.cuda.Stream(device=device)
                     self._cuda_stream.wait_stream(torch.cuda.current_stream(device))
-                for bucket_id, runtime in self._runtimes.items():
+                shared_bank = {} if "expert_bank" in self.manifest else None
+                order = sorted(self._runtimes, key=lambda bucket: self._descriptors[bucket]["execution_mode"]
+                               != "cuda_graph")
+                for bucket_id in order:
+                    runtime = self._runtimes[bucket_id]
                     views = {}
                     for name, layout in self._descriptors[bucket_id]["workspace_pools"].items():
                         view = self._workspace.narrow(0, layout["offset"], layout["nbytes"])
@@ -101,6 +105,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                                     else None)
                     runtime._load_bucket_pools(
                         device, shared_rdata=self._readonly, workspace_pools=views, graph_stream=graph_stream,
+                        shared_expert_bank=shared_bank,
                     )
             except BaseException:
                 self.close()
@@ -203,3 +208,95 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         for runtime in self._runtimes.values():
             runtime.close()
         self._readonly = self._workspace = self._last_stream = self._cuda_stream = None
+
+
+class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
+    """Stage a causal prompt and hand the same state to the decode graph."""
+
+    result_kind = "host_staged_logits_token_state"
+
+    def __init__(self, artifact, manifest, ir_module, abi, buckets):
+        super().__init__(artifact, manifest, ir_module, abi, buckets)
+        if (set(self.bucket_ids) != {"decode", "prefill"}
+                or self._descriptors["decode"]["ranges"] != {"tokens": [1, 1]}
+                or self._descriptors["prefill"]["runtime_dim_symbols"] != ["tokens"]
+                or self._descriptors["prefill"]["ranges"]["tokens"][0] != 2
+                or self._descriptors["decode"]["execution_mode"] != "cuda_graph"
+                or self._descriptors["prefill"]["execution_mode"] != "eager_dynamic"):
+            raise RuntimeContractError("Host staging requires a decode point and a contiguous prefill interval.")
+        self._decode = self.bucket_runtime("decode")
+        self.max_prefill_tokens = self._descriptors["prefill"]["ranges"]["tokens"][1]
+
+    def create_state(self):
+        return self._decode.create_state()
+
+    def create_outputs(self):
+        return self._decode.create_outputs()
+
+    def reset_state(self, state, *, preserve_graphs=False):
+        with self._lock:
+            self._decode.reset_state(state, preserve_graphs=preserve_graphs)
+
+    def read_next_token(self, token, state):
+        return self._decode.read_next_token(token, state)
+
+    @contextmanager
+    def _host_submission(self):
+        with self._lock:
+            self._require_loaded()
+            if self._cuda_stream is None:
+                yield
+                return
+            torch = _torch()
+            caller = torch.cuda.current_stream(self.device)
+            self._cuda_stream.wait_stream(caller)
+            try:
+                with torch.cuda.stream(self._cuda_stream):
+                    yield
+            finally:
+                caller.wait_stream(self._cuda_stream)
+
+    def prepare(self, input_ids, state, *, logits=None, next_token=None):
+        with self._host_submission():
+            self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
+            self._mark_prepared()
+        return self
+
+    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True):
+        if stream is not None:
+            raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
+        with self._host_submission():
+            if not self._decode.prepared:
+                self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
+            self._decode.run_into(logits, next_token, input_ids, state, capture_graph=capture_graph)
+            self.last_bucket_id = "decode"
+            self._mark_prepared()
+
+    def prefill_into(self, logits, next_token, prompt_tokens, state):
+        torch = _torch()
+        with self._host_submission():
+            tokens = torch.as_tensor(prompt_tokens, device="cpu")
+            if (tokens.ndim != 1 or not tokens.numel()
+                    or tokens.dtype not in (torch.int32, torch.int64)
+                    or tokens.min().item() < 0 or tokens.max().item() >= self._decode._config["vocab_size"]):
+                raise RuntimeContractError("Host prefill requires a nonempty vector of valid token IDs.")
+            if state.length + tokens.numel() > self._decode._capacity:
+                raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
+            runtime = self.bucket_runtime("prefill")
+            for chunk in tokens.to(dtype=torch.int64).split(self.max_prefill_tokens):
+                size = chunk.numel()
+                ids, rows = self._decode._prefill_rows(chunk, state.context, state, self.max_prefill_tokens)
+                if size == 1:
+                    self.run_into(logits, next_token, ids, state)
+                    continue
+                arguments = self._decode._prefill_arguments(runtime, ids, rows, logits, next_token, state)
+                self._submit("prefill", arguments, cuda_graph=False)
+                if size % 2:
+                    state.history, state.next_history = state.next_history, state.history
+                else:
+                    for history, updated in zip(state.history, state.next_history, strict=True):
+                        history.copy_(updated, non_blocking=True)
+                context_size = len(state.context)
+                state.context[:] = (state.context + chunk.tolist())[-context_size:] if context_size else []
+                state.length += size
+                state.staged_token = state.staged_token_value = None

@@ -61,13 +61,15 @@ class PleShortConv(OpDefinition):
         value, history, weight, *residuals = tensors
         if value.dtype not in {DType.BFLOAT16, DType.FLOAT32} or any(t.dtype != value.dtype for t in tensors[1:]):
             raise IRSchemaError("PLE convolution requires a common BF16 or F32 dtype.")
-        if not all(d.is_fixed for tensor in tensors for d in tensor.shape):
-            raise IRSchemaError("PLE convolution requires static shapes.")
+        tokens, channels = value.shape
+        if (tokens.minimum is None or tokens.minimum < 1 or tokens.maximum is None
+                or not all(d.is_fixed for d in (channels, *history.shape, *weight.shape))):
+            raise IRSchemaError("PLE convolution requires bounded tokens and fixed channel and history dimensions.")
         width, one, taps = (d.fixed_value for d in weight.shape)
-        if (tuple(d.fixed_value for d in value.shape) != (1, width)
+        if (channels.fixed_value != width
                 or tuple(d.fixed_value for d in history.shape) != ((taps - 1) * attrs["dilation"], width)
                 or taps < 2 or one != 1):
-            raise IRSchemaError("PLE convolution requires one token and a matching dilated history.")
+            raise IRSchemaError("PLE convolution requires matching channels, taps and history.")
         if any(residual.shape != value.shape for residual in residuals):
             raise IRSchemaError("PLE convolution residuals must match the stream value shape.")
         return TupleType((value_type, history_type))

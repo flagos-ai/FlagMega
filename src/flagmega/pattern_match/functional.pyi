@@ -2405,6 +2405,23 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_routed_experts_nvfp4_grouped(
+        resident_base: PatternInput = ...,
+        cold_mapped_base: PatternInput = ...,
+        layer_desc: PatternInput = ...,
+        expert_offsets: PatternInput = ...,
+        ids: PatternInput = ...,
+        scores: PatternInput = ...,
+        hidden: PatternInput = ...,
+        *,
+        layer_id: Any = ...,
+        intermediate_dim: Any = ...,
+        preactivated: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_routed_experts_swiglu_q8(
         gate_up: PatternInput = ...,
         *,

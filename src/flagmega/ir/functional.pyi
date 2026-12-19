@@ -2113,6 +2113,22 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def routed_experts_nvfp4_grouped(
+        resident_base: Node,
+        cold_mapped_base: Node,
+        layer_desc: Node,
+        expert_offsets: Node,
+        ids: Node,
+        scores: Node,
+        hidden: Node,
+        *,
+        layer_id: Any,
+        intermediate_dim: Any,
+        preactivated: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def routed_experts_swiglu_q8(gate_up: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def row_norm_scale(
