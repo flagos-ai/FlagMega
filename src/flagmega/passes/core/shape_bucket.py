@@ -49,6 +49,8 @@ from flagmega.ir.schemas.shape_bucket import (
     shape_bucket_specs,
 )
 from flagmega.ir.types.dim_expr import dim_variable_bounds
+from flagmega.rules.neutral.algebraic.fold_tensor_views import fold_tensor_views_rule
+from flagmega.rules.rewriter import DataflowRewriter
 
 
 def _bind_value_type(value_type, bindings: Mapping[str, int | Dimension]):
@@ -134,7 +136,10 @@ def _bind_module_types(module: IRModule, bindings: Mapping[str, int | Dimension]
             attrs = {**attrs, "shape": shape}
         nodes.append(replace(node, type=value_type, attrs=attrs))
         changed = True
-    return replace(module, nodes=tuple(nodes)) if changed else module
+    if not changed:
+        return module
+    return DataflowRewriter((fold_tensor_views_rule(),), remove_unused=False, rewrite_constants=False).rewrite(
+        replace(module, nodes=tuple(nodes)))
 
 
 def _restore_singleton_expert_stages(module):

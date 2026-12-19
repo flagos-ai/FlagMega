@@ -262,7 +262,8 @@ def test_bind_numa_memory_fails_open(libnuma, monkeypatch, failure):
 
 
 @pytest.mark.parametrize("multi_bucket", [False, True])
-def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, multi_bucket):
+@pytest.mark.parametrize("warmups", [0, 3])
+def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, multi_bucket, warmups):
     torch = pytest.importorskip("torch")
     from flagmega.serving.engine import TextGenerationEngine
 
@@ -313,6 +314,7 @@ def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, m
             next_token.fill_(predicted)
 
         def _prefill_into(self, logits, next_token, tokens, state):
+            assert state.length == 0
             self.prefill_calls.append(tuple(tokens))
             state.tokens.extend(tokens)
             state.length += len(tokens)
@@ -355,7 +357,12 @@ def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, m
         prefill_model.manifest = {"buckets": [{"id": "decode"}, {"id": "prefill"}]}
         prefill_model.bucket_runtime = {"decode": decode}.__getitem__
         prefill_model._capacity = None
-    prefill_backend = ArtifactBackend(prefill_model, cuda_graph=False, warmups=1)
+    prefill_backend = ArtifactBackend(prefill_model, cuda_graph=False, warmups=warmups)
+    warmup_calls = [(0, 0)] if warmups else []
+    assert prefill_model.prefill_calls == warmup_calls
+    assert prefill_model.reset_calls == ([False, True] if warmups else [False])
+    assert prefill_backend.state.length == prefill_backend.length == 0
+    assert prefill_backend.state.tokens == []
     assert prefill_backend.supports_incremental_prefill
     info = prefill_backend.info()
     assert info["prefill"] == "chunked_prefill"
@@ -368,7 +375,7 @@ def test_host_staged_backend_supports_token_scan_and_batched_prefill(tmp_path, m
     prefill_engine = TextGenerationEngine(prefill_backend)
     prefill_res = prefill_engine.generate([2, 3, 4], max_new_tokens=3)
     assert prefill_res.token_ids == scan_res.token_ids
-    assert prefill_model.prefill_calls == [(2, 3, 4)]
+    assert prefill_model.prefill_calls == [*warmup_calls, (2, 3, 4)]
     prefill_backend.close()
 
 

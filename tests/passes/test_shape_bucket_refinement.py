@@ -222,6 +222,38 @@ def test_refinement_preserves_nested_type_structure(declaration):
     assert refined.node_map["value"].type == nested(ir.DimVar("tokens", 257, 2048))
 
 
+def test_refinement_folds_static_broadcasts_and_identity_reshape(declaration):
+    class Broadcasts(ir.Module):
+        def forward(self):
+            tokens = ir.DimVar("tokens", 1, 2048)
+            x = self.input("x", ir.tensor_type("float32", (1, 3)), id="x")
+            view = ir.F.tensors.broadcast_to(x, shape=(tokens, 3), name="view")
+            same = ir.F.tensors.reshape(view, (tokens, 3), name="same")
+            reverse = ir.F.tensors.slice(same, starts=(None,), ends=(None,), axes=(1,), steps=(-1,))
+            const = ir.F.builtin.splat_const(ir.tensor_type("float32", (1, 1)), 2.0)
+            repeat = ir.F.tensors.broadcast_to(
+                const, shape=(tokens, 3), name="repeat", metadata={"defer_constant_materialization": True})
+            converted = ir.F.tensors.broadcast_to(const, shape=(tokens, 3), output_dtype="bfloat16")
+            self.function("main", (x,), (same, repeat, converted, reverse))
+
+    source = Broadcasts(dialect="high_level", stage="imported", entry="main",
+                        metadata={"shape_bucket": declaration}).build()
+    static = ir.verify_module(refine_shape_bucket(source, bucket="decode"))
+    first, second, third, fourth = static.function_map["main"].outputs
+    assert first == "x"
+    assert static.node_map[second].op == "builtin.splat_const"
+    assert static.node_map[second].attrs["value"] == 2.0
+    assert static.node_map[second].type == ir.tensor_type("float32", (1, 3))
+    assert static.node_map[third].op == "tensors.broadcast_to"
+    assert static.node_map[fourth].op == "tensors.slice"
+    assert static.node_map[fourth].inputs == ("x",)
+    assert "view" not in static.node_map and "same" not in static.node_map
+
+    dynamic = ir.verify_module(refine_shape_bucket(source, bucket="small"))
+    assert dynamic.node_map["view"].op == "tensors.broadcast_to"
+    assert dynamic.node_map["repeat"].op == "tensors.broadcast_to"
+
+
 def test_refinement_requires_coverage_and_preserves_disabled_declaration(declaration):
     with pytest.raises(IRSchemaError, match="no shape-bucket declaration"):
         refine_shape_bucket(_broadcast_module(None))

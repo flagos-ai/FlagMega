@@ -101,7 +101,9 @@ def nvfp4_route_plan(value, router, config, bank, roots, layer, *, fp32_router=F
     layout = bank.nvfp4
     tokens = value.type.shape[0]
     grouped = not tokens.is_fixed or tokens.fixed_value > 1
-    if grouped:
+    if fp32_router and grouped and router.type.dtype == DType.BFLOAT16:
+        logits = F.nn.fp32_router_logits(F.tensors.cast(value, DType.FLOAT32), router)
+    elif grouped:
         dtype = DType.FLOAT32 if fp32_router else value.type.dtype
         logits = dense_linear(F.tensors.cast(value, dtype), F.tensors.cast(router, dtype), output_dtype="float32")
     elif fp32_router:

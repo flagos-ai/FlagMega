@@ -7,6 +7,7 @@ import re
 import struct
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,45 @@ def hybrid_checkpoint(modelopt_checkpoint):  # noqa: F811
     return root
 
 
+def _decode_launches(codegen, tir):
+    # Call IDs and kernel hashes can change with the imported graph's numbering.
+    families = dict(re.findall(r"T\.Invoke\('([^']+)', @kernel_(\w+)_[0-9a-f]{16},", tir))
+    return Counter(
+        (tuple(families[call] for call in kernel["calls"]), kernel["program_kind"],
+         tuple(kernel["grid"]), kernel["num_warps"])
+        for kernel in codegen["kernels"]
+    )
+
+
+def _check_decode_parity(output, manifest, standalone):
+    decode = manifest["buckets"][0]
+    baseline = json.loads((standalone / "artifact.json").read_text())
+    decode_ir = output / decode["ir_path"]
+    cli("verify", decode_ir, "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
+    decode_tir = decode_ir.with_suffix(".script").read_text()
+    baseline_tir = (standalone / baseline["final_ir"]).with_suffix(".script").read_text()
+    assert len(decode["codegen"]["kernels"]) <= len(baseline["codegen"]["kernels"])
+    assert _decode_launches(decode["codegen"], decode_tir) == _decode_launches(baseline["codegen"], baseline_tir)
+    for family, count in (
+        ("hc_pre_norm", 5), ("hc_pre_down_gate", 5), ("hc_pre_collapse", 5),
+        ("hyper_inject", 2), ("gated_residual_inject", 2), ("staged_routing", 2),
+    ):
+        assert len(re.findall(rf"T\.Invoke\('[^']+', @kernel_{family}_", decode_tir)) == count
+    for projection, epilogue in (("down", "gate"), ("up", "q8_epilogue")):
+        assert len(re.findall(
+            rf"T\.Invoke\('decode_(?:linear|qsa)_(?:attn|mlp)_hc_{projection}',.*\n"
+            rf"(?: *T\.Barrier[^\n]*\n)* *T\.Invoke\('[^']+\.{epilogue}',",
+            decode_tir,
+        )) == 4
+
+    index = json.loads((output / manifest["shared_readonly"]["index"]).read_text())
+    assert manifest["shared_readonly"]["nbytes"] == index["nbytes"]
+    assert not [entry["buffer"] for entry in index["entries"] if ".bucket" in entry["buffer"]]
+    weights = [entry["buffer"] for entry in index["entries"]]
+    assert sum(name.endswith("_mlp_gate_weight") for name in weights) == 2
+    assert sum(name.endswith("_hyper_connection_hc_norm_weight") for name in weights) == 4
+
+
 def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch):
     for feature in (
         "ENABLE_PREFILL", "PACK_DENSE_INT8", "HYBRID_Q6K_Q8", "INT8_FP32_STREAMS", "FUSE_INT8_PROJECTIONS",
@@ -117,6 +157,7 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
                  for spec in manifest["buckets"][1]["codegen"]["kernel_template_specs"]}
     assert {
         ("gdn_convolution", "sm120_prefill"),
+        ("gdn_recurrent", "sm120_chunked_wy"),
         ("qsa_indexer", "sm120_prefill"),
         ("dsa_paged_attention", "sm120_paged_flash"),
         ("block_fp8", "sm120_mma"),
@@ -131,6 +172,7 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
         ("ple_grouped_gate", "prefill"),
         ("ple_gated_norm", "prefill"),
     } <= templates
+    assert ("dense_matmul", "gemv") not in templates
     cli("verify", output / "buckets/prefill/ir/final.py", "--expect-stage", "bufferized_tir",
         "--expect-dialect", "bufferized_tir")
     prefill = manifest["buckets"][1]
@@ -144,6 +186,14 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     assert "quantize_expert_rows(" in source
     decode = manifest["buckets"][0]
     assert "flagmega_cold_stage" not in (output / decode["codegen"]["source"]).read_text()
+    standalone = tmp_path / "standalone"
+    with monkeypatch.context() as env:
+        env.setenv("FLAGMEGA_QWEN4_ENABLE_PREFILL", "0")
+        cli("compile", "--model", hybrid_checkpoint, "--full-model", "--target", "nvidia-sm120",
+            "--topology", "nvidia-rtx5060ti", "--placement", "x=1/b", "--codegen-backend", "triton",
+            "--emit-executable", "--output", standalone, "--no-rdata-cache")
+    cli("artifact", "verify", standalone)
+    _check_decode_parity(output, manifest, standalone)
     cli("artifact", "refresh-codegen", output, "--target", "nvidia-sm120", "--codegen-backend", "triton")
     cli("artifact", "verify", output)
     refreshed = json.loads((output / "artifact.json").read_text())
@@ -159,6 +209,7 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     ))
     assert len(hc8_calls) == 8
     assert all(callee.startswith("kernel_block_fp8_hc8_mma_") for callee in hc8_calls.values())
+    assert "MicroKernel: 'tir.block_fp8.sm120_q6_k_mma'" in tir
     assert "@kernel_dense_matmul_gemv_" not in tir
     dynamic_calls = set(hc8_calls)
     for op in ("hc_pre_norm", "hc_pre_down_gate", "hc_pre_collapse", "hyper_inject", "fp32_router_logits",
