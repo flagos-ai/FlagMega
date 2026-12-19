@@ -32,10 +32,11 @@ def router_row_k256(activation, weights, result, K: tl.constexpr, BLOCK_K: tl.co
         else:
             x = tl.load(activation + start + lane_k)
             w = tl.load(weights_row + start + lane_k)
-        # An explicit non-FTZ, non-contractible round-to-nearest multiply
-        # preserves the old store/reload boundary, including subnormals.
+        # Inline PTX expects FP32 register contents. Convert BF16 weights
+        # before the non-FTZ multiply that preserves the store/reload rounding.
         products = tl.inline_asm_elementwise(
-            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [x, w], dtype=tl.float32, is_pure=True, pack=1,
+            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [x.to(tl.float32), w.to(tl.float32)],
+            dtype=tl.float32, is_pure=True, pack=1,
         )
         accumulator += tl.sum(products, axis=0)
     tl.store(result + expert, accumulator)
