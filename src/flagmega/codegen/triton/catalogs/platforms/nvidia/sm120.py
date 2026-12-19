@@ -91,7 +91,7 @@ def sm120_catalog(base, capability):
              {"elements_per_program": 256}),
             ("qsa_indexer", "nn.qsa_indexer", "sm120_prefill", 8, {"groups_per_tile": 2}),
             ("dsa_paged_attention", "nn.dsa_paged_attention_gated", "sm120_paged_flash", 8, {"num_stages": 1}),
-            ("hc_pre_collapse", "nn.hc8_up_collapse", "sm120_hc8_up_collapse", 8, {"tile_m": 64, "tile_n": 128}),
+            ("hc_pre_collapse", "nn.hc8_up_collapse", "sm120_hc8_up_collapse", 4, {"tile_m": 64, "tile_n": 64}),
         )
     )
     return replace(
