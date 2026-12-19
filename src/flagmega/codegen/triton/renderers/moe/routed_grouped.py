@@ -5,7 +5,12 @@
 from math import prod
 from types import SimpleNamespace
 
-from flagmega.abi.programs.routed_experts import GROUPED_ROUTE_BLOCK, NATIVE_FAMILIES, grouped_workspace_shapes
+from flagmega.abi.programs.routed_experts import (
+    GROUPED_FP4_PLANES,
+    GROUPED_ROUTE_BLOCK,
+    NATIVE_FAMILIES,
+    grouped_workspace_shapes,
+)
 from flagmega.errors import CodegenError, IRSchemaError
 from flagmega.ir import tensor_type
 
@@ -88,7 +93,7 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
     prefix = dict(sort, EXPERTS=experts, EXPERT_TILE=_next_power_of_two(experts))
     bank = ("resident_base", "cold_mapped_base", "layer_desc", "expert_offsets", "offsets",
             "sorted_tokens", "sorted_routes")
-    dot = dict(EXPERTS=experts, TOP_K=top_k, BM=16, BN=32, BK=128)
+    dot = dict(EXPERTS=experts, TOP_K=top_k, BM=16, BN=32, BK=128, PLANES=GROUPED_FP4_PLANES)
     return (
         ((blocks, 1, 1), "count_routes", ("ids", "counts", "active"), prefix, None),
         ((1, 1, 1), "prefix_routes", ("counts", "offsets", "block_offsets", "active"),
@@ -96,12 +101,12 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
         ((blocks, experts, 1), "scatter_routes",
          ("ids", "counts", "block_offsets", "sorted_tokens", "sorted_routes", "active"), sort, None),
         ((tokens, 1, 1), "quantize_rows", ("hidden", "hidden_codes", "hidden_scales", "hidden_globals"),
-         dict(WIDTH=hidden), 1),
+         dict(WIDTH=hidden, PLANES=GROUPED_FP4_PLANES), 1),
         ((intermediate // 32, experts, 1), "grouped_project",
          (*bank, "hidden_codes", "hidden_scales", "hidden_globals", "activated", layer),
          dict(dot, GATE_UP=True, N=intermediate, K=hidden), None),
         ((routes, 1, 1), "quantize_rows", ("activated", "route_codes", "route_scales", "route_globals"),
-         dict(WIDTH=intermediate), top_k),
+         dict(WIDTH=intermediate, PLANES=GROUPED_FP4_PLANES), top_k),
         ((hidden // 32, experts, 1), "grouped_project",
          (*bank, "route_codes", "route_scales", "route_globals", "parts", layer),
          dict(dot, GATE_UP=False, N=hidden, K=intermediate), None),

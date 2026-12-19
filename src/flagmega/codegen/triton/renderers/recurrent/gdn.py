@@ -129,18 +129,19 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
 
 
 def _gdn_recurrent_call(raw) -> dict[str, object]:
-    if raw["variant"] == "sm120_chunked_wy":
-        return _gdn_chunked_wy_call(raw)
+    if raw["variant"] in ("sm120_chunked_wy", "sm120_token_scan"):
+        return _gdn_prefill_call(raw)
     return _gdn_recurrent_decode_call(raw)
 
 
-def _gdn_chunked_wy_call(raw):
+def _gdn_prefill_call(raw):
     inputs = {name: _buffer(raw, "inputs", formal) for name, formal in (
         ("qkv", "qkv"), ("z", "z"), ("beta", "b_weight"), ("decay", "a_weight"),
         ("a_log", "a_log"), ("dt_bias", "dt_bias"), ("norm", "norm_weight"),
     )}
     inputs["state"] = _buffer(raw, "inputs", "state", 1)
-    inputs["core"] = _buffer(raw, "workspaces", "core_scratch")
+    if raw["variant"] == "sm120_chunked_wy":
+        inputs["core"] = _buffer(raw, "workspaces", "core_scratch")
     inputs["result"] = _buffer(raw, "outputs", "result_0")
     attrs = raw["semantic_attrs"]
     return {

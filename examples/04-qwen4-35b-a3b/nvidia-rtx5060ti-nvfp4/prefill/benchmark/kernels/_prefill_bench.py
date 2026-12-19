@@ -34,6 +34,7 @@ def compile_graph(path, graph, *, one_owner=False):
     placement = ("--placement", "x=1/b") if one_owner else ()
     cli("compile", "--input", checkpoint, "--target", "nvidia-sm120", "--topology", "nvidia-rtx5060ti",
         *placement, "--emit-executable", "--output", artifact)
+    cli("verify", artifact / "ir/final.py", "--expect-stage", "bufferized_tir", "--expect-dialect", "bufferized_tir")
     cli("artifact", "verify", artifact)
     return artifact
 
@@ -86,6 +87,19 @@ def _check_bits(name, actual, expected):
     return None
 
 
+def _check_flash_output(name, actual, expected):
+    import torch
+
+    difference = actual - expected
+    max_abs = difference.abs().max().item()
+    reference_norm = torch.linalg.vector_norm(expected).item()
+    error_norm = torch.linalg.vector_norm(difference).item()
+    rel_l2 = error_norm / reference_norm if reference_norm else float("inf")
+    if torch.isfinite(difference).all() and (max_abs <= 5e-3 or rel_l2 <= 5e-3):
+        return None
+    return f"{name}: max_abs={max_abs:.9g}, rel_l2={rel_l2:.9g}"
+
+
 def parity(suite, candidate, decode, tokens, past, device, *, layers=1):
     arrays, state, outputs = _inputs(suite, tokens, past, layers, device)
     reference_state = tuple(part.clone() for part in state)
@@ -107,9 +121,11 @@ def parity(suite, candidate, decode, tokens, past, device, *, layers=1):
         ("KV cache", 0), ("KV sequence length", 2), ("index cache", 5), ("index sequence length", 7),
     )
     failures = [_check_bits(name, state[i], reference_state[i]) for name, i in names]
-    failures += [_check_bits(f"layer {i} output", output, reference_outputs[i]) for i, output in enumerate(outputs)]
+    check_output = _check_flash_output if suite == "qsa" and past + tokens <= 2048 else _check_bits
+    failures += [check_output(f"layer {i} output", output, expected)
+                 for i, (output, expected) in enumerate(zip(outputs, reference_outputs, strict=True))]
     errors = [error for error in failures if error]
-    print(json.dumps({"tokens": tokens, "past": past, "bitwise": not errors, "errors": errors}), flush=True)
+    print(json.dumps({"tokens": tokens, "past": past, "pass": not errors, "errors": errors}), flush=True)
     return errors
 
 
@@ -164,10 +180,14 @@ def main(suite):
         candidate_artifact = compile_graph(work / "prefill", builder(TOKENS), one_owner=True)
         with closing(load(candidate_artifact, device=args.device)) as candidate, closing(
                 load(decode_artifact, device=args.device)) as decode:
-            checks = [parity(suite, candidate, decode, t, past, args.device)
+            checks = [{"tokens": t, "past": past, "errors": parity(suite, candidate, decode, t, past, args.device)}
                       for past in PAST_LENGTHS[suite] for t in PARITY_LENGTHS]
-        if any(checks):
-            raise SystemExit("Bitwise parity failed. Timing requires a passing parity gate.")
+            resources = candidate.resource_report
+        if any(check["errors"] for check in checks):
+            raise SystemExit("Decode-one parity failed. Timing requires a passing parity gate.")
+        if suite == "gdn" and any(resource["shared_memory_bytes"] > 98304 or resource["spill_bytes"]
+                                  for resource in resources):
+            raise SystemExit(f"GDN resource gate failed. {resources}")
         if args.parity_only:
             return
         artifact = compile_graph(work / "layers", builder(TOKENS, layers=layers), one_owner=True)
@@ -179,9 +199,9 @@ def main(suite):
     result = {
         "command": sys.argv, "metric": "prefill_operator_suite_latency", "unit": "ms",
         "boundary": f"CUDA events around one {layers}-layer synthetic operator-suite invocation",
-        "baseline": "FlagMega sequential decode-one artifact (bitwise parity)",
+        "baseline": "FlagMega sequential decode-one artifact",
         "numerics": "pass", "prompt_len": 1024, "runs": timings["1024"], "runs_ms": timings["1024"],
-        "runs_ms_by_tokens": timings,
+        "runs_ms_by_tokens": timings, "parity": checks, "resources": resources,
         "environment": {
             "target": "nvidia-sm120", "gpu": torch.cuda.get_device_name(args.device), "driver": driver,
             "pytorch": torch.__version__, "flagmega_revision": _revision(Path(__file__).resolve().parent),

@@ -99,6 +99,7 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
             "cache_strides": tuple(int(stride) for stride in state[0]["abi"]["scalar_storage_strides"]),
             "cache_dim_stride": _contiguous_vector_strides(state[0])[-1],
             "tokens": emit_active_extent(query["abi"], 0), "scale": repr(float(attrs["scale"])),
+            "scale_log2": repr(float(attrs["scale"]) * 1.4426950408889634),
         }
     schedule = str(raw.get("parameters", {}).get("decode_schedule", "simt"))
     if schedule not in {"simt", "bf16_mma", "gqa_split_kv"}:

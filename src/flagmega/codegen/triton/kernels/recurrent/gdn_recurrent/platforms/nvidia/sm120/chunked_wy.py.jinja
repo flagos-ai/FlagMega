@@ -6,17 +6,23 @@ def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
     head = tl.program_id(0)
     key_head = {{ 'head % 16' if call.tiled_value_heads else 'head // 2' }}
-    row = tl.arange(0, 64)
+    row = tl.arange(0, 16)
     feature = tl.arange(0, 128)
     state_base = {{ call.state }} + head * {{ call.state_strides[-3] }}
     value_lane = tl.arange(0, {{ call.value_tile }})
     a_log_value = tl.load({{ call.a_log }} + head * {{ call.a_log_strides[-1] }}).to(tl.float32)
     bias = tl.load({{ call.dt_bias }} + head * {{ call.dt_bias_strides[-1] }}).to(tl.float32)
-    scale = tl.load({{ call.norm }} + feature * {{ call.norm_strides[-1] }}).to(tl.float32)
     lower = row[:, None] > row[None, :]
     causal = row[:, None] >= row[None, :]
     identity = (row[:, None] == row[None, :]).to(tl.float32)
-    for start in range(0, {{ call.tokens }}, 64):
+    # Reuse normalized operands across value stripes without keeping them
+    # live in registers through every FP32 MMA in the stripe.
+    q_scratch = tle.gpu.alloc((16, 128), tl.float32, nv_mma_shared_layout=False)
+    k_scratch = tle.gpu.alloc((16, 128), tl.float32, nv_mma_shared_layout=False)
+    chunk_offset = row[:, None] * 128 + feature[None, :]
+    saved_q = tle.gpu.local_ptr(q_scratch, (0, 0)) + chunk_offset
+    saved_k = tle.gpu.local_ptr(k_scratch, (0, 0)) + chunk_offset
+    for start in range(0, {{ call.tokens }}, 16):
         token = start + row
         live = token < {{ call.tokens }}
         qkv_row = {{ call.qkv }} + token[:, None] * {{ call.qkv_strides[0] }}
@@ -26,14 +32,14 @@ def {{ call.symbol }}({{ call.signature }}):
         q = q / tl.sqrt(tl.sum(q * q, 1) + {{ call.qk_epsilon }})[:, None]
         k = k / tl.sqrt(tl.sum(k * k, 1) + {{ call.qk_epsilon }})[:, None]
 {% if call.round_qk %}
-        q = q.to(tl.bfloat16).to(tl.float32)
-        k = k.to(tl.bfloat16).to(tl.float32)
+        q = q.to(({{ call.qkv }}).dtype.element_ty).to(tl.float32)
+        k = k.to(({{ call.qkv }}).dtype.element_ty).to(tl.float32)
 {% endif %}
         q *= {{ 128 ** -0.5 }}
         beta_projection = tl.load({{ call.beta }} + token * {{ call.beta_strides[0] }} + head * {{ call.beta_strides[1] }}, live, 0)
         beta = tl.sigmoid(beta_projection.to(tl.float32))
 {% if call.round_beta %}
-        beta = beta.to(tl.bfloat16).to(tl.float32)
+        beta = beta.to(({{ call.beta }}).dtype.element_ty).to(tl.float32)
 {% endif %}
         beta = tl.where(live, beta, 0.0)
         decay_projection = tl.load({{ call.decay }} + token * {{ call.decay_strides[0] }} + head * {{ call.decay_strides[1] }}, live, 0).to(tl.float32)
@@ -43,18 +49,22 @@ def {{ call.symbol }}({{ call.signature }}):
         g = tl.cumsum(log_decay, 0)
         end = tl.sum(log_decay, 0)
         attenuation = tl.exp(tl.where(causal, g[:, None] - g[None, :], 0.0))
-        gram = tl.dot(k, tl.trans(k), input_precision="tf32x3")
+        gram = tl.dot(k, tl.trans(k), input_precision="bf16x3")
         power = tl.where(lower, -beta[:, None] * attenuation * gram, 0.0)
-        # I + A + ... + A^63 = (I + A)(I + A^2)...(I + A^32).
-        # A is strictly lower triangular, so A^64 vanishes.
+        # I + A + ... + A^15 = (I + A)(I + A^2)...(I + A^8).
+        # A is strictly lower triangular, so A^16 vanishes.
         inverse = identity + power
-        for step in range(1, 6):
-            power = tl.dot(power, power, input_precision="tf32x3")
-            inverse += tl.dot(inverse, power, input_precision="tf32x3")
-        w = tl.dot(inverse, (beta * tl.exp(g))[:, None] * k, input_precision="tf32x3")
-        qk = tl.dot(q, tl.trans(k), input_precision="tf32x3")
+        for step in range(1, 4):
+            power = tl.dot(power, power, input_precision="bf16x3")
+            inverse += tl.dot(inverse, power, input_precision="bf16x3")
+        qk = tl.dot(q, tl.trans(k), input_precision="bf16x3")
         score = tl.where(causal, qk * attenuation, 0.0)
-        state_key = tl.trans(tl.exp(tl.minimum(end - g, 0.0))[:, None] * k)
+        tl.store(saved_q, q)
+        tl.store(saved_k, k)
+        tl.debug_barrier()
+        prefix_decay = tl.exp(g)
+        suffix_decay = tl.exp(tl.minimum(end - g, 0.0))
+        chunk_decay = tl.exp(end)
         core_destination = {{ call.core }} + token[:, None] * {{ call.core_strides[0] }}
         # Keep the MMA state tiles within the SM120 shared-memory budget.
         # Preserve FP32 core values across stripes until the complete-head RMSNorm.
@@ -64,14 +74,16 @@ def {{ call.symbol }}({{ call.signature }}):
             v = tl.load(qkv_row + (4096 + value_offset) * {{ call.qkv_strides[1] }}, live[:, None], 0).to(tl.float32)
             state_offset = feature[:, None] + value_feature[None, :] * {{ call.state_strides[-2] }}
             old_state = tl.load(state_base + state_offset)
-            u = tl.dot(inverse, beta[:, None] * v, input_precision="tf32x3")
-            update = u - tl.dot(w, old_state, input_precision="tf32x3")
-            core_values = tl.dot(score, update, input_precision="tf32x3")
-            core_values += tl.exp(g)[:, None] * tl.dot(q, old_state, input_precision="tf32x3")
-            new_state = tl.dot(state_key, update, old_state * tl.exp(end), input_precision="tf32x3")
+            recalled = tl.dot(tl.load(saved_k, volatile=True), old_state, input_precision="bf16x3")
+            rhs = beta[:, None] * (v - prefix_decay[:, None] * recalled)
+            update = tl.dot(inverse, rhs, input_precision="bf16x3")
+            core_values = tl.dot(score, update, input_precision="bf16x3")
+            core_values += prefix_decay[:, None] * tl.dot(tl.load(saved_q, volatile=True), old_state, input_precision="bf16x3")
+            new_state = tl.dot(tl.trans(tl.load(saved_k, volatile=True)), suffix_decay[:, None] * update, old_state * chunk_decay,
+                               input_precision="bf16x3")
             tl.store(state_base + state_offset, new_state)
 {% if call.round_core %}
-            core_values = core_values.to(tl.bfloat16).to(tl.float32)
+            core_values = core_values.to(({{ call.result }}).dtype.element_ty).to(tl.float32)
 {% endif %}
             tl.store(core_destination + value_offset * {{ call.core_strides[1] }}, core_values, live[:, None])
         tl.debug_barrier()
@@ -81,6 +93,7 @@ def {{ call.symbol }}({{ call.signature }}):
         rms = tl.rsqrt(tl.sum(core_values_full * core_values_full, 1) / 128.0 + {{ call.epsilon }})
         gate_z = tl.load({{ call.z }} + token[:, None] * {{ call.z_strides[0] }}
                          + (head * 128 + feature[None, :]) * {{ call.z_strides[1] }}, live[:, None], 0).to(tl.float32)
+        scale = tl.load({{ call.norm }} + feature * {{ call.norm_strides[-1] }}, volatile=True).to(tl.float32)
         gated_values = core_values_full * rms[:, None] * scale[None, :] * tl.sigmoid(gate_z)
         tl.store(result_address, gated_values, live[:, None])
 

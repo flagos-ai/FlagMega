@@ -43,7 +43,7 @@ def make_inputs(t, layout, layer, rng, device, *, mixed):
     return {"ids": ids.to(device=device, dtype=torch.int32), "scores": scores.to(device), "hidden": hidden.to(device)}
 
 
-def grouped_runner(case, roots, layout, layer, device, scratch=None):
+def grouped_runner(case, roots, layout, layer, device, scratch=None, *, output=None):
     t, top_k = case["ids"].shape
     sizes = grouped_workspace_shapes(t, top_k, layout.num_experts, layout.hidden_dim, layout.intermediate_dim)
     if scratch is None:
@@ -54,29 +54,43 @@ def grouped_runner(case, roots, layout, layer, device, scratch=None):
     else:
         for key, (_, shape) in sizes.items():
             assert scratch[key].shape == shape
-    output = torch.empty_like(case["hidden"])
+    if output is None:
+        output = torch.empty_like(case["hidden"])
     buffers = case | roots | scratch | {"active": t, "result": output}
     launches = [
-        (getattr(kernels, entry)[grid], tuple(buffers.get(arg, arg) for arg in args), constants)
+        (entry, getattr(kernels, entry)[grid], tuple(buffers.get(arg, arg) for arg in args), constants)
         for grid, entry, args, constants, _ in grouped_phases(
             t, top_k, layout.num_experts, layout.hidden_dim, layout.intermediate_dim, layer,
         )
     ]
 
     def run():
-        for kernel, args, constants in launches:
-            kernel(*args, **constants, num_warps=4, enable_fp_fusion=False)
+        for entry, kernel, args, constants in launches:
+            try:
+                kernel(*args, **constants, num_warps=4, enable_fp_fusion=False)
+            except RuntimeError as error:
+                raise RuntimeError(f"Grouped NVFP4 phase {entry} ({constants}) failed") from error
         return output
 
     return run, scratch
 
 
-def decode_runner(case, roots, layout, layer, device):
+def decode_workspace(layout, device):
     hidden, intermediate, top_k = layout.hidden_dim, layout.intermediate_dim, layout.top_k
-    stage = torch.empty(top_k * layout.slot_bytes, dtype=torch.uint8, device=device)
-    activation = torch.empty((2, top_k, intermediate), dtype=torch.float32, device=device)
-    parts = torch.empty((top_k, hidden), dtype=torch.float32, device=device)
-    output = torch.empty_like(case["hidden"])
+    return (
+        torch.empty(top_k * layout.slot_bytes, dtype=torch.uint8, device=device),
+        torch.empty((2, top_k, intermediate), dtype=torch.float32, device=device),
+        torch.empty((top_k, hidden), dtype=torch.float32, device=device),
+    )
+
+
+def decode_runner(case, roots, layout, layer, device, *, scratch=None, output=None):
+    hidden, intermediate, top_k = layout.hidden_dim, layout.intermediate_dim, layout.top_k
+    if scratch is None:
+        scratch = decode_workspace(layout, device)
+    stage, activation, parts = scratch
+    if output is None:
+        output = torch.empty_like(case["hidden"])
     resident, cold, desc, offsets = (roots[key] for key in (
         "resident_base", "cold_mapped_base", "layer_desc", "expert_offsets",
     ))
@@ -104,23 +118,24 @@ def decode_runner(case, roots, layout, layer, device):
 
 def parity_report(args, roots, layout, rng):
     reports = []
-    for t in PARITY_TOKENS:
-        case = make_inputs(t, layout, 0, rng, args.device, mixed=True)
-        candidate, _ = grouped_runner(case, roots, layout, 0, args.device)
-        baseline = decode_runner(case, roots, layout, 0, args.device)
-        reference, result = baseline(), candidate()
-        finite = bool(torch.isfinite(reference).all() & torch.isfinite(result).all())
-        equal = torch.isclose(reference, result, rtol=0, atol=0)
-        error = (reference - result).abs()
-        entry = {
-            "tokens": t, "finite": finite, "exact": finite and bool(equal.all()),
-            "mismatches": int((~equal).sum()),
-            "max_abs_error": float(error.max()) if finite else None,
-            "rmse": float(error.square().mean().sqrt()) if finite else None,
-            "pass": finite and bool(torch.isclose(result, reference, rtol=args.rtol, atol=args.atol).all()),
-        }
-        print(json.dumps(entry), flush=True)
-        reports.append(entry)
+    for mixed in (False, True):
+        for t in PARITY_TOKENS:
+            case = make_inputs(t, layout, 0, rng, args.device, mixed=mixed)
+            candidate, _ = grouped_runner(case, roots, layout, 0, args.device)
+            baseline = decode_runner(case, roots, layout, 0, args.device)
+            reference, result = baseline(), candidate()
+            finite = bool(torch.isfinite(reference).all() & torch.isfinite(result).all())
+            equal = torch.isclose(reference, result, rtol=0, atol=0)
+            error = (reference - result).abs()
+            entry = {
+                "tokens": t, "residency": "mixed" if mixed else "resident", "finite": finite, "exact": finite and bool(equal.all()),
+                "mismatches": int((~equal).sum()),
+                "max_abs_error": float(error.max()) if finite else None,
+                "rmse": float(error.square().mean().sqrt()) if finite else None,
+                "pass": finite and bool(torch.isclose(result, reference, rtol=args.rtol, atol=args.atol).all()),
+            }
+            print(json.dumps(entry), flush=True)
+            reports.append(entry)
     return reports
 
 
@@ -129,11 +144,14 @@ def measure(args, roots, layout, rng):
     for t in TIMING_TOKENS:
         scratch = None
         grouped, decode = [], []
+        decode_scratch = decode_workspace(layout, args.device)
+        output = torch.empty((t, layout.hidden_dim), dtype=torch.float32, device=args.device)
         for layer in range(layout.num_layers):
             case = make_inputs(t, layout, layer, rng, args.device, mixed=False)
-            runner, scratch = grouped_runner(case, roots, layout, layer, args.device, scratch)
+            runner, scratch = grouped_runner(case, roots, layout, layer, args.device, scratch, output=output)
             grouped.append(runner)
-            decode.append(decode_runner(case, roots, layout, layer, args.device))
+            decode.append(decode_runner(case, roots, layout, layer, args.device,
+                                        scratch=decode_scratch, output=output))
         for label, launches in (("grouped", grouped), ("decode_token_scan", decode)):
             for launch in launches:
                 launch()
@@ -204,8 +222,8 @@ def main():
         report["parity"] = parity_report(args, roots, layout, rng)
         if all(case["pass"] for case in report["parity"]):
             report["runs"] = measure(args, roots, layout, rng)
-    finally:
         torch.cuda.synchronize(args.device)
+    finally:
         if mapping is not None:
             mapping.close()
     if args.runs_json:

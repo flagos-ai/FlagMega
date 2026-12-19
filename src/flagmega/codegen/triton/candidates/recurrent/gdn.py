@@ -33,10 +33,12 @@ class GdnCandidateProvider:
         state_type = context.module.node_map[node.inputs[1 if family == "gdn_convolution" else 0]].type
         ragged = is_ragged_gdn_type(state_type)
         singleton = is_singleton_ragged_gdn(state_type, tensor_of(node.type.fields[0]).shape[0])
-        if (effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()
-                and (prefill := context.implementations(family, node=node, mode="prefill"))
-                and (work := prefill[0].prefill_task_work(node, context.module))):
-            return propose_ragged(node, context, family, work[0], tile=work[1], implementations=prefill)
+        if effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic():
+            prefill = context.implementations(family, node=node, mode="prefill")
+            prefill = tuple(impl for impl in prefill
+                            if impl.variant != "sm120_token_scan" or _supports_fp32_scan(node, context.module))
+            if prefill and (work := prefill[0].prefill_task_work(node, context.module)):
+                return propose_ragged(node, context, family, work[0], tile=work[1], implementations=prefill)
         if ragged and (not singleton or len(node.inputs) in (4, 10)
                        or context.module.metadata.get("pinned_readonly")):
             config = gdn_state_config_from_type(state_type)
@@ -83,6 +85,12 @@ class GdnCandidateProvider:
             if any(candidate.id == SM90_PHASED_V5.id for candidate in candidates):
                 default = SM90_PHASED_V5.id
         return _proposal(candidates, default)
+
+
+def _supports_fp32_scan(node, module):
+    if len(node.inputs) != 9 or node.attrs.get("round_core") or node.attrs.get("round_normalized_qk"):
+        return False
+    return all(tensor_of(module.node_map[value].type).dtype == DType.FLOAT32 for value in node.inputs[1:])
 
 
 def gdn_prefill_work(node, module):

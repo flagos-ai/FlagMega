@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Decode native Q6_K tiles directly into BF16 Tensor Core operands."""
+"""Unpack native Q6_K and multiply with BF16 Tensor Core operands."""
 
 import triton
 import triton.language as tl
@@ -37,6 +37,26 @@ def _q6_k_decode_tile(weight, row, active, block, K: tl.constexpr, N: tl.constex
 
 
 @triton.jit
+def q6_k_unpack(value, weight, dense_value, dense_weight, tokens,
+                N: tl.constexpr, K: tl.constexpr, PAIRED: tl.constexpr):
+    task = tl.program_id(0)
+    weight_rows: tl.constexpr = N * (2 if PAIRED else 1)
+    weight_tasks: tl.constexpr = triton.cdiv(weight_rows, 8) * (K // 256)
+    if task < weight_tasks:
+        block = task % (K // 256)
+        row = task // (K // 256) * 8 + tl.arange(0, 8)
+        # Publish paired gate/up columns next to each other for the epilogue.
+        source = row // 2 + (row % 2) * N if PAIRED else row
+        w = _q6_k_decode_tile(weight, source, row < weight_rows, block, K, 8, 256)
+        k = block * 256 + tl.arange(0, 256)
+        tl.store(dense_weight + row[:, None] * K + k[None, :], w, row[:, None] < weight_rows)
+    else:
+        i = (task - weight_tasks) * 1024 + tl.arange(0, 1024)
+        x = tl.load(value + i, i < tokens * K, 0)
+        tl.store(dense_value + i, x.to(tl.bfloat16), i < tokens * K)
+
+
+@triton.jit
 def q6_k_mma(
     value, weight, output, tokens, task,
     N: tl.constexpr, K: tl.constexpr, PAIRED: tl.constexpr,
@@ -55,20 +75,14 @@ def q6_k_mma(
     tile_n = in_group // group_m
     m = tile_m * BLOCK_M + tl.arange(0, BLOCK_M)
     column = tl.arange(0, BLOCK_N)
-    if PAIRED:
-        # Native gate/up weights are split halves. Interleave only the MMA
-        # columns so each CTA can apply SwiGLU to its FP32 accumulators.
-        n = tile_n * outputs_per_tile + column // 2
-        row = n + (column % 2) * N
-    else:
-        n = tile_n * outputs_per_tile + column
-        row = n
+    n = tile_n * outputs_per_tile + column // (2 if PAIRED else 1)
+    row = tile_n * BLOCK_N + column
     acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
     for block in tl.range(K // BLOCK_K, num_stages=STAGES):
         k = block * BLOCK_K + tl.arange(0, BLOCK_K)
         x = tl.load(value + m[:, None] * K + k[None, :], m[:, None] < tokens, 0)
-        w = _q6_k_decode_tile(weight, row, n < N, block, K, BLOCK_N, BLOCK_K)
-        acc = tl.dot(x.to(tl.bfloat16), w.trans(), acc)
+        w = tl.load(weight + row[None, :] * K + k[:, None], n[None, :] < N, 0)
+        acc = tl.dot(x, w, acc)
     if PAIRED:
         gate, up = tl.split(acc.reshape(BLOCK_M, outputs_per_tile, 2))
         acc = (gate * tl.sigmoid(gate)) * up

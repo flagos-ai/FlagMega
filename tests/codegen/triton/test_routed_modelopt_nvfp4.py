@@ -262,3 +262,20 @@ def test_consecutive_fp32_route_reduction_in_gated_inject():
         streams, activation, weights, shared, parts, injection, actual, *geometry, route_scores=scores, ROUTES=8,
     )
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.nvidia
+@pytest.mark.parametrize("tokens", (2, 65))
+def test_grouped_route_count_excludes_padding(tokens):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):
+        pytest.skip("Requires an SM120 CUDA device")
+    from flagmega.abi.programs.routed_experts import GROUPED_ROUTE_BLOCK
+    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.prefill_nvfp4_moe import count_routes
+
+    top_k, experts = 8, 256
+    ids = torch.arange(tokens * top_k, device="cuda", dtype=torch.int32) % experts
+    blocks = tr.cdiv(ids.numel(), GROUPED_ROUTE_BLOCK)
+    counts = torch.empty((experts, blocks), device="cuda", dtype=torch.int32)
+    count_routes[(blocks,)](ids, counts, tokens, top_k, experts, experts, GROUPED_ROUTE_BLOCK, blocks)
+    assert torch.equal(counts.sum(1), torch.bincount(ids, minlength=experts))

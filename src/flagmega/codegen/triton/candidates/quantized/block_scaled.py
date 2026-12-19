@@ -188,7 +188,12 @@ def _batched_q6_k_candidate(node, context):
     columns = impl.parameters["tile_n"] // (2 if paired else 1)
     tasks = ceil_div(value.shape[0], impl.parameters["tile_m"]) * (-(-n // columns))
     recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
-    return context.configure_implementation(impl, semantic_parameters={"task_mapping": recipe.to_data()})
+    k = value.shape[1].fixed_value
+    weight_rows = n * (2 if paired else 1)
+    unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(value.shape[0].maximum * k) // 1024)
+    return context.configure_implementation(
+        impl, semantic_parameters={"task_mapping": recipe.to_data(), "unpack_tasks": unpack_tasks},
+    )
 
 
 class GatedBlockFp8CandidateProvider:

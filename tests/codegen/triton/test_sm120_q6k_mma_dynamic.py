@@ -106,7 +106,8 @@ def test_dynamic_sm120_q6k_mma_parity(tmp_path, paired, dtype):
             assert torch.isfinite(actual).all()
             assert torch.nn.functional.cosine_similarity(actual.flatten(), expected.flatten(), dim=0) >= 0.9999
             assert torch.linalg.vector_norm(actual - expected) / torch.linalg.vector_norm(expected) < 0.008
-            assert runtime.resource_report["spill_bytes"] == 0
+            assert len(runtime.resource_report) == 2
+            assert all(phase["spill_bytes"] == 0 for phase in runtime.resource_report)
         paths = tuple(tmp_path / f"{name}.pt" for name in ("value", "weight", "scale"))
         for tensor, path in zip((value, packed, scale), paths, strict=True):
             torch.save(tensor, path)

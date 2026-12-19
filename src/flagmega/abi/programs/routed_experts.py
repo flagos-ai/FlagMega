@@ -25,6 +25,7 @@ NVFP4_TILE_ROWS = {
 NVFP4_COPY_TILE_BYTES = 16384
 GROUPED_FAMILY = "routed_experts_nvfp4_grouped"
 GROUPED_ROUTE_BLOCK = 512
+GROUPED_FP4_PLANES = 3
 
 
 def grouped_workspace_shapes(tokens, top_k, experts, hidden, intermediate):
@@ -36,13 +37,13 @@ def grouped_workspace_shapes(tokens, top_k, experts, hidden, intermediate):
         "block_offsets": ("int32", (experts, blocks)),
         "sorted_tokens": ("int32", (routes,)),
         "sorted_routes": ("int32", (routes,)),
-        "hidden_codes": ("uint8", (tokens, hidden // 2)),
-        "hidden_scales": ("uint8", (tokens, hidden // 16)),
-        "hidden_globals": ("float32", (tokens,)),
+        "hidden_codes": ("uint8", (tokens, GROUPED_FP4_PLANES, hidden // 2)),
+        "hidden_scales": ("uint8", (tokens, GROUPED_FP4_PLANES, hidden // 16)),
+        "hidden_globals": ("float32", (tokens, GROUPED_FP4_PLANES)),
         "activated": ("float32", (routes, intermediate)),
-        "route_codes": ("uint8", (routes, intermediate // 2)),
-        "route_scales": ("uint8", (routes, intermediate // 16)),
-        "route_globals": ("float32", (routes,)),
+        "route_codes": ("uint8", (routes, GROUPED_FP4_PLANES, intermediate // 2)),
+        "route_scales": ("uint8", (routes, GROUPED_FP4_PLANES, intermediate // 16)),
+        "route_globals": ("float32", (routes, GROUPED_FP4_PLANES)),
         "parts": ("float32", (routes, hidden)),
     }
 

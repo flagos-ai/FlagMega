@@ -224,7 +224,9 @@ def check_parity(runtime, module, family, tokens, device, decode=None):
     expected = reference(family, inputs)
     rounded = reference(family, inputs, round_mma=True) if family.startswith(("hc8", "router")) else expected
     outputs = tuple(torch.empty_like(value) for value in expected)
-    arguments = (*inputs.values(), *outputs)
+    # The single-tensor adapter takes the destination first. Multi-result
+    # suites use the physical ABI with parameters followed by results.
+    arguments = (*outputs, *inputs.values()) if len(outputs) == 1 else (*inputs.values(), *outputs)
     runtime.run_into(*arguments)
     errors = []
     for index, (output, ref, mma_ref) in enumerate(zip(outputs, expected, rounded, strict=True)):

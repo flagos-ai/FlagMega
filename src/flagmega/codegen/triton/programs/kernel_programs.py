@@ -1869,7 +1869,35 @@ def _expand_phased_programs(programs, streams, module, launches):
             for phase in _expand_prefill_cache_update(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
+    if any(call.get("q6_k_unpack_tasks") for program in programs for call in program["render_calls"]):
+        if streams is not None:
+            raise CodegenError("SM120 Q6_K operand unpacking requires ordered program launches.")
+        expanded = [
+            phase for program, launch in zip(programs, launches, strict=True)
+            for phase in _expand_q6_k_unpack(program, launch)
+        ]
+        programs, launches = (list(values) for values in zip(*expanded, strict=True))
     return programs, launches
+
+
+def _expand_q6_k_unpack(program, launch):
+    calls = program["render_calls"]
+    if not any(call.get("q6_k_unpack_tasks") for call in calls):
+        yield program, launch
+        return
+    if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
+            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
+            or "launch_recipe" not in launch):
+        raise CodegenError("SM120 Q6_K operand unpacking requires an isolated kernel.")
+    call, = calls
+    parent = program["symbol"]
+    geometry = {"symbol": f"{parent}_unpack", "grid": [call["q6_k_unpack_tasks"], 1, 1], "num_warps": 8}
+    unpack = {**launch, **geometry}
+    del unpack["launch_recipe"]
+    unpack.pop("task_owner_partition", None)
+    yield ({**program, **geometry, "phased_parent": parent,
+            "render_calls": [{**call, "q6_k_unpack": True}]}, unpack)
+    yield program, launch
 
 
 def _reuse_screened_candidates(programs, launches):

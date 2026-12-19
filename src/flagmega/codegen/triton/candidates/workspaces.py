@@ -81,6 +81,7 @@ def _requirements(node, candidate, module, mesh_hierarchy, topology):
 
     _reserve_wgmma_workspaces(family, variant, module, node, workspace)
 
+    _reserve_block_scaled_workspaces(family, variant, node, module, workspace)
     _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate)
 
     if family == "dense_matmul" and candidate.parameters.get("epilogue") == "cast_logits_argmax":
@@ -294,7 +295,13 @@ def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
         workspace("activation_scales", DType.FLOAT32, geometry.scale_shape)
 
 
-def _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate):
+def _reserve_block_scaled_workspaces(family, variant, node, module, workspace):
+    if family == "block_fp8" and variant == "sm120_mma":
+        activation = tensor_of(module.node_map[node.inputs[0]].type)
+        packed = tensor_of(module.node_map[node.inputs[1]].type)
+        workspace("dense_value", DType.BFLOAT16, (activation.shape[0].maximum, activation.shape[1]))
+        workspace("dense_weight", DType.BFLOAT16, (packed.shape[0], activation.shape[1]))
+
     if family == "block_fp8" and node.attrs.get("int8_plane_screen"):
         n = tensor_of(node.type).shape[-1].fixed_value
         tile = 8
@@ -309,6 +316,8 @@ def _reserve_recurrent_workspaces(family, node, module, workspace, variant, cand
             workspace("screen_final_candidates", DType.INT32, (n,))
             workspace("screen_final_count", DType.INT32, (1,))
 
+
+def _reserve_recurrent_workspaces(family, node, module, workspace, variant, candidate):
     if family == "gdn_fused_q8":
         from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import geometry_for_node, workspaces_for
 
@@ -326,7 +335,7 @@ def _reserve_recurrent_workspaces(family, node, module, workspace, variant, cand
 
         for name, (dtype, shape) in sm90_phased_scratch_for(**sm90_head_geometry(node.attrs)).items():
             workspace(name, dtype, shape, 128)
-    elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous"):
+    elif family == "gdn_recurrent" and variant not in ("whole_head_sm90_direct32", "contiguous", "sm120_token_scan"):
         from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120.gdn import RECURRENT
         if variant == RECURRENT:
             workspace("normalized_qkv", DType.FLOAT32, (10240,))

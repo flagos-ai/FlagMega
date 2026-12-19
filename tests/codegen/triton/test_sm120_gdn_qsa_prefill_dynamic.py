@@ -54,7 +54,7 @@ def test_dynamic_prefill_compiles(tmp_path, suite):
     assert all(not launch["requires_grid_wide_sync"] for launch in kernels)
     if suite == "gdn":
         assert "gdn_convolution/sm120_prefill" in source
-        assert "sm120_chunked_wy" in source and "tl.dot" in source
+        assert "sm120_token_scan" in source and "normalized_qk_v5" in source
         assert [tuple(launch["grid"]) for launch in kernels] == [(128, 1, 1), (32, 1, 1)]
     else:
         for family in ("rotary_embedding", "rms_norm_rope", "update_paged_attention_kv_cache", "qsa_indexer"):
@@ -86,6 +86,7 @@ def test_single_token_keeps_decode_path(tmp_path, suite):
     source = (artifact / "generated_kernels.py").read_text()
     assert "sm120_prefill" not in source
     assert "sm120_chunked_wy" not in source
+    assert "sm120_token_scan" not in source
     assert "sm120_paged_flash" not in source
 
 

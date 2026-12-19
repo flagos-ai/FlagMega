@@ -284,7 +284,7 @@ def _program_options(spec, request, selected, platform, allowed, *, structured=F
         extras.add("compile_options")
     prefill_stages = {
         params["num_stages"] for call in request["calls"] if (params := selected.get(call, {})).get("variant")
-        in ("sm120_chunked_wy", "sm120_paged_flash") and "num_stages" in params
+        in ("sm120_chunked_wy", "sm120_token_scan", "sm120_paged_flash") and "num_stages" in params
     }
     if prefill_stages:
         (stages,) = prefill_stages
@@ -367,6 +367,8 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             _verify_structured_launch(spec, matches[0], abi, selected, phase_count, message)
             if _is_prefill_cache_update(matches[0], selected, abi.target_platform):
                 _verify_prefill_cache_update(raw, index, matches[0], phase_count)
+            elif unpack_tasks := _q6_k_unpack_tasks(matches[0], selected, abi.target_platform):
+                _verify_ordered_prefill_phase(raw, index, matches[0], phase_count, "unpack", unpack_tasks, 8)
             else:
                 _verify_dynamic_grid(spec, matches[0])
         elif "dynamic_grid_expressions" in spec:
@@ -386,26 +388,36 @@ def _is_prefill_cache_update(request, selected, platform):
     )
 
 
+def _q6_k_unpack_tasks(request, selected, platform):
+    if platform != "nvidia" or len(request["calls"]) != 1:
+        return None
+    params = selected.get(request["calls"][0], {})
+    if (params.get("family"), params.get("variant")) == ("block_fp8", "sm120_mma"):
+        return params.get("unpack_tasks")
+    return None
+
+
 def _verify_prefill_cache_update(raw, index, request, phase_count):
-    # The selected cache updater publishes the old base and optional length
-    # advance before the row grid. Its metadata launch has no task recipe.
+    # Publish the old base and any length advance before writing cache rows.
+    _verify_ordered_prefill_phase(raw, index, request, phase_count, "metadata", 1, request["num_warps"])
+
+
+def _verify_ordered_prefill_phase(raw, index, request, phase_count, suffix, tasks, warps):
     spec = raw[index]
-    if spec.get("entry_symbol") == request["symbol"] + "_metadata":
-        phases = raw[index:index + 2]
-    else:
-        phases = raw[max(0, index - 1):index + 1]
+    prepare_symbol = f'{request["symbol"]}_{suffix}'
+    first = index if spec.get("entry_symbol") == prepare_symbol else max(0, index - 1)
+    phases = raw[first:first + 2]
     if phase_count != 2 or len(phases) != 2:
-        raise ArtifactError("SM120 prefill cache update requires two ordered launches.")
-    metadata, write = phases
-    if (_invocation_key(metadata) != _invocation_key(write)
-            or metadata.get("entry_symbol") != request["symbol"] + "_metadata"
-            or write.get("entry_symbol") != request["symbol"]):
-        raise ArtifactError("SM120 prefill cache metadata must immediately precede its typed cache write.")
-    if (tuple(metadata["grid"]) != (1, 1, 1) or metadata["num_warps"] != request["num_warps"]
-            or metadata["requires_grid_wide_sync"] or write["num_warps"] != request["num_warps"]
-            or "launch_recipe" in metadata or "dynamic_grid_expressions" in metadata):
-        raise ArtifactError("SM120 prefill cache metadata requires one ordered CTA before its row grid.")
-    _verify_dynamic_grid(write, request)
+        raise ArtifactError(f"SM120 prefill {suffix} requires two ordered launches.")
+    prepare, compute = phases
+    if (_invocation_key(prepare) != _invocation_key(compute)
+            or prepare.get("entry_symbol") != prepare_symbol
+            or compute.get("entry_symbol") != request["symbol"]
+            or tuple(prepare["grid"]) != (tasks, 1, 1) or prepare["num_warps"] != warps
+            or prepare["requires_grid_wide_sync"] or compute["num_warps"] != request["num_warps"]
+            or "launch_recipe" in prepare or "dynamic_grid_expressions" in prepare):
+        raise ArtifactError(f"SM120 prefill {suffix} launch differs from the typed compute schedule.")
+    _verify_dynamic_grid(compute, request)
 
 
 def _invocation_key(spec):

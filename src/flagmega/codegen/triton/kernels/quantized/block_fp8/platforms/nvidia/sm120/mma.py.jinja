@@ -3,10 +3,15 @@
 {% for call in render_calls if call.family == "block_fp8" and call.variant == "sm120_mma" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
+{% if call.q6_k_unpack | default(false) %}
+    q6_k_unpack({{ call.value }}, {{ call.weight }}, {{ call.dense_value }}, {{ call.dense_weight }},
+                {{ call.active_rows }}, {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }})
+{% else %}
     q6_k_mma(
-        {{ call.value }}, {{ call.weight }}, {{ call.result }}, {{ call.active_rows }}, tl.program_id(0),
+        {{ call.dense_value }}, {{ call.dense_weight }}, {{ call.result }}, {{ call.active_rows }}, tl.program_id(0),
         {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }},
         {{ call.parameters.tile_m }}, {{ call.parameters.tile_n }}, {{ call.parameters.tile_k }},
         {{ call.parameters.stages }}, {{ call.parameters.group_m }},
     )
+{% endif %}
 {% endfor %}

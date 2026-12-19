@@ -108,7 +108,7 @@ def validate_projection(runtime, n, k, paired, generator):
             "errors": errors, "inputs": (activation, packed, scale), "output": output,
         }
     resource = runtime.resource_report
-    if resource["spill_bytes"] != 0:
+    if any(phase["spill_bytes"] for phase in resource):
         raise RuntimeError(f"Resource gate failed: {resource}")
     return measurements, resource
 
@@ -202,7 +202,7 @@ def benchmark(directory, job_dir, runs, repeats):
     }
     print(json.dumps(report, indent=2), flush=True)
     if job_dir is not None:
-        (job_dir / "runs.json").write_text(json.dumps(report, indent=2) + "\n")
+        (job_dir / "runs_q6k.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 def main():

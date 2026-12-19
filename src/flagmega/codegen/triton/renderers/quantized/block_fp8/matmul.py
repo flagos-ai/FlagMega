@@ -153,9 +153,21 @@ def _batched_q6_k_call(raw):
     recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
     if recipe != TaskLaunchRecipe(tasks, 1, "ordinary") or emit_active_extent(value["abi"], 0) != active_rows:
         raise CodegenError("SM120 Q6_K MMA launch must cover all active projection rows.")
+    dense_value = _buffer(raw, "workspaces", "dense_value")
+    dense_weight = _buffer(raw, "workspaces", "dense_weight")
+    for scratch, shape in ((dense_value, (m.maximum, k)), (dense_weight, (weight_rows, k))):
+        if (scratch["abi"]["scalar_dtype"] != "bfloat16"
+                or _static_shape(scratch["abi"], "local_capacity_shape") != shape
+                or tuple(scratch["abi"]["scalar_storage_strides"]) != (k, 1)):
+            raise CodegenError("SM120 Q6_K MMA requires contiguous BF16 scratch.")
+    unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(m.maximum * k) // 1024)
+    if params["unpack_tasks"] != unpack_tasks:
+        raise CodegenError("SM120 Q6_K unpack launch must cover both operands.")
     return {
         "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
+        "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
         "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired,
+        "q6_k_unpack_tasks": unpack_tasks,
     }
 
 

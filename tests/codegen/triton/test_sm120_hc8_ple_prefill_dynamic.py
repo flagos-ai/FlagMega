@@ -73,7 +73,7 @@ def test_static_prefill_and_decode_dispatch(tmp_path, suite, family, tokens, imp
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("family", ("hc8", "residual", "router", "ple", "ple_dilated"))
+@pytest.mark.parametrize("family", ("hc8", "hc8_up", "residual", "router", "router_1", "ple", "ple_dilated"))
 def test_prefill_gpu_parity(tmp_path, suite, family, monkeypatch):
     torch = pytest.importorskip("torch")
     from flagmega.runtime import load
