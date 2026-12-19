@@ -13,7 +13,7 @@ def {{ call.symbol }}({{ call.signature }}):
     n = (group_task // group_rows) * {{ bn }} + tl.arange(0, {{ bn }})
     lanes_k = tl.arange(0, {{ bk }})
     acc = tl.zeros(({{ bm }}, {{ bn }}), tl.float32)
-    for block in tl.range(tl.cdiv({{ call.k }}, {{ bk }}), num_stages=2):
+    for block in tl.range(tl.cdiv({{ call.k }}, {{ bk }}), num_stages={{ 3 if bk == 128 else 2 }}):
         k = block * {{ bk }} + lanes_k
         a = tl.load({{ call.value }} + m[:, None] * {{ call.k }} + k[None, :],
                     (m[:, None] < {{ call.rows }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0.).to(tl.bfloat16)

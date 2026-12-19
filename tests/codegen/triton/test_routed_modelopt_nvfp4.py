@@ -281,13 +281,15 @@ def test_grouped_route_count_excludes_padding(tokens):
     assert torch.equal(counts.sum(1), torch.bincount(ids, minlength=experts))
 
 
-def test_grouped_gate_up_uses_smaller_k_tile_than_down():
+def test_grouped_qwen4_projections_use_256_wide_k_tiles():
     from flagmega.codegen.triton.renderers.moe.routed_grouped import grouped_phases
 
     phases = grouped_phases(tokens=2048, top_k=8, experts=256, hidden=2048, intermediate=512, layer=1)
     project = {constants["GATE_UP"]: constants for _, entry, _, constants, _ in phases
                if entry == "grouped_project"}
-    assert project[True]["BK"] == 128
+    assert project[True]["BK"] == 256
+    assert project[True]["STAGES"] == 1
+    assert project[True]["WARPS_M"] == 1
     assert project[False]["BK"] == 256
 
 
@@ -323,3 +325,37 @@ def test_grouped_scatter_preserves_route_order_in_partial_blocks():
     scatter_routes[(blocks,)](ids, block_offsets, sorted_tokens, sorted_routes, tokens, top_k, block, blocks)
     assert torch.equal(sorted_tokens * top_k + sorted_routes, ids.argsort(stable=True))
     assert torch.equal(offsets[1:], torch.bincount(ids, minlength=experts).cumsum(0))
+
+
+@pytest.mark.gpu
+@pytest.mark.nvidia
+@pytest.mark.parametrize("mode", (1, 2))
+def test_grouped_quantize_expert_row_tiles_preserve_codes(mode):
+    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.prefill_nvfp4_moe import (
+        quantize_expert_rows,
+        quantize_rows,
+    )
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):
+        pytest.skip("Requires an SM120 CUDA device")
+    width, planes = 512, 2
+    x = torch.randn((37, width), generator=torch.Generator(device="cuda").manual_seed(67), device="cuda")
+    x[0].zero_()
+    offsets = torch.tensor([0, 17, 17, 25, 37], device="cuda", dtype=torch.int32)
+    table = torch.tensor([[0, -1], [0, -1], [-1, 0], [-1, 0]], device="cuda", dtype=torch.int64)
+    stages = torch.tensor([-1, -1, 1, 0, 3, 2], device="cuda", dtype=torch.int32)
+    reference = (
+        torch.empty((37, planes, width // 2), dtype=torch.uint8, device="cuda"),
+        torch.empty((37, planes, width // 16), dtype=torch.uint8, device="cuda"),
+        torch.empty((37,), device="cuda"),
+    )
+    result = tuple(torch.full_like(tensor, 173) for tensor in reference)
+    quantize_rows[(37,)](x, *reference, width, planes, enable_fp_fusion=False)
+    quantize_expert_rows[(2, 4 if mode == 1 else 2)](
+        x, *result, offsets, table, 0, stages, width, planes, 4, mode, ROWS=4, enable_fp_fusion=False,
+    )
+    active = slice(0, 17) if mode == 1 else slice(17, 37)
+    inactive = slice(17, 37) if mode == 1 else slice(0, 17)
+    for actual, expected in zip(result, reference, strict=True):
+        torch.testing.assert_close(actual[active], expected[active], rtol=0, atol=0)
+        assert torch.all(actual[inactive] == 173)

@@ -107,7 +107,9 @@ def _multiply_affine(value, weight, m, n, tokens, N: tl.constexpr, K: tl.constex
     b, b_scale, b_center, b_sum = _affine_buffers(weight, N, K)
     groups: tl.constexpr = K // 64
     result = tl.zeros((BM, BN), tl.float32)
-    for group in tl.range(groups, num_stages=2):
+    # K=4096 runs faster with one pipeline stage on SM120.
+    stages: tl.constexpr = 3 if K == 2048 else 1
+    for group in tl.range(groups, num_stages=stages):
         k = group * 64 + tl.arange(0, 64)
         x = tl.load(a + m[:, None] * K + k[None, :], m[:, None] < tokens, 0)
         w = tl.load(b + n[:, None] * K + k[None, :], n[:, None] < N, 0)
@@ -140,10 +142,11 @@ def q6_k_mma(
     outputs_per_tile: tl.constexpr = BLOCK_N // (2 if PAIRED else 1)
     tiles_n: tl.constexpr = triton.cdiv(N, outputs_per_tile)
     tiles_m = tl.cdiv(tokens, BLOCK_M)
-    group = task // (GROUP_M * tiles_n)
-    first_m = group * GROUP_M
-    group_m = tl.minimum(tiles_m - first_m, GROUP_M)
-    in_group = task % (GROUP_M * tiles_n)
+    group_size: tl.constexpr = 8 if AFFINE and N == 12288 else GROUP_M
+    group = task // (group_size * tiles_n)
+    first_m = group * group_size
+    group_m = tl.minimum(tiles_m - first_m, group_size)
+    in_group = task % (group_size * tiles_n)
     tile_m = first_m + in_group % group_m
     tile_n = in_group // group_m
     m = tile_m * BLOCK_M + tl.arange(0, BLOCK_M)

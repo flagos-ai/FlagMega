@@ -1,17 +1,22 @@
 # flagmega-kernel: routed_experts_nvfp4_grouped/grouped_mma platform=nvidia architecture=sm120
 {% include "microkernels/quantized/platforms/nvidia/sm120/prefill_nvfp4_moe.py" %}
-{% macro project(call, small=false, mode=none) -%}
-grouped_project({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ {"BM": 16, "BK": 128, "WARPS_M": 1, "WARPS_N": 4}.get(name, value) if small else value }}{% endfor %}{% if mode is not none %},
+{% macro project(call, overrides=none, mode=none) -%}
+grouped_project({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ overrides.get(name, value) if overrides else value }}{% endfor %}{% if mode is not none %},
                 MODE={{ mode }}, ColdStaging=_fm_stage_weights, ColdStageSlots=_fm_stage_map, SLOT_BYTES=_fm_slot_bytes{% endif %})
 {%- endmacro %}
 {% macro run_project(call, mode=none) -%}
-{% if not call.constexprs.GATE_UP and call.constexprs.K == 512 and call.constexprs.N == 2048 -%}
+{% if call.constexprs.GATE_UP and call.constexprs.K == 2048 and call.constexprs.N == 512 -%}
 if {{ call.grouped_active_tokens }} <= 128:
-{{ project(call, true, mode) | indent(4, true) }}
+{{ project(call, {"BM": 16, "STAGES": 2}, mode) | indent(4, true) }}
 else:
-{{ project(call, false, mode) | indent(4, true) }}
+{{ project(call, none, mode) | indent(4, true) }}
+{% elif not call.constexprs.GATE_UP and call.constexprs.K == 512 and call.constexprs.N == 2048 -%}
+if {{ call.grouped_active_tokens }} <= 128:
+{{ project(call, {"BM": 16, "BK": 128, "WARPS_M": 1, "WARPS_N": 4}, mode) | indent(4, true) }}
+else:
+{{ project(call, none, mode) | indent(4, true) }}
 {% else -%}
-{{ project(call, false, mode) }}
+{{ project(call, none, mode) }}
 {% endif -%}
 {%- endmacro %}
 {% for call in render_calls if call.family == "routed_experts_nvfp4_grouped" %}
@@ -39,9 +44,19 @@ def {{ call.symbol }}_stage_{{ mode }}({{ call.signature }}, _fm_stage_map{% if 
     prefix_routes({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %},
                   Snapshot=_fm_stage_map, ExpertOffsets={{ call.grouped_expert_offsets }}, Layer={{ call.grouped_layer }})
 {% elif phase == 5 %}
-    quantize_expert_rows({{ call.pointers | join(", ") }}, {{ call.grouped_offsets }}, {{ call.grouped_expert_offsets }},
-                         {{ call.grouped_layer }}, _fm_stage_map, WIDTH={{ call.constexprs.WIDTH }},
-                         PLANES={{ call.constexprs.PLANES }}, EXPERTS={{ call.grouped_experts }}, MODE={{ mode }})
+{% set quantize_call -%}
+quantize_expert_rows({{ call.pointers | join(", ") }}, {{ call.grouped_offsets }}, {{ call.grouped_expert_offsets }},
+                     {{ call.grouped_layer }}, _fm_stage_map, WIDTH={{ call.constexprs.WIDTH }},
+                     PLANES={{ call.constexprs.PLANES }}, EXPERTS={{ call.grouped_experts }}, MODE={{ mode }}
+{%- endset %}
+{% if call.constexprs.WIDTH == 512 %}
+    if {{ call.grouped_active_tokens }} > 128:
+{{ (quantize_call ~ ", ROWS=2)") | indent(8, true) }}
+    else:
+{{ (quantize_call ~ ")") | indent(8, true) }}
+{% else %}
+{{ (quantize_call ~ ")") | indent(4, true) }}
+{% endif %}
 {% else %}
 {{ run_project(call, mode) | indent(4, true) }}
 {% endif %}

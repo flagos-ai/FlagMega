@@ -7,7 +7,7 @@ import os
 
 from flagmega.errors import RuntimeContractError
 
-STAGE_SLOTS = 16
+STAGE_SLOTS = 8
 QUANTIZE_STRIPES = 8
 
 
@@ -128,9 +128,13 @@ class ColdExpertPrefillStager:
             if chunk_id >= 2:
                 copy.wait_event(self.cold_consumed[bank])
             staging = self.staging[bank].data_ptr()
-            for slot, source in enumerate(sources):
-                self._check(self._copy_to_device(staging + slot * self.slot_bytes, self.host_base + source,
-                                                 self.slot_bytes, copy.cuda_stream))
+            first = 0
+            for end in range(1, len(sources) + 1):
+                if end < len(sources) and sources[end] == sources[end - 1] + self.slot_bytes:
+                    continue
+                self._check(self._copy_to_device(staging + first * self.slot_bytes, self.host_base + sources[first],
+                                                 (end - first) * self.slot_bytes, copy.cuda_stream))
+                first = end
             host_map = self.host_maps.data_ptr() + chunk_id * self._map_stride
             (ctypes.c_int32 * len(slots)).from_address(host_map)[:] = slots
             self._check(self._copy_to_device(

@@ -68,45 +68,49 @@ def scatter_routes(Ids, BlockOffsets, SortedTokens, SortedRoutes, T,
 @triton.jit
 def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.constexpr = 1):
     """Encode the activation and its residuals as additive NVFP4 planes."""
-    _quantize_row(X, Codes, Scales, Globals, tl.program_id(0), WIDTH, PLANES)
+    row = tl.program_id(0) + tl.arange(0, 1)
+    _quantize_rows(X, Codes, Scales, Globals, row, row + 1, WIDTH, PLANES, 1)
 
 
 @triton.jit
-def _quantize_row(X, Codes, Scales, Globals, row, WIDTH: tl.constexpr, PLANES: tl.constexpr):
+def _quantize_rows(X, Codes, Scales, Globals, row, end,
+                   WIDTH: tl.constexpr, PLANES: tl.constexpr, ROWS: tl.constexpr):
     col = tl.arange(0, WIDTH)
-    x = tl.load(X + row * WIDTH + col)
+    active = row < end
+    x = tl.load(X + row[:, None] * WIDTH + col[None, :], active[:, None], 0.0)
     # A shared row scale lets all planes accumulate into the same MMA tile.
-    global_scale = tl.maximum(tl.div_rn(tl.max(tl.abs(x), 0), 2688.0), 1e-12)
-    tl.store(Globals + row, global_scale)
+    global_scale = tl.maximum(tl.div_rn(tl.max(tl.abs(x), 1), 2688.0), 1e-12)
+    tl.store(Globals + row, global_scale, active)
     for plane in tl.static_range(PLANES):
-        maximum = tl.max(tl.reshape(tl.abs(x), (WIDTH // 16, 16)), 1)
-        scale = tl.div_rn(maximum, 6.0 * global_scale).to(tl.float8e4nv)
-        denom = scale.to(tl.float32) * global_scale
+        maximum = tl.max(tl.reshape(tl.abs(x), (ROWS, WIDTH // 16, 16)), 2)
+        scale = tl.div_rn(maximum, 6.0 * global_scale[:, None]).to(tl.float8e4nv)
+        denom = scale.to(tl.float32) * global_scale[:, None]
         inv = tl.where(denom > 0, tl.div_rn(1.0, denom), 0.0)
-        pairs = tl.reshape(tl.reshape(x, (WIDTH // 16, 16)) * inv[:, None], (WIDTH // 2, 2))
+        pairs = (x.reshape(ROWS, WIDTH // 16, 16) * inv[:, :, None]).reshape(ROWS, WIDTH // 2, 2)
         lo, hi = tl.split(pairs)
         packed = tl.inline_asm_elementwise(
             "{ .reg .b8 q; cvt.rn.satfinite.e2m1x2.f32 q, $2, $1; mov.b32 $0, {q,q,q,q}; }",
             "=r,f,f", [lo, hi], dtype=tl.uint32, is_pure=True, pack=1,
         ).to(tl.uint8)
         slot = row * PLANES + plane
-        tl.store(Codes + slot * (WIDTH // 2) + tl.arange(0, WIDTH // 2), packed)
-        tl.store(Scales + slot * (WIDTH // 16) + tl.arange(0, WIDTH // 16),
-                 scale.to(tl.uint8, bitcast=True))
+        tl.store(Codes + slot[:, None] * (WIDTH // 2) + tl.arange(0, WIDTH // 2)[None, :],
+                 packed, active[:, None])
+        tl.store(Scales + slot[:, None] * (WIDTH // 16) + tl.arange(0, WIDTH // 16)[None, :],
+                 scale.to(tl.uint8, bitcast=True), active[:, None])
         if plane + 1 < PLANES:
-            code = tl.interleave(packed & 15, packed >> 4)
+            code = tl.reshape(tl.join(packed & 15, packed >> 4), (ROWS, WIDTH // 16, 16))
             magnitude = code & 7
             decoded = tl.where(magnitude < 4, magnitude.to(tl.float32) * 0.5,
                                tl.where(magnitude < 7, magnitude.to(tl.float32) - 2.0, 6.0))
             decoded = tl.where((code & 8) != 0, -decoded, decoded)
-            residual = tl.reshape(decoded, (WIDTH // 16, 16)) * denom[:, None]
-            x -= residual.reshape(WIDTH)
+            residual = decoded * denom[:, :, None]
+            x -= residual.reshape(ROWS, WIDTH)
 
 
 @triton.jit
 def quantize_expert_rows(X, Codes, Scales, Globals, Offsets, ExpertOffsets, Layer, ColdStageSlots,
                          WIDTH: tl.constexpr, PLANES: tl.constexpr, EXPERTS: tl.constexpr,
-                         MODE: tl.constexpr):
+                         MODE: tl.constexpr, ROWS: tl.constexpr = 1):
     expert = tl.program_id(1)
     if MODE == 2:
         expert = tl.load(ColdStageSlots + EXPERTS + expert)
@@ -116,8 +120,8 @@ def quantize_expert_rows(X, Codes, Scales, Globals, Offsets, ExpertOffsets, Laye
     if enabled:
         start = tl.load(Offsets + expert)
         end = tl.load(Offsets + expert + 1)
-        for row in range(start + tl.program_id(0), end, tl.num_programs(0)):
-            _quantize_row(X, Codes, Scales, Globals, row, WIDTH, PLANES)
+        for begin in range(start + tl.program_id(0) * ROWS, end, tl.num_programs(0) * ROWS):
+            _quantize_rows(X, Codes, Scales, Globals, begin + tl.arange(0, ROWS), end, WIDTH, PLANES, ROWS)
 
 
 @triton.jit

@@ -64,7 +64,7 @@ def test_dynamic_prefill_artifact(tmp_path, capsys, suite, family, implementatio
         assert any(isinstance(node, ast.keyword) and node.arg == "bitcast"
                    and ast.literal_eval(node.value) is True for node in ast.walk(source))
         assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                   and node.func.attr == "zeros" and ast.literal_eval(node.args[0]) == (64, 128)
+                   and node.func.attr == "zeros" and ast.literal_eval(node.args[0]) == (32, 128)
                    for node in ast.walk(source))
         assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                    and node.func.attr == "zeros" and ast.literal_eval(node.args[0]) == (32, 64)
