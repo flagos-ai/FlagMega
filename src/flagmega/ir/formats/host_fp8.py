@@ -49,6 +49,11 @@ def dequantize_q8_0_row(payload, dtype):
 
 def dequantize_q8_0_rows(payload, rows, dtype):
     """Decode complete, equally sized rows in their input order."""
+    return staging_row_bytes(q8_0_float_rows(payload, rows), dtype)
+
+
+def q8_0_float_rows(payload, rows):
     blocks = np.frombuffer(payload, dtype=_Q8_0_BLOCK).reshape(rows, -1)
-    values = blocks["codes"].astype(np.float32) * blocks["scale"].astype(np.float32)[..., None]
-    return staging_row_bytes(values, dtype)
+    values = blocks["codes"].astype(np.float32)
+    values *= blocks["scale"].astype(np.float32)[..., None]
+    return values

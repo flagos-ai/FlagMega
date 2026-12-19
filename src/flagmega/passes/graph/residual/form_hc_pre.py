@@ -7,7 +7,7 @@ from dataclasses import replace
 from math import prod
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir import DType, ExecutionMesh, NoneType, TensorType, TupleType, verify_module
+from flagmega.ir import DimVar, DType, ExecutionMesh, NoneType, TensorType, TupleType, verify_module
 from flagmega.ir.core.graph_walk import function_nodes
 from flagmega.ir.fusion.op_fusion import has_ops
 from flagmega.ir.ops.nn.residual.hc_pre import (
@@ -31,8 +31,14 @@ from flagmega.rules.neutral.helpers.utility import make_node
 
 
 def _shape(node):
-    if isinstance(node.type, TensorType) and all(dim.is_fixed for dim in node.type.shape):
-        return tuple(dim.fixed_value for dim in node.type.shape)
+    if not isinstance(node.type, TensorType):
+        return ()
+    shape = node.type.shape
+    if all(dim.is_fixed for dim in shape):
+        return tuple(dim.fixed_value for dim in shape)
+    if (isinstance(shape[0], DimVar) and shape[0].minimum is not None and shape[0].minimum >= 1
+            and all(dim.is_fixed for dim in shape[1:])):
+        return (shape[0], *(dim.fixed_value for dim in shape[1:]))
     return ()
 
 
@@ -40,7 +46,10 @@ def _f32(node):
     return isinstance(node.type, TensorType) and node.type.dtype == DType.FLOAT32
 
 
-def _constant(node):
+def _constant(node, nodes):
+    if (node.op == "tensors.broadcast_to" and any(isinstance(dim, DimVar) for dim in _shape(node))
+            and not has_ops(node.attrs)):
+        node = nodes[node.inputs[0]]
     if node.op in {"builtin.scalar_const", "builtin.splat_const"}:
         return node.attrs.get("value")
     return None
@@ -50,7 +59,7 @@ def _with_constant(node, nodes, op):
     if node.op == op:
         lhs, rhs = (nodes[value] for value in node.inputs)
         for source, coefficient in ((lhs, rhs), (rhs, lhs)):
-            value = _constant(coefficient)
+            value = _constant(coefficient, nodes)
             if type(value) in (float, int):
                 return source, value
     return None
@@ -95,21 +104,29 @@ def _normalization(flat, grouped, nodes):
             or norm.attrs.get("round_before_scale", False)
             or norm.attrs.get("compute_profile", "default") != "default"
             or any(key not in ("axis", "use_mean") for key in stats.attrs)
-            or _constant(scale) != 1.0 or _constant(bias) != 0.0):
+            or _constant(scale, nodes) != 1.0 or _constant(bias, nodes) != 0.0):
         return None
     tokens, count, width = _shape(view)
     streams = nodes[view.inputs[0]]
     if not _f32(streams) or _shape(streams) != (tokens, count * width) or _shape(flat) != _shape(streams):
         return None
+    affine_shape = _shape(view)
+    if isinstance(tokens, DimVar) and affine.op == "tensors.broadcast_to":
+        if _shape(affine) != affine_shape or has_ops(affine.attrs):
+            return None
+        affine = nodes[affine.inputs[0]]
+        affine_shape = (1, count, width)
     bias_pair = _with_constant(affine, nodes, "math.add")
     weight, bias = bias_pair if bias_pair else (affine, 0.0)
     if weight.op == "tensors.cast" and _f32(weight):
         weight = nodes[weight.inputs[0]]
-    if _shape(weight) != _shape(view):
+    if any(not isinstance(dim, int) for dim in affine_shape) or _shape(weight) != affine_shape:
         return None
     if weight.op == "tensors.reshape":
         weight = nodes[weight.inputs[0]]
-    if (not _shape(weight) or prod(_shape(weight)) != tokens * count * width
+    weight_shape = _shape(weight)
+    if (not weight_shape or any(not isinstance(dim, int) for dim in weight_shape)
+            or prod(weight_shape) != prod(affine_shape)
             or weight.type.dtype not in (DType.FLOAT32, DType.BFLOAT16)):
         return None
     return streams, weight, count, norm.attrs["epsilon"], bias
@@ -157,11 +174,15 @@ def _match_collapse(anchor, nodes):
         normalization = _normalization(flat, _without_f32_cast(norm, nodes), nodes)
         if normalization is None or _shape(flat) != _shape(up) or _shape(norm) != _shape(gate):
             continue
+        tokens, count, width = _shape(_without_f32_cast(norm, nodes))
+        if (_shape(anchor) != (tokens, width) or _shape(down)[0] != tokens or _shape(silu)[0] != tokens
+                or _shape(up) != (tokens, count * width)):
+            continue
         return flat, down, silu, up, up_rank, rank, down_scale, stream_scale, normalization
     return None
 
 
-def _injection_outputs(down, up_rank, rank, nodes, uses, returns):
+def _injection_outputs(down, up_rank, rank, inject_scale, nodes, uses, returns):
     """Check every consumer of each trailing slice before replacing its output."""
     outputs = []
     for tail in uses[down.id]:
@@ -170,7 +191,7 @@ def _injection_outputs(down, up_rank, rank, nodes, uses, returns):
         if tail.id in returns or not uses[tail.id]:
             return ()
         for scaled in uses[tail.id]:
-            if (_with_constant(scaled, nodes, "math.mul") != (tail, 0.25)
+            if (_with_constant(scaled, nodes, "math.mul") != (tail, inject_scale)
                     or scaled.id in returns or not uses[scaled.id]):
                 return ()
             for sigmoid in uses[scaled.id]:
@@ -253,8 +274,10 @@ def form_hc_pre(module, *, cofusion=False):
 def _match_hc_pre_anchors(
     module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
 ):
+    symbolic_only = module.metadata.get("shape_bucket", {}).get("bucket") == "prefill"
     for anchor in reversed(module.nodes):
-        if anchor.id in replacements:
+        if (anchor.id in replacements
+                or symbolic_only and not any(isinstance(dim, DimVar) for dim in _shape(anchor))):
             continue
         match = _match_collapse(anchor, nodes)
         if match is None:
@@ -278,14 +301,15 @@ def _match_hc_pre_anchors(
             replacements[flat.id] = (none, actual_flat)
 
         gate_id = fresh(silu.id + ".gate") if rank > up_rank else silu.id
+        inject_scale = down_scale if isinstance(_shape(down)[0], DimVar) else 0.25
         gate = make_node("nn.hc_pre_down_gate", gate_id, (down,), {
-            "up_rank": up_rank, "down_scale": down_scale,
+            "up_rank": up_rank, "down_scale": down_scale, "inject_in_scale": inject_scale,
         }, silu.metadata)
         insert_after[down.id].append(gate)
         replacements[silu.id] = ()
         if isinstance(gate.type, TupleType):
             insert_after[down.id].append(item(gate, 0, silu.id, silu.metadata))
-            for output in _injection_outputs(down, up_rank, rank, nodes, uses, returns):
+            for output in _injection_outputs(down, up_rank, rank, inject_scale, nodes, uses, returns):
                 insert_after[down.id].append(item(gate, 1, output.id, output.metadata))
                 replacements[output.id] = ()
         replacements[anchor.id] = (make_node("nn.hc_pre_collapse", anchor.id, (actual_flat, up), {

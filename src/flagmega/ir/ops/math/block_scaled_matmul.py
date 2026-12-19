@@ -191,7 +191,10 @@ def is_batched_hc8_projection(node, module):
         return False
     value, codes, scales = (tensor_of(module.node_map[name].type) for name in node.inputs)
     rows, hidden = value.shape
+    result_dtype = tensor_of(node.type).dtype
+    if isinstance(result_dtype, VectorType):
+        result_dtype = result_dtype.elem_type
     return (rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
             and hidden.is_fixed and codes.shape[0].is_fixed and codes.shape[0].fixed_value >= 16
-            and value.dtype == tensor_of(node.type).dtype == DType.FLOAT32
+            and value.dtype == result_dtype == DType.FLOAT32
             and codes.dtype == DType.UINT8 and scales.dtype == DType.FLOAT16)

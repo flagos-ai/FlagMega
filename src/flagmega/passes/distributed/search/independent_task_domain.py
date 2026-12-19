@@ -66,6 +66,9 @@ _PREFILL_TASK_OPS = frozenset({
     *_HC_PRE_FAMILIES, "nn.hyper_inject", "nn.fp32_router_logits",
     "nn.ple_short_conv", "nn.ple_grouped_gate", "nn.ple_gate",
 })
+_SYMBOLIC_ROW_TASK_OPS = frozenset({
+    "tensors.slice", "tensors.slice_to_shape", "tensors.concat", "tensors.broadcast_to", "nn.staged_routing",
+})
 _ONE_OWNER = ExecutionMesh.fixed((1,))
 _DYNAMIC = ExecutionMesh.dynamic()
 _HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse"})
@@ -612,6 +615,12 @@ def _prefill_task_domain(node, module):
     if node.op in _PREFILL_TASK_OPS:
         rows = logical_type(module.node_map[node.inputs[0]].type).shape[0]
         return rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
+    if node.op in _SYMBOLIC_ROW_TASK_OPS:
+        value = module.node_map[node.inputs[0]] if node.op == "nn.staged_routing" else node
+        shape = logical_type(value.type).shape
+        if not shape or shape[0].is_fixed or shape[0].minimum is None or shape[0].minimum < 2:
+            return False
+        return shape[0].maximum is not None and all(dim.is_fixed for dim in shape[1:])
     return is_batched_hc8_projection(node, module)
 
 

@@ -164,7 +164,7 @@ class PleGatedNorm(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         types = tuple(p.type_of(inputs) for p in (cls.gate, cls.value, cls.conv_scale))
-        (batch, groups), (value_batch, width), scale = map(_f32_shape, types)
+        (batch, groups), (value_batch, width), scale = (_f32_shape(value, bounded_batch=True) for value in types)
         if value_batch != batch or scale not in {(1, groups, width), (batch, groups, width)}:
             raise IRSchemaError("Grouped PLE norm gate, value and scale shapes are incompatible.")
         shape = (batch, groups * width)

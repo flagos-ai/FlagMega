@@ -110,7 +110,7 @@ def grouped_phases(tokens, top_k, experts, hidden, intermediate, layer):
          dict(WIDTH=intermediate, PLANES=GROUPED_FP4_PLANES), top_k),
         (((hidden + dot["BN"] - 1) // dot["BN"], experts, 1), "grouped_project",
          (*bank, "route_codes", "route_scales", "route_globals", "parts", layer),
-         dict(dot, GATE_UP=False, N=hidden, K=intermediate, BK=min(intermediate, 256)), None),
+         dict(dot, GATE_UP=False, BM=64, N=hidden, K=intermediate, BK=min(intermediate, 256)), None),
         (((hidden + 127) // 128, tokens, 1), "combine_routes", ("parts", "scores", "result"),
          dict(TOP_K=top_k, WIDTH=hidden, BLOCK=128), 0),
     )

@@ -342,12 +342,15 @@ register_stage(
 
 register_stage(Stage(
     "form-dense-routing", "decomposed", "dense_routing_formed",
-    lambda module, _target: form_dense_routing(module),
+    lambda module, target: form_dense_routing(module, prefill_router=getattr(target, "symbolic_prefill", False)),
 ))
 
 register_stage(Stage(
     "form-parallel-ple", "dense_routing_formed", "dense_routing_formed",
-    lambda module, _target: mark_parallel_ple_domains(form_parallel_ple(module)), target_extension=True,
+    lambda module, target: mark_parallel_ple_domains(
+        form_parallel_ple(module, prefill=getattr(target, "symbolic_prefill", False)),
+    ),
+    target_extension=True,
 ))
 
 def _fuse_routed_expert_banks(module: IRModule, target: Target) -> IRModule:

@@ -126,10 +126,16 @@ def _ple_grouped_gate_call(raw):
 
 def _ple_gated_norm_call(raw):
     inputs = ("gate", "value", "conv_scale")
-    batch, groups = _static_shape(_buffer(raw, "inputs", "gate")["abi"], "logical_shape")
-    _, width = _static_shape(_buffer(raw, "inputs", "value")["abi"], "logical_shape")
+    def shape_for(name):
+        abi = _buffer(raw, "inputs", name)["abi"]
+        if raw["variant"] == "prefill":
+            return dense_token_abi(abi, "float32")
+        return _static_shape(abi, "logical_shape")
+
+    batch, groups = shape_for("gate")
+    _, width = shape_for("value")
     call = _ple_group_call(raw, inputs, ("result_0", "result_1"), (batch, groups, width))
-    call["conv_scale_broadcast"] = _static_shape(_buffer(raw, "inputs", "conv_scale")["abi"], "logical_shape")[0] == 1
+    call["conv_scale_broadcast"] = shape_for("conv_scale")[0] == 1
     call["epsilon"] = repr(float(raw["semantic_attrs"]["epsilon"]))
     return call
 

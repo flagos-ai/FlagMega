@@ -67,11 +67,12 @@ class BlockFp8CandidateProvider:
             for implementation in implementations:
                 if implementation.variant == "hc8_mma":
                     rows, width = tensor_of(node.type).shape
+                    width = width.fixed_value * prod(node.attrs.get("output_lanes", ()))
                     params = implementation.parameters
-                    tasks = ceil_div(rows, params["tile_m"]) * ceil_div(width, params["tile_n"])
+                    tasks = ceil_div(rows, params["tile_m"]) * (-(-width // params["tile_n"]))
                     recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
                     k = tensor_of(context.module.node_map[node.inputs[0]].type).shape[-1].fixed_value
-                    unpack_tasks = -(-(width.fixed_value * k) // 1024) + -(-(rows.maximum * k) // 1024)
+                    unpack_tasks = -(-(width * k) // 1024) + -(-(rows.maximum * k) // 1024)
                     return _proposal((context.configure_implementation(
                         implementation, semantic_parameters={
                             "task_mapping": recipe.to_data(), "unpack_tasks": unpack_tasks,

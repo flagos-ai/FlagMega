@@ -70,6 +70,7 @@ def tensor_transform_call(raw):
 
     fixed_tile = raw["parameters"].get("fixed_tensor_tile")
     return {
+        **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
         **({"task_partition": fixed_tensor_partition(domain["capacity"], fixed_tile)} if fixed_tile else {}),
 
         "source":

@@ -21,7 +21,12 @@ from flagmega.artifacts.host_staging import (
 from flagmega.artifacts.manifest import resolve_artifact_path
 from flagmega.errors import ArtifactError, IRSchemaError, RuntimeContractError
 from flagmega.ir import logical_type
-from flagmega.ir.formats.host_fp8 import dequantize_fp8_rows, dequantize_q8_0_rows, dequantize_row
+from flagmega.ir.formats.host_fp8 import (
+    dequantize_fp8_rows,
+    dequantize_q8_0_rows,
+    dequantize_row,
+    q8_0_float_rows,
+)
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
 from flagmega.runtime.core.device_backend import (
     device_graph_cls,
@@ -151,23 +156,68 @@ class ArtifactHostLookupTable:
         start = 0
         for shard in self._shards:
             end = shard["row_end"]
-            selected = (start <= indices) & (indices < end)
-            local = indices[selected] - start
+            if len(self._shards) == 1:
+                selected, local = slice(None), indices
+            else:
+                selected = np.flatnonzero((start <= indices) & (indices < end))
+                local = indices[selected] - start
             if local.size:
                 with self._read(shard, 0, shard["nbytes"]) as view:
-                    packed = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)[local]
-                destination[selected] = self._decode_batch_shard(
-                    shard, packed, local, end - start, destination.shape[1],
-                )
+                    source = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)
+                    if self._q8_0:
+                        self._decode_q8_batch(source, local, destination, selected)
+                    else:
+                        destination[selected] = self._decode_batch_shard(
+                            shard, source[local], local, end - start, destination.shape[1],
+                        )
+                    del source
             start = end
+
+    def _decode_q8_batch(self, source, local, destination, selected):
+        import numpy as np
+
+        # Sample across tokens and heads before paying for a sort, since a
+        # high-cardinality prompt is cheaper to gather directly.
+        sample = local[::17]
+        if np.unique(sample).size * 3 >= sample.size * 2:
+            self._decode_q8_chunks(source, local, destination, selected)
+            return
+        unique, inverse = np.unique(local, return_inverse=True)
+        decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
+        self._decode_q8_chunks(source, unique, decoded, slice(None))
+        if isinstance(selected, slice):
+            np.take(decoded, inverse, axis=0, out=destination, mode="clip")
+        else:
+            destination[selected] = decoded[inverse]
+
+    def _decode_q8_chunks(self, source, local, destination, selected):
+        import numpy as np
+
+        torch = _torch()
+        dtype = self._descriptor["host_dtype"]
+        width = destination.shape[1]
+        # Small conversions use PyTorch's vector path without scheduling a
+        # separate parallel region for each shard.
+        rows_per_chunk = max(1, 32768 // width)
+        for start in range(0, len(local), rows_per_chunk):
+            end = start + rows_per_chunk
+            packed = source[local[start:end]]
+            values = q8_0_float_rows(packed, len(packed))
+            if dtype == "bfloat16":
+                rounded = torch.from_numpy(values).to(torch.bfloat16).view(torch.uint16).numpy()
+                # PyTorch and the host ABI use different BF16 NaN encodings.
+                np.copyto(rounded, 0x7fc0, where=np.isnan(values))
+                values = rounded.astype("<u2", copy=False)
+            else:
+                values = values.astype("<f4", copy=False)
+            rows = slice(start, end) if isinstance(selected, slice) else selected[start:end]
+            destination[rows] = values.view(np.uint8).reshape(len(packed), width)
 
     def _decode_batch_shard(self, shard, packed, local, size, output_width):
         import numpy as np
 
         dtype = self._descriptor["host_dtype"]
-        if self._q8_0:
-            decoded = dequantize_q8_0_rows(packed, local.size, dtype)
-        elif (scale := shard.get("weight_scale")) is not None:
+        if (scale := shard.get("weight_scale")) is not None:
             with self._read(scale, 0, scale["nbytes"]) as view:
                 weights = np.frombuffer(view, dtype="<f4", count=size if scale["per_row"] else 1)
                 scales = weights[local, None] if scale["per_row"] else weights.copy()

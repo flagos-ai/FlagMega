@@ -3,6 +3,7 @@
 """Compile and verify both Qwen4 buckets on a CPU-only host."""
 
 import json
+import re
 import struct
 import subprocess
 import sys
@@ -29,7 +30,7 @@ def hybrid_checkpoint(modelopt_checkpoint):  # noqa: F811
         hidden_size=512, num_attention_heads=16, head_dim=256, linear_num_key_heads=16,
         linear_num_value_heads=32, linear_key_head_dim=128, linear_value_head_dim=128,
         indexer_n_heads=4, indexer_head_dim=128, indexer_compress_ratio=4, indexer_budget=2048,
-        ple_layer_ids=[2], ple_embed_dim=64, shared_expert_intermediate_size=256,
+        ple_layer_ids=[2], ple_embed_dim=64, shared_expert_intermediate_size=512,
     )
     config_path.write_text(json.dumps(config))
 
@@ -120,10 +121,42 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
         ("dsa_paged_attention", "sm120_paged_flash"),
         ("block_fp8", "sm120_mma"),
         ("block_fp8", "hc8_mma"),
+        ("hc_pre_norm", "local"),
+        ("hc_pre_down_gate", "local"),
+        ("hc_pre_collapse", "local"),
+        ("hyper_inject", "local"),
         ("fp32_router_logits", "mma"),
         ("routed_experts_nvfp4_grouped", "grouped_mma"),
         ("ple_short_conv", "prefill"),
+        ("ple_grouped_gate", "prefill"),
+        ("ple_gated_norm", "prefill"),
     } <= templates
+    cli("verify", output / "buckets/prefill/ir/final.py", "--expect-stage", "bufferized_tir",
+        "--expect-dialect", "bufferized_tir")
+    tir = (output / "buckets/prefill/ir/final.script").read_text()
+    hc8_calls = dict(re.findall(
+        r"T\.Invoke\('(decode_(?:linear|qsa)_(?:attn|mlp)_hc_(?:down|up)(?:\.packed)?)', @(kernel_[^, ]+)", tir,
+    ))
+    assert len(hc8_calls) == 8
+    assert all(callee.startswith("kernel_block_fp8_hc8_mma_") for callee in hc8_calls.values())
+    assert "@kernel_dense_matmul_gemv_" not in tir
+    dynamic_calls = set(hc8_calls)
+    for op in ("hc_pre_norm", "hc_pre_down_gate", "hc_pre_collapse", "hyper_inject", "fp32_router_logits",
+               "staged_routing", "ple_short_conv", "ple_grouped_gate", "ple_gated_norm"):
+        calls = set(re.findall(rf"T\.Invoke\('([^']+)', @kernel_{op}_", tir))
+        assert calls, op
+        dynamic_calls.update(calls)
+    for call in ("n36", "n37"):
+        assert f"T.Invoke('{call}', @kernel_slice_local_" in tir
+        dynamic_calls.add(call)
+    grids = {}
+    for kernel in manifest["buckets"][1]["codegen"]["kernels"]:
+        if kernel.get("dynamic_grid_expressions"):
+            for call in kernel["calls"]:
+                grids[call] = kernel["grid"]
+    assert dynamic_calls <= grids.keys()
+    assert all(grids[call][0] > 1 for call in dynamic_calls)
+    assert not re.search(r'^T\.KernelDef\("kernel_block_fp8_simt_[^"]+"[^\n]*\[tokens,', tir, re.MULTILINE)
 
     script = (Path(__file__).resolve().parents[2] / "examples" / "04-qwen4-35b-a3b"
               / "nvidia-rtx5060ti-nvfp4" / "compile.py")

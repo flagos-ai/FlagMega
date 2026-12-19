@@ -29,6 +29,7 @@ from flagmega.passes import (
     FunctionalPass,
     PassManager,
 )
+from flagmega.passes.core.bucket_readonly import share_bucket_readonly
 from flagmega.passes.core.shape_bucket import (
     bind_shape_buckets,
     module_dimension_symbols,
@@ -242,13 +243,21 @@ class Compiler:
         anchor = max(specs, key=lambda spec: (
             not spec.is_static_point, sum(high for _, high in spec.ranges.values()), spec.index,
         ))
+        split_fusions = (
+            packed is not None and self.options.target == "nvidia-sm120"
+            and self.options.codegen_backend in (None, "triton")
+            and module.metadata.get("fp32_residual_fusions") is True
+            and any(spec.id == "prefill" and not spec.is_static_point for spec in specs)
+        )
+        if split_fusions:
+            return self._compile_prefill_fusion_buckets(module, packed, declaration, specs, anchor, on_boundary)
         compiled = {}
         locks = pinned = None
         for spec in (anchor, *(spec for spec in specs if spec != anchor)):
             selected = {**declaration, "bucket": spec.id}
             prefix = module if packed is None else packed
             refined = refine_shape_bucket(replace(prefix, metadata={**prefix.metadata, DECLARATION_KEY: selected}))
-            if packed is not None and spec.is_static_point:
+            if prefix is packed and spec.is_static_point:
                 refined = DataflowRewriter((fold_singleton_gather_rule(),)).rewrite(refined)
             work_dir = self.options.work_dir
             options = replace(self.options, work_dir=None if work_dir is None else work_dir / f"bucket-{spec.index}",
@@ -281,6 +290,32 @@ class Compiler:
         return MultiBucketCompileResult(
             tuple(compiled[spec.id] for spec in specs), declaration, anchor.id, locks, pinned, module,
         )
+
+    def _compile_prefill_fusion_buckets(self, module, packed, declaration, specs, anchor, on_boundary):
+        stages = []
+        for spec in specs:
+            selected = {**declaration, "bucket": spec.id}
+            prefix = packed if spec.is_static_point else module
+            refined = refine_shape_bucket(replace(prefix, metadata={**prefix.metadata, DECLARATION_KEY: selected}))
+            if spec.is_static_point:
+                refined = DataflowRewriter((fold_singleton_gather_rule(),)).rewrite(refined)
+            work_dir = self.options.work_dir
+            options = replace(self.options, work_dir=None if work_dir is None else work_dir / f"bucket-{spec.index}",
+                              shape_bucket_segment=None)
+            compiler = type(self)(options, host=self.host)
+            observe = on_boundary if spec == anchor else None
+            result = compiler._compile(refined, stop_after="memory_placed_tir", on_boundary=observe,
+                                       preserve_sharded_views=True)
+            stages.append((spec, compiler, observe, result))
+        shared = share_bucket_readonly(tuple(result.module for _, _, _, result in stages))
+        buckets = []
+        pinned = None
+        for (spec, compiler, observe, first), current in zip(stages, shared, strict=True):
+            result = compiler._compile(current, stop_after=None, on_boundary=observe, pinned_readonly_plan=pinned)
+            if pinned is None:
+                pinned = extract_pinned_readonly_plan(result.module)
+            buckets.append(CompiledBucket(spec, replace(result, reports=(*first.reports, *result.reports))))
+        return MultiBucketCompileResult(tuple(buckets), declaration, anchor.id, None, pinned, module)
 
     def _requested_buckets(self, module, specs, buckets):
         if buckets is None and self.options.shape_bucket_segment is not None:

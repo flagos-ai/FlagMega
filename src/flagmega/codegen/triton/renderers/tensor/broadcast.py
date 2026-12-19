@@ -56,6 +56,7 @@ def broadcast_to_call(raw):
         program = {"fusion_lines": (*pre, *post), "fusion_result": value}
     return {
         **program,
+        **({"tile_task": True} if "task_mapping" in raw["parameters"] else {}),
         "writer_active":
         _canonical_writer_active(result["abi"]),
         "source":

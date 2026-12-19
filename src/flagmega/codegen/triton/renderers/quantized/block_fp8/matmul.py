@@ -177,8 +177,13 @@ def _hc8_mma_call(raw):
     value, weight, scale = (_buffer(raw, "inputs", name) for name in ("value", "weight", "weight_scale"))
     result = _buffer(raw, "outputs", "result")
     rows, k = dense_token_abi(value["abi"], "float32")
-    result_rows, n = dense_token_abi(result["abi"], "float32")
-    if (rows == 1 or k % 32 or result_rows != rows
+    abi = result["abi"]
+    m_axis, packed_n = _logical_dimensions(abi)
+    n = _scalar_logical_axis_extent(abi, -1)
+    if (rows == 1 or k % 32 or m_axis != _logical_dimensions(value["abi"])[0]
+            or abi["scalar_dtype"] != "float32"
+            or _static_shape(abi, "local_capacity_shape") != (m_axis.maximum, packed_n.fixed_value)
+            or tuple(abi["scalar_storage_strides"]) != (n, abi["scalar_lane_count"])
             or dense_row_abi(weight["abi"], "uint8") != (n, k)
             or dense_row_abi(scale["abi"], "float16") != (n, k // 32)):
         raise CodegenError("HC8 MMA requires dense FP32 rows and block-32 INT8 weights.")

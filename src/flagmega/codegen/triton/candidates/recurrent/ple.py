@@ -20,6 +20,7 @@ SM120_PLE_PREFILL = tuple(
         ("ple_short_conv", {"channel_tile": 256, "compute_num_warps": 4}),
         ("ple_gate", {"elements_per_program": 128, "compute_num_warps": 4}),
         ("ple_grouped_gate", {"tile_d": 32, "compute_num_warps": 4}),
+        ("ple_gated_norm", {"tile_d": 32, "compute_num_warps": 4}),
     )
 )
 
