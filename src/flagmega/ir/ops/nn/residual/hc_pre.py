@@ -66,8 +66,8 @@ class HcPreNorm(OpDefinition):
 
         return cls.construct(streams, NoneValue.construct() if residual is None else residual, norm_weight, **kwargs)
 
-    streams = input_parameter(is_tensor() & has_rank(2))
-    residual = input_parameter((is_tensor() & has_rank(2)) | is_none())
+    streams = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
+    residual = input_parameter((is_tensor() & (has_rank(2) | has_rank(3))) | is_none())
     norm_weight = input_parameter(is_tensor())
     hc_count = attribute_parameter()
     epsilon = attribute_parameter()
@@ -87,15 +87,19 @@ class HcPreNorm(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        streams = _f32_matrix(cls.streams.type_of(inputs))
+        streams = tensor_of(cls.streams.type_of(inputs))
+        count = attrs["hc_count"]
+        tokens, *features = streams.shape
+        if (streams.dtype != DType.FLOAT32 or not all(axis.is_fixed for axis in features)
+                or (streams.rank == 3 and (features[0].fixed_value != count
+                                           or tokens.minimum is None or tokens.minimum < 2))):
+            raise IRSchemaError("HcPreNorm requires FP32 streams with fixed feature dimensions.")
         residual_type = cls.residual.type_of(inputs)
         residual = not isinstance(residual_type, NoneType)
         if residual and tensor_of(residual_type) != streams:
             raise IRSchemaError("HcPreNorm residual must match streams.")
         weight = tensor_of(cls.norm_weight.type_of(inputs))
-        tokens, extent = streams.shape
-        width = extent.fixed_value
-        count = attrs["hc_count"]
+        width = prod(axis.fixed_value for axis in features)
         sizes = {width}
         if tokens.is_fixed:
             sizes.add(tokens.fixed_value * width)
@@ -103,7 +107,7 @@ class HcPreNorm(OpDefinition):
                 or not all(d.is_fixed for d in weight.shape)
                 or prod(d.fixed_value for d in weight.shape) not in sizes):
             raise IRSchemaError("HcPreNorm weights must cover the packed stream width.")
-        output = tensor_type(attrs["output_dtype"], streams.shape)
+        output = tensor_type(attrs["output_dtype"], (tokens, width))
         return _broadcast_result(inputs, TupleType((streams, output)) if residual else output)
 
     @classmethod
@@ -114,8 +118,8 @@ class HcPreNorm(OpDefinition):
         groups = updated.reshape(updated.shape[0], attrs["hc_count"], -1)
         variance = np.sum(groups * groups, axis=-1, keepdims=True) / groups.shape[-1]
         normalized = groups * np.reciprocal(np.sqrt(variance + attrs["epsilon"]))
-        affine = _numpy_f32(weight, np).reshape(-1, updated.shape[-1]) + attrs["weight_bias"]
-        output = normalized.reshape(updated.shape) * affine
+        affine = _numpy_f32(weight, np).reshape(-1, groups.shape[1] * groups.shape[2]) + attrs["weight_bias"]
+        output = normalized.reshape(updated.shape[0], -1) * affine
         if attrs["output_dtype"] == "bfloat16":
             bits = output.view(np.uint32)
             output = ((bits + 0x7fff + ((bits >> 16) & 1)) >> 16).astype(np.uint16)

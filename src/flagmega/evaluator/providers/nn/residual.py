@@ -55,7 +55,8 @@ def evaluate_hc_pre_norm(cls, node, arguments, context):
     groups = updated.reshape(updated.shape[0], attrs["hc_count"], -1)
     variance = groups.square().sum(dim=-1, keepdim=True) / groups.shape[-1]
     normalized = groups * (variance + attrs["epsilon"]).rsqrt()
-    flat = normalized.reshape_as(updated) * (weight.float().reshape(-1, updated.shape[-1]) + attrs["weight_bias"])
+    normalized = normalized.flatten(1)
+    flat = normalized * (weight.float().reshape(-1, normalized.shape[-1]) + attrs["weight_bias"])
     output = flat.to(context.torch_dtype(attrs["output_dtype"]))
     return output if residual is None else (updated, output)
 

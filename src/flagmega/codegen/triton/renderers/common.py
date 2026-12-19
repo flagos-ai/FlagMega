@@ -1220,6 +1220,20 @@ def _tensor_type(abi):
     return tensor_type(dtype, _logical_dimensions(abi))
 
 
+def dense_token_abi(abi, dtype):
+    """Bind a bounded leading token axis and tightly packed scalar features."""
+    logical = _logical_dimensions(abi)
+    capacity = _static_shape(abi, "local_capacity_shape")
+    if (len(logical) < 2 or len(logical) != len(capacity)
+            or (logical[0].maximum, *(axis.value for axis in logical[1:])) != capacity
+            or abi["scalar_dtype"] != dtype or int(abi.get("scalar_lane_count", 1)) != 1
+            or tuple(abi["scalar_storage_strides"]) != tuple(prod(capacity[i + 1:]) for i in range(len(capacity)))
+            or tuple(abi["storage_coordinate_expressions"]) != tuple(f"local_coord_{i}" for i in range(len(capacity)))):
+        raise CodegenError("A complete dense scalar token buffer is required.")
+    rows = logical[0].fixed_value if logical[0].is_fixed else emit_active_extent(abi, 0)
+    return (rows, *capacity[1:])
+
+
 def dense_row_abi(abi, dtype):
     shape = _static_shape(abi, "logical_shape")
     if (len(shape) != 2 or _static_shape(abi, "local_capacity_shape") != shape

@@ -19,6 +19,10 @@ from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.formats.block_scaled import (
     block_scaled_mma_supports_precision,
 )
+from flagmega.ir.ops.math.block_scaled_matmul import is_batched_hc8_projection
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.dim_expr import ceil_div
 from flagmega.ir.types.distributed_inference import tensor_of
 
 
@@ -53,6 +57,18 @@ class BlockFp8CandidateProvider:
     })
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
+        if (is_batched_hc8_projection(node, context.module)
+                and effective_execution_mesh(context.module, node) == ExecutionMesh.dynamic()):
+            implementations = context.implementations("block_fp8", architecture="sm120")
+            for implementation in implementations:
+                if implementation.variant == "hc8_mma":
+                    rows, width = tensor_of(node.type).shape
+                    params = implementation.parameters
+                    tasks = ceil_div(rows, params["tile_m"]) * ceil_div(width, params["tile_n"])
+                    recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
+                    return _proposal((context.configure_implementation(
+                        implementation, semantic_parameters={"task_mapping": recipe.to_data()},
+                    ),))
         nvfp4 = node.attrs.get("weight_encoding") == "NVFP4"
         gguf = _is_gguf_block_scaled(node.attrs) and not nvfp4
         if not block_scaled_precision_supports_target(
@@ -96,7 +112,8 @@ class BlockFp8CandidateProvider:
                 else None,
             )
             for implementation in context.implementations("block_fp8")
-            if _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
+            if implementation.variant != "hc8_mma"
+            and _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
             and (not dynamic_rows or implementation.variant == "simt")
             and ("min_output_width" not in implementation.contract
                  or width is not None and width >= implementation.contract["min_output_width"])

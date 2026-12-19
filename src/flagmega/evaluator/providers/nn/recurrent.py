@@ -206,12 +206,22 @@ def evaluate_ple_short_conv(cls, node, arguments, context):
     torch = context.torch
     value, history, weight, *residuals = arguments
     window = torch.cat((history, value), dim=0)
-    tapped = window[::node.attrs["dilation"]].float().T
-    weighted = (tapped * weight[:, 0].float()).sum(dim=-1).to(value.dtype)
-    activated = torch.nn.functional.silu(weighted[None])
+    dilation = node.attrs["dilation"]
+    if value.shape[0] == 1 and weight.ndim == 3:
+        tapped = window[::dilation].float().T
+        weighted = (tapped * weight[:, 0].float()).sum(dim=-1)[None].to(value.dtype)
+    else:
+        tap_weights = weight if weight.ndim == 2 else weight[:, 0].T
+        taps = tap_weights.shape[0]
+        weighted = torch.zeros_like(value, dtype=torch.float32)
+        for tap, coeff in enumerate(tap_weights):
+            start = history.shape[0] - (taps - 1 - tap) * dilation
+            weighted = torch.addcmul(weighted, window[start:start + value.shape[0]].float(), coeff.float())
+        weighted = weighted.to(value.dtype)
+    activated = torch.nn.functional.silu(weighted)
     for residual in residuals:
         activated = residual + activated
-    return activated, window[1:].contiguous()
+    return activated, window[-history.shape[0]:].contiguous()
 
 
 def evaluate_ple_grouped_gate(cls, node, arguments, context):

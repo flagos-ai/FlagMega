@@ -712,7 +712,7 @@ _TASK_LAUNCH_PLANNERS = {
         _plan_weight_only_gemv,
     ),
     "fp32_router_logits": (
-        lambda self, request: self.family == "fp32_router_logits",
+        lambda self, request: self.family == "fp32_router_logits" and self.variant == "row_k256_v1",
         _plan_fp32_router_logits,
     ),
     "q6_k_prepare": (

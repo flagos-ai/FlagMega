@@ -15,6 +15,7 @@ from flagmega.ir.formats.block_formats import (
     q5_v4_geometry_supports_k,
 )
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
+from flagmega.ir.ops.math.block_scaled_matmul import is_batched_hc8_projection
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
 from flagmega.ir.schemas.decode_geometry import is_exact_single_token
 from flagmega.ir.schemas.execution_mesh import (
@@ -60,6 +61,10 @@ _HC_PRE_FAMILIES = {
     "nn.hc_pre_down_gate": "hc_pre_down_gate",
     "nn.hc_pre_collapse": "hc_pre_collapse",
 }
+_PREFILL_TASK_OPS = frozenset({
+    *_HC_PRE_FAMILIES, "nn.hyper_inject", "nn.fp32_router_logits",
+    "nn.ple_short_conv", "nn.ple_grouped_gate", "nn.ple_gate",
+})
 _ONE_OWNER = ExecutionMesh.fixed((1,))
 _DYNAMIC = ExecutionMesh.dynamic()
 _HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse"})
@@ -599,6 +604,16 @@ def _ragged_task_domain(node, module):
     return False
 
 
+def _prefill_task_domain(node, module):
+    if (node_execution_mesh(node) is not None
+            or node.metadata.get("kernel_program_kind") not in (None, "ordinary")):
+        return False
+    if node.op in _PREFILL_TASK_OPS:
+        rows = logical_type(module.node_map[node.inputs[0]].type).shape[0]
+        return rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
+    return is_batched_hc8_projection(node, module)
+
+
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return module
@@ -638,7 +653,11 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         and (_matrix_extents(module.node_map[node.inputs[0]].type,
                              known_rows=(1 if is_exact_single_token(module) else None)) or (None,))[0] == 1
     }
+    prefill_tasks = bool(catalog.find("block_fp8", batched_hc8=True))
+
     def standalone(node):
+        if prefill_tasks and _prefill_task_domain(node, module):
+            return _ordinary(node, dynamic=True)
         mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
         if (
             mesh is None
