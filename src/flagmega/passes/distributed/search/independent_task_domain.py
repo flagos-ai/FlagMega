@@ -663,13 +663,13 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         if prefill_tasks and _prefill_task_domain(node, module):
             return _ordinary(node, dynamic=True)
         impl = prefill.get(node.op)
-        if impl is not None and impl.prefill_task_work(node, module) is not None:
-            mesh = _DYNAMIC
-        elif (batched_q6_k and node.op == "math.block_scaled_matmul" and supports_batched_q6_k(
-                logical_type(module.node_map[node.inputs[0]].type), logical_type(node.type), node.attrs)):
-            mesh = _DYNAMIC
-        else:
-            mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
+        is_dynamic = (
+            (impl is not None and impl.prefill_task_work(node, module) is not None)
+            or (batched_q6_k and node.op == "math.block_scaled_matmul" and supports_batched_q6_k(
+                logical_type(module.node_map[node.inputs[0]].type), logical_type(node.type), node.attrs))
+            or _ragged_task_domain(node, module)
+        )
+        mesh = _DYNAMIC if is_dynamic else _STANDALONE_MESHES.get(node.op)
         if (
             mesh is None
             or node_execution_mesh(node) is not None
