@@ -12,7 +12,9 @@ Q6_K_CAST_BLOCK = 2048
 
 
 def q6_k_affine_projection(width, k, paired):
-    return not paired and (width, k) in {
+    if paired:
+        return (width, k) == (512, 2048)
+    return (width, k) in {
         (12352, 2048), (12288, 2048), (9856, 2048), (9216, 2048), (2048, 4096), (2048, 512),
     }
 

@@ -295,7 +295,7 @@ def _match_hc_pre_anchors(
         hyper_inject = (
             symbolic_only and streams.op == "nn.hyper_inject"
             and len(streams.inputs) == 3 and not streams.attrs.get("round_output_bf16")
-            and streams.id not in returns and streams.id not in updated_from
+            and streams.id not in updated_from
             and all(isinstance(nodes[i].type, TensorType) and nodes[i].type.dtype == DType.FLOAT32
                     for i in streams.inputs)
         )

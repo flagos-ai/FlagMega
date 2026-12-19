@@ -69,18 +69,20 @@ def q6_k_unpack(value, weight, dense_value, dense_weight, tokens,
     weight_rows: tl.constexpr = N * (2 if PAIRED else 1)
     weight_tasks: tl.constexpr = triton.cdiv(weight_rows, ROWS) * (K // 256)
     if AFFINE:
-        tl.static_assert(not PAIRED and (ROWS * 256) % K == 0 and K % 256 == 0)
+        tl.static_assert((ROWS * 256) % K == 0 and K % 256 == 0)
         row_batch: tl.constexpr = (ROWS * 256) // K
+        token_batch: tl.constexpr = 2048 // K if K < 2048 else 1
         if tokens >= 256:
             if task < weight_tasks:
                 row = task * row_batch + tl.arange(0, row_batch)
                 active = row < weight_rows
-                w = _q6_k_decode_tile(weight, row, active, 0, K, row_batch, K)
+                source = row // 2 + (row % 2) * N if PAIRED else row
+                w = _q6_k_decode_tile(weight, source, active, 0, K, row_batch, K)
                 _store_row_int8(w, dense_weight, row, active, weight_rows, K)
             else:
-                token = task - weight_tasks
-                if token < tokens:
-                    row = token + tl.arange(0, 1)
+                base_tok = (task - weight_tasks) * token_batch
+                if base_tok < tokens:
+                    row = base_tok + tl.arange(0, token_batch)
                     active = row < tokens
                     x = tl.load(value + row[:, None] * K + tl.arange(0, K)[None, :], active[:, None], 0)
                     _store_row_int8(x, dense_value, row, active, MAX_TOKENS, K)
@@ -140,12 +142,20 @@ def q6_k_mma(
     n = tile_n * outputs_per_tile + column // (2 if PAIRED else 1)
     row = tile_n * BLOCK_N + column
     if AFFINE and tokens >= 256:
+        weight_rows: tl.constexpr = N * (2 if PAIRED else 1)
         result = _multiply_row_int8(
-            value, weight, m, n, tokens, N, K, MAX_TOKENS, BLOCK_M, BLOCK_N, BLOCK_K,
+            value, weight, m, row, tokens, weight_rows, K, MAX_TOKENS, BLOCK_M, BLOCK_N, BLOCK_K,
         )
-        tl.store(output + m[:, None] * N + n[None, :], result, (m[:, None] < tokens) & (n[None, :] < N))
+        if PAIRED:
+            gate, up = tl.split(result.reshape(BLOCK_M, outputs_per_tile, 2))
+            result = (gate * tl.sigmoid(gate)) * up
+            out_n = tile_n * outputs_per_tile + tl.arange(0, outputs_per_tile)
+            tl.store(output + m[:, None] * N + out_n[None, :], result,
+                     (m[:, None] < tokens) & (out_n[None, :] < N))
+        else:
+            tl.store(output + m[:, None] * N + n[None, :], result, (m[:, None] < tokens) & (n[None, :] < N))
         return
-    if not PAIRED and BLOCK_M == 128 and BLOCK_N == 128:
+    if BLOCK_M == 128 and BLOCK_N == 128:
         # Process 128x128 BF16 fallback in two 64x128 halves with BK=64 so the
         # small-token fallback stays spill-free on SM120.
         for half in range(2):
@@ -158,7 +168,14 @@ def q6_k_mma(
                     x = tl.load(value + mh[:, None] * K + k[None, :], mh[:, None] < tokens, 0)
                     w = tl.trans(tl.load(weight + row[:, None] * K + k[None, :], n[:, None] < N, 0))
                     acc = tl.dot(x, w, acc)
-                tl.store(output + mh[:, None] * N + n[None, :], acc, (mh[:, None] < tokens) & (n[None, :] < N))
+                if PAIRED:
+                    gate, up = tl.split(acc.reshape(64, outputs_per_tile, 2))
+                    acc = (gate * tl.sigmoid(gate)) * up
+                    out_n = tile_n * outputs_per_tile + tl.arange(0, outputs_per_tile)
+                    tl.store(output + mh[:, None] * N + out_n[None, :], acc,
+                             (mh[:, None] < tokens) & (out_n[None, :] < N))
+                else:
+                    tl.store(output + mh[:, None] * N + n[None, :], acc, (mh[:, None] < tokens) & (n[None, :] < N))
         return
     acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
     for block in tl.range(K // BLOCK_K, num_stages=STAGES):
