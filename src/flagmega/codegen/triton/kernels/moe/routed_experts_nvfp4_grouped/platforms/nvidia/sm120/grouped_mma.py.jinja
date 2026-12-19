@@ -7,11 +7,11 @@ grouped_project({{ call.pointers | join(", ") }}{% for name, value in call.const
 {% macro run_project(call, mode=none) -%}
 {% if call.constexprs.GATE_UP and call.constexprs.K == 2048 and call.constexprs.N == 512 -%}
 if {{ call.grouped_active_tokens }} <= 128:
-{{ project(call, {"BM": 16, "BN": 64, "STAGES": 2, "PLANES": 1}, mode) | indent(4, true) }}
+{{ project(call, {"BM": 16, "BN": 128, "STAGES": 1, "PLANES": 1}, mode) | indent(4, true) }}
 elif {{ call.grouped_active_tokens }} >= 1024:
-{{ project(call, {"BM": 64, "BN": 64, "BK": 128, "STAGES": 2, "WARPS_M": 2, "WARPS_N": 2, "PLANES": 1}, mode) | indent(4, true) }}
+{{ project(call, {"BM": 64, "BN": 128, "BK": 128, "STAGES": 1, "WARPS_M": 2, "WARPS_N": 2, "PLANES": 1}, mode) | indent(4, true) }}
 else:
-{{ project(call, {"BN": 64, "PLANES": 1}, mode) | indent(4, true) }}
+{{ project(call, {"BN": 128, "STAGES": 1, "PLANES": 1}, mode) | indent(4, true) }}
 {% elif not call.constexprs.GATE_UP and call.constexprs.K == 512 and call.constexprs.N == 2048 -%}
 if {{ call.grouped_active_tokens }} <= 128:
 {{ project(call, {"BM": 16, "BK": 128, "WARPS_M": 1, "WARPS_N": 4, "PLANES": 1}, mode) | indent(4, true) }}

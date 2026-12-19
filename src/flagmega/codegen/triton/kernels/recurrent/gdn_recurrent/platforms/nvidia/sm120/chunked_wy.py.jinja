@@ -91,7 +91,7 @@ def {{ call.symbol }}({{ call.signature }}):
     state_ptr = ({{ call.state }} + head * {{ call.state_strides[-3] }}
                  + feature[:, None] + value_feature[None, :] * {{ call.state_strides[-2] }})
     state = tl.load(state_ptr)
-    for start in range(0, {{ call.tokens }}, {{ chunk }}):
+    for start in tl.range(0, {{ call.tokens }}, {{ chunk }}, num_stages=3):
         token = start + row
         live = token < {{ call.tokens }}
         scratch = {{ call.wy }} + head * {{ call.wy_strides[0] }} + token * {{ call.wy_strides[1] }}

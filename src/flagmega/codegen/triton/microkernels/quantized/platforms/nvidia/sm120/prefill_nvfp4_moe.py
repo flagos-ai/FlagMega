@@ -148,6 +148,45 @@ def _weight_tile(Bank, n, kk, gg, valid_n, N: tl.constexpr, K: tl.constexpr):
 
 
 @triton.jit
+def _grouped_down_k512(weight, wscale, n, valid_n, first_begin, end,
+                       SortedTokens, SortedRoutes, Codes, Scales, Globals, Output, Scores,
+                       TOP_K: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
+                       BM: tl.constexpr, BN: tl.constexpr, SPLIT_M: tl.constexpr,
+                       WARPS_M: tl.constexpr, WARPS_N: tl.constexpr):
+    kk0 = tl.arange(0, 128)
+    gg0 = tl.arange(0, 16)
+    w0, sw0 = _weight_tile(weight, n, kk0, gg0, valid_n, N, K)
+    kk1 = 128 + tl.arange(0, 128)
+    gg1 = 16 + tl.arange(0, 16)
+    w1, sw1 = _weight_tile(weight, n, kk1, gg1, valid_n, N, K)
+    for begin in range(first_begin, end, SPLIT_M * BM):
+        m = begin + tl.arange(0, BM)
+        m_ok = m < end
+        a0 = tl.load(Codes + m[:, None] * (K // 2) + kk0[None, :], m_ok[:, None], 0)
+        sa0 = tl.load(Scales + m[:, None] * (K // 16) + gg0[None, :], m_ok[:, None], 0).to(
+            tl.float8e4nv, bitcast=True)
+        result = tl.dot_scaled(a0, sa0, "e2m1", w0, sw0, "e2m1", tl.zeros((BM, BN), tl.float32))
+        a1 = tl.load(Codes + m[:, None] * (K // 2) + kk1[None, :], m_ok[:, None], 0)
+        sa1 = tl.load(Scales + m[:, None] * (K // 16) + gg1[None, :], m_ok[:, None], 0).to(
+            tl.float8e4nv, bitcast=True)
+        result = tl.dot_scaled(a1, sa1, "e2m1", w1, sw1, "e2m1", result)
+        amax = tl.load(Globals + m, m_ok, 0)
+        token = tl.load(SortedTokens + m, m_ok, 0)
+        route = tl.load(SortedRoutes + m, m_ok, 0)
+        if Scores is not None:
+            sc = tl.load(Scores + token * TOP_K + route, m_ok, 0.0)
+            result *= (amax * wscale * sc)[:, None]
+            tl.atomic_add(Output + token[:, None] * N + n[None, :], result,
+                          mask=m_ok[:, None] & valid_n[None, :])
+        else:
+            result *= amax[:, None] * wscale
+            destination = token * TOP_K + route
+            layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
+            output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
+            tl.store(output, result, m_ok[:, None] & valid_n[None, :])
+
+
+@triton.jit
 def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens, SortedRoutes,
                     Codes, Scales, Globals, Output, Layer, Scores=None,
                     EXPERTS: tl.constexpr = 0, TOP_K: tl.constexpr = 0, N: tl.constexpr = 0, K: tl.constexpr = 0,
@@ -196,49 +235,56 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
 
         n = tl.program_id(0) * BN + tl.arange(0, BN)
         valid_n = n < N
-        for begin in range(first_begin, end, SPLIT_M * BM):
-            m = begin + tl.arange(0, BM)
-            source = tl.load(SortedTokens + m, m < end, 0) if GATE_UP else m
-            result = tl.zeros((BM, BN), tl.float32)
-            if GATE_UP:
-                up_result = tl.zeros((BM, BN), tl.float32)
-            for k in tl.range(0, K // BK, num_stages=STAGES):
-                kk = k * (BK // 2) + tl.arange(0, BK // 2)
-                gg = k * (BK // 16) + tl.arange(0, BK // 16)
-                w, sw = _weight_tile(weight, n, kk, gg, valid_n, N, K)
+        if (not GATE_UP) and (K == 512) and (BK == 256) and (PLANES == 1):
+            _grouped_down_k512(
+                weight, wscale, n, valid_n, first_begin, end,
+                SortedTokens, SortedRoutes, Codes, Scales, Globals, Output, Scores,
+                TOP_K, N, K, BM, BN, SPLIT_M, WARPS_M, WARPS_N,
+            )
+        else:
+            for begin in range(first_begin, end, SPLIT_M * BM):
+                m = begin + tl.arange(0, BM)
+                source = tl.load(SortedTokens + m, m < end, 0) if GATE_UP else m
+                result = tl.zeros((BM, BN), tl.float32)
                 if GATE_UP:
-                    u, su = _weight_tile(up, n, kk, gg, valid_n, N, K)
-                for plane in tl.static_range(PLANES):
-                    slot = source * PLANES + plane
-                    a = tl.load(Codes + slot[:, None] * (K // 2) + kk[None, :], m[:, None] < end, 0)
-                    sa = tl.load(Scales + slot[:, None] * (K // 16) + gg[None, :], m[:, None] < end, 0)
-                    sa = sa.to(tl.float8e4nv, bitcast=True)
-                    result = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", result)
+                    up_result = tl.zeros((BM, BN), tl.float32)
+                for k in tl.range(0, K // BK, num_stages=STAGES):
+                    kk = k * (BK // 2) + tl.arange(0, BK // 2)
+                    gg = k * (BK // 16) + tl.arange(0, BK // 16)
+                    w, sw = _weight_tile(weight, n, kk, gg, valid_n, N, K)
                     if GATE_UP:
-                        up_result = tl.dot_scaled(a, sa, "e2m1", u, su, "e2m1", up_result)
-            amax = tl.load(Globals + source, m < end, 0)
-            if GATE_UP:
-                result *= amax[:, None] * wscale
-                up_result *= amax[:, None] * uscale
-                destination = m
-                result = (result / (1.0 + tl.exp(-result))) * up_result
-                layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
-                output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
-                tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
-            else:
-                token = tl.load(SortedTokens + m, m < end, 0)
-                route = tl.load(SortedRoutes + m, m < end, 0)
-                if Scores is not None:
-                    sc = tl.load(Scores + token * TOP_K + route, m < end, 0.0)
-                    result *= (amax * wscale * sc)[:, None]
-                    tl.atomic_add(Output + token[:, None] * N + n[None, :], result,
-                                  mask=(m[:, None] < end) & valid_n[None, :])
-                else:
+                        u, su = _weight_tile(up, n, kk, gg, valid_n, N, K)
+                    for plane in tl.static_range(PLANES):
+                        slot = source * PLANES + plane
+                        a = tl.load(Codes + slot[:, None] * (K // 2) + kk[None, :], m[:, None] < end, 0)
+                        sa = tl.load(Scales + slot[:, None] * (K // 16) + gg[None, :], m[:, None] < end, 0)
+                        sa = sa.to(tl.float8e4nv, bitcast=True)
+                        result = tl.dot_scaled(a, sa, "e2m1", w, sw, "e2m1", result)
+                        if GATE_UP:
+                            up_result = tl.dot_scaled(a, sa, "e2m1", u, su, "e2m1", up_result)
+                amax = tl.load(Globals + source, m < end, 0)
+                if GATE_UP:
                     result *= amax[:, None] * wscale
-                    destination = token * TOP_K + route
+                    up_result *= amax[:, None] * uscale
+                    destination = m
+                    result = (result / (1.0 + tl.exp(-result))) * up_result
                     layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
                     output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
                     tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
+                else:
+                    token = tl.load(SortedTokens + m, m < end, 0)
+                    route = tl.load(SortedRoutes + m, m < end, 0)
+                    if Scores is not None:
+                        sc = tl.load(Scores + token * TOP_K + route, m < end, 0.0)
+                        result *= (amax * wscale * sc)[:, None]
+                        tl.atomic_add(Output + token[:, None] * N + n[None, :], result,
+                                      mask=(m[:, None] < end) & valid_n[None, :])
+                    else:
+                        result *= amax[:, None] * wscale
+                        destination = token * TOP_K + route
+                        layout: tl.constexpr = tle.gpu.MmaEncoding([2, 0], [WARPS_M, WARPS_N], [16, 8])
+                        output = tle.gpu.set_layout(Output + destination[:, None] * N + n[None, :], layout)
+                        tl.store(output, result, (m[:, None] < end) & valid_n[None, :])
 
 
 @triton.jit
