@@ -249,3 +249,63 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     for section in manifest["sections"]:
         if section["path"].startswith(("assets/expert-bank/", "assets/sources/", "assets/host_tables/")):
             assert (output / section["path"]).samefile(reused / section["path"])
+
+
+def test_qwen4_longctx_int8_pooled_union_e2e(hybrid_checkpoint, tmp_path, monkeypatch):
+    for feature in (
+        "ENABLE_PREFILL", "PACK_DENSE_INT8", "HYBRID_Q6K_Q8", "INT8_FP32_STREAMS", "FUSE_INT8_PROJECTIONS",
+        "PREACTIVATE_NVFP4", "QSA_BF16_NORMS", "OVERLAP_GATHER", "SCREEN_INT8_HEAD", "BF16_RESIDUALS",
+        "INT8_REUSE_ROWS", "SM120_DECODE_TUNING",
+    ):
+        monkeypatch.setenv(f"FLAGMEGA_QWEN4_{feature}", "1")
+    profile = tmp_path / "experts.prof"
+    ranked = [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)]
+    profile.write_bytes(struct.pack("<5I", 1, 2, 3, 6, len(ranked))
+                        + b"".join(struct.pack("<HH", *slot) for slot in ranked))
+    monkeypatch.setenv("FLAGMEGA_QWEN4_EXPERT_PROFILE", str(profile))
+    monkeypatch.setenv("FLAGMEGA_QWEN4_PACKED_EXPERT_COUNT", "4")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB", "15100")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS", "24")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_KV_QUANT", "int8_g64")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_MAX_CONTEXT", "8192")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_PREFILL_MAX_TOKENS", "2048")
+    monkeypatch.setenv("FLAGMEGA_HOST_Q8_CACHE_DIR", str(tmp_path / "host-q8-tables"))
+    monkeypatch.delenv("FLAGMEGA_OPT_RDATA_CACHE_DIR", raising=False)
+
+    output = tmp_path / "longctx-artifact"
+    cli("compile", "--model", hybrid_checkpoint, "--full-model", "--target", "nvidia-sm120",
+        "--topology", "nvidia-rtx5060ti", "--placement", "x=1/b", "--codegen-backend", "triton",
+        "--emit-executable", "--output", output, "--rdata-cache-dir", tmp_path / "rdata-cache")
+    cli("artifact", "verify", output)
+
+    manifest = json.loads((output / "artifact.json").read_text())
+    assert manifest["schema"] == "flagmega.artifact/v3"
+    prefill_syms = [k["entry_symbol"] for k in manifest["buckets"][1]["codegen"]["kernels"]]
+    assert any(sym.endswith("_union") for sym in prefill_syms)
+    assert any(sym.endswith("_commit") for sym in prefill_syms)
+    assert any("_score_0" in sym for sym in prefill_syms)
+
+    if torch.cuda.is_available():
+        from flagmega.runtime import load
+
+        rt = load(str(output), device="cuda:0")
+        try:
+            state = rt.create_state()
+            logits, next_tok = rt.create_outputs()
+            assert state.paged.kv_caches.shape[0] == 16
+            assert state.paged.kv_caches.dtype == torch.uint8
+            assert state.index.kv_caches.shape[2] == 1
+            for plen in (32, 3072):
+                rt.reset_state(state)
+                prompt = torch.randint(0, 64, (plen,), dtype=torch.int64)
+                rt.prefill_into(logits, next_tok, prompt, state)
+                torch.cuda.synchronize()
+                assert torch.isfinite(logits).all(), f"Non-finite logits at P={plen}"
+                for _ in range(4):
+                    step_in = next_tok.clone()
+                    rt.run_into(logits, next_tok, step_in, state)
+                    torch.cuda.synchronize()
+                    assert torch.isfinite(logits).all(), f"Non-finite decode logits after P={plen}"
+            assert state.paged.kv_caches.shape[0] >= 13
+        finally:
+            rt.close()

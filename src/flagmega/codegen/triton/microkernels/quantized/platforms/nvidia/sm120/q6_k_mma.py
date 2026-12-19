@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Unpack native Q6_K for BF16 and affine INT8 Tensor Core projections."""
+"""Unpack native Q6_K for BF16 and symmetric per-row INT8 Tensor Core projections."""
 
 import triton
 import triton.language as tl
@@ -37,34 +37,27 @@ def _q6_k_decode_tile(weight, row, active, block, K: tl.constexpr, N: tl.constex
 
 
 @triton.jit
-def _affine_buffers(scratch, ROWS: tl.constexpr, K: tl.constexpr):
-    # A K64 group takes 64 code bytes, 4 scale bytes and two BF16 values.
-    # Each operand fits inside the original 128-byte BF16 scratch footprint.
+def _row_int8_buffers(scratch, ROWS: tl.constexpr, K: tl.constexpr):
+    # One INT8 code per element plus one FP32 scale per row fits well inside
+    # the original 2-byte-per-element BF16 scratch footprint (K >= 256).
     codes = scratch.to(tl.pointer_type(tl.int8))
     scales = (codes + ROWS * K).to(tl.pointer_type(tl.float32))
-    centers = (scales + ROWS * (K // 64)).to(tl.pointer_type(tl.bfloat16))
-    return codes, scales, centers, centers + ROWS * (K // 64)
+    return codes, scales
 
 
 @triton.jit
-def _store_affine(value, scratch, group, active, GROUPS: tl.constexpr,
-                  ROWS: tl.constexpr, K: tl.constexpr, WEIGHT: tl.constexpr):
-    codes, scales, centers, sums = _affine_buffers(scratch, ROWS, K)
-    value = value.reshape(GROUPS, 64).to(tl.float32)
-    lo, hi = tl.min(value, 1), tl.max(value, 1)
-    center = (hi + lo) * 0.5
-    scale = (hi - lo) / 254.0
-    scaled = (value - center[:, None]) / tl.where(scale > 0, scale, 1.0)[:, None]
+def _store_row_int8(value, scratch, row, active, ROWS: tl.constexpr, K: tl.constexpr):
+    codes, scales = _row_int8_buffers(scratch, ROWS, K)
+    value = value.to(tl.float32)
+    amax = tl.max(tl.abs(value), 1)
+    scale = amax / 127.0
+    inv_scale = tl.where(amax > 0, 127.0 / amax, 0.0)
+    scaled = value * inv_scale[:, None]
     quantized = tl.inline_asm_elementwise(
         "cvt.rni.sat.s8.f32 $0, $1;", "=r,f", [scaled], dtype=tl.int32, is_pure=True, pack=1,
     )
-    total = tl.sum(quantized, 1).to(tl.float32) * scale
-    if WEIGHT:
-        total += 64 * center
-    tl.store(codes + group[:, None] * 64 + tl.arange(0, 64)[None, :], quantized, active[:, None])
-    tl.store(scales + group, scale, active)
-    tl.store(centers + group, center, active)
-    tl.store(sums + group, total, active)
+    tl.store(codes + row[:, None] * K + tl.arange(0, K)[None, :], quantized.to(tl.int8), active[:, None])
+    tl.store(scales + row, scale, active)
 
 
 @triton.jit
@@ -75,59 +68,52 @@ def q6_k_unpack(value, weight, dense_value, dense_weight, tokens,
     task = tl.program_id(0)
     weight_rows: tl.constexpr = N * (2 if PAIRED else 1)
     weight_tasks: tl.constexpr = triton.cdiv(weight_rows, ROWS) * (K // 256)
+    if AFFINE:
+        tl.static_assert(not PAIRED and (ROWS * 256) % K == 0 and K % 256 == 0)
+        row_batch: tl.constexpr = (ROWS * 256) // K
+        if tokens >= 256:
+            if task < weight_tasks:
+                row = task * row_batch + tl.arange(0, row_batch)
+                active = row < weight_rows
+                w = _q6_k_decode_tile(weight, row, active, 0, K, row_batch, K)
+                _store_row_int8(w, dense_weight, row, active, weight_rows, K)
+            else:
+                token = task - weight_tasks
+                if token < tokens:
+                    row = token + tl.arange(0, 1)
+                    active = row < tokens
+                    x = tl.load(value + row[:, None] * K + tl.arange(0, K)[None, :], active[:, None], 0)
+                    _store_row_int8(x, dense_value, row, active, MAX_TOKENS, K)
+            return
     if task < weight_tasks:
         block = task % (K // 256)
         row = task // (K // 256) * ROWS + tl.arange(0, ROWS)
         # Publish paired gate/up columns next to each other for the epilogue.
         source = row // 2 + (row % 2) * N if PAIRED else row
         w = _q6_k_decode_tile(weight, source, row < weight_rows, block, K, ROWS, 256)
-        if AFFINE and tokens >= 256:
-            groups = row[:, None] * (K // 64) + block * 4 + tl.arange(0, 4)[None, :]
-            active = tl.broadcast_to(row[:, None] < weight_rows, (ROWS, 4))
-            _store_affine(w, dense_weight, groups.reshape(ROWS * 4), active.reshape(ROWS * 4),
-                          ROWS * 4, weight_rows, K, True)
-            return
         k = block * 256 + tl.arange(0, 256)
         tl.store(dense_weight + row[:, None] * K + k[None, :], w, row[:, None] < weight_rows)
     else:
         i = (task - weight_tasks) * CAST_BLOCK + tl.arange(0, CAST_BLOCK)
         x = tl.load(value + i, i < tokens * K, 0)
-        if AFFINE and tokens >= 256:
-            group = (task - weight_tasks) * (CAST_BLOCK // 64) + tl.arange(0, CAST_BLOCK // 64)
-            _store_affine(x, dense_value, group, group < tokens * (K // 64),
-                          CAST_BLOCK // 64, MAX_TOKENS, K, False)
-            return
         tl.store(dense_value + i, x.to(tl.bfloat16), i < tokens * K)
 
 
 @triton.jit
-def _multiply_affine(value, weight, m, n, tokens, N: tl.constexpr, K: tl.constexpr,
-                     MAX_TOKENS: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr):
-    a, a_scale, a_center, a_sum = _affine_buffers(value, MAX_TOKENS, K)
-    b, b_scale, b_center, b_sum = _affine_buffers(weight, N, K)
-    groups: tl.constexpr = K // 64
-    result = tl.zeros((BM, BN), tl.float32)
-    # K=4096 runs faster with one pipeline stage on SM120.
-    stages: tl.constexpr = 3 if K == 2048 else 1
-    for group in tl.range(groups, num_stages=stages):
-        k = group * 64 + tl.arange(0, 64)
+def _multiply_row_int8(value, weight, m, n, tokens, N: tl.constexpr, K: tl.constexpr,
+                       MAX_TOKENS: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr,
+                       BK: tl.constexpr):
+    a, a_scale = _row_int8_buffers(value, MAX_TOKENS, K)
+    b, b_scale = _row_int8_buffers(weight, N, K)
+    acc = tl.zeros((BM, BN), tl.int32)
+    for block in tl.range(K // BK, num_stages=3):
+        k = block * BK + tl.arange(0, BK)
         x = tl.load(a + m[:, None] * K + k[None, :], m[:, None] < tokens, 0)
         w = tl.load(b + n[:, None] * K + k[None, :], n[:, None] < N, 0)
-        prod = tl.dot(x, tl.trans(w), out_dtype=tl.int32)
-        sa = tl.load(a_scale + m * groups + group, m < tokens, 0)
-        sb = tl.load(b_scale + n * groups + group, n < N, 0)
-        result += prod.to(tl.float32) * sa[:, None] * sb[None, :]
-    # Sum the affine offset terms with two short BF16 dots after the INT8 loop.
-    g = tl.arange(0, triton.next_power_of_2(groups))
-    ag, bg = m[:, None] * groups + g[None, :], n[:, None] * groups + g[None, :]
-    a_mask = (m[:, None] < tokens) & (g[None, :] < groups)
-    b_mask = (n[:, None] < N) & (g[None, :] < groups)
-    ca = tl.load(a_center + ag, a_mask, 0)
-    xb = tl.load(b_sum + bg, b_mask, 0)
-    result = tl.dot(ca, tl.trans(xb), result)
-    xa = tl.load(a_sum + ag, a_mask, 0)
-    cb = tl.load(b_center + bg, b_mask, 0)
-    return tl.dot(xa, tl.trans(cb), result)
+        acc = tl.dot(x, tl.trans(w), acc, out_dtype=tl.int32)
+    sa = tl.load(a_scale + m, m < tokens, 0)
+    sb = tl.load(b_scale + n, n < N, 0)
+    return acc.to(tl.float32) * sa[:, None] * sb[None, :]
 
 
 @triton.jit
@@ -142,7 +128,7 @@ def q6_k_mma(
     outputs_per_tile: tl.constexpr = BLOCK_N // (2 if PAIRED else 1)
     tiles_n: tl.constexpr = triton.cdiv(N, outputs_per_tile)
     tiles_m = tl.cdiv(tokens, BLOCK_M)
-    group_size: tl.constexpr = 8 if AFFINE and N == 12288 else GROUP_M
+    group_size: tl.constexpr = 8 if AFFINE and N >= 9216 else GROUP_M
     group = task // (group_size * tiles_n)
     first_m = group * group_size
     group_m = tl.minimum(tiles_m - first_m, group_size)
@@ -154,8 +140,25 @@ def q6_k_mma(
     n = tile_n * outputs_per_tile + column // (2 if PAIRED else 1)
     row = tile_n * BLOCK_N + column
     if AFFINE and tokens >= 256:
-        result = _multiply_affine(value, weight, m, n, tokens, N, K, MAX_TOKENS, BLOCK_M, BLOCK_N)
+        result = _multiply_row_int8(
+            value, weight, m, n, tokens, N, K, MAX_TOKENS, BLOCK_M, BLOCK_N, BLOCK_K,
+        )
         tl.store(output + m[:, None] * N + n[None, :], result, (m[:, None] < tokens) & (n[None, :] < N))
+        return
+    if not PAIRED and BLOCK_M == 128 and BLOCK_N == 128:
+        # Process 128x128 BF16 fallback in two 64x128 halves with BK=64 so the
+        # small-token fallback stays spill-free on SM120.
+        for half in range(2):
+            row_start = tile_m * BLOCK_M + half * 64
+            if row_start < tokens:
+                mh = row_start + tl.arange(0, 64)
+                acc = tl.zeros((64, 128), tl.float32)
+                for block in tl.range(K // 64, num_stages=1):
+                    k = block * 64 + tl.arange(0, 64)
+                    x = tl.load(value + mh[:, None] * K + k[None, :], mh[:, None] < tokens, 0)
+                    w = tl.trans(tl.load(weight + row[:, None] * K + k[None, :], n[:, None] < N, 0))
+                    acc = tl.dot(x, w, acc)
+                tl.store(output + mh[:, None] * N + n[None, :], acc, (mh[:, None] < tokens) & (n[None, :] < N))
         return
     acc = tl.zeros((BLOCK_M, BLOCK_N), tl.float32)
     for block in tl.range(K // BLOCK_K, num_stages=STAGES):

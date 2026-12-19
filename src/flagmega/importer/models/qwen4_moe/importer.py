@@ -141,23 +141,44 @@ class Qwen4MoeImporter:
     hybrid_q6k_q8 = False
     pack_dense_q6_k = False
 
+    @staticmethod
+    def _parse_longctx_options(buckets, num_blocks, block_size, modelopt):
+        prefill_max_env = os.environ.get("FLAGMEGA_QWEN4_PREFILL_MAX_TOKENS")
+        prefill_max = int(prefill_max_env) if prefill_max_env is not None else 2048
+        if prefill_max < 2:
+            raise ImporterError("FLAGMEGA_QWEN4_PREFILL_MAX_TOKENS must be at least 2.")
+        if buckets is not None:
+            ranges = tuple((low, high) for _, low, high in buckets)
+            if len(ranges) != 2 or ranges[0] != (1, 1) or ranges[1][0] != 2 or ranges[1][1] < 2:
+                raise ImporterError("Qwen4 dual-bucket import requires decode [1,1] and prefill [2,max].")
+            prefill_max = ranges[1][1]
+        max_context_env = os.environ.get("FLAGMEGA_QWEN4_MAX_CONTEXT")
+        if max_context_env is not None:
+            max_context = int(max_context_env)
+            if max_context < 256:
+                raise ImporterError("FLAGMEGA_QWEN4_MAX_CONTEXT must be at least 256.")
+            num_blocks = max(num_blocks, (max_context + block_size - 1) // block_size)
+        elif modelopt:
+            num_blocks = max(num_blocks, (prefill_max + 64 + block_size - 1) // block_size)
+        kv_quant = os.environ.get("FLAGMEGA_QWEN4_KV_QUANT") or None
+        if kv_quant not in {None, "int8_g64"}:
+            raise ImporterError(f"Unsupported FLAGMEGA_QWEN4_KV_QUANT {kv_quant!r}.")
+        return prefill_max, num_blocks, kv_quant
+
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False,
                  enable_prefill=None, buckets=None):
-        if buckets is not None and tuple((low, high) for _, low, high in buckets) != tuple(
-            (low, high) for _, low, high in QWEN4_BUCKETS
-        ):
-            raise ImporterError("Qwen4 dual-bucket import requires decode [1,1] and prefill [2,2048].")
         if enable_prefill is not None and type(enable_prefill) is not bool:
             raise ImporterError("Qwen4 enable_prefill must be a boolean.")
         self.enable_prefill = (buckets is not None or os.environ.get("FLAGMEGA_QWEN4_ENABLE_PREFILL") == "1"
                                if enable_prefill is None else enable_prefill)
-        self.tokens = DimVar("tokens", 1, 2048) if self.enable_prefill else 1
         self.checkpoint = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
         self.gguf = self.checkpoint.config.get("gguf")
         modelopt = not self.gguf and bool(quantized_layers(self.checkpoint))
         self.config = c = Qwen4MoeConfig.parse(self.checkpoint.config, modelopt=modelopt)
-        if modelopt:
-            num_blocks = max(num_blocks, (2048 + 64 + block_size - 1) // block_size)
+        self.prefill_max_tokens, num_blocks, self.kv_quant = self._parse_longctx_options(
+            buckets, num_blocks, block_size, modelopt,
+        )
+        self.tokens = DimVar("tokens", 1, self.prefill_max_tokens) if self.enable_prefill else 1
         self.activation_dtype = DType.FLOAT32 if self.gguf else DType.BFLOAT16
         if layer is not None and (type(layer) is not int or not 0 <= layer < c.num_hidden_layers):
             raise ImporterError("Qwen4 requested layer is out of range.")
@@ -211,11 +232,16 @@ class Qwen4MoeImporter:
                                                   c.num_value_heads, c.key_head_dim, c.value_head_dim,
                                                   c.conv_kernel_size, c.hidden_size,
                                                   activation_dtype=self.activation_dtype)
+        kv_cache_dtype = (DType.UINT8 if self.kv_quant == "int8_g64"
+                          else (DType.FLOAT16 if self.gguf else DType.BFLOAT16))
         self.paged_config = PagedAttentionStateConfig(max(1, counts["full_attention"]), c.num_key_value_heads,
                                                       c.head_dim, block_size=block_size, num_blocks=num_blocks,
-                                                      cache_dtype=DType.FLOAT16 if self.gguf else DType.BFLOAT16)
-        self.index_config = PagedAttentionStateConfig(self.paged_config.num_layers, 1, c.indexer_head_dim,
-                                                      block_size=block_size, num_blocks=num_blocks)
+                                                      cache_dtype=kv_cache_dtype, kv_quant=self.kv_quant)
+        self.index_config = PagedAttentionStateConfig(
+            self.paged_config.num_layers, 1, c.indexer_head_dim,
+            block_size=block_size, num_blocks=num_blocks,
+            pooled_ratio=(c.indexer_compress_ratio if self.kv_quant == "int8_g64" else None),
+        )
 
     def _configure_dense_packing(self, c, use_hc_pre):
         self.pack_nvfp4 = os.environ.get("FLAGMEGA_QWEN4_PACK_DENSE_NVFP4") == "1"
@@ -406,10 +432,14 @@ class Qwen4MoeImporter:
         if self.enable_prefill:
             metadata["shape_bucket"] = {
                 "schema": "flagmega.shape-bucket/v2", "enable": True,
-                "variables": {"tokens": {"min": 1, "max": 2048}},
+                "variables": {"tokens": {"min": 1, "max": self.prefill_max_tokens}},
                 "buckets": [
                     {"id": "decode", "ranges": {"tokens": [1, 1]}, "execution_mode": "cuda_graph"},
-                    {"id": "prefill", "ranges": {"tokens": [2, 2048]}, "execution_mode": "eager_dynamic"},
+                    {
+                        "id": "prefill",
+                        "ranges": {"tokens": [2, self.prefill_max_tokens]},
+                        "execution_mode": "eager_dynamic",
+                    },
                 ],
             }
         self._describe_expert_bank(metadata)

@@ -282,6 +282,7 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
                 raise RuntimeContractError("Host prefill requires a nonempty vector of valid token IDs.")
             if state.length + tokens.numel() > self._decode._capacity:
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
+            self._decode.ensure_kv_capacity(state, state.length + tokens.numel())
             runtime = self.bucket_runtime("prefill")
             for chunk in tokens.to(dtype=torch.int64).split(self.max_prefill_tokens):
                 size = chunk.numel()

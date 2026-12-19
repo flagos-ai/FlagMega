@@ -141,7 +141,7 @@ def attention_prefill_work(node, module):
         if not isinstance(state, RefType) or is_ragged_paged_type(state):
             return None
         config = paged_attention_state_config_from_type(state)
-        if config.cache_dtype != DType.BFLOAT16 or config.block_size != 256:
+        if config.cache_dtype not in (DType.BFLOAT16, DType.UINT8) or config.block_size != 256:
             return None
         if family == "rotary_embedding":
             work = tokens * (attrs["head_dim"] // (2 if attrs.get("compact") else 1))
@@ -156,7 +156,7 @@ def attention_prefill_work(node, module):
                 return None
             from flagmega.ir.types.dim_expr import ceil_div
 
-            work = ceil_div(tokens, 64) * 16
+            work = ceil_div(tokens, 8) * 2 if config.max_sequence_length > 2048 else ceil_div(tokens, 64) * 16
         elif family == "qsa_indexer":
             if ((config.num_kv_heads, config.head_dim) != (1, 128)
                     or shape[1].fixed_value != 4 or attrs["compress_ratio"] != 4

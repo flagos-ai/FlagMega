@@ -68,10 +68,18 @@ class PagedAttentionState:
     def validate(self, *, dynamic_values: bool = True) -> None:
         torch = _torch()
         dtype = getattr(torch, self.config.cache_dtype.value)
-        if tuple(self.kv_caches.shape) != self.config.storage_shape or self.kv_caches.dtype != dtype:
+        expected = self.config.storage_shape
+        shape = tuple(self.kv_caches.shape)
+        elastic_ok = (
+            not self.config.is_ragged
+            and len(shape) == len(expected)
+            and 1 <= shape[0] <= expected[0]
+            and shape[1:] == expected[1:]
+        )
+        if not elastic_ok and shape != expected or self.kv_caches.dtype != dtype:
             raise EvaluationError(
-                f"Packed KV cache must be {self.config.cache_dtype.value}{self.config.storage_shape}, got "
-                f"{self.kv_caches.dtype}{tuple(self.kv_caches.shape)}.")
+                f"Packed KV cache must be {self.config.cache_dtype.value}{expected}, got "
+                f"{self.kv_caches.dtype}{shape}.")
         if self.config.is_ragged:
             if not self.kv_caches.is_contiguous():
                 raise EvaluationError("Ragged KV pool must be contiguous.")
@@ -95,9 +103,14 @@ class PagedAttentionState:
     def _validate_page_table(self, length: int) -> None:
         torch = _torch()
         table = self.block_table.flatten()
+        active = (length + self.config.block_size - 1) // self.config.block_size
+        physical_pages = int(self.kv_caches.shape[0])
+        if active > physical_pages:
+            raise EvaluationError("Paged-attention active logical pages exceed allocated physical storage.")
+        if bool(((table[:active] < 0) | (table[:active] >= physical_pages)).any()):
+            raise EvaluationError("Paged-attention physical page is outside allocated cache capacity.")
         if bool(((table < 0) | (table >= self.config.num_blocks)).any()):
             raise EvaluationError("Paged-attention physical page is outside cache capacity.")
-        active = (length + self.config.block_size - 1) // self.config.block_size
         if torch.unique(table[:active]).numel() != active:
             raise EvaluationError("Paged-attention active logical pages must not alias physical storage.")
 
@@ -224,9 +237,18 @@ class PagedAttentionState:
             raise EvaluationError(f"Paged-attention layer id {layer_id!r} is out of range.")
 
 
-def create_paged_attention_state(config: PagedAttentionStateConfig, *, device: str = "cpu") -> PagedAttentionState:
+def create_paged_attention_state(
+    config: PagedAttentionStateConfig,
+    *,
+    device: str = "cpu",
+    initial_blocks: int | None = None,
+) -> PagedAttentionState:
     torch = _torch()
-    pool = torch.zeros(config.storage_shape, dtype=getattr(torch, config.cache_dtype.value), device=device)
+    blocks = config.num_blocks if initial_blocks is None else min(int(initial_blocks), config.num_blocks)
+    if blocks <= 0:
+        raise EvaluationError("Paged-attention initial_blocks must be positive.")
+    shape = (blocks, *config.storage_shape[1:])
+    pool = torch.zeros(shape, dtype=getattr(torch, config.cache_dtype.value), device=device)
     if config.is_ragged:
         return PagedAttentionState(pool, None, None, None, None, config)
     state = PagedAttentionState(

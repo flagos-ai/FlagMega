@@ -100,6 +100,19 @@ class QsaIndexer(OpDefinition):
         groups = state.max_sequence_length // attrs["compress_ratio"]
         if groups * attrs["compress_ratio"] <= attrs["token_budget"]:
             return ()
+        if state.pooled_ratio is not None and tokens > 1:
+            # Strip-wise u16 score keys (min(tokens, 512) rows * groups * 2B, <= 64 MiB at 256K).
+            strip = min(tokens, 512)
+            packed_i64 = (strip * groups + 3) // 4
+            return (WorkspaceRequirement(
+                "rank_keys", tensor_type(DType.INT64, (packed_i64,)), memory_space=QSA_RANK_MEMORY_SPACE,
+            ),)
+        if state.pooled_ratio is not None:
+            # Decode 1-row u16 score keys (groups * 2B).
+            packed_i64 = (groups + 3) // 4
+            return (WorkspaceRequirement(
+                "rank_keys", tensor_type(DType.INT64, (packed_i64,)), memory_space=QSA_RANK_MEMORY_SPACE,
+            ),)
         # One packed key per complete group and query row. The merge reuses
         # each row's first budget / ratio entries to publish ordered winners.
         shape = (groups,) if tokens == 1 else (tokens, groups)

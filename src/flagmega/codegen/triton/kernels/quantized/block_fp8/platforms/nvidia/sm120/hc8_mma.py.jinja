@@ -21,8 +21,8 @@ def {{ call.symbol }}({{ call.signature }}):
                         (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0).to(tl.int8, bitcast=True)
         groups = block * {{ bk // 32 }} + tl.arange(0, {{ bk // 32 }})
         scales = tl.load({{ call.scale }} + n[:, None] * {{ call.k // 32 }} + groups[None, :],
-                         (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (groups[None, :] < {{ call.k // 32 }}){% endif %}, 0.).to(tl.float32)
-        w = (codes.reshape({{ bn }}, {{ bk // 32 }}, 32).to(tl.float32) * scales[:, :, None]).reshape({{ bn }}, {{ bk }}).to(tl.bfloat16)
+                         (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (groups[None, :] < {{ call.k // 32 }}){% endif %}, 0.).to(tl.bfloat16)
+        w = (codes.reshape({{ bn }}, {{ bk // 32 }}, 32).to(tl.bfloat16) * scales[:, :, None]).reshape({{ bn }}, {{ bk }})
         acc = tl.dot(a, tl.trans(w), acc, out_dtype=tl.float32)
     tl.store({{ call.result }} + m[:, None] * {{ call.n }} + n[None, :], acc,
              (m[:, None] < {{ call.rows }}) & (n[None, :] < {{ call.n }}))

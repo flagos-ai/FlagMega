@@ -239,6 +239,18 @@ def _reserve_attention_workspaces(family, variant, module, node, topology, candi
         workspace("partial_sum", DType.FLOAT32, stats)
         workspace("partial_acc", DType.FLOAT32, (*stats, extents["head_dim"]))
 
+    if family == "dsa_paged_attention" and variant == "sm120_paged_flash":
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+        query = tensor_of(module.node_map[node.inputs[0]].type)
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[2]].type)
+        max_tokens = query.shape[0].maximum
+        if config.max_sequence_length > 2048 and max_tokens is not None and max_tokens > 1:
+            n_tiles = (max_tokens + 7) // 8
+            workspace("union_blocks", DType.INT32, (n_tiles, 2048))
+            workspace("union_masks", DType.UINT8, (n_tiles, 2048))
+            workspace("union_counts", DType.INT32, (n_tiles,))
+
 
 def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
     if family == "sparse_experts_gate_up" and variant == "cooperative_wgmma":

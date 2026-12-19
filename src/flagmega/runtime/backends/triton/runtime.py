@@ -175,11 +175,18 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             return None
         mapped = next(self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
                       if pool["storage"] == "cold_mapped_base")
+        expert_offsets = next((self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
+                               if pool["storage"] == "expert_offsets"), None)
         groups = cold_stage_groups(self.kernels, specs, mapped.cold_slot_sources, bank.nvfp4.num_experts)
         if groups:
+            first_group = min(groups)
+            fixed_tokens = specs[first_group + 2]["grid"][0] if first_group + 2 < len(specs) else None
             torch = _torch()
             try:
-                return ColdExpertPrefillStager(torch, self._device, mapped, bank.nvfp4, groups)
+                return ColdExpertPrefillStager(
+                    torch, self._device, mapped, bank.nvfp4, groups,
+                    expert_offsets=expert_offsets, fixed_tokens=fixed_tokens,
+                )
             except torch.OutOfMemoryError:
                 return None
         return None
@@ -383,7 +390,16 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             return
         stager = getattr(self, "_cold_stager", None)
         if stager is not None and not _torch().cuda.is_current_stream_capturing():
-            self._launch_cold_staged(stager, (*external_arguments, *dynamic_descriptors), stream, grids)
+            active_tokens = None
+            if runtime_dims:
+                active_tokens = runtime_dims.get("tokens")
+                if active_tokens is None and len(runtime_dims) == 1:
+                    active_tokens = next(iter(runtime_dims.values()))
+            elif not self._runtime_dim_names:
+                active_tokens = stager.fixed_tokens
+            self._launch_cold_staged(
+                stager, (*external_arguments, *dynamic_descriptors), stream, grids, active_tokens=active_tokens,
+            )
             return
         if self._bank_gather_schedule:
             caller = self._bank_stream
@@ -401,7 +417,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             options = {"grid": grids[index]} if grids is not None and grids[index] is not None else {}
             prepared.launch(*external_arguments, *dynamic_descriptors, stream=stream, **options)
 
-    def _launch_cold_staged(self, stager, arguments, stream, grids):
+    def _launch_cold_staged(self, stager, arguments, stream, grids, *, active_tokens=None):
         def launch(entry, *, cold_count=None, stream=stream):
             if isinstance(entry, int):
                 grid = grids[entry] if grids is not None else None
@@ -413,23 +429,27 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
 
         compute = self._bank_stream
         schedule = self._bank_gather_schedule
-        index = 0
-        while index < len(self._prepared):
-            if index in stager.groups:
-                stager.launch(index, compute, launch)
-                index += 6
-                continue
-            if schedule:
-                gather = self._bank_gather_stream
-                stream_index, fork, join = schedule[index]
-                if fork:
-                    gather.wait_stream(compute)
-                if join:
-                    compute.wait_stream(gather)
-                launch(index, stream=(gather if stream_index == 1 else compute).cuda_stream)
-            else:
-                launch(index)
-            index += 1
+        stager.begin_prefill(compute, active_tokens)
+        try:
+            index = 0
+            while index < len(self._prepared):
+                if index in stager.groups:
+                    stager.launch(index, compute, launch)
+                    index += 6
+                    continue
+                if schedule:
+                    gather = self._bank_gather_stream
+                    stream_index, fork, join = schedule[index]
+                    if fork:
+                        gather.wait_stream(compute)
+                    if join:
+                        compute.wait_stream(gather)
+                    launch(index, stream=(gather if stream_index == 1 else compute).cuda_stream)
+                else:
+                    launch(index)
+                index += 1
+        finally:
+            stager.end_prefill()
 
     def _release_backend(self):
         self._cold_stager = None

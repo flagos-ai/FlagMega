@@ -1823,6 +1823,7 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
     overlap_hits = module.metadata.get("sm120_nvfp4_overlap_hits") is True
     if any(_is_phased_greedy_sample(program) or any(
             call.get("phased_whole_head") or call.get("phased_qsa") or call.get("int8_plane_screen")
+            or call.get("pooled_prefill") or call.get("pooled_decode")
             or call.get("ascend_split_k_vocab")
             or call.get("routed_partials")
             or call.get("grouped_phases")
@@ -1869,6 +1870,16 @@ def _expand_phased_programs(programs, streams, module, launches, architecture):
         expanded = [
             phase for program, launch in zip(programs, launches, strict=True)
             for phase in _expand_prefill_cache_update(program, launch)
+        ]
+        programs, launches = (list(values) for values in zip(*expanded, strict=True))
+    if any(call.get("has_union_sparse") for program in programs for call in program["render_calls"]):
+        from flagmega.codegen.triton.renderers.attention.phased_qsa import expand_sm120_paged_flash
+
+        if streams is not None:
+            raise CodegenError("SM120 sparse union flash attention requires ordered program launches.")
+        expanded = [
+            phase for program, launch in zip(programs, launches, strict=True)
+            for phase in expand_sm120_paged_flash(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     if any(call.get("variant") == "sm120_chunked_wy" for program in programs
@@ -2268,10 +2279,23 @@ def _expand_prefill_cache_update(program, launch):
         metadata_launch,
     )
     yield program, launch
+    if call.get("pooled_ratio"):
+        tail = {"symbol": f"{parent}_tail", "grid": [1, 1, 1]}
+        tail_launch = {**launch, **tail}
+        del tail_launch["launch_recipe"]
+        yield (
+            {**program, **tail, "phased_parent": parent, "render_calls": [{**call, "cache_tail_phase": True}]},
+            tail_launch,
+        )
 
 
 def _expand_qsa_phases(program, launch):
     calls = program["render_calls"]
+    if any(call.get("pooled_prefill") or call.get("pooled_decode") for call in calls):
+        from flagmega.codegen.triton.renderers.attention.phased_qsa import expand_pooled_qsa_phases
+
+        yield from expand_pooled_qsa_phases(program, launch)
+        return
     if not any(call.get("phased_qsa") for call in calls):
         yield program, launch
         return

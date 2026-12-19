@@ -3,7 +3,7 @@
 {% for call in render_calls %}
 {% if call.family == "qsa_indexer" and call.variant in ("decode", "decode_phased", "sm120_prefill") %}
 {% set ascend = platform | default("") == "ascend" %}
-{% if call.can_rank %}
+{% if call.can_rank and not call.pooled_index %}
 {% set bind_layout = platform == "nvidia" and use_tle %}
 {% set bind_score_layout = bind_layout and call.ratio_tile == call.head_tile %}
 {% if bind_layout %}
@@ -197,11 +197,242 @@ def {{ call.symbol }}__emit(rank_keys, result, length, n_groups):
 {{ entry.kernel_decorator(call) }}
 def {{ call.symbol }}({{ call.signature }}):
 {{ entry.mesh_coordinates() }}
-{% if call.variant == "sm120_prefill" %}
+{% if call.pooled_index %}
+{% set qphase = call.qsa_phase | default("") %}
+{% if qphase == "commit" %}
+    base = tl.load({{ call.position }}).to(tl.int64)
+    g_start = base // {{ call.ratio }}
+    g_end = (base + {{ call.active_tokens }}) // {{ call.ratio }}
+    g = g_start + tl.program_id(0).to(tl.int64)
+    if g < g_end:
+        d = tl.arange(0, {{ call.dim_tile }})
+        valid_d = d < {{ call.dim }}
+        roped = d < {{ call.rotary_half * 2 }}
+        partner = tl.where(roped, (d + {{ call.rotary_half }}) % {{ call.rotary_half * 2 }}, d)
+        scale = 1.0 + tl.load({{ call.norm }} + d, mask=valid_d, other=0.0).to(tl.float32)
+        partner_scale = 1.0 + tl.load({{ call.norm }} + partner, mask=valid_d, other=0.0).to(tl.float32)
+        exponent = -(d % {{ call.rotary_half }}).to(tl.float64) / {{ call.rotary_half }}
+        inv_freq = libdevice.pow(tl.full((), {{ call.theta }}, tl.float64), exponent).to(tl.float32)
+        groups_per_page: tl.constexpr = {{ call.page_size // call.ratio }}
+        page = tl.load({{ call.table }} + g // groups_per_page).to(tl.int64)
+        cell_base = (page * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
+                     + (g % groups_per_page) * {{ call.cache_strides[3] }})
+        pooled = tl.load({{ call.cache }} + cell_base + d, mask=valid_d, other=0.0).to(tl.float32)
+        paired = tl.load({{ call.cache }} + cell_base + partner, mask=valid_d, other=0.0).to(tl.float32)
+        rms = tl.rsqrt(tl.sum(pooled * pooled, axis=0) / {{ call.dim }} + {{ call.epsilon }})
+        key = (pooled * rms * scale).to(tl.bfloat16).to(tl.float32)
+        paired = (paired * rms * partner_scale).to(tl.bfloat16).to(tl.float32)
+        angle = (g * {{ call.ratio }}).to(tl.float32) * inv_freq
+        signed_pair = tl.where(d < {{ call.rotary_half }}, -paired, paired)
+        rotated = tl.inline_asm_elementwise(
+            "{ .reg .f32 c, s; mul.rn.f32 c, $1, $2; mul.rn.f32 s, $3, $4; add.rn.f32 $0, c, s; }",
+            constraints="=f,f,f,f,f", args=[key, libdevice.cos(angle), signed_pair, libdevice.sin(angle)],
+            dtype=tl.float32, is_pure=True, pack=1)
+        out = tl.where(roped, rotated, key).to(tl.bfloat16)
+        tl.store({{ call.cache }} + cell_base + d, out, mask=valid_d)
+{% elif qphase == "pooled_score" %}
+    q_start: tl.constexpr = {{ call.strip_start }}
+    tokens = {{ call.active_tokens }}
+    if q_start >= tokens:
+        return
+    t_strip = tl.minimum({{ call.pooled_strip }}, tokens - q_start)
+    base_pos = tl.load({{ call.position }}).to(tl.int32)
+    max_total_groups = (base_pos + tokens) // {{ call.ratio }}
+    if max_total_groups * {{ call.ratio }} <= {{ call.budget }}:
+        return
+    pid = tl.program_id(0)
+    tiles_m: tl.constexpr = {{ (call.pooled_strip + 63) // 64 }}
+    pid_m = pid % tiles_m
+    pid_n = pid // tiles_m
+    q_idx = pid_m * 64 + tl.arange(0, 64)
+    q_valid = q_idx < t_strip
+    max_q_pos = base_pos + q_start + tl.minimum(pid_m * 64 + 63, t_strip - 1)
+    max_q_groups = (max_q_pos + 1) // {{ call.ratio }}
+    page_start = pid_n * 4
+    if page_start * 64 >= max_q_groups or max_q_groups * {{ call.ratio }} <= {{ call.budget }}:
+        return
+    d = tl.arange(0, 128)
+    q_base = {{ call.query }} + (q_start + q_idx[:, None]) * {{ call.query_stride }} + d[None, :]
+    q0 = tl.load(q_base + 0 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
+    q1 = tl.load(q_base + 1 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
+    q2 = tl.load(q_base + 2 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
+    q3 = tl.load(q_base + 3 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
+    q_groups = (base_pos + q_start + q_idx + 1) // {{ call.ratio }}
+    gn = tl.arange(0, 64)
+    score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    for it in range(4):
+        pg_idx = page_start + it
+        g_start = pg_idx * 64
+        if g_start < max_total_groups and g_start < max_q_groups:
+            g_idx = g_start + gn
+            g_valid = g_idx < max_total_groups
+            page = tl.load({{ call.table }} + pg_idx).to(tl.int64)
+            k_base = page * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
+            k_tile = tl.load({{ call.cache }} + k_base + gn[:, None] * {{ call.cache_strides[3] }} + d[None, :],
+                             mask=g_valid[:, None], other=0.0)
+            kt = tl.trans(k_tile)
+            acc = tl.maximum(tl.dot(q0, kt, out_dtype=tl.float32), 0.0)
+            acc += tl.maximum(tl.dot(q1, kt, out_dtype=tl.float32), 0.0)
+            acc += tl.maximum(tl.dot(q2, kt, out_dtype=tl.float32), 0.0)
+            acc += tl.maximum(tl.dot(q3, kt, out_dtype=tl.float32), 0.0)
+            acc = acc * {{ call.scale }}
+            causal_ok = g_idx[None, :] < q_groups[:, None]
+            key16 = tl.where(causal_ok, acc.to(tl.bfloat16).to(tl.uint16, bitcast=True) + 1, 0).to(tl.uint16)
+            tl.store(score_u16 + q_idx[:, None] * {{ call.groups }} + g_idx[None, :],
+                     key16, mask=q_valid[:, None] & g_valid[None, :])
+{% elif qphase == "pooled_radix" %}
+    q_start: tl.constexpr = {{ call.strip_start }}
+    row = tl.program_id(0)
+    tokens = {{ call.active_tokens }}
+    if q_start + row >= tokens:
+        return
+    base_pos = tl.load({{ call.position }}).to(tl.int32)
+    length = base_pos + q_start + row + 1
+    n_groups = length // {{ call.ratio }}
+    destination = {{ call.result }} + (q_start + row) * {{ call.output_stride }}
+    if n_groups * {{ call.ratio }} <= {{ call.budget }}:
+        lane = tl.arange(0, {{ call.output_tile }})
+        tl.store(destination + lane, tl.where(lane < length, lane, -1), lane < {{ call.width }})
+        return
+    k_groups: tl.constexpr = {{ call.budget // call.ratio }}
+    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16)) + row * {{ call.groups }}
+    bins = tl.arange(0, 256)
+    hist0 = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 2048):
+        g = off + tl.arange(0, 2048)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        hist0 += tl.histogram(k >> 8, 256, mask=valid)
+    tot0 = tl.sum(hist0, axis=0)
+    sa0 = tot0 - tl.cumsum(hist0, axis=0)
+    hi_byte = tl.maximum(tl.max(tl.where(sa0 + hist0 >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == hi_byte, sa0, 0), axis=0)
+    hist1 = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 2048):
+        g = off + tl.arange(0, 2048)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        match = valid & ((k >> 8) == hi_byte)
+        hist1 += tl.histogram(k & 255, 256, mask=match)
+    tot1 = tl.sum(hist1, axis=0)
+    sa1 = above + (tot1 - tl.cumsum(hist1, axis=0))
+    lo_byte = tl.maximum(tl.max(tl.where(sa1 + hist1 >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == lo_byte, sa1, 0), axis=0)
+    thresh = (hi_byte << 8) | lo_byte
+    tie_budget = k_groups - above
+    written = tl.zeros((), tl.int32)
+    ties_used = tl.zeros((), tl.int32)
+    for off in range(0, n_groups, 2048):
+        g = off + tl.arange(0, 2048)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        is_gt = valid & (k > thresh)
+        is_eq = valid & (k == thresh)
+        eq_rank = tl.cumsum(is_eq.to(tl.int32), axis=0)
+        keep_eq = is_eq & ((ties_used + eq_rank) <= tie_budget)
+        keep = is_gt | keep_eq
+        dst = written + tl.cumsum(keep.to(tl.int32), axis=0) - 1
+        emit_mask = keep & (dst < k_groups)
+        for tok in tl.static_range({{ call.ratio }}):
+            tl.store(destination + dst * {{ call.ratio }} + tok, g * {{ call.ratio }} + tok, mask=emit_mask)
+        written += tl.sum(keep.to(tl.int32), axis=0)
+        ties_used += tl.sum(keep_eq.to(tl.int32), axis=0)
+{% if call.ratio > 1 %}
+    token = tl.arange(0, {{ call.ratio_tile }})
+    tail = n_groups * {{ call.ratio }} + token
+    tl.store(destination + {{ call.budget }} + token, tl.where(tail < length, tail, -1),
+             mask=token < {{ call.ratio - 1 }})
+{% endif %}
+{% elif qphase == "pooled_decode_score" %}
+    length = tl.load({{ call.position }}).to(tl.int32) + 1
+    n_groups = length // {{ call.ratio }}
+    if n_groups * {{ call.ratio }} <= {{ call.budget }}:
+        return
+    d = tl.arange(0, {{ call.dim_tile }})
+    h = tl.arange(0, {{ call.head_tile }})
+    query = tl.load({{ call.query }} + h[:, None] * {{ call.dim }} + d[None, :],
+                    mask=(h[:, None] < {{ call.heads }}) & (d[None, :] < {{ call.dim }}), other=0.0).to(tl.float32)
+    groups_per_page: tl.constexpr = {{ call.page_size // call.ratio }}
+    score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    pid = tl.program_id(0)
+    num_tasks: tl.constexpr = {{ call.score_tasks }}
+    gn = tl.arange(0, 64)
+    n_pages = (n_groups + groups_per_page - 1) // groups_per_page
+    for pg_idx in range(pid, n_pages, num_tasks):
+        g_idx = pg_idx * groups_per_page + gn
+        g_valid = g_idx < n_groups
+        page = tl.load({{ call.table }} + pg_idx).to(tl.int64)
+        k_base = page * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
+        k_tile = tl.load({{ call.cache }} + k_base + gn[:, None] * {{ call.cache_strides[3] }} + d[None, :],
+                         mask=g_valid[:, None] & (d[None, :] < {{ call.dim }}), other=0.0).to(tl.float32)
+        scores = tl.sum(query[None, :, :] * k_tile[:, None, :], axis=2)
+        score = tl.sum(tl.maximum(scores, 0.0), axis=1) * {{ call.scale }}
+        key16 = (score.to(tl.bfloat16).to(tl.uint16, bitcast=True) + 1).to(tl.uint16)
+        tl.store(score_u16 + g_idx, key16, mask=g_valid)
+{% elif qphase == "pooled_decode_radix" %}
+    length = tl.load({{ call.position }}).to(tl.int32) + 1
+    n_groups = length // {{ call.ratio }}
+    if n_groups * {{ call.ratio }} <= {{ call.budget }}:
+        if {{ call.writer_active }}:
+            output = tl.arange(0, {{ call.output_tile }})
+            tl.store({{ call.result }} + output, tl.where(output < length, output, -1), mask=output < {{ call.width }})
+        return
+    k_groups: tl.constexpr = {{ call.budget // call.ratio }}
+    s_base = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
+    bins = tl.arange(0, 256)
+    hist0 = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 2048):
+        g = off + tl.arange(0, 2048)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        hist0 += tl.histogram(k >> 8, 256, mask=valid)
+    tot0 = tl.sum(hist0, axis=0)
+    sa0 = tot0 - tl.cumsum(hist0, axis=0)
+    hi_byte = tl.maximum(tl.max(tl.where(sa0 + hist0 >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == hi_byte, sa0, 0), axis=0)
+    hist1 = tl.zeros((256,), tl.int32)
+    for off in range(0, n_groups, 2048):
+        g = off + tl.arange(0, 2048)
+        valid = g < n_groups
+        k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+        match = valid & ((k >> 8) == hi_byte)
+        hist1 += tl.histogram(k & 255, 256, mask=match)
+    tot1 = tl.sum(hist1, axis=0)
+    sa1 = above + (tot1 - tl.cumsum(hist1, axis=0))
+    lo_byte = tl.maximum(tl.max(tl.where(sa1 + hist1 >= k_groups, bins, -1), axis=0), 0)
+    above = tl.sum(tl.where(bins == lo_byte, sa1, 0), axis=0)
+    thresh = (hi_byte << 8) | lo_byte
+    tie_budget = k_groups - above
+    if {{ call.writer_active }}:
+        written = tl.zeros((), tl.int32)
+        ties_used = tl.zeros((), tl.int32)
+        for off in range(0, n_groups, 2048):
+            g = off + tl.arange(0, 2048)
+            valid = g < n_groups
+            k = tl.load(s_base + g, mask=valid, other=0).to(tl.int32)
+            is_gt = valid & (k > thresh)
+            is_eq = valid & (k == thresh)
+            eq_rank = tl.cumsum(is_eq.to(tl.int32), axis=0)
+            keep_eq = is_eq & ((ties_used + eq_rank) <= tie_budget)
+            keep = is_gt | keep_eq
+            dst = written + tl.cumsum(keep.to(tl.int32), axis=0) - 1
+            emit_mask = keep & (dst < k_groups)
+            for tok in tl.static_range({{ call.ratio }}):
+                tl.store({{ call.result }} + dst * {{ call.ratio }} + tok, g * {{ call.ratio }} + tok, mask=emit_mask)
+            written += tl.sum(keep.to(tl.int32), axis=0)
+            ties_used += tl.sum(keep_eq.to(tl.int32), axis=0)
+{% if call.ratio > 1 %}
+        token = tl.arange(0, {{ call.ratio_tile }})
+        tail = n_groups * {{ call.ratio }} + token
+        tl.store({{ call.result }} + {{ call.budget }} + token, tl.where(tail < length, tail, -1),
+                 mask=token < {{ call.ratio - 1 }})
+{% endif %}
+{% endif %}
+{% elif call.variant == "sm120_prefill" %}
     row = tl.program_id(0)
     length = tl.load({{ call.position }}).to(tl.int32) + row + 1
     destination = {{ call.result }} + row * {{ call.output_stride }}
-{% if call.can_rank %}
+{% if call.can_rank and not call.pooled_index %}
     n_groups = length // {{ call.ratio }}
     if n_groups * {{ call.ratio }} > {{ call.budget }}:
         keys = {{ call.rank_keys }} + row * {{ call.groups }}
@@ -219,7 +450,7 @@ def {{ call.symbol }}({{ call.signature }}):
 {% endfilter %}
 {% else %}
     length = tl.load({{ call.position }}).to(tl.int32) + 1
-{% if call.can_rank %}
+{% if call.can_rank and not call.pooled_index %}
     n_groups = length // {{ call.ratio }}
 {% if ascend %}
     if n_groups * {{ call.ratio }} > {{ call.budget }}:

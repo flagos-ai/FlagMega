@@ -1023,12 +1023,12 @@ class _EventProfiler:
         profiler = self
         original = self._original
 
-        def launch(kernel: Any, *arguments: Any, stream: Any = None) -> None:
+        def launch(kernel: Any, *arguments: Any, stream: Any = None, **options: Any) -> None:
             target = profiler._stream(stream)
             start = profiler.namespace.Event(enable_timing=True)
             end = profiler.namespace.Event(enable_timing=True)
             start.record(target)
-            original(kernel, *arguments, stream=stream)
+            original(kernel, *arguments, stream=stream, **options)
             end.record(target)
             name = str(getattr(getattr(kernel, "compiled_kernel", None), "name", "kernel"))
             profiler.records.append((name, start, end, time.perf_counter()))

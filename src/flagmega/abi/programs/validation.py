@@ -377,7 +377,11 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             phase_count = max((call_phases[call, path] for call in calls), default=1)
             _verify_structured_launch(spec, matches[0], abi, selected, phase_count, message)
             if _is_prefill_cache_update(matches[0], selected, abi.target_platform):
-                _verify_prefill_cache_update(raw, index, matches[0], phase_count)
+                _verify_prefill_cache_update(raw, index, matches[0], phase_count, module)
+            elif _is_sm120_paged_flash_union(matches[0], selected, abi.target_platform, module):
+                _verify_sm120_paged_flash_union(raw, index, matches[0], phase_count, module)
+            elif _is_pooled_qsa_indexer(matches[0], selected, abi.target_platform, module):
+                _verify_pooled_qsa_indexer(raw, index, matches[0], phase_count, module, selected)
             elif unpack := _block_unpack_geometry(matches[0], selected, abi.target_platform):
                 _verify_sm120_projection(raw, index, matches[0], phase_count, module, *unpack)
             elif wy := _sm120_wy_parameters(matches[0], selected, abi.target_platform):
@@ -492,9 +496,126 @@ def _verify_sm120_wy(raw, index, request, phase_count, params):
     _verify_dynamic_grid(phases[2], {"launch_recipe": recipe})
 
 
-def _verify_prefill_cache_update(raw, index, request, phase_count):
+def _verify_prefill_cache_update(raw, index, request, phase_count, module=None):
     # Publish the old base and any length advance before writing cache rows.
+    if phase_count == 3 and module is not None:
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+        node = module.node_map[request["calls"][0]]
+        config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+        if config.pooled_ratio is not None:
+            parent = request["symbol"]
+            symbols = (f"{parent}_metadata", parent, f"{parent}_tail")
+            entry = raw[index].get("entry_symbol")
+            first = index - symbols.index(entry) if entry in symbols else -1
+            phases = raw[first:first + 3] if first >= 0 else ()
+            if len(phases) != 3 or tuple(p.get("entry_symbol") for p in phases) != symbols:
+                raise ArtifactError("SM120 pooled prefill cache update requires three ordered launches.")
+            for phase in phases:
+                if (_invocation_key(phase) != _invocation_key(raw[index])
+                        or phase["requires_grid_wide_sync"] or phase["num_warps"] != request["num_warps"]):
+                    raise ArtifactError("SM120 pooled prefill cache update differs from its typed schedule.")
+            if tuple(phases[0]["grid"]) != (1, 1, 1) or tuple(phases[2]["grid"]) != (1, 1, 1):
+                raise ArtifactError("SM120 pooled prefill metadata/tail grid must be [1, 1, 1].")
+            _verify_dynamic_grid(phases[0], {})
+            _verify_dynamic_grid(phases[1], request)
+            _verify_dynamic_grid(phases[2], {})
+            return
     _verify_ordered_prefill_phase(raw, index, request, phase_count, "metadata", 1, request["num_warps"])
+
+
+def _is_sm120_paged_flash_union(request, selected, platform, module):
+    if platform != "nvidia" or len(request["calls"]) != 1:
+        return False
+    params = selected.get(request["calls"][0], {})
+    if params.get("family") != "dsa_paged_attention" or params.get("variant") != "sm120_paged_flash":
+        return False
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+    node = module.node_map[request["calls"][0]]
+    return paged_attention_state_config_from_type(module.node_map[node.inputs[2]].type).max_sequence_length > 2048
+
+
+def _verify_sm120_paged_flash_union(raw, index, request, phase_count, module):
+    from flagmega.ir import ceil_div
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+    parent = request["symbol"]
+    symbols = (f"{parent}_union", parent)
+    entry = raw[index].get("entry_symbol")
+    first = index - symbols.index(entry) if entry in symbols else -1
+    phases = raw[first:first + 2] if first >= 0 else ()
+    if phase_count != 2 or len(phases) != 2 or tuple(p.get("entry_symbol") for p in phases) != symbols:
+        raise ArtifactError("SM120 sparse union flash attention requires two ordered launches.")
+    node = module.node_map[request["calls"][0]]
+    tokens = tensor_of(module.node_map[node.inputs[0]].type).shape[0]
+    union_recipe = TaskLaunchRecipe(ceil_div(tokens, 8), 1, "ordinary").to_data()
+    for phase in phases:
+        if (_invocation_key(phase) != _invocation_key(raw[index])
+                or phase["requires_grid_wide_sync"] or phase["num_warps"] != 8):
+            raise ArtifactError("SM120 sparse union flash launch differs from its typed schedule.")
+    _verify_dynamic_grid(phases[0], {"launch_recipe": union_recipe})
+    _verify_dynamic_grid(phases[1], request)
+
+
+def _is_pooled_qsa_indexer(request, selected, platform, module):
+    if platform != "nvidia" or len(request["calls"]) != 1:
+        return False
+    params = selected.get(request["calls"][0], {})
+    if params.get("family") != "qsa_indexer":
+        return False
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+    node = module.node_map[request["calls"][0]]
+    return paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type).pooled_ratio is not None
+
+
+def _verify_pooled_qsa_indexer(raw, index, request, phase_count, module, selected):
+    from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+    call = request["calls"][0]
+    params = selected[call]
+    node = module.node_map[call]
+    config = paged_attention_state_config_from_type(module.node_map[node.inputs[1]].type)
+    parent = request["symbol"]
+    if params.get("variant") == "sm120_prefill":
+        max_tokens = tensor_of(module.node_map[node.inputs[0]].type).shape[0].maximum
+        strip = min(max_tokens, 512)
+        strips = (max_tokens + strip - 1) // strip
+        symbols = [f"{parent}_commit"]
+        for s in range(strips):
+            symbols.append(f"{parent}_score_{s}")
+            symbols.append(parent if s == strips - 1 else f"{parent}_radix_{s}")
+        entry = raw[index].get("entry_symbol")
+        first = index - symbols.index(entry) if entry in symbols else -1
+        phases = raw[first:first + len(symbols)] if first >= 0 else ()
+        if (phase_count != len(symbols) or len(phases) != len(symbols)
+                or [p.get("entry_symbol") for p in phases] != symbols):
+            raise ArtifactError("SM120 pooled prefill QSA requires ordered commit/score/radix launches.")
+        for phase in phases:
+            if _invocation_key(phase) != _invocation_key(raw[index]) or phase["requires_grid_wide_sync"]:
+                raise ArtifactError("SM120 pooled prefill QSA launch differs from its typed schedule.")
+        _verify_dynamic_grid(phases[0], request)
+        score_grid = (((strip + 63) // 64) * ((config.num_blocks + 3) // 4), 1, 1)
+        for s in range(strips):
+            score_p, radix_p = phases[1 + 2 * s], phases[2 + 2 * s]
+            if tuple(score_p["grid"]) != score_grid or tuple(radix_p["grid"]) != (strip, 1, 1):
+                raise ArtifactError("SM120 pooled prefill QSA strip grid differs from its verified schedule.")
+            _verify_dynamic_grid(score_p, {})
+            _verify_dynamic_grid(radix_p, {})
+        return
+    # Decode pooled QSA: commit -> (optional score) -> radix
+    can_rank = config.max_sequence_length > int(node.attrs["token_budget"])
+    symbols = [f"{parent}_commit"] + ([f"{parent}_score"] if can_rank else []) + [parent]
+    entry = raw[index].get("entry_symbol")
+    first = index - symbols.index(entry) if entry in symbols else -1
+    phases = raw[first:first + len(symbols)] if first >= 0 else ()
+    if phase_count != len(symbols) or len(phases) != len(symbols) or [p.get("entry_symbol") for p in phases] != symbols:
+        raise ArtifactError("Pooled decode QSA requires ordered commit/score/radix launches.")
+    for phase in phases:
+        if _invocation_key(phase) != _invocation_key(raw[index]) or phase["requires_grid_wide_sync"]:
+            raise ArtifactError("Pooled decode QSA launch differs from its typed schedule.")
+        _verify_dynamic_grid(phase, {})
 
 
 def _verify_ordered_prefill_phase(raw, index, request, phase_count, suffix, tasks, warps):

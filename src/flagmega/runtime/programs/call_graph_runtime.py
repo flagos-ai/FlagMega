@@ -955,9 +955,22 @@ class BaseCallGraphRuntime(RuntimeModule):
                 dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
                 extent = buffer.physical_access_span.nbytes
                 supplied = value.numel() * value.element_size()
-                # Dynamic arguments are dense active prefixes. Shape unification below
-                # validates their exact extent against the checked runtime dimensions.
-                if self._runtime_dim_names:
+                # Dynamic arguments are dense active prefixes; elastic paged KV
+                # pools also allocate an active block prefix [1..num_blocks].
+                elastic_kv = (
+                    len(buffer.shape) == 6
+                    and all(isinstance(d, int) for d in buffer.shape)
+                    and value.ndim in (6, 7)
+                    and 1 <= value.shape[0] <= buffer.shape[0]
+                    and (
+                        tuple(value.shape[1:]) == tuple(buffer.shape[1:])
+                        or (
+                            isinstance(buffer.dtype, VectorType)
+                            and tuple(value.shape[1:-1]) == tuple(buffer.shape[1:])
+                        )
+                    )
+                )
+                if self._runtime_dim_names or elastic_kv:
                     extent = min(extent, supplied)
                 if value.dtype != getattr(torch, dtype.value) or supplied < extent:
                     raise RuntimeContractError(

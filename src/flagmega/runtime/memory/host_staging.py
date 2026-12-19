@@ -483,9 +483,10 @@ class HostStagedDecodeEntry:
         if self._staging_device and not self._staging_cuda:
             alternate_rows = tuple(torch.empty_like(row, pin_memory=True) for row in pinned_rows)
             alternate_staging = alternate_rows, writable_bytes(alternate_rows), make_event(torch, self._device)
+        initial_blocks = min(16, self._paged_config.num_blocks) if self._paged_config.num_blocks > 16 else None
         state = HostStagedDecodeState(
-            gdn, create_paged_attention_state(self._paged_config, device=self._device),
-            create_paged_attention_state(self._index_config, device=self._device),
+            gdn, create_paged_attention_state(self._paged_config, device=self._device, initial_blocks=initial_blocks),
+            create_paged_attention_state(self._index_config, device=self._device, initial_blocks=initial_blocks),
             tuple(_allocate_tensor(torch, value, self._device, zero=True) for value in histories),
             tuple(_allocate_tensor(torch, value, self._device) for value in histories),
             [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1),
@@ -503,6 +504,35 @@ class HostStagedDecodeEntry:
             alternate_staging=alternate_staging,
         )
         return state
+
+    def ensure_kv_capacity(self, state, needed_tokens: int) -> None:
+        """Grow elastic paged KV and index caches on demand up to artifact capacity."""
+        self._require_loaded()
+        if needed_tokens > self._capacity:
+            raise RuntimeContractError("Host-staged context exceeds artifact cache capacity.")
+        block_size = self._paged_config.block_size
+        need_blocks = min(
+            self._paged_config.num_blocks,
+            max(16, (needed_tokens + block_size - 1) // block_size + 1),
+        )
+        current_blocks = int(state.paged.kv_caches.shape[0])
+        if current_blocks >= need_blocks:
+            return
+        torch = _torch()
+        self._synchronize_device(torch)
+        self._clear_cuda_graphs()
+        self._clear_step_graphs()
+        for cache in (state.paged, state.index):
+            old = cache.kv_caches
+            new_shape = (need_blocks, *cache.config.storage_shape[1:])
+            grown = torch.zeros(new_shape, dtype=old.dtype, device=self._device)
+            if state.length > 0:
+                copy_blocks = min(current_blocks, (state.length + block_size - 1) // block_size)
+                grown[:copy_blocks].copy_(old[:copy_blocks])
+            cache.kv_caches = grown
+            del old
+        state.reference_values = ()
+        state.binding_template = None
 
     def reset_state(self, state, *, preserve_graphs=False):
         """Restore the initial decode state using the existing device buffers."""
@@ -892,6 +922,8 @@ class HostStagedDecodeEntry:
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         self._require_prepared()
+        if state.length + 1 > int(state.paged.kv_caches.shape[0]) * self._paged_config.block_size:
+            self.ensure_kv_capacity(state, state.length + 1)
         token = self._validate_step(input_ids, state, logits, next_token)
         state.staged_token = None
         state.staged_token_value = None

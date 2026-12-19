@@ -380,7 +380,8 @@ def full_attention(value, paged, index_cache, layer_id, advance, cosine, sine, w
         rotary_dim=config.rotary_dim, theta=config.rope_theta, epsilon=config.epsilon, name=f"{prefix}_qsa_indices")
 
     query = norm_rotate(query, "q_norm.weight", value.type.dtype, lanes=(8,))
-    key = norm_rotate(key, "k_norm.weight", cache_dtype, lanes=(8,))
+    key_dtype = DType.BFLOAT16 if cache_dtype == DType.UINT8 else cache_dtype
+    key = norm_rotate(key, "k_norm.weight", key_dtype, lanes=(8,))
     val = F.tensors.pack(val, 8, axis=-1)
     no_advance = F.builtin.scalar_const(tensor_type("bool", ()), False)
     paged = F.nn.update_paged_attention_kv_cache(key, paged, layer_id, no_advance, cache_kind="key", layout=layout)
