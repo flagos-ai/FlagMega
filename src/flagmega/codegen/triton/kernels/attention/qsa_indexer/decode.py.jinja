@@ -241,26 +241,29 @@ def {{ call.symbol }}({{ call.signature }}):
     if max_total_groups * {{ call.ratio }} <= {{ call.budget }}:
         return
     pid = tl.program_id(0)
-    tiles_m: tl.constexpr = {{ (call.pooled_strip + 63) // 64 }}
+    tiles_m: tl.constexpr = {{ (call.pooled_strip + 31) // 32 }}
     pid_m = pid % tiles_m
     pid_n = pid // tiles_m
-    q_idx = pid_m * 64 + tl.arange(0, 64)
+    q_idx = pid_m * 32 + tl.arange(0, 32)
     q_valid = q_idx < t_strip
-    max_q_pos = base_pos + q_start + tl.minimum(pid_m * 64 + 63, t_strip - 1)
+    max_q_pos = base_pos + q_start + tl.minimum(pid_m * 32 + 31, t_strip - 1)
     max_q_groups = (max_q_pos + 1) // {{ call.ratio }}
     page_start = pid_n * 8
     if page_start * 64 >= max_q_groups or max_q_groups * {{ call.ratio }} <= {{ call.budget }}:
         return
     d = tl.arange(0, 128)
-    q_base = {{ call.query }} + (q_start + q_idx[:, None]) * {{ call.query_stride }} + d[None, :]
-    q0 = tl.load(q_base + 0 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
-    q1 = tl.load(q_base + 1 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
-    q2 = tl.load(q_base + 2 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
-    q3 = tl.load(q_base + 3 * {{ call.query_head_stride }}, mask=q_valid[:, None], other=0.0)
+    q_row = tl.arange(0, 128)
+    q_tok = pid_m * 32 + q_row // 4
+    q_head = q_row % 4
+    q_tile = tl.load(
+        {{ call.query }} + (q_start + q_tok[:, None]) * {{ call.query_stride }}
+        + q_head[:, None] * {{ call.query_head_stride }} + d[None, :],
+        mask=(q_tok[:, None] < t_strip), other=0.0,
+    )
     q_groups = (base_pos + q_start + q_idx + 1) // {{ call.ratio }}
     gn = tl.arange(0, 64)
     score_u16 = {{ call.rank_keys }}.to(tl.pointer_type(tl.uint16))
-    for it in range(8):
+    for it in tl.range(8, num_stages=2):
         pg_idx = page_start + it
         g_start = pg_idx * 64
         if g_start < max_total_groups and g_start < max_q_groups:
@@ -270,12 +273,8 @@ def {{ call.symbol }}({{ call.signature }}):
             k_base = page * {{ call.cache_strides[0] }} + {{ call.layer }} * {{ call.cache_strides[1] }}
             k_tile = tl.load({{ call.cache }} + k_base + gn[:, None] * {{ call.cache_strides[3] }} + d[None, :],
                              mask=g_valid[:, None], other=0.0)
-            kt = tl.trans(k_tile)
-            acc = tl.maximum(tl.dot(q0, kt, out_dtype=tl.float32), 0.0)
-            acc += tl.maximum(tl.dot(q1, kt, out_dtype=tl.float32), 0.0)
-            acc += tl.maximum(tl.dot(q2, kt, out_dtype=tl.float32), 0.0)
-            acc += tl.maximum(tl.dot(q3, kt, out_dtype=tl.float32), 0.0)
-            acc = acc * {{ call.scale }}
+            dots = tl.maximum(tl.dot(q_tile, tl.trans(k_tile), out_dtype=tl.float32), 0.0)
+            acc = tl.sum(dots.reshape(32, 4, 64), axis=1) * {{ call.scale }}
             causal_ok = g_idx[None, :] < q_groups[:, None]
             key16 = tl.where(causal_ok, acc.to(tl.bfloat16).to(tl.uint16, bitcast=True) + 1, 0).to(tl.uint16)
             tl.store(score_u16 + q_idx[:, None] * {{ call.groups }} + g_idx[None, :],

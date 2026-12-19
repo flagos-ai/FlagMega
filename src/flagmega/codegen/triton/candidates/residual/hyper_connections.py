@@ -14,11 +14,38 @@ class HcPreCandidateProvider:
         "nn.hc_norm_down_gate": ("hc_pre_norm", "norm_down_gate"),
         "nn.hc_up_collapse": ("hc_pre_collapse", "up_collapse"),
     }
-    op_names = frozenset({"nn.hc_pre_norm", "nn.hc_pre_down_gate", "nn.hc_pre_collapse", *_cofused})
+    op_names = frozenset({
+        "nn.hc_pre_norm", "nn.hc_pre_down_gate", "nn.hc_pre_collapse", "nn.hc8_up_collapse", *_cofused,
+    })
+
+    @staticmethod
+    def _propose_hc8_up_collapse(node, context):
+        from flagmega.ir import ceil_div
+        from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+        if effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic():
+            return None
+        norm = tensor_of(context.module.node_map[node.inputs[0]].type)
+        tokens = norm.shape[0]
+        width = norm.shape[1].fixed_value // int(node.attrs["hc_count"])
+        candidates = []
+        for impl in context.implementations("hc_pre_collapse"):
+            if impl.variant != "sm120_hc8_up_collapse":
+                continue
+            tile_m, tile_n = int(impl.parameters["tile_m"]), int(impl.parameters["tile_n"])
+            recipe = TaskLaunchRecipe(ceil_div(tokens, tile_m) * ((width + tile_n - 1) // tile_n), 1, "ordinary")
+            candidates.append(context.configure_implementation(
+                impl, semantic_parameters={"task_mapping": recipe.to_data()},
+            ))
+        return _proposal(tuple(candidates)) if candidates else None
 
     def propose(self, node, context):
         from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
         from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+        if node.op == "nn.hc8_up_collapse":
+            return self._propose_hc8_up_collapse(node, context)
 
         if node.op in self._cofused:
             family, variant = self._cofused[node.op]
@@ -48,7 +75,7 @@ class HcPreCandidateProvider:
 
         candidates = []
         for impl in context.implementations(node.op.removeprefix("nn.")):
-            if impl.variant in ("norm_down_gate", "up_collapse"):
+            if impl.variant in ("norm_down_gate", "up_collapse", "sm120_hc8_up_collapse"):
                 continue
             semantic = {}
             if tokens is not None and tokens.maximum is not None:

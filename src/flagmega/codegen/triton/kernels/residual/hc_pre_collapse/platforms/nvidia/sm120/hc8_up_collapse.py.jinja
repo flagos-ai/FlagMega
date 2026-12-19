@@ -1,0 +1,43 @@
+# flagmega-kernel: hc_pre_collapse/sm120_hc8_up_collapse platform=nvidia architecture=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "hc_pre_collapse" and call.variant == "sm120_hc8_up_collapse" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+    pid = tl.program_id(0)
+    tiles_n: tl.constexpr = {{ call.tiles_n }}
+    pid_m = pid // tiles_n
+    pid_n = pid % tiles_n
+    m = pid_m * {{ call.tile_m }} + tl.arange(0, {{ call.tile_m }})
+    n = pid_n * {{ call.tile_n }} + tl.arange(0, {{ call.tile_n }})
+    m_ok = m < {{ call.tokens }}
+    n_ok = n < {{ call.width }}
+    accum = tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32)
+    k = tl.arange(0, {{ call.block_k }})
+{% set groups_per_blk = call.block_k // 32 %}
+{% if groups_per_blk > 1 %}
+    g_off = tl.arange(0, {{ groups_per_blk }})
+{% endif %}
+    for s in range({{ call.hc_count }}):
+        w_row = s * {{ call.width }} + n
+        logit = tl.zeros(({{ call.tile_m }}, {{ call.tile_n }}), tl.float32)
+        for kb in range({{ call.rank // call.block_k }}):
+            h = tl.load({{ call.head }} + m[:, None] * {{ call.rank }} + (kb * {{ call.block_k }} + k[None, :]),
+                        mask=m_ok[:, None], other=0.0).to(tl.bfloat16)
+            c = tl.load({{ call.weight }} + w_row[:, None] * {{ call.rank }} + (kb * {{ call.block_k }} + k[None, :]),
+                        mask=n_ok[:, None], other=0).to(tl.int8, bitcast=True)
+{% if groups_per_blk > 1 %}
+            sc = tl.load({{ call.scale }} + w_row[:, None] * {{ call.rank // 32 }} + (kb * {{ groups_per_blk }} + g_off[None, :]),
+                         mask=n_ok[:, None], other=0.0).to(tl.bfloat16)
+            w = (c.reshape({{ call.tile_n }}, {{ groups_per_blk }}, 32).to(tl.bfloat16) * sc[:, :, None]).reshape({{ call.tile_n }}, {{ call.block_k }})
+{% else %}
+            sc = tl.load({{ call.scale }} + w_row * {{ call.rank // 32 }} + kb,
+                         mask=n_ok, other=0.0).to(tl.bfloat16)
+            w = c.to(tl.bfloat16) * sc[:, None]
+{% endif %}
+            logit = tl.dot(h, tl.trans(w), logit, out_dtype=tl.float32)
+        nx = tl.load({{ call.norm }} + m[:, None] * {{ call.packed }} + w_row[None, :],
+                     mask=m_ok[:, None] & n_ok[None, :], other=0.0).to(tl.float32)
+        accum += nx * tl.sigmoid(logit)
+    tl.store({{ call.result }} + m[:, None] * {{ call.width }} + n[None, :],
+             accum * {{ call.stream_scale }}, mask=m_ok[:, None] & n_ok[None, :])
+{% endfor %}

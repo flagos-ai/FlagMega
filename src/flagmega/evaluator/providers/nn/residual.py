@@ -213,11 +213,24 @@ def evaluate_mhc_pre(cls, node, arguments, context):
     return post, comb, collapsed
 
 
+def evaluate_hc8_up_collapse(cls, node, arguments, context):
+    del cls
+    torch = context.torch
+    norm_x, head, up_weight, up_scale = arguments
+    codes = up_weight.view(torch.int8).to(torch.float32).reshape(up_weight.shape[0], -1, 32)
+    weight = (codes * up_scale.to(torch.float32).unsqueeze(-1)).reshape(up_weight.shape)
+    up = matmul_value(head.to(torch.float32), weight.transpose(0, 1), None, context)
+    hc = int(node.attrs["hc_count"])
+    collapsed = (norm_x.to(torch.float32) * torch.sigmoid(up)).reshape(norm_x.shape[0], hc, -1).sum(dim=1)
+    return collapsed * float(node.attrs["stream_scale"])
+
+
 HANDLERS = {
     "nn.gated_residual_inject": evaluate_gated_residual_inject,
     "nn.hc_pre_norm": evaluate_hc_pre_norm,
     "nn.hc_pre_down_gate": evaluate_hc_pre_down_gate,
     "nn.hc_pre_collapse": evaluate_hc_pre_collapse,
+    "nn.hc8_up_collapse": evaluate_hc8_up_collapse,
     "nn.hc_norm_down_gate": evaluate_hc_norm_down_gate,
     "nn.hc_up_collapse": evaluate_hc_up_collapse,
     "nn.hyper_inject": evaluate_hyper_inject,

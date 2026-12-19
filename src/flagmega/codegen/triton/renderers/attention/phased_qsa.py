@@ -47,11 +47,11 @@ def expand_pooled_qsa_phases(program, launch):
         )
         strip = int(call["pooled_strip"])
         strips = int(call["pooled_strips"])
-        score_grid = [((strip + 63) // 64) * ((int(call["num_pages"]) + 7) // 8), 1, 1]
+        score_grid = [((strip + 31) // 32) * ((int(call["num_pages"]) + 7) // 8), 1, 1]
         base_static_launch = {k: v for k, v in launch.items() if k != "launch_recipe"}
         for s in range(strips):
             q_start = s * strip
-            score_geo = {"symbol": f"{parent}_score_{s}", "grid": score_grid, "num_warps": 8}
+            score_geo = {"symbol": f"{parent}_score_{s}", "grid": score_grid, "num_warps": 4}
             yield (
                 {**program, **score_geo, "phased_parent": parent,
                  "render_calls": [{**call, "qsa_phase": "pooled_score", "strip_start": q_start}]},

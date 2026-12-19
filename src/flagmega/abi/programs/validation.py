@@ -29,7 +29,9 @@ from flagmega.abi.programs.dependencies import verify_program_dependencies
 from flagmega.abi.programs.prefill_projection import (
     HC8_TILE,
     Q6_K_TILE,
+    hc8_affine_projection,
     hc8_prefill_tile,
+    hc8_unpack_tasks,
     prefill_projection_recipe,
     prefill_slice_recipe,
     q6_k_prefill_tile,
@@ -437,7 +439,7 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
     tuned_request = {**request, "launch_recipe": recipe.to_data()}
     if not q6 and phase_count == 1:
         spec = raw[index]
-        for alt_tile in (HC8_TILE, (64, 64, 128)):
+        for alt_tile in (HC8_TILE, (64, 64, 128), (32, 256, 64)):
             previous = prefill_projection_recipe(rows, width, alt_tile)
             if plain_package_value(spec.get("launch_recipe")) == previous.to_data():
                 recipe = previous
@@ -450,6 +452,15 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
         return
 
     prepare_index = index if raw[index].get("entry_symbol") == f'{request["symbol"]}_unpack' else index - 1
+    if (not q6 and hc8_affine_projection(width, k.fixed_value)
+            and 0 <= prepare_index < len(raw) - 1
+            and tuple(raw[prepare_index]["grid"]) == (hc8_unpack_tasks(rows.maximum, width), 1, 1)):
+        _verify_ordered_prefill_phase(
+            raw, index, tuned_request, phase_count, "unpack", hc8_unpack_tasks(rows.maximum, width), 8,
+        )
+        if tuple(raw[prepare_index + 1]["grid"]) != recipe.grid_upper_bound:
+            raise ArtifactError("SM120 HC8 affine compute grid differs from its verified task recipe.")
+        return
     tuned_tasks = q6_k_unpack_tasks(rows.maximum, width, k.fixed_value, paired) if q6 else None
     if (q6 and 0 <= prepare_index < len(raw) - 1
             and tuple(raw[prepare_index]["grid"]) == (tuned_tasks, 1, 1)):
@@ -605,6 +616,7 @@ def _verify_pooled_qsa_indexer(raw, index, request, phase_count, module, selecte
                 raise ArtifactError("SM120 pooled prefill QSA launch differs from its typed schedule.")
         _verify_dynamic_grid(phases[0], request)
         score_grids = (
+            (((strip + 31) // 32) * ((config.num_blocks + 7) // 8), 1, 1),
             (((strip + 63) // 64) * ((config.num_blocks + 7) // 8), 1, 1),
             (((strip + 63) // 64) * ((config.num_blocks + 3) // 4), 1, 1),
         )

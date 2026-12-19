@@ -1961,13 +1961,15 @@ def _expand_sm120_prefill_projection(program, launch):
         raise CodegenError("SM120 prefill projection requires an isolated kernel.")
     call, = calls
     parent = program["symbol"]
-    if tasks := call.get("q6_k_unpack_tasks"):
-        geometry = {"symbol": f"{parent}_unpack", "grid": [tasks, 1, 1], "num_warps": 8}
-        unpack = {**launch, **geometry}
-        del unpack["launch_recipe"]
-        unpack.pop("task_owner_partition", None)
-        yield ({**program, **geometry, "phased_parent": parent,
-                "render_calls": [{**call, "q6_k_unpack": True}]}, unpack)
+    for tasks_key, flag_key in (("q6_k_unpack_tasks", "q6_k_unpack"), ("hc8_unpack_tasks", "hc8_unpack")):
+        if tasks := call.get(tasks_key):
+            geometry = {"symbol": f"{parent}_unpack", "grid": [tasks, 1, 1], "num_warps": 8}
+            unpack = {**launch, **geometry}
+            del unpack["launch_recipe"]
+            unpack.pop("task_owner_partition", None)
+            yield ({**program, **geometry, "phased_parent": parent,
+                    "render_calls": [{**call, flag_key: True}]}, unpack)
+            break
     recipe = TaskLaunchRecipe.from_data(call["prefill_recipe"])
     geometry = {"grid": list(recipe.grid_upper_bound)}
     if call.get("q6_k_affine"):

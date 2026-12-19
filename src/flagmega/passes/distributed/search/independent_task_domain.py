@@ -61,6 +61,7 @@ _HC_PRE_FAMILIES = {
     "nn.hc_pre_norm": "hc_pre_norm",
     "nn.hc_pre_down_gate": "hc_pre_down_gate",
     "nn.hc_pre_collapse": "hc_pre_collapse",
+    "nn.hc8_up_collapse": "hc_pre_collapse",
 }
 _PREFILL_TASK_OPS = frozenset({
     *_HC_PRE_FAMILIES, "nn.hyper_inject", "nn.fp32_router_logits",
@@ -71,7 +72,7 @@ _SYMBOLIC_ROW_TASK_OPS = frozenset({
 })
 _ONE_OWNER = ExecutionMesh.fixed((1,))
 _DYNAMIC = ExecutionMesh.dynamic()
-_HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse"})
+_HC_DYNAMIC_OPS = frozenset({"nn.hc_pre_norm", "nn.hc_pre_collapse", "nn.hc8_up_collapse"})
 
 
 def _ordinary(node, *, dynamic: bool = False, axes=None):

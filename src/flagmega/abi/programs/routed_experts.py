@@ -25,7 +25,7 @@ NVFP4_TILE_ROWS = {
 NVFP4_COPY_TILE_BYTES = 16384
 GROUPED_FAMILY = "routed_experts_nvfp4_grouped"
 GROUPED_ROUTE_BLOCK = 512
-GROUPED_FP4_PLANES = 2
+GROUPED_FP4_PLANES = 1
 
 
 def grouped_workspace_shapes(tokens, top_k, experts, hidden, intermediate):

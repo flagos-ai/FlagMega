@@ -247,8 +247,8 @@ def _reserve_attention_workspaces(family, variant, module, node, topology, candi
         max_tokens = query.shape[0].maximum
         if config.max_sequence_length > 2048 and max_tokens is not None and max_tokens > 1:
             n_tiles = (max_tokens + 7) // 8
-            workspace("union_blocks", DType.INT32, (n_tiles, 2048))
-            workspace("union_masks", DType.UINT8, (n_tiles, 2048))
+            workspace("union_blocks", DType.INT32, (n_tiles, 4096))
+            workspace("union_masks", DType.UINT8, (n_tiles, 4096))
             workspace("union_counts", DType.INT32, (n_tiles,))
 
 

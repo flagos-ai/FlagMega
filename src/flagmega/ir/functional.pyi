@@ -1140,6 +1140,18 @@ class _nn:
     @staticmethod
     def greedy_sample(logits: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
+    def hc8_up_collapse(
+        norm_x: Node,
+        head: Node,
+        up_weight: Node,
+        up_scale: Node,
+        *,
+        hc_count: Any,
+        stream_scale: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def hc_pre_collapse(
         norm_x: Node,
         up: Node,

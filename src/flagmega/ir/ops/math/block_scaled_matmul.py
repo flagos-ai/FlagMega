@@ -196,5 +196,5 @@ def is_batched_hc8_projection(node, module):
         result_dtype = result_dtype.elem_type
     return (rows.minimum is not None and rows.minimum >= 2 and rows.maximum is not None
             and hidden.is_fixed and codes.shape[0].is_fixed and codes.shape[0].fixed_value >= 16
-            and value.dtype == result_dtype == DType.FLOAT32
+            and value.dtype in (DType.FLOAT32, DType.BFLOAT16) and result_dtype == DType.FLOAT32
             and codes.dtype == DType.UINT8 and scales.dtype == DType.FLOAT16)

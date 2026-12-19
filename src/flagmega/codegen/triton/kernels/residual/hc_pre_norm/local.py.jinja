@@ -19,7 +19,7 @@ tl.store({{ call.updated }} + offset, x{{ store_mask }})
 inverse = tl.rsqrt(tl.sum(x * x, 0) * {{ 1.0 / call.width }} + {{ call.epsilon }})
 affine = tl.load({{ call.weight }} + token * {{ call.weight_stride }}
                  + stream * {{ call.width }} + col{{ load_mask }}, eviction_policy="evict_last").to(tl.float32)
-tl.store({{ call.result }} + offset, (x * inverse) * (affine + {{ call.weight_bias }}){{ store_mask }})
+tl.store({{ call.result }} + offset, ((x * inverse) * (affine + {{ call.weight_bias }})).to(({{ call.result }}).dtype.element_ty){{ store_mask }})
 {% else %}
 lane = tl.arange(0, {{ call.tile }})
 squares = tl.full(({{ call.tile }},), 0., tl.float32)
@@ -42,7 +42,7 @@ for start in tl.range(0, {{ call.width }}, {{ call.tile }}):
 {% endif %}
     affine = tl.load({{ call.weight }} + token * {{ call.weight_stride }}
                      + stream * {{ call.width }} + col, col < {{ call.width }}, 0., eviction_policy="evict_last").to(tl.float32)
-    tl.store({{ call.result }} + offset, (x * inverse) * (affine + {{ call.weight_bias }}), col < {{ call.width }})
+    tl.store({{ call.result }} + offset, ((x * inverse) * (affine + {{ call.weight_bias }})).to(({{ call.result }}).dtype.element_ty), col < {{ call.width }})
 {% endif %}
 {% endmacro %}
 {% for call in render_calls if call.family == "hc_pre_norm" %}

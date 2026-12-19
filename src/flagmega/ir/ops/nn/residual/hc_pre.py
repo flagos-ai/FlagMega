@@ -187,17 +187,21 @@ class HcPreCollapse(OpDefinition):
 
     @classmethod
     def infer_type(cls, inputs, attrs):
-        norm, up = (_f32_matrix(node.type) for node in inputs)
+        norm = tensor_of(inputs[0].type)
+        up = _f32_matrix(inputs[1].type)
+        if norm.rank != 2 or norm.dtype not in (DType.FLOAT32, DType.BFLOAT16) or not norm.shape[1].is_fixed:
+            raise IRSchemaError("HcPreCollapse requires FP32 or BF16 norm_x with fixed feature width.")
         tokens, extent = norm.shape
         width = extent.fixed_value
         count = attrs["hc_count"]
-        if norm != up or width < count or width % count:
+        if norm.shape != up.shape or width < count or width % count:
             raise IRSchemaError("HcPreCollapse requires matching inputs with one equal-width group per stream.")
         return _broadcast_result(inputs, tensor_type("float32", (tokens, width // count)))
 
     @classmethod
     def materialize_numpy(cls, node, arguments, context):
         norm, up = arguments
+        norm = _numpy_f32(norm, context.numpy)
         shape = (norm.shape[0], node.attrs["hc_count"], -1)
         return (norm * _numpy_sigmoid(up, context.numpy)).reshape(shape).sum(axis=1) * node.attrs["stream_scale"]
 
@@ -304,3 +308,53 @@ class HcUpCollapse(_HcProjection):
                 or weight != tensor_type("uint8", (_HC_PACKED, _packed_row_bytes(_HC_RANK, attrs["weight_layout"])))):
             raise IRSchemaError("HC up projection and collapse require the packed single-row decode ABI.")
         return _broadcast_result(inputs, tensor_type("float32", (1, _HC_WIDTH)))
+
+
+@op_definition(
+    "nn.hc8_up_collapse", namespace="nn", functional_name="hc8_up_collapse", display_name="NN.Hc8UpCollapse"
+)
+class Hc8UpCollapse(OpDefinition):
+    norm_x = input_parameter(is_tensor() & has_rank(2))
+    head = input_parameter(is_tensor() & has_rank(2))
+    up_weight = input_parameter(is_tensor() & has_rank(2))
+    up_scale = input_parameter(is_tensor() & has_rank(2))
+    hc_count = attribute_parameter()
+    stream_scale = attribute_parameter()
+    const_evaluable = True
+    numpy_materializable = True
+
+    @classmethod
+    def normalize_attrs(cls, attributes):
+        attrs = _finite(super().normalize_attrs(attributes), ("stream_scale",))
+        _positive_int(attrs["hc_count"], "hc_count")
+        return attrs
+
+    @classmethod
+    def infer_type(cls, inputs, attrs):
+        norm = tensor_of(inputs[0].type)
+        head = _f32_matrix(inputs[1].type)
+        weight = tensor_of(inputs[2].type)
+        scale = tensor_of(inputs[3].type)
+        count = attrs["hc_count"]
+        if (norm.rank != 2 or norm.dtype not in (DType.FLOAT32, DType.BFLOAT16)
+                or not norm.shape[1].is_fixed or norm.shape[0] != head.shape[0]):
+            raise IRSchemaError("Hc8UpCollapse requires matched norm_x and head token dimensions.")
+        tokens, packed_dim = norm.shape
+        packed = packed_dim.fixed_value
+        rank = head.shape[1].fixed_value
+        if (packed < count or packed % count or rank % 32
+                or weight != tensor_type("uint8", (packed, rank))
+                or scale != tensor_type("float16", (packed, rank // 32))):
+            raise IRSchemaError("Hc8UpCollapse requires block-32 INT8 up weights with FP16 scales.")
+        return _broadcast_result(inputs, tensor_type("float32", (tokens, packed // count)))
+
+    @classmethod
+    def materialize_numpy(cls, node, arguments, context):
+        norm, head, weight, scale = arguments
+        np = context.numpy
+        norm_f32 = _numpy_f32(norm, np)
+        codes = weight.view(np.int8).astype(np.float32).reshape(weight.shape[0], -1, 32)
+        w = (codes * scale.astype(np.float32)[:, :, None]).reshape(weight.shape)
+        up = head.astype(np.float32) @ w.T
+        shape = (norm_f32.shape[0], node.attrs["hc_count"], -1)
+        return (norm_f32 * _numpy_sigmoid(up, np)).reshape(shape).sum(axis=1) * node.attrs["stream_scale"]

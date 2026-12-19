@@ -287,7 +287,32 @@ def _match_hc_pre_anchors(
             continue
         streams, weight, count, epsilon, bias = normalization
         residual = streams.op == "math.add" and all(nodes[i].type == streams.type for i in streams.inputs)
+        hc8_down = (
+            symbolic_only and down.op == "math.block_scaled_matmul"
+            and down.attrs.get("weight_encoding") is None
+            and down.attrs.get("activation_quantization") == "none"
+            and down.attrs.get("weight_block_n") == 1 and down.attrs.get("weight_block_k") == 32
+            and not down.attrs.get("paired_swiglu") and not down.attrs.get("int8_plane_screen")
+            and not has_ops(down.attrs)
+            and nodes[down.inputs[1]].type.dtype == DType.UINT8
+            and nodes[down.inputs[2]].type.dtype == DType.FLOAT16
+        )
+        hc8_up = (
+            symbolic_only and up.op == "math.block_scaled_matmul"
+            and up.attrs.get("weight_encoding") is None
+            and up.attrs.get("activation_quantization") == "none"
+            and up.attrs.get("weight_block_n") == 1 and up.attrs.get("weight_block_k") == 32
+            and not up.attrs.get("paired_swiglu") and not up.attrs.get("int8_plane_screen")
+            and not has_ops(up.attrs)
+            and up.id not in returns and len(uses[up.id]) == 1
+            and up.inputs[0] == silu.id
+            and nodes[up.inputs[1]].type.dtype == DType.UINT8
+            and nodes[up.inputs[2]].type.dtype == DType.FLOAT16
+            and _shape(up)[1] == _shape(flat)[1] and _shape(silu)[1] % 32 == 0
+        )
         attrs = {"hc_count": count, "epsilon": epsilon, "weight_bias": bias}
+        if hc8_down and hc8_up:
+            attrs["output_dtype"] = "bfloat16"
         if residual:
             operands = tuple(nodes[value] for value in streams.inputs)
             norm = make_node("nn.hc_pre_norm", fresh(flat.id + ".norm"), (*operands, weight), attrs, flat.metadata)
@@ -299,22 +324,41 @@ def _match_hc_pre_anchors(
             none = make_node("builtin.none", fresh(flat.id + ".none"), (), {}, {})
             actual_flat = make_node("nn.hc_pre_norm", flat.id, (streams, none, weight), attrs, flat.metadata)
             replacements[flat.id] = (none, actual_flat)
+        if hc8_down and hc8_up:
+            down_inputs = (actual_flat, *(nodes[value] for value in down.inputs[1:]))
+            down_node = make_node(
+                down.op, down.id, down_inputs,
+                {**down.attrs, "output_data_type": "float32"}, down.metadata,
+            )
+            replacements[down.id] = (down_node,)
+        else:
+            down_node = down
 
         gate_id = fresh(silu.id + ".gate") if rank > up_rank else silu.id
         inject_scale = down_scale if isinstance(_shape(down)[0], DimVar) else 0.25
-        gate = make_node("nn.hc_pre_down_gate", gate_id, (down,), {
+        gate = make_node("nn.hc_pre_down_gate", gate_id, (down_node,), {
             "up_rank": up_rank, "down_scale": down_scale, "inject_in_scale": inject_scale,
         }, silu.metadata)
         insert_after[down.id].append(gate)
         replacements[silu.id] = ()
+        head_node = gate
         if isinstance(gate.type, TupleType):
-            insert_after[down.id].append(item(gate, 0, silu.id, silu.metadata))
+            head_node = item(gate, 0, silu.id, silu.metadata)
+            insert_after[down.id].append(head_node)
             for output in _injection_outputs(down, up_rank, rank, inject_scale, nodes, uses, returns):
                 insert_after[down.id].append(item(gate, 1, output.id, output.metadata))
                 replacements[output.id] = ()
-        replacements[anchor.id] = (make_node("nn.hc_pre_collapse", anchor.id, (actual_flat, up), {
-            "hc_count": count, "stream_scale": stream_scale,
-        }, anchor.metadata),)
+        if hc8_up:
+            replacements[up.id] = ()
+            replacements[anchor.id] = (make_node(
+                "nn.hc8_up_collapse", anchor.id,
+                (actual_flat, head_node, nodes[up.inputs[1]], nodes[up.inputs[2]]),
+                {"hc_count": count, "stream_scale": stream_scale}, anchor.metadata,
+            ),)
+        else:
+            replacements[anchor.id] = (make_node("nn.hc_pre_collapse", anchor.id, (actual_flat, up), {
+                "hc_count": count, "stream_scale": stream_scale,
+            }, anchor.metadata),)
 
 
 # The selected kernels share this decode geometry with their packed weight ABI.

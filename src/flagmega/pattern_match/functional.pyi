@@ -1346,6 +1346,19 @@ class _nn:
         condition: Condition = ...,
     ) -> CallPattern: ...
     @staticmethod
+    def is_hc8_up_collapse(
+        norm_x: PatternInput = ...,
+        head: PatternInput = ...,
+        up_weight: PatternInput = ...,
+        up_scale: PatternInput = ...,
+        *,
+        hc_count: Any = ...,
+        stream_scale: Any = ...,
+        target_name: str | None = ...,
+        call_name: str | None = ...,
+        condition: Condition = ...,
+    ) -> CallPattern: ...
+    @staticmethod
     def is_hc_pre_collapse(
         norm_x: PatternInput = ...,
         up: PatternInput = ...,

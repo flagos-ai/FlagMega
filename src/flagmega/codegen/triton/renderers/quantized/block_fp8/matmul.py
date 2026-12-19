@@ -11,7 +11,9 @@ from math import prod
 from flagmega.abi.programs.prefill_projection import (
     Q6_K_CAST_BLOCK,
     Q6_K_UNPACK_ROWS,
+    hc8_affine_projection,
     hc8_prefill_tile,
+    hc8_unpack_tasks,
     prefill_projection_recipe,
     q6_k_affine_projection,
     q6_k_prefill_tile,
@@ -193,7 +195,10 @@ def _hc8_mma_call(raw):
 
     value, weight, scale = (_buffer(raw, "inputs", name) for name in ("value", "weight", "weight_scale"))
     result = _buffer(raw, "outputs", "result")
-    rows, k = dense_token_abi(value["abi"], "float32")
+    value_dtype = value["abi"]["scalar_dtype"]
+    if value_dtype not in ("float32", "bfloat16"):
+        raise CodegenError("HC8 MMA requires dense FP32 or BF16 activation rows.")
+    rows, k = dense_token_abi(value["abi"], value_dtype)
     abi = result["abi"]
     m_axis, packed_n = _logical_dimensions(abi)
     n = _scalar_logical_axis_extent(abi, -1)
@@ -203,7 +208,7 @@ def _hc8_mma_call(raw):
             or tuple(abi["scalar_storage_strides"]) != (n, abi["scalar_lane_count"])
             or dense_row_abi(weight["abi"], "uint8") != (n, k)
             or dense_row_abi(scale["abi"], "float16") != (n, k // 32)):
-        raise CodegenError("HC8 MMA requires dense FP32 rows and block-32 INT8 weights.")
+        raise CodegenError("HC8 MMA requires dense FP32/BF16 rows and block-32 INT8 weights.")
     m = _logical_dimensions(value["abi"])[0].maximum
     unpack_tasks = -(-(n * k) // 1024) + -(-(m * k) // 1024)
     if raw["parameters"]["unpack_tasks"] != unpack_tasks:
@@ -214,10 +219,15 @@ def _hc8_mma_call(raw):
         if dense_row_abi(operand["abi"], "bfloat16") != (count, k):
             raise CodegenError("HC8 MMA requires contiguous BF16 scratch.")
     tile = hc8_prefill_tile(n, k)
+    affine = m >= 256 and hc8_affine_projection(n, k)
     return {
         "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
+        "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
         "prefill_tile": tile,
         "prefill_recipe": prefill_projection_recipe(m_axis, n, tile).to_data(),
+        "hc8_affine": affine,
+        "hc8_max_rows": m,
+        "hc8_unpack_tasks": hc8_unpack_tasks(m, n) if affine else 0,
         "rows": rows, "k": k, "n": n, "tiles_n": -(-n // tile[1]),
         "weight_encoding": None,
     }
