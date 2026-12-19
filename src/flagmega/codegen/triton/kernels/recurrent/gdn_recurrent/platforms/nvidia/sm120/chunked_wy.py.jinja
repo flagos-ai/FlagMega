@@ -44,18 +44,26 @@ def {{ call.symbol }}({{ call.signature }}):
     g = tl.cumsum(log_decay, 0)
     end = tl.sum(log_decay, 0)
     attenuation = tl.exp(tl.where(causal, g[:, None] - g[None, :], 0.0))
+    # Preserve the norm of each key when the MMA operand is rounded to FP16.
+    # Nearly collinear keys otherwise turn this rounding into a systematic
+    # error in every off-diagonal entry of the triangular solve.
+    key_norm = tl.sum(k * k, 1)
     q = q.to(tl.float16)
     k = k.to(tl.float16)
-    gram = tl.dot(k, tl.trans(k))
-    power = tl.where(lower, -beta[:, None] * attenuation * gram, 0.0)
-    # The strictly lower triangular matrix has A^CHUNK = 0.
-    # Multiply (I + A), (I + A^2), ... to sum the finite series.
-    inverse = identity + power
-    for step in range(1, 5):
-        p = power.to(tl.float16)
-        power = tl.dot(p, p)
-        inverse = tl.dot(inverse.to(tl.float16), power.to(tl.float16), inverse)
-    score = tl.where(causal, tl.dot(q, tl.trans(k)) * attenuation, 0.0)
+    rounded_k = k.to(tl.float32)
+    rounded_norm = tl.sum(rounded_k * rounded_k, 1)
+    key_scale = tl.sqrt(key_norm / tl.where(rounded_norm > 0.0, rounded_norm, 1.0))
+    gram = tl.dot(k, tl.trans(k)) * key_scale[:, None] * key_scale[None, :]
+    coefficient = tl.where(lower, -beta[:, None] * attenuation * gram, 0.0)
+    # Solve (I - coefficient) * inverse = I in row order. For correlated keys
+    # the powers of coefficient can overflow FP16 even with a bounded inverse.
+    inverse = identity
+    for index in range(1, tl.minimum({{ call.tokens }} - start, {{ chunk }})):
+        selected = row == index
+        coefficients = tl.sum(tl.where(selected[:, None], coefficient, 0.0), 0)
+        correction = tl.sum(coefficients[:, None] * inverse, 0)
+        inverse += tl.where(selected[:, None], correction[None, :], 0.0)
+    score = tl.where(causal, tl.dot(q, tl.trans(k)) * key_scale[None, :] * attenuation, 0.0)
     # Each row stores Q, K, inverse, score, and the four recurrence factors.
     # Padded rows carry zero Q/K and beta so a partial final chunk has the same recurrence.
     scratch = {{ call.wy }} + head * {{ call.wy_strides[0] }} + token * {{ call.wy_strides[1] }}
@@ -91,8 +99,12 @@ def {{ call.symbol }}({{ call.signature }}):
         state_operand = state.to(tl.float16)
         recalled = tl.dot(k, state_operand)
         rhs = beta[:, None] * (v - prefix_decay[:, None] * recalled)
-        update = tl.dot(inverse, rhs.to(tl.float16))
-        core_values = tl.dot(score, update.to(tl.float16))
+        rhs_hi = rhs.to(tl.float16)
+        rhs_lo = (rhs - rhs_hi.to(tl.float32)).to(tl.float16)
+        update = tl.dot(inverse, rhs_lo, tl.dot(inverse, rhs_hi))
+        update_hi = update.to(tl.float16)
+        update_lo = (update - update_hi.to(tl.float32)).to(tl.float16)
+        core_values = tl.dot(score, update_lo, tl.dot(score, update_hi))
         core_values += prefix_decay[:, None] * tl.dot(q, state_operand)
         state = tl.dot(tl.trans(k), (suffix_decay[:, None] * update).to(tl.float16), state * chunk_decay)
 {% if call.round_core %}

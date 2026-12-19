@@ -78,6 +78,7 @@ from flagmega.artifacts.reader import (
 from flagmega.artifacts.reader import (
     ARTIFACT_VERSION_V3,
     _image_kind,
+    _read_artifact,
     verify_executable,
 )
 from flagmega.artifacts.reader import (
@@ -375,6 +376,20 @@ def _write_bucket_package(destination, bucket, backend, target, options):
         record_section(destination, final_text, name="ir.text", kind="ir.text/v1"),
         _write_package_abi(destination, module, backend, relative=f"{relative}/package_abi.json"),
     ]
+    sections.extend(_publish_bucket_sources(destination, bucket_dir, relative, backend, codegen, extra))
+    sections.append(_write_launch_abi(destination, module, codegen, relative=f"{relative}/program_abi.json"))
+    facts[DIGEST_FIELD] = codegen[DIGEST_FIELD]
+    return {
+        **facts, "entry": module.entry, "stage": module.stage, "dialect": module.dialect,
+        "semantic_hash": module.semantic_hash, "abi": module_abi(module), "package_abi": "abi.package",
+        "codegen": codegen, "metadata": _to_data(module.metadata),
+        "ir_path": final_ir.relative_to(destination).as_posix(),
+        "final_text": final_text.relative_to(destination).as_posix(),
+        "sections": [section.to_data() for section in sections],
+    }
+
+
+def _publish_bucket_sources(destination, bucket_dir, relative, backend, codegen, extra):
     source_paths = {codegen["source"], *(record["source"] for record in program_source_records(codegen))}
     paths = {path: _share_program(destination, bucket_dir / path) for path in source_paths}
     codegen["source"] = paths[codegen["source"]]
@@ -388,17 +403,7 @@ def _write_bucket_package(destination, bucket, backend, target, options):
         replace(section, relative_path=paths.get(section.relative_path, f"{relative}/{section.relative_path}"))
         for section in extra
     )
-    sections.extend(_record_codegen_sections(destination, backend, codegen, extra))
-    sections.append(_write_launch_abi(destination, module, codegen, relative=f"{relative}/program_abi.json"))
-    facts[DIGEST_FIELD] = codegen[DIGEST_FIELD]
-    return {
-        **facts, "entry": module.entry, "stage": module.stage, "dialect": module.dialect,
-        "semantic_hash": module.semantic_hash, "abi": module_abi(module), "package_abi": "abi.package",
-        "codegen": codegen, "metadata": _to_data(module.metadata),
-        "ir_path": final_ir.relative_to(destination).as_posix(),
-        "final_text": final_text.relative_to(destination).as_posix(),
-        "sections": [section.to_data() for section in sections],
-    }
+    return tuple(_record_codegen_sections(destination, backend, codegen, extra))
 
 
 def _share_program(destination, source):
@@ -496,13 +501,16 @@ def refresh_artifact_codegen(
     artifact = Path(path).resolve()
     manifest_path = artifact / "artifact.json"
     before = manifest_path.read_bytes() if manifest_path.is_file() else None
-    manifest, module = load_artifact(artifact, verify_rdata_payload=False, backend=backend)
-    if (manifest.get("status") != "executable"
-            or manifest.get("flagmega_artifact_version") != ARTIFACT_VERSION):
+    manifest, module, package = _read_artifact(artifact, verify_rdata_payload=False, backend=backend)
+    version = manifest.get("flagmega_artifact_version")
+    if manifest.get("status") != "executable" or version not in (ARTIFACT_VERSION, ARTIFACT_VERSION_V3):
         raise ArtifactError("Codegen refresh requires a current executable artifact.")
     if target is not None and target != manifest["target"]:
         raise ArtifactError(f"Codegen refresh target {target!r} differs from the artifact target.")
     backend = _registered_codegen_backend(str(manifest["codegen_backend"]), backend)
+    if version == ARTIFACT_VERSION_V3:
+        return _refresh_triton_buckets(artifact, manifest, package, backend, dumper, before,
+                                       input_ir=input_ir, kernel_rewrite=kernel_rewrite)
     validate_refresh = getattr(backend, "validate_refresh", None)
     if validate_refresh is not None:
         validate_refresh(manifest)
@@ -515,22 +523,7 @@ def refresh_artifact_codegen(
         _verify_refresh_readonly(artifact, manifest, module, replacement)
         module = replacement
     if kernel_rewrite is not None:
-        try:
-            definitions = tuple(kernel_rewrite(module))
-            originals = {value.name: value for value in module.kernel_definitions}
-            if (len(definitions) != len(originals) or {value.name for value in definitions} != set(originals)):
-                raise ArtifactError("Kernel rewrite must preserve the complete kernel ABI.")
-            for value in definitions:
-                old = originals[value.name]
-                expected = replace(old, dispatch=replace(old.dispatch, microkernel=value.dispatch.microkernel,
-                                                         semantic_attrs=value.dispatch.semantic_attrs))
-                if (value != expected
-                        or value.dispatch.microkernel.shared_workspaces != old.dispatch.microkernel.shared_workspaces
-                        or value.dispatch.microkernel.transfer_pipeline != old.dispatch.microkernel.transfer_pipeline):
-                    raise ArtifactError("Kernel rewrite must preserve kernel signatures, effects and workspace ABI.")
-            module = verify_module(replace(module, kernel_definitions=definitions))
-        except IRSchemaError as error:
-            raise ArtifactError(f"Kernel rewrite violates the verified kernel signature/ABI: {error}") from error
+        module = _rewrite_refresh_kernels(module, kernel_rewrite)
     with tempfile.TemporaryDirectory(prefix=".flagmega-codegen-", dir=artifact) as staging:
         staging = Path(staging)
         replacement_sections = {}
@@ -571,6 +564,59 @@ def refresh_artifact_codegen(
         if manifest_path.read_bytes() != before:
             raise ArtifactError("Artifact manifest changed during codegen refresh; refusing to overwrite it.")
         write_json_atomic(manifest_path, updated)
+    return artifact
+
+
+def _rewrite_refresh_kernels(module, kernel_rewrite):
+    try:
+        definitions = tuple(kernel_rewrite(module))
+        originals = {value.name: value for value in module.kernel_definitions}
+        if (len(definitions) != len(originals) or {value.name for value in definitions} != set(originals)):
+            raise ArtifactError("Kernel rewrite must preserve the complete kernel ABI.")
+        for value in definitions:
+            old = originals[value.name]
+            expected = replace(old, dispatch=replace(old.dispatch, microkernel=value.dispatch.microkernel,
+                                                     semantic_attrs=value.dispatch.semantic_attrs))
+            if (value != expected
+                    or value.dispatch.microkernel.shared_workspaces != old.dispatch.microkernel.shared_workspaces
+                    or value.dispatch.microkernel.transfer_pipeline != old.dispatch.microkernel.transfer_pipeline):
+                raise ArtifactError("Kernel rewrite must preserve kernel signatures, effects and workspace ABI.")
+        return verify_module(replace(module, kernel_definitions=definitions))
+    except IRSchemaError as error:
+        raise ArtifactError(f"Kernel rewrite violates the verified kernel signature/ABI: {error}") from error
+
+
+def _refresh_triton_buckets(artifact, manifest, package, backend, dumper, before, *, input_ir, kernel_rewrite):
+    if backend.name != "triton" or input_ir is not None or kernel_rewrite is not None:
+        raise ArtifactError("Multi-bucket refresh requires Triton and the existing bucket IR.")
+    refreshed = []
+    for descriptor, bucket in zip(manifest["buckets"], package.buckets, strict=True):
+        module = bucket.module
+        relative = bucket_path(bucket.spec.id)
+        backend.validate_refresh(bucket.manifest)
+        with tempfile.TemporaryDirectory(prefix=".flagmega-codegen-", dir=artifact) as staging:
+            bucket_dir = Path(staging)
+            codegen, extra = backend.render_artifact(CodegenRenderRequest(
+                module, bucket_dir, manifest["target"], module.metadata.get("target_capability", {}), {}, dumper,
+            ))
+            sections = _publish_bucket_sources(artifact, bucket_dir, relative, backend, codegen, extra)
+        previous = set(backend.required_sections(bucket.manifest)) | {"codegen.source", SECTION_NAME}
+        launch_path = f"{relative}/program_abi-{launch_identity(codegen, module.semantic_hash)}.json"
+        launch = _write_launch_abi(artifact, module, codegen, relative=launch_path)
+        updated_sections = [section for section in descriptor["sections"] if section["name"] not in previous]
+        updated_sections.extend(section.to_data() for section in (*sections, launch))
+        facts = bucket_abi_facts(bucket.spec, module, codegen)
+        if any(value != descriptor[key] for key, value in facts.items() if key != DIGEST_FIELD):
+            raise ArtifactError(f"Codegen refresh would change bucket {bucket.spec.id!r} execution geometry.")
+        updated = {**descriptor, **facts, "codegen": codegen, "sections": updated_sections}
+        by_name = section_map(parse_sections(updated_sections, allow_shared_programs=True))
+        verify_executable(artifact, {**bucket.manifest, **updated}, module, backend.name, by_name, backend)
+        verify_external_shape_contract(package.abi["arguments"], bucket.spec, module, codegen)
+        refreshed.append(updated)
+    manifest_path = artifact / "artifact.json"
+    if manifest_path.read_bytes() != before:
+        raise ArtifactError("Artifact manifest changed during codegen refresh; refusing to overwrite it.")
+    write_json_atomic(manifest_path, {**manifest, "buckets": refreshed})
     return artifact
 
 

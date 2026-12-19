@@ -113,3 +113,39 @@ def test_gpu_prefill_decode_parity(tmp_path, monkeypatch, suite):
             for past in PAST_LENGTHS[suite] for t in PARITY_LENGTHS
         }
     assert not any(errors.values()), errors
+
+
+@pytest.mark.gpu
+@pytest.mark.nvidia
+def test_gpu_chunked_wy_collinear_keys_match_decode(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability(0) != (12, 0):
+        pytest.skip("Requires an SM120 CUDA device")
+
+    monkeypatch.syspath_prepend(str(KERNELS))
+    import _prefill_bench
+    from flagmega.runtime import load
+
+    original_inputs = _prefill_bench._inputs
+
+    def collinear_inputs(*args):
+        arrays, state, outputs = original_inputs(*args)
+        qkv, _, beta, decay, convolution, a_log, dt_bias, _ = arrays
+        qkv[:, 2048:4096].fill_(1.0)
+        beta.fill_(10.0)
+        decay.zero_()
+        convolution.zero_()
+        convolution[:, -1].fill_(1.0)
+        a_log.zero_()
+        dt_bias.fill_(-20.0)
+        state[0].zero_()
+        return arrays, state, outputs
+
+    monkeypatch.setattr(_prefill_bench, "_inputs", collinear_inputs)
+    build = GRAPHS["gdn_graph"]
+    candidate = compile_graph(tmp_path / "candidate", build())
+    decode = compile_graph(tmp_path / "decode", build(1), decode=True)
+    with closing(load(candidate, device="cuda:0")) as candidate_runtime, closing(
+            load(decode, device="cuda:0")) as decode_runtime:
+        failures = _prefill_bench.parity("gdn", candidate_runtime, decode_runtime, 32, 0, "cuda:0")
+    assert not failures, failures

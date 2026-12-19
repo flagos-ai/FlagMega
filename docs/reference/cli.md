@@ -232,8 +232,10 @@ flagmega artifact refresh-codegen PATH --target TARGET --codegen-backend triton 
 ```
 
 Re-render an executable Triton artifact using its existing verified readonly assets.
-A replacement `bufferized_tir` checkpoint can change transient allocations and launch
-boundaries while preserving readonly recipes, host staging, and checkpoint identity.
+A multi-bucket artifact reuses its existing bucket IR and shared readonly assets.
+For a single-bucket v2 artifact, a replacement `bufferized_tir` checkpoint can change
+transient allocations and launch boundaries while preserving readonly recipes, host
+staging, and checkpoint identity.
 The target must match the existing artifact.
 
 ## artifact run

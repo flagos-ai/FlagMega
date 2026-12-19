@@ -239,3 +239,34 @@ def test_verification_rejects_rehashed_dynamic_source(multi_bucket_artifact, tmp
     manifest_path.write_text(json.dumps(manifest))
     with pytest.raises(ArtifactError, match=message):
         verify_artifact(artifact)
+
+
+def test_refresh_codegen_retains_v3_readonly_and_bucket_ir(multi_bucket_artifact, tmp_path, monkeypatch):
+    from jinja2 import ChoiceLoader, DictLoader
+
+    from flagmega.artifacts import module as artifact_module
+    from flagmega.codegen.triton.templates import TritonTemplateRegistry
+
+    source, _, _ = multi_bucket_artifact
+    artifact = shutil.copytree(source, tmp_path / "refresh")
+    before, _ = verify_artifact(artifact)
+    original = TritonTemplateRegistry.__init__
+
+    def templates(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        loader = self.environment.loader
+        module = loader.get_source(self.environment, "module.py.jinja")[0]
+        self.environment.loader = ChoiceLoader([DictLoader({"module.py.jinja": "# refreshed\n" + module}), loader])
+
+    monkeypatch.setattr(TritonTemplateRegistry, "__init__", templates)
+    monkeypatch.setattr(artifact_module, "pack_rdata", lambda *a, **k: pytest.fail("repacked shared readonly"))
+    monkeypatch.setattr(artifact_module, "emit_module", lambda *a, **k: pytest.fail("rewrote unchanged bucket IR"))
+    assert artifact_module.refresh_artifact_codegen(artifact) == artifact
+    after, _ = verify_artifact(artifact)
+    assert after["shared_readonly"] == before["shared_readonly"]
+    assert after["sections"] == before["sections"]
+    for old, new in zip(before["buckets"], after["buckets"], strict=True):
+        assert new["semantic_hash"] == old["semantic_hash"]
+        assert new["workspace_pools"] == old["workspace_pools"]
+        assert new["codegen"]["source_sha256"] != old["codegen"]["source_sha256"]
+        assert (artifact / old["codegen"]["source"]).is_file()
