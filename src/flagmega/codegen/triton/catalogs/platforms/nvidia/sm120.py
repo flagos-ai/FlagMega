@@ -20,6 +20,7 @@ def sm120_catalog(base, capability):
     from flagmega.codegen.triton.candidates.quantized.platforms.nvidia.sm120.iq4_xs_q8_1 import variant
     from flagmega.codegen.triton.candidates.recurrent.gdn_fused_q8 import IMPLEMENTATIONS as GDN_FUSED_Q8
     from flagmega.codegen.triton.candidates.recurrent.gdn_head_cta import SM120_IMPLEMENTATION as GDN_HEAD_CTA
+    from flagmega.codegen.triton.catalogs.quantized.block_fp8 import SM120_Q6_K_MMA
     from flagmega.codegen.triton.catalogs.recurrent.gdn import gdn_sm120_implementations
     from flagmega.codegen.triton.families.platforms.nvidia.sm120.projection import implementations as projections
     from flagmega.codegen.triton.families.static_tensor import sm120_implementations
@@ -78,5 +79,5 @@ def sm120_catalog(base, capability):
         implementations=(*bounded, *projections(), *image,
                          *iq4_q8(), *gdn, SM120_GQA_DECODE_IMPLEMENTATION, SM120_GQA_DECODE_MULTIROW_IMPLEMENTATION,
                          *GDN_FUSED_Q8,
-                         GREEDY_SAMPLE, *NORM_Q8, flash_attention),
+                         GREEDY_SAMPLE, *NORM_Q8, flash_attention, SM120_Q6_K_MMA),
     )

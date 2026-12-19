@@ -19,7 +19,11 @@ from flagmega.ir import DistributedType, DType, Node, TupleType, VectorType
 from flagmega.ir.formats.block_scaled import (
     block_scaled_mma_supports_precision,
 )
-from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.formats.quantized import supports_batched_q6_k
+from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.dim_expr import ceil_div
+from flagmega.ir.types.distributed_inference import all_broadcast, tensor_of
 
 
 def _is_gguf_block_scaled(attrs):
@@ -53,6 +57,9 @@ class BlockFp8CandidateProvider:
     })
 
     def propose(self, node: Node, context: TritonCandidateContext) -> TritonCandidateProposal | None:
+        batched = _batched_q6_k_candidate(node, context)
+        if batched is not None:
+            return _proposal((batched,))
         nvfp4 = node.attrs.get("weight_encoding") == "NVFP4"
         gguf = _is_gguf_block_scaled(node.attrs) and not nvfp4
         if not block_scaled_precision_supports_target(
@@ -148,6 +155,26 @@ class BlockFp8CandidateProvider:
                       if candidate.parameters.get("int8_chunk_k")
                       and candidate.parameters.get("int8_reuse_rows", False) == reuse_rows), None)
         return _proposal(candidates, tuned or context.choose_default("block_fp8", candidates, node=node))
+
+
+def _batched_q6_k_candidate(node, context):
+    if (node.op != "math.block_scaled_matmul" or node.attrs.get("weight_encoding") != "Q6_K"
+            or effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic()):
+        return None
+    operands = tuple(context.module.node_map[name].type for name in node.inputs)
+    value, result = tensor_of(operands[0]), tensor_of(node.type)
+    if (not supports_batched_q6_k(value, result, node.attrs)
+            or any(isinstance(t, DistributedType) and not all_broadcast(t) for t in (*operands, node.type))):
+        return None
+    impl = next((i for i in context.implementations("block_fp8") if i.variant == "sm120_mma"), None)
+    if impl is None:
+        return None
+    n = result.shape[1].fixed_value * prod(node.attrs.get("output_lanes", ()))
+    paired = node.attrs.get("paired_swiglu", False)
+    columns = impl.parameters["tile_n"] // (2 if paired else 1)
+    tasks = ceil_div(value.shape[0], impl.parameters["tile_m"]) * (-(-n // columns))
+    recipe = TaskLaunchRecipe(tasks, 1, "ordinary")
+    return context.configure_implementation(impl, semantic_parameters={"task_mapping": recipe.to_data()})
 
 
 class GatedBlockFp8CandidateProvider:

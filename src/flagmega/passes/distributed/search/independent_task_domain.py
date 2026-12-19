@@ -14,6 +14,7 @@ from flagmega.ir.formats.block_formats import (
     iq4_schedule_supports_k,
     q5_v4_geometry_supports_k,
 )
+from flagmega.ir.formats.quantized import supports_batched_q6_k
 from flagmega.ir.fusion.contracts import ELEMENTWISE_OP_NAMES
 from flagmega.ir.ops.nn.moe.routed_experts import ROUTED_STAGES
 from flagmega.ir.schemas.decode_geometry import is_exact_single_token
@@ -638,8 +639,13 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         and (_matrix_extents(module.node_map[node.inputs[0]].type,
                              known_rows=(1 if is_exact_single_token(module) else None)) or (None,))[0] == 1
     }
+    batched_q6_k = any(impl.variant == "sm120_mma" for impl in row_impls["math.block_scaled_matmul"])
+
     def standalone(node):
         mesh = _DYNAMIC if _ragged_task_domain(node, module) else _STANDALONE_MESHES.get(node.op)
+        if (batched_q6_k and node.op == "math.block_scaled_matmul" and supports_batched_q6_k(
+                logical_type(module.node_map[node.inputs[0]].type), logical_type(node.type), node.attrs)):
+            mesh = _DYNAMIC
         if (
             mesh is None
             or node_execution_mesh(node) is not None

@@ -55,6 +55,16 @@ Q6_K_DP4A_Q8 = _block_implementation(
            "launch_geometry": {"warp_register_pairs": ((4, 48), (4, 56), (4, 64), (2, 64), (2, 56), (8, 48))}},
 )
 
+SM120_Q6_K_MMA = TritonImplementation(
+    "tir.block_fp8.sm120_q6_k_mma", "block_fp8", "sm120_mma",
+    {"tile_m": 32, "tile_n": 32, "tile_k": 64, "num_warps": 4, "stages": 2, "group_m": 4},
+    {"weight_encoding": "Q6_K"},
+    facts={"required_codegen_backend": "triton", "use_default_ptxas_occupancy": True,
+           "activation_compute_dtype": "bfloat16", "weight_compute_dtype": "bfloat16",
+           "accumulation_dtype": "float32"},
+)
+
+
 # Four warps own the eight K256 blocks of a decode projection stripe.
 Q5_K_DP4A, Q5_K_DP4A_ROW4 = (
     _block_implementation(

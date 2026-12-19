@@ -1,0 +1,12 @@
+# flagmega-kernel: block_fp8/sm120_mma platform=nvidia arch=sm120
+{% include "microkernels/quantized/platforms/nvidia/sm120/q6_k_mma.py" %}
+{% for call in render_calls if call.family == "block_fp8" and call.variant == "sm120_mma" %}
+@triton.jit
+def {{ call.symbol }}({{ call.signature }}):
+    q6_k_mma(
+        {{ call.value }}, {{ call.weight }}, {{ call.result }}, {{ call.active_rows }}, tl.program_id(0),
+        {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }},
+        {{ call.parameters.tile_m }}, {{ call.parameters.tile_n }}, {{ call.parameters.tile_k }},
+        {{ call.parameters.stages }}, {{ call.parameters.group_m }},
+    )
+{% endfor %}

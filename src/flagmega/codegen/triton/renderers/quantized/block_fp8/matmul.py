@@ -21,6 +21,7 @@ from flagmega.codegen.triton.renderers.common import (
     _buffer,
     _call_runtime_arguments,
     _contiguous_vector_strides,
+    _logical_dimensions,
     _pointer,
     _scalar_last_axis_domain,
     _scalar_logical_axis_extent,
@@ -39,6 +40,8 @@ from flagmega.ir.formats.block_scaled import (
     normalize_block_scaled_precision,
     normalize_glu_activation_quantization,
 )
+from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.ir.types.dim_expr import ceil_div
 
 Q8_1_RECORD_BYTES = 36
 
@@ -124,7 +127,41 @@ def _q6_k_q8_1_prepare_call(raw):
     }
 
 
+def _batched_q6_k_call(raw):
+    value = _buffer(raw, "inputs", "value")
+    weight = _buffer(raw, "inputs", "weight")
+    result = _buffer(raw, "outputs", "result")
+    paired = raw["semantic_attrs"].get("paired_swiglu", False)
+    params = raw["parameters"]
+    m, k_dim = _logical_dimensions(value["abi"])
+    k = k_dim.fixed_value
+    n = _scalar_logical_axis_extent(result["abi"], -1)
+    weight_rows = n * (2 if paired else 1)
+    row_bytes = k // 256 * 210
+    active_rows = emit_active_extent(result["abi"], 0)
+    for binding, shape, row_stride in (
+        (value, (m.maximum, k), k),
+        (weight, (weight_rows, row_bytes), row_bytes),
+        (result, (m.maximum, _logical_dimensions(result["abi"])[1].fixed_value), n),
+    ):
+        abi = binding["abi"]
+        if (_static_shape(abi, "local_capacity_shape") != shape
+                or tuple(abi["scalar_storage_strides"]) != (row_stride, abi.get("scalar_lane_count", 1))):
+            raise CodegenError("SM120 Q6_K MMA requires contiguous chip-local projection rows.")
+    columns = params["tile_n"] // (2 if paired else 1)
+    tasks = ceil_div(m, params["tile_m"]) * (-(-n // columns))
+    recipe = TaskLaunchRecipe.from_data(params["task_mapping"])
+    if recipe != TaskLaunchRecipe(tasks, 1, "ordinary") or emit_active_extent(value["abi"], 0) != active_rows:
+        raise CodegenError("SM120 Q6_K MMA launch must cover all active projection rows.")
+    return {
+        "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
+        "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired,
+    }
+
+
 def _block_fp8_call(raw) -> dict[str, object]:
+    if raw["variant"] == "sm120_mma":
+        return _batched_q6_k_call(raw)
     value = _buffer(raw, "inputs", "value")
     weight = _buffer(raw, "inputs", "weight")
     scale = _buffer(raw, "inputs", "weight_scale")
