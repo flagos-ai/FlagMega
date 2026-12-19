@@ -23,9 +23,9 @@ def _cli(*args):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _compile(tmp_path, paired, rows=None, dtype="float32"):
+def _compile(tmp_path, paired, rows=None, dtype="float32", width=None):
     rows = ir.DimVar("tokens", 2, 2048) if rows is None else rows
-    n = 128 if rows == 1 else 130
+    n = width if width is not None else (128 if rows == 1 else 130)
     class Projection(ir.Module):
         def forward(self):
             value = self.input("value", ir.tensor_type("float32", (rows, 512)), id="value")
@@ -125,3 +125,19 @@ def test_dynamic_sm120_q6k_mma_parity(tmp_path, paired, dtype):
     finally:
         runtime.close()
         torch.set_float32_matmul_precision(old_precision)
+
+
+@pytest.mark.gpu
+def test_sm120_q6k_shared_down_projection_has_no_spills(tmp_path):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("SM120 CUDA is required")
+    artifact = _compile(tmp_path, paired=False, width=2048)
+    with load(artifact, device="cuda:0") as runtime:
+        value = torch.zeros((32, 512), device="cuda")
+        packed = torch.zeros((2048, 420), dtype=torch.uint8, device="cuda")
+        scale = torch.ones((2048, 2), device="cuda")
+        runtime.prepare(value, packed, scale)
+        result = runtime.run(value, packed, scale)
+        assert torch.equal(result, torch.zeros_like(result))
+        assert len(runtime.resource_report) == 2
+        assert all(phase["spill_bytes"] == 0 for phase in runtime.resource_report)

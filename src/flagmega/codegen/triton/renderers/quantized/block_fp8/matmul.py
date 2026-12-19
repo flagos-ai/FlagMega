@@ -171,10 +171,12 @@ def _batched_q6_k_call(raw):
     legacy_unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(m.maximum * k) // 1024)
     if params["unpack_tasks"] != legacy_unpack_tasks:
         raise CodegenError("SM120 Q6_K unpack launch must cover both operands.")
+    # Deep software pipelining spills registers on unpaired 128-row SM120 tiles.
+    stages = params["stages"] if paired else 1
     return {
         "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
         "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
-        "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired,
+        "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired, "prefill_stages": stages,
         "q6_k_unpack_tasks": q6_k_unpack_tasks(m.maximum, n, k, paired),
         "unpack_rows": Q6_K_UNPACK_ROWS, "cast_block": Q6_K_CAST_BLOCK,
         "prefill_tile": Q6_K_TILE, "weight_encoding": "Q6_K",

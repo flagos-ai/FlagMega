@@ -11,7 +11,7 @@ def {{ call.symbol }}({{ call.signature }}):
         {{ call.dense_value }}, {{ call.dense_weight }}, {{ call.result }}, {{ call.active_rows }}, tl.program_id(0),
         {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }},
         {{ call.prefill_tile | join(", ") }},
-        {{ call.parameters.stages }}, {{ call.parameters.group_m }},
+        {{ call.prefill_stages }}, {{ call.parameters.group_m }},
     )
 {% endif %}
 {% endfor %}
