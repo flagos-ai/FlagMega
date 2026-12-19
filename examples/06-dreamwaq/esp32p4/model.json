@@ -1,0 +1,36 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "dreamwaq-espressif-esp32p4-fp32",
+  "model": {
+    "name": "DreamWaQ",
+    "family": "dreamwaq",
+    "task": "proprioceptive policy inference",
+    "checkpoint": "Seeded DreamWaQ FP32 (seed 2023)"
+  },
+  "hardware": {
+    "vendor": "Espressif",
+    "device": "ESP32-P4",
+    "target": "espressif-esp32p4",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "FP32",
+    "format": "safetensors"
+  },
+  "backend": "cpp-ftt",
+  "performance": null,
+  "commands": {
+    "setup": "export PYTHONPATH=\"$PWD/src\"\npy=/home/sunnycase/miniconda3/envs/flagtree/bin/python\nexample=examples/06-dreamwaq/esp32p4",
+    "compile": "\"$py\" \"$example/compile.py\"",
+    "run": "\"$py\" \"$example/benchmark/numerics.py\""
+  },
+  "figures": [],
+  "published_artifact": null,
+  "flagrelease": {
+    "release_id": "dreamwaq-espressif-esp32p4-fp32",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}
