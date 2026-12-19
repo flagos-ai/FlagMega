@@ -172,6 +172,12 @@ class _MappedBankPointer:
         self._owner = owner
         self.dtype = dtype
 
+    @property
+    def host_address(self):
+        if not self._owner.registered:
+            raise ArtifactError("Expert bank mapped pointer has been retired.")
+        return self._owner.address
+
     def data_ptr(self):
         if not self._owner.registered:
             raise ArtifactError("Expert bank mapped pointer has been retired.")
@@ -212,6 +218,7 @@ class _PinnedBankArena:
         if result:
             raise ArtifactError(f"CUDA cannot allocate the pinned expert arena: driver status {result}.")
         self._host = host
+        self.address = host.value
         self.registered = True
 
         try:
@@ -331,6 +338,12 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                             non_blocking=False)
             values[name] = value
         _verify_bank_addresses(bank, values)
+        if bank.nvfp4 is not None and mapping is not None:
+            from flagmega.runtime.memory.expert_cache import cold_slot_sources
+
+            values["cold_mapped_base"].cold_slot_sources = cold_slot_sources(
+                bank.nvfp4, cache_data if cache_data is not None else tables["expert_offsets"], tables["layer_desc"],
+            )
         unwind.pop_all()
     return values, mapping
 

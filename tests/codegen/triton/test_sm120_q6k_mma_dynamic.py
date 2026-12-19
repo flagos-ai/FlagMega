@@ -59,6 +59,13 @@ def test_dynamic_sm120_q6k_mma_source(tmp_path, paired):
     assert any(isinstance(node, ast.keyword) and node.arg == "do_not_specialize"
                and "dim_tokens" in ast.literal_eval(node.value) for node in ast.walk(tree))
     assert any(isinstance(node, ast.Attribute) and node.attr == "dot" for node in ast.walk(tree))
+    mma = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "q6_k_mma")
+    assert any(isinstance(node, ast.Call) and ast.unparse(node.func) == "tl.trans"
+               and ast.unparse(node.args[0]).startswith("tl.load(weight + row[:, None]") for node in ast.walk(mma))
+    assert any(isinstance(node, ast.Call) and ast.unparse(node.func) == "q6_k_unpack"
+               and [ast.literal_eval(arg) for arg in node.args[-2:]] == [16, 2048] for node in ast.walk(tree))
+    assert any(isinstance(node, ast.Call) and ast.unparse(node.func) == "q6_k_mma"
+               and [ast.literal_eval(arg) for arg in node.args[-5:-2]] == [128, 64, 64] for node in ast.walk(tree))
     assert "dynamic_grid_expressions" in json.dumps(manifest)
 
 

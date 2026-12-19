@@ -14,4 +14,22 @@ def {{ call.symbol }}({{ call.signature }}):
 {% else %}
     {{ call.jit_entry }}({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %})
 {% endif %}
+{% if call.cold_stage_phase is defined %}
+{% set phase = call.cold_stage_phase %}
+{% for mode in ((1,) if phase == 1 else (1, 2)) %}
+@triton.jit
+def {{ call.symbol }}_stage_{{ mode }}({{ call.signature }}, _fm_stage_map{% if phase in (4, 6) %}, _fm_stage_weights, _fm_slot_bytes: tl.constexpr{% endif %}):
+{% if phase == 1 %}
+    prefix_routes({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %},
+                  Snapshot=_fm_stage_map, ExpertOffsets={{ call.grouped_expert_offsets }}, Layer={{ call.grouped_layer }})
+{% elif phase == 5 %}
+    quantize_expert_rows({{ call.pointers | join(", ") }}, {{ call.grouped_offsets }}, {{ call.grouped_expert_offsets }},
+                         {{ call.grouped_layer }}, _fm_stage_map, WIDTH={{ call.constexprs.WIDTH }},
+                         PLANES={{ call.constexprs.PLANES }}, EXPERTS={{ call.grouped_experts }}, MODE={{ mode }})
+{% else %}
+    grouped_project({{ call.pointers | join(", ") }}{% for name, value in call.constexprs.items() %}, {{ name }}={{ value }}{% endfor %},
+                    MODE={{ mode }}, ColdStaging=_fm_stage_weights, ColdStageSlots=_fm_stage_map, SLOT_BYTES=_fm_slot_bytes)
+{% endif %}
+{% endfor %}
+{% endif %}
 {% endfor %}

@@ -38,20 +38,21 @@ def _q6_k_decode_tile(weight, row, active, block, K: tl.constexpr, N: tl.constex
 
 @triton.jit
 def q6_k_unpack(value, weight, dense_value, dense_weight, tokens,
-                N: tl.constexpr, K: tl.constexpr, PAIRED: tl.constexpr):
+                N: tl.constexpr, K: tl.constexpr, PAIRED: tl.constexpr,
+                ROWS: tl.constexpr = 8, CAST_BLOCK: tl.constexpr = 1024):
     task = tl.program_id(0)
     weight_rows: tl.constexpr = N * (2 if PAIRED else 1)
-    weight_tasks: tl.constexpr = triton.cdiv(weight_rows, 8) * (K // 256)
+    weight_tasks: tl.constexpr = triton.cdiv(weight_rows, ROWS) * (K // 256)
     if task < weight_tasks:
         block = task % (K // 256)
-        row = task // (K // 256) * 8 + tl.arange(0, 8)
+        row = task // (K // 256) * ROWS + tl.arange(0, ROWS)
         # Publish paired gate/up columns next to each other for the epilogue.
         source = row // 2 + (row % 2) * N if PAIRED else row
-        w = _q6_k_decode_tile(weight, source, row < weight_rows, block, K, 8, 256)
+        w = _q6_k_decode_tile(weight, source, row < weight_rows, block, K, ROWS, 256)
         k = block * 256 + tl.arange(0, 256)
         tl.store(dense_weight + row[:, None] * K + k[None, :], w, row[:, None] < weight_rows)
     else:
-        i = (task - weight_tasks) * 1024 + tl.arange(0, 1024)
+        i = (task - weight_tasks) * CAST_BLOCK + tl.arange(0, CAST_BLOCK)
         x = tl.load(value + i, i < tokens * K, 0)
         tl.store(dense_value + i, x.to(tl.bfloat16), i < tokens * K)
 
@@ -81,7 +82,7 @@ def q6_k_mma(
     for block in tl.range(K // BLOCK_K, num_stages=STAGES):
         k = block * BLOCK_K + tl.arange(0, BLOCK_K)
         x = tl.load(value + m[:, None] * K + k[None, :], m[:, None] < tokens, 0)
-        w = tl.load(weight + row[None, :] * K + k[:, None], n[None, :] < N, 0)
+        w = tl.trans(tl.load(weight + row[:, None] * K + k[None, :], n[:, None] < N, 0))
         acc = tl.dot(x, w, acc)
     if PAIRED:
         gate, up = tl.split(acc.reshape(BLOCK_M, outputs_per_tile, 2))

@@ -1,0 +1,130 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+
+import pytest
+
+from flagmega.runtime.backends.triton.cold_expert_prefill import cold_chunks, cold_stage_enabled
+
+
+@pytest.mark.parametrize("count, sizes", [(0, []), (17, [17]), (65, [32, 32, 1])])
+def test_cold_chunks_and_slot_maps(count, sizes):
+    experts = 256
+    active = list(range(1, 2 * count, 2))
+    offsets = [0]
+    for expert in range(experts):
+        offsets.append(offsets[-1] + (expert in active or expert == 0))
+    # The snapshot complements the starting offset for each currently cold expert.
+    snapshot = [~start if expert % 2 else start for expert, start in enumerate(offsets)]
+    sources = {expert: expert * 4096 for expert in range(1, experts, 2)}
+    chunks = list(cold_chunks(snapshot, sources, experts))
+    assert [len(copies) for copies, _ in chunks] == sizes
+    assert [source for copies, _ in chunks for source in copies] == [sources[e] for e in active]
+    for index, (copies, slots) in enumerate(chunks):
+        selected = active[index * 32:index * 32 + len(copies)]
+        assert slots[:experts] == [selected.index(e) if e in selected else -1 for e in range(experts)]
+        assert slots[experts:] == selected
+
+
+def test_cold_stage_disable_flag(monkeypatch):
+    monkeypatch.delenv("FLAGMEGA_DISABLE_ASYNC_COLD_STAGE", raising=False)
+    assert cold_stage_enabled()
+    monkeypatch.setenv("FLAGMEGA_DISABLE_ASYNC_COLD_STAGE", "1")
+    assert not cold_stage_enabled()
+
+
+def test_cold_slot_sources_include_original_and_shadow_slots():
+    import struct
+    from types import SimpleNamespace
+
+    from flagmega.runtime.memory.expert_cache import cold_slot_sources
+
+    layout = SimpleNamespace(num_layers=2, num_experts=3)
+    descriptors = struct.pack("<36q", *([0] * 18 + [0] * 4 + [8192] + [0] * 13))
+    # Includes a resident with a shadow copy, an immutable resident, and a cold expert.
+    offsets = struct.pack("<12q", 0, 16384, 4096, -1, -1, 0, 0, -1, -1, 0, -1, 4096)
+    assert cold_slot_sources(layout, offsets + b"cache metadata", descriptors) == (
+        {0: 16384, 2: 0}, {1: 8192, 2: 12288},
+    )
+
+
+@pytest.mark.parametrize("count", [0, 65])
+def test_stage_submission_overlaps_copy_and_reuses_safely(count):
+    import ctypes
+    from types import SimpleNamespace
+
+    from flagmega.runtime.backends.triton.cold_expert_prefill import ColdExpertPrefillStager
+
+    operations = []
+
+    class Event:
+        def __init__(self, name):
+            self.name = name
+
+        def record(self, stream):
+            operations.append(("record", self.name, stream.cuda_stream))
+
+        def synchronize(self):
+            operations.append(("sync", self.name))
+
+    def stream(index):
+        return SimpleNamespace(cuda_stream=index, wait_event=lambda event: operations.append(
+            ("wait", index, event.name),
+        ))
+
+    def pointer(address):
+        return SimpleNamespace(data_ptr=lambda: address, numel=lambda: 257, element_size=lambda: 4)
+
+    stager = object.__new__(ColdExpertPrefillStager)
+    stager.groups = {10: (0, "prefix", ("resident_gate", "resident_quant", "resident_down"),
+                          ("cold_gate", "cold_quant", "cold_down"))}
+    stager.experts = 256
+    stager.sources = ({expert: expert * 4096 for expert in range(65)},)
+    stager._offsets = [~min(expert, count) for expert in range(256)] + [count]
+    stager.slot_bytes = 4096
+    stager.host_base = 100_000
+    stager.copy_stream = stream(2)
+    stager.routes_ready = Event("routes_ready")
+    stager.offsets_ready = Event("offsets_ready")
+    stager.cold_copied = Event("cold_copied")
+    stager.cold_consumed = Event("cold_consumed")
+    stager.allocation_ready = Event("allocation_ready")
+    stager.host_offsets = pointer(10)
+    stager.snapshot = pointer(20)
+    stager.stage_map = pointer(30)
+    stager.staging = pointer(200_000)
+    host_maps = (ctypes.c_int32 * (3 * 288))()
+    stager.host_maps = pointer(ctypes.addressof(host_maps))
+    stager._map_stride = 288 * 4
+    stager._copy_to_host = lambda *args: operations.append(("d2h", *args))
+    stager._copy_to_device = lambda *args: operations.append(("h2d", *args))
+
+    def launch(kernel, *, cold_count=None):
+        operations.append(("launch", kernel, cold_count))
+
+    stager.launch(10, stream(1), launch)
+    assert operations[:12] == [
+        ("wait", 1, "allocation_ready"), ("launch", "prefix", None),
+        ("record", "routes_ready", 1), ("wait", 2, "routes_ready"), ("d2h", 10, 20, 1028, 2),
+        ("record", "offsets_ready", 2), ("launch", 11, None), ("launch", 12, None),
+        ("launch", "resident_gate", None), ("launch", "resident_quant", None),
+        ("launch", "resident_down", None), ("sync", "offsets_ready"),
+    ]
+    if not count:
+        assert len(operations) == 12
+        return
+    remaining = iter(operations[12:])
+    for chunk, size in enumerate((32, 32, 1)):
+        if chunk:
+            assert next(remaining) == ("wait", 2, "cold_consumed")
+        for slot in range(size):
+            assert next(remaining) == (
+                "h2d", 200_000 + slot * 4096, 100_000 + (chunk * 32 + slot) * 4096, 4096, 2,
+            )
+        assert next(remaining) == ("h2d", 30, ctypes.addressof(host_maps) + chunk * 1152, (256 + size) * 4, 2)
+        assert next(remaining) == ("record", "cold_copied", 2)
+        assert next(remaining) == ("wait", 1, "cold_copied")
+        assert [next(remaining) for _ in range(3)] == [
+            ("launch", kernel, size) for kernel in ("cold_gate", "cold_quant", "cold_down")
+        ]
+        assert next(remaining) == ("record", "cold_consumed", 1)
+    assert list(remaining) == []

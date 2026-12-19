@@ -8,6 +8,11 @@ from collections.abc import Mapping
 
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+from flagmega.runtime.backends.triton.cold_expert_prefill import (
+    ColdExpertPrefillStager,
+    cold_stage_enabled,
+    cold_stage_groups,
+)
 from flagmega.runtime.core.prepared import _BASE_PREPARED_LAUNCH, PreparedKernel, prepare_jit_kernel
 from flagmega.runtime.entries.tensor_abi import _device_core_count, _torch
 from flagmega.runtime.hal import builtin_device_hal
@@ -162,6 +167,23 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         # Device HALs registered before the per-program hooks use the base defaults.
         return getattr(BaseDeviceHal, name).__get__(self._device_hal)
 
+    def _create_cold_stager(self, specs):
+        bank = getattr(self, "_expert_bank", None)
+        if (bank is None or bank.nvfp4 is None or not bank.cold_bytes
+                or self.manifest.get("target") != "nvidia-sm120" or not cold_stage_enabled()
+                or getattr(self, "_frozen_native", None) is not None or self._diagnostic_resources is not None):
+            return None
+        mapped = next(self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
+                      if pool["storage"] == "cold_mapped_base")
+        groups = cold_stage_groups(self.kernels, specs, mapped.cold_slot_sources, bank.nvfp4.num_experts)
+        if groups:
+            torch = _torch()
+            try:
+                return ColdExpertPrefillStager(torch, self._device, mapped, bank.nvfp4, groups)
+            except torch.OutOfMemoryError:
+                return None
+        return None
+
     def _prepare_backend(self, external_arguments: tuple[object, ...]) -> None:
         self._clear_step_graphs()
         self._step_graph_compatible = False
@@ -183,6 +205,8 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 self._cross_pointer_values=pointers
         specs = getattr(self, "_bank_launch_specs", None) or self._kernel_launch_specs()
         target = self.manifest.get("target", "")
+        stager = self._create_cold_stager(specs)
+        staged_entries = stager.entry_variants() if stager is not None else {}
         program_context = self._triton_hal_method("triton_program_context")(self.ir_module)
         with self._device_hal.compilation_knobs(target):
             prepared, grid_functions = [], []
@@ -218,6 +242,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 )
                 from flagmega.runtime.programs.program_arguments import BoundProgram, project_arguments
                 bindings = spec.get("argument_bindings")
+                bound_arguments = arguments if bindings is None else project_arguments(bindings, arguments)
                 stream_contract=spec.get('continuous_stream_contract', {})
                 if stream_contract.get('q8_aligned'):
                     cores = _device_core_count(_torch(), self._device)
@@ -226,7 +251,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 if frozen is None:
                     instance = prepare_jit_kernel(
                         kernel,
-                        arguments if bindings is None else project_arguments(bindings, arguments),
+                        bound_arguments,
                         spec["dynamic_argument_indices"],
                         grid=grid,
                         contract=contract,
@@ -236,7 +261,7 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 else:
                     instance = frozen.prepare(
                         kernel,
-                        arguments if bindings is None else project_arguments(bindings, arguments),
+                        bound_arguments,
                         spec["dynamic_argument_indices"],
                         grid=grid,
                         contract=contract,
@@ -246,6 +271,11 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 self._triton_hal_method("verify_triton_program_resources")(spec, instance, program_context)
                 prepared.append(instance if bindings is None else BoundProgram(
                     instance, bindings, spec['dynamic_argument_indices'], self.codegen['dynamic_argument_indices']))
+                if index in staged_entries:
+                    staged_entries[index] = self._prepare_staged_variants(
+                        stager, staged_entries[index], spec, bound_arguments, bindings,
+                        grid, contract, options, program_context,
+                    )
             if getattr(self, "_expert_bank", None) is None and self.codegen.get("kernel_program_schema") in {
                 "flagmega.kernel-programs/v2-dag", "flagmega.kernel-programs/v3-dag-completion",
                 "flagmega.kernel-programs/v4-functions",
@@ -259,8 +289,11 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 )
             self._runtime_grids = tuple(grid_functions)
             self._prepared = tuple(prepared)
+            self._cold_stager = stager
+            if stager is not None:
+                stager.bind_prepared(staged_entries)
             self._step_graph_compatible = (
-                not self.runtime_binding.get("runtime_dim_symbols")
+                stager is None and not self.runtime_binding.get("runtime_dim_symbols")
                 and self._triton_hal_method("supports_triton_step_graph")(self._device)
                 and self._program_dag is None and not self._needs_device_dptr
                 and (len(prepared) > 1 or self._fixed_graph_stream is not None)
@@ -269,6 +302,28 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
 
         self.prepare_count += 1
         self._mark_prepared()
+
+    def _prepare_staged_variants(
+        self, stager, entry, spec, arguments, bindings, grid, contract, options, program_context,
+    ):
+        from flagmega.runtime.programs.program_arguments import BoundProgram
+
+        phase, variants = entry
+        stage_args = (stager.snapshot if phase == 1 else stager.stage_map,)
+        if phase in (4, 6):
+            stage_args += (stager.staging, stager.slot_bytes)
+        stage_grid = stager.phase_grid(phase, grid, stager.experts)
+        prepared = []
+        for variant in variants:
+            alternative = prepare_jit_kernel(
+                variant, (*arguments, *stage_args), spec["dynamic_argument_indices"],
+                grid=stage_grid, contract=contract, allocation_device=self._device, **options,
+            )
+            self._triton_hal_method("verify_triton_program_resources")(spec, alternative, program_context)
+            prepared.append(alternative if bindings is None else BoundProgram(
+                alternative, bindings, spec["dynamic_argument_indices"], self.codegen["dynamic_argument_indices"],
+            ))
+        return tuple(prepared)
 
     def _runtime_grid_function(self, kernel, spec, recipe, cores):
         if recipe.program_kind.value == "ordinary":
@@ -318,6 +373,10 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             options = {"grids": grids} if grids is not None else {}
             self._program_dag.launch(external_arguments, dynamic_descriptors, stream=stream, **options)
             return
+        stager = getattr(self, "_cold_stager", None)
+        if stager is not None and not _torch().cuda.is_current_stream_capturing():
+            self._launch_cold_staged(stager, (*external_arguments, *dynamic_descriptors), stream, grids)
+            return
         if self._bank_gather_schedule:
             caller = self._bank_stream
             gather = self._bank_gather_stream
@@ -332,12 +391,40 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
             return
         for index, prepared in enumerate(self._prepared):
             options = {"grid": grids[index]} if grids is not None and grids[index] is not None else {}
-            prepared.launch(
-                *external_arguments,
-                *dynamic_descriptors,
-                stream=stream,
-                **options,
-            )
+            prepared.launch(*external_arguments, *dynamic_descriptors, stream=stream, **options)
+
+    def _launch_cold_staged(self, stager, arguments, stream, grids):
+        def launch(entry, *, cold_count=None, stream=stream):
+            if isinstance(entry, int):
+                grid = grids[entry] if grids is not None else None
+                entry = self._prepared[entry]
+            else:
+                grid = (entry.grid[0], cold_count, 1) if cold_count is not None else None
+            options = {"grid": grid} if grid is not None else {}
+            entry.launch(*arguments, stream=stream, **options)
+
+        compute = self._bank_stream
+        schedule = self._bank_gather_schedule
+        index = 0
+        while index < len(self._prepared):
+            if index in stager.groups:
+                stager.launch(index, compute, launch)
+                index += 6
+                continue
+            if schedule:
+                gather = self._bank_gather_stream
+                stream_index, fork, join = schedule[index]
+                if fork:
+                    gather.wait_stream(compute)
+                if join:
+                    compute.wait_stream(gather)
+                launch(index, stream=(gather if stream_index == 1 else compute).cuda_stream)
+            else:
+                launch(index)
+            index += 1
+
+    def _release_backend(self):
+        self._cold_stager = None
 
     def _can_capture_backend(self) -> bool:
         return PreparedKernel.launch is _BASE_PREPARED_LAUNCH

@@ -4,6 +4,7 @@
 
 from dataclasses import replace
 
+from flagmega.abi.programs.prefill_projection import HC8_TILE, Q6_K_TILE
 from flagmega.codegen.triton.families.block_quant_matmul import block_quant_matmul_family
 from flagmega.codegen.triton.formats import get_block_format_trait
 from flagmega.codegen.triton.implementation import TritonImplementation
@@ -34,7 +35,7 @@ from flagmega.codegen.triton.programs.kernel_programs import (
 
 SM120_HC8_MMA = TritonImplementation(
     "tir.block_fp8.sm120_hc8_mma", "block_fp8", "hc8_mma",
-    {"tile_m": 64, "tile_n": 64, "tile_k": 64, "compute_num_warps": 4},
+    {"tile_m": HC8_TILE[0], "tile_n": HC8_TILE[1], "tile_k": HC8_TILE[2], "compute_num_warps": 4},
     {"weight_storage": "int8", "architecture": "sm120", "batched_hc8": True},
     facts={"required_codegen_backend": "triton", "internal_grid_barriers": 0},
 )
@@ -65,7 +66,8 @@ Q6_K_DP4A_Q8 = _block_implementation(
 
 SM120_Q6_K_MMA = TritonImplementation(
     "tir.block_fp8.sm120_q6_k_mma", "block_fp8", "sm120_mma",
-    {"tile_m": 64, "tile_n": 64, "tile_k": 64, "num_warps": 4, "stages": 3, "group_m": 4},
+    {"tile_m": Q6_K_TILE[0], "tile_n": Q6_K_TILE[1], "tile_k": Q6_K_TILE[2],
+     "num_warps": 4, "stages": 3, "group_m": 4},
     {"weight_encoding": "Q6_K"},
     facts={"required_codegen_backend": "triton", "use_default_ptxas_occupancy": True,
            "activation_compute_dtype": "bfloat16", "weight_compute_dtype": "bfloat16",

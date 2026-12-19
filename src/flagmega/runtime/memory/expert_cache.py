@@ -104,3 +104,13 @@ def cache_tables(layout, offsets, resident_address, cold_bytes, *, extended_desc
         cold_base += (layout.num_experts - len(resident)) * layout.slot_bytes
     prefix = b"".join(struct.pack("<2q", *pair) for pair in pairs)
     return prefix + struct.pack(f"<{len(metadata)}q", *metadata), sorted(copies)
+
+
+def cold_slot_sources(layout, offsets, descriptors):
+    """Cache the backing slot of every expert that can be cold, including cache victims."""
+    pairs = iter(struct.iter_unpack("<2q", offsets[:layout.num_layers * layout.num_experts * 16]))
+    return tuple(
+        {expert: record[4] + cold for expert, (_, cold) in
+         enumerate(next(pairs) for _ in range(layout.num_experts)) if cold >= 0}
+        for record in struct.iter_unpack("<18q", descriptors)
+    )

@@ -133,6 +133,26 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     } <= templates
     cli("verify", output / "buckets/prefill/ir/final.py", "--expect-stage", "bufferized_tir",
         "--expect-dialect", "bufferized_tir")
+    prefill = manifest["buckets"][1]
+    source = (output / prefill["codegen"]["source"]).read_text()
+    assert {(int(phase), int(layer)) for phase, layer in
+            re.findall(r"\.flagmega_cold_stage = \((\d+), (\d+),", source)} == {
+        (phase, layer) for phase in (1, 4, 5, 6) for layer in range(2)
+    }
+    assert "MODE=1, ColdStaging=_fm_stage_weights" in source
+    assert "MODE=2, ColdStaging=_fm_stage_weights" in source
+    assert "quantize_expert_rows(" in source
+    decode = manifest["buckets"][0]
+    assert "flagmega_cold_stage" not in (output / decode["codegen"]["source"]).read_text()
+    cli("artifact", "refresh-codegen", output, "--target", "nvidia-sm120", "--codegen-backend", "triton")
+    cli("artifact", "verify", output)
+    refreshed = json.loads((output / "artifact.json").read_text())
+    assert refreshed["expert_bank"] == manifest["expert_bank"]
+    assert refreshed["shared_readonly"] == manifest["shared_readonly"]
+    assert [bucket["semantic_hash"] for bucket in refreshed["buckets"]] == [
+        bucket["semantic_hash"] for bucket in manifest["buckets"]
+    ]
+    assert refreshed["buckets"][0]["codegen"] == decode["codegen"]
     tir = (output / "buckets/prefill/ir/final.script").read_text()
     hc8_calls = dict(re.findall(
         r"T\.Invoke\('(decode_(?:linear|qsa)_(?:attn|mlp)_hc_(?:down|up)(?:\.packed)?)', @(kernel_[^, ]+)", tir,

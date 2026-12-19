@@ -81,6 +81,10 @@ def encode_grouped(raw, schema):
             for grid, entry, args, constants, guard in phases
         ),
         "grouped_active_tokens": str(active),
+        "grouped_expert_offsets": _pointer(inputs["expert_offsets"]),
+        "grouped_offsets": _pointer(allocations["offsets"]),
+        "grouped_layer": layer,
+        "grouped_experts": experts,
     }
 
 
@@ -130,5 +134,7 @@ def expand_grouped(program, launch):
     for index, (grid, entry, pointers, constants, guard) in enumerate(call["grouped_phases"]):
         geometry = dict(symbol=parent if index == 0 else f"{parent}_grouped_{index}", grid=list(grid))
         phase = dict(call, jit_entry=entry, pointers=pointers, constexprs=constants, grouped_guard=guard)
+        if index in (1, 4, 5, 6):
+            phase["cold_stage_phase"] = index
         yield ({**program, **geometry, "phased_parent": parent, "render_calls": [phase]},
                {**launch, **geometry})

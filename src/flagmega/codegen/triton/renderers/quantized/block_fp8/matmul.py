@@ -8,6 +8,14 @@ import itertools
 from collections.abc import Mapping, Sequence
 from math import prod
 
+from flagmega.abi.programs.prefill_projection import (
+    HC8_TILE,
+    Q6_K_CAST_BLOCK,
+    Q6_K_TILE,
+    Q6_K_UNPACK_ROWS,
+    prefill_projection_recipe,
+    q6_k_unpack_tasks,
+)
 from flagmega.codegen.triton.implementation import ascend_inline_f16_projection_geometry, ascend_wide_proj_geometry
 from flagmega.codegen.triton.layout.physical_access import (
     emit_active_extent,
@@ -160,14 +168,17 @@ def _batched_q6_k_call(raw):
                 or _static_shape(scratch["abi"], "local_capacity_shape") != shape
                 or tuple(scratch["abi"]["scalar_storage_strides"]) != (k, 1)):
             raise CodegenError("SM120 Q6_K MMA requires contiguous BF16 scratch.")
-    unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(m.maximum * k) // 1024)
-    if params["unpack_tasks"] != unpack_tasks:
+    legacy_unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(m.maximum * k) // 1024)
+    if params["unpack_tasks"] != legacy_unpack_tasks:
         raise CodegenError("SM120 Q6_K unpack launch must cover both operands.")
     return {
         "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
         "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
         "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired,
-        "q6_k_unpack_tasks": unpack_tasks, "weight_encoding": "Q6_K",
+        "q6_k_unpack_tasks": q6_k_unpack_tasks(m.maximum, n, k, paired),
+        "unpack_rows": Q6_K_UNPACK_ROWS, "cast_block": Q6_K_CAST_BLOCK,
+        "prefill_tile": Q6_K_TILE, "weight_encoding": "Q6_K",
+        "prefill_recipe": prefill_projection_recipe(m, n, Q6_K_TILE, paired).to_data(),
     }
 
 
@@ -198,9 +209,9 @@ def _hc8_mma_call(raw):
             raise CodegenError("HC8 MMA requires contiguous BF16 scratch.")
     return {
         "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
-        "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
-        "hc8_unpack_tasks": unpack_tasks,
-        "rows": rows, "k": k, "n": n, "tiles_n": (n + raw["parameters"]["tile_n"] - 1) // raw["parameters"]["tile_n"],
+        "prefill_tile": HC8_TILE,
+        "prefill_recipe": prefill_projection_recipe(m_axis, n, HC8_TILE).to_data(),
+        "rows": rows, "k": k, "n": n, "tiles_n": -(-n // HC8_TILE[1]),
         "weight_encoding": None,
     }
 

@@ -4,6 +4,7 @@
 
 from collections import Counter
 from collections.abc import Mapping
+from math import prod
 
 from flagmega.abi.package.call_abi import dynamic_grid_expressions
 from flagmega.abi.package.package_plan import plain_package_value, verify_program_mesh
@@ -25,11 +26,18 @@ from flagmega.abi.programs.contracts import (
     ascend_program_options,
 )
 from flagmega.abi.programs.dependencies import verify_program_dependencies
+from flagmega.abi.programs.prefill_projection import (
+    HC8_TILE,
+    Q6_K_TILE,
+    prefill_projection_recipe,
+    q6_k_unpack_tasks,
+)
 from flagmega.errors import ArtifactError
 from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 from flagmega.ir.schemas.program_execution import CallInvocation, LoopInvocation, verify_program_execution
 from flagmega.ir.schemas.program_order import program_stream_indices
 from flagmega.ir.tir.kernels.kernel_dispatch import kernel_dispatch_for_call
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def verify_structured_schedule(module, execution, launches, *, message):
@@ -368,8 +376,7 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             if _is_prefill_cache_update(matches[0], selected, abi.target_platform):
                 _verify_prefill_cache_update(raw, index, matches[0], phase_count)
             elif unpack := _block_unpack_geometry(matches[0], selected, abi.target_platform):
-                tasks, warps = unpack
-                _verify_ordered_prefill_phase(raw, index, matches[0], phase_count, "unpack", tasks, warps)
+                _verify_sm120_projection(raw, index, matches[0], phase_count, module, *unpack)
             elif wy := _sm120_wy_parameters(matches[0], selected, abi.target_platform):
                 _verify_sm120_wy(raw, index, matches[0], phase_count, wy)
             else:
@@ -397,8 +404,42 @@ def _block_unpack_geometry(request, selected, platform):
     params = selected.get(request["calls"][0], {})
     warps = {"sm120_mma": 8, "hc8_mma": 4}.get(params.get("variant"))
     if params.get("family") == "block_fp8" and warps is not None and params.get("unpack_tasks"):
-        return params["unpack_tasks"], warps
+        return params, warps
     return None
+
+
+def _verify_sm120_projection(raw, index, request, phase_count, module, params, warps):
+    call, = request["calls"]
+    node = module.node_map[call]
+    q6 = params["variant"] == "sm120_mma"
+    legacy_tasks = params["unpack_tasks"]
+    dispatch = kernel_dispatch_for_call(module, node)
+    value = tensor_of(module.node_map[node.inputs[0]].type)
+    result = tensor_of(node.type)
+    rows, k = value.shape
+    width = result.shape[-1].fixed_value * prod(dispatch.semantic_attrs.get("output_lanes", ()))
+    paired = dispatch.semantic_attrs.get("paired_swiglu", False)
+    recipe = prefill_projection_recipe(rows, width, Q6_K_TILE if q6 else HC8_TILE, paired)
+    tuned_request = {**request, "launch_recipe": recipe.to_data()}
+    if not q6 and phase_count == 1:
+        spec = raw[index]
+        if (spec.get("entry_symbol") != request["symbol"] or spec["requires_grid_wide_sync"]
+                or tuple(spec["grid"]) != recipe.grid_upper_bound):
+            raise ArtifactError("SM120 HC8 fused projection differs from its verified schedule.")
+        _verify_dynamic_grid(spec, tuned_request)
+        return
+
+    prepare_index = index if raw[index].get("entry_symbol") == f'{request["symbol"]}_unpack' else index - 1
+    tuned_tasks = q6_k_unpack_tasks(rows.maximum, width, k.fixed_value, paired) if q6 else None
+    tuned = (q6 and 0 <= prepare_index < len(raw) - 1
+             and tuple(raw[prepare_index]["grid"]) == (tuned_tasks, 1, 1)
+             and plain_package_value(raw[prepare_index + 1].get("launch_recipe")) == recipe.to_data())
+    # Accept the exact prior unpack schedule so codegen refresh can read old artifacts.
+    chosen = tuned_request if tuned else request
+    tasks = tuned_tasks if tuned else legacy_tasks
+    _verify_ordered_prefill_phase(raw, index, chosen, phase_count, "unpack", tasks, warps)
+    if tuned and tuple(raw[prepare_index + 1]["grid"]) != recipe.grid_upper_bound:
+        raise ArtifactError("SM120 Q6_K compute grid differs from its verified task recipe.")
 
 
 def _sm120_wy_parameters(request, selected, platform):

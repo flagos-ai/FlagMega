@@ -1878,13 +1878,13 @@ def _expand_phased_programs(programs, streams, module, launches):
             for phase in _expand_sm120_wy(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
-    if any(call.get("q6_k_unpack_tasks") or call.get("hc8_unpack_tasks")
+    if any(call.get("prefill_recipe")
            for program in programs for call in program["render_calls"]):
         if streams is not None:
-            raise CodegenError("SM120 operand unpacking requires ordered program launches.")
+            raise CodegenError("SM120 prefill projections require ordered program launches.")
         expanded = [
             phase for program, launch in zip(programs, launches, strict=True)
-            for phase in _expand_block_operand_unpack(program, launch)
+            for phase in _expand_sm120_prefill_projection(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
     return programs, launches
@@ -1916,27 +1916,29 @@ def _expand_sm120_wy(program, launch):
                 "render_calls": [{**call, "wy_phase": phase}]}, phase_launch)
 
 
-def _expand_block_operand_unpack(program, launch):
+def _expand_sm120_prefill_projection(program, launch):
+    from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
     calls = program["render_calls"]
-    if not any(call.get("q6_k_unpack_tasks") or call.get("hc8_unpack_tasks") for call in calls):
+    if not any(call.get("prefill_recipe") for call in calls):
         yield program, launch
         return
     if (len(calls) != 1 or len(program["entry_events"]) != 1 or program["device_functions"]
             or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]
             or "launch_recipe" not in launch):
-        raise CodegenError("SM120 operand unpacking requires an isolated kernel.")
+        raise CodegenError("SM120 prefill projection requires an isolated kernel.")
     call, = calls
     parent = program["symbol"]
-    hc8 = call["variant"] == "hc8_mma"
-    prefix = "hc8" if hc8 else "q6_k"
-    tasks = call[f"{prefix}_unpack_tasks"]
-    geometry = {"symbol": f"{parent}_unpack", "grid": [tasks, 1, 1], "num_warps": 4 if hc8 else 8}
-    unpack = {**launch, **geometry}
-    del unpack["launch_recipe"]
-    unpack.pop("task_owner_partition", None)
-    yield ({**program, **geometry, "phased_parent": parent,
-            "render_calls": [{**call, f"{prefix}_unpack": True}]}, unpack)
-    yield program, launch
+    if tasks := call.get("q6_k_unpack_tasks"):
+        geometry = {"symbol": f"{parent}_unpack", "grid": [tasks, 1, 1], "num_warps": 8}
+        unpack = {**launch, **geometry}
+        del unpack["launch_recipe"]
+        unpack.pop("task_owner_partition", None)
+        yield ({**program, **geometry, "phased_parent": parent,
+                "render_calls": [{**call, "q6_k_unpack": True}]}, unpack)
+    recipe = TaskLaunchRecipe.from_data(call["prefill_recipe"])
+    geometry = {"grid": list(recipe.grid_upper_bound)}
+    yield {**program, **geometry}, {**launch, **geometry, "launch_recipe": recipe.to_data()}
 
 
 def _reuse_screened_candidates(programs, launches):

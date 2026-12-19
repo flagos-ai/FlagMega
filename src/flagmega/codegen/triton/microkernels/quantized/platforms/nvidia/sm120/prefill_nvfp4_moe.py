@@ -22,7 +22,7 @@ def count_routes(Ids, Counts, T, TOP_K: tl.constexpr, EXPERTS: tl.constexpr,
 @triton.jit
 def prefix_routes(Counts, Offsets, BlockOffsets, T, TOP_K: tl.constexpr, EXPERTS: tl.constexpr,
                   EXPERT_TILE: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl.constexpr,
-                  SCAN_BLOCKS: tl.constexpr):
+                  SCAN_BLOCKS: tl.constexpr, Snapshot=None, ExpertOffsets=None, Layer=0):
     experts = tl.arange(0, EXPERT_TILE)
     blocks = tl.arange(0, SCAN_BLOCKS)
     positions = experts[:, None] * BLOCKS + blocks[None, :]
@@ -32,6 +32,10 @@ def prefix_routes(Counts, Offsets, BlockOffsets, T, TOP_K: tl.constexpr, EXPERTS
     starts = ends - tl.sum(counts, 1)
     tl.store(Offsets + experts, starts, experts < EXPERTS)
     tl.store(Offsets + EXPERTS, tl.sum(tl.sum(counts, 1), 0))
+    if Snapshot is not None:
+        resident = tl.load(ExpertOffsets + 2 * (Layer * EXPERTS + experts), experts < EXPERTS, 0)
+        tl.store(Snapshot + experts, tl.where(resident < 0, ~starts, starts), experts < EXPERTS)
+        tl.store(Snapshot + EXPERTS, tl.sum(tl.sum(counts, 1), 0))
     tl.store(BlockOffsets + positions, starts[:, None] + tl.cumsum(counts, 1) - counts, valid)
 
 
@@ -51,7 +55,11 @@ def scatter_routes(Ids, Counts, BlockOffsets, SortedTokens, SortedRoutes, T,
 @triton.jit
 def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.constexpr = 1):
     """Encode the activation and its residuals as additive NVFP4 planes."""
-    row = tl.program_id(0)
+    _quantize_row(X, Codes, Scales, Globals, tl.program_id(0), WIDTH, PLANES)
+
+
+@triton.jit
+def _quantize_row(X, Codes, Scales, Globals, row, WIDTH: tl.constexpr, PLANES: tl.constexpr):
     col = tl.arange(0, WIDTH)
     x = tl.load(X + row * WIDTH + col)
     # A shared row scale lets all planes accumulate into the same MMA tile.
@@ -83,6 +91,23 @@ def quantize_rows(X, Codes, Scales, Globals, WIDTH: tl.constexpr, PLANES: tl.con
 
 
 @triton.jit
+def quantize_expert_rows(X, Codes, Scales, Globals, Offsets, ExpertOffsets, Layer, ColdStageSlots,
+                         WIDTH: tl.constexpr, PLANES: tl.constexpr, EXPERTS: tl.constexpr,
+                         MODE: tl.constexpr):
+    expert = tl.program_id(1)
+    if MODE == 2:
+        expert = tl.load(ColdStageSlots + EXPERTS + expert)
+        enabled = True
+    else:
+        enabled = tl.load(ExpertOffsets + 2 * (Layer * EXPERTS + expert)) >= 0
+    if enabled:
+        start = tl.load(Offsets + expert)
+        end = tl.load(Offsets + expert + 1)
+        for row in range(start + tl.program_id(0), end, tl.num_programs(0)):
+            _quantize_row(X, Codes, Scales, Globals, row, WIDTH, PLANES)
+
+
+@triton.jit
 def _weight_tile(Bank, n, kk, gg, valid_n, N: tl.constexpr, K: tl.constexpr):
     packed = tl.load(Bank + n[:, None] * (K // 2) + kk[None, :], valid_n[:, None], 0)
     scales = tl.load(Bank + N * (K // 2) + n[:, None] * (K // 16) + gg[None, :], valid_n[:, None], 0)
@@ -95,18 +120,37 @@ def grouped_project(Resident, Cold, Layers, ExpertOffsets, Offsets, SortedTokens
                     EXPERTS: tl.constexpr, TOP_K: tl.constexpr, N: tl.constexpr, K: tl.constexpr,
                     GATE_UP: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
                     PLANES: tl.constexpr = 1, STAGES: tl.constexpr = 2,
-                    WARPS_M: tl.constexpr = 1, WARPS_N: tl.constexpr = 4):
+                    WARPS_M: tl.constexpr = 1, WARPS_N: tl.constexpr = 4,
+                    MODE: tl.constexpr = 0, ColdStaging=None, ColdStageSlots=None,
+                    SLOT_BYTES: tl.constexpr = 0):
+    tl.static_assert(MODE >= 0 and MODE <= 2)
     expert = tl.program_id(1)
+    if MODE == 2:
+        expert = tl.load(ColdStageSlots + EXPERTS + expert)
     start = tl.load(Offsets + expert)
     end = tl.load(Offsets + expert + 1)
-    if start < end:
+    index = ExpertOffsets + 2 * (Layer * EXPERTS + expert)
+    resident = tl.load(index)
+    if MODE == 1:
+        enabled = resident >= 0
+    elif MODE == 2:
+        stage_slot = tl.load(ColdStageSlots + expert)
+        enabled = (resident < 0) & (stage_slot >= 0)
+    else:
+        enabled = True
+    if (start < end) & enabled:
         layer = Layers + Layer * 18
-        index = ExpertOffsets + 2 * (Layer * EXPERTS + expert)
-        resident = tl.load(index)
         # The bank verifier checks page-aligned slots and 128-byte component alignment.
-        base = tl.where(resident >= 0, Resident, Cold)
-        offset = tl.where(resident >= 0, tl.load(layer + 2) + resident,
-                          tl.load(layer + 4) + tl.load(index + 1))
+        if MODE == 1:
+            base = Resident
+            offset = tl.load(layer + 2) + resident
+        elif MODE == 2:
+            base = ColdStaging
+            offset = stage_slot.to(tl.int64) * SLOT_BYTES
+        else:
+            base = tl.where(resident >= 0, Resident, Cold)
+            offset = tl.where(resident >= 0, tl.load(layer + 2) + resident,
+                              tl.load(layer + 4) + tl.load(index + 1))
         bank = base + tl.multiple_of(offset, 128)
         weight = bank + tl.multiple_of(tl.load(layer + (6 if GATE_UP else 14)), 128)
         wscale = tl.load((weight + N * (K // 2 + K // 16)).to(tl.pointer_type(tl.float32)))

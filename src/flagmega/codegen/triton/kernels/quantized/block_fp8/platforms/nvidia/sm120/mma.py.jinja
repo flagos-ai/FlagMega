@@ -5,12 +5,12 @@
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.q6_k_unpack | default(false) %}
     q6_k_unpack({{ call.value }}, {{ call.weight }}, {{ call.dense_value }}, {{ call.dense_weight }},
-                {{ call.active_rows }}, {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }})
+                {{ call.active_rows }}, {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }}, {{ call.unpack_rows }}, {{ call.cast_block }})
 {% else %}
     q6_k_mma(
         {{ call.dense_value }}, {{ call.dense_weight }}, {{ call.result }}, {{ call.active_rows }}, tl.program_id(0),
         {{ call.n }}, {{ call.k }}, {{ call.paired_swiglu }},
-        {{ call.parameters.tile_m }}, {{ call.parameters.tile_n }}, {{ call.parameters.tile_k }},
+        {{ call.prefill_tile | join(", ") }},
         {{ call.parameters.stages }}, {{ call.parameters.group_m }},
     )
 {% endif %}

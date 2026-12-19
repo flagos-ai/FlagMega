@@ -56,8 +56,16 @@ def test_dynamic_prefill_artifact(tmp_path, capsys, suite, family, implementatio
     }
     assert {kernel.get("entry_symbol", kernel["symbol"]) for kernel in codegen["kernels"]} == dynamic_entries
     unpack = [kernel for kernel in codegen["kernels"] if kernel.get("entry_symbol", kernel["symbol"]).endswith("_unpack")]
-    assert len(unpack) == (2 if family == "hc8" else 0)
-    assert all(kernel["dynamic_grid_expressions"] for kernel in codegen["kernels"] if kernel not in unpack)
+    assert not unpack
+    assert all(kernel["dynamic_grid_expressions"] for kernel in codegen["kernels"])
+    if family == "hc8":
+        assert sum(isinstance(node, ast.FunctionDef) and node.name.endswith("_unpack")
+                   for node in ast.walk(source)) == 0
+        assert any(isinstance(node, ast.keyword) and node.arg == "bitcast"
+                   and ast.literal_eval(node.value) is True for node in ast.walk(source))
+        assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                   and node.func.attr == "zeros" and ast.literal_eval(node.args[0]) == (64, 128)
+                   for node in ast.walk(source))
 
 
 @pytest.mark.parametrize(("family", "tokens", "implementation"), [

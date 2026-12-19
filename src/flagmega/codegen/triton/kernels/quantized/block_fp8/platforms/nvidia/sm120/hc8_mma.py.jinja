@@ -1,27 +1,10 @@
 {# Copyright 2026 FlagOS Contributors; SPDX-License-Identifier: Apache-2.0 #}
 # flagmega-kernel: block_fp8/hc8_mma platform=nvidia architecture=sm120
 {% for call in render_calls if call.family == "block_fp8" and call.variant == "hc8_mma" %}
-{% set bm = call.parameters.tile_m %}
-{% set bn = call.parameters.tile_n %}
-{% set bk = call.parameters.tile_k %}
+{% set bm, bn, bk = call.prefill_tile %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
     task = tl.program_id(0)
-{% if call.hc8_unpack | default(false) %}
-    weight_tasks: tl.constexpr = tl.cdiv({{ call.n * call.k }}, 1024)
-    lane = tl.arange(0, 1024)
-    if task < weight_tasks:
-        index = task * 1024 + lane
-        valid = index < {{ call.n * call.k }}
-        codes = tl.load({{ call.weight }} + index, valid, 0).to(tl.int8, bitcast=True)
-        scale = tl.load({{ call.scale }} + index // 32, valid, 0.).to(tl.float32)
-        tl.store({{ call.dense_weight }} + index, (codes.to(tl.float32) * scale).to(tl.bfloat16), valid)
-    else:
-        index = (task - weight_tasks) * 1024 + lane
-        valid = index < {{ call.rows }} * {{ call.k }}
-        x = tl.load({{ call.value }} + index, valid, 0.)
-        tl.store({{ call.dense_value }} + index, x.to(tl.bfloat16), valid)
-{% else %}
     group_m: tl.constexpr = 4
     first_m = (task // (group_m * {{ call.tiles_n }})) * group_m
     group_rows = tl.minimum(group_m, tl.cdiv({{ call.rows }}, {{ bm }}) - first_m)
@@ -30,14 +13,17 @@ def {{ call.symbol }}({{ call.signature }}):
     n = (group_task // group_rows) * {{ bn }} + tl.arange(0, {{ bn }})
     lanes_k = tl.arange(0, {{ bk }})
     acc = tl.zeros(({{ bm }}, {{ bn }}), tl.float32)
-    for block in tl.range(tl.cdiv({{ call.k }}, {{ bk }}), num_stages=3):
+    for block in tl.range(tl.cdiv({{ call.k }}, {{ bk }}), num_stages=2):
         k = block * {{ bk }} + lanes_k
-        a = tl.load({{ call.dense_value }} + m[:, None] * {{ call.k }} + k[None, :],
-                    (m[:, None] < {{ call.rows }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0.)
-        w = tl.load({{ call.dense_weight }} + n[:, None] * {{ call.k }} + k[None, :],
-                    (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0.)
+        a = tl.load({{ call.value }} + m[:, None] * {{ call.k }} + k[None, :],
+                    (m[:, None] < {{ call.rows }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0.).to(tl.bfloat16)
+        codes = tl.load({{ call.weight }} + n[:, None] * {{ call.k }} + k[None, :],
+                        (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (k[None, :] < {{ call.k }}){% endif %}, 0).to(tl.int8, bitcast=True)
+        groups = block * {{ bk // 32 }} + tl.arange(0, {{ bk // 32 }})
+        scales = tl.load({{ call.scale }} + n[:, None] * {{ call.k // 32 }} + groups[None, :],
+                         (n[:, None] < {{ call.n }}){% if call.k % bk != 0 %} & (groups[None, :] < {{ call.k // 32 }}){% endif %}, 0.).to(tl.float32)
+        w = (codes.reshape({{ bn }}, {{ bk // 32 }}, 32).to(tl.float32) * scales[:, :, None]).reshape({{ bn }}, {{ bk }}).to(tl.bfloat16)
         acc = tl.dot(a, tl.trans(w), acc, out_dtype=tl.float32)
     tl.store({{ call.result }} + m[:, None] * {{ call.n }} + n[None, :], acc,
              (m[:, None] < {{ call.rows }}) & (n[None, :] < {{ call.n }}))
-{% endif %}
 {% endfor %}
