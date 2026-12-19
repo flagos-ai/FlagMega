@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import re
 import struct
 import subprocess
 from pathlib import Path
@@ -98,6 +99,8 @@ def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch, n, k, i
     assert (artifact / codegen["library"]).read_bytes().startswith(b"bFLT")
     source = (artifact / codegen["source"]).read_text()
     assert "dense_matmul/gemv platform=espressif/esp32p4" in source
+    assert "elementwise/elu platform=espressif/esp32p4" in source
+    assert "ftt::arch::elu_f32_contiguous" in source
     assert (f"ftt::arch::gemv_f32_nt<{n}, {k}>" in source) == transpose_b
     assert "flagmega_launch_profiled" in source
     kernel_command = next(row["argv"] for row in provenance["commands"] if "-std=c++20" in row["argv"])
@@ -105,8 +108,11 @@ def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch, n, k, i
     assembly = tmp_path / "kernels.s"
     compile_flags = kernel_command[:-4]  # Drop the original -c source -o object arguments.
     subprocess.run([*compile_flags, "-S", str(artifact / codegen["source"]), "-o", str(assembly)], check=True)
-    assert ("fmadd.s" in assembly.read_text()) == (isa is None and transpose_b)
+    assembly_text = assembly.read_text()
+    assert ("fmadd.s" in assembly_text) == (isa is None)
+    assert ("expf" in assembly_text) == (isa is not None)
     assert "expf(lhs_value)" in source
+    assert_elu_object(artifact / codegen["source"], kernel_command, tmp_path, fpu=isa is None)
     index = json.loads((artifact / "assets/rdata.index.json").read_text())
     image = (artifact / "assets/rdata.bin").read_bytes()
     assert index["digest_kind"] == "sha256"
@@ -116,3 +122,100 @@ def test_esp32p4_artifact_with_materialized_rdata(tmp_path, monkeypatch, n, k, i
     codegen["native_runner"]["operators"].reverse()
     (artifact / "artifact.json").write_text(json.dumps(manifest))
     assert main(["artifact", "verify", str(artifact), "--json"]) == 50
+
+
+def assert_elu_object(source, kernel_command, tmp_path, *, fpu):
+    obj = tmp_path / "kernels.o"
+    compiler = Path(kernel_command[0])
+    objdump = compiler.with_name(compiler.name.replace("-g++", "-objdump"))
+    subprocess.run([*kernel_command[:-4], "-c", str(source), "-o", str(obj)], check=True)
+    disassembly = subprocess.check_output([objdump, "-dr", obj], text=True)
+    symbols = subprocess.check_output([objdump, "-t", obj], text=True)
+    assert ("fmadd.s" in disassembly) == fpu
+    assert ("expf" in disassembly) == (not fpu)
+    assert ("expf" in symbols) == (not fpu)
+
+
+def test_esp32p4_strided_elu(tmp_path, monkeypatch):
+    if not toolchain_available(TARGET):
+        pytest.skip("ESP32-P4 C++ and bFLT toolchains are unavailable")
+    monkeypatch.delenv("ESP32P4_ISA", raising=False)
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    strided = ir.tensor_type("float32", (2, 3), layout=ir.TensorLayout(strides=(1, 2)))
+    x = builder.var("x", strided, id="x")
+    y = builder.call("nn.elu", (x,), strided, id="y")
+    builder.function("main", (x,), (y,))
+    imported = tmp_path / "imported.py"
+    ir.emit_module(builder.build(entry="main"), imported)
+    artifact = tmp_path / "artifact"
+    assert main([
+        "compile", "--input", str(imported), "--target", TARGET,
+        "--emit-executable", "--output", str(artifact), "--json",
+    ]) == 0
+    assert main(["artifact", "verify", str(artifact), "--json"]) == 0
+    codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
+    source = artifact / codegen["source"]
+    assert "ftt::arch::elu_f32(lhs_value)" in source.read_text()
+    assert "ftt::arch::elu_f32_contiguous" not in source.read_text()
+    kernel_command = next(
+        row["argv"] for row in codegen["build_provenance"]["commands"] if "-std=c++20" in row["argv"]
+    )
+    assert_elu_object(source, kernel_command, tmp_path, fpu=True)
+
+
+def test_esp32p4_gemv_inner_loop(tmp_path, monkeypatch):
+    if not toolchain_available(TARGET):
+        pytest.skip("ESP32-P4 C++ and bFLT toolchains are unavailable")
+    monkeypatch.delenv("ESP32P4_ISA", raising=False)
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    attrs = ir.get_definition("math.matmul").normalize_attrs({"transpose_b": True})
+    inputs, outputs = [], []
+    for tag, n, k in (("short", 19, 64), ("odd", 19, 225), ("tiny", 3, 3)):
+        x = builder.var(f"x_{tag}", ir.tensor_type("float32", (1, k)), id=f"x_{tag}")
+        w = builder.var(f"w_{tag}", ir.tensor_type("float32", (n, k)), id=f"w_{tag}")
+        y = builder.call("math.matmul", (x, w), ir.tensor_type("float32", (1, n)), id=tag, attrs=attrs)
+        inputs.extend((x, w))
+        outputs.append(y)
+    builder.function("main", tuple(inputs), tuple(outputs))
+    imported = tmp_path / "imported.py"
+    ir.emit_module(builder.build(entry="main"), imported)
+    artifact = tmp_path / "artifact"
+    assert main([
+        "compile", "--input", str(imported), "--target", TARGET, "--codegen-backend", "cpp",
+        "--emit-executable", "--output", str(artifact), "--json",
+    ]) == 0
+    assert main(["artifact", "verify", str(artifact), "--json"]) == 0
+    codegen = json.loads((artifact / "artifact.json").read_text())["codegen"]
+    source = artifact / codegen["source"]
+    source_text = source.read_text()
+    for n, k in ((19, 64), (19, 225), (3, 3)):
+        assert f"ftt::arch::gemv_f32_nt<{n}, {k}>" in source_text
+
+    kernel_command = next(
+        row["argv"] for row in codegen["build_provenance"]["commands"] if "-std=c++20" in row["argv"]
+    )
+    assembly = tmp_path / "gemv.s"
+    subprocess.run([*kernel_command[:-4], "-S", str(source), "-o", str(assembly)], check=True)
+    text = assembly.read_text()
+    for tag in ("short", "odd", "tiny"):
+        symbol = rf"\w+_flagmega_main_call_\d+_{tag}\w*"
+        if tag == "tiny":
+            # GCC can inline the scalar remainder directly into the launcher.
+            symbol = rf"(?:{symbol}|flagmega_launch)"
+        function = re.search(
+            rf"^({symbol}):\n(.*?)^\s*\.size\s+\1\b",
+            text, re.MULTILINE | re.DOTALL,
+        )
+        assert function is not None, tag
+        body = function[2]
+        assert "fmadd.s" in body
+        assert "__mulsf3" not in body and "__addsf3" not in body
+        if tag != "tiny":
+            loops = re.finditer(
+                r"^(\.L\d+):\n((?:(?!^\.L\d+:).)*?^\s*b\w+\s+[^\n]*,\1\b)",
+                body, re.MULTILINE | re.DOTALL,
+            )
+            assert any(
+                loop[2].count("fmadd.s") >= 16 and not re.search(r"\bf[ls]w\s+[^\n]*\(sp\)", loop[2])
+                for loop in loops
+            )
