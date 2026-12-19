@@ -9,11 +9,12 @@ from collections.abc import Mapping, Sequence
 from math import prod
 
 from flagmega.abi.programs.prefill_projection import (
-    HC8_TILE,
     Q6_K_CAST_BLOCK,
-    Q6_K_TILE,
     Q6_K_UNPACK_ROWS,
+    hc8_prefill_tile,
     prefill_projection_recipe,
+    q6_k_affine_projection,
+    q6_k_prefill_tile,
     q6_k_unpack_tasks,
 )
 from flagmega.codegen.triton.implementation import ascend_inline_f16_projection_geometry, ascend_wide_proj_geometry
@@ -171,16 +172,19 @@ def _batched_q6_k_call(raw):
     legacy_unpack_tasks = -(-weight_rows // 8) * (k // 256) + -(-(m.maximum * k) // 1024)
     if params["unpack_tasks"] != legacy_unpack_tasks:
         raise CodegenError("SM120 Q6_K unpack launch must cover both operands.")
-    # Deep software pipelining spills registers on unpaired 128-row SM120 tiles.
-    stages = params["stages"] if paired else 1
+    tile = q6_k_prefill_tile(n, k, paired)
+    # Unpaired 128-row tiles spill with deeper software pipelining.
+    stages = params["stages"] if paired or tile[0] < 128 else 1
     return {
         "value": _pointer(value), "weight": _pointer(weight), "result": _pointer(result),
         "dense_value": _pointer(dense_value), "dense_weight": _pointer(dense_weight),
         "n": n, "k": k, "active_rows": active_rows, "paired_swiglu": paired, "prefill_stages": stages,
         "q6_k_unpack_tasks": q6_k_unpack_tasks(m.maximum, n, k, paired),
         "unpack_rows": Q6_K_UNPACK_ROWS, "cast_block": Q6_K_CAST_BLOCK,
-        "prefill_tile": Q6_K_TILE, "weight_encoding": "Q6_K",
-        "prefill_recipe": prefill_projection_recipe(m, n, Q6_K_TILE, paired).to_data(),
+        "prefill_tile": tile, "weight_encoding": "Q6_K",
+        "q6_k_affine": m.maximum >= 256 and q6_k_affine_projection(n, k, paired),
+        "q6_k_max_rows": m.maximum,
+        "prefill_recipe": prefill_projection_recipe(m, n, tile, paired).to_data(),
     }
 
 
@@ -209,11 +213,12 @@ def _hc8_mma_call(raw):
     for operand, count in ((dense_value, m), (dense_weight, n)):
         if dense_row_abi(operand["abi"], "bfloat16") != (count, k):
             raise CodegenError("HC8 MMA requires contiguous BF16 scratch.")
+    tile = hc8_prefill_tile(n, k)
     return {
         "value": _pointer(value), "weight": _pointer(weight), "scale": _pointer(scale), "result": _pointer(result),
-        "prefill_tile": HC8_TILE,
-        "prefill_recipe": prefill_projection_recipe(m_axis, n, HC8_TILE).to_data(),
-        "rows": rows, "k": k, "n": n, "tiles_n": -(-n // HC8_TILE[1]),
+        "prefill_tile": tile,
+        "prefill_recipe": prefill_projection_recipe(m_axis, n, tile).to_data(),
+        "rows": rows, "k": k, "n": n, "tiles_n": -(-n // tile[1]),
         "weight_encoding": None,
     }
 

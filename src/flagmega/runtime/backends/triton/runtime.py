@@ -309,12 +309,20 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         from flagmega.runtime.programs.program_arguments import BoundProgram
 
         phase, variants = entry
-        stage_args = (stager.snapshot if phase == 1 else stager.stage_map,)
-        if phase in (4, 6):
-            stage_args += (stager.staging, stager.slot_bytes)
         stage_grid = stager.phase_grid(phase, grid, stager.experts)
+
+        if phase == 1:
+            kernels = ((variants[0], (stager.snapshot,)),)
+        else:
+            resident, cold = variants
+            bank_args = [(mapping,) for mapping in stager.stage_map]
+            if phase in (4, 6):
+                bank_args = [(*args, weights, stager.slot_bytes)
+                             for args, weights in zip(bank_args, stager.staging, strict=True)]
+            kernels = ((resident, bank_args[0]), *((cold, args) for args in bank_args))
+
         prepared = []
-        for variant in variants:
+        for variant, stage_args in kernels:
             alternative = prepare_jit_kernel(
                 variant, (*arguments, *stage_args), spec["dynamic_argument_indices"],
                 grid=stage_grid, contract=contract, allocation_device=self._device, **options,

@@ -40,6 +40,45 @@ def _rendered_programs(artifact):
     return "\n".join(source.read_text() for source in sorted((artifact / "program_sources").glob("*.py")))
 
 
+def _compile_dynamic_slice(tmp_path):
+    tokens = ir.DimVar("tokens", 2, 2048)
+
+    class RowSlice(ir.Module):
+        def forward(self):
+            x = self.input("x", ir.tensor_type("float32", (tokens, 3584)))
+            sliced = ir.F.tensors.slice(x, starts=(512,), ends=(2560,), axes=(1,))
+            self.function("slice_rows", (x,), (sliced,))
+            value = self.input("value", x.type)
+            result = ir.F.builtin.call(value, callee="slice_rows", result_type=sliced.type)
+            self.function("main", (value,), (result,))
+
+    graph = RowSlice(dialect="high_level", stage="imported", entry="main").build()
+    return compile_graph(tmp_path, graph)
+
+
+def test_dynamic_prefill_slice_uses_wide_ctas(tmp_path):
+    artifact = _compile_dynamic_slice(tmp_path)
+    kernels = json.loads((artifact / "program_abi.json").read_text())["kernels"]
+    launch, = kernels
+    assert launch["launch_recipe"]["tile_size"] == 1024
+    assert launch["grid"] == [4096, 1, 1]
+    assert "tl.arange(0, 1024)" in _rendered_programs(artifact)
+
+
+@pytest.mark.gpu
+def test_wide_prefill_slice_preserves_values(tmp_path):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
+    from flagmega.runtime import load
+
+    with load(_compile_dynamic_slice(tmp_path), device="cuda:0") as runtime:
+        for rows in (3, 32, 127, 1024, 2048):
+            source = torch.randn(rows, 3584, device="cuda")
+            assert torch.equal(runtime.run(source), source[:, 512:2560])
+        assert runtime.resource_report["spill_bytes"] == 0
+
+
 @pytest.mark.parametrize("suite", ["gdn", "qsa"])
 def test_dynamic_prefill_compiles(tmp_path, suite):
     artifact = compile_graph(tmp_path, GRAPHS[f"{suite}_graph"]())

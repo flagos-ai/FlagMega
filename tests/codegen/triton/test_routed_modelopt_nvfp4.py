@@ -289,3 +289,37 @@ def test_grouped_gate_up_uses_smaller_k_tile_than_down():
                if entry == "grouped_project"}
     assert project[True]["BK"] == 128
     assert project[False]["BK"] == 256
+
+
+@pytest.mark.gpu
+def test_grouped_scatter_preserves_route_order_in_partial_blocks():
+    import torch
+    import triton
+
+    from flagmega.abi.programs.routed_experts import GROUPED_ROUTE_BLOCK
+    from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.prefill_nvfp4_moe import (
+        count_routes,
+        prefix_routes,
+        scatter_routes,
+    )
+
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("requires NVIDIA SM120")
+    tokens, top_k, experts = 137, 8, 256
+    block = GROUPED_ROUTE_BLOCK
+    blocks = triton.cdiv(tokens * top_k, block)
+    device = "cuda"
+    directed = torch.arange(tokens * top_k, device=device, dtype=torch.int32)
+    ids = (directed * 59 % 509) % experts
+    ids[:block] = 0
+    counts = torch.empty((experts, blocks), device=device, dtype=torch.int32)
+    offsets = torch.empty(experts + 1, device=device, dtype=torch.int32)
+    block_offsets = torch.empty_like(counts)
+    sorted_tokens = torch.full_like(ids, -1)
+    sorted_routes = torch.full_like(ids, -1)
+    count_routes[(blocks,)](ids, counts, tokens, top_k, experts, experts, block, blocks)
+    prefix_routes[(1,)](counts, offsets, block_offsets, tokens, top_k, experts, experts, block, blocks,
+                        triton.next_power_of_2(blocks))
+    scatter_routes[(blocks,)](ids, block_offsets, sorted_tokens, sorted_routes, tokens, top_k, block, blocks)
+    assert torch.equal(sorted_tokens * top_k + sorted_routes, ids.argsort(stable=True))
+    assert torch.equal(offsets[1:], torch.bincount(ids, minlength=experts).cumsum(0))

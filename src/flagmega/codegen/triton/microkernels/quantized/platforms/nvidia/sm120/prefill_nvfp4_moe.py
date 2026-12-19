@@ -40,16 +40,29 @@ def prefix_routes(Counts, Offsets, BlockOffsets, T, TOP_K: tl.constexpr, EXPERTS
 
 
 @triton.jit
-def scatter_routes(Ids, Counts, BlockOffsets, SortedTokens, SortedRoutes, T,
+def _route_max(left, right):
+    return tl.maximum(left, right)
+
+
+@triton.jit
+def scatter_routes(Ids, BlockOffsets, SortedTokens, SortedRoutes, T,
                    TOP_K: tl.constexpr, BLOCK: tl.constexpr, BLOCKS: tl.constexpr):
-    block, expert = tl.program_id(0), tl.program_id(1)
-    cell = expert * BLOCKS + block
-    if tl.load(Counts + cell) != 0:
-        i = block * BLOCK + tl.arange(0, BLOCK)
-        active = (i < T * TOP_K) & (tl.load(Ids + i, i < T * TOP_K, -1) == expert)
-        destination = tl.load(BlockOffsets + cell) + tl.cumsum(active.to(tl.int32)) - 1
-        tl.store(SortedTokens + destination, i // TOP_K, active)
-        tl.store(SortedRoutes + destination, i % TOP_K, active)
+    block = tl.program_id(0)
+    lane = tl.arange(0, BLOCK)
+    base = block * BLOCK
+    if base < T * TOP_K:
+        expert = tl.load(Ids + base + lane, base + lane < T * TOP_K, 0).to(tl.uint32)
+        # Sorting by (expert, lane) preserves increasing token/route order.
+        key = tl.sort(expert * BLOCK + lane.to(tl.uint32), descending=False)
+        expert = key // BLOCK
+        previous = tl.gather(expert, tl.maximum(lane - 1, 0), axis=0)
+        begin = tl.associative_scan(tl.where(expert != previous, lane, 0), 0, _route_max)
+        pair = base + (key % BLOCK).to(tl.int32)
+        valid = pair < T * TOP_K
+        cell = expert * BLOCKS + block
+        destination = tl.load(BlockOffsets + cell, valid, 0) + lane - begin
+        tl.store(SortedTokens + destination, pair // TOP_K, valid)
+        tl.store(SortedRoutes + destination, pair % TOP_K, valid)
 
 
 @triton.jit

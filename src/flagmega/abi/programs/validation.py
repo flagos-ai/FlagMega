@@ -29,7 +29,10 @@ from flagmega.abi.programs.dependencies import verify_program_dependencies
 from flagmega.abi.programs.prefill_projection import (
     HC8_TILE,
     Q6_K_TILE,
+    hc8_prefill_tile,
     prefill_projection_recipe,
+    prefill_slice_recipe,
+    q6_k_prefill_tile,
     q6_k_unpack_tasks,
 )
 from flagmega.errors import ArtifactError
@@ -380,7 +383,13 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
             elif wy := _sm120_wy_parameters(matches[0], selected, abi.target_platform):
                 _verify_sm120_wy(raw, index, matches[0], phase_count, wy)
             else:
-                _verify_dynamic_grid(spec, matches[0])
+                request = matches[0]
+                if (codegen.get("target_architecture") == "sm120" and len(calls) == 1
+                        and selected.get(calls[0], {}).get("family") == "slice" and phase_count == 1):
+                    tuned = prefill_slice_recipe(request.get("launch_recipe"))
+                    if tuned and plain_package_value(spec.get("launch_recipe")) == tuned.to_data():
+                        request = {**request, "launch_recipe": tuned.to_data()}
+                _verify_dynamic_grid(spec, request)
         elif "dynamic_grid_expressions" in spec:
             raise ArtifactError("Dynamic launch has no unique typed program.")
         result.append({**spec, "grid": tuple(grid),
@@ -419,10 +428,15 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
     rows, k = value.shape
     width = result.shape[-1].fixed_value * prod(dispatch.semantic_attrs.get("output_lanes", ()))
     paired = dispatch.semantic_attrs.get("paired_swiglu", False)
-    recipe = prefill_projection_recipe(rows, width, Q6_K_TILE if q6 else HC8_TILE, paired)
+    tile = q6_k_prefill_tile(width, k.fixed_value, paired) if q6 else hc8_prefill_tile(width, k.fixed_value)
+    recipe = prefill_projection_recipe(rows, width, tile, paired)
     tuned_request = {**request, "launch_recipe": recipe.to_data()}
     if not q6 and phase_count == 1:
         spec = raw[index]
+        previous = prefill_projection_recipe(rows, width, HC8_TILE)
+        if plain_package_value(spec.get("launch_recipe")) == previous.to_data():
+            recipe = previous
+            tuned_request = {**request, "launch_recipe": recipe.to_data()}
         if (spec.get("entry_symbol") != request["symbol"] or spec["requires_grid_wide_sync"]
                 or tuple(spec["grid"]) != recipe.grid_upper_bound):
             raise ArtifactError("SM120 HC8 fused projection differs from its verified schedule.")
@@ -431,15 +445,22 @@ def _verify_sm120_projection(raw, index, request, phase_count, module, params, w
 
     prepare_index = index if raw[index].get("entry_symbol") == f'{request["symbol"]}_unpack' else index - 1
     tuned_tasks = q6_k_unpack_tasks(rows.maximum, width, k.fixed_value, paired) if q6 else None
-    tuned = (q6 and 0 <= prepare_index < len(raw) - 1
-             and tuple(raw[prepare_index]["grid"]) == (tuned_tasks, 1, 1)
-             and plain_package_value(raw[prepare_index + 1].get("launch_recipe")) == recipe.to_data())
-    # Accept the exact prior unpack schedule so codegen refresh can read old artifacts.
-    chosen = tuned_request if tuned else request
-    tasks = tuned_tasks if tuned else legacy_tasks
-    _verify_ordered_prefill_phase(raw, index, chosen, phase_count, "unpack", tasks, warps)
-    if tuned and tuple(raw[prepare_index + 1]["grid"]) != recipe.grid_upper_bound:
-        raise ArtifactError("SM120 Q6_K compute grid differs from its verified task recipe.")
+    if (q6 and 0 <= prepare_index < len(raw) - 1
+            and tuple(raw[prepare_index]["grid"]) == (tuned_tasks, 1, 1)):
+        accepted_tiles = (tile, Q6_K_TILE)
+        if not paired and width >= 2048 and k.fixed_value >= 2048:
+            accepted_tiles += ((64, 64, 64),)
+        for accepted_tile in accepted_tiles:
+            accepted = prefill_projection_recipe(rows, width, accepted_tile, paired)
+            if plain_package_value(raw[prepare_index + 1].get("launch_recipe")) == accepted.to_data():
+                _verify_ordered_prefill_phase(
+                    raw, index, {**request, "launch_recipe": accepted.to_data()}, phase_count,
+                    "unpack", tuned_tasks, warps,
+                )
+                if tuple(raw[prepare_index + 1]["grid"]) != accepted.grid_upper_bound:
+                    raise ArtifactError("SM120 Q6_K compute grid differs from its verified task recipe.")
+                return
+    _verify_ordered_prefill_phase(raw, index, request, phase_count, "unpack", legacy_tasks, warps)
 
 
 def _sm120_wy_parameters(request, selected, platform):

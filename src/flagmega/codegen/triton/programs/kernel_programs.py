@@ -1406,7 +1406,9 @@ def _describe_program_partition(module, raw, descriptor, *, function_name=None, 
             completion_elisions,
         )
     _verify_program_stream_channels(streams, program_ancestors, raw, device_channels, seen_vectorized, vectorized)
-    programs, launches = _expand_phased_programs(programs, streams, module, launches)
+    programs, launches = _expand_phased_programs(
+        programs, streams, module, launches, descriptor.get("target_architecture"),
+    )
     if module.metadata.get("sm120_ordinary_decode"):
         tile_convolution = not module.metadata.get("untiled_gdn_convolution", False)
         tiled = [_tile_decode_elementwise(program, launch, tile_gdn_convolution=tile_convolution)
@@ -1809,7 +1811,7 @@ def _emit_program_definition(
 
 
 
-def _expand_phased_programs(programs, streams, module, launches):
+def _expand_phased_programs(programs, streams, module, launches, architecture):
     from flagmega.codegen.triton.renderers.matmul.platforms.nvidia.sm90.pdl_gemv import (
         expand_rms_lm_head_argmax_phases,
     )
@@ -1887,7 +1889,26 @@ def _expand_phased_programs(programs, streams, module, launches):
             for phase in _expand_sm120_prefill_projection(program, launch)
         ]
         programs, launches = (list(values) for values in zip(*expanded, strict=True))
+    if architecture == "sm120" and "kernel_program_execution" in module.metadata:
+        tiled = [_tile_prefill_slice(program, launch) for program, launch in zip(programs, launches, strict=True)]
+        programs, launches = (list(values) for values in zip(*tiled, strict=True))
     return programs, launches
+
+
+def _tile_prefill_slice(program, launch):
+    from flagmega.abi.programs.prefill_projection import prefill_slice_recipe
+
+    calls = program["render_calls"]
+    if (len(calls) != 1 or calls[0]["family"] != "slice" or not calls[0].get("tile_task")
+            or len(program["entry_events"]) != 1 or program["device_functions"]
+            or program["pipeline_schedule"] is not None or launch["requires_grid_wide_sync"]):
+        return program, launch
+    recipe = prefill_slice_recipe(launch.get("launch_recipe"))
+    if recipe is None:
+        return program, launch
+    geometry = {"grid": list(recipe.grid_upper_bound)}
+    return ({**program, **geometry, "render_calls": [{**calls[0], "tile": recipe.tile_size}]},
+            {**launch, **geometry, "launch_recipe": recipe.to_data()})
 
 
 def _expand_sm120_wy(program, launch):

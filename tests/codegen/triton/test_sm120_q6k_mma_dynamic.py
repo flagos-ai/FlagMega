@@ -23,14 +23,14 @@ def _cli(*args):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _compile(tmp_path, paired, rows=None, dtype="float32", width=None):
+def _compile(tmp_path, paired, rows=None, dtype="float32", width=None, k=512):
     rows = ir.DimVar("tokens", 2, 2048) if rows is None else rows
     n = width if width is not None else (128 if rows == 1 else 130)
     class Projection(ir.Module):
         def forward(self):
-            value = self.input("value", ir.tensor_type("float32", (rows, 512)), id="value")
-            weight = self.input("weight", ir.tensor_type("uint8", (n, 420)), id="weight")
-            scale = self.input("scale", ir.tensor_type("float32", (n, 2)), id="scale")
+            value = self.input("value", ir.tensor_type("float32", (rows, k)), id="value")
+            weight = self.input("weight", ir.tensor_type("uint8", (n, k // 256 * 210)), id="weight")
+            scale = self.input("scale", ir.tensor_type("float32", (n, k // 256)), id="scale")
             result = ir.F.math.block_scaled_matmul(
                 value, weight, scale, weight_encoding="Q6_K", weight_block_n=1, weight_block_k=256,
                 activation_quantization="ggml_q8_1", paired_swiglu=paired, output_data_type=dtype,
@@ -141,3 +141,38 @@ def test_sm120_q6k_shared_down_projection_has_no_spills(tmp_path):
         assert torch.equal(result, torch.zeros_like(result))
         assert len(runtime.resource_report) == 2
         assert all(phase["spill_bytes"] == 0 for phase in runtime.resource_report)
+
+
+@pytest.mark.gpu
+def test_wide_q6k_projection_affine_parity(tmp_path):
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 0):
+        pytest.skip("SM120 CUDA is required")
+    from types import SimpleNamespace
+
+    from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import PackQ6KWeight
+
+    n, k = 2048, 4096
+    artifact = _compile(tmp_path, False, width=n, k=k)
+    assert "AFFINE=True" in (artifact / "generated_kernels.py").read_text()
+    rng = torch.Generator(device="cuda").manual_seed(621)
+    source_weight = torch.randn(n, k, device="cuda", generator=rng, dtype=torch.bfloat16) / k**.5
+    weight = PackQ6KWeight.evaluate(SimpleNamespace(attrs={}), (source_weight,), SimpleNamespace(torch=torch))
+    decoded = decode_native_rows(weight, "Q6_K")
+    scale = torch.ones(n, k // 256, device="cuda")
+    current_precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        with load(artifact, device="cuda:0") as runtime:
+            for tokens in (32, 255, 256, 1024):
+                x = torch.randn(tokens, k, device="cuda", generator=rng)
+                x[0].fill_(0.5)
+                x[1].zero_()
+                result = runtime.run(x, weight, scale)
+                expected = x @ decoded.T
+                assert torch.isfinite(result).all()
+                assert torch.equal(result[1], expected[1])
+                assert torch.linalg.vector_norm(result - expected) / torch.linalg.vector_norm(expected) < .008
+                assert torch.nn.functional.cosine_similarity(result.flatten(), expected.flatten(), dim=0) >= .9999
+            assert all(phase["spill_bytes"] == 0 for phase in runtime.resource_report)
+    finally:
+        torch.set_float32_matmul_precision(current_precision)

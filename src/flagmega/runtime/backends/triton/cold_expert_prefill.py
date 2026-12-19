@@ -7,7 +7,7 @@ import os
 
 from flagmega.errors import RuntimeContractError
 
-STAGE_SLOTS = 32
+STAGE_SLOTS = 16
 QUANTIZE_STRIPES = 8
 
 
@@ -70,13 +70,13 @@ class ColdExpertPrefillStager:
         self.routes_ready = torch.cuda.Event()
         self.offsets_ready = torch.cuda.Event()
         self.cold_copied = torch.cuda.Event()
-        self.cold_consumed = torch.cuda.Event()
+        self.cold_consumed = (torch.cuda.Event(), torch.cuda.Event())
         self.allocation_ready = torch.cuda.Event()
-        self.staging = torch.empty(STAGE_SLOTS * self.slot_bytes, dtype=torch.uint8, device=device)
+        self.staging = torch.empty((2, STAGE_SLOTS * self.slot_bytes), dtype=torch.uint8, device=device).unbind()
         # Offset snapshots and slot maps have disjoint device storage. The copy
         # stream may read the snapshot while resident kernels use the bank.
         self.snapshot = torch.empty(self.experts + 1, dtype=torch.int32, device=device)
-        self.stage_map = torch.empty(self.experts + STAGE_SLOTS, dtype=torch.int32, device=device)
+        self.stage_map = torch.empty((2, self.experts + STAGE_SLOTS), dtype=torch.int32, device=device).unbind()
         self.allocation_ready.record(torch.cuda.current_stream(device))
         self.host_offsets = torch.empty(self.experts + 1, dtype=torch.int32, pin_memory=True)
         self.host_maps = torch.empty(((self.experts + STAGE_SLOTS - 1) // STAGE_SLOTS,
@@ -100,8 +100,8 @@ class ColdExpertPrefillStager:
     def bind_prepared(self, entries):
         for index, (layer, _, _) in self.groups.items():
             prefix, = entries[index]
-            resident, cold = zip(*(entries[index + offset] for offset in (3, 4, 5)), strict=True)
-            self.groups[index] = (layer, prefix, resident, cold)
+            resident, cold_first, cold_second = zip(*(entries[index + offset] for offset in (3, 4, 5)), strict=True)
+            self.groups[index] = (layer, prefix, resident, (cold_first, cold_second))
 
     @staticmethod
     def phase_grid(phase, grid, experts):
@@ -124,20 +124,23 @@ class ColdExpertPrefillStager:
 
         self.offsets_ready.synchronize()
         for chunk_id, (sources, slots) in enumerate(cold_chunks(self._offsets, self.sources[layer], self.experts)):
-            if chunk_id:
-                copy.wait_event(self.cold_consumed)
-            staging = self.staging.data_ptr()
+            bank = chunk_id % 2
+            if chunk_id >= 2:
+                copy.wait_event(self.cold_consumed[bank])
+            staging = self.staging[bank].data_ptr()
             for slot, source in enumerate(sources):
                 self._check(self._copy_to_device(staging + slot * self.slot_bytes, self.host_base + source,
                                                  self.slot_bytes, copy.cuda_stream))
             host_map = self.host_maps.data_ptr() + chunk_id * self._map_stride
             (ctypes.c_int32 * len(slots)).from_address(host_map)[:] = slots
-            self._check(self._copy_to_device(self.stage_map.data_ptr(), host_map, 4 * len(slots), copy.cuda_stream))
+            self._check(self._copy_to_device(
+                self.stage_map[bank].data_ptr(), host_map, 4 * len(slots), copy.cuda_stream,
+            ))
             self.cold_copied.record(copy)
             compute.wait_event(self.cold_copied)
-            for kernel in cold:
+            for kernel in cold[bank]:
                 launch(kernel, cold_count=len(sources))
-            self.cold_consumed.record(compute)
+            self.cold_consumed[bank].record(compute)
 
     @staticmethod
     def _check(status):
