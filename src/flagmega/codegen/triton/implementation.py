@@ -138,7 +138,7 @@ class TritonImplementation:
         gdn = self.family in ("gdn_convolution", "gdn_recurrent")
         first = module.node_map[node.inputs[int(self.family == "gdn_recurrent")]].type
         tokens = tensor_of(first).shape[0]
-        if tokens.minimum is None or tokens.minimum < 2 or tokens.maximum is None or tokens.maximum > 2048:
+        if tokens.minimum is None or tokens.minimum < 2 or tokens.maximum is None or tokens.maximum > 8192:
             return None
         if gdn:
             from flagmega.codegen.triton.candidates.recurrent.gdn import gdn_prefill_work

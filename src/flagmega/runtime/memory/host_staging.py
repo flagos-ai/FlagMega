@@ -522,32 +522,81 @@ class HostStagedDecodeEntry:
         self._synchronize_device(torch)
         self._clear_cuda_graphs()
         self._clear_step_graphs()
-        for cache in (state.paged, state.index):
-            old = cache.kv_caches
-            new_shape = (need_blocks, *cache.config.storage_shape[1:])
-            grown = torch.zeros(new_shape, dtype=old.dtype, device=self._device)
-            if state.length > 0:
-                copy_blocks = min(current_blocks, (state.length + block_size - 1) // block_size)
-                grown[:copy_blocks].copy_(old[:copy_blocks])
-            cache.kv_caches = grown
-            del old
+        paged_shape = (need_blocks, *state.paged.config.storage_shape[1:])
+        index_shape = (need_blocks, *state.index.config.storage_shape[1:])
+        paged_nbytes = prod(paged_shape) * state.paged.kv_caches.element_size()
+        index_nbytes = prod(index_shape) * state.index.kv_caches.element_size()
+        tail_borrow = getattr(self, "_tail_borrow", None)
+        use_borrow = False
+        if tail_borrow is not None and torch.device(self._device).type == "cuda":
+            free_bytes, _ = torch.cuda.mem_get_info(self._device)
+            already_borrowed = tail_borrow.owns_tensor(state.paged.kv_caches)
+            if already_borrowed or free_bytes < paged_nbytes + index_nbytes + 256 * 1024 * 1024:
+                use_borrow = True
+        copy_blocks = (
+            min(current_blocks, (state.length + block_size - 1) // block_size)
+            if state.length > 0 else 0
+        )
+        if use_borrow:
+            saved = []
+            for cache in (state.paged, state.index):
+                if copy_blocks > 0:
+                    old = cache.kv_caches
+                    prefix = old[:copy_blocks]
+                    saved.append(prefix.detach().cpu() if tail_borrow.owns_tensor(old) else prefix.clone())
+                else:
+                    saved.append(None)
+                cache.kv_caches = None
+            paged_raw, index_raw = tail_borrow.borrow(paged_nbytes, index_nbytes)
+            for (cache, raw, shape, prev) in zip(
+                (state.paged, state.index), (paged_raw, index_raw), (paged_shape, index_shape), saved, strict=True,
+            ):
+                dtype = getattr(torch, cache.config.kv_dtype.value)
+                view = raw.view(dtype).view(shape)
+                view.zero_()
+                if prev is not None:
+                    view[:copy_blocks].copy_(prev, non_blocking=False)
+                cache.kv_caches = view
+        else:
+            for cache, new_shape in ((state.paged, paged_shape), (state.index, index_shape)):
+                old = cache.kv_caches
+                grown = torch.zeros(new_shape, dtype=old.dtype, device=self._device)
+                if copy_blocks > 0:
+                    grown[:copy_blocks].copy_(old[:copy_blocks])
+                cache.kv_caches = grown
+                del old
         state.reference_values = ()
         state.binding_template = None
 
     def reset_state(self, state, *, preserve_graphs=False):
         """Restore the initial decode state using the existing device buffers."""
         self._require_loaded()
+        torch = _torch()
+        tail_borrow = getattr(self, "_tail_borrow", None)
+        borrowed = tail_borrow is not None and tail_borrow.owns_tensor(state.paged.kv_caches)
+        if borrowed:
+            preserve_graphs = False
         if preserve_graphs:
             if state.length % 2:
                 state.history, state.next_history = state.next_history, state.history
         else:
             self._clear_cuda_graphs()
             self._clear_step_graphs()
-        self._synchronize_device(_torch())
+        self._synchronize_device(torch)
+        if borrowed:
+            initial_blocks = min(16, self._paged_config.num_blocks)
+            for cache in (state.paged, state.index):
+                dtype = getattr(torch, cache.config.kv_dtype.value)
+                shape = (initial_blocks, *cache.config.storage_shape[1:])
+                cache.kv_caches = torch.zeros(shape, dtype=dtype, device=self._device)
+            tail_borrow.restore_all()
+            state.reference_values = ()
+            state.binding_template = None
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
         for cache in (state.paged, state.index):
-            cache.kv_caches.zero_()
+            if not borrowed:
+                cache.kv_caches.zero_()
             cache.seq_lens.zero_()
             cache.slot_mapping.zero_()
         for history in state.history:

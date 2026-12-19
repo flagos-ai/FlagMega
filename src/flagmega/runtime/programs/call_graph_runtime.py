@@ -443,15 +443,28 @@ class BaseCallGraphRuntime(RuntimeModule):
                             for spec in self.codegen.get("kernels", ()))
         values = shared_expert_bank
         if values is None or not values:
+            kv_reserve_bytes = 0
+            paged_cfg = getattr(self, "_paged_config", None)
+            index_cfg = getattr(self, "_index_config", None)
+            if paged_cfg is not None and index_cfg is not None and paged_cfg.max_sequence_length > 16384:
+                from math import prod
+
+                torch = _torch()
+                p_bytes = prod(paged_cfg.storage_shape) * getattr(torch, paged_cfg.kv_dtype.value).itemsize
+                i_bytes = prod(index_cfg.storage_shape) * getattr(torch, index_cfg.kv_dtype.value).itemsize
+                kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256
             values, self._bank_mapping = load_expert_bank(
                 self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
                 dynamic_cache=dynamic_cache,
                 extra_resident_experts=self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
                 dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
                 victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"),
+                kv_reserve_bytes=kv_reserve_bytes,
+                profile_path=os.environ.get("FLAGMEGA_QWEN4_EXPERT_PROFILE"),
             )
             if shared_expert_bank is not None:
                 shared_expert_bank.update(values)
+        self._tail_borrow = values.get("_tail_borrow")
         return {pool["name"]: values[pool["storage"]] for pool in self.runtime_binding["pools"]
                 if pool.get("expert_bank") is not None}
 

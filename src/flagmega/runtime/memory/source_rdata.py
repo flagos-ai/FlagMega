@@ -252,18 +252,49 @@ def _verify_bank_addresses(bank, values):
 
     spans = []
     for name, root in bank.roots.items():
-        begin = values[name].data_ptr()
-        if not 0 < begin <= I64_MAX - root.nbytes or begin % root.alignment:
+        val = values[name]
+        begin = val.data_ptr()
+        nbytes = (
+            val.numel() * val.element_size()
+            if name == "resident_base" and hasattr(val, "numel") else root.nbytes
+        )
+        if not 0 < begin <= I64_MAX - nbytes or begin % root.alignment:
             raise ArtifactError(f"Expert bank root {name!r} has an unaligned or wrapping device address.")
-        spans.append((begin, begin + root.nbytes, name))
+        spans.append((begin, begin + nbytes, name))
     spans.sort()
     for (_, end, left), (begin, _, right) in pairwise(spans):
         if begin < end:
             raise ArtifactError(f"Relocated expert bank roots {left!r} and {right!r} overlap.")
 
 
+def _maybe_repack_for_kv_borrowing(
+    bank, tables, resident_bytes, free, other_roots, *,
+    dynamic_cache, promotions, kv_reserve_bytes, headroom_bytes,
+    dynamic_slots, victim_layers, profile_path,
+):
+    if not (dynamic_cache and not promotions and bank.cold_bytes > 0):
+        return None
+    required = resident_bytes + other_roots
+    if kv_reserve_bytes <= 0 and required + headroom_bytes <= free:
+        return None
+    slot_bytes = bank.nvfp4.slot_bytes
+    overflow = max(0, required + headroom_bytes - free)
+    trim_slots = (overflow + slot_bytes - 1) // slot_bytes if overflow > 0 else 0
+    reclaim_slots = (kv_reserve_bytes + slot_bytes - 1) // slot_bytes if kv_reserve_bytes > 0 else 0
+    if not (trim_slots > 0 or reclaim_slots > 0):
+        return None
+    from flagmega.runtime.memory.expert_cache import repack_resident_for_kv_borrowing
+
+    return repack_resident_for_kv_borrowing(
+        bank.nvfp4, tables, trim_slots=trim_slots, reclaim_slots=reclaim_slots,
+        cold_bytes=bank.cold_bytes, dynamic_slots=dynamic_slots,
+        victim_layers=victim_layers, profile_path=profile_path,
+    )
+
+
 def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False, extra_resident_experts=None,
-                     dynamic_slots=None, victim_layers=None):
+                     dynamic_slots=None, victim_layers=None, kv_reserve_bytes=0,
+                     headroom_bytes=448 * 1024 * 1024, profile_path=None):
     """Materialize the verified roots and transfer their mapping owner on success."""
     import torch
 
@@ -273,11 +304,15 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
     values = {}
     mapping = None
     shadows, shadow_starts = [], []
+    trimmed_copies = []
+    reclaim_plan = []
     slot_bytes = 0
     cache_data = None
     resident_bytes = bank.resident_bytes
     resident_ranges = [(0, 0, resident_bytes)]
     promotions = []
+    repacked = False
+    next_shadow_offset = bank.cold_bytes
     if extra_resident_experts is not None:
         from flagmega.runtime.memory.expert_cache import extend_resident_experts
 
@@ -289,28 +324,48 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
     with torch.cuda.device(device), ExitStack() as unwind:
         if bank.nvfp4 is not None:
             free, _ = torch.cuda.mem_get_info(device)
-            required = resident_bytes - bank.resident_bytes + sum(
-                root.nbytes for name, root in bank.roots.items() if name != "cold_mapped_base" or not bank.cold_bytes
+            other_roots = sum(
+                root.nbytes for name, root in bank.roots.items()
+                if name != "resident_base" and (name != "cold_mapped_base" or not bank.cold_bytes)
             )
+            plan = _maybe_repack_for_kv_borrowing(
+                bank, tables, resident_bytes, free, other_roots,
+                dynamic_cache=dynamic_cache, promotions=promotions,
+                kv_reserve_bytes=kv_reserve_bytes, headroom_bytes=headroom_bytes,
+                dynamic_slots=dynamic_slots, victim_layers=victim_layers, profile_path=profile_path,
+            )
+            if plan is not None:
+                tables = plan["tables"]
+                resident_bytes = plan["resident_bytes"]
+                resident_ranges = plan["resident_ranges"]
+                trimmed_copies = plan["trimmed_copies"]
+                shadows = list(plan["reclaim_shadows"])
+                reclaim_plan = plan["reclaim_plan"]
+                next_shadow_offset = plan["next_shadow_offset"]
+                repacked = True
+            required = resident_bytes + other_roots
             if required > free:
                 raise ArtifactError(f"ModelOpt expert bank requires {required} available device bytes, found {free}.")
         if dynamic_cache:
             from flagmega.runtime.memory.expert_cache import cache_tables
 
-            resident = torch.empty(max(resident_bytes, bank.roots["resident_base"].nbytes),
-                                   dtype=torch.uint8, device=device)
+            alloc_bytes = resident_bytes if repacked else max(resident_bytes, bank.roots["resident_base"].nbytes)
+            resident = torch.empty(alloc_bytes, dtype=torch.uint8, device=device)
             values["resident_base"] = resident
-            cache_data, shadows = cache_tables(
+            cache_data, cache_shadows = cache_tables(
                 bank.nvfp4, tables["expert_offsets"], resident.data_ptr(), bank.cold_bytes,
-                extended_descriptors=tables["layer_desc"] if promotions else None,
+                extended_descriptors=tables["layer_desc"] if (promotions or repacked) else None,
                 dynamic_slots=dynamic_slots, victim_layers=victim_layers,
+                shadow_base=next_shadow_offset,
             )
             slot_bytes = bank.nvfp4.slot_bytes
+            shadows = sorted([*shadows, *cache_shadows])
             shadow_starts = [offset for offset, _ in shadows]
-            if shadows or promotions:
+            total_shadow_slots = len(trimmed_copies) + len(shadows)
+            if total_shadow_slots or promotions:
                 asset = descriptor["roots"]["cold_mapped_base"]
                 mapping = _PinnedBankArena(paths["cold_mapped_base"], bank.cold_bytes, asset["sha256"],
-                                           shadow_nbytes=len(shadows) * slot_bytes)
+                                           shadow_nbytes=total_shadow_slots * slot_bytes)
                 unwind.callback(mapping.close)
         for name, root in bank.roots.items():
             dtype = getattr(torch, root.dtype)
@@ -332,6 +387,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                 _load_resident_bank_root(
                     torch, value, mapping, paths[name], bank.resident_bytes, asset["sha256"],
                     resident_ranges, promotions, shadows, shadow_starts, slot_bytes,
+                    trimmed_copies=trimmed_copies,
                 )
             elif name in tables:
                 value.copy_(torch.frombuffer(bytearray(tables[name]), dtype=dtype).reshape(root.shape),
@@ -339,11 +395,15 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
             values[name] = value
         _verify_bank_addresses(bank, values)
         if bank.nvfp4 is not None and mapping is not None:
-            from flagmega.runtime.memory.expert_cache import cold_slot_sources
+            from flagmega.runtime.memory.expert_cache import TailBorrowController, cold_slot_sources
 
             values["cold_mapped_base"].cold_slot_sources = cold_slot_sources(
                 bank.nvfp4, cache_data if cache_data is not None else tables["expert_offsets"], tables["layer_desc"],
             )
+            if reclaim_plan:
+                values["_tail_borrow"] = TailBorrowController(
+                    values["resident_base"], values["expert_offsets"], mapping, slot_bytes, reclaim_plan,
+                )
         unwind.pop_all()
     return values, mapping
 
@@ -371,7 +431,7 @@ def _load_mapped_bank_root(path, cold_bytes, dtype, asset, mapping, unwind):
 
 def _load_resident_bank_root(
     torch, value, mapping, path, resident_bytes, digest, resident_ranges,
-    promotions, shadows, shadow_starts, slot_bytes,
+    promotions, shadows, shadow_starts, slot_bytes, *, trimmed_copies=(),
 ):
     def write_resident(offset, data):
         if shadows:
@@ -386,16 +446,28 @@ def _load_resident_bank_root(
                                                non_blocking=False)
 
     starts = [start for start, _, _ in resident_ranges]
+    trimmed_starts = [src for src, _ in trimmed_copies]
 
     def write(offset, data):
-        index = bisect_right(starts, offset) - 1
-        while data:
-            start, destination, length = resident_ranges[index]
-            size = min(len(data), start + length - offset)
-            write_resident(destination + offset - start, data[:size])
-            offset += size
-            data = data[size:]
-            index += 1
+        end = offset + len(data)
+        if trimmed_copies:
+            t_idx = bisect_right(trimmed_starts, offset - slot_bytes)
+            while t_idx < len(trimmed_copies) and trimmed_starts[t_idx] < end:
+                src, dst = trimmed_copies[t_idx]
+                begin, limit = max(src, offset), min(src + slot_bytes, end)
+                if begin < limit:
+                    mapping.write(dst + begin - src, data[begin - offset:limit - offset])
+                t_idx += 1
+        if resident_ranges:
+            index = max(0, bisect_right(starts, offset) - 1)
+            while index < len(resident_ranges):
+                start, destination, length = resident_ranges[index]
+                if start >= end:
+                    break
+                begin, limit = max(start, offset), min(start + length, end)
+                if begin < limit:
+                    write_resident(destination + begin - start, data[begin - offset:limit - offset])
+                index += 1
 
     _copy_verified_image(path, resident_bytes, digest, write)
     for source, destination in promotions:

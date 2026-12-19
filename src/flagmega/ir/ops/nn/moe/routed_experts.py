@@ -335,7 +335,7 @@ class RoutedExpertsNVFP4Grouped(_RoutedStage):
         _require_multiple(intermediate_dim, 128, "Grouped NVFP4 intermediate width")
         _require_multiple(hidden[1], 128, "Grouped NVFP4 hidden width")
         tokens = tensor_type(DType.INT32, (ids[0],)).shape[0]
-        if (ids != scores or ids[0] != hidden[0] or not 1 <= tokens.minimum <= tokens.maximum <= 2048
+        if (ids != scores or ids[0] != hidden[0] or not 1 <= tokens.minimum <= tokens.maximum <= 8192
                 or offsets[1] > 256 or ids[1] > 8
                 or hidden[1] & (hidden[1] - 1) or intermediate_dim & (intermediate_dim - 1)):
             raise IRSchemaError("Grouped NVFP4 requires matching token and route axes and power-of-two widths.")
