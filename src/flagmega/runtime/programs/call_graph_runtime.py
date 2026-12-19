@@ -460,7 +460,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
                 victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"),
                 kv_reserve_bytes=kv_reserve_bytes,
-                profile_path=os.environ.get("FLAGMEGA_QWEN4_EXPERT_PROFILE"),
+                profile_path=os.environ.get("FLAGMEGA_EXPERT_PROFILE"),
             )
             if shared_expert_bank is not None:
                 shared_expert_bank.update(values)
