@@ -1,7 +1,8 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Build the baseline DreamWaQ FP32 artifact from a seeded checkpoint."""
+"""Build a DreamWaQ FP32 artifact from a seeded checkpoint."""
 
+import argparse
 import json
 import os
 import shlex
@@ -13,12 +14,12 @@ import torch
 from safetensors.torch import save_file
 
 from flagmega import ir
+from flagmega.codegen.cpp.platforms.espressif.esp32p4.build import FPU_ISA
 
 ROOT = Path(__file__).resolve().parent
 LOCAL = ROOT / ".local"
 CHECKPOINT = LOCAL / "checkpoint"
 ARTIFACT = LOCAL / "artifact"
-BASELINE_ISA = "rv32imac_zicsr_zifencei"
 LAYERS = (
     ("enc_fc1", 225, 128, True),
     ("enc_fc2", 128, 64, True),
@@ -83,17 +84,21 @@ def cli(*args, env=None):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--isa", default=FPU_ISA, help=f"ESP32-P4 ISA (default: {FPU_ISA})")
+    parser.add_argument("--output", type=Path, default=ARTIFACT, help="Destination artifact directory")
+    args = parser.parse_args()
     torch.set_num_threads(1)
     generate_checkpoint()
     imported = LOCAL / "imported.py"
     build_ir(imported)
     cli("verify", imported, "--expect-stage", "imported", "--expect-dialect", "high_level")
     cli("compile", "--input", imported, "--checkpoint", CHECKPOINT, "--target", "espressif-esp32p4",
-        "--codegen-backend", "cpp", "--emit-executable", "--output", ARTIFACT,
-        env={**os.environ, "ESP32P4_ISA": BASELINE_ISA})
-    cli("verify", ARTIFACT / "ir" / "final.py", "--expect-stage", "bufferized_tir",
+        "--codegen-backend", "cpp", "--emit-executable", "--output", args.output,
+        env={**os.environ, "ESP32P4_ISA": args.isa})
+    cli("verify", args.output / "ir" / "final.py", "--expect-stage", "bufferized_tir",
         "--expect-dialect", "bufferized_tir")
-    cli("artifact", "verify", ARTIFACT)
+    cli("artifact", "verify", args.output)
 
 
 if __name__ == "__main__":

@@ -40,9 +40,9 @@
     ]
   },
   "commands": {
-    "setup": "export PYTHONPATH=\"$PWD/src\"\npy=/home/sunnycase/miniconda3/envs/flagtree/bin/python\nexample=examples/06-dreamwaq/esp32p4",
-    "compile": "\"$py\" \"$example/compile.py\"\n\"$py\" -m flagmega artifact verify \"$example/.local/artifact\"",
-    "run": "\"$py\" \"$example/benchmark/numerics.py\""
+    "setup": "export PYTHONPATH=\"$PWD/src\"\npy=/home/sunnycase/miniconda3/envs/flagtree/bin/python\nexample=examples/06-dreamwaq/esp32p4\nfinal=\"$example/.local/reproduction-fpu\"",
+    "compile": "\"$py\" \"$example/compile.py\" --output \"$final\"\n\"$py\" -m flagmega artifact verify \"$final\"",
+    "run": "\"$py\" \"$example/benchmark/numerics.py\" --artifact \"$final\"\n\"$py\" \"$example/benchmark/benchmark.py\" --artifact \"$final\" --output \"$final/runs.json\""
   },
   "figures": [
     "figures/comparison.svg",

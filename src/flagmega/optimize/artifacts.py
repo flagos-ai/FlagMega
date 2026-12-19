@@ -27,6 +27,7 @@ from typing import Any
 
 import flagmega as fm
 from flagmega.artifacts.manifest import resolve_artifact_path
+from flagmega.codegen.registry import default_codegen_backends
 from flagmega.diagnostics.paths import encode_file_component
 from flagmega.errors import ArtifactError
 from flagmega.ir import companion_suffix, emit_module
@@ -179,7 +180,8 @@ def _verify_superseded_kernels(
 
 def _verified_cpp_source(artifact_dir, manifest):
     try:
-        verified, _ = fm.load_artifact(artifact_dir)
+        backend = default_codegen_backends().get(manifest["codegen_backend"])
+        verified, _ = fm.load_artifact(artifact_dir, backend=backend)
         if verified != manifest or verified["status"] != "executable":
             raise ArtifactError("Expected the verified executable manifest read for publication.")
         source = next(section for section in verified["sections"] if section["name"] == "codegen.source")

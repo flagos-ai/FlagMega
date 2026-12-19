@@ -113,8 +113,8 @@ to the compiler executables if needed. The benchmark harness uses batch-mode
 SSH and a temporary bFLT on the board. Use `ESP32P4_HOST` and
 `ESP32P4_KNOWN_HOSTS` to select the board.
 
-Run from the repository root. The baseline build also creates the shared
-checkpoint and imported IR used by the FPU build.
+Run from the repository root. The build uses the target's default FPU ISA
+(`rv32imafc_zicsr_zifencei`) for the final configuration.
 
 ```sh
 export PYTHONPATH="$PWD/src"
@@ -122,20 +122,16 @@ py=/home/sunnycase/miniconda3/envs/flagtree/bin/python
 example=examples/06-dreamwaq/esp32p4
 final="$example/.local/reproduction-fpu"
 
-"$py" "$example/compile.py"
-"$py" -m flagmega artifact verify "$example/.local/artifact"
-"$py" "$example/benchmark/benchmark.py"
-"$py" "$example/benchmark/benchmark_sota.py" --per-op
-
-ESP32P4_ISA=rv32imafc_zicsr_zifencei "$py" -m flagmega compile \
-  --input "$example/.local/imported.py" --checkpoint "$example/.local/checkpoint" \
-  --target espressif-esp32p4 --codegen-backend cpp --emit-executable --output "$final"
-"$py" -m flagmega verify "$final/ir/final.py" \
-  --expect-stage bufferized_tir --expect-dialect bufferized_tir
+"$py" "$example/compile.py" --output "$final"
 "$py" -m flagmega artifact verify "$final"
+
 "$py" "$example/benchmark/numerics.py" --artifact "$final"
 "$py" "$example/benchmark/benchmark.py" --artifact "$final" --output "$final/runs.json"
 ```
+
+For the S0 scalar soft-float baseline, pass `--isa rv32imac_zicsr_zifencei`
+to `compile.py` and use a separate output directory throughout. For the
+ESP-DSP reference, run `"$py" "$example/benchmark/benchmark_sota.py" --per-op`.
 
 ## Published files
 
