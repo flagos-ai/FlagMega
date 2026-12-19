@@ -414,7 +414,8 @@ class Qwen4MoeImporter:
             }
         self._describe_expert_bank(metadata)
         overlap_gather = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_OVERLAP_GATHER") == "1"
-        screen_head = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1"
+        screen_head = (self.int8_fp32_streams and (c.vocab_size, c.hidden_size) == (248320, 2048)
+                       and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1")
         if screen_head:
             metadata["int8_head_weight_layout"] = "int8_hi4_mid2_lo2"
         if screen_head and os.environ.get("FLAGMEGA_QWEN4_SM120_DECODE_TUNING") == "1":

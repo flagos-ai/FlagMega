@@ -230,8 +230,13 @@ def refine_shape_bucket(module: IRModule, *, bucket: int | str | None = None) ->
         else:
             del metadata["tokens_per_call"]
     refined = _bind_module_types(module, substitutions)
-    if substitutions.get("tokens") == DimConst(1):
+    tokens = substitutions.get("tokens")
+    if tokens == DimConst(1):
         refined = _restore_singleton_expert_stages(refined)
+    elif tokens is not None and tokens.minimum >= 2:
+        # Grouped expert dispatch reads both tiers directly, without a decode gather.
+        metadata.pop("sm120_nvfp4_overlap_gather", None)
+        metadata.pop("sm120_nvfp4_overlap_hits", None)
     return replace(refined, metadata=metadata)
 
 

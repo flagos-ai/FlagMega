@@ -93,6 +93,16 @@ Fitting `Qwen4-35B-A3B-NVFP4` (`~18.16 GB` routed NVFP4 experts + `21.76 GB` `Q8
 
 ## 4. Reproducing Compilation, Verification & Benchmarks
 
+Add `--enable-prefill` to the compile command to emit one `flagmega.artifact/v3`
+with a single-token decode bucket and a 2–2048-token prefill bucket. The hybrid
+profile defaults to a 15100 MiB weight budget in this mode. The wrapper verifies
+the final IR for each bucket and the shared artifact.
+
+To reuse an existing ranked expert bank, pass `--reuse-expert-bank-from PATH`
+with the same checkpoint and expert profile. The packed resident bank must fit
+within the requested weight budget. Use the same `FLAGMEGA_OPT_RDATA_CACHE_DIR`
+and `FLAGMEGA_HOST_Q8_CACHE_DIR` as the earlier build to reuse matching cache entries.
+
 All compiler actions use the FlagMega CLI (`python -m flagmega`) targeting `nvidia-sm120` with `--codegen-backend triton`. Keep multi-GB build outputs, host tables, and caches on a volume with `>= 45 GB` free space.
 
 ```bash

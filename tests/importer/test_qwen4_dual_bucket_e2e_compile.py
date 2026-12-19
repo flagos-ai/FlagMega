@@ -1,0 +1,147 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Compile and verify both Qwen4 buckets on a CPU-only host."""
+
+import json
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+from safetensors.torch import load_file, save_file
+
+from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
+from tests.artifacts.test_multi_bucket_host_staged_expert_bank import enlarge_mini_experts
+from tests.importer.test_qwen4_modelopt import PREFIX, fp8_ple, modelopt_checkpoint  # noqa: F401
+from tests.runtime.test_dynamic_shape_triton_e2e import cli
+
+
+@pytest.fixture
+def hybrid_checkpoint(modelopt_checkpoint):  # noqa: F811
+    root = modelopt_checkpoint
+    enlarge_mini_experts(root)
+    config_path = root / "config.json"
+    config = json.loads(config_path.read_text())
+    # Preserve the head geometry required by the native SM120 prefill kernels.
+    config["text_config"].update(
+        hidden_size=512, num_attention_heads=16, head_dim=256, linear_num_key_heads=16,
+        linear_num_value_heads=32, linear_key_head_dim=128, linear_value_head_dim=128,
+        indexer_n_heads=4, indexer_head_dim=128, indexer_compress_ratio=4, indexer_budget=2048,
+        ple_layer_ids=[2], ple_embed_dim=64, shared_expert_intermediate_size=256,
+    )
+    config_path.write_text(json.dumps(config))
+
+    quant_path = root / "hf_quant_config.json"
+    quant = json.loads(quant_path.read_text())
+    layers = quant["quantization"]["quantized_layers"]
+    first, second = (f"{PREFIX}layers.{i}." for i in range(2))
+    table = "ple.ple_embedding.ngram_embedding"
+    layers[second + table] = layers.pop(first + table)
+    quant_path.write_text(json.dumps(quant))
+
+    path = root / "model.safetensors"
+    weights = load_file(path)
+    for name in tuple(weights):
+        if name.startswith(first + "ple."):
+            value = weights.pop(name)
+            if name.startswith(first + table) and name.endswith(".weight"):
+                value = value.view(torch.uint8).repeat(1, 16).view(value.dtype)
+            weights[second + name.removeprefix(first)] = value
+
+    for name, value in weights.items():
+        if ".mlp.experts." in name and value.ndim == 2:
+            repeats = (2, 1) if ".down_proj." in name else (1, 2)
+            weights[name] = value.view(torch.uint8).repeat(*repeats).view(value.dtype)
+    for name in (PREFIX + "embed_tokens.weight", "lm_head.weight"):
+        weights[name] = weights[name].repeat(1, 2)
+
+    model = Qwen4MoeConfig.parse(config, modelopt=True)
+    generator = torch.Generator().manual_seed(42)
+    for prefix, types in (
+        (second, model.ple_types()),
+        (PREFIX, model.hc_types("hyper_connection_mixer", inject=False)),
+        *((f"{PREFIX}layers.{i}.", model.weight_types(kind)) for i, kind in enumerate(model.layer_types)),
+    ):
+        for name, type_ in types.items():
+            if not name.startswith("mlp.experts."):
+                shape = tuple(dim.fixed_value for dim in type_.shape)
+                weights[prefix + name] = (torch.randn(shape, generator=generator) / 32).bfloat16()
+    save_file(weights, path)
+    return root
+
+
+def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch):
+    for feature in (
+        "ENABLE_PREFILL", "PACK_DENSE_INT8", "HYBRID_Q6K_Q8", "INT8_FP32_STREAMS", "FUSE_INT8_PROJECTIONS",
+        "PREACTIVATE_NVFP4", "QSA_BF16_NORMS", "OVERLAP_GATHER", "SCREEN_INT8_HEAD", "BF16_RESIDUALS",
+        "INT8_REUSE_ROWS", "SM120_DECODE_TUNING",
+    ):
+        monkeypatch.setenv(f"FLAGMEGA_QWEN4_{feature}", "1")
+    profile = tmp_path / "experts.prof"
+    ranked = [(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)]
+    profile.write_bytes(struct.pack("<5I", 1, 2, 3, 6, len(ranked))
+                        + b"".join(struct.pack("<HH", *slot) for slot in ranked))
+    monkeypatch.setenv("FLAGMEGA_QWEN4_EXPERT_PROFILE", str(profile))
+    monkeypatch.setenv("FLAGMEGA_QWEN4_PACKED_EXPERT_COUNT", "4")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB", "15100")
+    monkeypatch.setenv("FLAGMEGA_QWEN4_DYNAMIC_EXPERT_SLOTS", "24")
+    monkeypatch.setenv("FLAGMEGA_HOST_Q8_CACHE_DIR", str(tmp_path / "host-q8-tables"))
+    monkeypatch.delenv("FLAGMEGA_OPT_RDATA_CACHE_DIR", raising=False)
+    cache = tmp_path / ".flagmega-rdata-cache"
+
+    output = tmp_path / "artifact"
+    cli("compile", "--model", hybrid_checkpoint, "--full-model", "--target", "nvidia-sm120",
+        "--topology", "nvidia-rtx5060ti", "--placement", "x=1/b", "--codegen-backend", "triton",
+        "--emit-executable", "--output", output, "--rdata-cache-dir", cache)
+    cli("artifact", "verify", output)
+
+    manifest = json.loads((output / "artifact.json").read_text())
+    assert manifest["schema"] == "flagmega.artifact/v3"
+    assert manifest["target"] == "nvidia-sm120"
+    assert [(bucket["id"], bucket["ranges"]["tokens"], bucket["execution_mode"]) for bucket in manifest["buckets"]] == [
+        ("decode", [1, 1], "cuda_graph"), ("prefill", [2, 2048], "eager_dynamic"),
+    ]
+    assert manifest["max_workspace_nbytes"] == max(bucket["workspace_nbytes"] for bucket in manifest["buckets"])
+    assert manifest["shared_readonly"]["image"] == "assets/rdata.bin"
+    bank = manifest["buckets"][0]["metadata"]["expert_bank"]["nvfp4"]
+    assert bank["num_layers"] == 2 and bank["resident_ids"] == [[0, 1], [0, 1]]
+    assert manifest["expert_bank"]["roots"]["cold_mapped_base"]["file_nbytes"] > 0
+    staging = manifest["host_staging"]
+    assert staging["token_embedding"]["encoding"] == "q8_0"
+    assert [table["encoding"] for table in staging["tables"]] == ["q8_0"]
+    assert manifest["buckets"][0]["metadata"]["ple_layer_ids"] == [2]
+    templates = {(spec["kernel"], spec["variant"])
+                 for spec in manifest["buckets"][1]["codegen"]["kernel_template_specs"]}
+    assert {
+        ("gdn_convolution", "sm120_prefill"),
+        ("qsa_indexer", "sm120_prefill"),
+        ("dsa_paged_attention", "sm120_paged_flash"),
+        ("block_fp8", "sm120_mma"),
+        ("block_fp8", "hc8_mma"),
+        ("fp32_router_logits", "mma"),
+        ("routed_experts_nvfp4_grouped", "grouped_mma"),
+        ("ple_short_conv", "prefill"),
+    } <= templates
+
+    script = (Path(__file__).resolve().parents[2] / "examples" / "04-qwen4-35b-a3b"
+              / "nvidia-rtx5060ti-nvfp4" / "compile.py")
+    reused = tmp_path / "reuse" / "artifact"
+    [cache_receipt] = cache.glob("*/cache.json")
+    original_receipt = cache_receipt.stat().st_mtime_ns
+    command = [
+        sys.executable, str(script), "--checkpoint", str(hybrid_checkpoint), "--expert-profile", str(profile),
+        "--enable-prefill", "--reuse-expert-bank-from", str(output), "--output", str(reused),
+    ]
+    monkeypatch.delenv("FLAGMEGA_QWEN4_ENABLE_PREFILL")
+    monkeypatch.delenv("FLAGMEGA_HOST_Q8_CACHE_DIR")
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, f"{command}\n{result.stdout}\n{result.stderr}"
+    reused_manifest = json.loads((reused / "artifact.json").read_text())
+    assert reused_manifest["shared_readonly"] == manifest["shared_readonly"]
+    assert list(cache.glob("*/cache.json")) == [cache_receipt]
+    assert cache_receipt.stat().st_mtime_ns == original_receipt
+    for section in manifest["sections"]:
+        if section["path"].startswith(("assets/expert-bank/", "assets/sources/", "assets/host_tables/")):
+            assert (output / section["path"]).samefile(reused / section["path"])
