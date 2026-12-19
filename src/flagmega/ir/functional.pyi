@@ -1985,6 +1985,7 @@ class _nn:
         math_mode: Any = ...,
         inverse_frequencies: Any = ...,
         broadcast_heads: Any = ...,
+        compact: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

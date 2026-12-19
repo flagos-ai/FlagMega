@@ -223,7 +223,8 @@ def _kernel_definition(
     workspaces = tuple(_workspace_requirement(value) for value in raw_workspaces)
     if definition.op_name == "nn.qsa_indexer":
         state_type = module.node_map[definition.state.read(node.inputs)].type
-        workspaces += definition.rank_workspace(state_type, node.attrs["semantic_attrs"])
+        tokens = logical_type(node.type).shape[0].maximum
+        workspaces += definition.rank_workspace(state_type, node.attrs["semantic_attrs"], tokens)
     common_dispatch = {
         "semantic_op": str(node.attrs["semantic_op"]),
         "arguments": parameter_names,

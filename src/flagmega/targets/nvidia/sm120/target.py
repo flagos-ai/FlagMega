@@ -26,7 +26,7 @@ class Sm120Capability(Sm90Capability):
     # The target declares its source-level option ABI for offline compilation.
     # Runtime preparation checks the installed NVIDIA compiler separately.
     supported_program_compile_options: ClassVar[frozenset[str]] = (
-        Sm90Capability.supported_program_compile_options | {"enable_static_shared"}
+        Sm90Capability.supported_program_compile_options | {"enable_static_shared", "num_stages"}
     )
     schema: ClassVar[str] = "flagmega.nvidia-sm120-capability/v1"
     compute_capability: tuple[int, int] = (12, 0)

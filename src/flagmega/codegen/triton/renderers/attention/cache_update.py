@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from flagmega.codegen.triton.layout.physical_access import emit_local_scalar_offset
+from flagmega.codegen.triton.layout.physical_access import emit_active_extent, emit_local_scalar_offset
 from flagmega.codegen.triton.renderers.common import (
     _buffer,
     _next_power_of_two,
@@ -73,6 +73,13 @@ def _cache_update_call(raw) -> dict[str, object]:
                    and cache_dtype in ("bfloat16", "float16"))
     return {
         "slots": _pointer(slots),
+        **({
+            "prefill_cache_update": True,
+            "tokens": emit_active_extent(slots_abi, seq_axis),
+            "slot_strides": tuple(int(v) for v in slots_abi["scalar_storage_strides"]),
+            "slot_dim_stride": int(slots_abi["scalar_storage_strides"][-1]) // lane_count,
+            "paired": pair,
+        } if raw["variant"] == "sm120_prefill" else {}),
         "kv_cache": _pointer(state[0]),
         "query_start_loc": _pointer(state[1]),
         "sequence_lengths": _pointer(state[2]),

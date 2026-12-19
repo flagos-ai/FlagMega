@@ -60,6 +60,19 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
     )
     attrs = raw.get("semantic_attrs", {})
     kernel = int(attrs["conv_kernel_size"])
+    if raw["variant"] == "sm120_prefill":
+        return {
+            "qkv": _pointer(qkv), "state": _pointer(state), "weight": _pointer(weight),
+            "result": _pointer(result), "tokens": emit_active_extent(result_abi, 0),
+            "source_strides": qkv["abi"]["scalar_storage_strides"],
+            "result_strides": result_abi["scalar_storage_strides"],
+            "weight_strides": weight["abi"]["scalar_storage_strides"],
+            "history_stride": state["abi"]["scalar_storage_strides"][-1],
+            "tile": int(raw["parameters"]["tile_channels"]),
+            "round_products": bool(attrs.get("round_products", True)),
+            "round_before_activation": bool(attrs.get("round_before_activation", True)),
+            "current_first": attrs.get("accumulation_order", "current_first") == "current_first",
+        }
     if raw["variant"] == "sm120_conv_l2":
         from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as contract
         weight_shape = _static_shape(weight["abi"], "logical_shape")
@@ -116,6 +129,35 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
 
 
 def _gdn_recurrent_call(raw) -> dict[str, object]:
+    if raw["variant"] == "sm120_chunked_wy":
+        return _gdn_chunked_wy_call(raw)
+    return _gdn_recurrent_decode_call(raw)
+
+
+def _gdn_chunked_wy_call(raw):
+    inputs = {name: _buffer(raw, "inputs", formal) for name, formal in (
+        ("qkv", "qkv"), ("z", "z"), ("beta", "b_weight"), ("decay", "a_weight"),
+        ("a_log", "a_log"), ("dt_bias", "dt_bias"), ("norm", "norm_weight"),
+    )}
+    inputs["state"] = _buffer(raw, "inputs", "state", 1)
+    inputs["core"] = _buffer(raw, "workspaces", "core_scratch")
+    inputs["result"] = _buffer(raw, "outputs", "result_0")
+    attrs = raw["semantic_attrs"]
+    return {
+        **{name: _pointer(binding) for name, binding in inputs.items()},
+        **{f"{name}_strides": binding["abi"]["scalar_storage_strides"] for name, binding in inputs.items()},
+        "tokens": emit_active_extent(inputs["result"]["abi"], 0),
+        "value_tile": raw["parameters"]["tile_state"][1],
+        "epsilon": repr(float(attrs["epsilon"])),
+        "qk_epsilon": repr(float(attrs["qk_norm_epsilon"])),
+        "round_qk": bool(attrs.get("round_normalized_qk", False)),
+        "round_beta": bool(attrs.get("round_beta", True)),
+        "round_core": bool(attrs.get("round_core", False)),
+        "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
+    }
+
+
+def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.candidates.recurrent import gdn_head_cta
 
     state = _buffer(raw, "inputs", "state", 1)

@@ -89,6 +89,9 @@ def evaluate_rms_norm_ro_pe(cls, node, arguments, context):
         context.torch,
         attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or scalar_dtype(result_type.dtype).value,
     )
+    rotary_dim = attrs.get("rotary_dim") or norm.shape[-1]
+    if cos.shape[-1] * 2 == rotary_dim:
+        cos, sin = (context.torch.cat((table, table), dim=-1) for table in (cos, sin))
     result = RoPE.apply_rotary(norm.to(rope_dtype), cos, sin, attrs.get("rotary_dim"), context.torch).to(dtype)
     return repack_default_vector(result, result_type)
 
@@ -408,9 +411,16 @@ def evaluate_dsa_paged_attention(cls, node, arguments, context):
 def evaluate_qsa_indexer(cls, node, arguments, context):
     torch = context.torch
     query, state, layer, norm = arguments
-    ratio = node.attrs["compress_ratio"]
-    budget = node.attrs["token_budget"]
-    length = int(state.slot_mapping[0].item()) + 1
+    base = int(state.slot_mapping[0].item())
+    return torch.cat([
+        _evaluate_qsa_row(torch, row, state, layer, norm, node.attrs, base + i + 1)
+        for i, row in enumerate(query)
+    ], dim=0)
+
+
+def _evaluate_qsa_row(torch, query, state, layer, norm, attrs, length):
+    ratio = attrs["compress_ratio"]
+    budget = attrs["token_budget"]
     complete, tail = divmod(length, ratio)
     output = torch.full((1, budget + ratio - 1), -1, dtype=torch.int32, device=query.device)
     if complete * ratio <= budget:
@@ -420,18 +430,18 @@ def evaluate_qsa_indexer(cls, node, arguments, context):
     keys, _ = state.gather(layer_id=_scalar_int(layer), length=complete * ratio)
     dim = keys.shape[-1]
     pooled = keys.reshape(complete, ratio, dim).float().mean(dim=1).to(keys.dtype).float()
-    pooled = (pooled * torch.rsqrt(pooled.square().mean(-1, keepdim=True) + node.attrs["epsilon"])
+    pooled = (pooled * torch.rsqrt(pooled.square().mean(-1, keepdim=True) + attrs["epsilon"])
               * (1 + norm.float())).to(keys.dtype)
-    rotary_dim = node.attrs["rotary_dim"]
+    rotary_dim = attrs["rotary_dim"]
     starts = torch.arange(complete, device=query.device) * ratio
     # Round the inverse frequency once, before applying the position in FP32.
     exponent = -torch.arange(0, rotary_dim, 2, dtype=torch.float64, device=query.device) / rotary_dim
-    inv = (node.attrs["theta"] ** exponent).float()
+    inv = (attrs["theta"] ** exponent).float()
     phase = (starts[:, None] * inv).repeat(1, 2)
     pooled = RoPE.apply_rotary(pooled, phase.cos(), phase.sin(), rotary_dim, torch)
-    scores = (query[0].float() @ pooled.float().T).relu().sum(dim=0) * dim**-0.5
+    scores = (query.float() @ pooled.float().T).relu().sum(dim=0) * dim**-0.5
     selected = scores.argsort(descending=True, stable=True)[:budget // ratio]
-    if node.attrs.get("selection_order") == "index":
+    if attrs.get("selection_order") == "index":
         selected = selected.sort().values
     tokens = selected[:, None] * ratio + torch.arange(ratio, device=query.device)[None, :]
     output[0, :budget] = tokens.flatten()
@@ -480,8 +490,10 @@ def evaluate_rotary_embedding(cls, node, arguments, context):
         positions = state
     head_dim = int(node.attrs["head_dim"])
     lanes = tuple(node.attrs.get("output_lanes", ()))
+    compact = node.attrs.get("compact", False)
+    width = head_dim // (2 if compact else 1)
     shape = (sequence, *((1,) if legacy or node.attrs.get("broadcast_heads") else ()),
-             head_dim // prod(lanes), *lanes)
+             width // prod(lanes), *lanes)
     caches = cls.cache.read(arguments)
     if caches:
         cache = caches[0].to(reference.device)
@@ -505,7 +517,8 @@ def evaluate_rotary_embedding(cls, node, arguments, context):
     else:
         inverse_frequency = float(node.attrs["theta"]) ** (-indices / head_dim)
     angles = context.torch.outer(positions, inverse_frequency)
-    frequency = context.torch.cat((angles, angles), dim=-1).unsqueeze(1)
+    frequency = angles if compact else context.torch.cat((angles, angles), dim=-1)
+    frequency = frequency.unsqueeze(1)
     scale = float(node.attrs["attention_scaling"])
     dtype = getattr(context.torch, node.attrs.get("output_dtype", "float32"))
     return ((frequency.cos() * scale).to(dtype).reshape(shape),

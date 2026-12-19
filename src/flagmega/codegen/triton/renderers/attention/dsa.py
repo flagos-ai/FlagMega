@@ -86,6 +86,20 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
         owned['simt_query_offset'] = packed_offset(query, 'head', 'query_dim')
         owned['simt_result_offset'] = packed_offset(result, 'head', 'query_dim')
         owned['global_head'] = emit_logical_coordinate(query['abi'], 1, ('0', 'head', '0'))
+    if raw["variant"] == "sm120_paged_flash":
+        gate = _buffer(raw, "inputs", "gate")
+        gate_pointer, gate_strides = _head_window_pointer(gate, attrs.get("gate_window"))
+        return {
+            "query": _pointer(query), "result": _pointer(result), "topk": _pointer(topk),
+            "cache": _pointer(state[0]), "position": _pointer(state[3]), "table": _pointer(state[4]),
+            "layer": _scalar_expression(layer_id), "gate": gate_pointer, "gate_strides": gate_strides,
+            "query_strides": _contiguous_vector_strides(query),
+            "result_strides": _contiguous_vector_strides(result),
+            "topk_strides": _contiguous_vector_strides(topk),
+            "cache_strides": tuple(int(stride) for stride in state[0]["abi"]["scalar_storage_strides"]),
+            "cache_dim_stride": _contiguous_vector_strides(state[0])[-1],
+            "tokens": emit_active_extent(query["abi"], 0), "scale": repr(float(attrs["scale"])),
+        }
     schedule = str(raw.get("parameters", {}).get("decode_schedule", "simt"))
     if schedule not in {"simt", "bf16_mma", "gqa_split_kv"}:
         raise CodegenError(f"Unknown DSA decode_schedule {schedule!r}.")

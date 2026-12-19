@@ -2261,6 +2261,7 @@ class _nn:
         math_mode: Any = ...,
         inverse_frequencies: Any = ...,
         broadcast_heads: Any = ...,
+        compact: Any = ...,
         target_name: str | None = ...,
         call_name: str | None = ...,
         condition: Condition = ...,

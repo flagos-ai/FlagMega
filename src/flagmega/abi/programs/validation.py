@@ -282,6 +282,14 @@ def _program_options(spec, request, selected, platform, allowed, *, structured=F
         if not isinstance(spec["compile_options"], Mapping):
             raise ArtifactError("Invalid program compile options.")
         extras.add("compile_options")
+    prefill_stages = {
+        params["num_stages"] for call in request["calls"] if (params := selected.get(call, {})).get("variant")
+        in ("sm120_chunked_wy", "sm120_paged_flash") and "num_stages" in params
+    }
+    if prefill_stages:
+        (stages,) = prefill_stages
+        if spec.get("compile_options") != {"num_stages": stages}:
+            raise ArtifactError("SM120 prefill pipeline stage count differs from the selected variant.")
     return extras
 
 
@@ -343,7 +351,7 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
         for call in spec.get("calls", ())
     )
     result = []
-    for spec in raw:
+    for index, spec in enumerate(raw):
         grid = spec["grid"]
         if (not isinstance(grid, (list, tuple)) or len(grid) != 3
                 or any(type(axis) is not int or axis <= 0 for axis in grid)
@@ -357,12 +365,47 @@ def _verify_structured_programs(codegen, module, abi, raw, requests):
         if len(matches) == 1:
             phase_count = max((call_phases[call, path] for call in calls), default=1)
             _verify_structured_launch(spec, matches[0], abi, selected, phase_count, message)
-            _verify_dynamic_grid(spec, matches[0])
+            if _is_prefill_cache_update(matches[0], selected, abi.target_platform):
+                _verify_prefill_cache_update(raw, index, matches[0], phase_count)
+            else:
+                _verify_dynamic_grid(spec, matches[0])
         elif "dynamic_grid_expressions" in spec:
             raise ArtifactError("Dynamic launch has no unique typed program.")
         result.append({**spec, "grid": tuple(grid),
                        "dynamic_argument_indices": tuple(spec["dynamic_argument_indices"])})
     return tuple(result)
+
+
+def _is_prefill_cache_update(request, selected, platform):
+    if platform != "nvidia" or len(request["calls"]) != 1:
+        return False
+    params = selected.get(request["calls"][0], {})
+    return (
+        params.get("variant") == "sm120_prefill"
+        and params.get("family") in ("update_paged_attention_kv_cache", "update_paged_attention_kv_cache_pair")
+    )
+
+
+def _verify_prefill_cache_update(raw, index, request, phase_count):
+    # The selected cache updater publishes the old base and optional length
+    # advance before the row grid. Its metadata launch has no task recipe.
+    spec = raw[index]
+    if spec.get("entry_symbol") == request["symbol"] + "_metadata":
+        phases = raw[index:index + 2]
+    else:
+        phases = raw[max(0, index - 1):index + 1]
+    if phase_count != 2 or len(phases) != 2:
+        raise ArtifactError("SM120 prefill cache update requires two ordered launches.")
+    metadata, write = phases
+    if (_invocation_key(metadata) != _invocation_key(write)
+            or metadata.get("entry_symbol") != request["symbol"] + "_metadata"
+            or write.get("entry_symbol") != request["symbol"]):
+        raise ArtifactError("SM120 prefill cache metadata must immediately precede its typed cache write.")
+    if (tuple(metadata["grid"]) != (1, 1, 1) or metadata["num_warps"] != request["num_warps"]
+            or metadata["requires_grid_wide_sync"] or write["num_warps"] != request["num_warps"]
+            or "launch_recipe" in metadata or "dynamic_grid_expressions" in metadata):
+        raise ArtifactError("SM120 prefill cache metadata requires one ordered CTA before its row grid.")
+    _verify_dynamic_grid(write, request)
 
 
 def _invocation_key(spec):

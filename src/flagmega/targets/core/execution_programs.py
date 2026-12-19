@@ -250,6 +250,8 @@ def _execution_policy(module, node, default):
     ) or parameters.get('persistent_grid', False)
     phased_qsa = dispatch is not None and dispatch.facts.get('phased_qsa') is True
     default_warps = parameters.get('compute_num_warps') if standalone_geometry or phased_qsa else None
+    if parameters.get("variant") in ("sm120_prefill", "sm120_chunked_wy", "sm120_paged_flash"):
+        default_warps = parameters["num_warps"]
     warps = node.metadata.get('kernel_num_warps', default_warps)
     if warps is not None and (type(warps) is not int or warps not in (1, 2, 4, 8, 16, 32)):
         raise IRVerificationError('kernel_num_warps must be a supported positive power of two.',
@@ -299,7 +301,8 @@ def _execution_policy(module, node, default):
 def _isolated_native(node):
 
     parameters = node.attrs.get("parameters", {})
-    return (parameters.get("variant") in (*VARIANTS, "sm120_two_pass")
+    return (parameters.get("variant") in (*VARIANTS, "sm120_two_pass", "sm120_prefill",
+                                          "sm120_chunked_wy", "sm120_paged_flash")
              or parameters.get("family") in {
                  "gqa_decode_attn", "gdn_fused_q8", "paged_attention_split",
                  "rms_qkv_proj", "rope_kv_cache_gqa_decode", "sm90_pdl_gemv",

@@ -1,0 +1,87 @@
+# flagmega-kernel: gdn_recurrent/sm120_chunked_wy platform=nvidia architecture=sm120
+{% import "entrypoints/_common.py.jinja" as entry with context %}
+{% for call in render_calls if call.family == "gdn_recurrent" and call.variant == "sm120_chunked_wy" %}
+{{ entry.kernel_decorator(call) }}
+def {{ call.symbol }}({{ call.signature }}):
+{{ entry.mesh_coordinates() }}
+    head = tl.program_id(0)
+    key_head = {{ 'head % 16' if call.tiled_value_heads else 'head // 2' }}
+    row = tl.arange(0, 64)
+    feature = tl.arange(0, 128)
+    state_base = {{ call.state }} + head * {{ call.state_strides[-3] }}
+    value_lane = tl.arange(0, {{ call.value_tile }})
+    a_log_value = tl.load({{ call.a_log }} + head * {{ call.a_log_strides[-1] }}).to(tl.float32)
+    bias = tl.load({{ call.dt_bias }} + head * {{ call.dt_bias_strides[-1] }}).to(tl.float32)
+    scale = tl.load({{ call.norm }} + feature * {{ call.norm_strides[-1] }}).to(tl.float32)
+    lower = row[:, None] > row[None, :]
+    causal = row[:, None] >= row[None, :]
+    identity = (row[:, None] == row[None, :]).to(tl.float32)
+    for start in range(0, {{ call.tokens }}, 64):
+        token = start + row
+        live = token < {{ call.tokens }}
+        qkv_row = {{ call.qkv }} + token[:, None] * {{ call.qkv_strides[0] }}
+        qk_offset = (key_head * 128 + feature[None, :]) * {{ call.qkv_strides[1] }}
+        q = tl.load(qkv_row + qk_offset, live[:, None], 0).to(tl.float32)
+        k = tl.load(qkv_row + 2048 * {{ call.qkv_strides[1] }} + qk_offset, live[:, None], 0).to(tl.float32)
+        q = q / tl.sqrt(tl.sum(q * q, 1) + {{ call.qk_epsilon }})[:, None]
+        k = k / tl.sqrt(tl.sum(k * k, 1) + {{ call.qk_epsilon }})[:, None]
+{% if call.round_qk %}
+        q = q.to(tl.bfloat16).to(tl.float32)
+        k = k.to(tl.bfloat16).to(tl.float32)
+{% endif %}
+        q *= {{ 128 ** -0.5 }}
+        beta_projection = tl.load({{ call.beta }} + token * {{ call.beta_strides[0] }} + head * {{ call.beta_strides[1] }}, live, 0)
+        beta = tl.sigmoid(beta_projection.to(tl.float32))
+{% if call.round_beta %}
+        beta = beta.to(tl.bfloat16).to(tl.float32)
+{% endif %}
+        beta = tl.where(live, beta, 0.0)
+        decay_projection = tl.load({{ call.decay }} + token * {{ call.decay_strides[0] }} + head * {{ call.decay_strides[1] }}, live, 0).to(tl.float32)
+        decay_input = decay_projection + bias
+        softplus = tl.where(decay_input > 20.0, decay_input, libdevice.log1p(libdevice.exp(decay_input)))
+        log_decay = tl.where(live, -libdevice.exp(a_log_value) * softplus, 0.0)
+        g = tl.cumsum(log_decay, 0)
+        end = tl.sum(log_decay, 0)
+        attenuation = tl.exp(tl.where(causal, g[:, None] - g[None, :], 0.0))
+        gram = tl.dot(k, tl.trans(k), input_precision="tf32x3")
+        power = tl.where(lower, -beta[:, None] * attenuation * gram, 0.0)
+        # I + A + ... + A^63 = (I + A)(I + A^2)...(I + A^32).
+        # A is strictly lower triangular, so A^64 vanishes.
+        inverse = identity + power
+        for step in range(1, 6):
+            power = tl.dot(power, power, input_precision="tf32x3")
+            inverse += tl.dot(inverse, power, input_precision="tf32x3")
+        w = tl.dot(inverse, (beta * tl.exp(g))[:, None] * k, input_precision="tf32x3")
+        qk = tl.dot(q, tl.trans(k), input_precision="tf32x3")
+        score = tl.where(causal, qk * attenuation, 0.0)
+        state_key = tl.trans(tl.exp(tl.minimum(end - g, 0.0))[:, None] * k)
+        core_destination = {{ call.core }} + token[:, None] * {{ call.core_strides[0] }}
+        # Keep the MMA state tiles within the SM120 shared-memory budget.
+        # Preserve FP32 core values across stripes until the complete-head RMSNorm.
+        for value_start in range(0, 128, {{ call.value_tile }}):
+            value_feature = value_start + value_lane
+            value_offset = head * 128 + value_feature[None, :]
+            v = tl.load(qkv_row + (4096 + value_offset) * {{ call.qkv_strides[1] }}, live[:, None], 0).to(tl.float32)
+            state_offset = feature[:, None] + value_feature[None, :] * {{ call.state_strides[-2] }}
+            old_state = tl.load(state_base + state_offset)
+            u = tl.dot(inverse, beta[:, None] * v, input_precision="tf32x3")
+            update = u - tl.dot(w, old_state, input_precision="tf32x3")
+            core_values = tl.dot(score, update, input_precision="tf32x3")
+            core_values += tl.exp(g)[:, None] * tl.dot(q, old_state, input_precision="tf32x3")
+            new_state = tl.dot(state_key, update, old_state * tl.exp(end), input_precision="tf32x3")
+            tl.store(state_base + state_offset, new_state)
+{% if call.round_core %}
+            core_values = core_values.to(tl.bfloat16).to(tl.float32)
+{% endif %}
+            tl.store(core_destination + value_offset * {{ call.core_strides[1] }}, core_values, live[:, None])
+        tl.debug_barrier()
+        head_feature = head * 128 + feature[None, :]
+        core_values_full = tl.load(core_destination + head_feature * {{ call.core_strides[1] }}, live[:, None], 0)
+        result_address = {{ call.result }} + token[:, None] * {{ call.result_strides[0] }} + head_feature * {{ call.result_strides[1] }}
+        rms = tl.rsqrt(tl.sum(core_values_full * core_values_full, 1) / 128.0 + {{ call.epsilon }})
+        gate_z = tl.load({{ call.z }} + token[:, None] * {{ call.z_strides[0] }}
+                         + (head * 128 + feature[None, :]) * {{ call.z_strides[1] }}, live[:, None], 0).to(tl.float32)
+        gated_values = core_values_full * rms[:, None] * scale[None, :] * tl.sigmoid(gate_z)
+        tl.store(result_address, gated_values, live[:, None])
+
+{% endfor %}
