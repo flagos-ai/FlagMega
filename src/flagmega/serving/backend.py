@@ -270,14 +270,12 @@ class ArtifactBackend:
         self._initialize_sampling()
         started = time.perf_counter()
         model.prepare(self.input_ids, self.state, logits=self.logits, next_token=self.token)
-        # Warm up both parity phases (even & odd history slots) so two-phase CUDA Graphs are captured
-        # for both the fallback input_ids path and the zero-fill ping-pong token path.
+        # Warm up kernels once eagerly, then capture both parity phases for the ping-pong token path.
         warmup_steps = max(4, warmups) if cuda_graph else warmups
-        for _ in range(warmup_steps):
-            self.input_ids.zero_()
-            model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=cuda_graph)
-        model.reset_state(self.state, preserve_graphs=cuda_graph)
         if cuda_graph and warmup_steps > 0:
+            self.input_ids.zero_()
+            model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=False)
+            model.reset_state(self.state, preserve_graphs=True)
             self.token.zero_()
             self._alt_token.zero_()
             for pair in ((self.token, self._alt_token), (self._alt_token, self.token)):
@@ -286,6 +284,11 @@ class ArtifactBackend:
                     model.run_into(self.logits, dst_t, out_t, self.state, capture_graph=True)
                     out_t, dst_t = dst_t, out_t
                 model.reset_state(self.state, preserve_graphs=True)
+        else:
+            for _ in range(warmup_steps):
+                self.input_ids.zero_()
+                model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=False)
+            model.reset_state(self.state, preserve_graphs=False)
         prefill_into = getattr(model, "prefill_into", None)
         if warmups > 0 and self.capacity >= 2 and callable(prefill_into):
             prefill_into(self.logits, self.token, (0, 0), self.state)
@@ -387,12 +390,18 @@ class ArtifactBackend:
             self._token_value_on_device = None
             if use_ping_pong:
                 input_buf, output_buf = self.token, self._alt_token
-                if self._supports_token_value:
-                    self.model.run_into(self.logits, output_buf, input_buf, self.state,
-                                        capture_graph=self._use_cuda_graph, token_value=token)
-                else:
-                    self.model.run_into(self.logits, output_buf, input_buf, self.state,
-                                        capture_graph=self._use_cuda_graph)
+                model_stream = (
+                    (getattr(self._host_decode, "_bank_stream", None)
+                     or getattr(self.model, "_cuda_stream", None))
+                    if self.sampling.temperature == 0 and self._use_cuda_graph else None
+                )
+                with (torch.cuda.stream(model_stream) if model_stream is not None else nullcontext()):
+                    if self._supports_token_value:
+                        self.model.run_into(self.logits, output_buf, input_buf, self.state,
+                                            capture_graph=self._use_cuda_graph, token_value=token)
+                    else:
+                        self.model.run_into(self.logits, output_buf, input_buf, self.state,
+                                            capture_graph=self._use_cuda_graph)
                 self.token, self._alt_token = output_buf, input_buf
             else:
                 self.input_ids.fill_(token)

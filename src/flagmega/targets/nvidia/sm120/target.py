@@ -85,10 +85,18 @@ class NvidiaSm120Target(PyFttTarget):
             if selection is not None:
                 policies = {**policies, "tir_selection_policy": selection}
         self.ordinary_decode = ordinary if ordinary_decode is None else ordinary_decode
-        self.symbolic_prefill = (module_profile is not None
-                   and active_options.placements == (Placement((1,), "x", "b"),)
-                   and policies.get("codegen_backend") in (None, "triton")
-                   and module_profile.metadata_flags.get("shape_bucket", {}).get("bucket") == "prefill")
+        sb = module_profile.metadata_flags.get("shape_bucket", {}) if module_profile is not None else {}
+        binding = module_profile.metadata_flags.get("shape_bucket_binding", {}) if module_profile is not None else {}
+        is_prefill_bucket = (
+            str(sb.get("bucket") or "").startswith("prefill")
+            or binding.get("is_static_point") is False
+        )
+        self.symbolic_prefill = (
+            module_profile is not None
+            and active_options.placements == (Placement((1,), "x", "b"),)
+            and policies.get("codegen_backend") in (None, "triton")
+            and is_prefill_bucket
+        )
         self.fp32_residual_fusions = (
             (self.ordinary_decode or self.symbolic_prefill) and module_profile is not None
             and module_profile.metadata_flags.get("fp32_residual_fusions") is True

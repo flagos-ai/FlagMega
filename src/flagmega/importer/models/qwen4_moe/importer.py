@@ -406,6 +406,36 @@ class Qwen4MoeImporter:
                 types[combined] = tensor_type("bfloat16", (c.hc_lowrank + c.hc_count, c.hc_width))
         return types
 
+    def _build_shape_bucket_metadata(self):
+        short_raw = os.environ.get("FLAGMEGA_QWEN4_PREFILL_SHORT_MAX")
+        buckets_spec = [{"id": "decode", "ranges": {"tokens": [1, 1]}, "execution_mode": "cuda_graph"}]
+        if short_raw is not None:
+            try:
+                short_max = int(short_raw)
+                if not 2 <= short_max < self.prefill_max_tokens:
+                    raise ValueError
+            except ValueError as error:
+                raise ImporterError(
+                    "FLAGMEGA_QWEN4_PREFILL_SHORT_MAX must be an integer in [2, prefill_max_tokens)."
+                ) from error
+            buckets_spec.extend((
+                {"id": "prefill_short", "ranges": {"tokens": [2, short_max]}, "execution_mode": "eager_dynamic"},
+                {
+                    "id": "prefill",
+                    "ranges": {"tokens": [short_max + 1, self.prefill_max_tokens]},
+                    "execution_mode": "eager_dynamic",
+                },
+            ))
+        else:
+            buckets_spec.append({
+                "id": "prefill", "ranges": {"tokens": [2, self.prefill_max_tokens]}, "execution_mode": "eager_dynamic",
+            })
+        return {
+            "schema": "flagmega.shape-bucket/v2", "enable": True,
+            "variables": {"tokens": {"min": 1, "max": self.prefill_max_tokens}},
+            "buckets": buckets_spec,
+        }
+
     def import_module(self):
         c = self.config
 
@@ -430,24 +460,14 @@ class Qwen4MoeImporter:
             "numerical_contract": "qwen4-gguf-decode" if self.gguf else "qwen4-bf16-decode",
         }
         if self.enable_prefill:
-            metadata["shape_bucket"] = {
-                "schema": "flagmega.shape-bucket/v2", "enable": True,
-                "variables": {"tokens": {"min": 1, "max": self.prefill_max_tokens}},
-                "buckets": [
-                    {"id": "decode", "ranges": {"tokens": [1, 1]}, "execution_mode": "cuda_graph"},
-                    {
-                        "id": "prefill",
-                        "ranges": {"tokens": [2, self.prefill_max_tokens]},
-                        "execution_mode": "eager_dynamic",
-                    },
-                ],
-            }
+            metadata["shape_bucket"] = self._build_shape_bucket_metadata()
         self._describe_expert_bank(metadata)
         overlap_gather = self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_OVERLAP_GATHER") == "1"
         screen_head = (self.int8_fp32_streams and (c.vocab_size, c.hidden_size) == (248320, 2048)
                        and os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD") == "1")
         if screen_head:
-            metadata["int8_head_weight_layout"] = "int8_hi4_mid2_lo2"
+            dp4a3 = os.environ.get("FLAGMEGA_QWEN4_SCREEN_INT8_HEAD_DP4A3") == "1"
+            metadata["int8_head_weight_layout"] = "int8_dp4a_3_3_2" if dp4a3 else "int8_hi4_mid2_lo2"
         if screen_head and os.environ.get("FLAGMEGA_QWEN4_SM120_DECODE_TUNING") == "1":
             metadata["sm120_decode_tuning"] = "seeded"
         if overlap_gather:
@@ -510,6 +530,11 @@ class _Qwen4MoeGraph(Module):
         self.importer = importer
         self.config = importer.config
         self._screen_head = "int8_head_weight_layout" in metadata
+        self._screen_head_mode = (
+            "dp4a_3_3_2"
+            if metadata.get("int8_head_weight_layout") == "int8_dp4a_3_3_2"
+            else bool(self._screen_head)
+        )
         self._bf16_qsa_norms = (
             importer.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_QSA_BF16_NORMS") == "1"
         )
@@ -568,7 +593,8 @@ class _Qwen4MoeGraph(Module):
                 rounding = "ggml_q8_0" if head else "hc8"
             packed = F.nn.pack_int8_weight(
                 source, block_k=32 if importer.hybrid_q6k_q8 else INT8_BLOCK_K,
-                scale_dtype=importer.int8_scale_dtype, rounding=rounding, bit_planes=self._screen_head and head)
+                scale_dtype=importer.int8_scale_dtype, rounding=rounding,
+                bit_planes=self._screen_head_mode if head else False)
         fields = []
         for i, component in enumerate(("codes", "scales")):
             metadata = None if group is None else {"rdata_group": {
@@ -840,8 +866,8 @@ class _Qwen4MoeGraph(Module):
         if self._screen_head:
             logits = F.math.block_scaled_matmul(
                 hidden, *head, weight_block_n=1, weight_block_k=int8_block_k(*head),
-                activation_quantization="none", output_data_type="float32", int8_plane_screen=True,
-                name="logits")
+                activation_quantization="none", output_data_type="float32",
+                int8_plane_screen=self._screen_head_mode, name="logits")
         else:
             logits = linear(hidden, head, output_dtype="float32", name="logits")
         token = F.nn.greedy_sample(logits, name="next_token")

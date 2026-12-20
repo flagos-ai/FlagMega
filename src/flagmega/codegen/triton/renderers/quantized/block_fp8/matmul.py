@@ -373,8 +373,10 @@ def _block_fp8_call(raw) -> dict[str, object]:
                     or abi["scalar_dtype"] != dtype or tuple(abi["scalar_storage_strides"]) != (1,)):
                 raise CodegenError(f"Invalid INT8 head screen workspace for {name}.")
             slots[name] = _pointer(binding)
+        screen_attr = raw["semantic_attrs"].get("int8_plane_screen")
         context.update(int8_plane_screen=slots, screen_lower_size=lower,
-                       screen_partial_size=-(-lower // 1024))
+                       screen_partial_size=-(-lower // 1024),
+                       int8_plane_screen_layout=("dp4a_3_3_2" if screen_attr == "dp4a_3_3_2" else "hi4_mid2_lo2"))
     parameters = raw["parameters"]
     _configure_ascend_block_fp8(
         raw,

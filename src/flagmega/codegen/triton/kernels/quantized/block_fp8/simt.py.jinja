@@ -39,8 +39,10 @@ from flagmega.runtime.backends.triton.kernels.portable.ggml_dequant import store
 {% endif %}
 {% if native_calls | selectattr("int8_plane_screen", "defined") | list %}
 from flagmega.codegen.triton.microkernels.quantized.platforms.nvidia.sm120.int8_head import (
-    compact as _flagmega_head_compact, max_blocks as _flagmega_head_max, project as _flagmega_head_project,
-    select_seeds as _flagmega_head_select_seeds,
+    compact as _flagmega_head_compact, exact_rows_dp4a_planes as _flagmega_head_exact_dp4a,
+    max_blocks as _flagmega_head_max, prep_x_q8 as _flagmega_head_prep_x_q8,
+    project as _flagmega_head_project, screen3_dp4a as _flagmega_head_screen3_dp4a,
+    select_seeds as _flagmega_head_select_seeds, tighten6_dp4a as _flagmega_head_tighten6_dp4a,
 )
 {% endif %}
 {% if native_calls | selectattr("nvfp4_weight_only", "defined") | list %}

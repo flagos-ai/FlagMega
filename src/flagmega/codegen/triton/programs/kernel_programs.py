@@ -110,12 +110,6 @@ def _entry_item_id(event, function):
     return f"{function}.{event['loop_var']}" if event["kind"] == "loop" else str(event["call"])
 
 
-
-
-
-
-
-
 def native_gemv_task_geometry(
     encoding,
     rows,
@@ -136,12 +130,13 @@ def native_gemv_task_geometry(
         if (
             encoding == "Q6_K"
             and rows == 1
-            and serial_tile == 8
-            and width > 8
-            and width % 8 == 0
+            and serial_tile in (4, 8)
+            and width > serial_tile
+            and width % serial_tile == 0
             and prepared_warps in (2, 4, 8)
+            and serial_tile % prepared_warps == 0
         ):
-            return width // 8, prepared_warps
+            return width // serial_tile, prepared_warps
         return None
     if encoding not in ("Q8_0", "Q6_K", "Q5_K", "IQ4_XS") or rows != 1 or serial_tile != 16:
         return None
@@ -434,6 +429,7 @@ def _verify_owner_local_task_writes(request, logical, selected, tasks, vectorize
             call["local_m"], width, call["k"], logical[0], shape_tuning=call.get("int8_shape_tuning", False),
             legacy_hc=request["num_warps"] == 1,
             reuse_rows=call["parameters"].get("int8_reuse_rows", False),
+            block_k=call.get("block_k", 128),
         ) if int8 else None
         nvfp4 = call.get("nvfp4_weight_only", False)
         if nvfp4:
@@ -862,6 +858,8 @@ def _fuse_structured_hc_epilogues(module, projected):
                         metadata["k_unroll"] = 2
                         geometry["num_warps"] = 8
                     pa = {**pa, **geometry}
+                elif int8 and ca["parameters"].get("int8_reuse_rows") and ca["k"] == 8192 and tile == 1:
+                    metadata["k_unroll"] = 2
                 programs[a] = _hc_epilogue_program(pa, ca, pb, cb, fused_down_gate=metadata)
                 gates[b] = (a, source, intermediate, outputs)
             else:
@@ -942,7 +940,7 @@ def _fuse_hc_collapse(
     tasks = width // tile_c
     geometry = {"grid": [tasks, 1, 1]}
     if quantized:
-        geometry["num_warps"] = 4
+        geometry["num_warps"] = 8
     pa = {**pa, **geometry, "tasks_per_owner": tasks}
     collapse_fields = ("norm", "result", "width", "hc_count", "stream_scale")
     if quantized:
@@ -1996,7 +1994,7 @@ def _reuse_screened_candidates(programs, launches):
             continue
         head, = producer_calls
         sample, = consumer_calls
-        if (head.get("screen_phase") != "refine" or sample["family"] != "greedy_sample"
+        if (head.get("screen_phase") not in ("refine", "refine3") or sample["family"] != "greedy_sample"
                 or sample["variant"] != "distributed_argmax" or not sample["single_owner"]
                 or len(consumer["entry_events"]) != 1 or consumer["device_functions"]
                 or consumer["pipeline_schedule"] is not None or launches[index]["requires_grid_wide_sync"]
@@ -2072,29 +2070,30 @@ def _expand_int8_head_phases(program, launch, cascade=False):
             or launch.get("program_kind") != "ordinary" or "launch_recipe" in launch):
         raise CodegenError("INT8 head screening requires one isolated ordinary projection.")
     call, = calls
-    parent = program["symbol"]
-    n = call["local_n_capacity"]
-    tighten_ctas = 256
-    compact_ctas = -(-n // 1024)
-    seeded = cascade == "seeded"
-    if seeded:
+    parent, n = program["symbol"], call["local_n_capacity"]
+    dp4a3 = call.get("int8_plane_screen_layout") == "dp4a_3_3_2"
+    tighten_ctas, compact_ctas, seeded = (128 if dp4a3 else 256), -(-n // 1024), cascade == "seeded"
+    if dp4a3 and seeded:
         phases = (
-            ("screen", n // 8, 2), ("select_seeds", compact_ctas, 4),
-            ("seed", -(-compact_ctas // 8), 2), ("threshold", 1, 1),
-            ("compact", compact_ctas, 4), ("tighten", tighten_ctas, 2),
+            ("prep_x", 1, 2), ("screen3", n // 8, 8), ("select_seeds", compact_ctas, 4),
+            ("seed3", -(-compact_ctas // 8), 8), ("threshold", 1, 1), ("compact", compact_ctas, 4),
+            ("tighten6", tighten_ctas, 8), ("tightened_threshold", 1, 4), ("compact_final", compact_ctas, 4),
+            ("refine3", 32, 8),
+        )
+    elif seeded:
+        phases = (
+            ("screen", n // 8, 2), ("select_seeds", compact_ctas, 4), ("seed", -(-compact_ctas // 8), 2),
+            ("threshold", 1, 1), ("compact", compact_ctas, 4), ("tighten", tighten_ctas, 2),
             ("tightened_threshold", 1, 4), ("compact_final", compact_ctas, 4), ("refine", 64, 2),
         )
     else:
+        tail = (("tighten", tighten_ctas, 2), ("tightened_threshold", 1, 4), ("refine", 256, 2))
         phases = (
             ("screen", n // 8, 2), ("max", call["screen_partial_size"], 4),
-            ("threshold", 1, 1), ("compact", compact_ctas, 4),
+            ("threshold", 1, 1), ("compact", compact_ctas, 4), *(tail if cascade else (("refine", 64, 2),)),
         )
-    if cascade and not seeded:
-        phases += (("tighten", tighten_ctas, 2), ("tightened_threshold", 1, 4), ("refine", 256, 2))
-    elif not cascade:
-        phases += (("refine", 64, 2),)
     for phase, grid, warps in phases:
-        symbol = parent if phase == "screen" else f"{parent}_{phase}"
+        symbol = parent if phase in ("screen", "screen3") else f"{parent}_{phase}"
         geometry = {"symbol": symbol, "grid": [grid, 1, 1], "num_warps": warps}
         phase_launch = {**launch, **geometry}
         phase_launch.pop("task_owner_partition", None)
@@ -2102,7 +2101,7 @@ def _expand_int8_head_phases(program, launch, cascade=False):
                 "render_calls": [{**call, "screen_phase": phase,
                                   **({"screen_tighten_ctas": tighten_ctas} if cascade else {}),
                                   **({"screen_seed_count": compact_ctas} if seeded else {}),
-                                  "screen_refine_ctas": grid if phase == "refine" else 0}]}, phase_launch)
+                                  "screen_refine_ctas": grid if phase in ("refine", "refine3") else 0}]}, phase_launch)
 
 
 def _expand_routed_bank_phases(program, launch):

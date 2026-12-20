@@ -136,8 +136,12 @@ class ArtifactHostLookupTable:
             token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
             offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
         )
+        self.gather_rows_into(rows, out_bytes)
+
+    def gather_rows_into(self, rows, out_bytes, *, prefetched=False):
+        """Copy pre-resolved row indices into an existing writable byte buffer."""
         if self._q8_0:
-            self._gather_q8_rows(rows, out_bytes)
+            self._gather_q8_rows(rows, out_bytes, prefetched=prefetched)
             return
         for head, row in enumerate(rows):
             payload = self._cached_row(row)
@@ -278,14 +282,35 @@ class ArtifactHostLookupTable:
                 with suppress(OSError, ValueError):
                     mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
 
-    def _gather_q8_rows(self, rows, out_bytes):
+    def resolve_rows(self, token, context):
+        """Resolve n-gram row indices once and check cache without blocking on syscalls."""
+        rows = ngram_rows(
+            token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
+            offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
+        )
+        if not self._q8_0:
+            return rows, True
+        cached = self._cache
+        return rows, all(row in cached for row in rows)
+
+    def is_cached(self, token, context):
+        if not self._q8_0:
+            return True
+        rows = ngram_rows(
+            token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
+            offsets=self._offsets, heads_per_ngram=self._heads_per_ngram,
+        )
+        cached = self._cache
+        return all(row in cached for row in rows)
+
+    def _gather_q8_rows(self, rows, out_bytes, *, prefetched=False):
         cached = self._cache
         payloads = [cached.get(row) for row in rows]
         missing = dict.fromkeys(row for row, payload in zip(rows, payloads, strict=False) if payload is None)
         stride = self._out_row_bytes
         if missing:
             locations = [self._row_location(row) for row in missing]
-            if len(locations) > 1:
+            if not prefetched and len(locations) > 1:
                 self._prefetch_locations(locations)
             packed = bytearray(len(missing) * self._row_bytes)
             for i, (shard, local) in enumerate(locations):
@@ -718,6 +743,8 @@ class HostStagedDecodeEntry:
         staged = state.staged_token
         if (staged is None or token is not staged[0]
                 or token.data_ptr() != staged[1] or self._token_version(token) != staged[2]):
+            if getattr(token, "is_cuda", False) and getattr(self, "_bank_stream", None) is not None:
+                self._bank_stream.synchronize()
             return int(token.item())
         if state.staged_token_value is None:
             self._bank_stream.synchronize()
@@ -804,10 +831,30 @@ class HostStagedDecodeEntry:
             views.append((start, extent, dtype, shape))
         return views, extent
 
-    def _ensure_prefill_staging(self, state, capacity, *, slots=2):
+    def _ensure_prefill_staging(self, state, capacity, *, slots=2, device_slab=None):
         torch = _torch()
-        if state.prefill_staging is None:
-            _, extent = self._prefill_layout(capacity)
+        _, extent = self._prefill_layout(capacity)
+        aligned = -(-extent // 256) * 256
+        if device_slab is not None:
+            if device_slab.numel() < slots * aligned:
+                raise RuntimeContractError("Borrowed prefill staging slab is smaller than required capacity.")
+            existing = state.prefill_staging
+            if existing is None or len(existing) != slots or existing[0][0].numel() < extent:
+                hosts_events = [
+                    (
+                        torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda),
+                        make_event(torch, self._device) if self._staging_device else None,
+                    )
+                    for _ in range(slots)
+                ]
+            else:
+                hosts_events = [(host, event) for host, _, event in existing]
+            state.prefill_staging = tuple(
+                (host, device_slab.narrow(0, slot * aligned, extent), event)
+                for slot, (host, event) in enumerate(hosts_events)
+            )
+            return state.prefill_staging
+        if state.prefill_staging is None or state.prefill_staging[0][0].numel() < extent:
             buffers = []
             for _ in range(slots):
                 host = torch.empty(extent, dtype=torch.uint8, device="cpu", pin_memory=self._staging_cuda)
@@ -847,7 +894,7 @@ class HostStagedDecodeEntry:
             pinned_rows, pinned_bytes, complete = alternate
         else:
             pinned_rows, pinned_bytes, complete = state.pinned_rows, state.pinned_bytes, state.staging_complete
-        if complete is not None:
+        if complete is not None and not complete.query():
             # Wait for the DMA using this slot. The previous step has its own slot.
             complete.synchronize()
         for i, (table, _) in enumerate(self._staged_rows):
@@ -887,6 +934,7 @@ class HostStagedDecodeEntry:
         else:
             self._validate_external_arguments(self._external_values(values))
         self._prepare_io_guard(input_ids, logits, next_token)
+        self._compute_ple_split_index()
         self._graph_compatible = (
             self._staging_device
             and all(not kernel.contract.requires_grid_wide_sync
@@ -917,7 +965,123 @@ class HostStagedDecodeEntry:
         super()._clear_step_graphs()
         self._host_step_graphs.clear()
 
-    def _launch_host_bank_graph(self, input_ids, state, logits, next_token, staging, *, capture_graph):
+    @staticmethod
+    def _ple_buffer_sets(nodes, slow_names):
+        slow_buffers = set(slow_names)
+        readonly_buffers = set(slow_names)
+        for node in nodes:
+            if node.op in ("builtin.constant", "tir.constant", "tir.buffer") and not node.inputs:
+                readonly_buffers.add(node.id)
+            elif node.op in ("tir.buffer_view", "distributed.sharded_view"):
+                if any(inp in slow_buffers for inp in node.inputs):
+                    slow_buffers.add(node.id)
+                if node.inputs and all(inp in readonly_buffers for inp in node.inputs):
+                    readonly_buffers.add(node.id)
+        slow_calls = {
+            node.id for node in nodes
+            if node.op not in ("tir.buffer_view", "distributed.sharded_view")
+            and any(inp in slow_buffers for inp in node.inputs)
+        }
+        return slow_calls, readonly_buffers
+
+    @staticmethod
+    def _defer_ple_pre_projection(ir_module, specs, first_idx, slow_calls, readonly_buffers):
+        first_calls = specs[first_idx].get("calls", ())
+        if len(first_calls) != 1:
+            return None
+        call_node = ir_module.node_map.get(first_calls[0])
+        if call_node is None or not call_node.inputs or not all(inp in readonly_buffers for inp in call_node.inputs):
+            return None
+        out_aliases = {call_node.id}
+        for node in ir_module.nodes:
+            if node.op in ("tir.buffer_view", "distributed.sharded_view") and any(
+                inp in out_aliases for inp in node.inputs
+            ):
+                out_aliases.add(node.id)
+        consumer_calls = {
+            node.id for node in ir_module.nodes
+            if node.op not in ("tir.buffer_view", "distributed.sharded_view")
+            and any(inp in out_aliases for inp in node.inputs)
+        }
+        defer_forks = 0
+        for idx in range(first_idx + 1, len(specs)):
+            sp = specs[idx]
+            if any(call in consumer_calls or call in slow_calls for call in sp.get("calls", ())):
+                if defer_forks == 0 and not sp.get("fork_gather") and not sp.get("join_gather") and idx > first_idx + 1:
+                    return idx
+                return None
+            if sp.get("fork_gather"):
+                defer_forks += 1
+            if sp.get("join_gather"):
+                defer_forks = max(0, defer_forks - 1)
+        return None
+
+    def _compute_ple_split_index(self):
+        """Partition decode kernels into (pre_ple, post_ple) so Layer 0 overlaps PLE I/O."""
+        self._bank_graph_split_plan = None
+        self._fast_stage_indices = ()
+        self._slow_stage_indices = ()
+        if (os.environ.get("FLAGMEGA_DISABLE_ASYNC_PLE_SPLIT") == "1"
+                or not self._staging_cuda or getattr(self, "_expert_bank", None) is None
+                or len(self._staged_rows) < 2 or self._prepared is None):
+            return
+        fast_indices = tuple(
+            i for i, (table, _) in enumerate(self._staged_rows)
+            if isinstance(table, ArtifactHostTokenEmbedding)
+        )
+        slow_indices = tuple(
+            i for i, (table, _) in enumerate(self._staged_rows)
+            if isinstance(table, ArtifactHostLookupTable)
+        )
+        if not fast_indices or not slow_indices or len(fast_indices) + len(slow_indices) != len(self._staged_rows):
+            return
+        slow_names = {
+            self._function.parameters[self._staged_rows[i][1]["rows_parameter_index"]][0]
+            for i in slow_indices
+        }
+        slow_calls, readonly_buffers = self._ple_buffer_sets(self.ir_module.nodes, slow_names)
+        specs = self.codegen.get("kernels") or ()
+        if not slow_calls or len(specs) != len(self._prepared):
+            return
+        open_forks = 0
+        first_idx = None
+        for idx, spec in enumerate(specs):
+            if spec.get("fork_gather"):
+                open_forks += 1
+            if spec.get("join_gather"):
+                open_forks = max(0, open_forks - 1)
+            if any(call in slow_calls for call in spec.get("calls", ())):
+                if idx > 0 and open_forks == 0 and not spec.get("fork_gather") and not spec.get("join_gather"):
+                    first_idx = idx
+                break
+        if first_idx is None:
+            return
+        consumer_idx = self._defer_ple_pre_projection(
+            self.ir_module, specs, first_idx, slow_calls, readonly_buffers,
+        )
+        if consumer_idx is not None:
+            pre_indices = (*range(0, first_idx), *range(first_idx + 1, consumer_idx))
+            post_indices = (first_idx, *range(consumer_idx, len(specs)))
+        else:
+            pre_indices = tuple(range(0, first_idx))
+            post_indices = tuple(range(first_idx, len(specs)))
+        self._bank_graph_split_plan = (pre_indices, post_indices)
+        self._fast_stage_indices = fast_indices
+        self._slow_stage_indices = slow_indices
+
+    def _replay_entry(self, key, entry):
+        if entry.graph is not None:
+            self._replay_cached_bank_graph(key, entry.graph)
+        else:
+            self._replay_cached_bank_graph(key, entry.pre_graph)
+            entry.post_graph.replay()
+
+    def _stage_subset(self, token, state, indices):
+        pinned_bytes = state.pinned_bytes
+        for i in indices:
+            self._staged_rows[i][0].gather_into(token, state.context, pinned_bytes[i])
+
+    def _launch_host_bank_graph(self, input_ids, state, logits, next_token, token, *, capture_graph):
         from flagmega.runtime.programs.call_graph_runtime import BaseCallGraphRuntime
 
         if (capture_graph and self._step_graph_compatible and self._step_graph_enabled()
@@ -927,14 +1091,61 @@ class HostStagedDecodeEntry:
                 slot = (id(state), id(input_ids), id(logits), id(next_token), id(state.history), id(state.next_history))
                 cached = self._host_step_graphs.get(slot)
                 if cached is not None:
-                    key, args, guard, references, histories = cached
+                    key, args, guard, references, histories, expected_ptrs = cached
                     entry = self._step_graphs.get(key)
                     current = self._reference_tensors(state)
                     if (entry is not None and state.history is histories[0] and state.next_history is histories[1]
                             and len(current) == len(references) and all(map(is_, current, references))
                             and guard(*args)
-                            and all(value.data_ptr() == binding[0]
-                                    for value, binding in zip(args, key[1], strict=True))):
+                            and all(value.data_ptr() == ptr
+                                    for value, ptr in zip(args, expected_ptrs, strict=True))):
+                        if entry.pre_graph is not None and entry.post_graph is not None and self._fast_stage_indices:
+                            resolved = [
+                                (i, *self._staged_rows[i][0].resolve_rows(token, state.context))
+                                for i in self._slow_stage_indices
+                            ]
+                            all_cached = all(hit for _, _, hit in resolved)
+                            complete = state.staging_complete
+                            if complete is not None and not complete.query():
+                                complete.synchronize()
+                            if not all_cached:
+                                self._stage_subset(token, state, self._fast_stage_indices)
+                                with self._bank_submission(None, skip_idle_wait=True):
+                                    for i in self._fast_stage_indices:
+                                        state.rows[i].copy_(state.pinned_rows[i], non_blocking=True)
+                                    self._replay_cached_bank_graph(key, entry.pre_graph)
+                                    pinned_bytes = state.pinned_bytes
+                                    for i, rows, _ in resolved:
+                                        self._staged_rows[i][0].gather_rows_into(
+                                            rows, pinned_bytes[i], prefetched=False,
+                                        )
+                                    try:
+                                        for i in self._slow_stage_indices:
+                                            state.rows[i].copy_(state.pinned_rows[i], non_blocking=True)
+                                    finally:
+                                        if complete is not None:
+                                            complete.record()
+                                    entry.post_graph.replay()
+                                    version = self._token_version(next_token)
+                                    if state.pinned_next_token is not None and version is not None:
+                                        state.pinned_next_token.copy_(next_token, non_blocking=True)
+                                        state.staged_token = (next_token, next_token.data_ptr(), version)
+                                self._host_step_graphs.move_to_end(slot)
+                                return
+                            self._stage_subset(token, state, self._fast_stage_indices)
+                            pinned_bytes = state.pinned_bytes
+                            for i, rows, _ in resolved:
+                                self._staged_rows[i][0].gather_rows_into(rows, pinned_bytes[i], prefetched=True)
+                            with self._bank_submission(None, skip_idle_wait=True):
+                                self._copy_rows(state, (state.pinned_rows, complete))
+                                self._replay_entry(key, entry)
+                                version = self._token_version(next_token)
+                                if state.pinned_next_token is not None and version is not None:
+                                    state.pinned_next_token.copy_(next_token, non_blocking=True)
+                                    state.staged_token = (next_token, next_token.data_ptr(), version)
+                            self._host_step_graphs.move_to_end(slot)
+                            return
+                        staging = self._stage_rows(token, state)
                         with self._bank_submission(None, skip_idle_wait=True):
                             self._copy_rows(state, staging)
                             self._replay_cached_bank_graph(key, entry.graph)
@@ -944,6 +1155,7 @@ class HostStagedDecodeEntry:
                                 state.staged_token = (next_token, next_token.data_ptr(), version)
                         self._host_step_graphs.move_to_end(slot)
                         return
+                staging = self._stage_rows(token, state)
                 args = self._external_values(self._binding_values(input_ids, state, logits, next_token))
                 self._copy_rows(state, staging)
                 self._launch_external(args, capture_graph=True)
@@ -954,11 +1166,13 @@ class HostStagedDecodeEntry:
                     if guard is not None:
                         self._host_step_graphs[slot] = (
                             key, args, guard, state.reference_values, (state.history, state.next_history),
+                            tuple(binding[0] for binding in key[1]),
                         )
                         self._host_step_graphs.move_to_end(slot)
                         if len(self._host_step_graphs) > 8:
                             self._host_step_graphs.popitem(last=False)
                 return
+        staging = self._stage_rows(token, state)
         values = self._binding_values(input_ids, state, logits, next_token)
         self._copy_rows(state, staging)
         self._launch_external(self._external_values(values), capture_graph=capture_graph)
@@ -1043,16 +1257,21 @@ class HostStagedDecodeEntry:
         if (paged is not None and self._paged_config is not None
                 and state.length + 1 > int(paged.kv_caches.shape[0]) * self._paged_config.block_size):
             self.ensure_kv_capacity(state, state.length + 1)
-        token = self._validate_step(input_ids, state, logits, next_token, token_value=token_value)
+        token = (
+            self._validate_step(input_ids, state, logits, next_token, token_value=token_value)
+            if token_value is not None
+            else self._validate_step(input_ids, state, logits, next_token)
+        )
         state.staged_token = None
         state.staged_token_value = None
-        staging = self._stage_rows(token, state)
         if getattr(self, "_expert_bank", None) is not None:
-            self._launch_host_bank_graph(input_ids, state, logits, next_token, staging, capture_graph=capture_graph)
-        elif not (capture_graph and self._can_use_cuda_graph()
-                  and self._replay_step(input_ids, state, logits, next_token, staging)):
-            self._copy_rows(state, staging)
-            self._launch_bound_eager(self._binding_values(input_ids, state, logits, next_token))
+            self._launch_host_bank_graph(input_ids, state, logits, next_token, token, capture_graph=capture_graph)
+        else:
+            staging = self._stage_rows(token, state)
+            if not (capture_graph and self._can_use_cuda_graph()
+                    and self._replay_step(input_ids, state, logits, next_token, staging)):
+                self._copy_rows(state, staging)
+                self._launch_bound_eager(self._binding_values(input_ids, state, logits, next_token))
         state.history, state.next_history = state.next_history, state.history
         state.context[:] = (*state.context[1:], token)
         state.length += 1

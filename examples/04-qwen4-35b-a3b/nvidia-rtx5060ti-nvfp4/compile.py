@@ -51,8 +51,12 @@ def main() -> int:
                         help="Pack GDN and QSA input/output projections in Q6_K with --int8-fp32-streams.")
     parser.add_argument("--int8-fp32-streams", action="store_true",
                         help="Use FP32 streams and fused FP16-scale INT8 projections with x=1/b.")
-    parser.add_argument("--dynamic-expert-slots", type=int, choices=(0, 8, 16, 24, 32),
+    parser.add_argument("--dynamic-expert-slots", type=int, choices=(0, 8, 16, 24, 32, 48, 64, 96, 128),
                         help="Use this many evictable resident slots per layer in the INT8 FP32 profile (default 16).")
+    parser.add_argument("--screen-dp4a3", action="store_true",
+                        help="Pack the LM head in DP4A 3+3+2 bit planes for lossless 3-bit SM120 screening.")
+    parser.add_argument("--prefill-short-max", type=int,
+                        help="Split prefill into prefill_short [2, N] and prefill [N+1, max] buckets.")
     parser.add_argument("--sm120-decode-tuning", action="store_true",
                         help="Enable SM120 cascade head screening and fused residual/routed schedules.")
     parser.add_argument("--nvfp4-dense-policy",
@@ -80,11 +84,12 @@ def main() -> int:
         args.hybrid_q6k_q8 = True
 
     if args.hybrid_q6k_q8:
-        if args.placement not in (None, "x=1/b") or args.dynamic_expert_slots not in (None, 24):
-            parser.error("--hybrid-q6k-q8 requires x=1/b and 24 dynamic expert slots.")
+        if args.placement not in (None, "x=1/b") or args.dynamic_expert_slots not in (None, 24, 32, 48, 64, 96, 128):
+            parser.error("--hybrid-q6k-q8 requires x=1/b and >= 24 dynamic expert slots.")
         args.pack_dense_int8 = args.int8_fp32_streams = args.sm120_decode_tuning = True
         args.placement = "x=1/b"
-        args.dynamic_expert_slots = 24
+        if args.dynamic_expert_slots is None:
+            args.dynamic_expert_slots = 24
         if args.weight_budget_mib is None:
             args.weight_budget_mib = 15100 if args.enable_prefill else 15560
     if args.weight_budget_mib is not None and args.weight_budget_mib <= 0:
@@ -116,6 +121,10 @@ def main() -> int:
     env["FLAGMEGA_QWEN4_WEIGHT_BUDGET_MIB"] = str(args.weight_budget_mib or 13100)
     if args.enable_prefill:
         env["FLAGMEGA_QWEN4_ENABLE_PREFILL"] = "1"
+    if args.prefill_short_max is not None:
+        env["FLAGMEGA_QWEN4_PREFILL_SHORT_MAX"] = str(args.prefill_short_max)
+    if args.screen_dp4a3:
+        env["FLAGMEGA_QWEN4_SCREEN_INT8_HEAD_DP4A3"] = "1"
     if args.pack_dense_int8:
         env["FLAGMEGA_QWEN4_PACK_DENSE_INT8"] = "1"
         env.pop("FLAGMEGA_QWEN4_PACK_DENSE_NVFP4", None)

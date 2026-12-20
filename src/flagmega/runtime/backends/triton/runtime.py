@@ -184,15 +184,26 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                       if pool["storage"] == "cold_mapped_base")
         expert_offsets = next((self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
                                if pool["storage"] == "expert_offsets"), None)
+        resident_base = next((self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
+                              if pool["storage"] == "resident_base"), None)
+        layer_desc = next((self._pool_values[pool["name"]] for pool in self.runtime_binding["pools"]
+                           if pool["storage"] == "layer_desc"), None)
         groups = cold_stage_groups(self.kernels, specs, mapped.cold_slot_sources, bank.nvfp4.num_experts)
         if groups:
             first_group = min(groups)
             fixed_tokens = specs[first_group + 2]["grid"][0] if first_group + 2 < len(specs) else None
             torch = _torch()
+            borrowed = getattr(self, "_borrowed_cold_staging", None)
+            extra = {}
+            if borrowed is not None:
+                staging_buffer, num_banks, stage_slots = borrowed
+                extra.update(staging_buffer=staging_buffer, num_banks=num_banks, stage_slots=stage_slots)
             try:
                 return ColdExpertPrefillStager(
                     torch, self._device, mapped, bank.nvfp4, groups,
                     expert_offsets=expert_offsets, fixed_tokens=fixed_tokens,
+                    resident_base=resident_base, layer_desc=layer_desc,
+                    original_cold_bytes=bank.cold_bytes, **extra,
                 )
             except torch.OutOfMemoryError:
                 return None
@@ -377,7 +388,9 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         return not kernel.contract.requires_grid_wide_sync and not cooperative and kernel._global_scratch is None
 
 
-    def _launch_prepared(self, external_arguments, *, stream=None, dynamic_descriptors=(), runtime_dims=None):
+    def _launch_prepared(
+        self, external_arguments, *, stream=None, dynamic_descriptors=(), runtime_dims=None, kernel_indices=None
+    ):
         # Launched in order on the caller's stream (or the current stream,
         # when `stream` is None -- see PreparedKernel.launch). CUDA/CoreX
         # serializes kernel launches on one stream by construction: by the
@@ -408,10 +421,13 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                 stager, (*external_arguments, *dynamic_descriptors), stream, grids, active_tokens=active_tokens,
             )
             return
+        indices = range(len(self._prepared)) if kernel_indices is None else kernel_indices
         if self._bank_gather_schedule:
             caller = self._bank_stream
             gather = self._bank_gather_stream
-            for prepared, (stream_index, fork, join) in zip(self._prepared, self._bank_gather_schedule, strict=True):
+            for index in indices:
+                prepared = self._prepared[index]
+                stream_index, fork, join = self._bank_gather_schedule[index]
                 if fork:
                     gather.wait_stream(caller)
                 if join:
@@ -420,7 +436,8 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
                     *external_arguments, *dynamic_descriptors,
                     stream=(gather if stream_index == 1 else caller).cuda_stream)
             return
-        for index, prepared in enumerate(self._prepared):
+        for index in indices:
+            prepared = self._prepared[index]
             options = {"grid": grids[index]} if grids is not None and grids[index] is not None else {}
             prepared.launch(*external_arguments, *dynamic_descriptors, stream=stream, **options)
 

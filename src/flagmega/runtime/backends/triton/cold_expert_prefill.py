@@ -6,11 +6,19 @@ import ctypes
 import os
 
 from flagmega.errors import RuntimeContractError
+from flagmega.runtime.memory.expert_cache import (
+    CACHE_HEADER,
+    HAND,
+    MAX_SLOTS,
+    REFERENCES,
+    SLOT_COUNT,
+)
 
 STAGE_SLOTS = 8
 MAX_STAGE_SLOTS = 32
 QUANTIZE_STRIPES = 8
 LOOKAHEAD_TOKEN_THRESHOLD = 2048
+MAX_SPARSE_ADMIT_PER_LAYER = 28
 
 
 def cold_stage_enabled():
@@ -76,31 +84,49 @@ def cold_stage_groups(kernels, specs, sources, experts):
 
 class ColdExpertPrefillStager:
     def __init__(self, torch, device, mapped_bank, layout, groups, *,
-                 expert_offsets=None, fixed_tokens=None):
+                 expert_offsets=None, fixed_tokens=None,
+                 resident_base=None, layer_desc=None, original_cold_bytes=0,
+                 staging_buffer=None, num_banks=None, stage_slots=None):
         self.groups = groups
         self.ordered_groups = tuple(sorted(groups))
         self.experts = layout.num_experts
         self.layers = layout.num_layers
         self.slot_bytes = layout.slot_bytes
-        free_bytes = 0
-        if torch.cuda.is_available():
-            try:
-                free_bytes, _ = torch.cuda.mem_get_info(device)
-            except RuntimeError:
-                free_bytes = 0
-        # Prefer 4 staging banks x 32 slots (128 slots ~= 227 MiB) so copy_stream
-        # continuously prefetches cold experts across layer boundaries without stalling
-        # compute on PCIe bubbles. Fall back gracefully when VRAM is tighter.
-        num_banks, stage_slots = 2, STAGE_SLOTS
-        for cand_banks, cand_slots in (
-            (4, MAX_STAGE_SLOTS), (4, 24), (4, 16),
-            (2, MAX_STAGE_SLOTS), (2, 16), (2, STAGE_SLOTS),
-        ):
-            if free_bytes >= cand_banks * cand_slots * self.slot_bytes + 64 * 1024 * 1024:
-                num_banks, stage_slots = cand_banks, cand_slots
-                break
-        self.num_banks = num_banks
-        self.stage_slots = stage_slots
+        if staging_buffer is not None:
+            if num_banks is None or stage_slots is None:
+                raise RuntimeContractError("Borrowed cold staging requires explicit num_banks and stage_slots.")
+            need_bytes = num_banks * stage_slots * self.slot_bytes
+            if staging_buffer.numel() * staging_buffer.element_size() < need_bytes:
+                raise RuntimeContractError("Borrowed cold staging buffer is smaller than requested bank capacity.")
+            self.num_banks = int(num_banks)
+            self.stage_slots = int(stage_slots)
+            self.staging = tuple(
+                staging_buffer.narrow(0, bank * self.stage_slots * self.slot_bytes,
+                                      self.stage_slots * self.slot_bytes)
+                for bank in range(self.num_banks)
+            )
+        else:
+            free_bytes = 0
+            if torch.cuda.is_available():
+                try:
+                    free_bytes, _ = torch.cuda.mem_get_info(device)
+                except RuntimeError:
+                    free_bytes = 0
+            # Prefer 4 staging banks x 32 slots (128 slots ~= 227 MiB) so copy_stream
+            # continuously prefetches cold experts across layer boundaries without stalling
+            # compute on PCIe bubbles. Fall back gracefully when VRAM is tighter.
+            picked_banks, picked_slots = 2, STAGE_SLOTS
+            for cand_banks, cand_slots in (
+                (4, MAX_STAGE_SLOTS), (4, 24), (4, 16),
+                (2, MAX_STAGE_SLOTS), (2, 16), (2, STAGE_SLOTS),
+            ):
+                if free_bytes >= cand_banks * cand_slots * self.slot_bytes + 64 * 1024 * 1024:
+                    picked_banks, picked_slots = cand_banks, cand_slots
+                    break
+            self.num_banks = picked_banks
+            self.stage_slots = picked_slots
+            self.staging = torch.empty((self.num_banks, self.stage_slots * self.slot_bytes),
+                                       dtype=torch.uint8, device=device).unbind()
         self.sources = mapped_bank.cold_slot_sources
         self.host_base = mapped_bank.host_address
         self.expert_offsets = expert_offsets
@@ -111,8 +137,6 @@ class ColdExpertPrefillStager:
         self.cold_copied = tuple(torch.cuda.Event() for _ in range(self.num_banks))
         self.cold_consumed = tuple(torch.cuda.Event() for _ in range(self.num_banks))
         self.allocation_ready = torch.cuda.Event()
-        self.staging = torch.empty((self.num_banks, self.stage_slots * self.slot_bytes),
-                                   dtype=torch.uint8, device=device).unbind()
         # Offset snapshots and slot maps have disjoint device storage. The copy
         # stream may read the snapshot while resident kernels use the bank.
         self.snapshot = torch.empty(self.experts + 1, dtype=torch.int32, device=device)
@@ -140,6 +164,33 @@ class ColdExpertPrefillStager:
         self._copy_to_host.argtypes = (ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
         self._copy_to_device = driver.cuMemcpyHtoDAsync_v2
         self._copy_to_device.argtypes = (ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p)
+        self._copy_d2d = driver.cuMemcpyDtoDAsync_v2
+        self._copy_d2d.argtypes = (ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p)
+        self._init_sparse_admit(torch, layout, resident_base, layer_desc, expert_offsets, original_cold_bytes)
+
+    def _init_sparse_admit(self, torch, layout, resident_base, layer_desc, expert_offsets, original_cold_bytes):
+        self._admit_enabled = False
+        if (resident_base is None or layer_desc is None or expert_offsets is None
+                or not original_cold_bytes or os.environ.get("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT") == "1"):
+            return
+        cache_stride = CACHE_HEADER + MAX_SLOTS + layout.top_k
+        prefix_i64 = 2 * self.layers * self.experts
+        need_bytes = (prefix_i64 + 1 + self.layers * cache_stride) * 8
+        if expert_offsets.untyped_storage().nbytes() < need_bytes:
+            return
+        self._admit_enabled = True
+        self._resident_base_ptr = int(resident_base.data_ptr())
+        self._layer_res_bases = tuple(int(layer_desc[layer, 2].item()) for layer in range(self.layers))
+        self._offsets_base_ptr = int(expert_offsets.data_ptr())
+        self._cache_base_ptr = self._offsets_base_ptr + (prefix_i64 + 1) * 8
+        self._cache_stride = cache_stride
+        self._original_cold_bytes = int(original_cold_bytes)
+        self._admit_layer_offsets = torch.empty(self.experts * 2, dtype=torch.int64, pin_memory=True)
+        self._admit_cache_entry = torch.empty(cache_stride, dtype=torch.int64, pin_memory=True)
+        self._admit_offsets_c = (ctypes.c_int64 * (self.experts * 2)).from_address(
+            self._admit_layer_offsets.data_ptr()
+        )
+        self._admit_cache_c = (ctypes.c_int64 * cache_stride).from_address(self._admit_cache_entry.data_ptr())
 
     def entry_variants(self):
         entries = {}
@@ -281,6 +332,115 @@ class ColdExpertPrefillStager:
             state["bank_consumed"][bank] = True
             self._enqueue_next_lookahead(state)
 
+    def _prepare_sparse_admit(self, layer):
+        """Rank genuinely cold prompt experts in this layer for zero-PCIe D2D cache admission."""
+        count = int(self._admit_cache_c[SLOT_COUNT])
+        if count <= 0:
+            return None
+        scored = []
+        for expert, source in self.sources[layer].items():
+            if source >= self._original_cold_bytes:
+                continue
+            start = self._offsets[expert]
+            end = self._offsets[expert + 1]
+            if start < 0:
+                hits = (~end if end < 0 else end) - (~start)
+                if hits > 0 and self._admit_offsets_c[2 * expert] < 0:
+                    scored.append((hits, expert))
+        if not scored:
+            return None
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        budget = min(count // 2, MAX_SPARSE_ADMIT_PER_LAYER, len(scored))
+        targets = {expert: hits for hits, expert in scored[:budget]}
+        # When a layer still has a cold burst (new topic / cold prompt), allow full
+        # second-chance CLOCK eviction so prompt experts enter cache before decode.
+        # When the prompt is already mostly warm in cache (few cold tail experts),
+        # only claim unreferenced (ref=0) slots so warm decode experts stay resident.
+        allow_ref_evict = len(scored) > 2
+        prompt_active = set()
+        for expert in range(self.experts):
+            start = self._offsets[expert]
+            if start >= 0:
+                end = self._offsets[expert + 1]
+                if (~end if end < 0 else end) > start:
+                    prompt_active.add(expert)
+        return {
+            "targets": targets,
+            "count": count,
+            "hand": int(self._admit_cache_c[HAND]) % count,
+            "prompt_active": prompt_active,
+            "allow_ref_evict": allow_ref_evict,
+            "admitted": 0,
+        }
+
+    def _admit_chunk_experts(self, layer, bank, chunk_experts, state, compute):
+        """D2D-copy promoted prompt experts from staging[bank] into core dynamic slots."""
+        if state is None or not state["targets"]:
+            return
+        count = state["count"]
+        hand = state["hand"]
+        prompt_active = state["prompt_active"]
+        allow_ref_evict = state.get("allow_ref_evict", False)
+        layer_res_base = self._layer_res_bases[layer]
+        staging_ptr = int(self.staging[bank].data_ptr())
+        for slot_idx, expert in enumerate(chunk_experts):
+            hits = state["targets"].get(expert)
+            if hits is None:
+                continue
+            can_sweep = allow_ref_evict or hits >= 2
+            victim_slot = -1
+            # Pass 1: always prefer an already-unreferenced (ref=0) slot without
+            # disturbing ref=1 bits of warm experts from prior turns.
+            for step in range(count):
+                cand_slot = (hand + step) % count
+                cand_exp = int(self._admit_cache_c[CACHE_HEADER + cand_slot])
+                if cand_exp < 0 or cand_exp in prompt_active or self._admit_offsets_c[2 * cand_exp] < 0:
+                    continue
+                word_idx = REFERENCES + (cand_slot // 64)
+                bit = 1 << (cand_slot & 63)
+                ref_u64 = int(self._admit_cache_c[word_idx]) & 0xFFFFFFFFFFFFFFFF
+                if not (ref_u64 & bit):
+                    victim_slot = cand_slot
+                    break
+            # Pass 2: if every eligible slot is referenced and sweeping is allowed,
+            # clear reference bits on the first sweep and evict on the second.
+            if victim_slot < 0 and can_sweep:
+                for step in range(2 * count):
+                    cand_slot = (hand + step) % count
+                    cand_exp = int(self._admit_cache_c[CACHE_HEADER + cand_slot])
+                    if cand_exp < 0 or cand_exp in prompt_active or self._admit_offsets_c[2 * cand_exp] < 0:
+                        continue
+                    word_idx = REFERENCES + (cand_slot // 64)
+                    bit = 1 << (cand_slot & 63)
+                    ref_u64 = int(self._admit_cache_c[word_idx]) & 0xFFFFFFFFFFFFFFFF
+                    if step < count and (ref_u64 & bit):
+                        cleared = ref_u64 & ~bit
+                        self._admit_cache_c[word_idx] = cleared - (1 << 64) if cleared >= (1 << 63) else cleared
+                        continue
+                    victim_slot = cand_slot
+                    break
+            if victim_slot < 0:
+                continue
+            old_exp = int(self._admit_cache_c[CACHE_HEADER + victim_slot])
+            dest_off = int(self._admit_offsets_c[2 * old_exp])
+            self._check(self._copy_d2d(
+                self._resident_base_ptr + layer_res_base + dest_off,
+                staging_ptr + slot_idx * self.slot_bytes,
+                self.slot_bytes,
+                compute.cuda_stream,
+            ))
+            self._admit_offsets_c[2 * old_exp] = -1
+            self._admit_offsets_c[2 * expert] = dest_off
+            self._admit_cache_c[CACHE_HEADER + victim_slot] = expert
+            word_idx = REFERENCES + (victim_slot // 64)
+            updated = (int(self._admit_cache_c[word_idx]) & 0xFFFFFFFFFFFFFFFF) | (1 << (victim_slot & 63))
+            self._admit_cache_c[word_idx] = updated - (1 << 64) if updated >= (1 << 63) else updated
+            prompt_active.add(expert)
+            state["targets"].pop(expert, None)
+            hand = (victim_slot + 1) % count
+            state["admitted"] += 1
+        state["hand"] = hand
+
     def _launch_sparse(self, index, compute, launch):
         layer, prefix, resident, cold = self.groups[index]
         copy = self.copy_stream
@@ -290,6 +450,16 @@ class ColdExpertPrefillStager:
         copy.wait_event(self.routes_ready)
         self._check(self._copy_to_host(self.host_offsets.data_ptr(), self.snapshot.data_ptr(),
                                        self.host_offsets.numel() * self.host_offsets.element_size(), copy.cuda_stream))
+        admit_enabled = getattr(self, "_admit_enabled", False)
+        if admit_enabled:
+            layer_off_ptr = self._offsets_base_ptr + layer * self.experts * 16
+            cache_ent_ptr = self._cache_base_ptr + layer * self._cache_stride * 8
+            self._check(self._copy_to_host(
+                self._admit_layer_offsets.data_ptr(), layer_off_ptr, self.experts * 16, copy.cuda_stream,
+            ))
+            self._check(self._copy_to_host(
+                self._admit_cache_entry.data_ptr(), cache_ent_ptr, self._cache_stride * 8, copy.cuda_stream,
+            ))
         self.offsets_ready.record(copy)
         launch(index + 1)
         launch(index + 2)
@@ -297,6 +467,7 @@ class ColdExpertPrefillStager:
             launch(kernel)
 
         self.offsets_ready.synchronize()
+        admit_state = self._prepare_sparse_admit(layer) if admit_enabled else None
         stage_slots = getattr(self, "stage_slots", STAGE_SLOTS)
         num_banks = getattr(self, "num_banks", 2)
         for chunk_id, (sources, slots) in enumerate(
@@ -313,7 +484,19 @@ class ColdExpertPrefillStager:
             compute.wait_event(copied)
             for kernel in cold[bank]:
                 launch(kernel, cold_count=len(sources))
+            if admit_state is not None:
+                self._admit_chunk_experts(layer, bank, slots[self.experts:], admit_state, compute)
             self.cold_consumed[bank].record(compute)
+        if admit_state is not None and admit_state["admitted"] > 0:
+            self._admit_cache_c[HAND] = admit_state["hand"]
+            layer_off_ptr = self._offsets_base_ptr + layer * self.experts * 16
+            cache_ent_ptr = self._cache_base_ptr + layer * self._cache_stride * 8
+            self._check(self._copy_to_device(
+                layer_off_ptr, self._admit_layer_offsets.data_ptr(), self.experts * 16, compute.cuda_stream,
+            ))
+            self._check(self._copy_to_device(
+                cache_ent_ptr, self._admit_cache_entry.data_ptr(), self._cache_stride * 8, compute.cuda_stream,
+            ))
 
     def launch(self, index, compute, launch):
         state = getattr(self, "_lookahead", None)

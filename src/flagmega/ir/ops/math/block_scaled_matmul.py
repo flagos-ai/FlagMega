@@ -82,12 +82,16 @@ class BlockScaledMatMul(OpDefinition):
         profile = attrs["native_compute_profile"]
         if not isinstance(profile, str) or profile != "f32":
             raise IRSchemaError("BlockScaledMatMul native_compute_profile supports only f32 on this branch.")
-        for epilogue in ("paired_swiglu", "int8_plane_screen"):
-            if type(attrs[epilogue]) is not bool:
-                raise IRSchemaError(f"BlockScaledMatMul {epilogue} must be boolean.")
-            if attrs[epilogue]:
-                result[epilogue] = True
-        if attrs["paired_swiglu"] and attrs["int8_plane_screen"]:
+        if type(attrs["paired_swiglu"]) is not bool:
+            raise IRSchemaError("BlockScaledMatMul paired_swiglu must be boolean.")
+        if attrs["paired_swiglu"]:
+            result["paired_swiglu"] = True
+        screen = attrs["int8_plane_screen"]
+        if type(screen) is not bool and screen != "dp4a_3_3_2":
+            raise IRSchemaError("BlockScaledMatMul int8_plane_screen must be boolean or 'dp4a_3_3_2'.")
+        if screen:
+            result["int8_plane_screen"] = screen
+        if attrs["paired_swiglu"] and screen:
             raise IRSchemaError("Paired SwiGLU and INT8 head screening are mutually exclusive.")
         return result
 

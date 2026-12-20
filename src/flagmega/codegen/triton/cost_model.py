@@ -200,7 +200,8 @@ def _grid(context, impl, params, work, topology, geometry):
             from flagmega.codegen.triton.programs.kernel_programs import int8_gemv_task_geometry
 
             tasks = int8_gemv_task_geometry(work.rows, work.width, work.reduction,
-                                           reuse_rows=True, shape_tuning=params.get("int8_shape_tuning", False))
+                                           reuse_rows=True, shape_tuning=params.get("int8_shape_tuning", False),
+                                           block_k=context.node.attrs.get("weight_block_k", 128))
             if tasks is not None:
                 return tasks[0]
         tile = params.get("dp4a_tile_n") or (params["tile_n"] if params.get("q6_k_dp4a") else None)
@@ -545,9 +546,10 @@ def _adjust_family_cycles(
             mem *= warps / 16
         if registers >= floor:
             mem *= 1 + (registers - floor) / 256
-    if implementation.family == "gated_residual_inject" and warps > 8:
-        compute *= warps / 8
-        mem *= warps / 8
+    if implementation.family == "gated_residual_inject" and warps > 4:
+        penalty = (warps / 4) ** 2
+        compute *= penalty
+        mem *= penalty
     if implementation.family == "dense_matmul" and implementation.variant == "mma" and work.rows > 1:
         # Unpacked tiled TC loads reuse the same K tile over the local rows.
         compute *= 0.75
@@ -582,6 +584,13 @@ def choose_best_implementation(model, family, available, context):
             # encodings that provide it. Preserve the inline explicit path.
             if has_prepared_q6 and not candidate.parameters.get("prequantize_q8_1"):
                 cost += 2 * _topology(context.target).ordinary_launch_cycles
+            if candidate.parameters.get("prequantize_q8_1") and workload.rows == 1:
+                # Paired SwiGLU Q6_K (shared_gate_up, N=512) benefits from 4-row tiles
+                # to eliminate 64-CTA wave tails; wider projections stay at 8 rows.
+                paired = isinstance(context, CostContext) and context.node.attrs.get("paired_swiglu", False)
+                want_tile = 4 if paired else 8
+                if candidate.parameters.get("tile_n") == want_tile:
+                    cost *= 0.92
             if family == "gdn_recurrent" and candidate.facts.get("whole_head_cta"):
                 cost *= 0.9 if candidate.facts.get("phased_whole_head") else 1
             if family == "gdn_recurrent" and impl.variant.startswith("sm120_v4_split"):

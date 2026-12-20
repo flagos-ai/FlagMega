@@ -301,15 +301,17 @@ def _maybe_repack_for_kv_borrowing(
         return None
     slot_bytes = bank.nvfp4.slot_bytes
     overflow = max(0, required + headroom_bytes - free)
+    surplus = max(0, free - required - headroom_bytes)
     trim_slots = (overflow + slot_bytes - 1) // slot_bytes if overflow > 0 else 0
+    promote_slots = (surplus // slot_bytes) if (kv_reserve_bytes > 0 and profile_path and trim_slots == 0) else 0
     reclaim_slots = (kv_reserve_bytes + slot_bytes - 1) // slot_bytes if kv_reserve_bytes > 0 else 0
-    if not (trim_slots > 0 or reclaim_slots > 0):
+    if not (trim_slots > 0 or reclaim_slots > 0 or promote_slots > 0):
         return None
     from flagmega.runtime.memory.expert_cache import repack_resident_for_kv_borrowing
 
     return repack_resident_for_kv_borrowing(
         bank.nvfp4, tables, trim_slots=trim_slots, reclaim_slots=reclaim_slots,
-        cold_bytes=bank.cold_bytes, dynamic_slots=dynamic_slots,
+        cold_bytes=bank.cold_bytes, promote_slots=promote_slots, dynamic_slots=dynamic_slots,
         victim_layers=victim_layers, profile_path=profile_path,
     )
 
@@ -338,6 +340,10 @@ def _adjust_victims_for_resident(layout, offsets, victim_layers, dynamic_slots, 
             else:
                 candidates.sort(reverse=True)
             kept.extend(candidates[:target - len(kept)])
+        if ranks is not None:
+            # Place the coldest dynamic victims at the front so CLOCK (hand=0)
+            # evicts least-frequent experts first instead of the hottest ones.
+            kept.sort(key=lambda e: ranks.get((layer, e), 1 << 30), reverse=True)
         adjusted.append(tuple(kept))
     return tuple(adjusted)
 
@@ -412,6 +418,7 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
                 tables = plan["tables"]
                 resident_bytes = plan["resident_bytes"]
                 resident_ranges = plan["resident_ranges"]
+                promotions = list(plan.get("promotions", ()))
                 trimmed_copies = plan["trimmed_copies"]
                 shadows = list(plan["reclaim_shadows"])
                 reclaim_plan = plan["reclaim_plan"]
@@ -423,6 +430,10 @@ def load_expert_bank(artifact, descriptor, bank, *, device, dynamic_cache=False,
         if dynamic_cache:
             from flagmega.runtime.memory.expert_cache import cache_tables
 
+            if victim_layers is not None and profile_path:
+                victim_layers = _adjust_victims_for_resident(
+                    bank.nvfp4, tables["expert_offsets"], victim_layers, dynamic_slots, profile_path,
+                )
             alloc_bytes = resident_bytes if repacked else max(resident_bytes, bank.roots["resident_base"].nbytes)
             resident = torch.empty(alloc_bytes, dtype=torch.uint8, device=device)
             values["resident_base"] = resident

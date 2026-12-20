@@ -411,7 +411,7 @@ def _plan_fp32_router_logits(self, request):
     experts = result.shape[1].fixed_value
     weights = logical_type(request.input_types[1])
     rows_per_cta = (
-        4 if weights.dtype == DType.BFLOAT16 and experts % 4 == 0
+        4 if weights.dtype == DType.BFLOAT16 and experts >= 128 and experts % 4 == 0
         and weights.shape[-1].fixed_value % 256 == 0 and params["tile_k"] == 256 else 1
     )
     geometry = experts // rows_per_cta, params["num_warps"]
@@ -452,6 +452,7 @@ def _plan_weight_only_gemv(self, request):
             rows, width, value.shape[-1].fixed_value, owners,
             shape_tuning=params.get("int8_shape_tuning", False),
             reuse_rows=params.get("int8_reuse_rows", False),
+            block_k=semantic_attrs.get("weight_block_k", 128),
         )
         kind = "int8_gemv" if width < 32768 else "gemv"
     return geometry, kind

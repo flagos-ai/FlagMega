@@ -279,7 +279,12 @@ def form_hc_pre(module, *, cofusion=False):
 def _match_hc_pre_anchors(
     module, replacements, nodes, fresh, item, updated_from, positions, insert_after, uses, returns
 ):
-    symbolic_only = module.metadata.get("shape_bucket", {}).get("bucket") == "prefill"
+    sb = module.metadata.get("shape_bucket", {})
+    binding = module.metadata.get("shape_bucket_binding", {})
+    symbolic_only = (
+        str(sb.get("bucket") or "").startswith("prefill")
+        or binding.get("is_static_point") is False
+    )
     for anchor in reversed(module.nodes):
         if (anchor.id in replacements
                 or symbolic_only and not any(isinstance(dim, DimVar) for dim in _shape(anchor))):

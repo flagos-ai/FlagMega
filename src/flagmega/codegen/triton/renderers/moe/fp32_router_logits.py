@@ -91,7 +91,7 @@ def fp32_router_logits_call(raw):
     bindings = (inputs[0][0], inputs[1][0], result)
     pointers = [emit_buffer_pointer(binding["abi"], binding["runtime_argument"]) for binding in bindings]
     rows_per_cta = (4 if bindings[1]["abi"]["scalar_dtype"] == "bfloat16" and hidden % 256 == 0
-                    and tile_k == 256 and experts % 4 == 0 else 1)
+                    and tile_k == 256 and experts >= 128 and experts % 4 == 0 else 1)
     return {
         "schema": "flagmega.fp32-router-logits/v1",
         "pointers": pointers,

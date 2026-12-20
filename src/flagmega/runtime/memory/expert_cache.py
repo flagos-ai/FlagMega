@@ -99,6 +99,27 @@ def _ordered_coldest_eligible(layout, descriptors, layer_resident, protected, pr
     return ordered
 
 
+def _select_promoted_cold_experts(layout, descriptors, pairs, promote_slots, profile_path):
+    """Select up to promote_slots hottest cold experts grouped by layer."""
+    promoted_by_layer = [[] for _ in range(layout.num_layers)]
+    if promote_slots <= 0:
+        return promoted_by_layer
+    slot_bytes = layout.slot_bytes
+    ranks = _profile_ranks(profile_path, layout.num_layers, layout.num_experts)
+    cold_candidates = []
+    for layer in range(layout.num_layers):
+        start = layer * layout.num_experts
+        cold_base, cold_size = descriptors[layer][4:6]
+        for exp, (res_off, cold_off) in enumerate(pairs[start:start + layout.num_experts]):
+            if res_off < 0 and 0 <= cold_off <= cold_size - slot_bytes and cold_off % slot_bytes == 0:
+                cold_candidates.append((layer, exp, cold_base + cold_off, cold_off))
+    if ranks is not None:
+        cold_candidates.sort(key=lambda item: ranks.get((item[0], item[1]), 1 << 30))
+    for layer, exp, cold_abs, cold_off in cold_candidates[:int(promote_slots)]:
+        promoted_by_layer[layer].append((exp, cold_abs, cold_off))
+    return promoted_by_layer
+
+
 def repack_resident_for_kv_borrowing(
     layout,
     tables,
@@ -106,6 +127,7 @@ def repack_resident_for_kv_borrowing(
     trim_slots,
     reclaim_slots,
     cold_bytes,
+    promote_slots=0,
     dynamic_slots=None,
     victim_layers=None,
     profile_path=None,
@@ -130,6 +152,10 @@ def repack_resident_for_kv_borrowing(
             if count >= layout.top_k and len(res) < layout.num_experts:
                 protected[layer] = {exp for _, exp in res[len(res) - count:]}
 
+    promoted_by_layer = _select_promoted_cold_experts(
+        layout, descriptors, pairs, promote_slots if trim_slots <= 0 else 0, profile_path,
+    )
+
     ordered_coldest = _ordered_coldest_eligible(layout, descriptors, layer_resident, protected, profile_path)
     take_trim = min(max(0, int(trim_slots)), len(ordered_coldest))
     trimmed_list = ordered_coldest[:take_trim]
@@ -142,12 +168,13 @@ def repack_resident_for_kv_borrowing(
 
     new_pairs = list(pairs)
     resident_ranges = []
+    promotions = []
     trimmed_copies = []
     reclaim_shadows = []
     reclaim_plan = []
     shadow_cursor = cold_bytes
 
-    # 1. Pack hot core per layer at [0 .. core_bytes).
+    # 1. Pack hot core per layer at [0 .. core_bytes), including promoted hot cold experts.
     core_cursor = 0
     for layer in range(layout.num_layers):
         old_res_base = descriptors[layer][2]
@@ -161,6 +188,11 @@ def repack_resident_for_kv_borrowing(
             dst_abs = layer_new_base + layer_new_size
             resident_ranges.append((src_abs, dst_abs, slot_bytes))
             _, cold_off = pairs[start + exp]
+            new_pairs[start + exp] = (layer_new_size, cold_off)
+            layer_new_size += slot_bytes
+        for exp, cold_abs, cold_off in promoted_by_layer[layer]:
+            dst_abs = layer_new_base + layer_new_size
+            promotions.append((cold_abs, dst_abs))
             new_pairs[start + exp] = (layer_new_size, cold_off)
             layer_new_size += slot_bytes
         descriptors[layer][2] = layer_new_base
@@ -218,6 +250,7 @@ def repack_resident_for_kv_borrowing(
         "resident_bytes": tail_cursor,
         "core_bytes": core_cursor,
         "resident_ranges": coalesced,
+        "promotions": promotions,
         "trimmed_copies": sorted(trimmed_copies),
         "reclaim_shadows": sorted(reclaim_shadows),
         "reclaim_plan": reclaim_plan,

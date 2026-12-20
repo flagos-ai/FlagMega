@@ -336,7 +336,8 @@ def _has_tiled_weight_only_gemv(module, members):
         if (nvfp4_gemv_task_geometry(rows, width, k) if nvfp4
                 else int8_gemv_task_geometry(rows, width, k, owners,
                                              shape_tuning=parameters.get("int8_shape_tuning", False),
-                                             reuse_rows=parameters.get("int8_reuse_rows", False))):
+                                             reuse_rows=parameters.get("int8_reuse_rows", False),
+                                             block_k=node.attrs.get("weight_block_k", 128))):
             return True
     return False
 

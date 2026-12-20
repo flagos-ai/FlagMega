@@ -41,6 +41,8 @@ class _CapturedCallGraph(NamedTuple):
     graph: object
     bindings: tuple[object, ...]
     stream: object
+    pre_graph: object = None
+    post_graph: object = None
 
 
 class BaseCallGraphRuntime(RuntimeModule):
@@ -462,15 +464,21 @@ class BaseCallGraphRuntime(RuntimeModule):
             extra_borrow = int(getattr(self, "_extra_borrow_bytes", 0) or 0)
             if extra_borrow > 0:
                 kv_reserve_bytes += -(-extra_borrow // 256) * 256
+            bank_kwargs = {
+                "device": device,
+                "dynamic_cache": dynamic_cache,
+                "extra_resident_experts": self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
+                "dynamic_slots": self.ir_module.metadata.get("nvfp4_dynamic_slots"),
+                "victim_layers": self.ir_module.metadata.get("nvfp4_cache_victims"),
+                "kv_reserve_bytes": kv_reserve_bytes,
+                "profile_path": os.environ.get("FLAGMEGA_EXPERT_PROFILE"),
+                "verify_images": not self._trust_verified,
+            }
+            headroom_override = getattr(self, "_bank_headroom_bytes", None)
+            if headroom_override is not None:
+                bank_kwargs["headroom_bytes"] = int(headroom_override)
             values, self._bank_mapping = load_expert_bank(
-                self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
-                dynamic_cache=dynamic_cache,
-                extra_resident_experts=self.ir_module.metadata.get("nvfp4_extra_resident_experts"),
-                dynamic_slots=self.ir_module.metadata.get("nvfp4_dynamic_slots"),
-                victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"),
-                kv_reserve_bytes=kv_reserve_bytes,
-                profile_path=os.environ.get("FLAGMEGA_EXPERT_PROFILE"),
-                verify_images=not self._trust_verified,
+                self.artifact, self.manifest["expert_bank"], self._expert_bank, **bank_kwargs,
             )
             if shared_expert_bank is not None:
                 shared_expert_bank.update(values)
@@ -736,14 +744,39 @@ class BaseCallGraphRuntime(RuntimeModule):
                     self._seen_step_graph_keys.popitem(last=False)
                 return True
             descriptors = self._materialize_dynamic_tensor_descriptors(arguments)
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, stream=stream):
-                self._enqueue_external(arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors)
-            self._step_graphs[key] = _CapturedCallGraph(graph, (*arguments, *descriptors), stream)
+            split_plan = getattr(self, "_bank_graph_split_plan", None)
+            if split_plan is not None:
+                pre_indices, post_indices = split_plan
+                pre_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(pre_graph, stream=stream):
+                    self._enqueue_external(
+                        arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors,
+                        kernel_indices=pre_indices,
+                    )
+                post_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(post_graph, stream=stream):
+                    self._enqueue_external(
+                        arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors,
+                        kernel_indices=post_indices,
+                    )
+                graph = None
+            else:
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, stream=stream):
+                    self._enqueue_external(arguments, stream=stream.cuda_stream, dynamic_descriptors=descriptors)
+                pre_graph = post_graph = None
+            entry = _CapturedCallGraph(
+                graph, (*arguments, *descriptors), stream, pre_graph=pre_graph, post_graph=post_graph,
+            )
+            self._step_graphs[key] = entry
             del self._seen_step_graph_keys[key]
         else:
-            graph = cached.graph
-        self._replay_cached_bank_graph(key, graph)
+            entry = cached
+        if entry.graph is not None:
+            self._replay_cached_bank_graph(key, entry.graph)
+        else:
+            self._replay_cached_bank_graph(key, entry.pre_graph)
+            entry.post_graph.replay()
         return True
 
 
@@ -830,7 +863,8 @@ class BaseCallGraphRuntime(RuntimeModule):
             return True
 
     def _enqueue_external(
-        self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=None
+        self, external_arguments: tuple[object, ...], *, stream=None, dynamic_descriptors=None,
+        kernel_indices=None,
     ) -> None:
         self._require_prepared()
         if self._prepared is None:
@@ -855,6 +889,8 @@ class BaseCallGraphRuntime(RuntimeModule):
                             caller = torch.cuda.ExternalStream(caller, device=self._device)
                         descriptor.record_stream(caller)
         options = {"runtime_dims": runtime_dims} if runtime_dims else {}
+        if kernel_indices is not None:
+            options["kernel_indices"] = kernel_indices
         self._launch_prepared(external_arguments, stream=stream, dynamic_descriptors=dynamic_descriptors, **options)
 
     @contextmanager
