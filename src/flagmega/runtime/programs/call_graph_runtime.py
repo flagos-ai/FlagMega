@@ -459,6 +459,9 @@ class BaseCallGraphRuntime(RuntimeModule):
                 p_bytes = prod(paged_cfg.storage_shape) * getattr(torch, paged_cfg.cache_dtype.value).itemsize
                 i_bytes = prod(index_cfg.storage_shape) * getattr(torch, index_cfg.cache_dtype.value).itemsize
                 kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256
+            extra_borrow = int(getattr(self, "_extra_borrow_bytes", 0) or 0)
+            if extra_borrow > 0:
+                kv_reserve_bytes += -(-extra_borrow // 256) * 256
             values, self._bank_mapping = load_expert_bank(
                 self.artifact, self.manifest["expert_bank"], self._expert_bank, device=device,
                 dynamic_cache=dynamic_cache,

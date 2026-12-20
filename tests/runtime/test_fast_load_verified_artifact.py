@@ -347,3 +347,123 @@ def test_artifact_backend_append_forwards_token_value_when_supported():
         assert seen == [5]
     finally:
         backend.close()
+
+
+def test_artifact_backend_ping_pong_skips_input_fill_on_greedy_decode():
+    import torch
+
+    calls = []
+
+    class DummyHostModel:
+        device = "cpu"
+        result_kind = "host_staged_logits_token_state"
+        manifest = {}
+        ir_module = SimpleNamespace(metadata={"vocab_size": 16, "num_layers": 1})
+        _capacity = 16
+
+        def create_state(self):
+            return SimpleNamespace(
+                paged=SimpleNamespace(config=SimpleNamespace(num_layers=1)),
+                gdn=SimpleNamespace(convolution=torch.zeros((0,))),
+                length=0,
+            )
+
+        def create_outputs(self):
+            return torch.zeros((1, 16)), torch.tensor([7], dtype=torch.int32)
+
+        def prepare(self, *args, **kwargs):
+            return self
+
+        def prefill_into(self, logits, next_token, prompt, state):
+            next_token.fill_(9)
+            state.length += len(prompt)
+
+        def read_next_token(self, token, state):
+            return int(token.item())
+
+        def run_into(self, logits, next_token, input_ids, state, *, capture_graph=True, token_value=None):
+            calls.append((input_ids, next_token, token_value))
+            next_token.fill_(11)
+            state.length += 1
+
+        def reset_state(self, state, *, preserve_graphs=False):
+            state.length = 0
+
+        def close(self):
+            pass
+
+    backend = ArtifactBackend(DummyHostModel(), cuda_graph=False, warmups=0)
+    try:
+        backend.prefill((1, 2))
+        first = backend.sample()
+        assert first == 9
+        tok_before = backend.token
+        alt_before = backend._alt_token
+        backend.append(first)
+        # Ping-pong passes previous output token tensor directly as input_ids and swaps buffers.
+        assert calls[-1][0] is tok_before
+        assert calls[-1][1] is alt_before
+        assert calls[-1][2] == 9
+        assert backend.token is alt_before
+        assert backend._alt_token is tok_before
+
+        # Supplying a different token falls back cleanly to self.input_ids.
+        second = backend.sample()
+        assert second == 11
+        backend.append(3)
+        assert calls[-1][0] is backend.input_ids
+        assert int(backend.input_ids.item()) == 3
+        assert calls[-1][2] == 3
+    finally:
+        backend.close()
+
+
+def test_tail_borrow_controller_workspace_borrow_and_coalesced_runs():
+    import torch
+    from flagmega.runtime.memory.expert_cache import TailBorrowController, _coalesced_shadow_runs
+
+    slot_bytes = 512
+    # 6 reclaimable tail slots packed contiguously at end of a 10-slot resident buffer.
+    resident = torch.arange(10 * slot_bytes, dtype=torch.uint8)
+    offsets = torch.full((2, 8, 2), -1, dtype=torch.int64)
+    shadow_buf = bytearray(6 * slot_bytes)
+    plan = []
+    for k in range(6):
+        dst_abs = (4 + k) * slot_bytes
+        layer = k // 3
+        exp = k % 3
+        res_off = dst_abs
+        shadow_off = k * slot_bytes
+        shadow_buf[shadow_off:shadow_off + slot_bytes] = bytes([100 + k]) * slot_bytes
+        offsets[layer, exp, 0] = res_off
+        offsets[layer, exp, 1] = shadow_off
+        plan.append((dst_abs, layer, exp, res_off, shadow_off))
+
+    class DummyMapping:
+        def view(self, offset, count):
+            return memoryview(shadow_buf)[offset:offset + count]
+
+    runs = _coalesced_shadow_runs(plan, slot_bytes)
+    assert runs == [(4 * slot_bytes, 0, 6 * slot_bytes)]
+
+    ctrl = TailBorrowController(resident, offsets, DummyMapping(), slot_bytes, plan)
+    # Placeholder workspace and borrowed workspace share the exact same fixed data_ptr at plan[0] [4*512 .. 7*512).
+    placeholder = ctrl.placeholder_workspace(3 * slot_bytes)
+    assert placeholder.data_ptr() == resident.narrow(0, 4 * slot_bytes, 3 * slot_bytes).data_ptr()
+
+    # Borrow 2 KV slots from the very end [8*512 .. 10*512).
+    paged, idx = ctrl.borrow(512, 512)
+    assert paged.data_ptr() == resident.narrow(0, 8 * slot_bytes, 512).data_ptr()
+    assert idx.data_ptr() == resident.narrow(0, 9 * slot_bytes, 512).data_ptr()
+    assert ctrl.active_borrowed_slots == 2
+    assert offsets[1, 1, 0].item() == -1 and offsets[1, 2, 0].item() == -1
+
+    # Borrow 3 workspace slots at fixed low end [4*512 .. 7*512) — non-overlapping with KV and fixed data_ptr!
+    ws = ctrl.borrow_workspace(3 * slot_bytes)
+    assert ws.data_ptr() == placeholder.data_ptr()
+    assert ctrl.active_borrowed_slots == 5
+    # Slots 0..2 evicted for workspace; slot 3 (layer 1, exp 0) stays resident; slots 4..5 evicted for KV.
+    assert offsets[0, 0, 0].item() == -1
+    assert offsets[0, 1, 0].item() == -1
+    assert offsets[0, 2, 0].item() == -1
+    assert offsets[1, 0, 0].item() == 7 * slot_bytes

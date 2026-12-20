@@ -44,6 +44,9 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
         }
         self._readonly = None
         self._workspace = None
+        self._prefill_workspace = None
+        self._borrowed_prefill_workspace = False
+        self._prefill_workspace_nbytes = 0
         self._lock = RLock()
         self._last_stream = None
         self._cuda_stream = None
@@ -86,21 +89,37 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 if self.shared_rdata_nbytes:
                     tensor = anchor._load_rdata(torch, device, self.shared_rdata_nbytes)
                     self._readonly = SharedReadonlyPool._from_artifact_tensor(self.artifact, tensor)
-                self._workspace = torch.empty(self.shared_workspace_nbytes, dtype=torch.uint8, device=device)
+                borrow_prefill_ws = self._should_borrow_prefill_workspace(torch, device)
+                ws_nbytes = (
+                    int(self._descriptors["decode"]["workspace_nbytes"])
+                    if borrow_prefill_ws
+                    else self.shared_workspace_nbytes
+                )
+                self._workspace = torch.empty(ws_nbytes, dtype=torch.uint8, device=device)
                 if torch.device(device).type == "cuda":
                     self._cuda_stream = torch.cuda.Stream(device=device)
                     self._cuda_stream.wait_stream(torch.cuda.current_stream(device))
                 shared_bank = {} if "expert_bank" in self.manifest else None
                 order = sorted(self._runtimes, key=lambda bucket: self._descriptors[bucket]["execution_mode"]
                                != "cuda_graph")
+                if borrow_prefill_ws:
+                    self._runtimes["decode"]._extra_borrow_bytes = int(
+                        self._descriptors["prefill"]["workspace_nbytes"]
+                    )
                 for bucket_id in order:
                     runtime = self._runtimes[bucket_id]
-                    views = {}
-                    for name, layout in self._descriptors[bucket_id]["workspace_pools"].items():
-                        view = self._workspace.narrow(0, layout["offset"], layout["nbytes"])
-                        if view.data_ptr() % layout["alignment"]:
-                            raise RuntimeContractError(f"Workspace pool {name!r} has an unaligned device base.")
-                        views[name] = view
+                    slab = self._workspace
+                    if borrow_prefill_ws and bucket_id == "prefill":
+                        prefill_ws = int(self._descriptors["prefill"]["workspace_nbytes"])
+                        tail_borrow = getattr(self._runtimes["decode"], "_tail_borrow", None)
+                        if tail_borrow is not None and tail_borrow.max_borrow_bytes >= prefill_ws:
+                            slab = tail_borrow.placeholder_workspace(prefill_ws)
+                            self._borrowed_prefill_workspace = True
+                            self._prefill_workspace_nbytes = prefill_ws
+                        else:
+                            self._prefill_workspace = torch.empty(prefill_ws, dtype=torch.uint8, device=device)
+                            slab = self._prefill_workspace
+                    views = self._workspace_pool_views(bucket_id, slab)
                     graph_stream = (self._cuda_stream if self._descriptors[bucket_id]["execution_mode"] == "cuda_graph"
                                     else None)
                     runtime._load_bucket_pools(
@@ -111,6 +130,32 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                 self.close()
                 raise
             return self
+
+    def _should_borrow_prefill_workspace(self, torch, device) -> bool:
+        if (not isinstance(self, HostStagedMultiBucketRuntime)
+                or "expert_bank" not in self.manifest
+                or torch.device(device).type != "cuda"):
+            return False
+        decode_ws = int(self._descriptors["decode"]["workspace_nbytes"])
+        prefill_ws = int(self._descriptors["prefill"]["workspace_nbytes"])
+        if prefill_ws <= decode_ws:
+            return False
+        from flagmega.ir.tir import WorkspaceLifetime
+
+        zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
+        prefill_rt = self._runtimes["prefill"]
+        if any(value.role == zeroed_role for value in getattr(prefill_rt.buffer_plan, "buffers", ())):
+            return False
+        return prefill_rt._expert_bank is not None and prefill_rt._expert_bank.nvfp4 is not None
+
+    def _workspace_pool_views(self, bucket_id: str, slab):
+        views = {}
+        for name, layout in self._descriptors[bucket_id]["workspace_pools"].items():
+            view = slab.narrow(0, layout["offset"], layout["nbytes"])
+            if view.data_ptr() % layout["alignment"]:
+                raise RuntimeContractError(f"Workspace pool {name!r} has an unaligned device base.")
+            views[name] = view
+        return views
 
     def select_bucket(self, runtime_dims) -> str:
         try:
@@ -207,7 +252,10 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
     def _release_resources(self):
         for runtime in self._runtimes.values():
             runtime.close()
-        self._readonly = self._workspace = self._last_stream = self._cuda_stream = None
+        self._readonly = self._workspace = self._prefill_workspace = None
+        self._borrowed_prefill_workspace = False
+        self._prefill_workspace_nbytes = 0
+        self._last_stream = self._cuda_stream = None
 
 
 class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
@@ -235,6 +283,9 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
 
     def reset_state(self, state, *, preserve_graphs=False):
         with self._lock:
+            tail_borrow = getattr(self._decode, "_tail_borrow", None)
+            if tail_borrow is not None:
+                tail_borrow.finish_workspace_restore()
             self._decode.reset_state(state, preserve_graphs=preserve_graphs)
 
     def read_next_token(self, token, state):
@@ -266,6 +317,9 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         with self._host_submission():
+            tail_borrow = getattr(self._decode, "_tail_borrow", None)
+            if tail_borrow is not None:
+                tail_borrow.poll_workspace_restore(stream=self._cuda_stream)
             if not self._decode.prepared:
                 self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
             self._decode.run_into(
@@ -286,6 +340,10 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
             self._decode.ensure_kv_capacity(state, state.length + tokens.numel())
             runtime = self.bucket_runtime("prefill")
+            tail_borrow = getattr(self._decode, "_tail_borrow", None) if self._borrowed_prefill_workspace else None
+            if tail_borrow is not None:
+                ws_slab = tail_borrow.borrow_workspace(self._prefill_workspace_nbytes)
+                runtime._pool_values.update(self._workspace_pool_views("prefill", ws_slab))
             chunks = list(tokens.to(dtype=torch.int64).split(self.max_prefill_tokens))
             context_size = len(state.context)
             contexts = []
@@ -332,3 +390,5 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
             finally:
                 if pool is not None:
                     pool.shutdown(wait=True)
+                if tail_borrow is not None:
+                    tail_borrow.release_workspace_async(wait_stream=self._cuda_stream)

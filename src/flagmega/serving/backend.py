@@ -158,6 +158,8 @@ class ArtifactBackend:
         self._host_staged = False
         self._use_cuda_graph = bool(cuda_graph)
         self.input_ids = None
+        self._alt_token = None
+        self._token_value_on_device = None
         self._history = []
         _bind_pcie_local_cpu_affinity(self.device)
         if cuda_graph and self.device.type != "cuda":
@@ -258,6 +260,8 @@ class ArtifactBackend:
         self.num_layers = metadata.get("num_layers", metadata.get("num_hidden_layers", state_layers))
         self.input_ids = torch.zeros((1,), dtype=torch.int32, device=self.device)
         self.logits, self.token = model.create_outputs()
+        self._alt_token = torch.zeros_like(self.token)
+        self._token_value_on_device = None
         vocab = metadata.get("vocab_size")
         if not isinstance(vocab, int) or tuple(self.logits.shape) != (1, vocab):
             raise ValueError("Artifact must return full vocabulary logits, not layer hidden states")
@@ -266,12 +270,22 @@ class ArtifactBackend:
         self._initialize_sampling()
         started = time.perf_counter()
         model.prepare(self.input_ids, self.state, logits=self.logits, next_token=self.token)
-        # Warm up both parity phases (even & odd history slots) so two-phase CUDA Graphs are captured.
+        # Warm up both parity phases (even & odd history slots) so two-phase CUDA Graphs are captured
+        # for both the fallback input_ids path and the zero-fill ping-pong token path.
         warmup_steps = max(4, warmups) if cuda_graph else warmups
         for _ in range(warmup_steps):
             self.input_ids.zero_()
             model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=cuda_graph)
         model.reset_state(self.state, preserve_graphs=cuda_graph)
+        if cuda_graph and warmup_steps > 0:
+            self.token.zero_()
+            self._alt_token.zero_()
+            for pair in ((self.token, self._alt_token), (self._alt_token, self.token)):
+                out_t, dst_t = pair
+                for _ in range(4):
+                    model.run_into(self.logits, dst_t, out_t, self.state, capture_graph=True)
+                    out_t, dst_t = dst_t, out_t
+                model.reset_state(self.state, preserve_graphs=True)
         prefill_into = getattr(model, "prefill_into", None)
         if warmups > 0 and self.capacity >= 2 and callable(prefill_into):
             prefill_into(self.logits, self.token, (0, 0), self.state)
@@ -365,13 +379,29 @@ class ArtifactBackend:
         if self.length >= self.capacity:
             raise ValueError("Context capacity exhausted; reset the conversation")
         if self._host_staged:
-            self.input_ids.fill_(token)
-            if self._supports_token_value:
-                self.model.run_into(self.logits, self.token, self.input_ids, self.state,
-                                    capture_graph=self._use_cuda_graph, token_value=token)
+            use_ping_pong = (
+                self._alt_token is not None
+                and self._token_value_on_device is not None
+                and self._token_value_on_device == token
+            )
+            self._token_value_on_device = None
+            if use_ping_pong:
+                input_buf, output_buf = self.token, self._alt_token
+                if self._supports_token_value:
+                    self.model.run_into(self.logits, output_buf, input_buf, self.state,
+                                        capture_graph=self._use_cuda_graph, token_value=token)
+                else:
+                    self.model.run_into(self.logits, output_buf, input_buf, self.state,
+                                        capture_graph=self._use_cuda_graph)
+                self.token, self._alt_token = output_buf, input_buf
             else:
-                self.model.run_into(self.logits, self.token, self.input_ids, self.state,
-                                    capture_graph=self._use_cuda_graph)
+                self.input_ids.fill_(token)
+                if self._supports_token_value:
+                    self.model.run_into(self.logits, self.token, self.input_ids, self.state,
+                                        capture_graph=self._use_cuda_graph, token_value=token)
+                else:
+                    self.model.run_into(self.logits, self.token, self.input_ids, self.state,
+                                        capture_graph=self._use_cuda_graph)
             self._history.append(token)
             self.length = self.state.length
             self._has_logits = True
@@ -394,6 +424,7 @@ class ArtifactBackend:
                 return
             prefill_into = getattr(self.model, "prefill_into", None)
             if callable(prefill_into) and len(tokens) >= 2:
+                self._token_value_on_device = None
                 prefill_into(self.logits, self.token, tokens, self.state)
                 self._history.extend(tokens)
                 self.length = self.state.length
@@ -429,7 +460,9 @@ class ArtifactBackend:
         if not self._has_logits:
             raise ValueError("Sampling requires logits from the current prefix")
         if self._host_staged and self.sampling.temperature == 0:
-            return int(self.model.read_next_token(self.token, self.state))
+            value = int(self.model.read_next_token(self.token, self.state))
+            self._token_value_on_device = value
+            return value
         if self.sampling.temperature != 0:
             self.token.copy_(sample_logits(self.logits, self.sampling, generator=self.generator))
         self._cpu_token.copy_(self.token, non_blocking=self.device.type == "cuda")
@@ -466,6 +499,7 @@ class ArtifactBackend:
         if self._host_staged:
             self.model.reset_state(self.state, preserve_graphs=self._use_cuda_graph)
             self._history.clear()
+            self._token_value_on_device = None
             self.length = 0
             self._has_logits = False
             return
