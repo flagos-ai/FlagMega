@@ -262,13 +262,15 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
             self._mark_prepared()
         return self
 
-    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True):
+    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True, token_value=None):
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         with self._host_submission():
             if not self._decode.prepared:
                 self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
-            self._decode.run_into(logits, next_token, input_ids, state, capture_graph=capture_graph)
+            self._decode.run_into(
+                logits, next_token, input_ids, state, capture_graph=capture_graph, token_value=token_value,
+            )
             self.last_bucket_id = "decode"
             self._mark_prepared()
 

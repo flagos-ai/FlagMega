@@ -165,7 +165,7 @@ class ArtifactHostLookupTable:
                 with self._read(shard, 0, shard["nbytes"]) as view:
                     source = np.frombuffer(view, dtype=np.uint8).reshape(end - start, self._row_bytes)
                     if self._q8_0:
-                        self._decode_q8_batch(source, local, destination, selected)
+                        self._decode_q8_batch(shard, source, local, destination, selected)
                     else:
                         destination[selected] = self._decode_batch_shard(
                             shard, source[local], local, end - start, destination.shape[1],
@@ -173,24 +173,24 @@ class ArtifactHostLookupTable:
                     del source
             start = end
 
-    def _decode_q8_batch(self, source, local, destination, selected):
+    def _decode_q8_batch(self, shard, source, local, destination, selected):
         import numpy as np
 
         # Sample across tokens and heads before paying for a sort, since a
         # high-cardinality prompt is cheaper to gather directly.
         sample = local[::17]
         if np.unique(sample).size * 3 >= sample.size * 2:
-            self._decode_q8_chunks(source, local, destination, selected)
+            self._decode_q8_chunks(shard, source, local, destination, selected)
             return
         unique, inverse = np.unique(local, return_inverse=True)
         decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
-        self._decode_q8_chunks(source, unique, decoded, slice(None))
+        self._decode_q8_chunks(shard, source, unique, decoded, slice(None))
         if isinstance(selected, slice):
             np.take(decoded, inverse, axis=0, out=destination, mode="clip")
         else:
             destination[selected] = decoded[inverse]
 
-    def _decode_q8_chunks(self, source, local, destination, selected):
+    def _decode_q8_chunks(self, shard, source, local, destination, selected):
         import numpy as np
 
         torch = _torch()
@@ -198,7 +198,10 @@ class ArtifactHostLookupTable:
         width = destination.shape[1]
 
         def decode_range(start, end):
-            packed = source[local[start:end]]
+            chunk = local[start:end]
+            if len(chunk) > 1:
+                self._prefetch_shard_rows(shard, chunk)
+            packed = source[chunk]
             values = q8_0_float_rows(packed, len(packed))
             if dtype == "bfloat16":
                 rounded = torch.from_numpy(values).to(torch.bfloat16).view(torch.uint16).numpy()
@@ -234,15 +237,58 @@ class ArtifactHostLookupTable:
         local_row = row - (self._shard_ends[index - 1] if index else 0)
         return shard, local_row
 
+    def _prefetch_shard_rows(self, shard, local_rows):
+        if not hasattr(mmap, "MADV_WILLNEED"):
+            return
+        mapped = self._files.get(self._sources[shard["source"]])
+        if mapped is None:
+            return
+        mapping, _ = mapped
+        limit = len(mapping)
+        if not hasattr(mapping, "madvise") or limit < (1 << 20):
+            return
+        page_size = mmap.PAGESIZE
+        base = shard["offset"]
+        row_bytes = self._row_bytes
+        for local in local_rows:
+            offset = base + int(local) * row_bytes
+            page_start = (offset // page_size) * page_size
+            page_end = min(limit, ((offset + row_bytes + page_size - 1) // page_size) * page_size)
+            if page_end > page_start:
+                with suppress(OSError, ValueError):
+                    mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
+
+    def _prefetch_locations(self, locations):
+        if not hasattr(mmap, "MADV_WILLNEED"):
+            return
+        page_size = mmap.PAGESIZE
+        row_bytes = self._row_bytes
+        for shard, local in locations:
+            mapped = self._files.get(self._sources[shard["source"]])
+            if mapped is None:
+                continue
+            mapping, _ = mapped
+            limit = len(mapping)
+            if not hasattr(mapping, "madvise") or limit < (1 << 20):
+                continue
+            offset = shard["offset"] + local * row_bytes
+            page_start = (offset // page_size) * page_size
+            page_end = min(limit, ((offset + row_bytes + page_size - 1) // page_size) * page_size)
+            if page_end > page_start:
+                with suppress(OSError, ValueError):
+                    mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
+
     def _gather_q8_rows(self, rows, out_bytes):
         cached = self._cache
         payloads = [cached.get(row) for row in rows]
         missing = dict.fromkeys(row for row, payload in zip(rows, payloads, strict=False) if payload is None)
         stride = self._out_row_bytes
         if missing:
+            locations = [self._row_location(row) for row in missing]
+            if len(locations) > 1:
+                self._prefetch_locations(locations)
             packed = bytearray(len(missing) * self._row_bytes)
-            for i, row in enumerate(missing):
-                shard, local = self._row_location(row)
+            for i, (shard, local) in enumerate(locations):
                 start = i * self._row_bytes
                 with self._read(shard, local * self._row_bytes, self._row_bytes) as payload:
                     packed[start:start + self._row_bytes] = payload
@@ -637,7 +683,7 @@ class HostStagedDecodeEntry:
         return tuple(_allocate_tensor(torch, logical_type(value), self._device)
                      for value in self._output_types[:2])
 
-    def _validate_step(self, input_ids, state, logits, next_token):
+    def _validate_step(self, input_ids, state, logits, next_token, *, token_value=None):
         if self._io_guard is None or not self._io_guard(input_ids, logits, next_token):
             for (name, tensor, shape, dtype), value in zip(
                 self._io_contracts, (input_ids, logits, next_token), strict=True
@@ -654,7 +700,7 @@ class HostStagedDecodeEntry:
                     )
         if state.length >= self._capacity:
             raise RuntimeContractError("Host-staged decode exceeds artifact cache capacity.")
-        token = self.read_next_token(input_ids, state)
+        token = self.read_next_token(input_ids, state) if token_value is None else token_value
         if (len(state.context) != self._config["ngram_size"] - 1
                 or any(type(value) is not int or not 0 <= value < self._config["vocab_size"]
                        for value in (*state.context, token))):
@@ -983,10 +1029,13 @@ class HostStagedDecodeEntry:
         caller.wait_stream(stream)
         return True
 
-    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True):
-        self._run_into(logits, next_token, input_ids, state, stream=stream, capture_graph=capture_graph)
+    def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True, token_value=None):
+        self._run_into(
+            logits, next_token, input_ids, state,
+            stream=stream, capture_graph=capture_graph, token_value=token_value,
+        )
 
-    def _run_into(self, logits, next_token, input_ids, state, *, stream, capture_graph):
+    def _run_into(self, logits, next_token, input_ids, state, *, stream, capture_graph, token_value=None):
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         self._require_prepared()
@@ -994,7 +1043,7 @@ class HostStagedDecodeEntry:
         if (paged is not None and self._paged_config is not None
                 and state.length + 1 > int(paged.kv_caches.shape[0]) * self._paged_config.block_size):
             self.ensure_kv_capacity(state, state.length + 1)
-        token = self._validate_step(input_ids, state, logits, next_token)
+        token = self._validate_step(input_ids, state, logits, next_token, token_value=token_value)
         state.staged_token = None
         state.staged_token_value = None
         staging = self._stage_rows(token, state)

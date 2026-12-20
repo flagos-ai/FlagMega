@@ -4,6 +4,7 @@
 
 import ctypes
 import hashlib
+import inspect
 import os
 import time
 from contextlib import nullcontext
@@ -248,6 +249,7 @@ class ArtifactBackend:
         model = self.model
         self._host_staged = True
         self._use_cuda_graph = bool(cuda_graph)
+        self._supports_token_value = "token_value" in inspect.signature(model.run_into).parameters
         self._host_decode = model.bucket_runtime("decode") if "buckets" in model.manifest else model
         self.state = model.create_state()
         self.capacity = self._host_decode._capacity
@@ -364,8 +366,12 @@ class ArtifactBackend:
             raise ValueError("Context capacity exhausted; reset the conversation")
         if self._host_staged:
             self.input_ids.fill_(token)
-            self.model.run_into(self.logits, self.token, self.input_ids, self.state,
-                                capture_graph=self._use_cuda_graph)
+            if self._supports_token_value:
+                self.model.run_into(self.logits, self.token, self.input_ids, self.state,
+                                    capture_graph=self._use_cuda_graph, token_value=token)
+            else:
+                self.model.run_into(self.logits, self.token, self.input_ids, self.state,
+                                    capture_graph=self._use_cuda_graph)
             self._history.append(token)
             self.length = self.state.length
             self._has_logits = True

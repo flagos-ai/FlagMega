@@ -206,3 +206,144 @@ def test_artifact_backend_load_forwards_trust_verified(monkeypatch):
         ArtifactBackend.load("art", device="cpu", trust_verified=True)
     assert "trust_verified" not in calls[0]
     assert calls[1]["trust_verified"] is True
+
+
+def test_q8_host_lookup_prefetches_missing_rows_and_preserves_exact_values(tmp_path):
+    import struct
+    import torch
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
+
+    # Create a >1 MiB Q8_0 table file so MADV_WILLNEED prefetch activates.
+    row_bytes = 34 * 2  # 64 elements per row (2 Q8_0 blocks)
+    num_rows = 20000
+    data = bytearray(num_rows * row_bytes)
+    scale_f16 = struct.pack("<e", 0.25)
+    for row in range(num_rows):
+        base = row * row_bytes
+        for blk in range(2):
+            off = base + blk * 34
+            data[off:off + 2] = scale_f16
+            val = ((row + blk) % 120) - 60
+            data[off + 2:off + 34] = bytes([val & 0xFF]) * 32
+    table_file = tmp_path / "ple.bin"
+    table_file.write_bytes(data)
+
+    descriptor = {
+        "encoding": "q8_0",
+        "block_size": 32,
+        "row_bytes": row_bytes,
+        "host_dtype": "bfloat16",
+        "host_shape": [1, 4 * 64],
+        "multipliers": [3, 5, 7],
+        "sizes": [5000, 5000, 5000, 5000],
+        "offsets": [0, 5000, 10000, 15000],
+        "shards": [{"source": 0, "offset": 0, "nbytes": len(data), "row_end": num_rows}],
+    }
+    table = ArtifactHostLookupTable((table_file,), descriptor, eos=0, heads_per_ngram=2)
+    try:
+        prefetched_decode = []
+        orig_prefetch_locs = table._prefetch_locations
+
+        def spy_locs(locations):
+            prefetched_decode.append(len(locations))
+            return orig_prefetch_locs(locations)
+
+        table._prefetch_locations = spy_locs
+        out_fast = table.gather(42, [11, 19]).clone()
+        assert prefetched_decode == [4]
+
+        # Compare against a reference table with prefetch disabled.
+        ref = ArtifactHostLookupTable((table_file,), descriptor, eos=0, heads_per_ngram=2)
+        try:
+            ref._prefetch_locations = lambda locs: None
+            ref._prefetch_shard_rows = lambda shard, rows: None
+            out_ref = ref.gather(42, [11, 19]).clone()
+            assert torch.equal(out_fast, out_ref)
+
+            # Also verify batch gather_batch_into with shard prefetch matches reference bit-exact.
+            prefetched_batch = []
+            orig_prefetch_shard = table._prefetch_shard_rows
+
+            def spy_shard(shard, local_rows):
+                prefetched_batch.append(len(local_rows))
+                return orig_prefetch_shard(shard, local_rows)
+
+            table._prefetch_shard_rows = spy_shard
+            tokens = torch.tensor([42, 43, 44, 45], dtype=torch.int64)
+            batch_fast = torch.empty((4, 4 * 64), dtype=torch.bfloat16)
+            batch_ref = torch.empty_like(batch_fast)
+            table.gather_batch_into(tokens, [11, 19], batch_fast)
+            ref.gather_batch_into(tokens, [11, 19], batch_ref)
+            assert prefetched_batch and sum(prefetched_batch) >= 16
+            assert torch.equal(batch_fast, batch_ref)
+        finally:
+            ref.close()
+    finally:
+        table.close()
+
+
+def test_host_staged_validate_step_skips_device_readback_when_token_value_supplied():
+    import torch
+    from flagmega.errors import RuntimeContractError
+    from flagmega.runtime.memory.host_staging import HostStagedDecodeEntry
+
+    class DummyEntry:
+        _io_guard = staticmethod(lambda *args: True)
+        _capacity = 16
+        _config = {"ngram_size": 3, "vocab_size": 100}
+
+        def read_next_token(self, token, state):
+            raise AssertionError("read_next_token must not be called when token_value is supplied")
+
+    dummy = DummyEntry()
+    state = SimpleNamespace(length=1, context=[0, 5])
+    ids = torch.tensor([7], dtype=torch.int32)
+    got = HostStagedDecodeEntry._validate_step(dummy, ids, state, ids, ids, token_value=7)
+    assert got == 7
+    with pytest.raises(RuntimeContractError):
+        HostStagedDecodeEntry._validate_step(dummy, ids, state, ids, ids, token_value=100)
+    with pytest.raises(RuntimeContractError):
+        HostStagedDecodeEntry._validate_step(dummy, ids, state, ids, ids, token_value=True)
+
+
+def test_artifact_backend_append_forwards_token_value_when_supported():
+    import torch
+
+    seen = []
+
+    class DummyHostModel:
+        device = "cpu"
+        result_kind = "host_staged_logits_token_state"
+        manifest = {}
+        ir_module = SimpleNamespace(metadata={"vocab_size": 8, "num_layers": 1})
+        _capacity = 16
+
+        def create_state(self):
+            return SimpleNamespace(
+                paged=SimpleNamespace(config=SimpleNamespace(num_layers=1)),
+                gdn=SimpleNamespace(convolution=torch.zeros((0,))),
+                length=0,
+            )
+
+        def create_outputs(self):
+            return torch.zeros((1, 8)), torch.zeros((1,), dtype=torch.int32)
+
+        def prepare(self, *args, **kwargs):
+            return self
+
+        def run_into(self, logits, next_token, input_ids, state, *, capture_graph=True, token_value=None):
+            seen.append(token_value)
+            state.length += 1
+
+        def reset_state(self, state, *, preserve_graphs=False):
+            state.length = 0
+
+        def close(self):
+            pass
+
+    backend = ArtifactBackend(DummyHostModel(), cuda_graph=False, warmups=0)
+    try:
+        backend.append(5)
+        assert seen == [5]
+    finally:
+        backend.close()
