@@ -49,9 +49,10 @@ class BaseCallGraphRuntime(RuntimeModule):
     _counter_slots = 0
     _counter_argument_names = ()
     _counter_values = None
+    _trust_verified = False
 
     def __init__(self, artifact: Path, manifest: dict[str, object], ir_module, *,
-                 hal: DeviceHal | None = None, package_descriptor=None) -> None:
+                 hal: DeviceHal | None = None, package_descriptor=None, trust_verified: bool = False) -> None:
         super().__init__()
         self.artifact = artifact
         self.manifest = manifest
@@ -59,6 +60,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         self.codegen = manifest["codegen"]
         self.hal = hal or builtin_device_hal(str(manifest.get("target") or ""))
         self.package_descriptor = package_descriptor
+        self._trust_verified = bool(trust_verified)
         self._diagnostic_resources = None
         binding = self.codegen.get("runtime_binding")
         if not isinstance(binding, Mapping):
@@ -76,11 +78,15 @@ class BaseCallGraphRuntime(RuntimeModule):
             from flagmega.abi.package.runtime_binding import describe_function_runtime_binding
             from flagmega.abi.programs.contracts import KERNEL_PROGRAM_STRUCTURED_SCHEMA
 
-            expected = describe_function_runtime_binding(ir_module)
             bank_schemas = {"flagmega.kernel-programs/v4-functions", "flagmega.kernel-programs/v7-mesh-dag"}
             if self._expert_bank.nvfp4 is not None:
                 bank_schemas = {KERNEL_PROGRAM_STRUCTURED_SCHEMA}
-            if (plain_package_value(expected) != plain_package_value(binding)
+            binding_mismatch = (
+                False
+                if self._trust_verified
+                else plain_package_value(describe_function_runtime_binding(ir_module)) != plain_package_value(binding)
+            )
+            if (binding_mismatch
                     or self.codegen.get("kernel_program_schema") not in bank_schemas
                     or self.codegen.get("distributed_device_dptr")
                     or self.codegen.get("device_window_storage") is not None):
@@ -461,6 +467,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 victim_layers=self.ir_module.metadata.get("nvfp4_cache_victims"),
                 kv_reserve_bytes=kv_reserve_bytes,
                 profile_path=os.environ.get("FLAGMEGA_EXPERT_PROFILE"),
+                verify_images=not self._trust_verified,
             )
             if shared_expert_bank is not None:
                 shared_expert_bank.update(values)
@@ -1025,11 +1032,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         assets = self.artifact / "assets"
         published = read_rdata_index(assets)
         chip = _runtime_chip_index(int(published.get("chip_count", 1)))
-        # An index predating per-segment digests can only be verified whole, so
-        # the scope follows what the image actually publishes.
-        scope = chip if (isinstance(published.get("segment_sha256"), list)
-                         or published.get("digest_kind") == "sha256-source-layout/v1") else None
-        index = verify_rdata(assets, module=self.ir_module, segment=scope, reuse_source_proofs=True)
+        if self._trust_verified:
+            index = verify_rdata(assets, module=None, verify_image_bytes=False)
+        else:
+            # An index predating per-segment digests can only be verified whole, so
+            # the scope follows what the image actually publishes.
+            scope = chip if (isinstance(published.get("segment_sha256"), list)
+                             or published.get("digest_kind") == "sha256-source-layout/v1") else None
+            index = verify_rdata(assets, module=self.ir_module, segment=scope, reuse_source_proofs=True)
         if shared_rdata is not None:
             return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
                                                device=device, expected_nbytes=expected_nbytes)

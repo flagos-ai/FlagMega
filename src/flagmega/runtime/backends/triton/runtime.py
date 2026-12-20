@@ -57,8 +57,12 @@ def _triton_readonly_device_pool(pool, codegen, module):
 class TritonCallGraphRuntime(BaseCallGraphRuntime):
     """Prepare JIT entries and submit their verified serial or DAG schedule."""
 
-    def __init__(self, artifact, manifest, ir_module, kernel, *, hal=None, package_descriptor=None):
-        super().__init__(artifact, manifest, ir_module, hal=hal, package_descriptor=package_descriptor)
+    def __init__(self, artifact, manifest, ir_module, kernel, *, hal=None, package_descriptor=None,
+                 trust_verified=False):
+        super().__init__(
+            artifact, manifest, ir_module, hal=hal, package_descriptor=package_descriptor,
+            trust_verified=trust_verified,
+        )
         # `kernel` is either a single JITFunction (the only shape every
         # existing caller/artifact uses today) or a tuple of JITFunctions:
         # a sequence launched in order on one stream, replacing in-kernel
@@ -105,7 +109,10 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         list entry instead.
         """
         if "kernel_program_schema" in self.codegen:
-            return verified_kernel_programs(self.codegen, self.kernels, self.ir_module, package=self.package_descriptor)
+            return verified_kernel_programs(
+                self.codegen, self.kernels, self.ir_module,
+                package=self.package_descriptor, trust_verified=self._trust_verified,
+            )
         raw_kernels = self.codegen.get("kernels")
         if raw_kernels is None:
             if len(self.kernels) != 1:
@@ -464,10 +471,14 @@ class TritonCallGraphRuntime(BaseCallGraphRuntime):
         return _triton_readonly_device_pool(pool, self.codegen, self.ir_module)
 
 
-def create_triton_tir_runtime(artifact, manifest, ir_module, kernel, *, hal=None, package_descriptor=None):
+def create_triton_tir_runtime(artifact, manifest, ir_module, kernel, *, hal=None, package_descriptor=None,
+                              trust_verified=False):
     from flagmega.runtime.entries.entry_adapters import tir_runtime_type
 
     adapter = tir_runtime_type(ir_module)
-    if hal is None and package_descriptor is None:
+    if hal is None and package_descriptor is None and not trust_verified:
         return adapter(artifact, manifest, ir_module, kernel)
-    return adapter(artifact, manifest, ir_module, kernel, hal=hal, package_descriptor=package_descriptor)
+    options = {"hal": hal, "package_descriptor": package_descriptor}
+    if trust_verified:
+        options["trust_verified"] = True
+    return adapter(artifact, manifest, ir_module, kernel, **options)

@@ -41,10 +41,14 @@ def _cpp_program_stream(torch, device, stream):
 class CppCallGraphRuntime(BaseCallGraphRuntime):
     """Bind, admit and launch a generated native shared library."""
 
-    def __init__(self, artifact, manifest, ir_module, kernel=None, *, hal=None, package_descriptor=None):
+    def __init__(self, artifact, manifest, ir_module, kernel=None, *, hal=None, package_descriptor=None,
+                 trust_verified=False):
         if kernel is not None:
             raise ArtifactError("A C++ package has no JIT kernel object; the loader must pass None.")
-        super().__init__(artifact, manifest, ir_module, hal=hal, package_descriptor=package_descriptor)
+        super().__init__(
+            artifact, manifest, ir_module, hal=hal, package_descriptor=package_descriptor,
+            trust_verified=trust_verified,
+        )
 
 
     def _has_readonly_device_layout(self) -> bool:
@@ -596,7 +600,8 @@ def _device_pointer(value: object) -> int:
 
 
 
-def create_cpp_tir_runtime(artifact, manifest, ir_module, kernel=None, *, hal=None, package_descriptor=None):
+def create_cpp_tir_runtime(artifact, manifest, ir_module, kernel=None, *, hal=None, package_descriptor=None,
+                           trust_verified=False):
     from flagmega.runtime.entries.entry_selection import entry_interface
 
     interface = entry_interface(ir_module)
@@ -605,7 +610,10 @@ def create_cpp_tir_runtime(artifact, manifest, ir_module, kernel=None, *, hal=No
         name = interface.__name__.removesuffix("Entry")
         adapter = type(f"GeneratedCppTir{name}Module", (interface, CppCallGraphRuntime), {})
         _CPP_ADAPTERS[interface] = adapter
-    return adapter(artifact, manifest, ir_module, kernel, hal=hal, package_descriptor=package_descriptor)
+    options = {"hal": hal, "package_descriptor": package_descriptor}
+    if trust_verified:
+        options["trust_verified"] = True
+    return adapter(artifact, manifest, ir_module, kernel, **options)
 
 
 _CPP_ADAPTERS: dict[type, type] = {}

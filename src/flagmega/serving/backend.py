@@ -294,7 +294,7 @@ class ArtifactBackend:
         return {} if self._ragged is None else self._ragged.buckets_used
 
     @classmethod
-    def load(cls, artifact, *, device="cuda:0", frozen_native=None, **kwargs):
+    def load(cls, artifact, *, device="cuda:0", frozen_native=None, trust_verified=False, **kwargs):
         from flagmega.runtime import load
 
         if torch is not None:
@@ -305,8 +305,12 @@ class ArtifactBackend:
             else:
                 _bind_pcie_local_cpu_affinity(affinity_device)
         started = time.perf_counter()
-        model = (load(artifact, device=device) if frozen_native is None
-                 else load(artifact, device=device, frozen_native=frozen_native))
+        load_kwargs = {"device": device}
+        if frozen_native is not None:
+            load_kwargs["frozen_native"] = frozen_native
+        if trust_verified:
+            load_kwargs["trust_verified"] = True
+        model = load(artifact, **load_kwargs)
         elapsed = (time.perf_counter() - started) * 1000
         try:
             result = cls(model, **kwargs)

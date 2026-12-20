@@ -411,7 +411,13 @@ class HostStagedDecodeEntry:
         descriptor = self.manifest.get("host_staging")
         if descriptor is None:
             raise ArtifactError("Host-staged decode requires a host staging descriptor.")
-        verify_host_staging_payload(self.artifact, descriptor["sources"])
+        if getattr(self, "_trust_verified", False):
+            for source in descriptor["sources"]:
+                path = resolve_artifact_path(self.artifact, source["path"])
+                if not path.is_file() or path.stat().st_size != source["nbytes"]:
+                    raise ArtifactError(f"Host staging source size mismatch: {source['path']}.")
+        else:
+            verify_host_staging_payload(self.artifact, descriptor["sources"])
         sources = tuple(resolve_artifact_path(self.artifact, source["path"]) for source in descriptor["sources"])
         verify_host_staging_abi(self.ir_module, descriptor)
         tables = tuple(ArtifactHostLookupTable(

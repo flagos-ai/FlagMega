@@ -155,10 +155,12 @@ def _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
     return records
 
 
-def verify_executable(artifact, manifest, module, backend_name, sections, backend=None):
+def verify_executable(artifact, manifest, module, backend_name, sections, backend=None, *, trust_verified=False):
     records = _verify_codegen_artifact(artifact, manifest, module, backend_name, sections)
-    package = _verify_executable_abi(artifact, manifest, module, backend_name, sections, records)
-    if backend is not None:
+    package = _verify_executable_abi(
+        artifact, manifest, module, backend_name, sections, records, trust_verified=trust_verified,
+    )
+    if backend is not None and not trust_verified:
         backend.verify_manifest_codegen(artifact, manifest, sections)
         verify_module = getattr(backend, "verify_artifact_module", None)
         if verify_module is not None:
@@ -166,20 +168,31 @@ def verify_executable(artifact, manifest, module, backend_name, sections, backen
     return package
 
 
-def _verify_executable_abi(artifact, manifest, module, backend_name, sections, records):
+def _verify_executable_abi(artifact, manifest, module, backend_name, sections, records, *, trust_verified=False):
     section = sections.get(PACKAGE_ABI_SECTION)
     codegen = manifest["codegen"]
     builtin = backend_name in _BUILTIN_SOURCE_KINDS
     if builtin and (manifest.get("package_abi") != PACKAGE_ABI_SECTION or section is None):
         raise ArtifactError("Executable artifact is missing required abi.package section.")
     if section is None:
-        _verify_launch_section(artifact, manifest, module, sections, records, required=False)
+        if not trust_verified:
+            _verify_launch_section(artifact, manifest, module, sections, records, required=False)
         return None
     try:
         if section.kind != "abi.package/v1":
             raise ArtifactError("Invalid execution package ABI section kind.")
-        data = strict_json_loads(resolve_artifact_path(artifact, section.path).read_bytes())
-        data = ExecutionPackageDescriptor.from_data(data).to_data()
+        raw_data = strict_json_loads(resolve_artifact_path(artifact, section.path).read_bytes())
+        parsed_abi = ExecutionPackageDescriptor.from_data(raw_data)
+        if trust_verified:
+            if not builtin:
+                return None
+            launch_section = sections.get(SECTION_NAME)
+            if launch_section is None or DIGEST_FIELD not in codegen:
+                raise ArtifactError("Executable artifact is missing required abi.programs launch attestation.")
+            if launch_section.kind != SECTION_KIND:
+                raise ArtifactError("Program options/resources differ from the rebuilt typed package ABI.")
+            return VerifiedExecutionPackage(parsed_abi, codegen[DIGEST_FIELD])
+        data = parsed_abi.to_data()
         abi = describe_execution_package(
             module, pool_function_arguments=(backend_name != "cpp"
                 and module.metadata.get("codegen_template_target", {}).get("platform") != "ascend"),
@@ -222,12 +235,18 @@ def _read_artifact(
     verify_rdata_payload: bool = True,
     backend: CodegenBackend | None = None,
     expert_bank_pins: Mapping[str, object] | None = None,
+    trust_verified: bool = False,
 ):
     """Load and verify an artifact's manifest, sections and IR.
 
     ``verify_rdata_payload=False`` defers rdata, expert image, and host staging
     payload digests to the runtime. Expert tables and every metadata and
     contract check still run. Leave it enabled for artifact audits.
+
+    ``trust_verified=True`` is an explicit opt-in for an already-verified local
+    artifact: manifest schemas, section paths, file existence, and exact byte
+    sizes are still checked, while redundant full-file SHA-256 hashing, compact
+    script regeneration, and Triton source re-rendering are skipped.
     """
 
     artifact = Path(path).resolve()
@@ -235,7 +254,10 @@ def _read_artifact(
     if manifest.get("schema") == ARTIFACT_SCHEMA_V3:
         if expert_bank_pins is not None:
             raise ArtifactError("Multi-bucket artifacts do not accept expert bank pins.")
-        package = _read_multi_bucket(artifact, manifest, verify_rdata_payload=verify_rdata_payload, backend=backend)
+        package = _read_multi_bucket(
+            artifact, manifest, verify_rdata_payload=verify_rdata_payload,
+            backend=backend, trust_verified=trust_verified,
+        )
         anchor = next(bucket for bucket in package.buckets if bucket.spec.id == manifest["anchor_bucket_id"])
         return manifest, anchor.module, package
     version = manifest.get("flagmega_artifact_version")
@@ -251,18 +273,29 @@ def _read_artifact(
     )
     bank_section_names = {section.name for section in sections if section.name.startswith("expert_bank.")}
     host_section_names = {section.name for section in sections if section.kind == HOST_STAGING_SOURCE_KIND}
-    verify_sections(artifact, sections, defer_hashes=deferred_hashes | bank_section_names | host_section_names)
+    verify_sections(
+        artifact, sections,
+        defer_hashes=(
+            frozenset(section.name for section in sections)
+            if trust_verified
+            else deferred_hashes | bank_section_names | host_section_names
+        ),
+    )
     by_name = section_map(sections)
     host_staging = manifest.get("host_staging")
     if "host_staging" in manifest and (host_staging is None or manifest.get("status") != "executable"):
         raise ArtifactError("Host staging requires a descriptor on an executable artifact.")
-    verify_host_staging(artifact, host_staging, by_name, verify_payload=verify_rdata_payload)
+    verify_host_staging(
+        artifact, host_staging, by_name, verify_payload=verify_rdata_payload and not trust_verified,
+    )
     status, codegen_backend = _verify_artifact_section_contract(rdata_descriptor, manifest, backend, by_name)
-    module = _load_ir(resolve_artifact_path(artifact, by_name["ir.python"].path))
-    _verify_manifest_module_contract(manifest, module)
+    module = _load_ir(resolve_artifact_path(artifact, by_name["ir.python"].path), verify=not trust_verified)
+    _verify_manifest_module_contract(manifest, module, trust_verified=trust_verified)
     package = None
     if status == "executable":
-        package = verify_executable(artifact, manifest, module, codegen_backend, by_name, backend)
+        package = verify_executable(
+            artifact, manifest, module, codegen_backend, by_name, backend, trust_verified=trust_verified,
+        )
     elif manifest.get("codegen") is not None or {"abi.package", SECTION_NAME} & by_name.keys():
         raise ArtifactError("compiler_ir artifact cannot contain executable codegen or ABI sections.")
     if (status == "executable" and host_staging is None
@@ -276,15 +309,19 @@ def _read_artifact(
         if module.stage != "bufferized_tir" or not _supports_expert_bank(codegen_backend, manifest["target"], backend):
             raise ArtifactError("Expert bank execution requires bufferized SM120 Triton.")
         bank = verify_buffer_plan(module).expert_bank
-        verify_expert_bank_assets(artifact, bank_descriptor, bank, by_name, verify_images=verify_rdata_payload,
-                                  pins=expert_bank_pins)
+        verify_expert_bank_assets(
+            artifact, bank_descriptor, bank, by_name,
+            verify_images=verify_rdata_payload and not trust_verified, pins=expert_bank_pins,
+        )
     elif bank_descriptor is not None or bank_section_names or expert_bank_pins is not None:
         raise ArtifactError("Artifact has expert bank assets without an executable expert bank binding.")
     final_text = resolve_artifact_path(artifact, by_name["ir.text"].path)
-    if final_text.read_text(encoding="utf-8") != text_source(module):
+    if not trust_verified and final_text.read_text(encoding="utf-8") != text_source(module):
         raise ArtifactError("FlagMega artifact compact IL/script dump is stale.")
     rdata = rdata_descriptor
-    _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload)
+    _verify_readonly_artifact_sections(
+        rdata, by_name, artifact, module, verify_rdata_payload and not trust_verified,
+    )
     return manifest, module, package
 
 
@@ -313,14 +350,16 @@ def verify_multi_bucket_artifact(path, *, backend=None):
     return _read_multi_bucket(artifact, manifest, verify_rdata_payload=True, backend=backend)
 
 
-def _read_multi_bucket(artifact, manifest, *, verify_rdata_payload, backend):
+def _read_multi_bucket(artifact, manifest, *, verify_rdata_payload, backend, trust_verified=False):
     try:
-        return _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend)
+        return _verify_multi_bucket(
+            artifact, manifest, verify_rdata_payload, backend, trust_verified=trust_verified,
+        )
     except (OSError, KeyError, TypeError, ValueError, CodegenError, IRSchemaError, IRVerificationError) as error:
         raise ArtifactError(f"Invalid multi-bucket artifact: {error}") from error
 
 
-def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
+def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, trust_verified=False):
     if (manifest.get("schema") != ARTIFACT_SCHEMA_V3
             or manifest.get("flagmega_artifact_version") != ARTIFACT_VERSION_V3
             or manifest.get("status") != "executable"):
@@ -337,7 +376,14 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
                          if section.name == "rdata.image" or section.kind == "rdata.source/v1")
     bank_sections = {section.name for section in sections if section.name.startswith("expert_bank.")}
     host_sections = {section.name for section in sections if section.kind == HOST_STAGING_SOURCE_KIND}
-    verify_sections(artifact, sections, defer_hashes=deferred | bank_sections | host_sections)
+    verify_sections(
+        artifact, sections,
+        defer_hashes=(
+            frozenset(section.name for section in sections)
+            if trust_verified
+            else deferred | bank_sections | host_sections
+        ),
+    )
     by_name = section_map(sections)
     require_sections(by_name, {MULTI_BUCKET_ABI_SECTION: MULTI_BUCKET_ABI_SCHEMA})
     abi_section = by_name[MULTI_BUCKET_ABI_SECTION]
@@ -350,8 +396,13 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
     ids = [item["id"] for item in descriptors]
     if ids != [identity for identity in specs if identity in ids]:
         raise ArtifactError("Multi-bucket descriptors must be unique and in declaration order.")
-    buckets = tuple(_verify_bucket(artifact, manifest, declaration, specs[item["id"]], item, abi, backend)
-                    for item in descriptors)
+    buckets = tuple(
+        _verify_bucket(
+            artifact, manifest, declaration, specs[item["id"]], item, abi, backend,
+            trust_verified=trust_verified,
+        )
+        for item in descriptors
+    )
     anchor = next((bucket for bucket in buckets if bucket.spec.id == manifest["anchor_bucket_id"]), None)
     if anchor is None:
         raise ArtifactError("Multi-bucket artifact does not identify a compiled anchor bucket.")
@@ -367,7 +418,9 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
                                    "rdata.image": _image_kind(shared.get("digest_kind"))})
         if shared.get("index") != "assets/rdata.index.json" or shared["image"] != "assets/rdata.bin":
             raise ArtifactError("Multi-bucket artifact requires one top-level rdata index and image.")
-        index = _verify_readonly_artifact_sections(shared, by_name, artifact, anchor.module, verify_rdata_payload)
+        index = _verify_readonly_artifact_sections(
+            shared, by_name, artifact, anchor.module, verify_rdata_payload and not trust_verified,
+        )
         if index["image"] != "rdata.bin":
             raise ArtifactError("Shared readonly index must identify the top-level rdata image.")
         compact = any(owner.storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP
@@ -377,7 +430,10 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend):
     elif pinned.segment_nbytes or deferred or "rdata.index" in by_name:
         raise ArtifactError("Multi-bucket artifact is missing its shared readonly image.")
 
-    _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_sections, verify_rdata_payload, backend)
+    _verify_shared_staging(
+        artifact, manifest, anchor, buckets, by_name, bank_sections,
+        verify_rdata_payload and not trust_verified, backend,
+    )
 
     max_workspace = max(item["workspace_nbytes"] for item in descriptors)
     if manifest["max_workspace_nbytes"] != max_workspace or abi != {
@@ -412,7 +468,7 @@ def _verify_shared_staging(artifact, manifest, anchor, buckets, by_name, bank_se
         raise ArtifactError("Shared expert bank has no bucket binding.")
 
 
-def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend):
+def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend, *, trust_verified=False):
     prefix = bucket_path(spec.id) + "/"
     sections = parse_sections(descriptor["sections"], allow_shared_programs=True)
     for section in sections:
@@ -425,20 +481,23 @@ def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend
                 raise ArtifactError(f"Bucket {spec.id!r} has an invalid content-addressed program path.")
         elif not section.path.startswith(prefix):
             raise ArtifactError(f"Bucket {spec.id!r} section is outside its package directory.")
-    verify_sections(artifact, sections)
+    verify_sections(
+        artifact, sections,
+        defer_hashes=frozenset(section.name for section in sections) if trust_verified else frozenset(),
+    )
     by_name = section_map(sections)
     manifest = {**descriptor, "final_ir": descriptor["ir_path"], "target": parent["target"],
                 "status": "executable", "codegen_backend": parent["codegen_backend"]}
     _, backend_name = _verify_artifact_section_contract(None, manifest, backend, by_name)
     if backend_name not in _BUILTIN_SOURCE_KINDS:
         raise ArtifactError("Multi-bucket artifact requires a Triton or C++ call graph.")
-    module = _load_ir(resolve_artifact_path(artifact, descriptor["ir_path"]))
-    _verify_manifest_module_contract(manifest, module)
+    module = _load_ir(resolve_artifact_path(artifact, descriptor["ir_path"]), verify=not trust_verified)
+    _verify_manifest_module_contract(manifest, module, trust_verified=trust_verified)
     if module.metadata.get("target") != parent["target"]:
         raise ArtifactError(f"Bucket {spec.id!r} was compiled for a different target.")
     final_text = resolve_artifact_path(artifact, descriptor["final_text"])
     if (module.stage != "bufferized_tir" or module.entry != parent["default_entry"]
-            or final_text.read_text(encoding="utf-8") != text_source(module)):
+            or (not trust_verified and final_text.read_text(encoding="utf-8") != text_source(module))):
         raise ArtifactError(f"Bucket {spec.id!r} has a stale IR companion or invalid stage or entry.")
     if declaration["enable"]:
         actual = shape_bucket_declaration(module)
@@ -446,11 +505,14 @@ def _verify_bucket(artifact, parent, declaration, spec, descriptor, abi, backend
                 != {k: v for k, v in declaration.items() if k != "bucket"}
                 or module.metadata.get(BINDING_KEY, {}).get("schema") != REFINEMENT_SCHEMA):
             raise ArtifactError(f"Bucket {spec.id!r} final IR does not refine the shared shape declaration.")
-    package = verify_executable(artifact, manifest, module, backend_name, by_name, backend)
-    facts = bucket_abi_facts(spec, module, manifest["codegen"])
-    if any(descriptor.get(key) != value for key, value in facts.items()):
-        raise ArtifactError(f"Bucket {spec.id!r} descriptor disagrees with its ranges, launch ABI or workspace.")
-    verify_external_shape_contract(abi["arguments"], spec, module, manifest["codegen"])
+    package = verify_executable(
+        artifact, manifest, module, backend_name, by_name, backend, trust_verified=trust_verified,
+    )
+    if not trust_verified:
+        facts = bucket_abi_facts(spec, module, manifest["codegen"])
+        if any(descriptor.get(key) != value for key, value in facts.items()):
+            raise ArtifactError(f"Bucket {spec.id!r} descriptor disagrees with its ranges, launch ABI or workspace.")
+        verify_external_shape_contract(abi["arguments"], spec, module, manifest["codegen"])
     return VerifiedBucket(spec, manifest, module, package)
 
 
@@ -535,17 +597,19 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
     return None
 
 
-def _load_ir(path: Path) -> IRModule:
+def _load_ir(path: Path, *, verify: bool = True) -> IRModule:
     try:
-        return load_module(path)
+        return load_module(path, verify=verify)
     except ArtifactError:
         raise
     except Exception as error:
         raise ArtifactError(f"Cannot load artifact IR {path}: {error}.") from error
 
 
-def _verify_manifest_module_contract(manifest: Mapping[str, object], module: IRModule) -> None:
-    if module.semantic_hash != manifest.get("semantic_hash"):
+def _verify_manifest_module_contract(
+    manifest: Mapping[str, object], module: IRModule, *, trust_verified: bool = False,
+) -> None:
+    if not trust_verified and module.semantic_hash != manifest.get("semantic_hash"):
         raise ArtifactError("FlagMega artifact semantic hash does not match final IR.")
     for field, actual in (
         ("entry", module.entry),
@@ -557,5 +621,5 @@ def _verify_manifest_module_contract(manifest: Mapping[str, object], module: IRM
     target = manifest.get("target")
     if not isinstance(target, str) or not target:
         raise ArtifactError("Artifact target must be a non-empty string.")
-    if manifest.get("abi") != module_abi(module):
+    if not trust_verified and manifest.get("abi") != module_abi(module):
         raise ArtifactError("Artifact runtime ABI does not match final IR functions and types.")
