@@ -440,8 +440,8 @@ def _step_with_compiled_kernels(runner: Any) -> dict[str, Any]:
     kernels: dict[str, Any] = {}
     original = PreparedKernel.launch
 
-    def launch(kernel: Any, *arguments: Any, stream: Any = None) -> None:
-        original(kernel, *arguments, stream=stream)
+    def launch(kernel: Any, *arguments: Any, stream: Any = None, **options: Any) -> None:
+        original(kernel, *arguments, stream=stream, **options)
         compiled = kernel.compiled_kernel
         kernels.setdefault(compiled.name, compiled)
 
