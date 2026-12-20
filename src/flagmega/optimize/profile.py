@@ -15,6 +15,7 @@ CUDA, and ``flagmega opt profile capture`` supplies the torch backend.
 from __future__ import annotations
 
 import base64
+import gc
 import hashlib
 import importlib
 import json
@@ -1214,6 +1215,14 @@ class _ArtifactRunner:
         close = getattr(self.runtime, "close", None)
         if close is not None:
             close(synchronize=False)
+        self.state = None
+        self.outputs = None
+        self.arguments = None
+        self.runtime = None
+        gc.collect()
+        namespace = device_namespace(self.torch, self.device)
+        if namespace is not None and hasattr(namespace, "empty_cache"):
+            namespace.empty_cache()
 
     def _stateless_arguments(self) -> tuple[Any, ...]:
         """Bind the loaded files to the runtime's published input slots.
