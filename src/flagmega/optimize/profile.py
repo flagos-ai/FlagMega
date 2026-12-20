@@ -25,10 +25,9 @@ import re
 import sys
 import time
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager, nullcontext, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
-from shutil import rmtree
 from statistics import median
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -589,23 +588,70 @@ def capture(
 
     device = capture_device(device)
     backend = backend or _TorchBackend(device)
-    dump_directory: Path | None = None
-    previous_env: dict[str, str | None] = {}
-    if dump_ttgir:
-        dump_directory = output_directory / "ttgir" / "raw"
-        rmtree(dump_directory, ignore_errors=True)
-        dump_directory.mkdir(parents=True, exist_ok=True)
-        for key, value in {
-            "TRITON_KERNEL_DUMP": "1",
-            "TRITON_DUMP_DIR": str(dump_directory),
-        }.items():
-            previous_env[key] = os.environ.get(key)
-            os.environ[key] = value
+    with ExitStack() as cleanup_stack:
+        dump_directory: Path | None = None
+        previous_env: dict[str, str | None] = {}
+        if dump_ttgir:
+            dump_directory = Path(cleanup_stack.enter_context(TemporaryDirectory(prefix="flagmega-ttgir-raw-")))
+            for key, value in {
+                "TRITON_KERNEL_DUMP": "1",
+                "TRITON_DUMP_DIR": str(dump_directory),
+            }.items():
+                previous_env[key] = os.environ.get(key)
+                os.environ[key] = value
+        return _capture_with_dump_dir(
+            artifact_directory=artifact_directory,
+            manifest=manifest,
+            digest=digest,
+            input_paths=input_paths,
+            output_directory=output_directory,
+            job_directory=job_directory,
+            job_id=job_id,
+            device=device,
+            steps=steps,
+            warmup=warmup,
+            top=top,
+            threshold=threshold,
+            trace=trace,
+            dump_ttgir=dump_ttgir,
+            graph=graph,
+            command=command,
+            backend=backend,
+            now=now,
+            dump_directory=dump_directory,
+            previous_env=previous_env,
+        )
+
+
+def _capture_with_dump_dir(
+    *,
+    artifact_directory: Path,
+    manifest: Path,
+    digest: str,
+    input_paths: list[Path],
+    output_directory: Path,
+    job_directory: Path,
+    job_id: str,
+    device: str,
+    steps: int,
+    warmup: int,
+    top: int,
+    threshold: float,
+    trace: bool,
+    dump_ttgir: bool,
+    graph: bool,
+    command: Sequence[str] | None,
+    backend: Any,
+    now: str | None,
+    dump_directory: Path | None,
+    previous_env: dict[str, str | None],
+) -> dict[str, Any]:
     runner_args = (artifact_directory, tuple(str(path) for path in input_paths), device)
     runner: Any = None
     compiled_kernels: dict[str, Any] = {}
     recorder: Any = None
     graph_trace: Any = None
+    rows: list[Any] = []
     try:
         runner = backend.runner(*runner_args)
         runner.reset()
