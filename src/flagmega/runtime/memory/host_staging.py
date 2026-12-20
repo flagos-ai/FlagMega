@@ -397,7 +397,7 @@ class HostStagedDecodeEntry:
             raise RuntimeContractError(f"Host-staged decode has an invalid cache ABI: {error}") from error
 
     def load(self, device="cuda:0", *, shared_rdata=None):
-        return self._load_host_tables(lambda: super(HostStagedDecodeEntry, self).load(
+        return HostStagedDecodeEntry._load_host_tables(self, lambda: super(HostStagedDecodeEntry, self).load(
             device, shared_rdata=shared_rdata,
         ))
 
@@ -984,7 +984,9 @@ class HostStagedDecodeEntry:
         if stream is not None:
             raise RuntimeContractError("Host staging uses the current PyTorch device stream.")
         self._require_prepared()
-        if state.length + 1 > int(state.paged.kv_caches.shape[0]) * self._paged_config.block_size:
+        paged = getattr(state, "paged", None)
+        if (paged is not None and self._paged_config is not None
+                and state.length + 1 > int(paged.kv_caches.shape[0]) * self._paged_config.block_size):
             self.ensure_kv_capacity(state, state.length + 1)
         token = self._validate_step(input_ids, state, logits, next_token)
         state.staged_token = None

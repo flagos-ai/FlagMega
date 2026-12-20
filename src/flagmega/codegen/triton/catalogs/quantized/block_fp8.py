@@ -65,7 +65,7 @@ Q6_K_DP4A_Q8 = _block_implementation(
 )
 
 SM120_Q6_K_MMA = TritonImplementation(
-    "tir.block_fp8.sm120_q6_k_mma", "block_fp8", "sm120_mma",
+    "tir.block_fp8.sm120_q6_k_mma", "block_fp8", "prefill_mma",
     {"tile_m": Q6_K_TILE[0], "tile_n": Q6_K_TILE[1], "tile_k": Q6_K_TILE[2],
      "num_warps": 4, "stages": 3, "group_m": 4},
     {"weight_encoding": "Q6_K"},

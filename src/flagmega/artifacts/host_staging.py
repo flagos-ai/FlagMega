@@ -300,7 +300,8 @@ def verify_host_staging_abi(module, descriptor):
     if (not isinstance(logits, TensorType)
             or tuple(dim.fixed_value if dim.is_fixed else None for dim in logits.shape) != expected_shape):
         raise ArtifactError("Host staging vocabulary does not match the entry logits shape.")
-    ids = logical_type(module.node_map[parameters[0]].type)
+    ids_node = module.node_map.get(parameters[0])
+    ids = logical_type(ids_node.type) if ids_node is not None else None
 
     def expected_row(dtype, shape):
         if shape[0] == 1 and dtype != DType.UINT8 and isinstance(ids, TensorType) and ids.rank == 1:

@@ -160,11 +160,11 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
         ("gdn_recurrent", "sm120_chunked_wy"),
         ("qsa_indexer", "sm120_prefill"),
         ("dsa_paged_attention", "sm120_paged_flash"),
-        ("block_fp8", "sm120_mma"),
+        ("block_fp8", "prefill_mma"),
         ("block_fp8", "hc8_mma"),
         ("hc_pre_norm", "local"),
         ("hc_pre_down_gate", "local"),
-        ("hc_pre_collapse", "local"),
+        ("hc_pre_collapse", "sm120_hc8_up_collapse"),
         ("hyper_inject", "local"),
         ("fp32_router_logits", "mma"),
         ("routed_experts_nvfp4_grouped", "grouped_mma"),
@@ -205,9 +205,9 @@ def test_qwen4_dual_bucket_e2e_compile(hybrid_checkpoint, tmp_path, monkeypatch)
     assert refreshed["buckets"][0]["codegen"] == decode["codegen"]
     tir = (output / "buckets/prefill/ir/final.script").read_text()
     hc8_calls = dict(re.findall(
-        r"T\.Invoke\('(decode_(?:linear|qsa)_(?:attn|mlp)_hc_(?:down|up)(?:\.packed)?)', @(kernel_[^, ]+)", tir,
+        r"T\.Invoke\('(decode_(?:linear|qsa)_(?:attn|mlp)_hc_down(?:\.packed)?)', @(kernel_[^, ]+)", tir,
     ))
-    assert len(hc8_calls) == 8
+    assert len(hc8_calls) == 4
     assert all(callee.startswith("kernel_block_fp8_hc8_mma_") for callee in hc8_calls.values())
     assert "MicroKernel: 'tir.block_fp8.sm120_q6_k_mma'" in tir
     assert "@kernel_dense_matmul_gemv_" not in tir

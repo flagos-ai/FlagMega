@@ -417,7 +417,7 @@ def _block_unpack_geometry(request, selected, platform):
     if platform != "nvidia" or len(request["calls"]) != 1:
         return None
     params = selected.get(request["calls"][0], {})
-    warps = {"sm120_mma": 8, "hc8_mma": 4}.get(params.get("variant"))
+    warps = {"prefill_mma": 8, "hc8_mma": 4}.get(params.get("variant"))
     if params.get("family") == "block_fp8" and warps is not None and params.get("unpack_tasks"):
         return params, warps
     return None
@@ -426,7 +426,7 @@ def _block_unpack_geometry(request, selected, platform):
 def _verify_sm120_projection(raw, index, request, phase_count, module, params, warps):
     call, = request["calls"]
     node = module.node_map[call]
-    q6 = params["variant"] == "sm120_mma"
+    q6 = params["variant"] == "prefill_mma"
     legacy_tasks = params["unpack_tasks"]
     dispatch = kernel_dispatch_for_call(module, node)
     value = tensor_of(module.node_map[node.inputs[0]].type)

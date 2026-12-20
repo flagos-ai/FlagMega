@@ -666,7 +666,7 @@ def apply_independent_task_domains(module: IRModule, target) -> IRModule:
         and (_matrix_extents(module.node_map[node.inputs[0]].type,
                              known_rows=(1 if is_exact_single_token(module) else None)) or (None,))[0] == 1
     }
-    batched_q6_k = any(impl.variant == "sm120_mma" for impl in row_impls["math.block_scaled_matmul"])
+    batched_q6_k = any(impl.variant == "prefill_mma" for impl in row_impls["math.block_scaled_matmul"])
     prefill_tasks = bool(catalog.find("block_fp8", batched_hc8=True))
 
     def standalone(node):

@@ -303,7 +303,7 @@ def _execution_policy(module, node, default):
 def _isolated_native(node):
 
     parameters = node.attrs.get("parameters", {})
-    return (parameters.get("family") == "block_fp8" and parameters.get("variant") in ("sm120_mma", "hc8_mma")
+    return (parameters.get("family") == "block_fp8" and parameters.get("variant") in ("prefill_mma", "hc8_mma")
              or parameters.get("variant") in (*VARIANTS, "sm120_two_pass", "sm120_prefill",
                                           "sm120_chunked_wy", "sm120_token_scan", "sm120_paged_flash",
                                           "sm120_hc8_up_collapse")

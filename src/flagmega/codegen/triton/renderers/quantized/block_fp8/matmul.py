@@ -234,7 +234,7 @@ def _hc8_mma_call(raw):
 
 
 def _block_fp8_call(raw) -> dict[str, object]:
-    if raw["variant"] == "sm120_mma":
+    if raw["variant"] == "prefill_mma":
         return _batched_q6_k_call(raw)
     if raw["variant"] == "hc8_mma":
         return _hc8_mma_call(raw)

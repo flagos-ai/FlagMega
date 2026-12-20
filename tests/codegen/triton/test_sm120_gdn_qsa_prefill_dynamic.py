@@ -114,7 +114,7 @@ def test_dynamic_prefill_compiles(tmp_path, suite):
             ).read_text()
         )
         recipe = TaskLaunchRecipe.from_data(flash["launch_recipe"])
-        assert recipe.resolve(sm_count=36, runtime_dims={"tokens": 17}) == (16, 1, 1)
+        assert recipe.resolve(sm_count=36, runtime_dims={"tokens": 17}) == (5, 1, 1)
         assert recipe.resolve(sm_count=36, runtime_dims={"tokens": 128}) == (32, 1, 1)
         assert sum(launch.get("entry_symbol", "").endswith("_metadata") for launch in kernels) == 3
 

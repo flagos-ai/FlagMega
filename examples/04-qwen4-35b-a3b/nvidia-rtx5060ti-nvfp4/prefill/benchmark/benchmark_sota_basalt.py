@@ -16,7 +16,7 @@ from time import monotonic, perf_counter_ns
 
 from benchmark_prefill import GEN_LEN, add_benchmark_options, benchmark, gpu_environment, read_prompts, timing_metrics
 
-SOTA_ROOT = Path("/mnt/home-nas/disks/sota")
+SOTA_ROOT = Path(os.environ.get("FLAGMEGA_SOTA_ROOT", "sota"))
 CONTEXT_LEN = 4096
 
 

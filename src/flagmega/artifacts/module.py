@@ -501,7 +501,11 @@ def refresh_artifact_codegen(
     artifact = Path(path).resolve()
     manifest_path = artifact / "artifact.json"
     before = manifest_path.read_bytes() if manifest_path.is_file() else None
-    manifest, module, package = _read_artifact(artifact, verify_rdata_payload=False, backend=backend)
+    if before is None:
+        manifest, module = load_artifact(artifact, verify_rdata_payload=False, backend=backend)
+        package = None
+    else:
+        manifest, module, package = _read_artifact(artifact, verify_rdata_payload=False, backend=backend)
     version = manifest.get("flagmega_artifact_version")
     if manifest.get("status") != "executable" or version not in (ARTIFACT_VERSION, ARTIFACT_VERSION_V3):
         raise ArtifactError("Codegen refresh requires a current executable artifact.")

@@ -308,7 +308,7 @@ def _reserve_wgmma_workspaces(family, variant, module, node, workspace):
 
 
 def _reserve_block_scaled_workspaces(family, variant, node, module, workspace):
-    if family == "block_fp8" and variant in ("sm120_mma", "hc8_mma"):
+    if family == "block_fp8" and variant in ("prefill_mma", "hc8_mma"):
         activation = tensor_of(module.node_map[node.inputs[0]].type)
         packed = tensor_of(module.node_map[node.inputs[1]].type)
         workspace("dense_value", DType.BFLOAT16, (activation.shape[0].maximum, activation.shape[1]))

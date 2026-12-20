@@ -55,11 +55,8 @@ def _match_gdn_qkvz(qkvz, nodes, uses, returns):
     if (out_proj.op != "math.block_scaled_matmul" or out_proj.attrs.get("weight_encoding") != "Q6_K"
             or out_proj.inputs[0] != rec_items[0].id or has_ops(out_proj.attrs)):
         return None
-    conv_w = nodes[conv.inputs[2]]
-    if conv_w.op != "tensors.cast" or conv_w.id in returns or len(uses[conv_w.id]) != 1:
-        return None
     return {
-        "qkvz": qkvz, "qkv_slice": qkv_slice, "z_slice": z_slice, "conv_w": conv_w,
+        "qkvz": qkvz, "qkv_slice": qkv_slice, "z_slice": z_slice,
         "conv": conv, "convolved": conv_items[0], "rec": rec, "rec_out": rec_items[0],
         "out_proj": out_proj,
     }
@@ -117,7 +114,6 @@ def narrow_prefill_attention_projections(module):
     returns = {value for fn in module.functions for value in fn.outputs}
 
     bf16_proj_ids = set()
-    bf16_cast_ids = set()
     f32_out_proj_ids = set()
     retype_ids = set()
 
@@ -127,7 +123,6 @@ def narrow_prefill_attention_projections(module):
         gdn = _match_gdn_qkvz(node, nodes, uses, returns)
         if gdn is not None:
             bf16_proj_ids.add(gdn["qkvz"].id)
-            bf16_cast_ids.add(gdn["conv_w"].id)
             f32_out_proj_ids.add(gdn["out_proj"].id)
             retype_ids.update((
                 gdn["qkv_slice"].id, gdn["z_slice"].id, gdn["conv"].id,
@@ -152,11 +147,6 @@ def narrow_prefill_attention_projections(module):
             updated = make_node(
                 node.op, node.id, inputs,
                 {**node.attrs, "output_data_type": "bfloat16"}, node.metadata,
-            )
-        elif node.id in bf16_cast_ids:
-            updated = make_node(
-                node.op, node.id, inputs,
-                {**node.attrs, "dtype": "bfloat16"}, node.metadata,
             )
         elif node.id in f32_out_proj_ids:
             updated = make_node(

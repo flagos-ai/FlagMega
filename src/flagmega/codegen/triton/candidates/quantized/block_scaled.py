@@ -121,7 +121,7 @@ class BlockFp8CandidateProvider:
                 else None,
             )
             for implementation in context.implementations("block_fp8")
-            if implementation.variant not in ("hc8_mma", "sm120_mma")
+            if implementation.variant not in ("hc8_mma", "prefill_mma")
             and _matches_block_scaled_storage(implementation, gguf, context.target, node.attrs)
             and (not dynamic_rows or implementation.variant == "simt")
             and ("min_output_width" not in implementation.contract
@@ -185,7 +185,7 @@ def _batched_q6_k_candidate(node, context):
     if (not supports_batched_q6_k(value, result, node.attrs)
             or any(isinstance(t, DistributedType) and not all_broadcast(t) for t in (*operands, node.type))):
         return None
-    impl = next((i for i in context.implementations("block_fp8") if i.variant == "sm120_mma"), None)
+    impl = next((i for i in context.implementations("block_fp8") if i.variant == "prefill_mma"), None)
     if impl is None:
         return None
     n = result.shape[1].fixed_value * prod(node.attrs.get("output_lanes", ()))

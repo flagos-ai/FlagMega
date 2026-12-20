@@ -1,6 +1,6 @@
-# flagmega-kernel: block_fp8/sm120_mma platform=nvidia arch=sm120
+# flagmega-kernel: block_fp8/prefill_mma platform=nvidia architecture=sm120
 {% include "microkernels/quantized/platforms/nvidia/sm120/q6_k_mma.py" %}
-{% for call in render_calls if call.family == "block_fp8" and call.variant == "sm120_mma" %}
+{% for call in render_calls if call.family == "block_fp8" and call.variant == "prefill_mma" %}
 @triton.jit
 def {{ call.symbol }}({{ call.signature }}):
 {% if call.q6_k_unpack | default(false) %}

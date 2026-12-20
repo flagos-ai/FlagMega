@@ -48,11 +48,11 @@ def _row_int8_buffers(scratch, ROWS: tl.constexpr, K: tl.constexpr):
 @triton.jit
 def _store_row_int8(value, scratch, row, active, ROWS: tl.constexpr, K: tl.constexpr):
     codes, scales = _row_int8_buffers(scratch, ROWS, K)
-    value = value.to(tl.float32)
-    amax = tl.max(tl.abs(value), 1)
+    fvalue = value.to(tl.float32)
+    amax = tl.max(tl.abs(fvalue), 1)
     scale = amax / 127.0
     inv_scale = tl.where(amax > 0, 127.0 / amax, 0.0)
-    scaled = value * inv_scale[:, None]
+    scaled = fvalue * inv_scale[:, None]
     quantized = tl.inline_asm_elementwise(
         "cvt.rni.sat.s8.f32 $0, $1;", "=r,f", [scaled], dtype=tl.int32, is_pure=True, pack=1,
     )
