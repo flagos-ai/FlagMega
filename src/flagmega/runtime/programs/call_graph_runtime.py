@@ -1126,6 +1126,10 @@ class BaseCallGraphRuntime(RuntimeModule):
             self._bank_gather_stream = None
             self._bank_gather_schedule = ()
             self._bank_launch_specs = None
+        self._tail_borrow = None
+        self._cold_stager = None
+        self._borrowed_cold_staging = None
+        self._expert_bank = None
         # ``_device_window`` is assigned before world-size validation and
         # window registration.  Treat that partially initialized state as a
         # live communicator too, so a failed prepare cannot leak FlagCX.

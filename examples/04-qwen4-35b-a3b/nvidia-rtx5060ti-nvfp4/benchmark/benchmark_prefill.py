@@ -18,7 +18,7 @@ from time import perf_counter_ns
 
 PROMPT_LENGTHS = (1024, 32, 128, 2048)
 GEN_LEN = 64
-PROMPTS = Path(__file__).resolve().parents[2] / "benchmark/prompts.json"
+PROMPTS = Path(__file__).resolve().parent / "prompts.json"
 METRIC = "prefill_tokens_per_s"
 
 

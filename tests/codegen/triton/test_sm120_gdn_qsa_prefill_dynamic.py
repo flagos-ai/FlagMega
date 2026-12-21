@@ -14,7 +14,7 @@ import pytest
 from flagmega import ir
 
 KERNELS = (Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b"
-           / "nvidia-rtx5060ti-nvfp4/prefill/benchmark/kernels")
+           / "nvidia-rtx5060ti-nvfp4/benchmark/kernels")
 GRAPHS = runpy.run_path(str(KERNELS / "_prefill_graphs.py"))
 
 
