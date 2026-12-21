@@ -287,9 +287,11 @@ class TailBorrowController:
         self._vmm_arena = vmm_arena
         self._kv_slots = 0
         self._ws_slots = 0
-        self._ws_restore_range: tuple[int, int] | None = None
+        self._ws_restore_inflight: tuple[int, int] | None = None
+        self._ws_restore_pending: list[tuple[int, int]] = []
         self._restore_stream = None
         self._restore_event = None
+        self._restore_chunk_slots = 16
 
     @property
     def max_borrow_bytes(self) -> int:
@@ -359,6 +361,12 @@ class TailBorrowController:
             host_view = torch.frombuffer(self._mapping.view(shadow_off, nbytes), dtype=torch.uint8)
             self._resident.narrow(0, dst_abs, nbytes).copy_(host_view, non_blocking=True)
 
+    def _ws_restore_high_water(self) -> int:
+        high = self._ws_restore_inflight[1] if self._ws_restore_inflight is not None else 0
+        if self._ws_restore_pending:
+            high = max(high, self._ws_restore_pending[0][1])
+        return high
+
     def borrow_kv_pages(self, count: int) -> list[tuple[int, int]]:
         """Evict coldest high-end tail experts and zero-copy lend their 2 MiB VMM physical handles."""
         if self._vmm_arena is None:
@@ -370,14 +378,11 @@ class TailBorrowController:
         page_indices = self._vmm_arena.peek_high_pages(count)
         min_byte = min(self._vmm_arena.page_byte_range(idx)[0] for idx in page_indices)
         slot_floor = self._slot_floor_for_byte(min_byte)
-        ws_occupied = max(
-            self._ws_slots,
-            self._ws_restore_range[1] if self._ws_restore_range is not None else 0,
-        )
+        ws_occupied = max(self._ws_slots, self._ws_restore_high_water())
         if ws_occupied > slot_floor or (
             ws_occupied > 0 and self._plan[0][0] + ws_occupied * self._slot_bytes > min_byte
         ):
-            if self._ws_restore_range is not None:
+            if self._ws_restore_inflight is not None or self._ws_restore_pending:
                 self.finish_workspace_restore()
                 ws_occupied = self._ws_slots
             if ws_occupied > slot_floor or (
@@ -422,7 +427,6 @@ class TailBorrowController:
 
     def borrow_workspace(self, workspace_nbytes: int):
         """Borrow the fixed low-end tail slots for one prefill invocation."""
-        self.finish_workspace_restore()
         ws_slots = (workspace_nbytes + self._slot_bytes - 1) // self._slot_bytes
         if self._kv_slots + ws_slots > len(self._plan):
             raise RuntimeContractError(
@@ -436,19 +440,15 @@ class TailBorrowController:
             raise RuntimeContractError(
                 f"Requested {workspace_nbytes} prefill workspace bytes overlaps VMM-lent KV tail pages."
             )
-        if ws_slots > self._ws_slots:
-            self._evict_range(self._ws_slots, ws_slots)
-            self._ws_slots = ws_slots
+        self.finish_workspace_restore(keep_evicted_below=ws_slots)
+        if ws_slots > 0:
+            self._evict_range(0, ws_slots)
+            self._ws_slots = max(self._ws_slots, ws_slots)
         return self._resident.narrow(0, self._plan[0][0], workspace_nbytes)
 
-    def release_workspace_async(self, *, wait_stream=None) -> None:
-        """Start restoring borrowed prefill workspace slots asynchronously in the background."""
-        if not self._ws_slots:
-            return
+    def _launch_restore_chunk(self, start: int, end: int, *, wait_stream=None) -> None:
         import torch
 
-        end = self._ws_slots
-        self._ws_slots = 0
         device = self._offsets.device
         if self._restore_stream is None:
             self._restore_stream = torch.cuda.Stream(device=device)
@@ -456,18 +456,35 @@ class TailBorrowController:
         if wait_stream is not None:
             self._restore_stream.wait_stream(wait_stream)
         with torch.cuda.stream(self._restore_stream):
-            self._copy_range_async(0, end)
+            self._copy_range_async(start, end)
             self._restore_event.record(self._restore_stream)
-        self._ws_restore_range = (0, end)
+        self._ws_restore_inflight = (start, end)
+
+    def release_workspace_async(self, *, wait_stream=None) -> None:
+        """Start restoring borrowed prefill workspace slots incrementally, warmest first.
+
+        Submitting small H2D chunks (~28 MiB / ~2 ms) instead of one monolithic
+        multi-GB copy prevents saturating the GPU's single H2D copy engine and
+        stalling decode step 0's host-row staging DMA.
+        """
+        if not self._ws_slots:
+            return
+        end = self._ws_slots
+        self._ws_slots = 0
+        chunk = self._restore_chunk_slots
+        chunks = [(max(0, pos - chunk), pos) for pos in range(end, 0, -chunk)]
+        first = chunks.pop(0)
+        self._ws_restore_pending = chunks
+        self._launch_restore_chunk(first[0], first[1], wait_stream=wait_stream)
 
     def poll_workspace_restore(self, *, stream=None) -> bool:
-        """Re-attach restored workspace experts once the background DMA completes."""
-        if self._ws_restore_range is None:
+        """Re-attach a completed restore chunk and enqueue the next warmest chunk."""
+        if self._ws_restore_inflight is None:
             return False
         if not self._restore_event.query():
             return False
-        start, end = self._ws_restore_range
-        self._ws_restore_range = None
+        start, end = self._ws_restore_inflight
+        self._ws_restore_inflight = None
         if stream is not None:
             import torch
 
@@ -475,23 +492,47 @@ class TailBorrowController:
                 self._reattach_range(start, end)
         else:
             self._reattach_range(start, end)
+        if self._ws_restore_pending:
+            next_start, next_end = self._ws_restore_pending.pop(0)
+            self._launch_restore_chunk(next_start, next_end)
         return True
 
-    def finish_workspace_restore(self, *, stream=None) -> None:
-        """Wait for any in-flight background workspace restore and re-attach experts."""
-        if self._ws_restore_range is None:
-            return
-        start, end = self._ws_restore_range
-        self._ws_restore_range = None
-        if stream is not None:
-            import torch
+    def finish_workspace_restore(self, *, stream=None, keep_evicted_below: int = 0) -> None:
+        """Wait for any in-flight/pending workspace restore and re-attach experts above keep_evicted_below."""
+        if self._ws_restore_inflight is not None:
+            start, end = self._ws_restore_inflight
+            self._ws_restore_inflight = None
+            if stream is not None:
+                import torch
 
-            stream.wait_event(self._restore_event)
-            with torch.cuda.stream(stream):
-                self._reattach_range(start, end)
-        else:
-            self._restore_event.synchronize()
-            self._reattach_range(start, end)
+                stream.wait_event(self._restore_event)
+                if end > keep_evicted_below:
+                    with torch.cuda.stream(stream):
+                        self._reattach_range(max(start, keep_evicted_below), end)
+            else:
+                self._restore_event.synchronize()
+                if end > keep_evicted_below:
+                    self._reattach_range(max(start, keep_evicted_below), end)
+        if self._ws_restore_pending:
+            pending = self._ws_restore_pending
+            self._ws_restore_pending = []
+            spans = [(max(s, keep_evicted_below), e) for s, e in pending if e > keep_evicted_below]
+            if spans:
+                lo = min(s for s, _ in spans)
+                hi = max(e for _, e in spans)
+                if stream is not None:
+                    import torch
+
+                    with torch.cuda.stream(stream):
+                        self._copy_range_async(lo, hi)
+                        self._reattach_range(lo, hi)
+                else:
+                    self._copy_range_async(lo, hi)
+                    self._reattach_range(lo, hi)
+                    if self._offsets.device.type == "cuda":
+                        import torch
+
+                        torch.cuda.synchronize(self._offsets.device)
 
     def restore_all(self) -> None:
         """Restore all evicted workspace and reclaimed KV tail slots back into resident_base."""

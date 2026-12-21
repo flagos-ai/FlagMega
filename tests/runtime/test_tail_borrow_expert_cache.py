@@ -195,3 +195,41 @@ def test_tail_borrow_controller_vmm_kv_pages_preserve_promoted_experts():
     assert offsets[0, 2, 0].item() == 2 * slot_bytes
     assert offsets[1, 3, 0].item() == 0
     assert bool((resident[2 * slot_bytes:3 * slot_bytes] == 7).all())
+
+
+def test_tail_borrow_controller_chunked_warmest_first_workspace_restore():
+    slot_bytes = 256
+    num_slots = 40
+    resident = torch.zeros(num_slots * slot_bytes, dtype=torch.uint8)
+    offsets = torch.full((1, num_slots, 2), -1, dtype=torch.int64)
+    plan = []
+    shadow = bytearray(num_slots * slot_bytes)
+    for k in range(num_slots):
+        off = k * slot_bytes
+        shadow[off:off + slot_bytes] = bytes([(k + 1) & 255] * slot_bytes)
+        offsets[0, k, 0] = off
+        plan.append((off, 0, k, off, off))
+
+    class _FakeMapping:
+        def view(self, offset, count):
+            return memoryview(shadow)[offset:offset + count]
+
+    ctrl = TailBorrowController(resident, offsets, _FakeMapping(), slot_bytes, plan)
+    ctrl.borrow_workspace(num_slots * slot_bytes)
+    assert ctrl._ws_slots == num_slots
+    assert bool((offsets[0, :, 0] == -1).all())
+
+    # Simulate chunked incremental restore: pending chunks are ordered warmest (highest index) first.
+    ctrl._ws_slots = 0
+    ctrl._ws_restore_inflight = None
+    ctrl._ws_restore_pending = [(24, 40), (8, 24), (0, 8)]
+
+    # Re-borrowing 20 slots skips copying [0, 20) and only restores [20, 40).
+    ctrl.borrow_workspace(20 * slot_bytes)
+    assert ctrl._ws_restore_pending == []
+    assert bool((offsets[0, :20, 0] == -1).all())
+    for k in range(20, num_slots):
+        assert offsets[0, k, 0].item() == k * slot_bytes
+        assert bool((resident[k * slot_bytes:(k + 1) * slot_bytes] == ((k + 1) & 255)).all())
+    # [0, 20) was never needlessly copied back from shadow.
+    assert bool((resident[:20 * slot_bytes] == 0).all())
