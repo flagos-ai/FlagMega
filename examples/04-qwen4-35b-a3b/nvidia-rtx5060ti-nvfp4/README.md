@@ -18,9 +18,9 @@ Unified tri-bucket (`ShapeBucket/v2`: `decode [1, 1]` two-phase CUDA Graph + `pr
 | --- | --- |
 | **GPU & Host** | NVIDIA GeForce RTX 5060 Ti 16 GB (`nvidia-sm120`, `36` SMs, `16,311 MiB` GDDR7, `448 GB/s`), `PCIe 4.0 x8` |
 | **Software** | NVIDIA Driver `580.178.04`, PyTorch `2.8.0+cu128`, FlagTree `649f646c0dc5ef4c563f153425113215be359304` (Triton `3.6.0`), FlagMega `--target nvidia-sm120 --topology nvidia-rtx5060ti --placement x=1/b --codegen-backend triton` |
-| **Checkpoint** | `RadixArk/Qwen4-35B-A3B-NVFP4` (40 layers = 30 GDN + 10 QSA, 256 routed NVFP4 experts Top-8 + 1 shared expert, 4-stream `8,192` HC, Layer-2 `Q8_0` PLE, `256K` INT8-g64 paged KV) |
+| **Checkpoint** | `RadixArk/Qwen4-35B-A3B-NVFP4@b5e5f103d041` (40 layers = 30 GDN + 10 QSA, 256 routed NVFP4 experts Top-8 + 1 shared expert, 4-stream `8,192` HC, Layer-2 `Q8_0` PLE, `256K` INT8-g64 paged KV) |
 | **Published Artifact** | `g019-sm120-sota-256k-champion` (`flagmega.artifact/v3`, buckets `decode [1,1]`, `prefill_short [2,256]`, `prefill [257,8192]`, `artifact_sha256: d2092943672d3be4eee113b32a1e8061788a60b9f6e1782c52abcbf97413ea5a`, pinned in [artifacts/published.json](./artifacts/published.json)) |
-| **Boundary** | Batch-1 greedy prefill + decode (`temperature=0`, no MTP/speculation, no prompt cache). `prefill_tokens_per_s = 1000 * prompt_len / ttft_ms` from prefill start to host-visible first token; `decode_tokens_per_s = 1000 * (gen_len - 1) / decode_ms` from first to last host-visible token; model load, JIT, graph capture, and warmup excluded. All runs reported. |
+| **Boundary** | Host-visible batch-1 greedy prefill + decode without MTP or prompt cache, excluding model load, JIT, graph capture, and warmup. The primary workload uses `prompt_len = 1024` and `gen_len = 64`. Prefill measures from prefill start to first token (`prefill_tokens_per_s = 1000 * prompt_len / ttft_ms`). Decode measures from first to last token (`decode_tokens_per_s = 1000 * (gen_len - 1) / decode_ms`). |
 
 ---
 

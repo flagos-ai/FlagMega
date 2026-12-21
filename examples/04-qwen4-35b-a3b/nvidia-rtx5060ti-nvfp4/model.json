@@ -20,20 +20,20 @@
   "backend": "triton-tle",
   "performance": {
     "metric": "Median prefill throughput",
-    "value": "4662.6095",
+    "value": "4,662.61",
     "unit": "tokens/s",
-    "boundary": "Host-visible batch-1 greedy prefill + decode without MTP or prompt cache on `1x NVIDIA GeForce RTX 5060 Ti 16GB`, primary `prompt_len = 1024`, `gen_len = 64` (`prefill_tokens_per_s = 1000 * prompt_len / ttft_ms`; `decode_tokens_per_s = 117.92–121.84 tok/s` across `P=32 / 128 / 1024 / 2048`), tri-bucket shared `Artifact/v3` (`decode [1,1]` + `prefill_short [2,256]` + `prefill [257,8192]`, 256K INT8 KV), excluding model load, JIT, graph capture, and warmup",
+    "boundary": "Host-visible batch-1 greedy prefill + decode without MTP or prompt cache, excluding model load, JIT, graph capture, and warmup. The primary workload uses `prompt_len = 1024` and `gen_len = 64`.",
     "flagtree_ref": "649f646c0dc5ef4c563f153425113215be359304",
     "workload": "Prompt 1024 (3 runs, 256K INT8 KV)",
     "baseline": {
       "name": "Basalt base-q8ple@8a71034",
-      "value": "3440.6763",
+      "value": "3,440.68",
       "speedup": "+35.51%"
     },
     "additional_baselines": [
       {
         "name": "FlagMega Single-Token Scan Baseline (baseline-6d2c95)",
-        "value": "119.1668",
+        "value": "119.17",
         "speedup": "39.13x"
       }
     ]

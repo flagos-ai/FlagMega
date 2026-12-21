@@ -69,6 +69,7 @@ def test_chat_unwraps_mapping_batch_encoding_from_template(backend):
 
 def test_load_tokenizer_uses_tokenizer_compat_fallback(tmp_path, monkeypatch):
     import json
+    import sys
     from types import SimpleNamespace
 
     from flagmega.serving.chat import load_tokenizer
@@ -86,9 +87,7 @@ def test_load_tokenizer_uses_tokenizer_compat_fallback(tmp_path, monkeypatch):
             loaded.append((path, kwargs))
             return SimpleNamespace(eos_token_id=7)
 
-    import transformers
-
-    monkeypatch.setattr(transformers, "AutoTokenizer", FakeAutoTokenizer)
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(AutoTokenizer=FakeAutoTokenizer))
     backend = SimpleNamespace(vocab_size=16, num_layers=2)
     _, eos = load_tokenizer(tmp_path, backend)
     assert loaded == [(compat, {"local_files_only": True, "trust_remote_code": False})]
