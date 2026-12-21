@@ -488,7 +488,7 @@ class Qwen4MoeImporter:
                     total += sum(map(len, self.extra_resident_experts or ()))
                     ranked = ranked_resident_experts(profile, layout.num_layers, layout.num_experts, total,
                                                      preserve_rank=True)
-                    metadata["nvfp4_cache_victims"] = tuple(layer[-slots:] for layer in ranked)
+                    metadata["nvfp4_cache_victims"] = tuple(tuple(reversed(layer[-slots:])) for layer in ranked)
         if self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_BF16_RESIDUALS") == "1":
             metadata["sm120_bf16_residual_rounding"] = True
         if self.int8_fp32_streams and os.environ.get("FLAGMEGA_QWEN4_INT8_REUSE_ROWS") == "1":

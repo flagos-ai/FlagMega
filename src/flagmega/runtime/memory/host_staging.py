@@ -562,7 +562,7 @@ class HostStagedDecodeEntry:
         if self._staging_device and not self._staging_cuda:
             alternate_rows = tuple(torch.empty_like(row, pin_memory=True) for row in pinned_rows)
             alternate_staging = alternate_rows, writable_bytes(alternate_rows), make_event(torch, self._device)
-        initial_blocks = min(16, self._paged_config.num_blocks) if self._paged_config.num_blocks > 16 else None
+        initial_blocks = min(24, self._paged_config.num_blocks) if self._paged_config.num_blocks > 24 else None
         state = HostStagedDecodeState(
             gdn, create_paged_attention_state(self._paged_config, device=self._device, initial_blocks=initial_blocks),
             create_paged_attention_state(self._index_config, device=self._device, initial_blocks=initial_blocks),
@@ -590,13 +590,15 @@ class HostStagedDecodeEntry:
         if needed_tokens > self._capacity:
             raise RuntimeContractError("Host-staged context exceeds artifact cache capacity.")
         block_size = self._paged_config.block_size
-        need_blocks = min(
-            self._paged_config.num_blocks,
-            max(16, (needed_tokens + block_size - 1) // block_size + 1),
-        )
+        min_blocks = (needed_tokens + block_size - 1) // block_size + 1
         current_blocks = int(state.paged.kv_caches.shape[0])
-        if current_blocks >= need_blocks:
+        if current_blocks >= min_blocks:
             return
+        padded = min_blocks + (8 if self._paged_config.num_blocks >= 64 else 0)
+        target_blocks = (
+            max(32, 1 << (padded - 1).bit_length()) if padded <= 64 else ((padded + 63) // 64) * 64
+        )
+        need_blocks = min(self._paged_config.num_blocks, target_blocks)
         torch = _torch()
         self._synchronize_device(torch)
         self._clear_cuda_graphs()
@@ -662,7 +664,7 @@ class HostStagedDecodeEntry:
             self._clear_step_graphs()
         self._synchronize_device(torch)
         if restore_tail:
-            initial_blocks = min(16, self._paged_config.num_blocks)
+            initial_blocks = min(24, self._paged_config.num_blocks)
             for cache in (state.paged, state.index):
                 dtype = getattr(torch, cache.config.cache_dtype.value)
                 shape = (initial_blocks, *cache.config.storage_shape[1:])

@@ -450,7 +450,10 @@ class ColdExpertPrefillStager:
         copy.wait_event(self.routes_ready)
         self._check(self._copy_to_host(self.host_offsets.data_ptr(), self.snapshot.data_ptr(),
                                        self.host_offsets.numel() * self.host_offsets.element_size(), copy.cuda_stream))
-        admit_enabled = getattr(self, "_admit_enabled", False)
+        admit_enabled = (
+            getattr(self, "_admit_enabled", False)
+            and os.environ.get("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT") != "1"
+        )
         if admit_enabled:
             layer_off_ptr = self._offsets_base_ptr + layer * self.experts * 16
             cache_ent_ptr = self._cache_base_ptr + layer * self._cache_stride * 8

@@ -31,17 +31,22 @@ def load_tokenizer(checkpoint, backend):
 class TextStream:
     """Commit complete words/lines; never emit incomplete UTF-8 byte tokens."""
 
+    _COMPACT_WINDOW = 16
+
     def __init__(self, tokenizer, write):
         self.tokenizer = tokenizer
         self.write = write
         self.tokens = []
         self.emitted = 0
         self.text = ""
+        self._committed_tokens = 0
+        self._committed_text = ""
 
     def put(self, token):
         self.tokens.append(token)
-        self.text = self.tokenizer.decode(self.tokens, skip_special_tokens=True,
-                                           clean_up_tokenization_spaces=False)
+        tail = self.tokenizer.decode(self.tokens[self._committed_tokens:], skip_special_tokens=True,
+                                     clean_up_tokenization_spaces=False)
+        self.text = self._committed_text + tail
         boundary = max(self.text.rfind(" "), self.text.rfind("\n")) + 1
         # CJK text does not generally delimit words with spaces.
         if self.text and ("\u4e00" <= self.text[-1] <= "\u9fff"):
@@ -49,6 +54,10 @@ class TextStream:
         if boundary > self.emitted:
             self.write(self.text[self.emitted:boundary])
             self.emitted = boundary
+            if (boundary == len(self.text) and "\ufffd" not in tail
+                    and len(self.tokens) - self._committed_tokens >= self._COMPACT_WINDOW):
+                self._committed_tokens = len(self.tokens)
+                self._committed_text = self.text
 
     def finish(self):
         if self.emitted < len(self.text):

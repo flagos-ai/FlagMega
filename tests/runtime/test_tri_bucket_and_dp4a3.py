@@ -397,3 +397,43 @@ def test_sm120_router_logits_four_row_threshold():
     # MoE router (256x2048) uses 4 rows/CTA (grid=64).
     assert _plan_fp32_router_logits(None, make_req(64)) == ((64, 4), "router_logits")
     assert _plan_fp32_router_logits(None, make_req(256)) == ((64, 4), "router_logits")
+
+
+def test_elastic_kv_growth_uses_chunked_blocks_to_avoid_recapture_storms():
+    from flagmega.runtime.memory.host_staging import HostStagedDecodeEntry
+
+    entry = object.__new__(HostStagedDecodeEntry)
+    entry._device = "cpu"
+    entry._capacity = 262144
+    entry._paged_config = SimpleNamespace(block_size=256, num_blocks=1024)
+    entry._require_loaded = lambda: None
+    entry._synchronize_device = lambda _torch: None
+    clears = []
+    entry._clear_cuda_graphs = lambda: clears.append("graph")
+    entry._clear_step_graphs = lambda: clears.append("step")
+
+    state = SimpleNamespace(
+        length=4096,
+        paged=SimpleNamespace(
+            config=SimpleNamespace(storage_shape=(1024, 2, 4)),
+            kv_caches=torch.zeros((24, 2, 4), dtype=torch.int8),
+        ),
+        index=SimpleNamespace(
+            config=SimpleNamespace(storage_shape=(1024, 1, 2)),
+            kv_caches=torch.zeros((24, 1, 2), dtype=torch.int8),
+        ),
+    )
+
+    # 4K -> 1K (5120 tokens -> 21 blocks needed) fits in 24 initial blocks with zero growth.
+    entry.ensure_kv_capacity(state, 5120)
+    assert state.paged.kv_caches.shape[0] == 24
+    assert clears == []
+
+    # Crossing 6144 tokens grows directly to 64 blocks (not 25, 26, ...) so decode never storms.
+    entry.ensure_kv_capacity(state, 6145)
+    assert state.paged.kv_caches.shape[0] == 64
+    assert len(clears) == 2
+
+    # Crossing 64 blocks jumps in 64-block increments (128).
+    entry.ensure_kv_capacity(state, 64 * 256)
+    assert state.paged.kv_caches.shape[0] == 128

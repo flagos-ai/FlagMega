@@ -54,6 +54,16 @@ class TextGenerationEngine:
         self.backend.reset()
         self._consumed.clear()
 
+    def _sample_checked(self):
+        token = self.backend.sample()
+        if isinstance(token, bool) or not isinstance(token, int) or not 0 <= token < self.backend.vocab_size:
+            raise RuntimeError("Sampler returned a token outside the vocabulary")
+        return token
+
+    def _consume_token(self, token):
+        self.backend.append(token)
+        self._consumed.append(token)
+
     def generate(self, prompt_tokens, *, max_new_tokens=128, ignore_eos=False,
                  on_token=None, started_at=None, tokenization_ms=0.0):
         if self._generating:
@@ -100,22 +110,23 @@ class TextGenerationEngine:
             reason = "length"
             previous = started
             for index in range(max_new_tokens):
-                if index:
-                    self.backend.append(generated[-1])
-                    self._consumed.append(generated[-1])
-                token = self.backend.sample()
-                if isinstance(token, bool) or not isinstance(token, int) or not 0 <= token < self.backend.vocab_size:
-                    raise RuntimeError("Sampler returned a token outside the vocabulary")
+                token = self._sample_checked()
                 generated.append(token)
+                stop = not ignore_eos and token in self.eos_token_ids
+                advance = not stop and index + 1 < max_new_tokens
+                if index and advance:
+                    self._consume_token(token)
                 if on_token is not None:
                     on_token(token)
                 now = time.perf_counter()
                 if index == 0:
                     ttft_ms = (now - started) * 1000
+                    if advance:
+                        self._consume_token(token)
                 else:
                     intervals.append((now - previous) * 1000)
                 previous = now
-                if not ignore_eos and token in self.eos_token_ids:
+                if stop:
                     reason = "eos"
                     break
             metrics = GenerationMetrics(len(prompt), common, len(prompt) - common, len(generated),

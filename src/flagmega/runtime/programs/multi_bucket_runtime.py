@@ -109,7 +109,7 @@ class MultiBucketCallGraphRuntime(RuntimeModule):
                     self._runtimes["decode"]._extra_borrow_bytes = max(
                         plan["total_bytes"] for plan in prefill_plans.values()
                     )
-                    self._runtimes["decode"]._bank_headroom_bytes = 256 * 1024 * 1024
+                    self._runtimes["decode"]._bank_headroom_bytes = 276 * 1024 * 1024
                 for bucket_id in order:
                     runtime = self._runtimes[bucket_id]
                     slab = self._workspace

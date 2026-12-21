@@ -291,8 +291,28 @@ class ArtifactBackend:
             model.reset_state(self.state, preserve_graphs=False)
         prefill_into = getattr(model, "prefill_into", None)
         if warmups > 0 and self.capacity >= 2 and callable(prefill_into):
-            prefill_into(self.logits, self.token, (0, 0), self.state)
-            model.reset_state(self.state, preserve_graphs=True)
+            warmup_lengths = [2]
+            shape_bucket = getattr(model, "manifest", {}).get("shape_bucket", {})
+            for bucket in shape_bucket.get("buckets", ()):
+                bounds = bucket.get("ranges", {}).get("tokens")
+                if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
+                    lo = int(bounds[0])
+                    if 2 < lo <= min(self.capacity, 512) and lo not in warmup_lengths:
+                        warmup_lengths.append(lo)
+            prev_disable = os.environ.get("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT")
+            os.environ["FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT"] = "1"
+            try:
+                for length in warmup_lengths:
+                    prefill_into(self.logits, self.token, (0,) * length, self.state)
+                    model.reset_state(self.state, preserve_graphs=True)
+            finally:
+                if prev_disable is None:
+                    os.environ.pop("FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT", None)
+                else:
+                    os.environ["FLAGMEGA_DISABLE_PREFILL_EXPERT_ADMIT"] = prev_disable
+            tail_borrow = getattr(self._host_decode, "_tail_borrow", None)
+            if tail_borrow is not None:
+                tail_borrow.finish_workspace_restore()
         self.synchronize()
         self.prepare_ms = (time.perf_counter() - started) * 1000
 
