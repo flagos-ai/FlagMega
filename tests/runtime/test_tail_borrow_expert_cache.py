@@ -76,10 +76,11 @@ def test_repack_resident_for_kv_borrowing_and_cache_tables(tmp_path):
     reclaim_pairs = {(layer, exp) for _, layer, exp, _, _ in plan["reclaim_plan"]}
     for layer in range(layout.num_layers):
         assert (layer, 10) not in reclaim_pairs and (layer, 11) not in reclaim_pairs
-    # Reclaimable tail should be ordered least-cold (expert 7) first, coldest (expert 8) last.
+    # Reclaimable tail interleaves coldest (expert 8) at both ends so workspace
+    # borrows (low end) and KV borrows (high end) both evict the coldest first,
+    # keeping warmer tail experts (expert 7) resident in the middle.
     tail_experts = [exp for _, _, exp, _, _ in plan["reclaim_plan"]]
-    assert tail_experts[:4] == [7, 7, 7, 7]
-    assert tail_experts[4:] == [8, 8, 8, 8]
+    assert tail_experts == [8, 8, 7, 7, 7, 7, 8, 8]
 
     # cache_tables on repacked tables must succeed and produce disjoint shadows.
     cache_data, cache_shadows = cache_tables(

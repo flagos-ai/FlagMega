@@ -161,7 +161,12 @@ def repack_resident_for_kv_borrowing(
     trimmed_list = ordered_coldest[:take_trim]
     remaining_eligible = ordered_coldest[take_trim:]
     take_reclaim = min(max(0, int(reclaim_slots)), len(remaining_eligible))
-    reclaim_list = list(reversed(remaining_eligible[:take_reclaim]))
+    coldest_reclaim = remaining_eligible[:take_reclaim]
+    # Place the coldest experts at both ends of the reclaimable tail so
+    # workspace borrows (growing from index 0) and KV borrows (growing from
+    # index N-1) both evict the coldest experts first, keeping warmer tail
+    # experts resident in the middle unless both regions approach capacity.
+    reclaim_list = [*coldest_reclaim[0::2], *reversed(coldest_reclaim[1::2])]
 
     trimmed_set = {(layer, exp) for layer, exp, _ in trimmed_list}
     reclaim_set = {(layer, exp) for layer, exp, _ in reclaim_list}
