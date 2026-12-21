@@ -48,7 +48,7 @@ from flagmega.query.command import add_query_subparser, run_query_command
 from flagmega.runtime import load as load_runtime
 from flagmega.selection import emit_plan, load_plan, override_plan
 from flagmega.stages import stage_names
-from flagmega.targets import target_names
+from flagmega.targets import get_target, target_names
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -131,7 +131,7 @@ def _parser() -> argparse.ArgumentParser:
     compile_command.add_argument("--output", required=True, help="Artifact output directory")
     compile_command.add_argument("--stop-after")
     compile_command.add_argument("--emit-executable", action="store_true")
-    _codegen_option(compile_command)
+    _codegen_option(compile_command, default_backend=None)
     compile_command.add_argument(
         "--checkpoint-integrity-report",
         help="Completed local checkpoint SHA-256 audit to reuse for unchanged source files",
@@ -154,7 +154,7 @@ def _parser() -> argparse.ArgumentParser:
             "--emit-source", action="store_true",
             help="Render verified Triton source for a bufferized IR artifact without packing weights",
         )
-        _codegen_option(command)
+        _codegen_option(command, default_backend=None)
         command.add_argument(
             "--checkpoint-integrity-report",
             help="Completed local checkpoint SHA-256 audit to reuse for unchanged source files",
@@ -254,6 +254,8 @@ def _codegen_option(
         "codegen_backend unset (None) and preserves target-defined stage defaults. An explicit backend such "
         "as cpp can change which rewrites run."
     )
+    if default_backend is None and include_cpp_executable_options:
+        help_text = "Executable source backend (default: target backend or triton)"
     parser.add_argument(
         "--codegen-backend",
         choices=default_compiler_host().codegen_backends.names,
@@ -324,6 +326,9 @@ def _compiler_options(parser: argparse.ArgumentParser) -> None:
 
 
 def _options(args: argparse.Namespace, module: IRModule | None = None) -> CompileOptions:
+    codegen_backend = getattr(args, "codegen_backend", None)
+    if codegen_backend is None and args.command in {"compile", "resume", "replay"}:
+        codegen_backend = getattr(get_target(args.target), "codegen_backend", None) or "triton"
     return CompileOptions(
         target=args.target,
         emit_every_stage=bool(args.emit_every_stage),
@@ -333,8 +338,10 @@ def _options(args: argparse.Namespace, module: IRModule | None = None) -> Compil
         bufferize_opt_level=args.bufferize_opt_level,
         placement=args.placement,
         topology=getattr(args, "topology", None),
-        codegen_backend=getattr(args, "codegen_backend", None),
-        shape_bucket_segment=(args.shape_bucket_segment if module is None else _bucket_index(args, module)),
+        codegen_backend=codegen_backend,
+        shape_bucket_segment=(
+            getattr(args, "shape_bucket_segment", None) if module is None else _bucket_index(args, module)
+        ),
         require_adapter_free=args.require_adapter_free,
     )
 
@@ -545,14 +552,16 @@ def _handle_stage(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
+    options = _options(args)
+    codegen_backend = options.codegen_backend
     from flagmega.codegen.cpp.build import validate_cpp_max_registers
     validate_cpp_max_registers(
-        args.cpp_max_registers, target=args.target, codegen_backend=args.codegen_backend,
+        args.cpp_max_registers, target=args.target, codegen_backend=codegen_backend,
         emit_executable=args.emit_executable)
     if args.cpp_operator_profile is not None:
         from flagmega.codegen.cpp.operator_profile import validate_option
         validate_option(args.cpp_operator_profile, target=args.target,
-                        codegen_backend=args.codegen_backend, emit_executable=args.emit_executable)
+                        codegen_backend=codegen_backend, emit_executable=args.emit_executable)
     from_model = args.command == "compile" and args.model is not None
     source = _import_from_args(args) if from_model else load_module(args.input)
     if args.command == "compile" and not from_model:
@@ -607,7 +616,7 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
             ) if value is not None}
             artifact = write_multi_bucket_artifact(
                 multi, args.output, target=args.target, checkpoint=checkpoint,
-                codegen_backend=args.codegen_backend, backend_options=backend_options, rdata_cache_dir=rdata_cache_dir,
+                codegen_backend=codegen_backend, backend_options=backend_options, rdata_cache_dir=rdata_cache_dir,
             )
         else:
             artifact = write_artifact(
@@ -617,7 +626,7 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
                 checkpoint=checkpoint,
                 emit_executable=args.emit_executable,
                 emit_source=getattr(args, "emit_source", False),
-                codegen_backend=args.codegen_backend,
+                codegen_backend=codegen_backend,
                 cpp_max_registers=args.cpp_max_registers,
                 cpp_operator_profile=args.cpp_operator_profile,
                 dumper=result.diagnostics.dumper,

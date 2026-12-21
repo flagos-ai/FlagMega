@@ -183,6 +183,7 @@ def pack_rdata(
     cache_dir: str | Path | None = None,
     readonly_source=None,
     require_reflink: bool = False,
+    source_layout: bool = True,
 ) -> dict[str, object]:
     """Pack readonly data, optionally reusing a trusted local build cache.
 
@@ -201,7 +202,7 @@ def pack_rdata(
             "writer checkpoint identity differs",
         )
     if cache_dir is not None:
-        cache_key = _rdata_cache_key(module, checkpoint)
+        cache_key = _rdata_cache_key(module, checkpoint, source_layout=source_layout)
         if cache_key is not None:
             return _pack_rdata_cached(
                 module,
@@ -211,8 +212,9 @@ def pack_rdata(
                 cache_key,
                 readonly_source=readonly_source,
                 require_reflink=require_reflink,
+                source_layout=source_layout,
             )
-    return _pack_rdata_uncached(module, checkpoint, output_dir,
+    return _pack_rdata_uncached(module, checkpoint, output_dir, source_layout=source_layout,
                                 readonly_source=readonly_source, require_reflink=require_reflink)
 
 
@@ -220,7 +222,7 @@ def _pack_rdata_uncached(
     module: IRModule,
     checkpoint: CheckpointStorage,
     output_dir: str | Path,
-    *, readonly_source=None, require_reflink=False, source_snapshot_dir=None,
+    *, readonly_source=None, require_reflink=False, source_layout=True, source_snapshot_dir=None,
 ) -> dict[str, object]:
     plan = verify_buffer_plan(module)
     destination = Path(output_dir)
@@ -260,9 +262,13 @@ def _pack_rdata_uncached(
         buffers,
         key=lambda value: (value.offset, value.id),
     )
-    programs, sources = prepare_programs(module, checkpoint, ordered_buffers, destination,
-                                        readonly_source=readonly_source, require_reflink=require_reflink,
-                                        source_snapshot_dir=source_snapshot_dir)
+    programs, sources = [], []
+    if source_layout:
+        programs, sources = prepare_programs(
+            module, checkpoint, ordered_buffers, destination,
+            readonly_source=readonly_source, require_reflink=require_reflink,
+            source_snapshot_dir=source_snapshot_dir,
+        )
     buffer_by_id = {buffer.id: buffer for buffer in ordered_buffers}
     virtual_outputs = {buffer_by_id[program["buffer"]].weight_key for program in programs}
     for program in programs:
@@ -725,15 +731,15 @@ def _range_numpy_array(buffer, source):
     return numpy.memmap(source.path, dtype=storage_dtype, mode="r", offset=source.offset, shape=shape, order="C")
 
 
-def _rdata_cache_key(module: IRModule, checkpoint: CheckpointStorage) -> str | None:
-    key_data = _rdata_cache_key_data(module, checkpoint)
+def _rdata_cache_key(module: IRModule, checkpoint: CheckpointStorage, *, source_layout=True) -> str | None:
+    key_data = _rdata_cache_key_data(module, checkpoint, source_layout=source_layout)
     if key_data is None:
         return None
     encoded = json.dumps(key_data, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _rdata_cache_key_data(module: IRModule, checkpoint: CheckpointStorage) -> dict | None:
+def _rdata_cache_key_data(module: IRModule, checkpoint: CheckpointStorage, *, source_layout=True) -> dict | None:
     plan = verify_buffer_plan(module)
     buffers = sorted(
         (value for value in plan.buffers
@@ -774,7 +780,7 @@ def _rdata_cache_key_data(module: IRModule, checkpoint: CheckpointStorage) -> di
         "schema": RDATA_CACHE_SCHEMA,
         "materializer": RDATA_MATERIALIZER_ABI,
         **({"source_layout": SOURCE_LAYOUT_DIGEST}
-           if getattr(checkpoint, "supports_source_layout", True)
+           if source_layout and getattr(checkpoint, "supports_source_layout", True)
            and callable(getattr(checkpoint, "source_file_digest", None)) else {}),
         "alignment": plan.alignment,
         "nbytes": plan.rdata_bytes,
@@ -811,7 +817,7 @@ def _pack_rdata_cached(
     output_dir: str | Path,
     cache_root: Path,
     cache_key: str,
-    *, readonly_source=None, require_reflink=False,
+    *, readonly_source=None, require_reflink=False, source_layout=True,
 ) -> dict[str, object]:
     cache_root.mkdir(parents=True, exist_ok=True)
     entry = cache_root / cache_key
@@ -822,8 +828,11 @@ def _pack_rdata_cached(
             dir=cache_root,
         ))
         try:
-            index = _pack_rdata_uncached(module, checkpoint, staging, readonly_source=readonly_source,
-                                         require_reflink=require_reflink, source_snapshot_dir=Path(output_dir))
+            index = _pack_rdata_uncached(
+                module, checkpoint, staging, source_layout=source_layout,
+                readonly_source=readonly_source, require_reflink=require_reflink,
+                source_snapshot_dir=Path(output_dir),
+            )
             image = staging / "rdata.bin"
             index_path = staging / "rdata.index.json"
             manifest = {
