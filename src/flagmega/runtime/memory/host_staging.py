@@ -180,21 +180,24 @@ class ArtifactHostLookupTable:
     def _decode_q8_batch(self, shard, source, local, destination, selected):
         import numpy as np
 
+        if len(local) > 1:
+            self._prefetch_shard_rows(shard, local)
+
         # Sample across tokens and heads before paying for a sort, since a
         # high-cardinality prompt is cheaper to gather directly.
         sample = local[::17]
         if np.unique(sample).size * 3 >= sample.size * 2:
-            self._decode_q8_chunks(shard, source, local, destination, selected)
+            self._decode_q8_chunks(source, local, destination, selected)
             return
         unique, inverse = np.unique(local, return_inverse=True)
         decoded = np.empty((len(unique), destination.shape[1]), dtype=np.uint8)
-        self._decode_q8_chunks(shard, source, unique, decoded, slice(None))
+        self._decode_q8_chunks(source, unique, decoded, slice(None))
         if isinstance(selected, slice):
             np.take(decoded, inverse, axis=0, out=destination, mode="clip")
         else:
             destination[selected] = decoded[inverse]
 
-    def _decode_q8_chunks(self, shard, source, local, destination, selected):
+    def _decode_q8_chunks(self, source, local, destination, selected):
         import numpy as np
 
         torch = _torch()
@@ -203,8 +206,6 @@ class ArtifactHostLookupTable:
 
         def decode_range(start, end):
             chunk = local[start:end]
-            if len(chunk) > 1:
-                self._prefetch_shard_rows(shard, chunk)
             packed = source[chunk]
             values = q8_0_float_rows(packed, len(packed))
             if dtype == "bfloat16":
@@ -242,6 +243,8 @@ class ArtifactHostLookupTable:
         return shard, local_row
 
     def _prefetch_shard_rows(self, shard, local_rows):
+        import numpy as np
+
         if not hasattr(mmap, "MADV_WILLNEED"):
             return
         mapped = self._files.get(self._sources[shard["source"]])
@@ -252,15 +255,16 @@ class ArtifactHostLookupTable:
         if not hasattr(mapping, "madvise") or limit < (1 << 20):
             return
         page_size = mmap.PAGESIZE
-        base = shard["offset"]
-        row_bytes = self._row_bytes
-        for local in local_rows:
-            offset = base + int(local) * row_bytes
-            page_start = (offset // page_size) * page_size
-            page_end = min(limit, ((offset + row_bytes + page_size - 1) // page_size) * page_size)
-            if page_end > page_start:
-                with suppress(OSError, ValueError):
-                    mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
+        offsets = shard["offset"] + np.sort(local_rows) * self._row_bytes
+        starts = offsets // page_size * page_size
+        ends = np.minimum((offsets + self._row_bytes + page_size - 1) // page_size * page_size, limit)
+        # Equal-size rows make both page endpoints monotonic after sorting.
+        gaps = np.flatnonzero(starts[1:] > ends[:-1])
+        range_starts = starts[np.concatenate(([0], gaps + 1))]
+        range_ends = ends[np.concatenate((gaps, [len(ends) - 1]))]
+        for page_start, page_end in zip(range_starts.tolist(), range_ends.tolist(), strict=True):
+            with suppress(OSError, ValueError):
+                mapping.madvise(mmap.MADV_WILLNEED, page_start, page_end - page_start)
 
     def _prefetch_locations(self, locations):
         if not hasattr(mmap, "MADV_WILLNEED"):

@@ -323,6 +323,35 @@ def test_q8_staging_batches_unique_misses_and_predecodes_embeddings(tmp_path, mo
         embedding.close()
 
 
+def test_q8_ple_batch_prefetch_coalesces_mapped_pages(monkeypatch):
+    import mmap
+
+    import numpy as np
+
+    from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable
+
+    advice = object()
+    monkeypatch.setattr(mmap, "MADV_WILLNEED", advice, raising=False)
+    page = mmap.PAGESIZE
+    calls = []
+
+    class Mapping:
+        def __len__(self):
+            return 300 * page + page // 4
+
+        def madvise(self, option, start, size):
+            calls.append((option, start, size))
+
+    table = ArtifactHostLookupTable.__new__(ArtifactHostLookupTable)
+    table._sources = ("ple.bin",)
+    table._files = {"ple.bin": (Mapping(), None)}
+    table._row_bytes = page // 2
+
+    table._prefetch_shard_rows({"source": 0, "offset": 3 * page // 4}, np.array([10, 1, 598, 0, 5, 2, 1]))
+
+    assert calls == [(advice, 0, 4 * page), (advice, 5 * page, 2 * page), (advice, 299 * page, 5 * page // 4)]
+
+
 @pytest.mark.parametrize("tokens", [32, 1024])
 def test_q8_ple_batch_gather_matches_tokenwise(tmp_path, tokens):
     import numpy as np
