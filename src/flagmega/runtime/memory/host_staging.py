@@ -755,11 +755,13 @@ class HostStagedDecodeEntry:
             for step_input in step_inputs:
                 self.run_into(logits, next_token, step_input, state)
             self._synchronize_device(_torch())
-            if state.vmm_paged is not None and state.vmm_index is not None:
+            vmm_paged = getattr(state, "vmm_paged", None)
+            vmm_index = getattr(state, "vmm_index", None)
+            if vmm_paged is not None and vmm_index is not None:
                 paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * state.paged.kv_caches.element_size()
                 index_block_bytes = prod(self._index_config.storage_shape[1:]) * state.index.kv_caches.element_size()
-                paged_blocks = min(self._paged_config.num_blocks, state.vmm_paged.mapped_bytes // paged_block_bytes)
-                index_blocks = min(self._index_config.num_blocks, state.vmm_index.mapped_bytes // index_block_bytes)
+                paged_blocks = min(self._paged_config.num_blocks, vmm_paged.mapped_bytes // paged_block_bytes)
+                index_blocks = min(self._index_config.num_blocks, vmm_index.mapped_bytes // index_block_bytes)
                 kv_caches = state.paged.kv_caches[:paged_blocks].detach().cpu()
                 index_caches = state.index.kv_caches[:index_blocks].detach().cpu()
             else:
@@ -776,7 +778,8 @@ class HostStagedDecodeEntry:
                 "seq_lens": state.paged.seq_lens.detach().cpu(),
             }
         finally:
-            state.close()
+            if hasattr(state, "close"):
+                state.close()
 
     def create_outputs(self):
         self._require_loaded()

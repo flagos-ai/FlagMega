@@ -547,7 +547,7 @@ def _nested_event(
         affine = (
             None
             if pool.allocation is None
-            else plan.physical_buffer_map[pool.allocation].affine
+            else getattr(plan.physical_buffer_map[pool.allocation], "affine", None)
         )
         encoded_pools.append({
             "memory_space": pool.memory_space,
