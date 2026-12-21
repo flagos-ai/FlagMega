@@ -482,10 +482,7 @@ class HostStagedMultiBucketRuntime(MultiBucketCallGraphRuntime):
                 raise RuntimeContractError("Host prefill requires a nonempty vector of valid token IDs.")
             if state.length + tokens.numel() > self._decode._capacity:
                 raise RuntimeContractError("Host prefill exceeds artifact cache capacity.")
-            # Reserve a small decode margin so exact power-of-2 prefills (e.g. 64K) do not
-            # immediately trigger KV reallocation and CUDA graph recapture on decode step 0.
-            kv_target = min(self._decode._capacity, state.length + tokens.numel() + 128)
-            self._decode.ensure_kv_capacity(state, kv_target)
+            self._decode.ensure_kv_capacity(state, state.length + tokens.numel())
             chunks = list(tokens.to(dtype=torch.int64).split(self.max_prefill_tokens))
             peak_chunk = max(chunk.numel() for chunk in chunks)
             tail_borrow = getattr(self._decode, "_tail_borrow", None) if self._borrowed_prefill_workspace else None

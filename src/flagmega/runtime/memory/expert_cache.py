@@ -275,15 +275,16 @@ def _coalesced_shadow_runs(entries, slot_bytes: int):
 
 
 class TailBorrowController:
-    """Borrow tail VRAM from resident_base for long-context KV and prefill scratch."""
+    """Borrow tail VRAM from resident_base for prefill scratch and VMM zero-copy KV pages."""
 
-    def __init__(self, resident_tensor, expert_offsets_tensor, mapping, slot_bytes, reclaim_plan):
+    def __init__(self, resident_tensor, expert_offsets_tensor, mapping, slot_bytes, reclaim_plan, *, vmm_arena=None):
         self._resident = resident_tensor
         self._offsets = expert_offsets_tensor
         self._mapping = mapping
         self._slot_bytes = int(slot_bytes)
         self._plan = tuple(reclaim_plan)
         self._total_bytes = int(resident_tensor.numel())
+        self._vmm_arena = vmm_arena
         self._kv_slots = 0
         self._ws_slots = 0
         self._ws_restore_range: tuple[int, int] | None = None
@@ -298,12 +299,19 @@ class TailBorrowController:
     def active_borrowed_slots(self) -> int:
         return self._kv_slots + self._ws_slots
 
-    def owns_tensor(self, tensor) -> bool:
-        if tensor is None or not tensor.is_cuda:
-            return False
-        base = self._resident.data_ptr()
-        ptr = tensor.data_ptr()
-        return base <= ptr < base + self._total_bytes
+    @property
+    def has_vmm(self) -> bool:
+        return self._vmm_arena is not None
+
+    @property
+    def kv_pages_lent(self) -> int:
+        return 0 if self._vmm_arena is None else self._vmm_arena.lent_page_count
+
+    def _slot_floor_for_byte(self, byte_offset: int) -> int:
+        for index, entry in enumerate(self._plan):
+            if entry[0] + self._slot_bytes > byte_offset:
+                return index
+        return len(self._plan)
 
     def placeholder_workspace(self, workspace_nbytes: int):
         """Return the fixed, aligned tail view at the start of the reclaimable zone."""
@@ -351,34 +359,66 @@ class TailBorrowController:
             host_view = torch.frombuffer(self._mapping.view(shadow_off, nbytes), dtype=torch.uint8)
             self._resident.narrow(0, dst_abs, nbytes).copy_(host_view, non_blocking=True)
 
-    def borrow(self, paged_nbytes: int, index_nbytes: int):
-        """Evict only the coldest tail slots needed for KV and return non-overlapping byte views."""
-        paged_aligned = -(-paged_nbytes // 256) * 256
-        index_aligned = -(-index_nbytes // 256) * 256
-        need_bytes = paged_aligned + index_aligned
-        need_slots = (need_bytes + self._slot_bytes - 1) // self._slot_bytes
+    def borrow_kv_pages(self, count: int) -> list[tuple[int, int]]:
+        """Evict coldest high-end tail experts and zero-copy lend their 2 MiB VMM physical handles."""
+        if self._vmm_arena is None:
+            raise RuntimeContractError("Zero-copy KV page borrowing requires a VMM-backed resident arena.")
+        if count <= 0:
+            return []
+        import torch
+
+        page_indices = self._vmm_arena.peek_high_pages(count)
+        min_byte = min(self._vmm_arena.page_byte_range(idx)[0] for idx in page_indices)
+        slot_floor = self._slot_floor_for_byte(min_byte)
         ws_occupied = max(
             self._ws_slots,
             self._ws_restore_range[1] if self._ws_restore_range is not None else 0,
         )
-        if need_slots + ws_occupied > len(self._plan):
+        if ws_occupied > slot_floor or (
+            ws_occupied > 0 and self._plan[0][0] + ws_occupied * self._slot_bytes > min_byte
+        ):
             if self._ws_restore_range is not None:
                 self.finish_workspace_restore()
                 ws_occupied = self._ws_slots
-            if need_slots + ws_occupied > len(self._plan):
+            if ws_occupied > slot_floor or (
+                ws_occupied > 0 and self._plan[0][0] + ws_occupied * self._slot_bytes > min_byte
+            ):
                 raise RuntimeContractError(
-                    f"Requested {need_bytes} KV borrow bytes ({need_slots} slots), "
-                    f"but only {len(self._plan) - ws_occupied} reclaimable slots are available."
+                    f"Requested {count} VMM KV pages reaching slot {slot_floor} while "
+                    f"{ws_occupied} low-end workspace slots are active."
                 )
-        if need_slots > self._kv_slots:
-            total = len(self._plan)
-            self._evict_range(total - need_slots, total - self._kv_slots)
-            self._kv_slots = need_slots
-        region_start = self._total_bytes - need_slots * self._slot_bytes
-        return (
-            self._resident.narrow(0, region_start, paged_nbytes),
-            self._resident.narrow(0, region_start + paged_aligned, index_nbytes),
-        )
+        total = len(self._plan)
+        new_kv_slots = max(self._kv_slots, total - slot_floor)
+        if new_kv_slots > self._kv_slots:
+            self._evict_range(total - new_kv_slots, total - self._kv_slots)
+            self._kv_slots = new_kv_slots
+        if self._offsets.device.type == "cuda":
+            torch.cuda.synchronize(self._offsets.device)
+        return self._vmm_arena.lend_pages(page_indices)
+
+    def return_kv_page(self, page_index: int, handle: int) -> None:
+        """Remap a returned 2 MiB physical handle back into resident_base tail VA."""
+        if self._vmm_arena is not None:
+            self._vmm_arena.reclaim_page(page_index, handle)
+
+    def finish_kv_return(self) -> None:
+        """Restore expert weights from pinned shadow RAM into reclaimed high-end tail pages."""
+        if self._vmm_arena is None or self._kv_slots <= 0:
+            return
+        import torch
+
+        total = len(self._plan)
+        lowest_lent = self._vmm_arena.lowest_lent_byte_offset()
+        new_kv_slots = total - self._slot_floor_for_byte(lowest_lent)
+        if new_kv_slots >= self._kv_slots:
+            return
+        restore_start = total - self._kv_slots
+        restore_end = total - new_kv_slots
+        self._copy_range_async(restore_start, restore_end)
+        self._reattach_range(restore_start, restore_end)
+        self._kv_slots = new_kv_slots
+        if self._offsets.device.type == "cuda":
+            torch.cuda.synchronize(self._offsets.device)
 
     def borrow_workspace(self, workspace_nbytes: int):
         """Borrow the fixed low-end tail slots for one prefill invocation."""
@@ -388,6 +428,13 @@ class TailBorrowController:
             raise RuntimeContractError(
                 f"Requested {workspace_nbytes} prefill workspace bytes ({ws_slots} slots) beside "
                 f"{self._kv_slots} KV slots, exceeding {len(self._plan)} reclaimable slots."
+            )
+        if (
+            self._vmm_arena is not None
+            and self._plan[0][0] + workspace_nbytes > self._vmm_arena.lowest_lent_byte_offset()
+        ):
+            raise RuntimeContractError(
+                f"Requested {workspace_nbytes} prefill workspace bytes overlaps VMM-lent KV tail pages."
             )
         if ws_slots > self._ws_slots:
             self._evict_range(self._ws_slots, ws_slots)
@@ -447,23 +494,23 @@ class TailBorrowController:
             self._reattach_range(start, end)
 
     def restore_all(self) -> None:
-        """Restore all evicted tail slots from pinned host RAM back into resident_base."""
+        """Restore all evicted workspace and reclaimed KV tail slots back into resident_base."""
         self.finish_workspace_restore()
-        total = len(self._plan)
-        if self._kv_slots <= 0 and self._ws_slots <= 0:
-            return
-        import torch
-
         if self._ws_slots > 0:
+            import torch
+
             self._copy_range_async(0, self._ws_slots)
             self._reattach_range(0, self._ws_slots)
             self._ws_slots = 0
-        if self._kv_slots > 0:
-            start = total - self._kv_slots
-            self._copy_range_async(start, total)
-            self._reattach_range(start, total)
-            self._kv_slots = 0
-        torch.cuda.synchronize(self._offsets.device)
+            torch.cuda.synchronize(self._offsets.device)
+        self.finish_kv_return()
+
+    def close(self) -> None:
+        """Release any owned VMM resident arena."""
+        if self._vmm_arena is not None:
+            self._vmm_arena.close()
+            self._vmm_arena = None
+        self._resident = None
 
 
 def cache_tables(layout, offsets, resident_address, cold_bytes, *, extended_descriptors=None, dynamic_slots=None,

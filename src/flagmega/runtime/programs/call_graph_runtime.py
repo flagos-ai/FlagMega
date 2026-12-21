@@ -468,7 +468,8 @@ class BaseCallGraphRuntime(RuntimeModule):
                 torch = _torch()
                 p_bytes = prod(paged_cfg.storage_shape) * getattr(torch, paged_cfg.cache_dtype.value).itemsize
                 i_bytes = prod(index_cfg.storage_shape) * getattr(torch, index_cfg.cache_dtype.value).itemsize
-                kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256
+                # Reserve 2 MiB VMM page-granularity rounding slack for paged, index, and tail alignment.
+                kv_reserve_bytes = -(-p_bytes // 256) * 256 + -(-i_bytes // 256) * 256 + 6 * 1024 * 1024
             extra_borrow = int(getattr(self, "_extra_borrow_bytes", 0) or 0)
             if extra_borrow > 0:
                 kv_reserve_bytes += -(-extra_borrow // 256) * 256
@@ -1038,22 +1039,7 @@ class BaseCallGraphRuntime(RuntimeModule):
                 dtype = buffer.dtype.elem_type if isinstance(buffer.dtype, VectorType) else buffer.dtype
                 extent = buffer.physical_access_span.nbytes
                 supplied = value.numel() * value.element_size()
-                # Dynamic arguments are dense active prefixes; elastic paged KV
-                # pools also allocate an active block prefix [1..num_blocks].
-                elastic_kv = (
-                    len(buffer.shape) == 6
-                    and all(isinstance(d, int) for d in buffer.shape)
-                    and value.ndim in (6, 7)
-                    and 1 <= value.shape[0] <= buffer.shape[0]
-                    and (
-                        tuple(value.shape[1:]) == tuple(buffer.shape[1:])
-                        or (
-                            isinstance(buffer.dtype, VectorType)
-                            and tuple(value.shape[1:-1]) == tuple(buffer.shape[1:])
-                        )
-                    )
-                )
-                if self._runtime_dim_names or elastic_kv:
+                if self._runtime_dim_names:
                     extent = min(extent, supplied)
                 if value.dtype != getattr(torch, dtype.value) or supplied < extent:
                     raise RuntimeContractError(
@@ -1150,6 +1136,9 @@ class BaseCallGraphRuntime(RuntimeModule):
             self._bank_gather_stream = None
             self._bank_gather_schedule = ()
             self._bank_launch_specs = None
+        tail_borrow = getattr(self, "_tail_borrow", None)
+        if tail_borrow is not None:
+            tail_borrow.close()
         self._tail_borrow = None
         self._cold_stager = None
         self._borrowed_cold_staging = None
