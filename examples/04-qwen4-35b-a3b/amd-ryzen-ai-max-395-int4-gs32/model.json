@@ -1,0 +1,48 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "qwen4-35b-a3b-amd-ryzen-ai-max-395-int4-gs32",
+  "model": {
+    "name": "Qwen4-35B-A3B",
+    "family": "qwen4",
+    "task": "llm-prefill-decode",
+    "checkpoint": "amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32"
+  },
+  "hardware": {
+    "vendor": "AMD",
+    "device": "AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151)",
+    "target": "amd-gfx1151",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "Q4_0X8",
+    "format": "onnx-int4-gs32"
+  },
+  "backend": "cpp-hip",
+  "performance": {
+    "metric": "Batch-1 decode throughput (no MTP)",
+    "value": "84.58",
+    "unit": "tokens/s",
+    "boundary": "Pure FlagMega C++ HIP codegen (--target amd-gfx1151 --codegen-backend cpp) with HIP Graph replay and FLAGMEGA_DEVICE_NGRAM_TABLE=1, excluding model load and warmup. 32K prefill (8 x 4096 exact per-row QSA via MappedReadonlyPool) completes in 13.99 s (2,342.8 tok/s) vs AMD HIP EP 14.54 s (+4.0%).",
+    "flagtree_ref": null,
+    "workload": "Decode 128 tokens (32K context) + 32K prefill (8 x 4096)",
+    "baseline": {
+      "name": "AMD HIP EP v0.5.4 (Day-0 blog)",
+      "value": "63.8",
+      "speedup": "+32.6%"
+    }
+  },
+  "commands": {
+    "setup": "CHECKPOINT=\"/path/to/amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32\"\nOUT_ROOT=\"/path/to/artifacts\"",
+    "compile": "python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \\\n  --checkpoint \"$CHECKPOINT\" \\\n  --tokens 1,256,1024,4096 \\\n  --context-tokens 32768 \\\n  --output \"$OUT_ROOT\"",
+    "run": "python3 -m flagmega artifact verify \"$OUT_ROOT/s1\" --json"
+  },
+  "figures": [],
+  "published_artifact": null,
+  "flagrelease": {
+    "release_id": "qwen4-35b-a3b-amd-gfx1151-int4-gs32",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}

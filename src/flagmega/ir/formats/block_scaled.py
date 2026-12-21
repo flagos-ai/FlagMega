@@ -14,8 +14,10 @@ from flagmega.ir.types import DType, VectorType
 Q8_1_RNE = "q8_1_rne"
 Q8_1_GROUP = 32
 _NATIVE_ACTIVATION_QUANTIZATION = {"IQ4_XS": frozenset({Q8_1_RNE})}
-GGML_Q8_1_WEIGHTS = frozenset({"IQ4_XS", "Q4_K", "Q5_K", "Q6_K"})
+GGML_Q8_1_WEIGHTS = frozenset({"IQ4_XS", "Q4_0X8", "Q4_K", "Q5_K", "Q6_K"})
 _GGML_Q8_1_MODES = frozenset({"ggml_q8_1", "ggml_q8_1_fp32", "ggml_q8_1_ds4"})
+#: FP16 activation and FP16 decoded weight, FP32 accumulation (AMD WMMA prefill of Q4_0X8 rows).
+FP16_OPERANDS = "fp16_operands"
 
 
 _RECIPROCAL_FP8_MODES: set[str] = set()
@@ -49,10 +51,18 @@ def normalize_block_scaled_precision(attrs, opname):
         if attrs.get("weight_dequant_dtype") is not None:
             raise IRSchemaError(f"{opname} q8_1_rne activations keep the native weight dequantization.")
         return {"activation_quantization": Q8_1_RNE}
+    if quantization == FP16_OPERANDS:
+        # Matrix-core prefill: the activation and the decoded weight are each rounded to FP16,
+        # products accumulate in FP32.
+        if attrs.get("weight_encoding") != "Q4_0X8" or attrs.get("weight_dequant_dtype") is not None:
+            raise IRSchemaError(f"{opname} fp16_operands requires Q4_0X8 weights and their native decode.")
+        return {"activation_quantization": FP16_OPERANDS}
     if not isinstance(quantization, str) or quantization not in (
             {"dynamic_fp8", "none"} | _GGML_Q8_1_MODES | reciprocal_fp8_quantization_modes()):
         raise IRSchemaError(f"{opname} has an unsupported activation_quantization.")
     dtype = attrs.get("weight_dequant_dtype")
+    if quantization == "none" and attrs.get("weight_encoding") == "Q4_0X8" and dtype is None:
+        return {"activation_quantization": "none"}
     if quantization in _GGML_Q8_1_MODES:
         if attrs.get("weight_encoding") not in GGML_Q8_1_WEIGHTS or dtype is not None:
             raise IRSchemaError(f"{opname} GGML Q8_1 activations require supported packed GGUF weights.")
@@ -90,6 +100,10 @@ def verify_block_scaled_precision_inputs(value, weight, scale, attrs, opname):
     if quantization in _GGML_Q8_1_MODES:
         if value.dtype not in {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32}:
             raise IRSchemaError(f"{opname} GGML Q8_1 requires a scalar floating-point activation.")
+        return
+    if quantization == FP16_OPERANDS:
+        if value.dtype not in {DType.FLOAT16, DType.BFLOAT16, DType.FLOAT32} or weight.dtype != DType.UINT8:
+            raise IRSchemaError(f"{opname} fp16_operands requires a scalar floating-point activation and Q4_0X8 rows.")
         return
     scalar_weight = weight.dtype.elem_type if isinstance(weight.dtype, VectorType) else weight.dtype
     if scalar_weight == DType.UINT8 and quantization == "none":
@@ -222,6 +236,9 @@ def block_scaled_linear(value, weight, weight_scale_inv, *, block_n: int, block_
             header_sum = (code_sum * scale.squeeze(-1)).half().float()
             correction = header_sum - code_sum * narrow_scale.squeeze(-1)
             return (operand @ decoded.T - correction @ minima.T).to(output_dtype or value.dtype)
+        if activation_quantization == FP16_OPERANDS:
+            decoded = decode_native_rows(weight, weight_encoding, logical_k=value.shape[-1])
+            return (value.half().float() @ decoded.half().float().T).to(output_dtype or value.dtype)
         if activation_quantization in _GGML_Q8_1_MODES:
             return native_linear(ggml_q8_1_dequantize(value, fp32=activation_quantization == "ggml_q8_1_fp32"),
                                  weight, weight_encoding,

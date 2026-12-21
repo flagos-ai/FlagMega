@@ -21,7 +21,7 @@ from flagmega.ir.ops.core import (
     variadic_input_parameter,
 )
 from flagmega.ir.ops.nn.recurrent.gdn_convolution import _has_replicated_physical_blocks, gdn_partial_work
-from flagmega.ir.schemas.states.gdn import gdn_state_config_from_type, is_ragged_gdn_type
+from flagmega.ir.schemas.states.gdn import GDN_UPDATES_REF, gdn_state_config_from_type, is_ragged_gdn_type
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPBroadCast, SBPSplit
 from flagmega.ir.types.type_pattern import has_rank, is_ref, is_tensor
@@ -68,6 +68,9 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
     packed_projection_q8_1 = attribute_parameter(default=False)
     preprojected_gates = attribute_parameter(default=False)
     phase_plan = attribute_parameter(default=None)
+    # Verify steps: state_out is a GatedDeltaNetUpdates ref. The state first takes the updates kept
+    # there, and this step's own updates are left there instead of being applied to the state.
+    deferred_updates = attribute_parameter(default=False)
 
     @classmethod
     def normalize_attrs(cls, attributes: Mapping[str, object]) -> dict[str, object]:
@@ -118,6 +121,10 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         if attrs["packed_projection_q8_1"]:
             values["packed_projection_q8_1"] = True
         _normalize_gdn_projection(attrs, values)
+        if not isinstance(attrs.get("deferred_updates", False), bool):
+            raise IRSchemaError("GatedDeltaNetRecurrentCore deferred_updates must be boolean.")
+        if attrs.get("deferred_updates"):
+            values["deferred_updates"] = True
         return values
 
     @classmethod
@@ -126,7 +133,16 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         z_type = cls.z.type_of(inputs)
         state_type = cls.state.type_of(inputs)
         output_types = cls.state_out.type_of(inputs)
-        if output_types not in ((), (state_type,)):
+        rows = tensor_of(qkv_type).shape[0]
+        if attrs.get("deferred_updates"):
+            record = int(attrs["key_head_dim"]) + int(attrs["value_head_dim"]) + 4
+            field = dict(output_types[0].fields).get("recurrent") if len(output_types) == 1 else None
+            if (field is None or output_types[0].name != GDN_UPDATES_REF or not rows.is_fixed or field.rank != 4
+                    or field.shape[0].fixed_value != 1 or field.shape[1].fixed_value < rows.fixed_value
+                    or field != tensor_type("float32", (*field.shape[:2], int(attrs["num_value_heads"]), record))):
+                raise IRSchemaError("GatedDeltaNetRecurrentCore deferred_updates needs one layer of updates "
+                                    "with room for every token.")
+        elif output_types not in ((), (state_type,)):
             raise IRSchemaError("GDN accepts at most one state_out with the same type as state.")
         z_tensor = tensor_of(z_type)
         projection = tensor_of(cls.projection_input.type_of(inputs))

@@ -53,6 +53,10 @@ def _rule(view_op, cast_op):
                 input_type = get_definition(cast_op).prepare((view,), inverse_attrs).result_type
                 source_view = (value if value.type == input_type else make_node(
                     view_op, identity, (value,), {"new_type": input_type}, {"formed_by": "CommuteCastView"}))
+                if getattr(view.type, "placement", None) != getattr(cast.type, "placement", None):
+                    # The cast now runs on the view's owners: its own execution policy no longer applies.
+                    metadata = {key: item for key, item in metadata.items()
+                                if key not in {"execution_mesh", "kernel_program_kind"}}
                 replacement = make_node(cast_op, view.id, (source_view,), cast.attrs, metadata)
             else:
                 # Bit reinterpretation of scalar values is not a coordinate

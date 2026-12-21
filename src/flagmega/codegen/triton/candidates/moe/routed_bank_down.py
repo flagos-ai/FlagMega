@@ -22,14 +22,22 @@ class RoutedBankDownCandidateProvider:
 
     def propose(self, node, context):
         mesh = effective_execution_mesh(context.module, node)
-        if mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC:
+        is_dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
+        if not is_dynamic and context.target.codegen_platform != "amd":
             return None
+        if node.attrs.get("activation_quantization") == "fp16_operands":
+            from .routed_bank_gate_up import _q4_wmma_proposal
+
+            return _q4_wmma_proposal("routed_bank_down", node, context)
         activation = tensor_of(context.module.node_map[node.inputs[0]].type)
         routes, width = (dim.fixed_value for dim in activation.shape)
         rows = tensor_of(node.type).shape[1].fixed_value
         architecture = context.target.codegen_architecture
         candidates = tuple(
-            context.configure_implementation(implementation, semantic_parameters=parameters)
+            context.configure_implementation(
+                implementation,
+                semantic_parameters=(parameters if is_dynamic else {}),
+            )
             for implementation in context.implementations(
                 "routed_bank_down", weight_encoding=node.attrs["weight_encoding"]
             )

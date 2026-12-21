@@ -1,0 +1,20 @@
+// flagmega-kernel: broadcast_to/local platform=generic
+{% import "entrypoints/_common.cpp.jinja" as entry with context %}
+{% for call in render_calls %}
+{% if call.family == "broadcast_to" and call.variant == "local" %}
+static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
+{{ entry.mesh_coordinates() }}
+{{ entry.thread_identity() }}
+    auto *const ftt_result = {{ call.result | cppexpr }};
+{{ entry.strided_loop("_fm_offsets", call.capacity) }} {
+        if (!(({{ call.active | cppexpr }}) && ({{ call.writer_active | cppexpr }}))) continue;
+{% if call.scalar_value is not none %}
+        const float ftt_value = {{ call.scalar_value | cppfloat }};
+{% else %}
+        const float ftt_value = ftt::to_float(({{ call.source | cppexpr }})[{{ call.source_offset | cppexpr }}]);
+{% endif %}
+        ftt_result[{{ call.result_offset | cppexpr }}] = ftt::store_as(ftt_result, ftt_value);
+    }
+}
+{% endif %}
+{% endfor %}

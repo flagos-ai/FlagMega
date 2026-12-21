@@ -29,6 +29,7 @@ from flagmega.passes.graph.norm.form_norm_stats import fold_widening_norm_stats_
 from flagmega.targets.amd.capability import (
     AmdCapability,
     gfx1100_capability,
+    gfx1151_capability,
     gfx1201_capability,
 )
 from flagmega.targets.core.selection import CapabilitySelectionPolicy
@@ -55,6 +56,8 @@ class _AmdRdnaMachine:
     # Keep native IQ4 query/gate projections in the block-scaled MatMul family
     # so they use the RDNA GEMV instead of the generic interleaved kernel.
     forms_interleaved_projection = False
+    # There is no RDNA kernel for the fused whole-head RMSNorm + RoPE.
+    supports_rms_norm_rope = False
 
     def __init__(self, capability: AmdCapability, *, implementation_model=None) -> None:
         self.capability = capability
@@ -71,6 +74,8 @@ class _AmdRdnaMachine:
         # The device-specific DRAM model uses reference board rates.
         if self.codegen_architecture == "gfx1100":
             return DeviceTopologyProfile("amd-rdna3-reference", 48, 96 << 20, 960, 2500)
+        if self.codegen_architecture == "gfx1151":
+            return DeviceTopologyProfile("amd-rdna3.5-strix-halo", 20, 32 << 20, 220, 2900)
         return DeviceTopologyProfile("amd-rdna4-reference", 32, 64 << 20, 640, 2970)
 
     def default_ftt_options(self) -> FttTargetOptions:
@@ -78,8 +83,9 @@ class _AmdRdnaMachine:
         # a megakernel across the block grid of a single GPU -- not a device mesh.
         # It must stay non-degenerate (at least one block axis extent > 1) or the
         # paged-attention decomposition has no block axis to split across.
+        mesh = (8, 8) if self.codegen_architecture == "gfx1151" else (8, 16)
         return FttTargetOptions(
-            placements=(Placement((8, 16), "yx", "bb"),),
+            placements=(Placement(mesh, "yx", "bb"),),
             vector_lane_bytes=16,
             vector_max_axes=1,
             packing_vector_bytes=16,
@@ -152,6 +158,8 @@ class _AmdRdnaMachine:
         )
 
         def _cap_cooperative_warps(impl):
+            if impl.facts.get("portable_triton") is False or "_wmma" in impl.id:
+                return impl
             params = dict(impl.parameters)
             warps = params.get("compute_num_warps")
             if warps is not None and warps > self._COOPERATIVE_MAX_WARPS:
@@ -177,7 +185,9 @@ class _AmdRdnaMachine:
         )
 
     def bufferization_options(self):
-        return _placeholder_bufferization_options(self.capability)
+        # Expert banks and embeddings lead the readonly pool, so that the decode, verify
+        # and prefill programs of one model can map one copy of them.
+        return replace(_placeholder_bufferization_options(self.capability), rdata_leading_bytes=64 << 20)
 
     def distributed_reshard_cost_model(self):
         operation_cost = self.distributed_operation_cost_model()
@@ -274,9 +284,21 @@ class AmdGfx1100Machine(_AmdRdnaMachine):
         super().__init__(capability or gfx1100_capability(), implementation_model=implementation_model)
 
 
+class AmdGfx1151Machine(_AmdRdnaMachine):
+    def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
+        super().__init__(capability or gfx1151_capability(), implementation_model=implementation_model)
+
+    def triton_implementation_model(self, supplied=None):
+        if supplied is not None or self._implementation_model is not None:
+            return super().triton_implementation_model(supplied=supplied)
+        return super().triton_implementation_model(
+            supplied=default_tir_backend().catalog("amd-gfx1151")
+        )
+
+
 class AmdGfx1201Machine(_AmdRdnaMachine):
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
         super().__init__(capability or gfx1201_capability(), implementation_model=implementation_model)
 
 
-__all__ = ["AmdGfx1100Machine", "AmdGfx1201Machine"]
+__all__ = ["AmdGfx1100Machine", "AmdGfx1151Machine", "AmdGfx1201Machine"]

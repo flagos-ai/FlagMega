@@ -9,8 +9,9 @@ from dataclasses import replace
 from flagmega.evaluator.providers.tensor_helpers import scaled_projection
 from flagmega.ir.core.model import Node
 from flagmega.ir.formats.block_scaled import block_scaled_linear, ggml_q8_1_dequantize
-from flagmega.ir.formats.quantized import block_elements, native_linear
+from flagmega.ir.formats.quantized import block_elements, decode_native_rows, native_linear
 from flagmega.ir.ops.math.matmul import MatMul
+from flagmega.ir.ops.nn.moe.group_routes import group_layout, ungroup
 from flagmega.ir.ops.nn.moe.sparse_experts_combine import evaluate_combine
 from flagmega.ir.ops.nn.moe.sparse_experts_common import element_type, pack_result, unpack_value, validate_expert_ids
 from flagmega.ir.ops.nn.moe.sparse_experts_down import evaluate_down
@@ -41,36 +42,77 @@ def evaluate_partitioned_sparse_experts_down(cls, node, arguments, context):
     return pack_result(result, node.type, context)
 
 
+def evaluate_group_routes(cls, node, arguments, context):
+    torch = context.torch
+    ids = arguments[0].reshape(-1).long()
+    experts, rows = node.attrs["experts"], node.attrs["rows"]
+    counts = torch.bincount(ids, minlength=experts)
+    first = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
+    tiles = [expert << 16 | part for expert, count in enumerate(counts.tolist()) for part in range(-(-count // rows))]
+    table = counts.new_zeros(group_layout(ids.numel(), experts, rows)[3])
+    table[:len(tiles)] = counts.new_tensor(tiles)
+    return torch.cat((first, counts.new_tensor([len(tiles)]), table, torch.argsort(ids, stable=True))).int()[None]
+
+
 def evaluate_routed_bank_down(cls, node, arguments, context):
     value, ids, bank, scores = arguments
     torch = context.torch
-    selected = bank.index_select(0, ids.reshape(-1).long())
+    grouped = node.attrs.get("group_rows")
+    chosen = ungroup(ids, bank.shape[0], grouped) if grouped else ids.reshape(-1).long()
+    selected = bank.index_select(0, chosen)
     encoding = node.attrs["weight_encoding"]
     block = block_elements(encoding)
     mode = node.attrs["activation_quantization"]
     scale = value.new_ones((bank.shape[1], value.shape[1] // block))
-    result = None
-    for activation, weight, score in zip(value.split(1), selected, scores[0], strict=True):
-        down = block_scaled_linear(
-            activation, weight, scale, block_n=1, block_k=block, output_dtype=torch.float32,
-            weight_encoding=encoding, activation_quantization="dynamic_fp8" if mode == "none" else mode,
-        )
-        weighted = down * score
-        result = weighted if result is None else result + weighted
-    return result
+    tokens = int(node.attrs.get("tokens", 1))
+    per = value.shape[0] // tokens
+    rows = []
+    routed = []
+    for token in range(tokens):
+        result = None
+        span = slice(token * per, (token + 1) * per)
+        for activation, weight, score in zip(value[span].split(1), selected[span], scores[0][span], strict=True):
+            if mode == "fp16_operands":
+                decoded = decode_native_rows(weight, encoding, logical_k=activation.shape[-1])
+                down = activation.half().float() @ decoded.half().float().T
+            else:
+                down = block_scaled_linear(
+                    activation, weight, scale, block_n=1, block_k=block, output_dtype=torch.float32,
+                    weight_encoding=encoding, activation_quantization="dynamic_fp8" if mode == "none" else mode,
+                )
+            weighted = down * score
+            routed.append(weighted)
+            result = weighted if result is None else result + weighted
+        rows.append(result)
+    if node.attrs.get("per_route"):
+        return torch.cat(routed)
+    return rows[0] if tokens == 1 else torch.cat(rows)
 
 
 def evaluate_routed_bank_gate_up(cls, node, arguments, context):
     value, ids, gate, up = arguments
     torch = context.torch
-    if node.attrs["activation_quantization"] == "ggml_q8_1_fp32":
-        value = ggml_q8_1_dequantize(value, fp32=True)
+    mode = node.attrs["activation_quantization"]
+    if mode in ("ggml_q8_1_fp32", "ggml_q8_1"):
+        value = ggml_q8_1_dequantize(value, fp32=(mode == "ggml_q8_1_fp32"))
     encoding = node.attrs["weight_encoding"]
-    chosen = ids.reshape(-1).long()
+    grouped = node.attrs.get("group_rows")
+    chosen = ungroup(ids, gate.shape[0], grouped) if grouped else ids.reshape(-1).long()
     rows = gate.shape[1]
-    gate, up = (native_linear(value, bank.index_select(0, chosen).flatten(0, 1), encoding).reshape(-1, rows)
-                for bank in (gate, up))
-    return torch.nn.functional.silu(gate) * up
+    tokens = int(node.attrs.get("tokens", 1))
+    per = chosen.numel() // tokens
+    results = []
+    for token in range(tokens):
+        picked = chosen[token * per:(token + 1) * per]
+        if mode == "fp16_operands":
+            gates, ups = ((value[token:token + 1].half().float() @ decode_native_rows(
+                bank.index_select(0, picked).flatten(0, 1), encoding, logical_k=value.shape[-1]).half().float().T
+            ).reshape(-1, rows) for bank in (gate, up))
+        else:
+            gates, ups = (native_linear(value[token:token + 1], bank.index_select(0, picked).flatten(0, 1),
+                                        encoding).reshape(-1, rows) for bank in (gate, up))
+        results.append(torch.nn.functional.silu(gates) * ups)
+    return torch.cat(results)
 
 
 def evaluate_router_staged_top_k(cls, node, arguments, context):
@@ -171,6 +213,7 @@ def evaluate_routed_experts(cls, node, arguments, context):
 
 
 HANDLERS = {
+    "nn.group_routes": evaluate_group_routes,
     "nn.partitioned_sparse_experts_down": evaluate_partitioned_sparse_experts_down,
     "nn.routed_bank_down": evaluate_routed_bank_down,
     "nn.routed_bank_gate_up": evaluate_routed_bank_gate_up,

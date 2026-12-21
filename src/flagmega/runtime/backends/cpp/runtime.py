@@ -110,10 +110,10 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 if (not isinstance(contract, Mapping) or contract.get("kind") != "grid-barrier-counters/v1"
                         or contract.get("dtype") != "int32" or contract.get("reset") != "per-launch-stream"
                         or not isinstance(contract.get("count"), int) or contract["count"] <= 0
-                        or contract.get("nbytes") != 4 * contract["count"]
+                        or not isinstance(contract.get("nbytes"), int) or contract["nbytes"] < 4 * contract["count"]
                         or contract["count"] != self.codegen.get("grid_barrier_counter_slots")):
                     raise ArtifactError("C++ launch scratch does not match its barrier counter contract.")
-                self._cpp_scratch = torch.empty((contract["count"],), dtype=torch.int32, device=self._device)
+                self._cpp_scratch = torch.empty((contract["nbytes"] // 4,), dtype=torch.int32, device=self._device)
                 self._cpp_scratch_stream = None
             if self._cpp_resource_report is not None:
                 self._cpp_resource_report.update(
@@ -234,7 +234,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             device = torch.cuda.current_device()
             self._cpp_resource_report = library.prepare(device=device)
             size = max((e['scratch_nbytes'] for e in library.manifest['entries']), default=0)
-            self._cpp_scratch = torch.empty((size,), dtype=torch.uint8, device=self._device) if size else None
+            self._cpp_scratch = torch.zeros((size,), dtype=torch.uint8, device=self._device) if size else None
             if library.counter_epoch_plan is not None:
                 self._cpp_program_frame = CppCounterEpochFrame(library, roots, device=device,
                     scratch=self._cpp_scratch.data_ptr(), scratch_bytes=size,
@@ -261,6 +261,10 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             if frame.library.counter_epoch_plan is not None:
                 frame.submit(roots, selected, capturing=capturing)
             else:
+                if capturing:
+                    frame = type(frame)(frame.library, roots, device=frame.device,
+                        scratch=frame.scratch, scratch_bytes=frame.scratch_bytes)
+                    self._cpp_captured_frame = frame
                 frame.bind(roots)
                 frame.enqueue(int(selected.cuda_stream), capturing=capturing)
 

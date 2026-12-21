@@ -345,6 +345,10 @@ def _import_options(parser: argparse.ArgumentParser) -> None:
     buckets.add_argument("--no-shape-bucket", action="store_true", help="Compile the full bounded dynamic interval")
     parser.add_argument("--max-num-seqs", type=int, help="Maximum active sequences and selected logits rows")
     parser.add_argument("--max-batched-tokens", type=int, help="Upper bound on the total input tokens in one call")
+    parser.add_argument("--num-tokens", type=int, default=1, help="Fixed tokens per call for decode/verify/prefill")
+    parser.add_argument("--context-tokens", type=int, help="KV cache capacity in tokens for model import")
+    parser.add_argument("--qsa-query-block", type=int, default=1,
+                        help="Opt-in QSA query block size for shared sparse-attention selection")
     parser.add_argument("--entry", help="Select a named function from the imported module")
 
 
@@ -576,6 +580,8 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
     options = dict(revision=args.revision, numerical_profile=args.numerical_profile or "nncase",
                    max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
+                   num_tokens=args.num_tokens, context_tokens=args.context_tokens,
+                   qsa_query_block=args.qsa_query_block,
                    **_read_import_buckets(args.buckets))
     if args.full_model:
         return import_model(args.model, **options)

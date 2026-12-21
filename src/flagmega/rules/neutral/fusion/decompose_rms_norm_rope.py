@@ -1,0 +1,71 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Expose a fused RMSNorm + RoPE as NormStats/NormApply and RoPE dataflow."""
+
+from __future__ import annotations
+
+from flagmega.ir import DType, IRModule, Node, tensor_type
+from flagmega.ir.ops.nn.attention.rms_norm_rope import scalar_tensor
+from flagmega.rules import RewriteResult, RewriteRule
+from flagmega.rules.neutral.helpers.utility import decomposition_metadata, make_node
+
+
+def decompose_rms_norm_rope_rule() -> RewriteRule:
+    """For targets without a whole-head ``nn.rms_norm_rope`` kernel."""
+
+    def matches(node: Node, module: IRModule) -> bool:
+        return (node.op == "nn.rms_norm_rope" and node.attrs.get("value_window") is None
+                and not getattr(scalar_tensor(module.node_map[node.inputs[0]].type).dtype, "lanes", ()))
+
+    def rewrite(source: Node, module: IRModule) -> RewriteResult:
+        value, weight, cos, sin, *bias = (module.node_map[item] for item in source.inputs)
+        attrs = source.attrs
+        metadata = decomposition_metadata(source, "DecomposeRMSNormRoPE")
+        prefix: list[Node] = []
+
+        def emit(op, suffix, inputs, node_attrs):
+            node = make_node(op, f"{source.id}.decomposed.{suffix}", inputs, node_attrs, metadata)
+            prefix.append(node)
+            return node
+
+        def cast(node, dtype, suffix):
+            if node.type.dtype == dtype:
+                return node
+            return emit("tensors.cast", suffix, (node,), {"dtype": dtype.value})
+
+        result_dtype = DType(attrs.get("output_dtype") or value.type.dtype)
+        rope_dtype = DType(attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or result_dtype)
+        if "input_round_dtype" in attrs:
+            value = cast(value, DType(attrs["input_round_dtype"]), "input")
+        scale = cast(weight, DType.FLOAT32, "weight")
+        affine_type = tensor_type("float32", scale.type.shape)
+        if attrs.get("weight_bias", 0.0):
+            offset = emit("builtin.splat_const", "scale_offset", (),
+                          {"result_type": affine_type, "value": float(attrs["weight_bias"])})
+            scale = emit("math.add", "scale", (scale, offset), {})
+        offset = (cast(bias[0], DType.FLOAT32, "affine_bias") if bias else
+                  emit("builtin.splat_const", "bias", (), {"result_type": affine_type, "value": 0.0}))
+        profile = {"compute_profile": attrs["compute_profile"]} if "compute_profile" in attrs else {}
+        stats = emit("nn.norm_stats", "stats", (value,), {"axis": -1, "use_mean": False, **profile})
+        norm = emit("nn.norm_apply", "norm", (value, stats, scale, offset),
+                    {"axis": -1, "epsilon": float(attrs["epsilon"]), "use_mean": False,
+                     "round_before_scale": attrs.get("round_before_scale", False),
+                     "output_dtype": rope_dtype.value, **profile})
+        stages = [("nn.rope", "rope", (cos, sin), {"rotary_dim": attrs.get("rotary_dim")})]
+        if rope_dtype != result_dtype:
+            stages.append(("tensors.cast", "cast", (), {"dtype": result_dtype.value}))
+        if attrs.get("output_lanes"):
+            stages.append(("tensors.pack", "pack", (), {"lanes": tuple(attrs["output_lanes"]), "axis": -1}))
+        current = norm
+        for op, suffix, extra, node_attrs in stages[:-1]:
+            current = emit(op, suffix, (current, *extra), node_attrs)
+        op, _, extra, node_attrs = stages[-1]
+        replacement = make_node(op, source.id, (current, *extra), node_attrs, metadata)
+        if replacement.type != source.type:
+            raise TypeError(f"DecomposeRMSNormRoPE changed the type of {source.id!r}.")
+        return RewriteResult(replacement, tuple(prefix))
+
+    return RewriteRule("DecomposeRMSNormRoPE", matches, rewrite)
+
+
+__all__ = ["decompose_rms_norm_rope_rule"]

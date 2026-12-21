@@ -1112,11 +1112,14 @@ class BaseCallGraphRuntime(RuntimeModule):
         if self._trust_verified:
             index = verify_rdata(assets, module=None, verify_image_bytes=False)
         else:
+            from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
             # An index predating per-segment digests can only be verified whole, so
             # the scope follows what the image actually publishes.
             scope = chip if (isinstance(published.get("segment_sha256"), list)
                              or published.get("digest_kind") == "sha256-source-layout/v1") else None
-            index = verify_rdata(assets, module=self.ir_module, segment=scope, reuse_source_proofs=True)
+            deferred = isinstance(shared_rdata, MappedReadonlyPool)
+            index = verify_rdata(assets, module=self.ir_module, segment=None if deferred else scope,
+                                 verify_image_bytes=not deferred, reuse_source_proofs=True)
         if shared_rdata is not None:
             return shared_rdata._bind_verified(assets, index, self.ir_module, chip=chip,
                                                device=device, expected_nbytes=expected_nbytes)
@@ -1131,6 +1134,10 @@ class BaseCallGraphRuntime(RuntimeModule):
             raise ArtifactError(
                 "TIR rdata pool size does not match its runtime binding."
             )
+        if getattr(torch.version, "hip", None) and torch.device(device).type == "cuda":
+            pool = _stream_readonly_image(torch, self.artifact / "assets" / str(index["image"]),
+                                          chip * segment_nbytes, segment_nbytes, device)
+            return self._transform_readonly_pool(pool)
         host = torch.from_file(
             str(self.artifact / "assets" / str(index["image"])),
             shared=False,
@@ -1374,6 +1381,28 @@ class BaseCallGraphRuntime(RuntimeModule):
     def _bind_diagnostic_resources(self, context) -> None:
         self.bind_diagnostic_resources(context)
 
+
+
+def _stream_readonly_image(torch, path, offset: int, nbytes: int, device):
+    """Copy a file segment to the device through one pinned buffer.
+
+    ROCm pins a private file mapping for the transfer, which turns every page into
+    anonymous memory: a 20 GB image then needs 20 GB of host memory at once.
+    """
+    pool = torch.empty((nbytes,), dtype=torch.uint8, device=device)
+    buffer = torch.empty((min(nbytes, 256 << 20),), dtype=torch.uint8, pin_memory=True)
+    view = memoryview(buffer.numpy())
+    with open(path, "rb", buffering=0) as source:
+        source.seek(offset)
+        position = 0
+        while position < nbytes:
+            count = source.readinto(view[:min(len(view), nbytes - position)])
+            if not count:
+                raise ArtifactError(f"Short readonly image read from {path}.")
+            pool[position:position + count].copy_(buffer[:count])
+            position += count
+    view.release()
+    return pool
 
 
 class _ExpertBankCapture:

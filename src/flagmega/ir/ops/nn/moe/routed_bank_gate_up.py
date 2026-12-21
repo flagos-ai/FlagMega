@@ -15,11 +15,12 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.ops.nn.moe.group_routes import grouped_routes
 from flagmega.ir.ops.nn.moe.sparse_experts_common import role_axes
 from flagmega.ir.types.distributed_inference import all_broadcast, placement_of, tensor_of
 from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
-ACTIVATION_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q4_0": "none"}
+ACTIVATION_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q4_0": "none", "Q4_K": "ggml_q8_1", "Q4_0X8": "ggml_q8_1"}
 
 
 @op_definition("nn.routed_bank_gate_up", namespace="nn", functional_name="routed_bank_gate_up")
@@ -32,6 +33,10 @@ class RoutedBankGateUp(OpDefinition):
     activation_quantization = attribute_parameter(default="ggml_q8_1_fp32")
     activation = attribute_parameter(default="silu")
     output_dtype = attribute_parameter(default="float32")
+    # Routes of several tokens: route r reads activation row r // (routes / tokens).
+    tokens = attribute_parameter(default=1)
+    # Prefill: router_expert_ids is nn.group_routes' index with tiles of this many routes; 0 means plain IDs.
+    group_rows = attribute_parameter(default=0)
     result_memory_effects = (MemoryEffect.CHIP_WRITE,)
     supports_broadcast_lifting = False
     const_evaluable = False
@@ -40,6 +45,8 @@ class RoutedBankGateUp(OpDefinition):
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
         mode = ACTIVATION_QUANTIZATION.get(attrs["weight_encoding"])
+        if attrs["weight_encoding"] == "Q4_0X8" and attrs["activation_quantization"] == "fp16_operands":
+            mode = "fp16_operands"
         if (
             mode is None
             or attrs["activation_quantization"] != mode
@@ -49,6 +56,14 @@ class RoutedBankGateUp(OpDefinition):
             raise IRSchemaError(
                 "Routed gate/up requires a supported native encoding, its activation mode, SiLU and FP32 output."
             )
+        if int(attrs["group_rows"]) and mode != "fp16_operands":
+            raise IRSchemaError("Grouped routes need FP16 operands.")
+        if not int(attrs["group_rows"]):
+            attrs = {key: value for key, value in attrs.items() if key != "group_rows"}
+        if int(attrs["tokens"]) < 1:
+            raise IRSchemaError("Routed gate/up needs at least one token.")
+        if int(attrs["tokens"]) == 1:
+            attrs = {key: value for key, value in attrs.items() if key != "tokens"}
         return attrs
 
     @classmethod
@@ -61,10 +76,15 @@ class RoutedBankGateUp(OpDefinition):
         token, width = (dim.fixed_value for dim in value.shape)
         index_token, routes = (dim.fixed_value for dim in ids.shape)
         experts, rows, row_bytes = (dim.fixed_value for dim in gate.shape)
+        if attrs.get("group_rows"):
+            routes = grouped_routes(routes, experts, attrs["group_rows"]) or 0
         encoding = attrs["weight_encoding"]
         block = block_elements(encoding)
-        if (token != 1 or index_token != 1 or routes > experts
-                or value.dtype != DType.FLOAT32 or ids.dtype not in {DType.INT32, DType.INT64}
+        tokens = int(attrs.get("tokens", 1))
+        if (token != tokens or index_token != 1 or routes < tokens or routes % tokens or routes // tokens > experts
+                or value.dtype not in ({DType.FLOAT32, DType.FLOAT16}
+                                       if attrs["activation_quantization"] == "fp16_operands" else {DType.FLOAT32})
+                or ids.dtype not in {DType.INT32, DType.INT64}
                 or gate.dtype != DType.UINT8 or gate != up
                 or width % block or row_bytes != width // block * BLOCK_BYTES[encoding]):
             raise IRSchemaError("Routed gate/up requires one FP32 token, integer route IDs and matching native banks.")

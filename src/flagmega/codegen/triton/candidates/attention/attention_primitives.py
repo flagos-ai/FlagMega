@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from math import prod
+
 from flagmega.codegen.triton.candidates.core import (
     TritonCandidateContext,
     TritonCandidateProposal,
@@ -86,6 +88,38 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 )
                 if candidates:
                     return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
+        if node.op in {"nn.rope", "ftt.vectorized_rope"}:
+            mesh = node_execution_mesh(node)  # set by the prefill task marking
+            if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
+                result = tensor_of(node.type)
+                if all(dim.is_fixed for dim in result.shape):
+                    elements = prod(dim.fixed_value for dim in result.shape) * getattr(result.dtype, "lane_count", 1)
+                    candidates = tuple(
+                        context.configure_implementation(impl, semantic_parameters={
+                            "task_mapping": TaskLaunchRecipe(elements, 4096, "ordinary").to_data()})
+                        for impl in context.implementations("rope", mode="decode"))
+                    if candidates:
+                        return TritonCandidateProposal(candidates, candidates[0].id)
+        if node.op == "nn.dsa_paged_attention":
+            mesh = effective_execution_mesh(context.module, node)
+            if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
+                query = tensor_of(context.module.node_map[node.inputs[0]].type)
+                state = context.module.node_map[node.inputs[2]].type
+                cache = (
+                    tensor_of(next(value for _, value in state.fields))
+                    if hasattr(state, "fields") and not hasattr(state, "shape")
+                    else tensor_of(state)
+                )
+                if query.shape[0].is_fixed and cache.shape[-2].is_fixed:
+                    rows, kv_heads = query.shape[0].fixed_value, cache.shape[-2].fixed_value
+                    candidates = tuple(
+                        context.configure_implementation(impl, semantic_parameters={
+                            "task_mapping": TaskLaunchRecipe(
+                                rows * kv_heads, int(impl.parameters["rows_per_cta"]), "ordinary").to_data()})
+                        for impl in context.implementations("dsa_paged_attention", mode="decode")
+                        if impl.variant == "prefill_rows")
+                    if candidates:
+                        return TritonCandidateProposal(candidates, candidates[0].id)
         whole_head = node_execution_mesh(node) == ExecutionMesh.fixed((1,), axes=("b",))
         if whole_head and node.op in {"nn.dsa_paged_attention", "nn.dsa_paged_attention_gated", "nn.rms_norm_rope"}:
             family = "rms_norm_rope" if node.op == "nn.rms_norm_rope" else "dsa_paged_attention"
@@ -94,7 +128,9 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
             if optimized:
                 allowed = optimized
                 if node.op == "nn.dsa_paged_attention":
-                    allowed += tuple(impl for impl in implementations if not impl.facts.get("whole_head_cta"))
+                    allowed += tuple(impl for impl in implementations
+                                     if not impl.facts.get("whole_head_cta")
+                                     and impl.variant not in ("prefill_rows", "query_norm_rope"))
                 candidates = tuple(context.configure_implementation(impl) for impl in allowed)
                 return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
         candidate = Candidate(f"semantic.{node.op}", {}, {})

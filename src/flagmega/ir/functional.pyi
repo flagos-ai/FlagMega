@@ -985,10 +985,11 @@ class _nn:
         conv_weight: Node,
         state_out: Node | None = ...,
         *,
-        conv_kernel_size: Any,
-        round_products: Any = ...,
-        round_before_activation: Any = ...,
-        accumulation_order: Any = ...,
+        conv_kernel_size: int,
+        round_products: bool = ...,
+        round_before_activation: bool = ...,
+        accumulation_order: str = ...,
+        token_states: collections.abc.Sequence[flagmega.ir.core.model.Node] = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1024,6 +1025,7 @@ class _nn:
         packed_projection_q8_1: Any = ...,
         preprojected_gates: Any = ...,
         phase_plan: Any = ...,
+        deferred_updates: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -1576,6 +1578,8 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def pack_q4_0x8_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
     def pack_q6_k_weight(weight: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def packed_dense_matmul_glu(
@@ -1821,6 +1825,7 @@ class _nn:
         theta: Any,
         epsilon: Any,
         selection_order: Any = ...,
+        query_block: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2023,6 +2028,9 @@ class _nn:
         weight_encoding: Any = ...,
         activation_quantization: Any = ...,
         output_dtype: Any = ...,
+        tokens: Any = ...,
+        per_route: Any = ...,
+        group_rows: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...
@@ -2037,6 +2045,8 @@ class _nn:
         activation_quantization: Any = ...,
         activation: Any = ...,
         output_dtype: Any = ...,
+        tokens: Any = ...,
+        group_rows: Any = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

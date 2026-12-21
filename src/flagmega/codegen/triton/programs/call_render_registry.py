@@ -164,6 +164,7 @@ from flagmega.codegen.triton.renderers.moe import (
     sparse_experts_gate_up_call,
     sparse_experts_routes_call,
 )
+from flagmega.codegen.triton.renderers.moe.group_routes import group_routes_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
     _add_norm_stats_call,
@@ -224,6 +225,7 @@ from flagmega.codegen.triton.renderers.recurrent import (
 )
 from flagmega.codegen.triton.renderers.recurrent.ragged import ragged_gdn_convolution_call, ragged_gdn_recurrent_call
 from flagmega.codegen.triton.renderers.residual import (
+    TOKEN_ROWS_VARIANTS,
     gated_residual_inject_call,
     hc_pre_collapse_call,
     hc_pre_down_gate_call,
@@ -231,6 +233,7 @@ from flagmega.codegen.triton.renderers.residual import (
     hyper_inject_call,
     mhc_post_call,
     mhc_pre_call,
+    token_rows_call,
 )
 from flagmega.codegen.triton.renderers.sampling import _greedy_sample_call
 from flagmega.codegen.triton.renderers.tensor import (
@@ -246,6 +249,12 @@ from flagmega.errors import CodegenError
 
 _FAMILY_ENCODERS.update(dict.fromkeys(FAMILIES, static_tensor_call))
 _FAMILY_ENCODERS.update(dict.fromkeys(NVFP4_FAMILIES, sm120_projection_call))
+
+
+def _with_token_rows(renderer):
+    """The family's renderer, except for its joined prefill rows."""
+    return lambda raw: token_rows_call(raw) if raw["variant"] in TOKEN_ROWS_VARIANTS else renderer(raw)
+
 
 _FAMILY_ENCODERS.update({
     "dense_projection": dense_projection_call,
@@ -268,7 +277,7 @@ _FAMILY_ENCODERS.update({
     "routed_bank_gate_up": routed_bank_gate_up_call,
     "routed_bank_down": routed_bank_down_call,
     "top_k": top_k_call,
-    "staged_routing": routing_call,
+    "staged_routing": lambda raw: group_routes_call(raw) if raw["variant"] == "group_routes" else routing_call(raw),
     "kda_convolution": kda_convolution_call,
     "kda_recurrent_core": kda_recurrent_call,
     "kda_gated_recurrent_core": kda_gated_recurrent_call,
@@ -291,7 +300,7 @@ _FAMILY_ENCODERS.update({
     "hc_pre_norm": hc_pre_norm_call,
     "hc_pre_down_gate": hc_pre_down_gate_call,
     "hc_pre_collapse": hc_pre_collapse_call,
-    "hyper_inject": hyper_inject_call,
+    "hyper_inject": _with_token_rows(hyper_inject_call),
     "swiglu_block_scaled_matmul": swiglu_block_scaled_matmul_call,
     "gated_residual_inject": gated_residual_inject_call,
     "interleaved_projection": interleaved_projection_call,
@@ -334,7 +343,7 @@ _FAMILY_ENCODERS.update({
     "paged_attention_split": _ordinary_paged_attention_call,
     "paged_attention_partial": _paged_attention_partial_call,
     "paged_attention_combine": _paged_attention_combine_call,
-    "paged_attention_gated_combine": _paged_attention_gated_combine_call,
+    "paged_attention_gated_combine": _with_token_rows(_paged_attention_gated_combine_call),
     "qsa_indexer": _qsa_indexer_call,
     "ple_gate": _ple_gate_call,
     "ple_short_conv": _ple_short_conv_call,
@@ -342,7 +351,7 @@ _FAMILY_ENCODERS.update({
     "ple_gated_norm": _ple_gated_norm_call,
     "dsa_indexer": _dsa_indexer_call,
     "dsa_paged_attention": _dsa_paged_attention_call,
-    "rms_norm_rope": _rms_norm_rope_call,
+    "rms_norm_rope": _with_token_rows(_rms_norm_rope_call),
     "mla_projection": mla_projection_call,
     "kda_input_projection": kda_input_projection_call,
     "partitioned_linear": partitioned_linear_call,

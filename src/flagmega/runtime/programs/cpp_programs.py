@@ -6,6 +6,7 @@ Preparation is the only path that queries resources or allocates slot arrays.
 Enqueue consumes prepared arrays on one caller stream; CUDA graph ownership is
 explicit and no tensor scalar is ever converted into a host value.
 """
+from collections import OrderedDict
 import ctypes
 import hashlib
 import json
@@ -314,6 +315,9 @@ def bind_slots(bindings, roots, signature, output):
     validate_slots(output, signature)
 
 
+_BOUND_ROOT_SETS = 4
+
+
 class CppProgramFrame:
     """Runtime-owned typed cells/scratch retained until declared completion.
 
@@ -325,7 +329,8 @@ class CppProgramFrame:
         self.library, self.device = library, device
         self.entries = library.manifest['entries']
         self.invocations = library.manifest['invocations']
-        self.cells = [(ArgSlot * len(self.entries[v['entry_id']]['signature']))() for v in self.invocations]
+        self.cells = []
+        self._bound = OrderedDict()
         self.scratch, self.scratch_bytes = scratch, scratch_bytes
         required = max((e['scratch_nbytes'] for e in self.entries), default=0)
         if scratch_bytes < required or required and (not scratch or scratch % 4):
@@ -343,8 +348,16 @@ class CppProgramFrame:
     def bind(self, roots):
         if self.captured and any(a is not b for a, b in zip(roots, self.roots, strict=True)):
             raise RuntimeContractError('Captured frame roots remain pinned through graph lifetime.')
-        for invocation, cells in zip(self.invocations, self.cells, strict=True):
-            bind_slots(invocation['argument_bindings'], roots, self.entries[invocation['entry_id']]['signature'], cells)
+        key = tuple((type(root), _pointer(root) if hasattr(root, 'data_ptr') else root) for root in roots)
+        cells = self._bound.pop(key, None)
+        if cells is None:
+            cells = [(ArgSlot * len(self.entries[v['entry_id']]['signature']))() for v in self.invocations]
+            for invocation, output in zip(self.invocations, cells, strict=True):
+                bind_slots(invocation['argument_bindings'], roots,
+                           self.entries[invocation['entry_id']]['signature'], output)
+        self._bound[key] = self.cells = cells
+        while len(self._bound) > _BOUND_ROOT_SETS:
+            self._bound.popitem(last=False)
         self.roots = tuple(roots)
         self.retained.update({id(v): v for v in roots})
 

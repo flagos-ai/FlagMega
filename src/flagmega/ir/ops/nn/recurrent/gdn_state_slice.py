@@ -15,7 +15,12 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
-from flagmega.ir.schemas.states.gdn import GDN_STATE_REF_KIND, gdn_state_config_from_type, is_ragged_gdn_type
+from flagmega.ir.schemas.states.gdn import (
+    GDN_STATE_REF_KIND,
+    GDN_UPDATES_REF,
+    gdn_state_config_from_type,
+    is_ragged_gdn_type,
+)
 from flagmega.ir.types import VectorType
 from flagmega.ir.types.type_pattern import has_dtype, has_rank, is_ref, is_tensor
 
@@ -31,6 +36,9 @@ class GatedDeltaNetStateSlice(OpDefinition):
     @classmethod
     def infer_type(cls, inputs, attrs):
         source = cls.state.type_of(inputs)
+        if source.name == GDN_UPDATES_REF:
+            return RefType(source.name, tuple((name, tensor_type(field.dtype, (1, *field.shape[1:])))
+                                              for name, field in source.fields))
         if source.name != GDN_STATE_REF_KIND:
             raise IRSchemaError("GatedDeltaNetStateSlice requires a configured GDN state reference.")
         if is_ragged_gdn_type(source):

@@ -15,11 +15,19 @@ from flagmega.ir.ops.core import (
     op_definition,
     tensor_nbytes,
 )
+from flagmega.ir.ops.nn.moe.group_routes import group_layout
 from flagmega.ir.types.distributed_inference import placement_of, tensor_of
 from flagmega.ir.types.distributed_type import SBPSplit
 from flagmega.ir.types.type_pattern import has_rank, is_tensor
 
-ACTIVATION_QUANTIZATION = {"IQ4_XS": "ggml_q8_1_fp32", "Q5_K": "ggml_q8_1_ds4", "Q4_0": "none"}
+ACTIVATION_QUANTIZATION = {
+    "IQ4_XS": "ggml_q8_1_fp32",
+    "Q5_K": "ggml_q8_1_ds4",
+    "Q4_0": "none",
+    "Q4_0X8": "ggml_q8_1",
+    "Q4_K": "ggml_q8_1",
+    "Q6_K": "ggml_q8_1",
+}
 
 
 @op_definition("nn.routed_bank_down", namespace="nn", functional_name="routed_bank_down")
@@ -31,6 +39,12 @@ class RoutedBankDown(OpDefinition):
     weight_encoding = attribute_parameter(default="IQ4_XS")
     activation_quantization = attribute_parameter(default="ggml_q8_1_fp32")
     output_dtype = attribute_parameter(default="float32")
+    # Routes of several tokens: token t sums routes t * routes / tokens onwards into result row t.
+    tokens = attribute_parameter(default=1)
+    # Prefill: one weighted row per route, [routes, rows]; a following ordered sum adds each token's routes.
+    per_route = attribute_parameter(default=False)
+    # Prefill: router_expert_ids is nn.group_routes' index with tiles of this many routes; 0 means plain IDs.
+    group_rows = attribute_parameter(default=0)
     result_memory_effects = (MemoryEffect.CHIP_WRITE,)
     supports_broadcast_lifting = False
     const_evaluable = False
@@ -39,10 +53,22 @@ class RoutedBankDown(OpDefinition):
     def normalize_attrs(cls, attributes):
         attrs = super().normalize_attrs(attributes)
         mode = ACTIVATION_QUANTIZATION.get(attrs["weight_encoding"])
+        if attrs["weight_encoding"] == "Q4_0X8" and attrs["activation_quantization"] == "fp16_operands":
+            mode = "fp16_operands"
+        if not attrs["per_route"]:
+            attrs = {key: value for key, value in attrs.items() if key != "per_route"}
         if mode is None or mode != attrs["activation_quantization"] or attrs["output_dtype"] != "float32":
             raise IRSchemaError(
                 "Routed down requires a supported native encoding, its activation mode and FP32 output."
             )
+        if int(attrs["group_rows"]) and mode != "fp16_operands":
+            raise IRSchemaError("Grouped routes need FP16 operands.")
+        if not int(attrs["group_rows"]):
+            attrs = {key: value for key, value in attrs.items() if key != "group_rows"}
+        if int(attrs["tokens"]) < 1:
+            raise IRSchemaError("Routed down needs at least one token.")
+        if int(attrs["tokens"]) == 1:
+            attrs = {key: value for key, value in attrs.items() if key != "tokens"}
         return attrs
 
     @classmethod
@@ -57,21 +83,25 @@ class RoutedBankDown(OpDefinition):
         experts, rows, row_bytes = (dim.fixed_value for dim in bank.shape)
         encoding = attrs["weight_encoding"]
         block = block_elements(encoding)
+        fp16 = attrs["activation_quantization"] == "fp16_operands"
+        grouped = attrs.get("group_rows")
+        indices = group_layout(routes, experts, grouped)[2] if grouped else routes
         if (
-            value.dtype != DType.FLOAT32
+            value.dtype not in ({DType.FLOAT32, DType.FLOAT16} if fp16 else {DType.FLOAT32})
             or ids.dtype not in {DType.INT32, DType.INT64}
-            or ids.shape != tensor_type(ids.dtype, (1, routes)).shape
+            or ids.shape != tensor_type(ids.dtype, (1, indices)).shape
             or scores.dtype != DType.FLOAT32
-            or scores.shape != ids.shape
+            or scores.shape != tensor_type(scores.dtype, (1, routes)).shape
+            or routes % int(attrs.get("tokens", 1))
             or bank.dtype != DType.UINT8
-            or routes > experts
+            or routes // int(attrs.get("tokens", 1)) > experts
             or width % block
             or row_bytes != width // block * BLOCK_BYTES[encoding]
         ):
             raise IRSchemaError(
                 "Routed down requires FP32 activations and scores, integer route IDs, and a matching byte bank."
             )
-        result = tensor_type("float32", (1, rows))
+        result = tensor_type("float32", (routes if attrs.get("per_route") else int(attrs.get("tokens", 1)), rows))
         placement = placement_of(*types)
         if placement is None:
             return result

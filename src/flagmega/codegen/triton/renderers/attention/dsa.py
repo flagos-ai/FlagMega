@@ -86,6 +86,9 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
         owned['simt_query_offset'] = packed_offset(query, 'head', 'query_dim')
         owned['simt_result_offset'] = packed_offset(result, 'head', 'query_dim')
         owned['global_head'] = emit_logical_coordinate(query['abi'], 1, ('0', 'head', '0'))
+    if raw.get("variant") == "prefill_rows":
+        owned["cpp_task_mapping"] = "independent-cta"
+        owned["context_tokens"] = _static_shape(state[4]["abi"], "logical_shape")[-1] * cache_shape[3]
     cache_scalar_dtype = state[0]["abi"]["scalar_dtype"]
     kv_quant = "int8_g64" if cache_scalar_dtype == "uint8" else None
     block_size = cache_shape[3] * 32 // 33 if kv_quant == "int8_g64" else cache_shape[3]
@@ -174,6 +177,15 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
         "layer_id": _scalar_expression(layer_id),
         "result": _pointer(result),
         "num_query_heads": _static_shape(query['abi'], 'local_capacity_shape')[1] if head_sharded else query_shape[-2],
+        # Verify steps carry one query row per token; decode has one.
+        "tokens": query_shape[0] if len(query_shape) == 3 else 1,
+        "query_token_stride": int(query["abi"]["scalar_storage_strides"][0]),
+        "topk_token_stride": (
+            int(topk["abi"]["scalar_storage_strides"][0])
+            if len(_static_shape(topk["abi"], "logical_shape")) > 1
+            else 0
+        ),
+        "result_token_stride": int(result["abi"]["scalar_storage_strides"][0]),
         "global_query_heads": query_shape[-2],
         "head_sharded": head_sharded,
         **owned,
@@ -189,6 +201,14 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
         "compact_topk_capacity": 1 << (max(_static_shape(topk["abi"], "logical_shape")[-1], 1) - 1).bit_length(),
         "query_head_stride": int(query["abi"]["scalar_storage_strides"][-2]),
         "query_dim_stride": int(query["abi"]["scalar_storage_strides"][-1]),
+        # Storage offsets of (row, local head, 0) and of a row's selection, from
+        # each buffer's ABI: correct whether the rows are block-local or a
+        # chip-visible sharded view.
+        **({"cpp_query_offset": emit_local_scalar_offset(query["abi"], ("ftt_row", "h", "0")),
+            "cpp_result_offset": emit_local_scalar_offset(result["abi"], ("ftt_row", "h", "0")),
+            "cpp_topk_offset": emit_local_scalar_offset(topk["abi"], ("ftt_row", "0"))
+            if len(_static_shape(topk["abi"], "logical_shape")) == 2 else "0"}
+           if len(query_shape) == 3 and len(_static_shape(result["abi"], "logical_shape")) == 3 else {}),
         "topk_stride": int(topk["abi"]["scalar_storage_strides"][-1]),
         "result_head_stride": int(result["abi"]["scalar_storage_strides"][-2]),
         "result_dim_stride": int(result["abi"]["scalar_storage_strides"][-1]),

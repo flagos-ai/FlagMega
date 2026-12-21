@@ -112,6 +112,22 @@ def nvidia_toolchain(target: str) -> CppToolchain:
     )
 
 
+def amd_toolchain(target: str) -> CppToolchain:
+    """hipcc from the active ROCm installation; workgroups stay in WGP mode."""
+    root = Path(os.environ.get("ROCM_PATH") or os.environ.get("HIP_PATH") or "/opt/rocm")
+    override = os.environ.get("FLAGMEGA_HIPCC")
+    return CppToolchain(
+        name=target,
+        compiler=Path(override) if override else root / "bin" / "hipcc",
+        target_flags=("-x", "hip", f"--offload-arch={target.removeprefix('amd-')}"),
+        link_flags=(),
+        arch_define="FTT_ARCH_AMD",
+    )
+
+
+for _target in ("amd-gfx1151",):
+    _TOOLCHAINS[_target] = lambda target=_target: amd_toolchain(target)
+
 for _target in ("nvidia-sm89", "nvidia-sm90", "nvidia-sm120"):
     _TOOLCHAINS[_target] = lambda target=_target: nvidia_toolchain(target)
 

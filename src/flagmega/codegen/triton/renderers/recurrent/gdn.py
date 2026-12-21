@@ -45,6 +45,27 @@ def _gdn_sm120_views(raw, specs):
         label="SM120 GDN", alignment=16, layer_slices={"state"})
 
 
+def _token_state_pointers(raw, field: int) -> tuple[str, ...]:
+    """Pointers to one field of the refs that receive the state after each token but the last."""
+    if not raw.get("semantic_attrs", {}).get("token_states"):
+        return ()
+    buffers = [buffer for item in raw["inputs"]
+               if item["formal"] == "state_out" or item["formal"].startswith("state_out_")
+               for buffer in item["buffers"]]
+    if not buffers or len(buffers) % 2:
+        raise CodegenError("GDN token states need both state fields of every ref.")
+    return tuple(_pointer(buffers[index + field]) for index in range(0, len(buffers), 2))
+
+
+def _gdn_updates(raw) -> dict[str, object]:
+    """The per-token updates a verify step applies first and then replaces with its own."""
+    if not raw.get("semantic_attrs", {}).get("deferred_updates"):
+        return {}
+    updates = _buffer(raw, "inputs", "state_out")
+    _, capacity, _, record = _static_shape(updates["abi"], "logical_shape")
+    return {"updates": _pointer(updates), "update_capacity": capacity, "update_record": record}
+
+
 def _gdn_convolution_call(raw) -> dict[str, object]:
     qkv = _buffer(raw, "inputs", "qkv")
     state = _buffer(raw, "inputs", "state", 0)
@@ -88,9 +109,18 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
             "round_before_activation": bool(attrs.get("round_before_activation", True)),
             "current_first": attrs.get("accumulation_order", "current_first") == "current_first",
         }
+    tiles = {}
+    if raw["variant"] == "prefill_tiles":
+        shape, warps = _static_shape(result_abi, "logical_shape"), int(raw["parameters"]["warps_per_cta"])
+        if local_shape != shape or _token_state_pointers(raw, 0) or shape[0] < kernel:
+            raise CodegenError("Prefill GDN convolution tiles need whole [tokens, channels] values and no token states.")
+        tiles = {"cpp_task_mapping": "independent-cta", "tile_tokens": int(raw["parameters"]["tile_tokens"]),
+                 "channel_blocks": shape[1] // (int(raw["parameters"]["tile_channels"]) * warps)}
     return {
+        **tiles,
         "qkv": _pointer(qkv),
         "state": _gdn_state_pointer(raw, state),
+        "token_states": _token_state_pointers(raw, 0),
         "weight": _pointer(weight),
         "result": _pointer(result),
         # Logical channel ownership and physical storage are independent:
@@ -160,6 +190,49 @@ def _gdn_prefill_call(raw):
     }
 
 
+def _gdn_sequence_call(raw, **views) -> dict[str, object]:
+    """A prefill chunk on one owner: every [token, channel] view is dense and row-major."""
+    attrs = raw.get("semantic_attrs", {})
+    result = views["result"]
+    shape = _static_shape(result["abi"], "local_capacity_shape")
+    tokens, values = shape[0], shape[-1]
+
+    def rows(name):
+        view = views[name]
+        logical = _static_shape(view["abi"], "logical_shape")
+        if (_static_shape(view["abi"], "local_capacity_shape") != logical or len(logical) != 2
+                or logical[0] != tokens or tuple(view["abi"]["scalar_storage_strides"]) != (logical[1], 1)):
+            raise CodegenError(f"Sequence GDN requires a dense [tokens, channels] {name} on one owner.")
+        return logical[1]
+
+    if (len(shape) != 2 or result["abi"]["scalar_dtype"] != "float32"
+            or values != int(attrs["num_value_heads"]) * int(attrs["value_head_dim"])
+            or attrs.get("b_weight_encoding") is not None or attrs.get("a_weight_encoding") is not None
+            or not attrs.get("preprojected_gates") or attrs.get("deferred_updates")):
+        raise CodegenError("Sequence GDN requires FP32 results of every value head, projected gates "
+                           "and no deferred updates.")
+    warps = int(raw["parameters"]["num_warps"])
+    if warps != 4 or int(attrs["value_head_dim"]) != 128 or int(attrs["key_head_dim"]) != 128:
+        raise CodegenError("Sequence GDN keeps one of 128 value rows of 128 keys per lane.")
+    return {
+        **{name: _pointer(view) for name, view in views.items()},
+        "b_stride": rows("b_weight"), "a_stride": rows("a_weight"),
+        "tokens": tokens, "sequence_warps": warps,
+        "qkv_stride": rows("qkv"), "z_stride": rows("z"), "result_stride": rows("result"),
+        "projection_stride": rows("projection_input"),
+        "projection_dim": _static_shape(views["projection_input"]["abi"], "logical_shape")[-1],
+        "value_heads": int(attrs["num_value_heads"]), "key_heads": int(attrs["num_key_heads"]),
+        "key_dim": int(attrs["key_head_dim"]), "value_dim": int(attrs["value_head_dim"]),
+        "repeats": int(attrs["num_value_heads"]) // int(attrs["num_key_heads"]),
+        "epsilon": repr(float(attrs["epsilon"])),
+        "query_scale": repr(1.0 / (int(attrs["key_head_dim"])**0.5)),
+        "qk_norm_epsilon": repr(float(attrs.get("qk_norm_epsilon", 1e-12))),
+        "output_gate": attrs.get("output_gate", "silu"),
+        "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
+        "cpp_task_mapping": "independent-cta",
+    }
+
+
 def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.candidates.recurrent import gdn_head_cta
 
@@ -200,6 +273,10 @@ def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
             "sigmoid_only": attrs.get("output_gate", "silu") == "sigmoid",
             "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
         }
+    if raw["variant"] == "sequence":
+        return _gdn_sequence_call(raw, state=state, qkv=qkv, z=z, projection_input=projection_input,
+                                  b_weight=b_weight, a_weight=a_weight, a_log=a_log, dt_bias=dt_bias,
+                                  norm_weight=norm_weight, result=result)
     result_abi = result["abi"]
     local_shape = _static_shape(result_abi, "local_capacity_shape")
     local_value = "local_values"
@@ -279,6 +356,7 @@ def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
     scratch = None if contiguous else _buffer(raw, "workspaces", "core_scratch")
     result_context = {
         "state": _gdn_state_pointer(raw, state),
+        **_gdn_updates(raw),
         "qkv": qkv_base,
         "z": _pointer(z),
         "projection_input": projection_base,

@@ -15,6 +15,9 @@ from math import prod
 from operator import is_
 from typing import Any
 
+import numpy as np
+
+from flagmega.abi.states.gdn import GatedDeltaNetUpdates, materialize_gdn_updates
 from flagmega.artifacts.host_staging import (
     verify_host_staging_abi,
     verify_host_staging_payload,
@@ -26,6 +29,7 @@ from flagmega.ir.formats.host_fp8 import (
     dequantize_fp8_rows,
     dequantize_q8_0_rows,
     dequantize_row,
+    fp8_values,
     q8_0_float_rows,
 )
 from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
@@ -115,6 +119,46 @@ class ArtifactHostLookupTable:
         for path in dict.fromkeys(sources[shard["source"]] for shard in shards):
             with suppress(OSError, ValueError):
                 self._map_source(path)
+        self._fp8 = self._fp8_table()
+
+    def _fp8_table(self):
+        """Return the rows and scaled values of a table with one FP8 shard, one scale and FP32 output."""
+        if self._descriptor["host_dtype"] != "float32" or len(self._shards) != 1:
+            return None
+        shard, = self._shards
+        scale = shard.get("weight_scale")
+        mapped = self._files.get(self._sources[shard["source"]])
+        if scale is None or scale["per_row"] or mapped is None:
+            return None
+        end = shard["offset"] + shard["row_end"] * self._row_bytes
+        if end > len(mapped[1]):
+            return None
+        with self._read(scale, 0, 4) as weight_scale:
+            values = fp8_values(weight_scale)
+        self._fp8_owner = mapped[1][shard["offset"]:end]
+        return np.frombuffer(self._fp8_owner, np.uint8).reshape(-1, self._row_bytes), values
+
+    def device_table(self, device):
+        """The FP8 rows and their values on ``device``, read once; None unless this is an FP8 table."""
+        cached = getattr(self, "_device_table", None)
+        if cached is not None or self._fp8 is None:
+            return cached
+        torch = _torch()
+        table, values = self._fp8
+        rows = torch.empty(table.shape, dtype=torch.uint8, device=device)
+        flat, chunk = rows.view(-1), 64 << 20
+        pinned = torch.empty((chunk,), dtype=torch.uint8, pin_memory=True)
+        source = table.reshape(-1)
+        for begin in range(0, source.size, chunk):
+            count = min(chunk, source.size - begin)
+            pinned[:count].numpy()[:] = source[begin:begin + count]
+            flat[begin:begin + count].copy_(pinned[:count])
+        self._device_table = rows, torch.from_numpy(np.ascontiguousarray(values, np.float32)).to(device)
+        return self._device_table
+
+    def device_rows(self, token, context):
+        return ngram_rows(token, context, eos=self._eos, multipliers=self._multipliers, sizes=self._sizes,
+                          offsets=self._offsets, heads_per_ngram=self._heads_per_ngram)
 
     def _map_source(self, path):
         with open(path, "rb") as source:
@@ -144,10 +188,32 @@ class ArtifactHostLookupTable:
         if self._q8_0:
             self._gather_q8_rows(rows, out_bytes, prefetched=prefetched)
             return
+        self._read_ahead(rows)
+        if self._fp8 is not None:
+            table, values = self._fp8
+            np.take(values, table[rows], out=np.frombuffer(out_bytes, values.dtype).reshape(len(rows), -1), mode="clip")
+            return
         for head, row in enumerate(rows):
             payload = self._cached_row(row)
             start = head * len(payload)
             out_bytes[start:start + len(payload)] = payload
+
+    def _read_ahead(self, rows):
+        """Start the disk reads of all rows together; touching them in turn would wait for each one."""
+        if not hasattr(mmap.mmap, "madvise") or not hasattr(mmap, "MADV_WILLNEED"):
+            return
+        advised = self.__dict__.setdefault("_advised_pages", set())
+        for row in rows:
+            shard, local_row = self._row_location(row)
+            mapped = self._files.get(self._sources[shard["source"]])
+            if mapped is not None:
+                start = shard["offset"] + local_row * self._row_bytes
+                page = start - start % mmap.PAGESIZE
+                key = (shard["source"], page, start + self._row_bytes - page)
+                if key in advised:
+                    continue
+                advised.add(key)
+                mapped[0].madvise(mmap.MADV_WILLNEED, page, start + self._row_bytes - page)
 
     def gather_batch_into(self, tokens, context, output):
         rows = ngram_rows_batch(
@@ -357,6 +423,9 @@ class ArtifactHostLookupTable:
         return source[start:start + nbytes]
 
     def close(self):
+        if self._fp8 is not None:
+            self._fp8 = None
+            self._fp8_owner.release()
         self._cache.clear()
         self._cached_row.cache_clear()
         self._host_bytes.release()
@@ -496,6 +565,15 @@ class HostStagedDecodeState:
     reference_values: tuple = field(default=(), repr=False)
     prefill_staging: tuple | None = field(default=None, repr=False)
     alternate_staging: tuple | None = field(default=None, repr=False)
+    token_states: tuple = ()
+    gdn_updates: object = None
+    history_steps: tuple = ()
+    step_context: tuple = ((), ())
+    kept_rows: object = None
+    gate_padding: object = None
+    kept_tokens: int | None = None
+    hidden_streams: object = None
+    dflash_taps: object = None
     use_alternate_staging: bool = False
     vmm_paged: object = field(default=None, repr=False)
     vmm_index: object = field(default=None, repr=False)
@@ -584,6 +662,9 @@ class HostStagedDecodeEntry:
             self._release_resources()
             raise
         self._config = descriptor
+        self._tokens = int(self.ir_module.metadata.get("tokens_per_call") or 1)
+        self._slots = int(self.ir_module.metadata.get("rollback_slots", self._tokens - 1))
+        self._kept_rows = int(self.ir_module.metadata.get("prefill_kept_rows") or 0)
         self._staging_device = device_namespace(torch, self._device) is not None
         self._io_device = torch.device(self._device)
         self._io_contracts = tuple(
@@ -609,7 +690,7 @@ class HostStagedDecodeEntry:
             row_specs = []
             extent = 0
             for _, table in self._staged_rows:
-                dtype, shape = getattr(torch, table["host_dtype"]), tuple(table["host_shape"])
+                dtype, shape = getattr(torch, table["host_dtype"]), self._call_shape(table)
                 extent = -(-extent // 256) * 256
                 end = extent + prod(shape) * dtype.itemsize
                 row_specs.append((extent, end, dtype, shape))
@@ -623,7 +704,7 @@ class HostStagedDecodeEntry:
         else:
             pinned_slab = device_slab = None
             pinned_rows = tuple(torch.empty(
-                tuple(table["host_shape"]), dtype=getattr(torch, table["host_dtype"]),
+                self._call_shape(table), dtype=getattr(torch, table["host_dtype"]),
                 device="cpu", pin_memory=self._staging_device,
             ) for _, table in self._staged_rows)
             rows = (tuple(torch.empty_like(row, device=self._device) for row in pinned_rows)
@@ -700,6 +781,29 @@ class HostStagedDecodeEntry:
             vmm_initial_bytes=vmm_initial_bytes,
         )
         state.kv_mapped_tokens = self._compute_kv_mapped_tokens(state)
+        slots = self._slots
+        if slots:
+            first = len(self._function.parameters) - slots - 1
+            state.token_states = tuple(GatedDeltaNetState(**{
+                name: _allocate_tensor(torch, value, self._device, zero=True)
+                for name, value in self._parameter_types[first + t].fields
+            }) for t in range(slots))
+            state.gdn_updates = GatedDeltaNetUpdates(_allocate_tensor(
+                torch, self._parameter_types[-1].fields[0][1], self._device, zero=True))
+        if self._kept_rows:
+            state.kept_rows, state.gate_padding = (
+                _allocate_tensor(torch, logical_type(value), self._device) for value in self._parameter_types[-2:])
+            self.keep_tokens(state, self._tokens)
+        if self._tokens > 1:
+            taps = self._dflash_taps()
+            last = len(self._output_types) - taps
+            if slots:
+                steps = self._output_types[last - len(self._tables) - 1:last - 1]
+                state.history_steps = tuple(_allocate_tensor(torch, logical_type(value), self._device)
+                                            for value in steps)
+            state.hidden_streams = _allocate_tensor(torch, logical_type(self._output_types[last - 1]), self._device)
+            if taps:
+                state.dflash_taps = _allocate_tensor(torch, logical_type(self._output_types[-1]), self._device)
         self._states[id(state)] = state
         return state
 
@@ -711,6 +815,15 @@ class HostStagedDecodeEntry:
         paged_tokens = (state.vmm_paged.mapped_bytes // paged_block_bytes) * self._paged_config.block_size
         index_tokens = (state.vmm_index.mapped_bytes // index_block_bytes) * self._index_config.block_size
         return min(self._capacity, paged_tokens, index_tokens)
+
+    def _dflash_taps(self):
+        """1 when the verify step also returns the DFlash2 taps (its last output), else 0."""
+        slots, tables = self._slots, len(self._tables)
+        return len(self._output_types) - 5 - tables - slots - (tables if slots else 0) - (self._tokens > 1)
+
+    def _call_shape(self, table):
+        shape = tuple(table["host_shape"])
+        return (getattr(self, "_tokens", 1) * shape[0], *shape[1:])
 
     def ensure_kv_capacity(self, state, needed_tokens: int) -> None:
         """Map additional physical VMM pages into fixed-VA KV caches without changing data_ptr or graphs."""
@@ -786,6 +899,8 @@ class HostStagedDecodeEntry:
                 cache.kv_caches.zero_()
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
+        if state.gdn_updates is not None:
+            state.gdn_updates.keep(0)
         for cache in (state.paged, state.index):
             cache.seq_lens.zero_()
             cache.slot_mapping.zero_()
@@ -855,12 +970,17 @@ class HostStagedDecodeEntry:
                     )
         if state.length >= self._capacity:
             raise RuntimeContractError("Host-staged decode exceeds artifact cache capacity.")
-        token = self.read_next_token(input_ids, state) if token_value is None else token_value
+        if self._tokens > 1:
+            if state.length + self._tokens > self._capacity:
+                raise RuntimeContractError("Host-staged verify step exceeds artifact cache capacity.")
+            tokens = [int(value) for value in input_ids.tolist()]
+        else:
+            tokens = [self.read_next_token(input_ids, state) if token_value is None else token_value]
         if (len(state.context) != self._config["ngram_size"] - 1
                 or any(type(value) is not int or not 0 <= value < self._config["vocab_size"]
-                       for value in (*state.context, token))):
+                       for value in (*state.context, *tokens))):
             raise RuntimeContractError("Host-staged decode requires a valid token and complete n-gram context.")
-        return token
+        return tokens[0] if self._tokens == 1 else tokens
 
     @staticmethod
     def _token_version(tensor):
@@ -927,7 +1047,95 @@ class HostStagedDecodeEntry:
         for i, (_, descriptor) in enumerate(self._tables):
             bindings[params[descriptor["history_parameter_index"]][1][0]] = state.history[i]
             bindings[outputs[descriptor["next_history_output_index"]][1][0]] = state.next_history[i]
+        if state.token_states:
+            slots, tables = len(state.token_states), len(self._tables)
+            for t, slot in enumerate(state.token_states):
+                values = {"convolution": slot.convolution, "recurrent": slot.recurrent}
+                index = len(params) - slots - 1 + t
+                bindings.update(_bind_ref_buffers(self._parameter_types[index], params[index][1], values))
+                index = len(outputs) - (state.dflash_taps is not None) - 1 - tables - slots + t
+                bindings.update(_bind_ref_buffers(self._output_types[index], outputs[index][1], values))
+            bindings[params[-1][1][0]] = state.gdn_updates.recurrent
+        if state.kept_rows is not None:
+            bindings[params[-2][1][0]] = state.kept_rows
+            bindings[params[-1][1][0]] = state.gate_padding
+        if state.hidden_streams is not None:
+            tables = len(self._tables)
+            last = len(outputs) - (state.dflash_taps is not None)
+            for i, steps in enumerate(state.history_steps):
+                bindings[outputs[last - tables - 1 + i][1][0]] = steps
+            bindings[outputs[last - 1][1][0]] = state.hidden_streams
+            if state.dflash_taps is not None:
+                bindings[outputs[-1][1][0]] = state.dflash_taps
         return bindings
+
+    def keep_tokens(self, state, count):
+        """Let the next prefill chunk store the state after its first ``count`` tokens; the rest is padding."""
+        if not self._kept_rows or not self._kept_rows <= count <= self._tokens:
+            raise RuntimeContractError(
+                f"A padded chunk keeps between {self._kept_rows} and {self._tokens} tokens of a prefill program."
+            )
+        if count == state.kept_tokens:
+            return
+        torch = _torch()
+        state.kept_rows.copy_(torch.arange(count - self._kept_rows, count, dtype=state.kept_rows.dtype))
+        state.gate_padding.zero_()
+        state.gate_padding[count:] = -1e4
+        state.kept_tokens = count
+
+    def rollback(self, state, accepted):
+        """After a verify step, keep only its first ``accepted`` tokens (1 <= accepted <= T)."""
+        tokens = self._tokens
+        if not 1 <= accepted <= tokens:
+            raise RuntimeContractError("A verify step keeps between one and all of its tokens.")
+        if state.kept_tokens is not None and accepted != state.kept_tokens:
+            raise RuntimeContractError("A prefill chunk is cut back to the tokens that keep_tokens named before it ran.")
+        if accepted == tokens:
+            return
+        if state.kept_tokens is None:
+            slot = state.token_states[accepted - 1]
+            state.gdn.convolution.copy_(slot.convolution)
+            state.gdn_updates.keep(accepted)
+            rows = state.history[0].shape[0]
+            for history, steps in zip(state.history, state.history_steps, strict=True):
+                history.copy_(steps.reshape(tokens - 1, rows, -1)[accepted - 1])
+        state.length -= tokens - accepted
+        before, step = state.step_context
+        state.context[:] = [*before, *step[:accepted]][-len(before):]
+        for cache in (state.paged, state.index):
+            cache.seq_lens.fill_(state.length)
+            cache.slot_mapping.fill_(state.length - 1)
+
+    def materialize(self, state):
+        """Apply the last verify step's kept updates, so that other modules can continue from ``state``."""
+        if state.gdn_updates is not None:
+            materialize_gdn_updates(state.gdn.recurrent, state.gdn_updates)
+
+    def _device_tables(self):
+        """With FLAGMEGA_DEVICE_NGRAM_TABLE=1, the FP8 n-gram tables held on the device, else None."""
+        if os.environ.get("FLAGMEGA_DEVICE_NGRAM_TABLE") != "1" or not self._staging_cuda or not self._staged_rows:
+            return None
+        tables = [table.device_table(self._device) for table, _ in self._staged_rows]
+        return None if any(table is None for table in tables) else tables
+
+    def _stage_rows_on_device(self, token, state, tables):
+        torch = _torch()
+        tokens = token if isinstance(token, list) else [token]
+        for (table, _), (rows_u8, values), row in zip(self._staged_rows, tables, state.rows, strict=True):
+            context, indices = list(state.context), []
+            for value in tokens:
+                indices.extend(table.device_rows(value, context))
+                context = [*context[1:], value]
+            buffers = table.__dict__.setdefault("_index_buffers", {})
+            if len(indices) not in buffers:
+                buffers[len(indices)] = (torch.empty(len(indices), dtype=torch.int64, pin_memory=True),
+                                         torch.empty(len(indices), dtype=torch.int64, device=self._device))
+            pinned, index = buffers[len(indices)]
+            pinned.numpy()[:] = indices
+            index.copy_(pinned, non_blocking=True)
+            codes = rows_u8.index_select(0, index)
+            row.view(-1).copy_(values.index_select(0, codes.view(-1).to(torch.int32)))
+        return ("device", None)
 
     def _prefill_arguments(self, runtime, input_ids, rows, logits, next_token, state):
         function = runtime.buffer_plan.function_map[runtime.ir_module.entry]
@@ -1019,6 +1227,9 @@ class HostStagedDecodeEntry:
         return self._prefill_rows_commit(views, extent, state, slot=slot)
 
     def _stage_rows(self, token, state):
+        tables = self._device_tables()
+        if tables is not None:
+            return self._stage_rows_on_device(token, state, tables)
         alternate = getattr(state, "alternate_staging", None)
         if alternate is not None and state.use_alternate_staging:
             pinned_rows, pinned_bytes, complete = alternate
@@ -1027,13 +1238,23 @@ class HostStagedDecodeEntry:
         if complete is not None and not complete.query():
             # Wait for the DMA using this slot. The previous step has its own slot.
             complete.synchronize()
-        for i, (table, _) in enumerate(self._staged_rows):
-            table.gather_into(token, state.context, pinned_bytes[i])
+        if isinstance(token, list):
+            context = list(state.context)
+            for t, value in enumerate(token):
+                for i, (table, _) in enumerate(self._staged_rows):
+                    size = len(pinned_bytes[i]) // len(token)
+                    table.gather_into(value, context, pinned_bytes[i][t * size:(t + 1) * size])
+                context = [*context[1:], value]
+        else:
+            for i, (table, _) in enumerate(self._staged_rows):
+                table.gather_into(token, state.context, pinned_bytes[i])
         if alternate is not None:
             state.use_alternate_staging = not state.use_alternate_staging
         return pinned_rows, complete
 
     def _copy_rows(self, state, staging):
+        if isinstance(staging[0], str):
+            return
         if self._staging_device:
             pinned_rows, complete = staging
             try:
@@ -1349,6 +1570,11 @@ class HostStagedDecodeEntry:
             self._copy_rows(state, staging)
             state.graph_input_ids.copy_(input_ids, non_blocking=True)
         if cached is None:
+            stream.synchronize()
+            for kernel in getattr(self, "_prepared", ()):
+                inner = getattr(kernel, "prepared", kernel)
+                if getattr(inner, "_global_scratch", None) is not None:
+                    inner._scratch_stream = None
             values = self._binding_values(state.graph_input_ids, state, logits, state.graph_next_token)
             graph_type = device_graph_cls(torch, self._device)
             capture = device_graph_ctx(torch, self._device)
@@ -1371,6 +1597,8 @@ class HostStagedDecodeEntry:
                 self._graph_compatible = False
                 self._clear_cuda_graphs()
                 return False
+            graph.flagmega_frame = getattr(self, "_cpp_captured_frame", None)
+            self._cpp_captured_frame = None
             self._cuda_graphs[key] = (graph, values, state, pointers)
             del self._seen_cuda_graph_keys[seen_key]
         else:
@@ -1399,8 +1627,8 @@ class HostStagedDecodeEntry:
         paged = getattr(state, "paged", None)
         if (paged is not None and self._paged_config is not None
                 and getattr(state, "vmm_paged", None) is not None
-                and state.length + 1 > state.kv_mapped_tokens):
-            self.ensure_kv_capacity(state, state.length + 1)
+                and state.length + self._tokens > state.kv_mapped_tokens):
+            self.ensure_kv_capacity(state, state.length + self._tokens)
         token = (
             self._validate_step(input_ids, state, logits, next_token, token_value=token_value)
             if token_value is not None
@@ -1414,11 +1642,20 @@ class HostStagedDecodeEntry:
             staging = self._stage_rows(token, state)
             if not (capture_graph and self._can_use_cuda_graph()
                     and self._replay_step(input_ids, state, logits, next_token, staging)):
+                if self._graph_stream is not None:
+                    self._graph_stream.synchronize()
+                    for kernel in getattr(self, "_prepared", ()):
+                        inner = getattr(kernel, "prepared", kernel)
+                        if getattr(inner, "_global_scratch", None) is not None:
+                            inner._scratch_stream = None
                 self._copy_rows(state, staging)
                 self._launch_bound_eager(self._binding_values(input_ids, state, logits, next_token))
         state.history, state.next_history = state.next_history, state.history
-        state.context[:] = (*state.context[1:], token)
-        state.length += 1
+        tokens = token if isinstance(token, list) else [token]
+        state.step_context = (list(state.context), tokens)
+        for value in tokens:
+            state.context[:] = (*state.context[1:], value)
+        state.length += len(tokens)
 
     def run(self, input_ids, state):
         logits, token = self.create_outputs()

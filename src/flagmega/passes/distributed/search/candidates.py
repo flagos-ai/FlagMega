@@ -67,6 +67,13 @@ class DistributedCandidateContext:
         purpose: str = "generic",
     ) -> tuple[SBPSplit, ...]:
         dimension = tensor.shape[tensor_axis]
+        # The rows of a multi-token step stay whole in every owner: kernels
+        # treat them as one batch (a row loop or a matrix tile), never as a
+        # mesh axis. Splitting them also makes every owner read every weight.
+        tokens = (self.module.metadata or {}).get("tokens_per_call")
+        if (isinstance(tokens, int) and tokens > 1 and tensor_axis == 0 and len(tensor.shape) >= 2
+                and dimension.is_fixed and dimension.fixed_value == tokens):
+            return ()
         divisor = 1
         for axis in hierarchy_axes:
             divisor *= self.placement.hierarchy[axis]

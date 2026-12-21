@@ -14,6 +14,7 @@ from flagmega.importer.models.qwen3_5.decoder import build_moe
 from flagmega.importer.models.qwen4_moe.config import Qwen4MoeConfig
 from flagmega.importer.models.qwen4_moe.decoder import (
     INT8_BLOCK_K,
+    PREFILL_MIN_TOKENS,
     dense_shared_expert,
     full_attention,
     hyper_inject,
@@ -166,7 +167,18 @@ class Qwen4MoeImporter:
         return prefill_max, num_blocks, kv_quant
 
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False,
-                 enable_prefill=None, buckets=None):
+                 enable_prefill=None, buckets=None, context_tokens=None, num_tokens=1, qsa_query_block=1):
+        if type(num_tokens) is not int or num_tokens <= 0:
+            raise ImporterError("Qwen4 num_tokens must be a positive integer.")
+        self.num_tokens = num_tokens
+        if type(qsa_query_block) is not int or qsa_query_block <= 0 or num_tokens % qsa_query_block:
+            raise ImporterError("Qwen4 qsa_query_block must be a positive divisor of num_tokens.")
+        self.qsa_query_block = qsa_query_block
+        self.dflash_tap_layers = ()
+        if context_tokens is not None:
+            if type(context_tokens) is not int or context_tokens <= 0 or context_tokens % block_size:
+                raise ImporterError(f"Qwen4 context_tokens must be a positive multiple of {block_size}.")
+            num_blocks = context_tokens // block_size
         if enable_prefill is not None and type(enable_prefill) is not bool:
             raise ImporterError("Qwen4 enable_prefill must be a boolean.")
         self.enable_prefill = (buckets is not None or os.environ.get("FLAGMEGA_QWEN4_ENABLE_PREFILL") == "1"
@@ -175,10 +187,12 @@ class Qwen4MoeImporter:
         self.gguf = self.checkpoint.config.get("gguf")
         modelopt = not self.gguf and bool(quantized_layers(self.checkpoint))
         self.config = c = Qwen4MoeConfig.parse(self.checkpoint.config, modelopt=modelopt)
+        if num_tokens > 1:
+            self.dflash_tap_layers = _dflash_tap_layers(self.checkpoint)
         self.prefill_max_tokens, num_blocks, self.kv_quant = self._parse_longctx_options(
             buckets, num_blocks, block_size, modelopt,
         )
-        self.tokens = DimVar("tokens", 1, self.prefill_max_tokens) if self.enable_prefill else 1
+        self.tokens = DimVar("tokens", 1, self.prefill_max_tokens) if self.enable_prefill else num_tokens
         self.activation_dtype = DType.FLOAT32 if self.gguf else DType.BFLOAT16
         if layer is not None and (type(layer) is not int or not 0 <= layer < c.num_hidden_layers):
             raise ImporterError("Qwen4 requested layer is out of range.")
@@ -200,6 +214,8 @@ class Qwen4MoeImporter:
         self.hybrid_q6k_q8 = os.environ.get("FLAGMEGA_QWEN4_HYBRID_Q6K_Q8") == "1"
         if self.hybrid_q6k_q8 and not modelopt:
             raise ImporterError("The hybrid Q6_K/Q8 profile requires a native ModelOpt NVFP4 checkpoint.")
+        self.pack_q4_0x8 = bool(self.gguf) and os.environ.get(
+            "FLAGMEGA_QWEN4_PACK_Q4_0X8", "1" if self.gguf.get("pack_q4_0x8") else "0") == "1"
         self.pack_dense = False
         self.pack_nvfp4 = False
         self.fuse_int8_projections = False
@@ -227,11 +243,16 @@ class Qwen4MoeImporter:
                     "key": self.model_prefix + "embed_tokens.weight", "padding_idx": c.padding_idx,
                     "width": c.hidden_size,
                 }
+        if num_tokens > 1 and (not self.gguf or self.expert_bank is not None or use_hc_pre or self.enable_prefill):
+            raise ImporterError("Qwen4 fixed multi-token steps need a packed GGUF or ONNX checkpoint.")
         self.counts = counts = Counter(c.layer_types[layer] for layer in self.layers)
         self.gdn_config = GatedDeltaNetStateConfig(max(1, counts["linear_attention"]), c.num_key_heads,
                                                   c.num_value_heads, c.key_head_dim, c.value_head_dim,
                                                   c.conv_kernel_size, c.hidden_size,
                                                   activation_dtype=self.activation_dtype)
+        self.gdn_updates_type = self.gdn_config.updates_type(max(1, num_tokens))
+        self.kept_rows_type = tensor_type("int32", (PREFILL_MIN_TOKENS,))
+        self.gate_padding_type = tensor_type("float32", (num_tokens, c.num_value_heads))
         kv_cache_dtype = (DType.UINT8 if self.kv_quant == "int8_g64"
                           else (DType.FLOAT16 if self.gguf else DType.BFLOAT16))
         self.paged_config = PagedAttentionStateConfig(max(1, counts["full_attention"]), c.num_key_value_heads,
@@ -404,6 +425,10 @@ class Qwen4MoeImporter:
             if prefix + combined in self.checkpoint.keys:
                 del types[stem + "input_mix_weight_down.weight"], types[stem + "block_inject_weight.weight"]
                 types[combined] = tensor_type("bfloat16", (c.hc_lowrank + c.hc_count, c.hc_width))
+        shexp_gate = "mlp.shared_expert_gate.weight"
+        if prefix + shexp_gate in self.checkpoint.keys:
+            if self.checkpoint.tensor_info(prefix + shexp_gate).shape == (c.hidden_size,):
+                types[shexp_gate] = tensor_type("float32", (c.hidden_size,))
         return types
 
     def _build_shape_bucket_metadata(self):
@@ -446,6 +471,10 @@ class Qwen4MoeImporter:
             "revision": self.revision,
             "model_prefix": self.model_prefix,
             "qwen4_decode_abi": 1,
+            "tokens_per_call": self.num_tokens,
+            "rollback_slots": self.num_tokens - 1 if self.num_tokens < PREFILL_MIN_TOKENS else 0,
+            **({"prefill_kept_rows": PREFILL_MIN_TOKENS} if self.num_tokens >= PREFILL_MIN_TOKENS else {}),
+            **({"dflash_tap_layers": self.dflash_tap_layers} if self.dflash_tap_layers else {}),
             "checkpoint_path": (str(self.checkpoint.path) if self.gguf else
                                 str(self.checkpoint.root) if hasattr(self.checkpoint, "root") else None),
             "num_hidden_layers": len(self.layers),
@@ -555,6 +584,8 @@ class _Qwen4MoeGraph(Module):
             if encoding not in BLOCK_BYTES or info.physical_shape is None:
                 raise ImporterError(f"Qwen4 tensor {key!r} has unsupported packed storage {encoding}.")
             value_type = tensor_type(DType.UINT8, info.physical_shape)
+            if importer.pack_q4_0x8 and encoding == "Q4_0":
+                encoding = "Q4_0X8"
         else:
             value_type = tensor_type(info.dtype, info.shape)
         return value_type, encoding
@@ -568,6 +599,10 @@ class _Qwen4MoeGraph(Module):
             metadata["gguf_encoding"] = encoding
         if fp32_gemv:
             metadata["bf16_weight_fp32_gemv"] = True
+        if encoding == "Q4_0X8":
+            source = self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
+                                 metadata={"gguf_encoding": "Q4_0"})
+            return F.nn.pack_q4_0x8_weight(source, name=f"{key}.q4_0x8", metadata=metadata)
         return self.weight(key, value_type, key=key, source=info.source, id="w_" + key.replace(".", "_"),
                            metadata=metadata)
 
@@ -621,9 +656,15 @@ class _Qwen4MoeGraph(Module):
             params.append(node)
             return node
 
+        T = importer.num_tokens
         streams = parameter("streams", tensor_type(importer.activation_dtype, (importer.tokens, c.hc_width)))
         state = parameter("state", importer.gdn_config.ref_type if is_linear else importer.paged_config.ref_type)
         layer_id = parameter("layer_id", tensor_type("int32", ()))
+        slots = tuple(parameter(f"token_state_{t}", importer.gdn_config.ref_type)
+                      for t in range(T - 1)) if is_linear and 1 < T < PREFILL_MIN_TOKENS else ()
+        updates = parameter("updates", importer.gdn_updates_type) if slots else None
+        kept = (parameter("kept_rows", importer.kept_rows_type), parameter("gate_padding", importer.gate_padding_type)
+                ) if is_linear and T >= PREFILL_MIN_TOKENS else None
         if not is_linear:
             index = parameter("index_state", importer.index_config.ref_type)
             advance = parameter("advance", tensor_type("bool", ()))
@@ -676,14 +717,16 @@ class _Qwen4MoeGraph(Module):
         if is_linear:
             output = linear_attention(mixed, state, layer_id, weights, c, prefix=name,
                                       packed_projection_q8_1=bool(importer.gguf),
-                                      value_head_order=(importer.gguf or {}).get("value_head_order", "grouped"))
-            states = (state,)
+                                      value_head_order=(importer.gguf or {}).get("value_head_order", "grouped"),
+                                      token_states=slots, updates=updates, kept=kept)
+            states = (state, *slots)
         else:
             output, state, index = full_attention(mixed, state, index, layer_id, advance, cos, sin,
                                                  weights, c, prefix=name,
                                                  cache_dtype=importer.paged_config.cache_dtype,
                                                  contiguous_query_gate=importer.int8_fp32_streams,
-                                                 bf16_norm_boundaries=self._bf16_qsa_norms)
+                                                 bf16_norm_boundaries=self._bf16_qsa_norms,
+                                                 qsa_query_block=importer.qsa_query_block)
             states = (state, index)
         streams = hyper_inject(streams, output, injection, c)
         mixed, injection = hyper_mix(streams, weights, c, inject=True, prefix="mlp_hyper_connection",
@@ -707,6 +750,7 @@ class _Qwen4MoeGraph(Module):
 
     def _ple_inputs(self, prefix):
         importer, c = self.importer, self.config
+        T = importer.num_tokens
         ple_inputs = {}
         for layer in importer.ple_layers:
             rows_type = tensor_type("bfloat16", (importer.tokens, c.ple_embed_dim))
@@ -714,9 +758,12 @@ class _Qwen4MoeGraph(Module):
             if importer.gguf:
                 key = f"{prefix}layers.{layer}.ple.ple_embedding.weight"
                 info = importer.checkpoint.tensor_info(key)
-                row_bytes = packed_ple_row_bytes(info, c.ple_embed_dim // c.ngram_heads)
-                rows_type = tensor_type("uint8", (c.ngram_heads, row_bytes))
-                encoding = info.quant_type
+                if info.dtype is DType.FLOAT8_E4M3FN:
+                    rows_type = tensor_type("float32", (T, c.ple_embed_dim))
+                else:
+                    row_bytes = packed_ple_row_bytes(info, c.ple_embed_dim // c.ngram_heads)
+                    rows_type = tensor_type("uint8", (T * c.ngram_heads, row_bytes))
+                    encoding = info.quant_type
             rows = self.input(f"ple_rows_{layer}", rows_type, id=f"ple_rows_{layer}")
             history = self.input(
                 f"ple_history_{layer}", tensor_type(importer.activation_dtype, (c.ple_history, c.hc_width)),
@@ -724,12 +771,12 @@ class _Qwen4MoeGraph(Module):
             )
             ple_inputs[layer] = rows, history, encoding
 
-
         return ple_inputs
 
     def forward(self):
         importer = self.importer
         c = self.config
+        T = importer.num_tokens
         ids = self.input("input_ids", tensor_type("int32", (importer.tokens,)), id="input_ids")
         gdn = self.input("gated_delta_net_state", importer.gdn_config.ref_type, id="gdn_state")
         paged = self.input("paged_attention_state", importer.paged_config.ref_type, id="paged_state")
@@ -750,6 +797,16 @@ class _Qwen4MoeGraph(Module):
                 if name != "stage_base":
                     roots[name] = self.input(name, tensor_type(root.dtype, root.shape), id=name)
             params.extend(roots.values())
+
+        token_slots = [self.input(f"gdn_token_state_{t}", importer.gdn_config.ref_type, id=f"gdn_token_state_{t}")
+                       for t in range(T - 1 if 1 < T < PREFILL_MIN_TOKENS else 0)]
+        params.extend(token_slots)
+        updates = (self.input("gdn_updates", importer.gdn_updates_type, id="gdn_updates"),) if token_slots else ()
+        params.extend(updates)
+        kept = () if T < PREFILL_MIN_TOKENS else (
+            self.input("kept_rows", importer.kept_rows_type, id="kept_rows"),
+            self.input("gate_padding", importer.gate_padding_type, id="gate_padding"))
+        params.extend(kept)
 
         embedding_key = prefix + "embed_tokens.weight"
         embedding_type = tensor_type("bfloat16", (c.vocab_size, c.hidden_size))
@@ -772,6 +829,9 @@ class _Qwen4MoeGraph(Module):
         rotary = cos.type if cos is not None else None
         decoders = {} if importer.gguf else {kind: self.decoder(kind, rotary) for kind in importer.counts}
         next_history = []
+        history_steps = []
+        taps = {}
+        tap_layers = importer.dflash_tap_layers if T > 1 and len(importer.layers) == c.num_hidden_layers else ()
         indices = Counter()
         for layer in importer.layers:
             kind = c.layer_types[layer]
@@ -780,21 +840,26 @@ class _Qwen4MoeGraph(Module):
                 rows, history, encoding = ple_inputs[layer]
                 if encoding is not None:
                     head_ids = [F.builtin.splat_const(tensor_type("int32", (1,)), i)
-                                for i in range(c.ngram_heads)]
+                                for i in range(T * c.ngram_heads)]
                     head_ids = head_ids[0] if len(head_ids) == 1 else F.tensors.concat(*head_ids, axis=0)
                     rows = F.tensors.reshape(F.nn.embedding(head_ids, rows, weight_encoding=encoding,
                                                                          output_data_type=importer.activation_dtype),
-                                             (1, c.ple_embed_dim))
+                                             (T, c.ple_embed_dim))
                 weights = {key: self.projection_at(layer_prefix + key, type_, name=key)
                            for key, type_ in c.ple_types().items()}
-                streams, history = ple(streams, rows, history, weights, c, prefix=f"layer_{layer}_ple")
+                streams, history, steps = ple(streams, rows, history, weights, c, prefix=f"layer_{layer}_ple",
+                                              kept_rows=kept[0] if kept else None, return_steps=True)
                 next_history.append(history)
+                if steps is not None:
+                    history_steps.append(steps)
             ordinal = indices[kind]
             indices[kind] += 1
             layer_id = F.builtin.scalar_const(tensor_type("int32", ()), ordinal, name=f"layer_{layer}_state_id")
             is_linear = kind == "linear_attention"
             states = (gdn,) if is_linear else (paged, index)
             args = [streams, states[0], layer_id]
+            if is_linear:
+                args.extend((*token_slots, *updates, *kept))
             if not is_linear:
                 advance = F.builtin.scalar_const(tensor_type("bool", ()),
                                                  indices[kind] == importer.counts[kind])
@@ -839,17 +904,50 @@ class _Qwen4MoeGraph(Module):
             else:
                 streams, *states = fields
             if is_linear:
-                gdn, = states
+                gdn, *token_slots = states
             else:
                 paged, index = states
+            if layer in tap_layers:
+                if T < PREFILL_MIN_TOKENS:
+                    rows_view = F.tensors.reshape(streams, (T * c.hc_count, c.hidden_size))
+                    taps[layer] = []
+                    for t in range(T):
+                        total = None
+                        for k in range(c.hc_count):
+                            row = t * c.hc_count + k
+                            part = F.tensors.slice(rows_view, starts=(row,), ends=(row + 1,), axes=(0,))
+                            total = part if total is None else F.math.add(total, part)
+                        taps[layer].append(F.math.mul(
+                            total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
+                            name=f"dflash_tap_{layer}_{t}"))
+                else:
+                    parts = [F.tensors.slice(streams, starts=(k * c.hidden_size,), ends=((k + 1) * c.hidden_size,),
+                                             axes=(1,)) for k in range(c.hc_count)]
+                    total = parts[0]
+                    for part in parts[1:]:
+                        total = F.math.add(total, part)
+                    taps[layer] = F.math.mul(total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
+                                             name=f"dflash_tap_{layer}")
 
+        head_streams = streams
         if importer.enable_prefill:
-            streams = F.tensors.slice(streams, starts=(-1,), ends=(None,), axes=(0,), name="last_streams")
-        logits, token = self._decode_head(streams, prefix)
-        self.function("main", params, (logits, token, gdn, paged, index, *next_history))
+            head_streams = F.tensors.slice(streams, starts=(-1,), ends=(None,), axes=(0,), name="last_streams")
+        logits, token = self._decode_head(head_streams, prefix)
+        hidden_streams = (F.tensors.reshape(streams, (T, c.hc_width), name="hidden_streams"),) if T > 1 else ()
+        if tap_layers:
+            if T < PREFILL_MIN_TOKENS:
+                joined = F.tensors.concat(*(taps[layer][t] for t in range(T) for layer in tap_layers), axis=0)
+                hidden_streams += (F.tensors.reshape(joined, (T, len(tap_layers) * c.hidden_size),
+                                                     name="dflash_taps"),)
+            else:
+                hidden_streams += (F.tensors.concat(*(taps[layer] for layer in tap_layers), axis=1,
+                                                    name="dflash_taps"),)
+        self.function("main", params, (logits, token, gdn, paged, index, *next_history,
+                                       *token_slots, *history_steps, *hidden_streams))
 
     def _decode_head(self, streams, prefix):
         importer, c = self.importer, self.config
+        T = importer.num_tokens
         embedding_key = prefix + "embed_tokens.weight"
         embedding_type = tensor_type("bfloat16", (c.vocab_size, c.hidden_size))
         mixer = {key: self.projection_at(prefix + key, type_, name=key)
@@ -869,7 +967,9 @@ class _Qwen4MoeGraph(Module):
                 activation_quantization="none", output_data_type="float32",
                 int8_plane_screen=self._screen_head_mode, name="logits")
         else:
-            logits = linear(hidden, head, output_dtype="float32", name="logits")
+            if T >= PREFILL_MIN_TOKENS:
+                hidden = F.tensors.slice(hidden, starts=(T - 1,), ends=(T,), axes=(0,))
+            logits = linear(hidden, head, output_dtype="float32", name="logits", matrix_cores=False)
         token = F.nn.greedy_sample(logits, name="next_token")
         return logits, token
 
@@ -940,3 +1040,16 @@ class _Qwen4MoeGraph(Module):
                 weights[f"self_attn.indexer.{part}_proj.weight"] = F.tensors.slice(
                     index_qk, starts=(start,), ends=(end,), axes=(0,))
         return weights
+
+
+def _dflash_tap_layers(checkpoint):
+    """The target layers a DFlash2 drafter shipped beside the checkpoint reads, or ()."""
+    import json
+
+    path = Path(getattr(checkpoint, "root", None) or getattr(checkpoint, "path", None) or ".")
+    folder = (path if path.is_dir() else path.parent) / "dflash2"
+    for meta in sorted(folder.glob("*.onnx.json")) if folder.is_dir() else ():
+        layers = json.loads(meta.read_text()).get("target_layer_ids")
+        if layers:
+            return tuple(int(layer) for layer in layers)
+    return ()

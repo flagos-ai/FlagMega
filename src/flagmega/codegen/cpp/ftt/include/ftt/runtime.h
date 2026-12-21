@@ -36,7 +36,7 @@
 // not a FlagMega-specific one: the Python side reports it through the same
 // path as any other driver error.
 
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_AMD)
 #define FLAGMEGA_CPP_ABI_VERSION 2
 #else
 #define FLAGMEGA_CPP_ABI_VERSION 1
@@ -45,7 +45,7 @@
 extern "C" {
 
 // Defined by every generated package.
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_AMD)
 // ABI v2 adds runtime-owned scratch, independently of the buffer argument
 // signature. Each runtime owns its counters across capture and graph replay.
 int flagmega_launch(void **arguments, void *stream, void *scratch);

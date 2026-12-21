@@ -26,11 +26,15 @@
 #elif defined(FTT_ARCH_NVIDIA)
 #include "arch/nvidia/arch_types.h"
 #include "arch/nvidia/primitive_ops.h"
+#elif defined(FTT_ARCH_AMD)
+#include "arch/amd/arch_types.h"
+#include "arch/amd/primitive_ops.h"
+#include "arch/amd/host_api.h"
 #elif defined(FTT_ARCH_ESPRESSIF_ESP32P4)
 #include "arch/espressif/arch_types.h"
 #include "arch/espressif/primitive_ops.h"
 #endif
 
-#if defined(FTT_ARCH_ILUVATAR) || defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_ESPRESSIF_ESP32P4)
+#if defined(FTT_ARCH_ILUVATAR) || defined(FTT_ARCH_NVIDIA) || defined(FTT_ARCH_AMD) || defined(FTT_ARCH_ESPRESSIF_ESP32P4)
 #include "primitive_ops.h"
 #endif

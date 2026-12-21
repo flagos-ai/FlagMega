@@ -25,7 +25,14 @@ template <class T> FTT_DEVICE_INLINE float to_float(T value) {
 }
 
 FTT_DEVICE_INLINE float to_float(bfloat16_t value) {
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_AMD)
+    unsigned short narrow;
+    __builtin_memcpy(&narrow, &value, sizeof(narrow));
+    const unsigned int bits = static_cast<unsigned int>(narrow) << 16;
+    float result;
+    __builtin_memcpy(&result, &bits, sizeof(result));
+    return result;
+#elif defined(FTT_ARCH_NVIDIA)
     return __bfloat162float(value);
 #elif defined(FTT_DEVICE_PASS)
     return static_cast<float>(value);
@@ -39,7 +46,16 @@ FTT_DEVICE_INLINE float to_float(bfloat16_t value) {
 }
 
 FTT_DEVICE_INLINE bfloat16_t to_bfloat16(float value) {
-#if defined(FTT_ARCH_NVIDIA)
+#if defined(FTT_ARCH_AMD)
+    // Round half to even; gfx11 has no conversion instruction with this mode.
+    unsigned int bits;
+    __builtin_memcpy(&bits, &value, sizeof(bits));
+    const unsigned short narrow = value != value ? 0x7fc0u
+        : static_cast<unsigned short>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+    bfloat16_t result;
+    __builtin_memcpy(&result, &narrow, sizeof(result));
+    return result;
+#elif defined(FTT_ARCH_NVIDIA)
     return __float2bfloat16_rn(value);
 #elif defined(FTT_DEVICE_PASS)
     return static_cast<bfloat16_t>(value);
