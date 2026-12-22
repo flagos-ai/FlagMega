@@ -315,3 +315,12 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
     assert res.hardware == "amd-ryzen-ai-max-395"
     assert res.target == "amd-gfx1151"
     assert res.export.file_count == 6
+
+    # verify_artifact_directory with strict_full_verify=False must still validate serve-artifact files.
+    from flagmega.serving.hub import verify_artifact_directory
+
+    verified_fast = verify_artifact_directory(root, strict_full_verify=False)
+    assert verified_fast["schema"] == SERVE_ARTIFACT_SCHEMA
+    (root / "programs" / "s4096" / "libflagmega_generated.so").unlink()
+    with pytest.raises(ArtifactError, match="Missing serve artifact file"):
+        verify_artifact_directory(root, strict_full_verify=False)

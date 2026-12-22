@@ -36,19 +36,21 @@ Numerics parity against verified canonical `s1`/`s4096` artifacts on a 4096-toke
 
 ## Export Minimal Serve Artifact & Serve (Ollama / OpenAI API)
 
-Export a deduplicated `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1` + prefill chunks, zero Triton, zero JIT) and serve directly with `flagmega serve`:
+Export a deduplicated 4-bucket `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1`, `s256`, `s1024`, `s4096`; 11 files, ~42.6 GiB; zero Triton, zero JIT) and serve directly with `flagmega serve` (GPU-resident Engram table is auto-enabled on 64+ GiB HIP devices):
 
 ```bash
-# 1. Export deduplicated C++ serve bundle (s1 decode + s4096 prefill, 7 files total)
+# 1. Export deduplicated 4-bucket C++ serve bundle (11 files total)
 python3 -m flagmega artifact export-serve "$OUT_ROOT/s1" \
+  --prefill-artifact "$OUT_ROOT/s256" \
+  --prefill-artifact "$OUT_ROOT/s1024" \
   --prefill-artifact "$OUT_ROOT/s4096" \
   --output "$OUT_ROOT/serve-bundle"
 
 # 2. Verify detected Ryzen AI Max+ 395 hardware profile
 python3 -m flagmega serve --show-hardware --json
 
-# 3. Start Ollama / OpenAI-compatible HTTP server
-FLAGMEGA_DEVICE_NGRAM_TABLE=1 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
+# 3. Start Ollama / OpenAI-compatible HTTP server (no env vars needed on 64+ GiB HIP)
+python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
   --name qwen4-amd-395
 
@@ -57,7 +59,12 @@ python3 -m flagmega artifact publish "$OUT_ROOT/serve-bundle" \
   --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
   --hardware amd-ryzen-ai-max-395 \
   --quantization int4-gs32 \
-  --checkpoint "$CHECKPOINT" \
+  --model-name Qwen4-35B-A3B-FlagMega \
   --min-vram-gb 48 \
-  --private
+  --no-private
 ```
+
+Verified end-to-end via `ModelManager.chat` against `FlagRelease/Qwen4-35B-A3B-FlagMega@main/tokenizer` with zero environment variables:
+- Short prompt (34 tok, `s256` padded `keep_tokens`): `145.5 ms` prefill, **84.39 tok/s** decode
+- Medium prompt (842 tok, `s1024` padded `keep_tokens`): `525.8 ms` prefill (`1,601.3 tok/s`), **83.36 tok/s** decode
+- Long prompt (8,360 tok, `2×s4096 + s256 keep_tokens`): `3,531.2 ms` prefill (`2,367.4 tok/s`), **80.68 tok/s** decode

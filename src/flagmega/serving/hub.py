@@ -735,6 +735,13 @@ def verify_artifact_directory(
     if strict_full_verify:
         verified_manifest, _ = load_artifact(artifact_dir)
         return dict(verified_manifest)
+    from flagmega.artifacts.serve_package import SERVE_ARTIFACT_SCHEMA, verify_serve_artifact
+
+    if manifest.get("schema") == SERVE_ARTIFACT_SCHEMA:
+        verified_manifest, _, _ = verify_serve_artifact(
+            artifact_dir, verify_payloads=False, trust_verified=True,
+        )
+        return dict(verified_manifest)
     sections = parse_sections(
         manifest.get("sections", []),
         allow_shared_programs=manifest.get("flagmega_artifact_version") == 3,

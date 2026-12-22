@@ -9,7 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from flagmega.artifacts.reader import VerifiedMultiBucketPackage, _read_artifact
-from flagmega.artifacts.serve_package import ServeExportResult, write_serve_artifact
+from flagmega.artifacts.serve_package import (
+    SERVE_ARTIFACT_SCHEMA,
+    ServeExportResult,
+    extend_cpp_serve_bundle,
+    write_serve_artifact,
+)
 from flagmega.errors import ArtifactError
 from flagmega.ir import verify_buffer_plan
 from flagmega.ir.bufferization.access_analysis import _node_accesses
@@ -209,6 +214,29 @@ def export_serve_artifact(
     if manifest.get("status") != "executable":
         raise ArtifactError("Only executable FlagMega artifacts can be exported for serving.")
 
+    extra_cpp_programs = []
+    for raw_prefill in prefill_artifacts:
+        p_src = Path(raw_prefill).expanduser().resolve()
+        p_manifest, p_module, p_package = _read_artifact(
+            p_src, verify_rdata_payload=False, trust_verified=trust_verified,
+        )
+        if p_manifest.get("status") != "executable" or isinstance(p_package, VerifiedMultiBucketPackage):
+            raise ArtifactError(f"Prefill artifact {p_src} must be a single executable C++ artifact.")
+        p_facts = _resolve_bucket_facts(p_manifest, p_module, device=device, is_decode=False)
+        entry = p_module.function_map[p_module.entry]
+        first_dim = getattr(p_module.node_map[entry.parameters[0]].type, "shape", (None,))[0]
+        tokens = int(getattr(first_dim, "fixed_value", 1))
+        extra_cpp_programs.append((f"s{tokens}", p_src, p_manifest, p_module, p_facts))
+
+    if manifest.get("schema") == SERVE_ARTIFACT_SCHEMA:
+        return extend_cpp_serve_bundle(
+            src,
+            output_dir,
+            existing_manifest=manifest,
+            extra_cpp_programs=tuple(extra_cpp_programs),
+            verify=verify,
+        )
+
     root_hash = artifact_semantic_hash_of(manifest)
     bucket_facts: dict[str, dict[str, Any]] = {}
     if isinstance(package, VerifiedMultiBucketPackage):
@@ -226,20 +254,6 @@ def export_serve_artifact(
         bucket_facts["single"] = _resolve_bucket_facts(
             manifest, anchor_module, device=device, is_decode=True,
         )
-
-    extra_cpp_programs = []
-    for raw_prefill in prefill_artifacts:
-        p_src = Path(raw_prefill).expanduser().resolve()
-        p_manifest, p_module, p_package = _read_artifact(
-            p_src, verify_rdata_payload=False, trust_verified=trust_verified,
-        )
-        if p_manifest.get("status") != "executable" or isinstance(p_package, VerifiedMultiBucketPackage):
-            raise ArtifactError(f"Prefill artifact {p_src} must be a single executable C++ artifact.")
-        p_facts = _resolve_bucket_facts(p_manifest, p_module, device=device, is_decode=False)
-        entry = p_module.function_map[p_module.entry]
-        first_dim = getattr(p_module.node_map[entry.parameters[0]].type, "shape", (None,))[0]
-        tokens = int(getattr(first_dim, "fixed_value", 1))
-        extra_cpp_programs.append((f"s{tokens}", p_src, p_manifest, p_module, p_facts))
 
     return write_serve_artifact(
         src,

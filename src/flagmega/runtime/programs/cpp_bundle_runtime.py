@@ -63,13 +63,8 @@ class HostStagedCppBundleRuntime:
         return len(getattr(self._decode, "_cuda_graphs", ()))
 
     def _share_device_ngram_tables(self, device: str) -> None:
-        if os.environ.get("FLAGMEGA_DEVICE_NGRAM_TABLE") != "1":
-            return
-        decode_rows = getattr(self._decode, "_staged_rows", ())
-        if not decode_rows:
-            return
-        cached_tables = [table.device_table(device) for table, _ in decode_rows]
-        if any(item is None for item in cached_tables):
+        cached_tables = self._decode._device_tables()
+        if not cached_tables:
             return
         for _, prefill_rt in self._prefill:
             p_rows = getattr(prefill_rt, "_staged_rows", ())
@@ -152,23 +147,41 @@ class HostStagedCppBundleRuntime:
 
     def prefill_into(self, logits, next_token, tokens: Sequence[int], state) -> None:
         torch = _torch()
-        token_list = list(tokens)
+        token_list = [int(tok) for tok in tokens]
         total = len(token_list)
         if total == 0:
             return
         state_key = id(state)
         base_a, base_b = self._decode_history_base.get(state_key, (state.history, state.next_history))
-        pos = 0
-        last_from_prefill = False
-        last_p_logits = None
-        last_p_next = None
+        smallest = self._prefill[-1][0] if self._prefill else 0
 
-        while pos < total:
-            remaining = total - pos
-            chosen = next(((c, rt) for c, rt in self._prefill if c <= remaining), None)
+        # Run the body tokens[:-1] through compiled prefill chunks (with optional keep_tokens
+        # padding for the final chunk), then finish the final token through s1 decode so logits
+        # and next_token always come from the exact compiled decode step.
+        body = token_list[:-1] if self._prefill and total > 1 else []
+        pos = 0
+        while pos < len(body):
+            rest = len(body) - pos
+            # Pick the largest chunk program whose padding is shorter than one smallest chunk,
+            # fits within context capacity, and satisfies its minimum kept_rows threshold.
+            chosen = None
+            for chunk_size, prefill_rt in self._prefill:
+                kept_rows = int(getattr(prefill_rt, "_kept_rows", 0) or 0)
+                can_pad = kept_rows > 0
+                if state.length + chunk_size > self._capacity:
+                    continue
+                if can_pad:
+                    if chunk_size < rest + smallest and min(rest, chunk_size) >= kept_rows:
+                        chosen = (chunk_size, prefill_rt)
+                        break
+                elif chunk_size <= rest:
+                    chosen = (chunk_size, prefill_rt)
+                    break
             if chosen is None:
                 break
             chunk_size, prefill_rt = chosen
+            chunk = body[pos:pos + chunk_size]
+            count = len(chunk)
             if state.history is not base_a:
                 for dst, src in zip(base_a, state.history, strict=True):
                     dst.copy_(src)
@@ -178,9 +191,16 @@ class HostStagedCppBundleRuntime:
             p_state.next_history = base_b
             p_state.context[:] = state.context
             p_state.length = state.length
-            chunk = token_list[pos:pos + chunk_size]
-            p_input.copy_(torch.tensor(chunk, dtype=torch.int32))
+            if count < chunk_size:
+                padded = [*chunk, *[chunk[-1]] * (chunk_size - count)]
+                p_input.copy_(torch.tensor(padded, dtype=torch.int32))
+            else:
+                p_input.copy_(torch.tensor(chunk, dtype=torch.int32))
+            if int(getattr(prefill_rt, "_kept_rows", 0) or 0):
+                prefill_rt.keep_tokens(p_state, count)
             prefill_rt.run_into(p_logits, p_next, p_input, p_state, capture_graph=False)
+            if count < chunk_size:
+                prefill_rt.rollback(p_state, count)
             # Prefill wrote updated PLE history into base_b and swapped p_state.history -> base_b.
             # Copy the small (~200 KB) history back to base_a so neither prefill nor decode
             # ever needs to re-bind or re-capture graphs across chunks.
@@ -190,21 +210,14 @@ class HostStagedCppBundleRuntime:
             state.history, state.next_history = base_a, base_b
             state.context[:] = p_state.context
             state.length = p_state.length
-            pos += chunk_size
-            last_from_prefill = True
-            last_p_logits = p_logits
-            last_p_next = p_next
+            pos += count
 
-        if pos < total:
-            for tok in token_list[pos:]:
-                self._decode_input.fill_(tok)
-                self._decode.run_into(
-                    logits, next_token, self._decode_input, state,
-                    capture_graph=True, token_value=tok,
-                )
-        elif last_from_prefill and last_p_logits is not None and last_p_next is not None:
-            logits.copy_(last_p_logits)
-            next_token.copy_(last_p_next)
+        for tok in token_list[pos:]:
+            self._decode_input.fill_(tok)
+            self._decode.run_into(
+                logits, next_token, self._decode_input, state,
+                capture_graph=True, token_value=tok,
+            )
 
     def reset_state(self, state, *, preserve_graphs: bool = False) -> None:
         self._decode.reset_state(state, preserve_graphs=preserve_graphs)

@@ -1111,9 +1111,32 @@ class HostStagedDecodeEntry:
         if state.gdn_updates is not None:
             materialize_gdn_updates(state.gdn.recurrent, state.gdn_updates)
 
+    def _auto_device_ngram_table(self) -> bool:
+        """Auto-enable GPU-resident FP8 n-gram tables on large-memory HIP devices (e.g. 64+ GiB APUs)."""
+        torch = _torch()
+        if not getattr(torch.version, "hip", None) or torch.device(self._device).type != "cuda":
+            return False
+        table_bytes = sum(
+            int(table._fp8[0].nbytes)
+            for table, _ in self._staged_rows
+            if getattr(table, "_fp8", None) is not None
+        )
+        if table_bytes <= 0:
+            return False
+        try:
+            props = torch.cuda.get_device_properties(self._device)
+            total_bytes = int(getattr(props, "total_memory", 0) or 0)
+            free_bytes, _ = torch.cuda.mem_get_info(self._device)
+        except RuntimeError:
+            return False
+        return total_bytes >= (64 << 30) and int(free_bytes) >= table_bytes + (8 << 30)
+
     def _device_tables(self):
-        """With FLAGMEGA_DEVICE_NGRAM_TABLE=1, the FP8 n-gram tables held on the device, else None."""
-        if os.environ.get("FLAGMEGA_DEVICE_NGRAM_TABLE") != "1" or not self._staging_cuda or not self._staged_rows:
+        """FP8 n-gram tables held on device (explicit FLAGMEGA_DEVICE_NGRAM_TABLE=1, or auto on 64+ GiB HIP)."""
+        flag = os.environ.get("FLAGMEGA_DEVICE_NGRAM_TABLE")
+        if flag == "0" or not self._staging_cuda or not self._staged_rows:
+            return None
+        if flag != "1" and not self._auto_device_ngram_table():
             return None
         tables = [table.device_table(self._device) for table, _ in self._staged_rows]
         return None if any(table is None for table in tables) else tables
