@@ -327,9 +327,13 @@ class _EchoFirstTokenBackend(FakeBackend):
         self.capacity = capacity
         self.vocab_size = vocab_size
         self.num_layers = 2
+        self.closed = False
         self.seen_prompts: list[tuple[int, ...]] = []
         self._active_tokens: list[int] = []
         self._emitted = 0
+
+    def close(self):
+        self.closed = True
 
     def set_sampling(self, sampling):
         self.sampling = sampling
@@ -566,6 +570,66 @@ def test_multi_user_concurrent_and_interleaved_isolation(tmp_path):
         assert st == 200
         reply_b = json.loads(b4)["message"]["content"]
         assert "BOB_TAG" in reply_b and "ALICE_TAG" not in reply_b
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
+
+
+def test_keep_alive_expiry_auto_unloads_and_reloads(tmp_path):
+    import time
+
+    art_dir = _make_fake_executable_artifact(
+        tmp_path / "exp_art", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
+    )
+    tok_dir = _make_tokenizer_dir(tmp_path / "exp_tok")
+    store = ModelStore(tmp_path / "exp_models", strict_full_verify=False)
+    profile = resolve_hardware(hardware="nvidia-rtx5060ti")
+    store.register_local(art_dir, name="exp-model", checkpoint=tok_dir, profile=profile)
+    tokenizer = _WhitespaceTokenizer()
+    backends: list[_EchoFirstTokenBackend] = []
+
+    def load_backend(record, cfg):
+        b = _EchoFirstTokenBackend(capacity=64)
+        backends.append(b)
+        return b
+
+    def load_tok(record, backend, cfg):
+        return tokenizer, ()
+
+    config = ServeConfig(
+        hardware=profile, device="cpu", ctx_size=32, cuda_graph=False, warmups=0, default_keep_alive=0.15,
+    )
+    manager = ModelManager(store, config, backend_loader=load_backend, tokenizer_loader=load_tok)
+    server = OllamaServer(("127.0.0.1", 0), manager)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    base_url = f"http://{host}:{port}"
+    try:
+        st, _, body = _http_request(
+            f"{base_url}/api/chat",
+            method="POST",
+            body={"model": "exp-model", "messages": [{"role": "user", "content": "FIRST_USER hi"}], "stream": False},
+        )
+        assert st == 200 and "FIRST_USER" in json.loads(body)["message"]["content"]
+        assert len(backends) == 1 and not backends[0].closed
+
+        # Wait past keep_alive=0.15s and trigger reaper -> must close backend & clear /api/ps.
+        time.sleep(0.25)
+        assert manager.reap_expired() == 1
+        assert backends[0].closed is True
+        st_ps, _, ps_body = _http_request(f"{base_url}/api/ps")
+        assert st_ps == 200 and json.loads(ps_body)["models"] == []
+
+        # Subsequent user request auto-reloads a fresh backend cleanly.
+        st2, _, body2 = _http_request(
+            f"{base_url}/api/chat",
+            method="POST",
+            body={"model": "exp-model", "messages": [{"role": "user", "content": "SECOND_USER hi"}], "stream": False},
+        )
+        assert st2 == 200 and "SECOND_USER" in json.loads(body2)["message"]["content"]
+        assert len(backends) == 2 and not backends[1].closed
     finally:
         server.shutdown()
         server.server_close()
