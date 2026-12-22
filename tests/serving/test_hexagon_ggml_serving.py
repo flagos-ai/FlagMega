@@ -1,0 +1,312 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Tests for Hexagon ggml-flagos serve-only export, verification, publishing, and Ollama/OpenAI bridging."""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from flagmega.errors import ArtifactError
+from flagmega.serving.hardware import HardwareProfile
+from flagmega.serving.hexagon_ggml import (
+    HEXAGON_GGML_BACKEND,
+    HEXAGON_GGML_SERVE_SCHEMA,
+    HexagonGgmlServerSession,
+    export_hexagon_ggml_artifact,
+    verify_hexagon_ggml_artifact,
+)
+from flagmega.serving.hub import verify_artifact_directory
+from flagmega.serving.manager import ModelManager, ServeConfig
+from flagmega.serving.publish import publish_artifact_to_hub
+from flagmega.serving.server import OllamaServer
+from flagmega.serving.store import ModelStore
+
+
+def _make_fake_unpacked_release(root: Path) -> tuple[Path, Path]:
+    runtime_dir = root / "unpacked"
+    (runtime_dir / "bin").mkdir(parents=True)
+    (runtime_dir / "npu").mkdir(parents=True)
+    (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml").mkdir(parents=True)
+    (runtime_dir / "licenses").mkdir(parents=True)
+
+    (runtime_dir / "bin" / "llama-server.exe").write_bytes(b"FAKE-LLAMA-SERVER")
+    (runtime_dir / "bin" / "ggml-flagos.dll").write_bytes(b"FAKE-GGML-FLAGOS")
+    (runtime_dir / "npu" / "libqwen4_35b_ggml.so").write_bytes(b"\x7fELFFAKEHEXAGON")
+    (runtime_dir / "npu" / "flagmega.cat").write_bytes(b"FAKE-CAT")
+    (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt").write_text(
+        "flagmega-ggml-manifest 2\ncapacity 33792\n", encoding="utf-8",
+    )
+    (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "init.bin").write_bytes(b"\x00" * 16)
+    (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "derived.bin").write_bytes(b"\x01" * 16)
+    (runtime_dir / "flagmega-test.cer").write_bytes(b"FAKE-CER")
+    (runtime_dir / "enable-npu.ps1").write_text("# enable\n", encoding="utf-8")
+    (runtime_dir / "licenses" / "FlagMega-LICENSE.txt").write_text("Apache-2.0\n", encoding="utf-8")
+
+    gguf = root / "Qwen4-35B-A3B-Q4_K_M.gguf"
+    gguf.write_bytes(b"GGUF" + b"\x00" * 124)
+
+    release_json = {
+        "name": "flagos-qwen4-35b-a3b-q4_k_m-x2ee-win-arm64-20261221",
+        "model": "Qwen4-35B-A3B",
+        "library": "libqwen4_35b_ggml.so",
+        "subparts": 1,
+        "context": 33792,
+        "cpu_tensors": ["^token_embd\\.weight", "^output.*"],
+        "versions": {"FlagMega": "kevinzs2048/FlagMega x2ee 1fe9ab6"},
+        "gguf": {"file": gguf.name, "bytes": gguf.stat().st_size, "source": "bartowski/Qwen4-35B-A3B-GGUF"},
+    }
+    (runtime_dir / "release.json").write_text(json.dumps(release_json), encoding="utf-8")
+    return runtime_dir, gguf
+
+
+def test_export_verify_and_dry_run_publish_hexagon_ggml(tmp_path):
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path)
+    out_dir = tmp_path / "serve-hexagon"
+
+    exported = export_hexagon_ggml_artifact(
+        src_runtime,
+        out_dir,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=gguf,
+        verify=True,
+    )
+    assert exported.file_count >= 10
+    assert exported.rdata_bytes == gguf.stat().st_size
+
+    x2ee = HardwareProfile("qualcomm", "hexagon-v81", "qualcomm-x2-elite-extreme", "v81", "hexagon:0", detected=True)
+    manifest = verify_artifact_directory(out_dir, expected_profile=x2ee, strict_full_verify=True)
+    assert manifest["schema"] == HEXAGON_GGML_SERVE_SCHEMA
+    assert manifest["codegen_backend"] == HEXAGON_GGML_BACKEND
+
+    # Dry-run publish matches FlagRelease/Qwen4-35B-A3B-FlagMega branch layout.
+    pub = publish_artifact_to_hub(
+        out_dir,
+        repo_id="FlagRelease/Qwen4-35B-A3B-FlagMega",
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        branch="qualcomm-x2-elite-extreme-q4_k_m",
+        min_vram_gb=48.0,
+        private=False,
+        dry_run=True,
+    )
+    assert pub.dry_run is True
+    assert pub.variant_id == "qualcomm-x2-elite-extreme-q4_k_m"
+    assert pub.branch == "qualcomm-x2-elite-extreme-q4_k_m"
+    assert pub.hardware == "qualcomm-x2-elite-extreme"
+    assert pub.target == "hexagon-v81"
+
+    # Simulated Hub pull from flagmega-hub.json -> branch -> full SHA-256 verify -> store register.
+    class _FakeHubClient:
+        def __init__(self, branch_dir: Path) -> None:
+            self._branch_dir = branch_dir
+            self._index = json.dumps({
+                "schema": "flagmega.hub-index/v1",
+                "model": "Qwen4-35B-A3B-FlagMega",
+                "variants": [
+                    {
+                        "id": "qualcomm-x2-elite-extreme-q4_k_m",
+                        "hardware": ["qualcomm-x2-elite-extreme"],
+                        "target": "hexagon-v81",
+                        "quantization": "q4_k_m",
+                        "revision": "qualcomm-x2-elite-extreme-q4_k_m",
+                        "backend": "hexagon-ggml",
+                        "min_vram_gb": 48.0,
+                    }
+                ],
+            }).encode("utf-8")
+
+        def read_bytes(self, repo_id: str, path: str, *, revision: str) -> bytes:
+            assert path == "flagmega-hub.json"
+            return self._index
+
+        def download_snapshot(self, repo_id: str, destination: Path, *, revision: str, ignore_patterns=(), progress=None) -> bool:
+            return False
+
+        def list_files(self, repo_id: str, *, revision: str, subpath: str = "") -> list[str]:
+            return sorted(p.relative_to(self._branch_dir).as_posix() for p in self._branch_dir.rglob("*") if p.is_file())
+
+        def download_file(self, repo_id: str, path: str, destination: Path, *, revision: str, progress=None) -> None:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes((self._branch_dir / path).read_bytes())
+
+    pull_store = ModelStore(tmp_path / "pull-store")
+    pulled = pull_store.pull_model(
+        "FlagRelease/Qwen4-35B-A3B-FlagMega",
+        x2ee,
+        hub="huggingface",
+        client=_FakeHubClient(out_dir),
+    )
+    assert pulled.backend == HEXAGON_GGML_BACKEND
+    assert pulled.variant == "qualcomm-x2-elite-extreme-q4_k_m"
+    assert pulled.hardware == "qualcomm-x2-elite-extreme"
+
+    # Top-level branch layout matches NVIDIA serve artifacts: only artifact.json + assets/.
+    assert sorted(p.name for p in out_dir.iterdir()) == ["artifact.json", "assets"]
+
+    # Tampering a file must fail SHA-256 verification.
+    so_path = out_dir / "assets" / "npu" / "libqwen4_35b_ggml.so"
+    so_path.write_bytes(b"\x7fELFTAMPERED!!!")
+    with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
+        verify_hexagon_ggml_artifact(out_dir, verify_payloads=True)
+
+
+def test_ollama_and_openai_bridge_with_hexagon_ggml_session(tmp_path):
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path)
+    art_dir = tmp_path / "serve-hexagon"
+    export_hexagon_ggml_artifact(
+        src_runtime, art_dir, hardware="qualcomm-x2-elite-extreme", quantization="q4_k_m", gguf_path=gguf,
+    )
+    manifest = verify_hexagon_ggml_artifact(art_dir, verify_payloads=True)
+
+    class _FakeLlamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/completion":
+                if "OVERFLOW" in str(body.get("prompt", "")):
+                    msg = json.dumps({"error": {"type": "exceed_context_size_error", "message": "exceeds context"}}).encode()
+                    self.send_response(HTTPStatus.BAD_REQUEST)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(msg)))
+                    self.end_headers()
+                    self.wfile.write(msg)
+                    return
+                events = [
+                    {"content": " Paris", "stop": False},
+                    {
+                        "content": ".",
+                        "stop": True,
+                        "stopped_eos": True,
+                        "tokens_evaluated": 6,
+                        "tokens_predicted": 2,
+                        "timings": {"prompt_n": 6, "prompt_ms": 12.0, "predicted_n": 2, "predicted_ms": 70.0},
+                    },
+                ]
+            elif self.path == "/tokenize":
+                toks = json.dumps({"tokens": [1, 2, 3, 4, 5]}).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(toks)))
+                self.end_headers()
+                self.wfile.write(toks)
+                return
+            else:
+                events = [
+                    {"choices": [{"index": 0, "delta": {"reasoning_content": "Recall France."}, "finish_reason": None}]},
+                    {"choices": [{"index": 0, "delta": {"content": "Paris"}, "finish_reason": None}]},
+                    {
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 8, "completion_tokens": 3},
+                        "timings": {"prompt_n": 8, "prompt_ms": 15.0, "predicted_n": 3, "predicted_ms": 35.0},
+                    },
+                ]
+            payload = "".join(f"data: {json.dumps(ev)}\n\n" for ev in events) + "data: [DONE]\n\n"
+            raw = payload.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    fake_llama = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLlamaHandler)
+    fake_url = f"http://127.0.0.1:{fake_llama.server_port}"
+    llama_thread = threading.Thread(target=fake_llama.serve_forever, daemon=True)
+    llama_thread.start()
+
+    x2ee = HardwareProfile("qualcomm", "hexagon-v81", "qualcomm-x2-elite-extreme", "v81", "hexagon:0", detected=True)
+    store = ModelStore(tmp_path / "store")
+    store.register_local(art_dir, name="qwen4-x2ee", profile=x2ee)
+
+    def fake_loader(record, config):
+        return HexagonGgmlServerSession(record.artifact_dir, manifest, base_url=fake_url)
+
+    manager = ModelManager(store, ServeConfig(hardware=x2ee), backend_loader=fake_loader)
+    server = OllamaServer(("127.0.0.1", 0), manager)
+    srv_url = f"http://127.0.0.1:{server.server_port}"
+    srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        # 1. /api/generate (non-stream)
+        req = urllib.request.Request(
+            f"{srv_url}/api/generate",
+            data=json.dumps({"model": "qwen4-x2ee", "prompt": "The capital of France is", "stream": False}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            gen_data = json.loads(resp.read().decode("utf-8"))
+        assert gen_data["response"] == " Paris."
+        assert gen_data["prompt_eval_count"] == 6
+        assert gen_data["eval_count"] == 2
+
+        # 2. /v1/chat/completions (non-stream)
+        req = urllib.request.Request(
+            f"{srv_url}/v1/chat/completions",
+            data=json.dumps({"model": "qwen4-x2ee", "messages": [{"role": "user", "content": "Capital of France?"}]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            chat_data = json.loads(resp.read().decode("utf-8"))
+        assert chat_data["choices"][0]["message"]["content"] == "Paris"
+
+        # 3. /v1/messages (Anthropic Messages API with thinking block) + /v1/messages/count_tokens
+        req = urllib.request.Request(
+            f"{srv_url}/v1/messages",
+            data=json.dumps({
+                "model": "qwen4-x2ee",
+                "max_tokens": 32,
+                "messages": [{"role": "user", "content": "Capital of France?"}],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            anth_data = json.loads(resp.read().decode("utf-8"))
+        assert anth_data["type"] == "message"
+        assert anth_data["content"][0] == {"type": "thinking", "thinking": "Recall France."}
+        assert anth_data["content"][1] == {"type": "text", "text": "Paris"}
+
+        req = urllib.request.Request(
+            f"{srv_url}/v1/messages/count_tokens",
+            data=json.dumps({
+                "model": "qwen4-x2ee",
+                "messages": [{"role": "user", "content": "Capital of France?"}],
+            }).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            cnt_data = json.loads(resp.read().decode("utf-8"))
+        assert cnt_data == {"input_tokens": 5}
+
+        # 4. Context overflow maps to OpenAI context_length_exceeded 400 error
+        req = urllib.request.Request(
+            f"{srv_url}/v1/completions",
+            data=json.dumps({"model": "qwen4-x2ee", "prompt": "OVERFLOW"}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req, timeout=10)
+        assert exc_info.value.code == 400
+        err_body = json.loads(exc_info.value.read().decode("utf-8"))
+        assert err_body["error"]["code"] == "context_length_exceeded"
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
+        fake_llama.shutdown()
+        fake_llama.server_close()

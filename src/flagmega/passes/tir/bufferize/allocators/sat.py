@@ -11,7 +11,7 @@ from time import perf_counter
 
 try:
     from ortools.sat.python import cp_model
-except ImportError:
+except ImportError:  # Windows ARM64 has no ortools wheel; SAT allocation stays optional for serve-only installs.
     cp_model = None
 
 from flagmega.errors import IRVerificationError

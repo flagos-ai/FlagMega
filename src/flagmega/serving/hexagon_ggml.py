@@ -1,0 +1,792 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Hexagon v81 ggml-flagos serve-only artifact schema, verification, export, and managed server backend."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from flagmega.artifacts.serve_package import ServeExportResult
+from flagmega.errors import ArtifactError
+from flagmega.io.file_integrity import hash_file, write_json_atomic
+from flagmega.serving.engine import GenerationResult
+from flagmega.serving.metrics import GenerationMetrics
+
+HEXAGON_GGML_SERVE_SCHEMA = "flagmega.hexagon-ggml-serve/v1"
+HEXAGON_GGML_BACKEND = "hexagon-ggml"
+_IGNORED_EXPORT_FILES = frozenset({"artifact.json", "SHA256SUMS.txt", ".gitattributes", ".gitignore"})
+
+
+def is_hexagon_ggml_manifest(manifest: Mapping[str, Any] | None) -> bool:
+    """Return True when ``manifest`` describes a Hexagon ggml-flagos serve-only artifact."""
+    if not isinstance(manifest, Mapping):
+        return False
+    return (
+        manifest.get("schema") == HEXAGON_GGML_SERVE_SCHEMA
+        or str(manifest.get("codegen_backend") or "") == HEXAGON_GGML_BACKEND
+    )
+
+
+def _canonical_files_digest(files: Mapping[str, Mapping[str, Any]]) -> str:
+    payload = json.dumps(
+        {key: {"nbytes": int(val["nbytes"]), "sha256": str(val["sha256"])} for key, val in sorted(files.items())},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verify_hexagon_ggml_artifact(
+    artifact_dir: str | Path,
+    *,
+    verify_payloads: bool = True,
+    trust_verified: bool = False,
+) -> dict[str, Any]:
+    """Verify a ``flagmega.hexagon-ggml-serve/v1`` directory and its file digests."""
+    root = Path(artifact_dir).expanduser().resolve()
+    manifest_path = root / "artifact.json"
+    if not manifest_path.is_file():
+        raise ArtifactError(f"Hexagon serve artifact is missing artifact.json under {root}.")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ArtifactError(f"Invalid JSON in {manifest_path}: {error}") from error
+    if not isinstance(manifest, dict) or manifest.get("schema") != HEXAGON_GGML_SERVE_SCHEMA:
+        raise ArtifactError(f"Expected {HEXAGON_GGML_SERVE_SCHEMA} in {manifest_path}.")
+    if manifest.get("status") != "executable":
+        raise ArtifactError(f"Hexagon serve artifact status must be 'executable', got {manifest.get('status')!r}.")
+    runtime = manifest.get("runtime")
+    if not isinstance(runtime, Mapping):
+        raise ArtifactError("Hexagon serve artifact manifest is missing the 'runtime' section.")
+    for required_key in ("server_binary", "library", "parts_dir", "subparts", "context"):
+        if required_key not in runtime:
+            raise ArtifactError(f"Hexagon serve artifact runtime section is missing {required_key!r}.")
+
+    files = manifest.get("files")
+    if not isinstance(files, Mapping) or not files:
+        raise ArtifactError("Hexagon serve artifact manifest must declare a non-empty 'files' map.")
+
+    for rel_path, spec in files.items():
+        if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+            raise ArtifactError(f"Invalid relative file path {rel_path!r} in Hexagon serve manifest.")
+        if not isinstance(spec, Mapping) or "nbytes" not in spec or "sha256" not in spec:
+            raise ArtifactError(f"Invalid file integrity record for {rel_path!r} in Hexagon serve manifest.")
+        target = root / rel_path
+        if not target.is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing required file {rel_path!r}.")
+        expected_size = int(spec["nbytes"])
+        actual_size = target.stat().st_size
+        if actual_size != expected_size:
+            raise ArtifactError(
+                f"File size mismatch for {rel_path!r}: expected {expected_size} bytes, got {actual_size}."
+            )
+        if verify_payloads and not trust_verified:
+            expected_sha = str(spec["sha256"]).strip().lower()
+            actual_sha = hash_file(target).lower()
+            if actual_sha != expected_sha:
+                raise ArtifactError(
+                    f"SHA-256 digest mismatch for {rel_path!r}: expected {expected_sha}, got {actual_sha}."
+                )
+
+    for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
+        if not (root / rel_required).is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing runtime file {rel_required!r}.")
+    subparts = int(runtime["subparts"])
+    parts_dir = root / str(runtime["parts_dir"])
+    for idx in range(subparts):
+        manifest_file = parts_dir / f"decode-s{idx}" / "assets" / "ggml" / "manifest.txt"
+        if not manifest_file.is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_file}.")
+
+    return manifest
+
+
+def _copy_or_link(src: Path, dst: Path, *, hardlink: bool) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists():
+        dst.unlink()
+    if hardlink:
+        try:
+            os.link(src, dst)
+            return
+        except OSError:
+            pass
+    shutil.copy2(src, dst)
+
+
+def export_hexagon_ggml_artifact(
+    source_runtime_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    hardware: str,
+    quantization: str,
+    gguf_path: str | Path | None = None,
+    gguf_sha256: str | None = None,
+    target: str = "hexagon-v81",
+    model_family: str = "qwen4exp",
+    parameter_size: str = "35B-A3B",
+    extra_args: Sequence[str] | None = None,
+    hardlink_gguf: bool = True,
+    verify: bool = True,
+) -> ServeExportResult:
+    """Assemble a verified ``flagmega.hexagon-ggml-serve/v1`` directory from an unpacked Hexagon runtime bundle."""
+    src = Path(source_runtime_dir).expanduser().resolve()
+    dst = Path(output_dir).expanduser().resolve()
+    if not src.is_dir():
+        raise ArtifactError(f"Source Hexagon runtime directory does not exist: {src}")
+
+    release_json = src / "release.json"
+    if not release_json.is_file():
+        raise ArtifactError(f"Expected release.json inside unpacked Hexagon runtime directory {src}.")
+    rel_meta = json.loads(release_json.read_text(encoding="utf-8-sig"))
+
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+
+    assets_dir = dst / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for folder in ("bin", "npu", "parts", "licenses"):
+        src_folder = src / folder
+        if src_folder.is_dir():
+            shutil.copytree(src_folder, assets_dir / folder)
+    for root_file in ("flagmega-test.cer", "enable-npu.ps1", "run.ps1"):
+        candidate = src / root_file
+        if candidate.is_file():
+            shutil.copy2(candidate, assets_dir / root_file)
+
+    gguf_meta = dict(rel_meta.get("gguf") or {})
+    resolved_gguf: Path | None = None
+    if gguf_path is not None:
+        resolved_gguf = Path(gguf_path).expanduser().resolve()
+        if not resolved_gguf.is_file():
+            raise ArtifactError(f"GGUF model file not found: {resolved_gguf}")
+        rel_gguf = f"assets/model/{resolved_gguf.name}"
+        _copy_or_link(resolved_gguf, dst / rel_gguf, hardlink=hardlink_gguf)
+        gguf_meta["path"] = rel_gguf
+        gguf_meta["file"] = resolved_gguf.name
+        gguf_meta["bytes"] = resolved_gguf.stat().st_size
+        src_note = str(gguf_meta.get("source") or "")
+        if "ModelScope" in src_note:
+            gguf_meta["source"] = "bartowski/Qwen4-35B-A3B-GGUF"
+
+    # Keep a standalone release.json alongside assets/run.ps1 so users without `flagmega` can still run it.
+    if (assets_dir / "run.ps1").is_file():
+        standalone_rel = dict(rel_meta)
+        standalone_gguf = dict(gguf_meta)
+        if resolved_gguf is not None:
+            standalone_gguf["file"] = f"model/{resolved_gguf.name}"
+        standalone_rel["gguf"] = standalone_gguf
+        write_json_atomic(assets_dir / "release.json", standalone_rel)
+
+    files: dict[str, dict[str, Any]] = {}
+    for item in sorted(p for p in dst.rglob("*") if p.is_file()):
+        rel = item.relative_to(dst).as_posix()
+        if rel in _IGNORED_EXPORT_FILES:
+            continue
+        size = item.stat().st_size
+        if resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_sha256:
+            digest = gguf_sha256.strip().lower()
+        elif resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_meta.get("sha256"):
+            digest = str(gguf_meta["sha256"]).strip().lower()
+        else:
+            digest = hash_file(item).lower()
+        files[rel] = {"nbytes": size, "sha256": digest}
+
+    if resolved_gguf is not None and gguf_meta.get("path") in files:
+        gguf_meta["sha256"] = files[gguf_meta["path"]]["sha256"]
+
+    library_name = str(rel_meta["library"])
+    resolved_extra = list(extra_args) if extra_args is not None else ["-lzm", "on"]
+    manifest: dict[str, Any] = {
+        "schema": HEXAGON_GGML_SERVE_SCHEMA,
+        "status": "executable",
+        "target": target,
+        "codegen_backend": HEXAGON_GGML_BACKEND,
+        "artifact_semantic_hash": _canonical_files_digest(files),
+        "metadata": {
+            "hardware": hardware,
+            "quantization": quantization,
+            "model_family": model_family,
+            "parameter_size": parameter_size,
+            "model": str(rel_meta.get("model") or ""),
+            "versions": dict(rel_meta.get("versions") or {}),
+        },
+        "runtime": {
+            "server_binary": "assets/bin/llama-server.exe",
+            "library": f"assets/npu/{library_name}",
+            "catalog": "assets/npu/flagmega.cat",
+            "certificate": "assets/flagmega-test.cer",
+            "enable_script": "assets/enable-npu.ps1",
+            "parts_dir": "assets/parts",
+            "subparts": int(rel_meta["subparts"]),
+            "context": int(rel_meta["context"]),
+            "threads": 12,
+            "batch_size": 1024,
+            "ubatch_size": 1024,
+            "cpu_tensors": list(rel_meta.get("cpu_tensors") or ()),
+            "extra_args": resolved_extra,
+            "gguf": gguf_meta,
+        },
+        "files": files,
+    }
+    manifest_path = dst / "artifact.json"
+    write_json_atomic(manifest_path, manifest)
+
+    if verify:
+        verify_hexagon_ggml_artifact(dst, verify_payloads=True, trust_verified=bool(resolved_gguf and gguf_sha256))
+
+    total_bytes = sum(int(entry["nbytes"]) for entry in files.values()) + manifest_path.stat().st_size
+    rdata_bytes = int(gguf_meta.get("bytes") or 0)
+    return ServeExportResult(
+        source_dir=src,
+        output_dir=dst,
+        file_count=len(files) + 1,
+        total_bytes=total_bytes,
+        manifest_bytes=manifest_path.stat().st_size,
+        rdata_bytes=rdata_bytes,
+    )
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _find_hexagon_driver_dir() -> Path:
+    repo = Path(r"C:\Windows\System32\DriverStore\FileRepository")
+    if repo.is_dir():
+        candidates = sorted(
+            (entry for entry in repo.glob("qcnspmcdm*") if entry.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            return candidates[0]
+    raise ArtifactError("Hexagon NPU driver (qcnspmcdm*) not found: install the Snapdragon NPU driver first.")
+
+
+def _check_windows_catalog_signature(catalog_path: Path, enable_script: Path) -> None:
+    if sys.platform != "win32" or not catalog_path.is_file():
+        return
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        f"(Get-AuthenticodeSignature -LiteralPath '{catalog_path}').Status",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+    except OSError:
+        return
+    status = proc.stdout.strip()
+    if status and status != "Valid":
+        raise ArtifactError(
+            f"The Hexagon NPU catalog signature is {status!r}. "
+            f"Run '{enable_script}' once in an administrator PowerShell and restart Windows."
+        )
+
+
+def _check_no_competing_llama_process() -> None:
+    if sys.platform != "win32":
+        return
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-Command",
+        "(Get-Process -Name 'llama-*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) -join ','",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    except OSError:
+        return
+    pids = proc.stdout.strip()
+    if pids:
+        raise ArtifactError(
+            f"Another llama.cpp NPU process is already running (PID {pids}). "
+            "Only one Hexagon NPU process may run at a time."
+        )
+
+
+def _resolve_gguf_path(artifact_dir: Path, runtime: Mapping[str, Any], override: Path | None) -> Path:
+    gguf_meta = runtime.get("gguf") if isinstance(runtime.get("gguf"), Mapping) else {}
+    expected_name = str(gguf_meta.get("file") or "")
+    rel_bundled = str(gguf_meta.get("path") or "")
+
+    candidates: list[Path] = []
+    if override is not None:
+        if override.is_file():
+            candidates.append(override)
+        elif override.is_dir() and expected_name:
+            candidates.append(override / expected_name)
+    if rel_bundled:
+        candidates.append(artifact_dir / rel_bundled)
+    if expected_name:
+        candidates.append(artifact_dir / expected_name)
+        candidates.append(artifact_dir.parent / expected_name)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            expected_bytes = int(gguf_meta.get("bytes") or 0)
+            actual_bytes = candidate.stat().st_size
+            if expected_bytes > 0 and actual_bytes != expected_bytes:
+                raise ArtifactError(
+                    f"GGUF file {candidate} has {actual_bytes} bytes, expected {expected_bytes} bytes "
+                    f"({gguf_meta.get('source') or expected_name})."
+                )
+            return candidate.resolve()
+
+    raise ArtifactError(
+        f"GGUF model file {expected_name or '<gguf>'} not found under {artifact_dir}. "
+        "Bundle it in the variant branch or pass --checkpoint <path-to-gguf>."
+    )
+
+
+def _metrics_from_llama_timings(
+    timings: Mapping[str, Any] | None,
+    *,
+    prompt_tokens: int,
+    output_tokens: int,
+    wall_ms: float,
+    ttft_ms: float,
+) -> GenerationMetrics:
+    data = timings if isinstance(timings, Mapping) else {}
+    prefill_n = int(data.get("prompt_n") or prompt_tokens)
+    cached_n = int(data.get("cache_n") or 0)
+    prefill_ms = float(data.get("prompt_ms") or 0.0)
+    predicted_n = int(data.get("predicted_n") or output_tokens)
+    predicted_ms = float(data.get("predicted_ms") or 0.0)
+    per_tok = (predicted_ms / predicted_n) if predicted_n > 0 and predicted_ms > 0 else 0.0
+    decode_steps = (per_tok,) * max(0, predicted_n) if per_tok > 0 else ()
+    return GenerationMetrics(
+        prompt_tokens=prefill_n + cached_n,
+        cached_tokens=cached_n,
+        prefill_tokens=prefill_n,
+        output_tokens=predicted_n,
+        prefill_ms=prefill_ms,
+        ttft_ms=ttft_ms if ttft_ms > 0 else prefill_ms,
+        decode_step_ms=decode_steps,
+        total_ms=max(wall_ms, prefill_ms + predicted_ms),
+        tokenization_ms=0.0,
+    )
+
+
+@dataclass
+class _ManagedEngineView:
+    capacity: int
+
+
+class HexagonGgmlServerSession:
+    """Managed ``llama-server`` subprocess backing ``flagmega serve`` for Hexagon v81 ``ggml-flagos`` artifacts."""
+
+    is_text_bridge = True
+
+    def __init__(
+        self,
+        artifact_dir: Path,
+        manifest: Mapping[str, Any],
+        *,
+        gguf_override: Path | None = None,
+        ctx_size: int | None = None,
+        startup_timeout_s: float = 600.0,
+        base_url: str | None = None,
+    ) -> None:
+        self.artifact_dir = artifact_dir.expanduser().resolve()
+        self.manifest = dict(manifest)
+        self.runtime = dict(manifest["runtime"])
+        self.capacity = int(ctx_size or self.runtime["context"])
+        self.vocab_size = int(self.runtime.get("vocab_size") or 0) or None
+        self.num_layers = int(self.runtime.get("num_layers") or 0) or None
+        self.engine_view = _ManagedEngineView(capacity=self.capacity)
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._parts_file: Path | None = None
+        self._base_url: str = base_url or ""
+        self._allocated_bytes = int((self.runtime.get("gguf") or {}).get("bytes") or 0)
+
+        if not self._base_url:
+            self._start_process(gguf_override=gguf_override, startup_timeout_s=startup_timeout_s)
+
+    @classmethod
+    def load(
+        cls,
+        artifact_dir: str | Path,
+        *,
+        gguf_override: Path | None = None,
+        ctx_size: int | None = None,
+        trust_verified: bool = False,
+        startup_timeout_s: float = 600.0,
+    ) -> HexagonGgmlServerSession:
+        root = Path(artifact_dir).expanduser().resolve()
+        manifest = verify_hexagon_ggml_artifact(root, verify_payloads=not trust_verified, trust_verified=trust_verified)
+        return cls(
+            root,
+            manifest,
+            gguf_override=gguf_override,
+            ctx_size=ctx_size,
+            startup_timeout_s=startup_timeout_s,
+        )
+
+    def _start_process(self, *, gguf_override: Path | None, startup_timeout_s: float) -> None:
+        if sys.platform != "win32":
+            raise ArtifactError("Hexagon ggml-flagos serving requires Windows 11 ARM64 with the Qualcomm NPU driver.")
+        _check_no_competing_llama_process()
+        driver_dir = _find_hexagon_driver_dir()
+        catalog = self.artifact_dir / str(self.runtime.get("catalog") or "npu/flagmega.cat")
+        enable_script = self.artifact_dir / str(self.runtime.get("enable_script") or "enable-npu.ps1")
+        _check_windows_catalog_signature(catalog, enable_script)
+        gguf_path = _resolve_gguf_path(self.artifact_dir, self.runtime, gguf_override)
+
+        server_exe = self.artifact_dir / str(self.runtime["server_binary"])
+        library_path = self.artifact_dir / str(self.runtime["library"])
+        bin_dir = server_exe.parent
+        npu_dir = library_path.parent
+        parts_root = self.artifact_dir / str(self.runtime["parts_dir"])
+        subparts = int(self.runtime["subparts"])
+
+        fd, parts_tmp = tempfile.mkstemp(prefix="flagmega-hexagon-parts-", suffix=".txt")
+        os.close(fd)
+        self._parts_file = Path(parts_tmp)
+        self._parts_file.write_text(
+            "\n".join(str(parts_root / f"decode-s{idx}") for idx in range(subparts)) + "\n",
+            encoding="utf-8",
+        )
+
+        port = _pick_free_port()
+        self._base_url = f"http://127.0.0.1:{port}"
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir};{driver_dir};{env.get('PATH', '')}"
+        env["ADSP_LIBRARY_PATH"] = f"{npu_dir};{driver_dir / 'CDSP'};{driver_dir}"
+        env["GGML_BACKEND_PATH"] = str(bin_dir / "ggml-flagos.dll")
+        env["FLAGMEGA_RT_LIBRARY"] = str(bin_dir / "flagmega_rt.dll")
+        env["FLAGMEGA_HEXAGON_HOST_LIBRARY"] = str(bin_dir / "flagmega_hexagon_host.dll")
+        env["FLAGOS_HEXAGON_LIBS"] = str(library_path)
+        env["FLAGOS_HEXAGON_DEVICES"] = "1"
+        env["FLAGOS_HEXAGON_PARTS"] = f"@{self._parts_file}"
+
+        cpu_tensors = [str(item) for item in self.runtime.get("cpu_tensors") or ()]
+        cmd = [
+            str(server_exe),
+            "-m",
+            str(gguf_path),
+            "-dev",
+            "FlagOS:Hexagon:0",
+            "-ngl",
+            "99",
+            "-t",
+            str(int(self.runtime.get("threads") or 12)),
+            "-b",
+            str(int(self.runtime.get("batch_size") or 1024)),
+            "-ub",
+            str(int(self.runtime.get("ubatch_size") or 1024)),
+            "-c",
+            str(self.capacity),
+            "-np",
+            "1",
+            "-fit",
+            "off",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ]
+        if cpu_tensors:
+            cmd.extend(["-ot", ",".join(f"{pattern}=CPU" for pattern in cpu_tensors)])
+        for extra in self.runtime.get("extra_args") or ():
+            cmd.append(str(extra))
+
+        self._proc = subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=str(bin_dir.parent),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        self._wait_ready(startup_timeout_s)
+
+    def _wait_ready(self, timeout_s: float) -> None:
+        deadline = time.monotonic() + max(5.0, timeout_s)
+        health_url = f"{self._base_url}/health"
+        while time.monotonic() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                stderr = ""
+                if self._proc.stderr is not None:
+                    stderr = self._proc.stderr.read().decode("utf-8", errors="replace")[-1200:]
+                self.close()
+                raise ArtifactError(
+                    f"Hexagon llama-server exited during startup (code {self._proc.returncode}): {stderr}"
+                )
+            try:
+                with urllib.request.urlopen(health_url, timeout=2.0) as resp:
+                    if resp.status == 200:
+                        return
+            except (urllib.error.URLError, TimeoutError, OSError):
+                time.sleep(0.5)
+        self.close()
+        raise ArtifactError(f"Hexagon llama-server did not become healthy within {timeout_s:.0f}s.")
+
+    def info(self) -> dict[str, Any]:
+        return {
+            "backend": HEXAGON_GGML_BACKEND,
+            "target": self.manifest.get("target"),
+            "allocated_bytes": self._allocated_bytes,
+            "base_url": self._base_url,
+        }
+
+    def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=15)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            if proc.stderr is not None:
+                try:
+                    proc.stderr.close()
+                except OSError:
+                    pass
+        if self._parts_file is not None:
+            try:
+                self._parts_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._parts_file = None
+
+    def _stream_sse_post(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        *,
+        on_event: Callable[[dict[str, Any]], None],
+    ) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self._base_url}{path}",
+            data=body,
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=600.0) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        on_event(event)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")
+            if "exceed_context_size" in detail or "context size" in detail.casefold():
+                raise ValueError(f"Prompt exceeds context capacity ({self.capacity}): {detail}") from error
+            raise ArtifactError(f"Hexagon llama-server HTTP {error.code}: {detail}") from error
+
+    def generate_text(
+        self,
+        prompt: str,
+        *,
+        system: str | None = None,
+        raw: bool = False,
+        options: Mapping[str, Any] | None = None,
+        on_chunk: Callable[[str], None] = lambda text: None,
+    ) -> tuple[str, str, GenerationResult]:
+        opts = options or {}
+        full_prompt = f"{system}\n\n{prompt}" if (system and not raw) else prompt
+        n_predict = int(opts.get("num_predict", 128))
+        req_payload: dict[str, Any] = {
+            "prompt": full_prompt,
+            "stream": True,
+            "n_predict": -1 if n_predict <= 0 else n_predict,
+            "temperature": float(opts.get("temperature", 0.0)),
+            "top_k": int(opts.get("top_k", 0)) or 40,
+            "top_p": float(opts.get("top_p", 1.0)),
+            "seed": int(opts.get("seed", 0)),
+        }
+        stops = opts.get("stop")
+        if isinstance(stops, str) and stops:
+            req_payload["stop"] = [stops]
+        elif isinstance(stops, Sequence):
+            req_payload["stop"] = [str(s) for s in stops if s]
+
+        started = time.perf_counter()
+        first_chunk_ms = 0.0
+        parts: list[str] = []
+        done_reason = "stop"
+        timings: Mapping[str, Any] | None = None
+        prompt_tokens = 0
+        output_tokens = 0
+
+        def on_event(event: dict[str, Any]) -> None:
+            nonlocal first_chunk_ms, done_reason, timings, prompt_tokens, output_tokens
+            chunk = str(event.get("content") or "")
+            if chunk:
+                if first_chunk_ms == 0.0:
+                    first_chunk_ms = (time.perf_counter() - started) * 1000.0
+                parts.append(chunk)
+                on_chunk(chunk)
+            if event.get("stop"):
+                if event.get("stopped_limit"):
+                    done_reason = "length"
+                elif event.get("stopped_eos") or event.get("stopped_word"):
+                    done_reason = "stop"
+                if isinstance(event.get("timings"), Mapping):
+                    timings = event["timings"]
+                prompt_tokens = int(event.get("tokens_evaluated") or prompt_tokens)
+                output_tokens = int(event.get("tokens_predicted") or output_tokens)
+
+        self._stream_sse_post("/completion", req_payload, on_event=on_event)
+        wall_ms = (time.perf_counter() - started) * 1000.0
+        metrics = _metrics_from_llama_timings(
+            timings,
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens or len(parts),
+            wall_ms=wall_ms,
+            ttft_ms=first_chunk_ms,
+        )
+        return "".join(parts), done_reason, GenerationResult((), (), done_reason, metrics)
+
+    def count_chat_tokens(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+    ) -> int:
+        parts = [f"{m.get('role', 'user')}: {m.get('content', '')}" for m in messages]
+        if tools:
+            parts.append(json.dumps(list(tools)))
+        text = "\n".join(parts)
+        req = urllib.request.Request(
+            f"{self._base_url}/tokenize",
+            data=json.dumps({"content": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                tokens = data.get("tokens")
+                if isinstance(tokens, list):
+                    return len(tokens)
+        except (urllib.error.URLError, ValueError, OSError):
+            pass
+        return max(1, len(text) // 4)
+
+    def chat_text(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        options: Mapping[str, Any] | None = None,
+        on_chunk: Callable[[str], None] = lambda text: None,
+        on_delta: Callable[[str, str], None] | None = None,
+    ) -> tuple[str, str, str, GenerationResult]:
+        opts = options or {}
+        n_predict = int(opts.get("num_predict", 128))
+        req_payload: dict[str, Any] = {
+            "messages": [dict(msg) for msg in messages],
+            "stream": True,
+            "temperature": float(opts.get("temperature", 0.0)),
+            "top_p": float(opts.get("top_p", 1.0)),
+            "seed": int(opts.get("seed", 0)),
+        }
+        if tools:
+            req_payload["tools"] = [dict(t) for t in tools]
+        if n_predict > 0:
+            req_payload["max_tokens"] = n_predict
+        stops = opts.get("stop")
+        if isinstance(stops, str) and stops:
+            req_payload["stop"] = [stops]
+        elif isinstance(stops, Sequence):
+            req_payload["stop"] = [str(s) for s in stops if s]
+
+        started = time.perf_counter()
+        first_chunk_ms = 0.0
+        parts: list[str] = []
+        thinking_parts: list[str] = []
+        done_reason = "stop"
+        timings: Mapping[str, Any] | None = None
+        prompt_tokens = 0
+        output_tokens = 0
+
+        def on_event(event: dict[str, Any]) -> None:
+            nonlocal first_chunk_ms, done_reason, timings, prompt_tokens, output_tokens
+            if isinstance(event.get("timings"), Mapping):
+                timings = event["timings"]
+            usage = event.get("usage")
+            if isinstance(usage, Mapping):
+                prompt_tokens = int(usage.get("prompt_tokens") or prompt_tokens)
+                output_tokens = int(usage.get("completion_tokens") or output_tokens)
+            choices = event.get("choices")
+            if not isinstance(choices, list) or not choices:
+                return
+            choice = choices[0]
+            if not isinstance(choice, Mapping):
+                return
+            delta = choice.get("delta")
+            if isinstance(delta, Mapping):
+                reasoning = str(delta.get("reasoning_content") or "")
+                if reasoning:
+                    if first_chunk_ms == 0.0:
+                        first_chunk_ms = (time.perf_counter() - started) * 1000.0
+                    thinking_parts.append(reasoning)
+                    if on_delta is not None:
+                        on_delta("thinking", reasoning)
+                chunk = str(delta.get("content") or "")
+                if chunk:
+                    if first_chunk_ms == 0.0:
+                        first_chunk_ms = (time.perf_counter() - started) * 1000.0
+                    parts.append(chunk)
+                    if on_delta is not None:
+                        on_delta("text", chunk)
+                    else:
+                        on_chunk(chunk)
+            finish = choice.get("finish_reason")
+            if isinstance(finish, str) and finish:
+                done_reason = finish
+
+        self._stream_sse_post("/v1/chat/completions", req_payload, on_event=on_event)
+        wall_ms = (time.perf_counter() - started) * 1000.0
+        metrics = _metrics_from_llama_timings(
+            timings,
+            prompt_tokens=prompt_tokens,
+            output_tokens=output_tokens or (len(parts) + len(thinking_parts)),
+            wall_ms=wall_ms,
+            ttft_ms=first_chunk_ms,
+        )
+        return "".join(parts), "".join(thinking_parts), done_reason, GenerationResult((), (), done_reason, metrics)
+
+
+__all__ = [
+    "HEXAGON_GGML_BACKEND",
+    "HEXAGON_GGML_SERVE_SCHEMA",
+    "HexagonGgmlServerSession",
+    "export_hexagon_ggml_artifact",
+    "is_hexagon_ggml_manifest",
+    "verify_hexagon_ggml_artifact",
+]

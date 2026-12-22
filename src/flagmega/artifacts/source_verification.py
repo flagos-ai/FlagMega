@@ -10,7 +10,7 @@ validated source and completed byte-preserving snapshot operation.
 
 try:
     import fcntl
-except ImportError:
+except ImportError:  # Windows has no POSIX fcntl; fall back to unlocked host receipts.
     fcntl = None
 import hashlib
 import json
@@ -63,8 +63,9 @@ def _require_unchanged(path, identity):
 
 
 def _wait_past_ctime(ctime_ns: int) -> bool:
-    clock_now = (lambda: time.clock_gettime_ns(_CLOCK_REALTIME_COARSE)) if hasattr(time, "clock_gettime_ns") else time.time_ns
-    while clock_now() <= ctime_ns:
+    clock_gettime_ns = getattr(time, "clock_gettime_ns", None)
+    now_ns = (lambda: clock_gettime_ns(_CLOCK_REALTIME_COARSE)) if clock_gettime_ns is not None else time.time_ns
+    while now_ns() <= ctime_ns:
         # A future ctime can follow a wall-clock correction or come from a
         # remote mount. The local clock cannot qualify the receipt then.
         if ctime_ns > time.time_ns():

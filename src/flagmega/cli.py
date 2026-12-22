@@ -246,6 +246,29 @@ def _parser() -> argparse.ArgumentParser:
     )
     _json_option(artifact_export_serve)
 
+    artifact_export_hex = artifact_subparsers.add_parser(
+        "export-hexagon-ggml",
+        help="Export an unpacked Hexagon ggml-flagos runtime bundle into a verified serve-only artifact",
+    )
+    artifact_export_hex.add_argument("path", help="Source unpacked Hexagon runtime directory containing release.json")
+    artifact_export_hex.add_argument("--output", required=True, help="Output directory for hexagon-ggml serve artifact")
+    artifact_export_hex.add_argument(
+        "--hardware", default="qualcomm-x2-elite-extreme",
+        help="Exact hardware card model (default: qualcomm-x2-elite-extreme)",
+    )
+    artifact_export_hex.add_argument(
+        "--quantization", default="q4_k_m", help="Quantization label (default: q4_k_m)",
+    )
+    artifact_export_hex.add_argument("--gguf", help="Optional GGUF model file to bundle under model/")
+    artifact_export_hex.add_argument("--gguf-sha256", help="Optional precomputed SHA-256 of --gguf to skip re-hashing")
+    artifact_export_hex.add_argument("--model-family", default="qwen4exp", help="Model family label")
+    artifact_export_hex.add_argument("--parameter-size", default="35B-A3B", help="Parameter size label")
+    artifact_export_hex.add_argument(
+        "--hardlink-gguf", action=argparse.BooleanOptionalAction, default=True,
+        help="Hardlink --gguf instead of copying when on the same filesystem (default: true)",
+    )
+    _json_option(artifact_export_hex)
+
     artifact_publish = artifact_subparsers.add_parser(
         "publish",
         help="Export a precompiled minimal serve-only binary artifact and publish it to Hugging Face (Option B branch)",
@@ -857,6 +880,27 @@ def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     return _ok("artifact.export-serve", **result.to_dict())
 
 
+def _handle_artifact_export_hexagon_ggml(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.serving.hardware import resolve_hardware
+    from flagmega.serving.hexagon_ggml import export_hexagon_ggml_artifact
+
+    profile = resolve_hardware(hardware=args.hardware)
+    result = export_hexagon_ggml_artifact(
+        args.path,
+        args.output,
+        hardware=profile.hardware,
+        quantization=args.quantization,
+        gguf_path=args.gguf,
+        gguf_sha256=args.gguf_sha256,
+        target=profile.target,
+        model_family=args.model_family,
+        parameter_size=args.parameter_size,
+        hardlink_gguf=bool(args.hardlink_gguf),
+        verify=True,
+    )
+    return _ok("artifact.export-hexagon-ggml", **result.to_dict())
+
+
 def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.serving.publish import publish_artifact_to_hub
 
@@ -1153,6 +1197,7 @@ _COMMAND_HANDLERS = {
     ('artifact', 'run'): _handle_artifact_run,
     ('artifact', 'precompile-cubins'): _handle_artifact_precompile_cubins,
     ('artifact', 'export-serve'): _handle_artifact_export_serve,
+    ('artifact', 'export-hexagon-ggml'): _handle_artifact_export_hexagon_ggml,
     ('artifact', 'publish'): _handle_artifact_publish,
 }
 
