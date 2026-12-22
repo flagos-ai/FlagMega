@@ -353,10 +353,12 @@ class PrecompiledCubinBundle:
     @classmethod
     def load_if_present(
         cls,
-        artifact: str | Path,
+        artifact: str | Path | None,
         *,
         cuda_driver: DirectCudaDriver | None = None,
     ) -> PrecompiledCubinBundle | None:
+        if artifact is None:
+            return None
         bundle_dir = cubin_bundle_dir(artifact)
         manifest_path = bundle_dir / CUBIN_MANIFEST_NAME
         if not manifest_path.is_file():
@@ -708,7 +710,7 @@ def active_cubin_recorder() -> PrecompiledCubinRecorder | None:
 
 @contextmanager
 def use_precompiled_cubins(
-    artifact: str | Path,
+    artifact: str | Path | None,
     *,
     bucket_semantic_hash: str = "",
 ) -> Iterator[PrecompiledCubinBundle | None]:

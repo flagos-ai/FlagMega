@@ -148,7 +148,8 @@ class PreparedKernel:
     def _launch(self, arguments: Sequence[object], *, stream=None, grid=None) -> None:
         compiled = self.compiled_kernel
         grid = self.grid if grid is None else grid
-        if self._direct_session is not None:
+        direct_session = getattr(self, "_direct_session", None)
+        if direct_session is not None:
             if stream is None:
                 import torch
 
@@ -162,7 +163,7 @@ class PreparedKernel:
                     raise RuntimeContractError(
                         "A prepared kernel with compiler global scratch is bound to its first launch stream; "
                         "prepare another instance for concurrent or different-stream execution.")
-            self._direct_session.launch(arguments, grid, stream_ptr)
+            direct_session.launch(arguments, grid, stream_ptr)
             return
         if stream is None:
             from triton.runtime.driver import driver
