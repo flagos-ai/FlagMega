@@ -98,6 +98,25 @@ branch and tokenizer files are downloaded, and every downloaded artifact is veri
 against its manifest, card model, and section digests before being registered in the local
 store (`~/.cache/flagmega/models` or `FLAGMEGA_MODELS_DIR`).
 
+### Publishing minimal precompiled serve artifacts (Triton-free)
+
+Use `flagmega artifact publish` to precompile direct-launch `.cubin` binaries (into a
+2-file `assets/cubins/` bundle), bake `assets/sources/` into a single flat dense
+`assets/rdata.bin`, strip all compilation-only files (`programs/*.py`, `buckets/*/ir/`,
+`*_abi.json`, `assets/sources/`), verify every file's SHA-256, and push the minimal
+`flagmega.serve-artifact/v1` binary package to a Hugging Face variant branch (private by
+default). End users run `flagmega serve` directly via `libcuda.so.1` with zero Triton
+dependency and zero cold JIT compilation:
+
+```sh
+flagmega artifact publish /path/to/compiled-artifact \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware nvidia-rtx5060ti \
+  --quantization nvfp4 \
+  --checkpoint /path/to/tokenizer-checkpoint \
+  --private
+```
+
 ## Interactive chat CLI
 
 ```sh

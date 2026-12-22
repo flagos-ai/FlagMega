@@ -7,11 +7,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -46,6 +49,8 @@ _DEFAULT_HF_ENDPOINT = "https://huggingface.co"
 _DEFAULT_MS_ENDPOINT = "https://modelscope.cn"
 _CHUNK_BYTES = 1024 * 1024
 _USER_AGENT = "FlagMega-Serve/1.0"
+_NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
+_DOWNLOAD_WORKERS = 8
 
 ProgressCallback = Callable[[str, str | None, int | None, int | None], None]
 
@@ -282,12 +287,30 @@ def _http_get_bytes(url: str, *, token: str | None = None, timeout: float = 30.0
         raise ArtifactError(f"Network error fetching {url}: {error.reason}") from error
 
 
-def _http_get_json(url: str, *, token: str | None = None, timeout: float = 30.0) -> Any:
-    payload = _http_get_bytes(url, token=token, timeout=timeout)
+def _http_get_json_with_next(
+    url: str, *, token: str | None = None, timeout: float = 30.0,
+) -> tuple[Any, str | None]:
+    request = urllib.request.Request(url, headers=_http_headers(token))
     try:
-        return json.loads(payload.decode("utf-8"))
+        with _HTTP_OPENER.open(request, timeout=timeout) as response:
+            payload = response.read()
+            link = response.headers.get("Link") or ""
+    except urllib.error.HTTPError as error:
+        raise ArtifactError(f"HTTP {error.code} fetching {url}: {error.reason}") from error
+    except urllib.error.URLError as error:
+        raise ArtifactError(f"Network error fetching {url}: {error.reason}") from error
+    try:
+        parsed = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as error:
         raise ArtifactError(f"Invalid JSON response from {url}: {error}") from error
+    match = _NEXT_LINK_RE.search(link)
+    next_url = urllib.parse.urljoin(url, match.group(1)) if match else None
+    return parsed, next_url
+
+
+def _http_get_json(url: str, *, token: str | None = None, timeout: float = 30.0) -> Any:
+    parsed, _ = _http_get_json_with_next(url, token=token, timeout=timeout)
+    return parsed
 
 
 def _http_download_file(
@@ -355,8 +378,21 @@ class _BaseHubClient:
         raise NotImplementedError
 
 
+    def download_snapshot(
+        self,
+        repo_id: str,
+        destination: Path,
+        *,
+        revision: str,
+        allow_patterns: Sequence[str] | None = None,
+        ignore_patterns: Sequence[str] | None = None,
+        progress: ProgressCallback | None = None,
+    ) -> bool:
+        return False
+
+
 class HuggingFaceHubClient(_BaseHubClient):
-    """Hugging Face Hub client using the public REST API (supports custom endpoints/mirrors)."""
+    """Hugging Face Hub client (uses huggingface_hub/Xet when available, with stdlib REST fallback)."""
 
     def __init__(self, *, endpoint: str | None = None, token: str | None = None) -> None:
         raw_endpoint = endpoint or os.environ.get("HF_ENDPOINT") or _DEFAULT_HF_ENDPOINT
@@ -368,20 +404,64 @@ class HuggingFaceHubClient(_BaseHubClient):
         quoted_path = urllib.parse.quote(file_path.lstrip("/"), safe="/")
         return f"{self.endpoint}/{repo_id}/resolve/{quoted_rev}/{quoted_path}"
 
+    def _is_local_mock(self) -> bool:
+        host = (urllib.parse.urlsplit(self.endpoint).hostname or "").casefold()
+        return host in {"127.0.0.1", "localhost", "::1"}
+
     def list_files(self, repo_id: str, *, revision: str, subpath: str | None = None) -> list[str]:
         quoted_rev = urllib.parse.quote(revision, safe="")
         suffix = f"/{urllib.parse.quote(subpath.strip('/'), safe='/')}" if subpath else ""
-        url = f"{self.endpoint}/api/models/{repo_id}/tree/{quoted_rev}{suffix}?recursive=true"
-        entries = _http_get_json(url, token=self.token)
-        if not isinstance(entries, list):
-            raise ArtifactError(f"Unexpected Hugging Face tree response for {repo_id!r}.")
+        next_url: str | None = f"{self.endpoint}/api/models/{repo_id}/tree/{quoted_rev}{suffix}?recursive=true"
         files: list[str] = []
-        for entry in entries:
-            if isinstance(entry, Mapping) and entry.get("type", "file") == "file":
-                path = entry.get("path")
-                if isinstance(path, str) and path:
-                    files.append(path)
-        return sorted(files)
+        seen_urls: set[str] = set()
+        while next_url and next_url not in seen_urls:
+            seen_urls.add(next_url)
+            entries, next_url = _http_get_json_with_next(next_url, token=self.token)
+            if not isinstance(entries, list):
+                raise ArtifactError(f"Unexpected Hugging Face tree response for {repo_id!r}.")
+            for entry in entries:
+                if isinstance(entry, Mapping) and entry.get("type", "file") == "file":
+                    path = entry.get("path")
+                    if isinstance(path, str) and path:
+                        files.append(path)
+        return sorted(set(files))
+
+    def download_snapshot(
+        self,
+        repo_id: str,
+        destination: Path,
+        *,
+        revision: str,
+        allow_patterns: Sequence[str] | None = None,
+        ignore_patterns: Sequence[str] | None = None,
+        progress: ProgressCallback | None = None,
+    ) -> bool:
+        if self._is_local_mock():
+            return False
+        try:
+            from huggingface_hub import snapshot_download
+        except ImportError:
+            return False
+        if progress is not None:
+            progress(f"downloading {repo_id}@{revision} via huggingface_hub", None, None, None)
+        destination.mkdir(parents=True, exist_ok=True)
+        try:
+            snapshot_download(
+                repo_id=repo_id,
+                revision=revision,
+                local_dir=str(destination),
+                endpoint=self.endpoint,
+                token=self.token,
+                allow_patterns=list(allow_patterns) if allow_patterns else None,
+                ignore_patterns=list(ignore_patterns) if ignore_patterns else None,
+                max_workers=_DOWNLOAD_WORKERS,
+            )
+        except Exception as error:
+            raise ArtifactError(f"Failed to download {repo_id}@{revision}: {error}") from error
+        cache_dir = destination / ".cache"
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        return True
 
     def read_bytes(self, repo_id: str, file_path: str, *, revision: str) -> bytes:
         return _http_get_bytes(self._file_url(repo_id, file_path, revision), token=self.token)
@@ -676,7 +756,7 @@ def _download_files(
     progress: ProgressCallback | None = None,
 ) -> int:
     clean_prefix = prefix.strip("/")
-    downloaded = 0
+    tasks: list[tuple[str, Path]] = []
     for file_path in files:
         if clean_prefix:
             if not (file_path == clean_prefix or file_path.startswith(clean_prefix + "/")):
@@ -691,9 +771,35 @@ def _download_files(
             continue
         if only_filenames is not None and Path(rel).name not in only_filenames:
             continue
-        client.download_file(repo_id, file_path, destination / rel, revision=revision, progress=progress)
-        downloaded += 1
-    return downloaded
+        tasks.append((file_path, destination / rel))
+
+    if len(tasks) <= 1:
+        for file_path, target in tasks:
+            client.download_file(repo_id, file_path, target, revision=revision, progress=progress)
+        return len(tasks)
+
+    progress_lock = threading.Lock()
+
+    def safe_progress(status: str, digest: str | None, total: int | None, completed: int | None) -> None:
+        if progress is not None:
+            with progress_lock:
+                progress(status, digest, total, completed)
+
+    with ThreadPoolExecutor(max_workers=min(_DOWNLOAD_WORKERS, len(tasks))) as pool:
+        futures = [
+            pool.submit(
+                client.download_file,
+                repo_id,
+                file_path,
+                target,
+                revision=revision,
+                progress=safe_progress if progress is not None else None,
+            )
+            for file_path, target in tasks
+        ]
+        for future in futures:
+            future.result()
+    return len(tasks)
 
 
 def _has_tokenizer_files(directory: Path | None) -> bool:
@@ -785,30 +891,42 @@ def download_hub_artifact(
     )
     chosen = next(item for item in variants if item.id == chosen_map["id"])
 
-    if progress is not None:
-        progress(f"listing branch {chosen.revision}", None, None, None)
-    branch_files = hub_client.list_files(ref.repo_id, revision=chosen.revision)
-    if "artifact.json" not in branch_files:
-        raise ArtifactError(
-            f"Variant branch {ref.repo_id}@{chosen.revision} is missing root artifact.json."
-        )
-
     artifact_dest = dest_root / "artifact"
     tokenizer_dest = dest_root / "tokenizer"
     if artifact_dest.exists():
         shutil.rmtree(artifact_dest)
     artifact_dest.mkdir(parents=True, exist_ok=True)
-    count = _download_files(
-        hub_client,
+    used_snapshot = hub_client.download_snapshot(
         ref.repo_id,
-        chosen.revision,
-        branch_files,
         artifact_dest,
-        ignore_root_files=_IGNORED_BRANCH_FILES,
+        revision=chosen.revision,
+        ignore_patterns=sorted(_IGNORED_BRANCH_FILES),
         progress=progress,
     )
-    if count == 0:
-        raise ArtifactError(f"No files downloaded from branch {ref.repo_id}@{chosen.revision}.")
+    if used_snapshot:
+        if not (artifact_dest / "artifact.json").is_file():
+            raise ArtifactError(
+                f"Variant branch {ref.repo_id}@{chosen.revision} is missing root artifact.json."
+            )
+    else:
+        if progress is not None:
+            progress(f"listing branch {chosen.revision}", None, None, None)
+        branch_files = hub_client.list_files(ref.repo_id, revision=chosen.revision)
+        if "artifact.json" not in branch_files:
+            raise ArtifactError(
+                f"Variant branch {ref.repo_id}@{chosen.revision} is missing root artifact.json."
+            )
+        count = _download_files(
+            hub_client,
+            ref.repo_id,
+            chosen.revision,
+            branch_files,
+            artifact_dest,
+            ignore_root_files=_IGNORED_BRANCH_FILES,
+            progress=progress,
+        )
+        if count == 0:
+            raise ArtifactError(f"No files downloaded from branch {ref.repo_id}@{chosen.revision}.")
 
     tok_dir = _resolve_remote_tokenizer(
         hub_client, ref, chosen, index_revision, artifact_dest, tokenizer_dest, token=token, progress=progress,

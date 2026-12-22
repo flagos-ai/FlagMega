@@ -52,6 +52,9 @@ Exit codes are part of the contract:
 | `resume` | Continue from a Python checkpoint. |
 | `replay` | Alias of `resume` with the same behavior. |
 | `artifact verify` | Verify an artifact directory. |
+| `artifact compact-sources` | Export a serve-ready artifact with unreferenced raw checkpoint bytes stripped from `assets/sources/`. |
+| `artifact precompile-cubins` | Precompile and bundle Triton kernel binaries (`.cubin`/`.hsaco`) into `assets/cubins/` for zero-JIT startup. |
+| `artifact publish` | Compact a serve-only artifact and publish it to Hugging Face in branch-per-variant layout. |
 | `artifact refresh-codegen` | Rebuild Triton code against verified readonly assets. |
 | `artifact run` | Run an executable artifact on a device; optionally dump TTGIR. |
 | `analyze` | Analyze every kernel of an artifact; collect pinned TTGIR evidence. |
@@ -224,6 +227,47 @@ flagmega artifact verify PATH [--json]
 
 Loads the manifest and final IR, checks the artifact/schema version, and verifies recorded
 sections. It does not re-run codegen.
+
+## artifact precompile-cubins
+
+```sh
+flagmega artifact precompile-cubins PATH [--device cuda:0] [--fast-load] [--json]
+```
+
+Compiles every kernel specialization across all buckets on `--device` and packs the
+resulting `.cubin` binaries, metadata JSON, and direct CUDA Driver launch ABI into a
+2-file verified bundle (`PATH/assets/cubins/kernels.bin` and `manifest.json`). Serving
+machines execute these cubins directly through `libcuda.so.1` without installing Triton
+or running cold JIT compilation.
+
+## artifact export-serve
+
+```sh
+flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device cuda:0] [--fast-load] [--json]
+```
+
+Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`) containing
+only runtime-required files: a compact `artifact.json`, a single flat dense
+`assets/rdata.bin` (with all `assets/sources/` tensors baked in), packed expert banks and
+host staging tables, and the 2-file `assets/cubins/` bundle. All compilation-only files
+(`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`)
+are stripped and every remaining binary file is SHA-256 verified.
+
+## artifact publish
+
+```sh
+flagmega artifact publish PATH --repo OWNER/REPO --hardware SKU --quantization DTYPE
+  [--model-name NAME] [--branch BRANCH] [--checkpoint DIR] [--tokenizer-repo REPO]
+  [--min-vram-gb GB] [--flagtree-ref SHA] [--private | --no-private]
+  [--endpoint URL] [--token TOKEN | --token-file FILE] [--staging-dir DIR]
+  [--workers N] [--device cuda:0] [--dry-run] [--json]
+```
+
+Exports a precompiled minimal serve-only binary artifact (`flagmega.serve-artifact/v1`,
+precompiling cubins on `--device` if not already present), verifies every file's SHA-256,
+pushes only the minimal binary files to the variant branch (`<hardware>-<quantization>`
+by default) in branch-per-variant layout, and updates `flagmega-hub.json` and `README.md`
+on `main`. Defaults to `--private`.
 
 ## artifact refresh-codegen
 

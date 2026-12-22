@@ -694,15 +694,19 @@ def run_serve_command(
             return 0
 
         if args.model:
-            record = manager.pull(
-                args.model,
-                name=args.name,
-                hub=args.hub,
-                revision=args.revision,
-                token=args.token,
-                checkpoint=args.checkpoint,
-                progress=progress_fn,
-            )
+            existing = model_store.get_model(args.name or args.model) or model_store.get_model(args.model)
+            if existing is not None and existing.artifact_dir.is_dir():
+                record = existing
+            else:
+                record = manager.pull(
+                    args.model,
+                    name=args.name,
+                    hub=args.hub,
+                    revision=args.revision,
+                    token=args.token,
+                    checkpoint=args.checkpoint,
+                    progress=progress_fn,
+                )
             if args.preload:
                 print(f"[flagmega serve] loading {record.name} on {profile.device}...", file=sys.stderr, flush=True)
                 manager.ensure_loaded(record.name)

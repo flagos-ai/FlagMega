@@ -1114,6 +1114,19 @@ class HostStagedDecodeEntry:
         )
         if not fast_indices or not slow_indices or len(fast_indices) + len(slow_indices) != len(self._staged_rows):
             return
+        precomputed_split = self.codegen.get("bank_graph_split_plan")
+        if (
+            isinstance(precomputed_split, (list, tuple))
+            and len(precomputed_split) == 2
+            and len(precomputed_split[0]) + len(precomputed_split[1]) == len(self._prepared)
+        ):
+            self._bank_graph_split_plan = (
+                tuple(int(i) for i in precomputed_split[0]),
+                tuple(int(i) for i in precomputed_split[1]),
+            )
+            self._fast_stage_indices = fast_indices
+            self._slow_stage_indices = slow_indices
+            return
         slow_names = {
             self._function.parameters[self._staged_rows[i][1]["rows_parameter_index"]][0]
             for i in slow_indices

@@ -59,10 +59,35 @@ def _safe_store_key(name: str) -> str:
 
 def _extract_manifest_details(manifest: Mapping[str, Any]) -> dict[str, Any]:
     metadata = manifest.get("metadata") if isinstance(manifest.get("metadata"), Mapping) else {}
+    digest = str(manifest.get("artifact_semantic_hash") or manifest.get("semantic_hash") or "")
+    entry = manifest.get("entry") or manifest.get("default_entry")
+    if not metadata and isinstance(manifest.get("serve_ir"), Mapping):
+        serve_meta = manifest["serve_ir"].get("metadata")
+        if isinstance(serve_meta, Mapping):
+            metadata = serve_meta
+        entry = entry or manifest["serve_ir"].get("entry")
+    if (not digest or not metadata) and isinstance(manifest.get("buckets"), list):
+        anchor_id = manifest.get("anchor_bucket_id")
+        anchor = next(
+            (b for b in manifest["buckets"] if isinstance(b, Mapping) and b.get("id") == anchor_id),
+            manifest["buckets"][0] if manifest["buckets"] else None,
+        )
+        if isinstance(anchor, Mapping):
+            if not digest:
+                digest = str(anchor.get("semantic_hash") or "")
+            if not metadata and isinstance(anchor.get("metadata"), Mapping):
+                metadata = anchor["metadata"]
+            elif not metadata and isinstance(anchor.get("serve_ir"), Mapping):
+                serve_meta = anchor["serve_ir"].get("metadata")
+                if isinstance(serve_meta, Mapping):
+                    metadata = serve_meta
+                if not entry:
+                    entry = anchor["serve_ir"].get("entry")
+            if not entry:
+                entry = anchor.get("entry")
     family = str(metadata.get("model_family") or metadata.get("model_type") or metadata.get("architecture") or "")
     quantization = str(metadata.get("quantization") or metadata.get("weight_format") or "")
     parameter_size = str(metadata.get("parameter_size") or "")
-    digest = str(manifest.get("semantic_hash") or "")
     if digest and not digest.startswith("sha256:"):
         digest = f"sha256:{digest}"
     return {
@@ -73,7 +98,7 @@ def _extract_manifest_details(manifest: Mapping[str, Any]) -> dict[str, Any]:
         "parameter_size": parameter_size,
         "digest": digest,
         "artifact_version": manifest.get("flagmega_artifact_version"),
-        "entry": manifest.get("entry"),
+        "entry": entry,
     }
 
 
