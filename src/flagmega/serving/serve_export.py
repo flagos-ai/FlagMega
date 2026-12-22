@@ -108,6 +108,23 @@ def _resolve_bucket_facts(
     is_decode: bool = False,
 ) -> dict[str, Any]:
     codegen = manifest.get("codegen") or {}
+    backend = str(manifest.get("codegen_backend") or "triton")
+    plan = verify_buffer_plan(ir_module)
+    zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
+    zeroed_spaces = {buf.memory_space for buf in plan.buffers if buf.role == zeroed_role}
+    zeroed_views = {
+        str(space): [
+            [int(v.byte_offset), int(v.byte_size)]
+            for v in memory_pool_view_specs(plan, entry=str(ir_module.entry), memory_space=space, role=zeroed_role)
+        ]
+        for space in sorted(zeroed_spaces)
+    }
+    if backend == "cpp":
+        raw_kernels = codegen.get("kernels") or ()
+        return {
+            "external_writes": _compute_external_writes(ir_module, codegen.get("runtime_binding") or {}, raw_kernels),
+            "zeroed_views": zeroed_views,
+        }
     target = str(manifest.get("target") or "")
     hal = builtin_device_hal(target)
 
@@ -163,16 +180,6 @@ def _resolve_bucket_facts(
             }
         )
 
-    plan = verify_buffer_plan(ir_module)
-    zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
-    zeroed_spaces = {buf.memory_space for buf in plan.buffers if buf.role == zeroed_role}
-    zeroed_views = {
-        str(space): [
-            [int(v.byte_offset), int(v.byte_size)]
-            for v in memory_pool_view_specs(plan, entry=str(ir_module.entry), memory_space=space, role=zeroed_role)
-        ]
-        for space in sorted(zeroed_spaces)
-    }
     facts: dict[str, Any] = {
         "kernels": resolved_kernels,
         "external_writes": _compute_external_writes(ir_module, codegen.get("runtime_binding") or {}, specs),
@@ -189,11 +196,12 @@ def export_serve_artifact(
     source_dir: str | Path,
     output_dir: str | Path,
     *,
+    prefill_artifacts: Sequence[str | Path] = (),
     device: str = "cuda:0",
     verify: bool = True,
     trust_verified: bool = False,
 ) -> ServeExportResult:
-    """Export a full compiled FlagMega artifact + cubins into a minimal serve-only artifact."""
+    """Export a full compiled FlagMega artifact (+ cubins or C++ .so) into a minimal serve-only artifact."""
     src = Path(source_dir).expanduser().resolve()
     manifest, anchor_module, package = _read_artifact(
         src, verify_rdata_payload=False, trust_verified=trust_verified,
@@ -204,6 +212,8 @@ def export_serve_artifact(
     root_hash = artifact_semantic_hash_of(manifest)
     bucket_facts: dict[str, dict[str, Any]] = {}
     if isinstance(package, VerifiedMultiBucketPackage):
+        if prefill_artifacts:
+            raise ArtifactError("--prefill-artifact cannot be combined with a v3 multi-bucket artifact.")
         shared = {k: manifest[k] for k in ("host_staging", "expert_bank") if k in manifest}
         for bucket in package.buckets:
             bucket_facts[bucket.spec.id] = _resolve_bucket_facts(
@@ -217,6 +227,20 @@ def export_serve_artifact(
             manifest, anchor_module, device=device, is_decode=True,
         )
 
+    extra_cpp_programs = []
+    for raw_prefill in prefill_artifacts:
+        p_src = Path(raw_prefill).expanduser().resolve()
+        p_manifest, p_module, p_package = _read_artifact(
+            p_src, verify_rdata_payload=False, trust_verified=trust_verified,
+        )
+        if p_manifest.get("status") != "executable" or isinstance(p_package, VerifiedMultiBucketPackage):
+            raise ArtifactError(f"Prefill artifact {p_src} must be a single executable C++ artifact.")
+        p_facts = _resolve_bucket_facts(p_manifest, p_module, device=device, is_decode=False)
+        entry = p_module.function_map[p_module.entry]
+        first_dim = getattr(p_module.node_map[entry.parameters[0]].type, "shape", (None,))[0]
+        tokens = int(getattr(first_dim, "fixed_value", 1))
+        extra_cpp_programs.append((f"s{tokens}", p_src, p_manifest, p_module, p_facts))
+
     return write_serve_artifact(
         src,
         output_dir,
@@ -225,7 +249,9 @@ def export_serve_artifact(
         multi_bucket_package=package if isinstance(package, VerifiedMultiBucketPackage) else None,
         bucket_runtime_facts=bucket_facts,
         artifact_semantic_hash=root_hash,
+        extra_cpp_programs=tuple(extra_cpp_programs),
         verify=verify,
+        trust_verified=trust_verified,
     )
 
 

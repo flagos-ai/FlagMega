@@ -67,6 +67,12 @@ _SERVE_IR_METADATA_KEYS = (
     "nvfp4_cache_victims",
     "host_token_embedding",
     "host_table_storage",
+    "host_staging_tables",
+    "tokens_per_call",
+    "rollback_slots",
+    "prefill_kept_rows",
+    "dflash_tap_layers",
+    "ple_layer_ids",
     "shape_bucket_binding",
     "kv_cache_config",
     "model_config",
@@ -111,6 +117,9 @@ _SERVE_BINDING_KEYS = (
     "external_dim_bindings",
     "runtime_dim_symbols",
 )
+
+
+from flagmega.artifacts.reader import VerifiedCppProgram, VerifiedCppProgramBundle
 
 
 @dataclass(frozen=True)
@@ -298,6 +307,7 @@ def materialize_dense_rdata(
     module: Any,
     *,
     chip: int = 0,
+    trust_verified: bool = False,
 ) -> dict[str, Any]:
     """Bake rdata physical chunks and all assets/sources/ programs into one flat dense rdata.bin."""
     import numpy as np
@@ -310,6 +320,25 @@ def materialize_dense_rdata(
     if digest_kind != SOURCE_LAYOUT_DIGEST:
         src_image = resolve_artifact_path(src_assets, str(index["image"]))
         start = chip * segment_nbytes
+        if start == 0 and int(index.get("chip_count", 1)) == 1 and src_image.stat().st_size == segment_nbytes:
+            _link_or_copy(src_image, dst_rdata_path)
+            seg_shas = index.get("segment_sha256")
+            known_sha = (
+                seg_shas[0]
+                if isinstance(seg_shas, list) and seg_shas and isinstance(seg_shas[0], str)
+                else index.get("sha256")
+            )
+            digest = (
+                str(known_sha)
+                if trust_verified and isinstance(known_sha, str) and len(known_sha) == 64
+                else hash_file(dst_rdata_path)
+            )
+            return {
+                "dense_image": "assets/rdata.bin",
+                "segment_nbytes": segment_nbytes,
+                "nbytes": segment_nbytes,
+                "sha256": digest,
+            }
         hasher = hashlib.sha256()
         with src_image.open("rb") as reader, dst_rdata_path.open("wb") as writer:
             reader.seek(start)
@@ -509,6 +538,21 @@ def _strip_codegen_for_serve(
         "kernel_program_schema",
         "dynamic_argument_indices",
         "grid",
+        "block_threads",
+        "launch_abi_version",
+        "launch_admission",
+        "launch_scratch",
+        "grid_barrier_counter_slots",
+        "distributed_entry",
+        "library",
+        "library_sha256",
+        "source_sha256",
+        "platform",
+        "target_architecture",
+        "cpp_programs",
+        "cpp_counter_epoch_plan",
+        "readonly_device_layout",
+        "operator_profile",
         "function_offset_tables",
         "continuous_stream_contract",
         "host_tensor_descriptors",
@@ -528,10 +572,52 @@ def _strip_codegen_for_serve(
     return result
 
 
+def _common_leading_rdata_bytes(indices: Sequence[Mapping[str, Any]], *, granularity: int = 2 << 20) -> int:
+    runs = [sorted((int(entry["offset"]), int(entry["nbytes"])) for entry in index["entries"]) for index in indices]
+    end = 0
+    for entries in zip(*runs, strict=False):
+        if len(set(entries)) != 1:
+            break
+        end = entries[0][0] + entries[0][1]
+    return end // granularity * granularity
+
+
+def _copy_slice_and_hash(src: Path, dst: Path, start: int, nbytes: int) -> str:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    hasher = hashlib.sha256()
+    with src.open("rb") as reader, dst.open("wb") as writer:
+        reader.seek(start)
+        remaining = nbytes
+        while remaining > 0:
+            chunk = reader.read(min(_COPY_CHUNK_BYTES, remaining))
+            if not chunk:
+                raise ArtifactError(f"Truncated readonly image read from {src}.")
+            writer.write(chunk)
+            hasher.update(chunk)
+            remaining -= len(chunk)
+    return hasher.hexdigest()
+
+
+def _hash_slice(src: Path, start: int, nbytes: int) -> str:
+    hasher = hashlib.sha256()
+    with src.open("rb") as reader:
+        reader.seek(start)
+        remaining = nbytes
+        while remaining > 0:
+            chunk = reader.read(min(_COPY_CHUNK_BYTES, remaining))
+            if not chunk:
+                raise ArtifactError(f"Truncated readonly image read from {src}.")
+            hasher.update(chunk)
+            remaining -= len(chunk)
+    return hasher.hexdigest()
+
+
 def _copy_binary_assets(
     src_root: Path,
     dst_root: Path,
     manifest: Mapping[str, Any],
+    *,
+    skip_primary_library: bool = False,
 ) -> dict[str, dict[str, Any]]:
     files: dict[str, dict[str, Any]] = {}
 
@@ -562,7 +648,21 @@ def _copy_binary_assets(
             if isinstance(source, Mapping) and isinstance(source.get("path"), str):
                 record_copied(source["path"], source.get("sha256"))
 
-    # Precompiled cubin bundle (mandatory for serve-only binary artifacts)
+    backend = str(manifest.get("codegen_backend") or "triton")
+    if backend == "cpp":
+        if not skip_primary_library:
+            codegen = manifest.get("codegen") or {}
+            lib_rel = codegen.get("library")
+            if not isinstance(lib_rel, str) or not lib_rel:
+                raise ArtifactError("C++ serve artifact requires codegen.library (.so) to be present.")
+            lib_sha = codegen.get("library_sha256")
+            if not isinstance(lib_sha, str) or len(lib_sha) != 64:
+                sections = {s["name"]: s for s in manifest.get("sections") or () if isinstance(s, Mapping)}
+                lib_sha = sections.get("codegen.library", {}).get("sha256")
+            record_copied(lib_rel, lib_sha)
+        return files
+
+    # Precompiled cubin bundle (mandatory for Triton serve-only binary artifacts)
     cubins_dir = src_root / "assets" / "cubins"
     cubin_manifest_path = cubins_dir / "manifest.json"
     cubin_blob_path = cubins_dir / "kernels.bin"
@@ -581,6 +681,17 @@ def _copy_binary_assets(
     return files
 
 
+def _program_token_count(module: Any) -> int:
+    entry = module.function_map[module.entry]
+    first_param = module.node_map[entry.parameters[0]]
+    shape = getattr(first_param.type, "shape", None)
+    if not shape:
+        return 1
+    first = shape[0]
+    fixed = getattr(first, "fixed_value", None)
+    return int(fixed) if fixed is not None else 1
+
+
 def write_serve_artifact(
     source_dir: str | Path,
     output_dir: str | Path,
@@ -590,7 +701,9 @@ def write_serve_artifact(
     multi_bucket_package: Any | None,
     bucket_runtime_facts: Mapping[str, Mapping[str, Any]],
     artifact_semantic_hash: str,
+    extra_cpp_programs: Sequence[tuple[str, Path, Mapping[str, Any], Any, Mapping[str, Any]]] = (),
     verify: bool = True,
+    trust_verified: bool = False,
 ) -> ServeExportResult:
     """Write a minimal verified serve-only binary artifact (flagmega.serve-artifact/v1)."""
     src_root = Path(source_dir).expanduser().resolve()
@@ -601,7 +714,25 @@ def write_serve_artifact(
         shutil.rmtree(dst_root)
     dst_root.mkdir(parents=True, exist_ok=True)
 
-    files = _copy_binary_assets(src_root, dst_root, source_manifest)
+    backend = str(source_manifest.get("codegen_backend") or "triton")
+    is_cpp_bundle = backend == "cpp" and bool(extra_cpp_programs)
+    if extra_cpp_programs and backend != "cpp":
+        raise ArtifactError("Multi-program serve bundles are only supported for the C++ backend.")
+
+    files = _copy_binary_assets(src_root, dst_root, source_manifest, skip_primary_library=is_cpp_bundle)
+
+    if is_cpp_bundle:
+        return _write_cpp_bundle_serve_artifact(
+            src_root,
+            dst_root,
+            source_manifest=source_manifest,
+            decode_module=anchor_module,
+            decode_facts=bucket_runtime_facts.get("single", {}),
+            extra_cpp_programs=extra_cpp_programs,
+            files=files,
+            artifact_semantic_hash=artifact_semantic_hash,
+            verify=verify,
+        )
 
     # Materialize single flat dense assets/rdata.bin (baking in all assets/sources/!).
     shared_readonly = source_manifest.get("shared_readonly") or source_manifest.get("rdata")
@@ -612,6 +743,7 @@ def write_serve_artifact(
             dst_root / "assets" / "rdata.bin",
             anchor_module,
             chip=0,
+            trust_verified=trust_verified,
         )
         files["assets/rdata.bin"] = {
             "nbytes": dense_rdata_desc["nbytes"],
@@ -623,7 +755,7 @@ def write_serve_artifact(
         "schema": SERVE_ARTIFACT_SCHEMA,
         "status": "executable",
         "target": str(source_manifest.get("target") or ""),
-        "codegen_backend": str(source_manifest.get("codegen_backend") or "triton"),
+        "codegen_backend": backend,
         "artifact_semantic_hash": str(artifact_semantic_hash),
         "files": files,
     }
@@ -703,16 +835,175 @@ def write_serve_artifact(
     )
 
 
+def _write_cpp_bundle_serve_artifact(
+    decode_src_root: Path,
+    dst_root: Path,
+    *,
+    source_manifest: Mapping[str, Any],
+    decode_module: Any,
+    decode_facts: Mapping[str, Any],
+    extra_cpp_programs: Sequence[tuple[str, Path, Mapping[str, Any], Any, Mapping[str, Any]]],
+    files: dict[str, dict[str, Any]],
+    artifact_semantic_hash: str,
+    verify: bool,
+) -> ServeExportResult:
+    target = str(source_manifest.get("target") or "")
+    decode_tokens = _program_token_count(decode_module)
+    if decode_tokens != 1:
+        raise ArtifactError(f"Primary serve artifact must be single-token decode (T=1), got T={decode_tokens}.")
+
+    entries = [
+        (f"s{decode_tokens}", decode_src_root, source_manifest, decode_module, decode_facts),
+        *extra_cpp_programs,
+    ]
+    indices = []
+    seen_tokens: set[int] = set()
+    for prog_id, prog_src, prog_manifest, prog_module, _ in entries:
+        if str(prog_manifest.get("codegen_backend") or "") != "cpp":
+            raise ArtifactError(f"Program {prog_id!r} must use codegen_backend='cpp'.")
+        if str(prog_manifest.get("target") or "") != target:
+            raise ArtifactError(f"Program {prog_id!r} target differs from decode target {target!r}.")
+        tokens = _program_token_count(prog_module)
+        if tokens in seen_tokens:
+            raise ArtifactError(f"Duplicate token count T={tokens} in C++ serve bundle.")
+        seen_tokens.add(tokens)
+        indices.append(read_rdata_index(prog_src / "assets"))
+
+    leading_nbytes = _common_leading_rdata_bytes(indices, granularity=2 << 20)
+    if leading_nbytes <= 0:
+        raise ArtifactError(
+            "Programs in a C++ serve bundle must share leading readonly weights; compile from one checkpoint."
+        )
+
+    decode_image = resolve_artifact_path(decode_src_root / "assets", str(indices[0]["image"]))
+    leading_rel = "assets/rdata_leading.bin"
+    leading_dst = resolve_artifact_path(dst_root, leading_rel)
+    leading_sha = _copy_slice_and_hash(decode_image, leading_dst, 0, leading_nbytes)
+    files[leading_rel] = {"nbytes": leading_nbytes, "sha256": leading_sha}
+    shared_leading_desc = {"path": leading_rel, "nbytes": leading_nbytes, "sha256": leading_sha}
+
+    out_programs: list[dict[str, Any]] = []
+    total_rdata_bytes = leading_nbytes
+    decode_entry_payload: dict[str, Any] | None = None
+
+    for (prog_id, prog_src, prog_manifest, prog_module, prog_facts), index in zip(entries, indices, strict=True):
+        tokens = _program_token_count(prog_module)
+        prog_image = resolve_artifact_path(prog_src / "assets", str(index["image"]))
+        seg_nbytes = int(index.get("segment_nbytes", index["nbytes"]))
+        if seg_nbytes < leading_nbytes:
+            raise ArtifactError(f"Program {prog_id!r} readonly image is smaller than shared leading extent.")
+        if prog_src != decode_src_root and _hash_slice(prog_image, 0, leading_nbytes) != leading_sha:
+            raise ArtifactError(f"Program {prog_id!r} leading readonly weights differ from decode program.")
+
+        tail_nbytes = seg_nbytes - leading_nbytes
+        tail_rel = f"programs/{prog_id}/rdata_tail.bin"
+        tail_dst = resolve_artifact_path(dst_root, tail_rel)
+        tail_sha = _copy_slice_and_hash(prog_image, tail_dst, leading_nbytes, tail_nbytes)
+        files[tail_rel] = {"nbytes": tail_nbytes, "sha256": tail_sha}
+        total_rdata_bytes += tail_nbytes
+
+        codegen = dict(prog_manifest["codegen"])
+        src_lib = resolve_artifact_path(prog_src, str(codegen["library"]))
+        dst_lib_rel = f"programs/{prog_id}/libflagmega_generated.so"
+        dst_lib = resolve_artifact_path(dst_root, dst_lib_rel)
+        _link_or_copy(src_lib, dst_lib)
+        lib_sha = hash_file(dst_lib)
+        files[dst_lib_rel] = {"nbytes": dst_lib.stat().st_size, "sha256": lib_sha}
+
+        stripped_codegen = _strip_codegen_for_serve(codegen, prog_facts)
+        stripped_codegen["library"] = dst_lib_rel
+        stripped_codegen["library_sha256"] = lib_sha
+
+        serve_ir, serve_plan = _extract_serve_ir_and_plan(
+            prog_module, zeroed_views=prog_facts.get("zeroed_views"),
+        )
+        prog_rdata = {
+            "leading_image": leading_rel,
+            "leading_nbytes": leading_nbytes,
+            "leading_sha256": leading_sha,
+            "tail_image": tail_rel,
+            "tail_nbytes": tail_nbytes,
+            "tail_sha256": tail_sha,
+            "segment_nbytes": seg_nbytes,
+            "nbytes": seg_nbytes,
+        }
+        prog_payload = {
+            "id": prog_id,
+            "tokens": tokens,
+            "semantic_hash": str(prog_manifest["semantic_hash"]),
+            "launch_contract_sha256": str(prog_manifest.get("launch_contract_sha256") or ""),
+            "target": target,
+            "status": "executable",
+            "codegen_backend": "cpp",
+            "rdata": prog_rdata,
+            "codegen": stripped_codegen,
+            "serve_ir": serve_ir,
+            "serve_plan": serve_plan,
+        }
+        out_programs.append(prog_payload)
+        if tokens == 1:
+            decode_entry_payload = prog_payload
+
+    assert decode_entry_payload is not None
+    out_manifest: dict[str, Any] = {
+        "schema": SERVE_ARTIFACT_SCHEMA,
+        "status": "executable",
+        "target": target,
+        "codegen_backend": "cpp",
+        "artifact_semantic_hash": str(artifact_semantic_hash),
+        "decode_program_id": decode_entry_payload["id"],
+        "shared_leading_rdata": shared_leading_desc,
+        "shared_readonly": {
+            "leading_image": leading_rel,
+            "nbytes": total_rdata_bytes,
+            "leading_nbytes": leading_nbytes,
+            "sha256": leading_sha,
+        },
+        "files": files,
+        "programs": out_programs,
+        "semantic_hash": decode_entry_payload["semantic_hash"],
+        "launch_contract_sha256": decode_entry_payload["launch_contract_sha256"],
+        "codegen": decode_entry_payload["codegen"],
+        "serve_ir": decode_entry_payload["serve_ir"],
+        "serve_plan": decode_entry_payload["serve_plan"],
+    }
+    for shared_key in ("expert_bank", "host_staging"):
+        if shared_key in source_manifest and source_manifest[shared_key] is not None:
+            out_manifest[shared_key] = source_manifest[shared_key]
+
+    manifest_path = dst_root / "artifact.json"
+    compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
+    tmp_manifest = dst_root / ".artifact.json.compact.tmp"
+    tmp_manifest.write_text(compact_text, encoding="utf-8")
+    os.replace(tmp_manifest, manifest_path)
+
+    if verify:
+        verify_serve_artifact(dst_root, verify_payloads=True, trust_verified=False)
+
+    all_files = [p for p in dst_root.rglob("*") if p.is_file()]
+    total_bytes = sum(p.stat().st_size for p in all_files)
+    return ServeExportResult(
+        source_dir=decode_src_root,
+        output_dir=dst_root,
+        file_count=len(all_files),
+        total_bytes=total_bytes,
+        manifest_bytes=manifest_path.stat().st_size,
+        rdata_bytes=total_rdata_bytes,
+    )
+
+
 def _verify_serve_files(
     root: Path,
     files: Mapping[str, Any],
     *,
+    codegen_backend: str = "triton",
     verify_payloads: bool,
     trust_verified: bool,
 ) -> None:
-    for required in ("assets/cubins/manifest.json", "assets/cubins/kernels.bin"):
-        if required not in files:
-            raise ArtifactError(f"Serve artifact is missing required precompiled cubin file {required!r}.")
+    if codegen_backend != "cpp":
+        for required in ("assets/cubins/manifest.json", "assets/cubins/kernels.bin"):
+            if required not in files:
+                raise ArtifactError(f"Serve artifact is missing required precompiled cubin file {required!r}.")
     for rel_path, desc in files.items():
         if not isinstance(desc, Mapping):
             raise ArtifactError(f"Malformed file entry {rel_path!r} in serve artifact manifest.")
@@ -785,7 +1076,50 @@ def verify_serve_artifact(
     files = manifest.get("files")
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Serve artifact manifest is missing its verified files table.")
-    _verify_serve_files(root, files, verify_payloads=verify_payloads, trust_verified=trust_verified)
+    backend = str(manifest.get("codegen_backend") or "triton")
+    _verify_serve_files(
+        root, files, codegen_backend=backend, verify_payloads=verify_payloads, trust_verified=trust_verified,
+    )
+
+    if backend == "cpp":
+        if "programs" in manifest:
+            leading_desc = manifest.get("shared_leading_rdata")
+            if not isinstance(leading_desc, Mapping) or str(leading_desc.get("path") or "") not in files:
+                raise ArtifactError("C++ multi-program serve artifact is missing shared_leading_rdata.")
+            verified_programs: list[VerifiedCppProgram] = []
+            decode_module = None
+            decode_id = str(manifest.get("decode_program_id") or "")
+            for p_data in manifest["programs"]:
+                pid = str(p_data["id"])
+                lib_rel = str((p_data.get("codegen") or {}).get("library") or "")
+                tail_rel = str((p_data.get("rdata") or {}).get("tail_image") or "")
+                if lib_rel not in files:
+                    raise ArtifactError(f"C++ serve bundle is missing library {lib_rel!r} for program {pid!r}.")
+                if tail_rel not in files:
+                    raise ArtifactError(f"C++ serve bundle is missing rdata tail {tail_rel!r} for program {pid!r}.")
+                ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
+                prog_manifest = {
+                    **dict(p_data),
+                    "schema": SERVE_ARTIFACT_SCHEMA,
+                    "files": dict(files),
+                }
+                verified_programs.append(VerifiedCppProgram(
+                    id=pid,
+                    tokens=int(p_data["tokens"]),
+                    manifest=prog_manifest,
+                    module=ir_proxy,
+                ))
+                if pid == decode_id:
+                    decode_module = ir_proxy
+            if decode_module is None or not verified_programs:
+                raise ArtifactError("C++ serve bundle has no valid decode program.")
+            return dict(manifest), decode_module, VerifiedCppProgramBundle(
+                decode_id=decode_id, programs=tuple(verified_programs),
+            )
+        lib_rel = str((manifest.get("codegen") or {}).get("library") or "")
+        if not lib_rel or lib_rel not in files:
+            raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
+        return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
 
     cubin_manifest = json.loads((root / "assets" / "cubins" / "manifest.json").read_text(encoding="utf-8"))
     if not cubin_manifest.get("direct_launch"):
@@ -811,6 +1145,8 @@ __all__ = [
     "ServeBufferPlanProxy",
     "ServeExportResult",
     "ServeIRModuleProxy",
+    "VerifiedCppProgram",
+    "VerifiedCppProgramBundle",
     "materialize_dense_rdata",
     "verify_serve_artifact",
     "write_serve_artifact",

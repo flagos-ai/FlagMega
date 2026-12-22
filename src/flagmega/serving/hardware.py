@@ -30,6 +30,12 @@ _KNOWN_HARDWARE: Mapping[str, tuple[str, str, str, tuple[str, ...]]] = {
     "amd-rx9070xt": ("amd", "amd-gfx1201", "gfx1201", ("rx9070xt", "9070xt", "rx-9070-xt")),
     "amd-w7900": ("amd", "amd-gfx1100", "gfx1100", ("w7900", "radeon-pro-w7900")),
     "amd-rx7900xtx": ("amd", "amd-gfx1100", "gfx1100", ("rx7900xtx", "7900xtx", "rx-7900-xtx")),
+    "amd-ryzen-ai-max-395": (
+        "amd",
+        "amd-gfx1151",
+        "gfx1151",
+        ("ryzen-ai-max-395", "ryzen-ai-max-plus-395", "radeon-8060s", "8060s", "strix-halo"),
+    ),
     "ascend-910c-24aic": ("ascend", "ascend-910", "910", ("ascend-910c", "910c")),
     "ascend-910b-24aic": ("ascend", "ascend-910", "910", ("ascend-910b", "910b", "910b-24aic")),
     "ascend-910b-20aic": ("ascend", "ascend-910", "910", ("910b-20aic",)),
@@ -48,6 +54,8 @@ _ARCH_ONLY_EXAMPLES: Mapping[str, tuple[str, ...]] = {
     "gfx1201": ("amd-r9700", "amd-rx9070xt"),
     "amd-gfx1100": ("amd-w7900", "amd-rx7900xtx"),
     "gfx1100": ("amd-w7900", "amd-rx7900xtx"),
+    "amd-gfx1151": ("amd-ryzen-ai-max-395",),
+    "gfx1151": ("amd-ryzen-ai-max-395",),
     "ascend-910": ("ascend-910b-24aic", "ascend-910b-20aic", "ascend-910c-24aic"),
 }
 
@@ -72,6 +80,8 @@ _ROCM_NAME_MATCHERS: tuple[tuple[str, str], ...] = (
     (r"\b9070\s*xt\b", "amd-rx9070xt"),
     (r"\bw7900\b", "amd-w7900"),
     (r"\b7900\s*xtx\b", "amd-rx7900xtx"),
+    (r"\b8060s\b", "amd-ryzen-ai-max-395"),
+    (r"\bryzen\s+ai\s+max\b", "amd-ryzen-ai-max-395"),
 )
 
 
@@ -206,6 +216,8 @@ def _match_rocm_sku(arch: str, device_name: str) -> str:
     for pattern, sku in _ROCM_NAME_MATCHERS:
         if re.search(pattern, lowered):
             return sku
+    if arch == "gfx1151":
+        return "amd-ryzen-ai-max-395"
     return _slugify_unknown_card("amd", device_name, arch or "unknown")
 
 

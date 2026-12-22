@@ -33,3 +33,31 @@ Measured from compiled pure-FlagMega C++ HIP artifacts (`s1` + `s4096`, sharing 
 | 32K Prefill (`8 × 4096`) | **13.99 s** (`2,342.8 tok/s`) | 14.54 s (`2,253.6 tok/s`) | **+4.0% (-0.55 s)** |
 
 Numerics parity against verified canonical `s1`/`s4096` artifacts on a 4096-token prefill + 16-token decode handoff: `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
+
+## Export Minimal Serve Artifact & Serve (Ollama / OpenAI API)
+
+Export a deduplicated `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1` + prefill chunks, zero Triton, zero JIT) and serve directly with `flagmega serve`:
+
+```bash
+# 1. Export deduplicated C++ serve bundle (s1 decode + s4096 prefill, 7 files total)
+python3 -m flagmega artifact export-serve "$OUT_ROOT/s1" \
+  --prefill-artifact "$OUT_ROOT/s4096" \
+  --output "$OUT_ROOT/serve-bundle"
+
+# 2. Verify detected Ryzen AI Max+ 395 hardware profile
+python3 -m flagmega serve --show-hardware --json
+
+# 3. Start Ollama / OpenAI-compatible HTTP server
+FLAGMEGA_DEVICE_NGRAM_TABLE=1 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
+  --checkpoint "$CHECKPOINT" \
+  --name qwen4-amd-395
+
+# 4. Publish to Hugging Face (variant branch: amd-ryzen-ai-max-395-int4-gs32)
+python3 -m flagmega artifact publish "$OUT_ROOT/serve-bundle" \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware amd-ryzen-ai-max-395 \
+  --quantization int4-gs32 \
+  --checkpoint "$CHECKPOINT" \
+  --min-vram-gb 48 \
+  --private
+```

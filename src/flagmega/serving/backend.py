@@ -299,7 +299,7 @@ class ArtifactBackend:
                 model.run_into(self.logits, self.token, self.input_ids, self.state, capture_graph=False)
             model.reset_state(self.state, preserve_graphs=False)
         prefill_into = getattr(model, "prefill_into", None)
-        if warmups > 0 and self.capacity >= 2 and callable(prefill_into):
+        if warmups > 0 and self.capacity >= 2 and callable(prefill_into) and not getattr(model, "prefill_chunk_sizes", ()):
             warmup_lengths = [2]
             shape_bucket = getattr(model, "manifest", {}).get("shape_bucket", {})
             for bucket in shape_bucket.get("buckets", ()):
@@ -598,9 +598,12 @@ class ArtifactBackend:
             # backend (`generated_kernels.py` for Triton, `.cpp` for the
             # C++/FTT backend), so take it from the manifest's own codegen
             # descriptor rather than assuming one.
-            "artifact_source_sha256": hashlib.sha256(
-                (artifact / str(manifest["codegen"]["source"])).read_bytes()
-            ).hexdigest(),
+            "artifact_source_sha256": (
+                hashlib.sha256((artifact / str(manifest["codegen"]["source"])).read_bytes()).hexdigest()
+                if manifest.get("codegen", {}).get("source")
+                and (artifact / str(manifest["codegen"]["source"])).is_file()
+                else str(manifest.get("codegen", {}).get("source_sha256") or manifest.get("artifact_semantic_hash") or "")
+            ),
             "artifact_semantic_hash": manifest["semantic_hash"],
             "serving_source_sha256": serving_source.hexdigest(),
             "numerical_contract": self.model.ir_module.metadata.get("numerical_contract"),

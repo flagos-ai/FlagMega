@@ -125,6 +125,110 @@ class MappedReadonlyPool(SharedReadonlyPool):
         self._mappings = []
         self._handles = []
 
+    @classmethod
+    def from_split_serve(cls, leading_nbytes: int, *, device) -> MappedReadonlyPool:
+        """Create a HIP virtual-memory pool for a split leading+tail C++ serve bundle."""
+        import torch
+
+        self = cls.__new__(cls)
+        self.device = torch.device(device)
+        if self.device.type != "cuda" or not getattr(torch.version, "hip", None):
+            raise ArtifactError("A mapped readonly pool requires a HIP device.")
+        torch.cuda.init()
+        self._memory = _VirtualMemory(torch.cuda.current_device() if self.device.index is None else self.device.index)
+        if leading_nbytes <= 0 or leading_nbytes % self._memory.granularity != 0:
+            raise ArtifactError(
+                f"Split serve leading extent ({leading_nbytes}) must be a positive multiple of "
+                f"{self._memory.granularity} bytes."
+            )
+        self._indices = {}
+        self.nbytes = leading_nbytes
+        self._leading = None
+        self._leading_digest = None
+        self._artifact = None
+        self._mappings = []
+        self._handles = []
+        return self
+
+    def _stream_file_into(self, path: Path, dst, nbytes: int, *, verify_sha256: str | None) -> None:
+        import torch
+
+        if nbytes == 0:
+            if verify_sha256 is not None and hashlib.sha256().hexdigest() != verify_sha256:
+                raise ArtifactError(f"Readonly image hash mismatch in {path}.")
+            return
+        spans = [(begin, min(_STAGING_BYTES, nbytes - begin)) for begin in range(0, nbytes, _STAGING_BYTES)]
+        staging = [torch.empty((_STAGING_BYTES,), dtype=torch.uint8, pin_memory=True) for _ in range(2)]
+        hasher = hashlib.sha256() if verify_sha256 is not None else None
+        with open(path, "rb", buffering=0) as source, ThreadPoolExecutor(1) as reader:
+
+            def read(number):
+                begin, count = spans[number]
+                view, done = memoryview(staging[number % 2].numpy())[:count], 0
+                while done < count:
+                    got = os.preadv(source.fileno(), [view[done:]], begin + done)
+                    if not got:
+                        raise ArtifactError(f"Short readonly image read from {path}.")
+                    done += got
+                return view
+
+            pending = reader.submit(read, 0)
+            for number, (begin, count) in enumerate(spans):
+                view = pending.result()
+                if number + 1 < len(spans):
+                    pending = reader.submit(read, number + 1)
+                if hasher is not None:
+                    hasher.update(view)
+                dst[begin:begin + count].copy_(staging[number % 2][:count])
+        synchronize_device(torch, self.device)
+        if hasher is not None and hasher.hexdigest() != verify_sha256:
+            raise ArtifactError(f"Readonly image hash mismatch in {path}.")
+
+    def _bind_split_images(
+        self,
+        leading_path: Path,
+        leading_nbytes: int,
+        leading_sha256: str | None,
+        tail_path: Path,
+        tail_nbytes: int,
+        tail_sha256: str | None,
+        *,
+        device,
+        expected_nbytes: int,
+        verify_digests: bool = True,
+    ):
+        import torch
+
+        if (leading_nbytes != self.nbytes or leading_nbytes + tail_nbytes != expected_nbytes
+                or torch.device(device) != self.device):
+            raise ArtifactError("Split serve readonly binding does not match pool leading extent or device.")
+        granularity = self._memory.granularity
+        private = -(-tail_nbytes // granularity) * granularity if tail_nbytes else 0
+        fresh = self._leading is None
+        if fresh:
+            self._leading = self._memory.allocate(self.nbytes)
+            self._handles.append(self._leading)
+        parts = [(self._leading, self.nbytes)]
+        if private:
+            parts.append((self._memory.allocate(private), private))
+            self._handles.append(parts[-1][0])
+        address = self._memory.map(parts)
+        self._mappings.append((address, self.nbytes + private))
+        storage = torch._C._construct_storage_from_data_pointer(address, self.device, expected_nbytes)
+        pool = torch.empty((0,), dtype=torch.uint8, device=self.device).set_(storage)
+        if fresh:
+            self._stream_file_into(
+                leading_path, pool[:leading_nbytes], leading_nbytes,
+                verify_sha256=leading_sha256 if verify_digests else None,
+            )
+            self._leading_digest = leading_sha256 or "loaded"
+        if tail_nbytes:
+            self._stream_file_into(
+                tail_path, pool[leading_nbytes:expected_nbytes], tail_nbytes,
+                verify_sha256=tail_sha256 if verify_digests else None,
+            )
+        return pool
+
     def _bind_verified(self, root, index, module, *, chip, device, expected_nbytes):
         import torch
         root = Path(root)

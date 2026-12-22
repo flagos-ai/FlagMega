@@ -1090,6 +1090,41 @@ class BaseCallGraphRuntime(RuntimeModule):
             if full_image is not None:
                 return full_image
         rdata_desc = self.manifest.get("rdata") or self.manifest.get("shared_readonly")
+        if (isinstance(rdata_desc, Mapping)
+                and isinstance(rdata_desc.get("leading_image"), str)
+                and isinstance(rdata_desc.get("tail_image"), str)):
+            from flagmega.artifacts.manifest import resolve_artifact_path
+            from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
+
+            leading_path = resolve_artifact_path(self.artifact, rdata_desc["leading_image"])
+            tail_path = resolve_artifact_path(self.artifact, rdata_desc["tail_image"])
+            leading_nbytes = int(rdata_desc["leading_nbytes"])
+            tail_nbytes = int(rdata_desc["tail_nbytes"])
+            if leading_nbytes + tail_nbytes != expected_nbytes:
+                raise ArtifactError("Split serve rdata image size does not match its runtime binding.")
+            if isinstance(shared_rdata, MappedReadonlyPool):
+                pool = shared_rdata._bind_split_images(
+                    leading_path,
+                    leading_nbytes,
+                    rdata_desc.get("leading_sha256"),
+                    tail_path,
+                    tail_nbytes,
+                    rdata_desc.get("tail_sha256"),
+                    device=device,
+                    expected_nbytes=expected_nbytes,
+                    verify_digests=not self._trust_verified,
+                )
+                return self._transform_readonly_pool(pool)
+            pool = torch.empty((expected_nbytes,), dtype=torch.uint8, device=device)
+            if leading_nbytes:
+                pool[:leading_nbytes].copy_(
+                    torch.from_file(str(leading_path), shared=False, size=leading_nbytes, dtype=torch.uint8)
+                )
+            if tail_nbytes:
+                pool[leading_nbytes:].copy_(
+                    torch.from_file(str(tail_path), shared=False, size=tail_nbytes, dtype=torch.uint8)
+                )
+            return self._transform_readonly_pool(pool)
         if isinstance(rdata_desc, Mapping) and isinstance(rdata_desc.get("dense_image"), str):
             from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
 
@@ -1103,6 +1138,9 @@ class BaseCallGraphRuntime(RuntimeModule):
                 and hash_file(dense_path) != rdata_desc["sha256"]
             ):
                 raise ArtifactError("Dense serve rdata image SHA-256 digest mismatch.")
+            if getattr(torch.version, "hip", None) and torch.device(device).type == "cuda":
+                pool = _stream_readonly_image(torch, dense_path, 0, segment_nbytes, device)
+                return self._transform_readonly_pool(pool)
             host = torch.from_file(str(dense_path), shared=False, size=segment_nbytes, dtype=torch.uint8)
             pool = host.to(device=device)
             return self._transform_readonly_pool(pool)

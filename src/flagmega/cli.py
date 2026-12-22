@@ -237,6 +237,10 @@ def _parser() -> argparse.ArgumentParser:
     artifact_export_serve.add_argument("--output", required=True, help="Output directory for minimal serve artifact")
     artifact_export_serve.add_argument("--device", default="cuda:0", help="Target accelerator device (default: cuda:0)")
     artifact_export_serve.add_argument(
+        "--prefill-artifact", action="append", default=[],
+        help="Optional fixed-token C++ prefill chunk artifact directory to bundle with shared leading weights (repeatable)",
+    )
+    artifact_export_serve.add_argument(
         "--precompile-cubins", action="store_true",
         help="Capture direct-launch cubins on --device before exporting if not already present",
     )
@@ -277,6 +281,10 @@ def _parser() -> argparse.ArgumentParser:
     artifact_publish.add_argument("--workers", type=int, default=8, help="Concurrent upload workers (default: 8)")
     artifact_publish.add_argument(
         "--device", default="cuda:0", help="Accelerator device for precompiling cubins if needed (default: cuda:0)",
+    )
+    artifact_publish.add_argument(
+        "--prefill-artifact", action="append", default=[],
+        help="Optional fixed-token C++ prefill chunk artifact directory to bundle with shared leading weights (repeatable)",
     )
     artifact_publish.add_argument(
         "--dry-run", action="store_true", help="Export and verify locally without uploading to the Hub",
@@ -850,15 +858,22 @@ def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, An
 
 
 def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
+    from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.serving.publish import precompile_artifact_cubins
     from flagmega.serving.serve_export import export_serve_artifact
 
     src = Path(args.path).expanduser().resolve()
+    manifest = read_artifact_manifest(src)
     cubin_manifest = src / "assets" / "cubins" / "manifest.json"
-    if args.precompile_cubins and not cubin_manifest.is_file():
+    if args.precompile_cubins and manifest.get("codegen_backend") != "cpp" and not cubin_manifest.is_file():
         precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
     result = export_serve_artifact(
-        src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load),
+        src,
+        args.output,
+        prefill_artifacts=tuple(args.prefill_artifact or ()),
+        device=args.device,
+        verify=True,
+        trust_verified=bool(args.fast_load),
     )
     return _ok("artifact.export-serve", **result.to_dict())
 
@@ -884,6 +899,7 @@ def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
         endpoint=args.endpoint,
         token=token,
         staging_dir=args.staging_dir,
+        prefill_artifacts=tuple(args.prefill_artifact or ()),
         num_workers=int(args.workers),
         verify=True,
         device=args.device,

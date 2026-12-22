@@ -67,7 +67,8 @@ class CppProgramLibrary:
         counter_epoch_plan=None,
     ):
         _hash_file(path, library_sha256)
-        _hash_file(source_path, source_sha256)
+        if source_path is not None:
+            _hash_file(source_path, source_sha256)
         self.path = Path(path)
         self.manifest = json.loads(canonical_json(manifest))
         if manifest.get("schema") != PROGRAM_SCHEMA or identity(

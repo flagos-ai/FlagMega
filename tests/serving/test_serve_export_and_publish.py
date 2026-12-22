@@ -173,3 +173,145 @@ def test_publish_rejects_hardware_target_mismatch(tmp_path):
             quantization="nvfp4",
             dry_run=True,
         )
+
+
+def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
+    from flagmega.artifacts.reader import VerifiedCppProgramBundle
+
+    root = tmp_path / "amd-cpp-bundle"
+    (root / "assets").mkdir(parents=True)
+    (root / "programs" / "s1").mkdir(parents=True)
+    (root / "programs" / "s4096").mkdir(parents=True)
+
+    leading = b"\xAA" * 1024
+    tail_s1 = b"\x11" * 128
+    tail_s4096 = b"\x22" * 256
+    so_s1 = b"\x7fELF_S1"
+    so_s4096 = b"\x7fELF_S4096"
+
+    file_blobs = {
+        "assets/rdata_leading.bin": leading,
+        "programs/s1/rdata_tail.bin": tail_s1,
+        "programs/s1/libflagmega_generated.so": so_s1,
+        "programs/s4096/rdata_tail.bin": tail_s4096,
+        "programs/s4096/libflagmega_generated.so": so_s4096,
+    }
+    files_table = {}
+    for rel, data in file_blobs.items():
+        (root / rel).write_bytes(data)
+        files_table[rel] = {"nbytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+    def _prog(pid, tokens, tail_rel, lib_rel, tail_bytes):
+        serve_ir = {
+            "entry": "main",
+            "semantic_hash": pid * 16,
+            "dialect": "tir",
+            "stage": "bufferized_tir",
+            "metadata": {"vocab_size": 32, "tokens_per_call": tokens},
+            "function_map": {"main": {"parameters": ["p0"], "outputs": ["o0"]}},
+            "node_map": {
+                "p0": {
+                    "op": "core.parameter",
+                    "type": {"kind": "tensor", "dtype": "int32", "shape": [{"kind": "fixed", "value": tokens}], "layout": {}},
+                    "attrs": {"name": "input_ids"},
+                },
+                "o0": {
+                    "op": "core.output",
+                    "type": {
+                        "kind": "tensor",
+                        "dtype": "float32",
+                        "shape": [{"kind": "fixed", "value": 1}, {"kind": "fixed", "value": 32}],
+                        "layout": {},
+                    },
+                    "attrs": {"name": "logits"},
+                },
+            },
+        }
+        serve_plan = {
+            "alignment": 256,
+            "default_workspace": "workspace",
+            "function_map": {"main": {"parameters": [["p0", ["b0"]]], "outputs": [["o0", ["b1"]]]}},
+            "memory_space_map": {
+                "workspace": {"kind": "global", "allocation_scope": "function", "supports_lifetime_reuse": True}
+            },
+            "zeroed_views": {},
+        }
+        return {
+            "id": pid,
+            "tokens": tokens,
+            "semantic_hash": hashlib.sha256(pid.encode()).hexdigest(),
+            "launch_contract_sha256": "d" * 64,
+            "target": "amd-gfx1151",
+            "status": "executable",
+            "codegen_backend": "cpp",
+            "rdata": {
+                "leading_image": "assets/rdata_leading.bin",
+                "leading_nbytes": len(leading),
+                "leading_sha256": files_table["assets/rdata_leading.bin"]["sha256"],
+                "tail_image": tail_rel,
+                "tail_nbytes": len(tail_bytes),
+                "tail_sha256": files_table[tail_rel]["sha256"],
+                "segment_nbytes": len(leading) + len(tail_bytes),
+                "nbytes": len(leading) + len(tail_bytes),
+            },
+            "codegen": {
+                "kind": "tir_call_graph_cpp/v1",
+                "library": lib_rel,
+                "library_sha256": files_table[lib_rel]["sha256"],
+                "source_sha256": "e" * 64,
+                "num_warps": 4,
+                "runtime_binding": {"signature": ["x", "y"], "pools": [], "arguments": []},
+            },
+            "serve_ir": serve_ir,
+            "serve_plan": serve_plan,
+        }
+
+    p1 = _prog("s1", 1, "programs/s1/rdata_tail.bin", "programs/s1/libflagmega_generated.so", tail_s1)
+    p4096 = _prog("s4096", 4096, "programs/s4096/rdata_tail.bin", "programs/s4096/libflagmega_generated.so", tail_s4096)
+    manifest = {
+        "schema": SERVE_ARTIFACT_SCHEMA,
+        "status": "executable",
+        "target": "amd-gfx1151",
+        "codegen_backend": "cpp",
+        "artifact_semantic_hash": p1["semantic_hash"],
+        "decode_program_id": "s1",
+        "shared_leading_rdata": {
+            "path": "assets/rdata_leading.bin",
+            "nbytes": len(leading),
+            "sha256": files_table["assets/rdata_leading.bin"]["sha256"],
+        },
+        "shared_readonly": {
+            "leading_image": "assets/rdata_leading.bin",
+            "nbytes": len(leading) + len(tail_s1) + len(tail_s4096),
+            "leading_nbytes": len(leading),
+            "sha256": files_table["assets/rdata_leading.bin"]["sha256"],
+        },
+        "files": files_table,
+        "programs": [p1, p4096],
+        "semantic_hash": p1["semantic_hash"],
+        "launch_contract_sha256": p1["launch_contract_sha256"],
+        "codegen": p1["codegen"],
+        "serve_ir": p1["serve_ir"],
+        "serve_plan": p1["serve_plan"],
+    }
+    (root / "artifact.json").write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+
+    verified_manifest, decode_ir, bundle = verify_serve_artifact(root, verify_payloads=True)
+    assert verified_manifest["codegen_backend"] == "cpp"
+    assert decode_ir.metadata["vocab_size"] == 32
+    assert isinstance(bundle, VerifiedCppProgramBundle)
+    assert [p.tokens for p in bundle.programs] == [1, 4096]
+
+    res = publish_artifact_to_hub(
+        root,
+        repo_id="FlagRelease/Qwen4-35B-A3B-FlagMega",
+        hardware="amd-ryzen-ai-max-395",
+        quantization="int4-gs32",
+        private=True,
+        dry_run=True,
+    )
+    assert res.dry_run is True
+    assert res.branch == "amd-ryzen-ai-max-395-int4-gs32"
+    assert res.hardware == "amd-ryzen-ai-max-395"
+    assert res.target == "amd-gfx1151"
+    assert res.export.file_count == 6

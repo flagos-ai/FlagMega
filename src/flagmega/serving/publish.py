@@ -28,6 +28,7 @@ from flagmega.serving.serve_export import export_serve_artifact
 
 _TOKENIZER_FILES = (
     "config.json",
+    "genai_config.json",
     "generation_config.json",
     "tokenizer.json",
     "tokenizer_config.json",
@@ -235,6 +236,7 @@ def publish_artifact_to_hub(
     endpoint: str = "https://huggingface.co",
     token: str | None = None,
     staging_dir: str | Path | None = None,
+    prefill_artifacts: tuple[str | Path, ...] = (),
     num_workers: int = 8,
     verify: bool = True,
     device: str = "cuda:0",
@@ -301,11 +303,16 @@ def publish_artifact_to_hub(
                 rdata_bytes=int((manifest.get("shared_readonly") or {}).get("nbytes", 0)),
             )
         else:
-            if not has_direct_cubins:
+            if backend != "cpp" and not has_direct_cubins:
                 precompile_artifact_cubins(src, device=device, trust_verified=not verify)
             publish_dir = tmp_path / "serve-artifact"
             export_result = export_serve_artifact(
-                src, publish_dir, device=device, verify=verify, trust_verified=not verify,
+                src,
+                publish_dir,
+                prefill_artifacts=prefill_artifacts,
+                device=device,
+                verify=verify,
+                trust_verified=not verify,
             )
         expected_files = {
             item.relative_to(publish_dir).as_posix()

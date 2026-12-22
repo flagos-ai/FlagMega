@@ -67,6 +67,17 @@ def test_detect_amd_rocm_iluvatar_ascend_and_cpu():
     assert amd.target == "amd-gfx1201"
     assert amd.hardware == "amd-r9700"
 
+    torch_395 = _fake_cuda_torch(
+        name="Radeon 8060S Graphics", major=11, minor=5, sm_count=20,
+        total_memory=96 * 1024**3, hip="7.2.0", gcn_arch="gfx1151",
+    )
+    amd_395 = detect_hardware(torch_module=torch_395)
+    assert amd_395.vendor == "amd"
+    assert amd_395.target == "amd-gfx1151"
+    assert amd_395.hardware == "amd-ryzen-ai-max-395"
+    assert parse_hardware_spec("8060s") == ("amd", "amd-gfx1151", "gfx1151", "amd-ryzen-ai-max-395")
+    assert parse_hardware_spec("ryzen-ai-max-395") == ("amd", "amd-gfx1151", "gfx1151", "amd-ryzen-ai-max-395")
+
     torch_corex = _fake_cuda_torch(name="Iluvatar BI-V150", major=7, minor=1, sm_count=32, corex=True)
     corex = detect_hardware(torch_module=torch_corex)
     assert corex.vendor == "iluvatar"

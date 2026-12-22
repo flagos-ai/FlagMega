@@ -71,11 +71,24 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 )
             if self.codegen.get('cpp_programs') is not None:
                 from flagmega.runtime.programs.cpp_programs import CppProgramLibrary, verified_cpp_programs
-                programs = verified_cpp_programs(self.codegen, self.ir_module, package=self.package_descriptor)
-                sections = {v['name']: v for v in self.manifest['sections']}
+                if "sections" in self.manifest:
+                    programs = verified_cpp_programs(self.codegen, self.ir_module, package=self.package_descriptor)
+                    sections = {v['name']: v for v in self.manifest['sections']}
+                    library_sha256 = sections['codegen.library']['sha256']
+                    source_path = resolve_artifact_path(Path(self.artifact), self.codegen['source'])
+                else:
+                    programs = self.codegen['cpp_programs']
+                    files = self.manifest.get('files') or {}
+                    file_entry = files.get(name) if isinstance(files, Mapping) else None
+                    library_sha256 = (
+                        file_entry.get('sha256')
+                        if isinstance(file_entry, Mapping)
+                        else self.codegen.get('library_sha256')
+                    )
+                    source_path = None
                 library = CppProgramLibrary(resolve_artifact_path(Path(self.artifact), name), programs,
-                    library_sha256=sections['codegen.library']['sha256'],
-                    source_path=resolve_artifact_path(Path(self.artifact), self.codegen['source']),
+                    library_sha256=library_sha256,
+                    source_path=source_path,
                     source_sha256=self.codegen['source_sha256'], profile=self.codegen.get('program_profile'),
                     counter_epoch_plan=self.codegen.get('cpp_counter_epoch_plan'))
                 self._library_handle = library
