@@ -431,10 +431,30 @@ def test_context_overflow_never_compresses_and_recovers(tmp_path):
                     "/v1/chat/completions",
                     {"model": "echo-model", "messages": [{"role": "user", "content": over_prompt}], "max_tokens": 8},
                 ),
+                (
+                    "/v1/chat/completions",
+                    {
+                        "model": "echo-model",
+                        "messages": [{"role": "user", "content": over_prompt}],
+                        "max_tokens": 8,
+                        "stream": True,
+                    },
+                ),
+                (
+                    "/v1/completions",
+                    {"model": "echo-model", "prompt": over_prompt, "max_tokens": 8},
+                ),
             ):
                 st, _, err_body = _http_request(f"{base_url}{path}", method="POST", body=req_body)
                 assert st == 400, f"Expected 400 for {path} len={over_len}, got {st}: {err_body}"
-                assert "exceeds context capacity" in err_body
+                parsed_err = json.loads(err_body)
+                if path.startswith("/v1/"):
+                    assert parsed_err["error"]["type"] == "invalid_request_error"
+                    assert parsed_err["error"]["code"] == "context_length_exceeded"
+                    assert parsed_err["error"]["param"] == ("prompt" if path == "/v1/completions" else "messages")
+                    assert "exceeds context capacity" in parsed_err["error"]["message"]
+                else:
+                    assert "exceeds context capacity" in parsed_err["error"]
 
         # 3. Clean recovery after overflow errors.
         st_ok, _, ok_body = _http_request(

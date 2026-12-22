@@ -141,11 +141,17 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             status = HTTPStatus.BAD_REQUEST
         else:
             status = HTTPStatus.INTERNAL_SERVER_ERROR
+        route = self._route_path()
+        is_openai = route.startswith("/v1/")
+        payload = _format_error_payload(error, status, route=route) if is_openai else {"error": str(error)}
         if stream_started:
             with suppress(OSError):
-                self._write_ndjson({"error": str(error)})
+                if is_openai:
+                    self._write_sse(payload)
+                else:
+                    self._write_ndjson(payload)
             return
-        self._send_json(status, {"error": str(error)})
+        self._send_json(status, payload)
 
     def _route_path(self) -> str:
         return urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
@@ -484,6 +490,30 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             self._write_sse("[DONE]")
         except Exception as error:
             self._handle_error(error, stream_started=stream_started)
+
+
+def _format_error_payload(error: Exception, status: HTTPStatus, *, route: str) -> dict[str, Any]:
+    """Format an OpenAI-compatible structured error payload for /v1/* endpoints."""
+    message = str(error)
+    lowered = message.lower()
+    if isinstance(error, ModelNotFoundError):
+        err_type, code, param = "invalid_request_error", "model_not_found", "model"
+    elif "context capacity" in lowered or "context length" in lowered:
+        err_type = "invalid_request_error"
+        code = "context_length_exceeded"
+        param = "prompt" if route.endswith("/completions") and "/chat/" not in route else "messages"
+    elif status == HTTPStatus.BAD_REQUEST:
+        err_type, code, param = "invalid_request_error", "invalid_request", None
+    else:
+        err_type, code, param = "server_error", "internal_error", None
+    return {
+        "error": {
+            "message": message,
+            "type": err_type,
+            "param": param,
+            "code": code,
+        }
+    }
 
 
 def _ollama_generate_final(output: CompletionOutput, *, include_text: bool) -> dict[str, Any]:
