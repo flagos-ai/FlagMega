@@ -8,15 +8,18 @@ from collections.abc import Mapping
 from pathlib import Path
 
 
-def load_tokenizer(checkpoint, backend):
+def load_tokenizer(checkpoint, backend, *, require_config=True):
     from transformers import AutoTokenizer
     checkpoint = Path(checkpoint)
-    config = json.loads((checkpoint / "config.json").read_text())
-    config = config.get("text_config", config)
-    if config.get("vocab_size") != backend.vocab_size:
-        raise ValueError("Tokenizer checkpoint and artifact vocabulary sizes differ")
-    if config.get("num_hidden_layers") != backend.num_layers:
-        raise ValueError("Text serving requires the complete checkpoint, not a layer-only artifact")
+    config_path = checkpoint / "config.json"
+    config = {}
+    if config_path.is_file() or require_config:
+        config = json.loads(config_path.read_text())
+        config = config.get("text_config", config)
+        if config.get("vocab_size") != backend.vocab_size:
+            raise ValueError("Tokenizer checkpoint and artifact vocabulary sizes differ")
+        if config.get("num_hidden_layers") != backend.num_layers:
+            raise ValueError("Text serving requires the complete checkpoint, not a layer-only artifact")
     tokenizer_root = checkpoint
     if not (checkpoint / "tokenizer.json").is_file() and (checkpoint / "tokenizer-compat" / "tokenizer.json").is_file():
         tokenizer_root = checkpoint / "tokenizer-compat"

@@ -224,6 +224,10 @@ def _parser() -> argparse.ArgumentParser:
 
     opt = subparsers.add_parser("opt", help="SOTA-first optimization workflow")
     _optimize_cli.add_parser(opt)
+
+    from flagmega.serving.server import add_serve_subparser
+
+    add_serve_subparser(subparsers)
     return parser
 
 
@@ -1061,6 +1065,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from flagmega.lint import command as lint_command
 
         return lint_command.run(args)
+    if args.command == "serve":
+        from flagmega.serving.server import run_serve_command
+
+        return run_serve_command(args)
     try:
         result = _run(args)
     except Exception as error:

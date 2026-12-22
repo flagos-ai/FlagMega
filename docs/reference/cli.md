@@ -58,6 +58,7 @@ Exit codes are part of the contract:
 | `lint` | Check the source architecture, taxonomy, and style. |
 | `query` | Look up source definitions, dependencies, placement, and change recipes. |
 | `opt` | Drive an optimization run (task contract, loops, jobs, gates, figures). |
+| `serve` | Pull hardware-matched artifacts from model hubs and serve an Ollama-compatible HTTP API. |
 
 ## Shared compiler options
 
@@ -530,6 +531,36 @@ the orchestrator everything it still has to record.
 Exit codes: 0 success, 1 refused by the state, 10 invalid task or input, 30 a decision the user
 must make, 40 a figure that failed validation, 50 artifact verification failed, 60 job or
 resource failure.
+
+## serve
+
+```sh
+flagmega serve [MODEL] [--name ALIAS] [--checkpoint DIR]
+  [--host ADDR] [--port PORT]
+  [--hardware SKU | auto] [--device DEV | auto]
+  [--hub auto|huggingface|modelscope|local] [--revision REV] [--token TOKEN]
+  [--models-dir DIR] [-c CTX] [--cuda-graph | --no-cuda-graph]
+  [--fast-load] [--warmups N] [--keep-alive DURATION] [--max-loaded-models N]
+  [--preload | --no-preload] [--auto-pull]
+  [--pull-only | --list-models | --remove-model NAME | --show-hardware] [--json]
+```
+
+Starts an Ollama-compatible HTTP server (default `127.0.0.1:11434`) backed by verified
+FlagMega executable artifacts. When `MODEL` is a Hugging Face repository (`owner/repo`,
+`owner/repo:dtype`, `hf://owner/repo`, `https://huggingface.co/owner/repo`) or ModelScope
+repository (`ms://owner/repo`, `https://modelscope.cn/models/owner/repo`), `flagmega serve`
+reads `flagmega-hub.json` (`flagmega.hub-index/v1`) from the index branch, detects the
+exact accelerator card model (or uses explicit `--hardware`, such as `nvidia-rtx5060ti`,
+`nvidia-h800-sxm`, or `amd-r9700`), downloads only the matching variant branch (whose root
+contains `artifact.json`) and tokenizer files, verifies the artifact sections and manifest,
+and caches it under `--models-dir` (default `~/.cache/flagmega/models`). Bare architecture
+names such as `nvidia-sm120` are rejected because FlagMega artifacts are specialized per
+card model.
+
+Supported HTTP endpoints include Ollama's `/`, `/api/version`, `/api/tags`, `/api/ps`,
+`/api/show`, `/api/pull`, `/api/delete`, `/api/generate`, and `/api/chat`, plus
+`/api/hardware` and OpenAI-compatible `/v1/models`, `/v1/chat/completions`, and
+`/v1/completions`. See [Serving](../guides/serving.md) for Hub repository layout details.
 
 ## Examples
 
