@@ -287,3 +287,266 @@ def test_flagmega_serve_cli_actions(tmp_path, capsys):
     assert cli_main(["serve", "--list-models", "--models-dir", str(models_dir), "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)
     assert listed["ok"] is True and listed["models"] == []
+
+
+class _WhitespaceTokenizer:
+    """Deterministic tokenizer mapping whitespace-separated words to stable token IDs."""
+
+    chat_template = "fake"
+
+    def __init__(self) -> None:
+        self._id_to_word: dict[int, str] = {0: "<pad>"}
+        self._word_to_id: dict[str, int] = {"<pad>": 0}
+
+    def _intern(self, word: str) -> int:
+        tok = self._word_to_id.get(word)
+        if tok is None:
+            tok = len(self._word_to_id)
+            self._word_to_id[word] = tok
+            self._id_to_word[tok] = word
+        return tok
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        return [self._intern(w) for w in text.split()] or [1]
+
+    def apply_chat_template(self, messages, tokenize=True, add_generation_prompt=True) -> list[int]:
+        tokens: list[int] = []
+        for msg in messages:
+            tokens.extend(self.encode(str(msg.get("content", ""))))
+        return tokens or [1]
+
+    def decode(self, tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False) -> str:
+        return " ".join(self._id_to_word.get(int(t), f"t{t}") for t in tokens)
+
+
+class _EchoFirstTokenBackend(FakeBackend):
+    """Echo the first prompt token so tests detect silent truncation or cross-user leakage."""
+
+    def __init__(self, *, capacity: int = 64, vocab_size: int = 4096) -> None:
+        super().__init__()
+        self.capacity = capacity
+        self.vocab_size = vocab_size
+        self.num_layers = 2
+        self.seen_prompts: list[tuple[int, ...]] = []
+        self._active_tokens: list[int] = []
+        self._emitted = 0
+
+    def set_sampling(self, sampling):
+        self.sampling = sampling
+
+    def reset(self):
+        super().reset()
+        self._active_tokens.clear()
+        self._emitted = 0
+
+    def rewind(self, length):
+        super().rewind(length)
+        del self._active_tokens[length:]
+        self._emitted = 0
+
+    def prefill(self, tokens):
+        for tok in tokens:
+            self.append(int(tok))
+        self.seen_prompts.append(tuple(self._active_tokens))
+        self._emitted = 0
+
+    def append(self, token):
+        super().append(token)
+        self._active_tokens.append(int(token))
+
+    def sample(self):
+        self._emitted += 1
+        return self._active_tokens[0] if self._active_tokens else 1
+
+
+def _start_echo_server(tmp_path: Path, *, ctx_size: int = 32):
+    art_dir = _make_fake_executable_artifact(
+        tmp_path / "echo_art", target="nvidia-sm120", hardware="nvidia-rtx5060ti", quantization="nvfp4",
+    )
+    tok_dir = _make_tokenizer_dir(tmp_path / "echo_tok")
+    store = ModelStore(tmp_path / "echo_models", strict_full_verify=False)
+    profile = resolve_hardware(hardware="nvidia-rtx5060ti")
+    store.register_local(art_dir, name="echo-model", checkpoint=tok_dir, profile=profile)
+    tokenizer = _WhitespaceTokenizer()
+    backends: list[_EchoFirstTokenBackend] = []
+
+    def load_backend(record, cfg):
+        b = _EchoFirstTokenBackend(capacity=max(64, ctx_size))
+        backends.append(b)
+        return b
+
+    def load_tok(record, backend, cfg):
+        return tokenizer, ()
+
+    config = ServeConfig(hardware=profile, device="cpu", ctx_size=ctx_size, cuda_graph=False, warmups=0)
+    manager = ModelManager(store, config, backend_loader=load_backend, tokenizer_loader=load_tok)
+    server = OllamaServer(("127.0.0.1", 0), manager)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return f"http://{host}:{port}", server, manager, backends
+
+
+def test_context_overflow_never_compresses_and_recovers(tmp_path):
+    base_url, server, manager, backends = _start_echo_server(tmp_path, ctx_size=32)
+    try:
+        # 1. Prompt near boundary (28 tokens) with num_predict=20:
+        #    must preserve full prompt (no silent compression/truncation) and cap output at 32 - 28 = 4 tokens.
+        near_prompt = "NEEDLE0 " + " ".join(f"w{i}" for i in range(27))
+        status, _, body = _http_request(
+            f"{base_url}/api/chat",
+            method="POST",
+            body={
+                "model": "echo-model",
+                "messages": [{"role": "user", "content": near_prompt}],
+                "stream": False,
+                "options": {"num_predict": 20},
+            },
+        )
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["prompt_eval_count"] == 28
+        assert payload["eval_count"] == 4
+        assert payload["done_reason"] == "length"
+        assert "NEEDLE0" in payload["message"]["content"]
+        assert len(backends[0].seen_prompts[-1]) == 28
+
+        # 2. Prompt >= capacity (32 tokens and 40 tokens): must reject with HTTP 400 across all endpoints.
+        for over_len in (32, 40):
+            over_prompt = " ".join(f"tok{i}" for i in range(over_len))
+            for path, req_body in (
+                (
+                    "/api/chat",
+                    {"model": "echo-model", "messages": [{"role": "user", "content": over_prompt}], "stream": False},
+                ),
+                (
+                    "/api/chat",
+                    {"model": "echo-model", "messages": [{"role": "user", "content": over_prompt}], "stream": True},
+                ),
+                (
+                    "/api/generate",
+                    {"model": "echo-model", "prompt": over_prompt, "stream": False},
+                ),
+                (
+                    "/v1/chat/completions",
+                    {"model": "echo-model", "messages": [{"role": "user", "content": over_prompt}], "max_tokens": 8},
+                ),
+            ):
+                st, _, err_body = _http_request(f"{base_url}{path}", method="POST", body=req_body)
+                assert st == 400, f"Expected 400 for {path} len={over_len}, got {st}: {err_body}"
+                assert "exceeds context capacity" in err_body
+
+        # 3. Clean recovery after overflow errors.
+        st_ok, _, ok_body = _http_request(
+            f"{base_url}/api/chat",
+            method="POST",
+            body={
+                "model": "echo-model",
+                "messages": [{"role": "user", "content": "RECOVER_OK hello"}],
+                "stream": False,
+                "options": {"num_predict": 3},
+            },
+        )
+        assert st_ok == 200
+        assert "RECOVER_OK" in json.loads(ok_body)["message"]["content"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
+
+
+def test_multi_user_concurrent_and_interleaved_isolation(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    base_url, server, manager, _ = _start_echo_server(tmp_path, ctx_size=64)
+    try:
+        def call_user(idx: int):
+            tag = f"USER_{idx}_SECRET"
+            if idx % 3 == 0:
+                st, _, body = _http_request(
+                    f"{base_url}/api/chat",
+                    method="POST",
+                    body={
+                        "model": "echo-model",
+                        "messages": [{"role": "user", "content": f"{tag} question {idx}"}],
+                        "stream": False,
+                        "options": {"num_predict": 4},
+                    },
+                )
+                return idx, tag, st, json.loads(body)["message"]["content"] if st == 200 else body
+            if idx % 3 == 1:
+                st, _, body = _http_request(
+                    f"{base_url}/api/chat",
+                    method="POST",
+                    body={
+                        "model": "echo-model",
+                        "messages": [{"role": "user", "content": f"{tag} stream {idx}"}],
+                        "stream": True,
+                        "options": {"num_predict": 4},
+                    },
+                )
+                text = "".join(
+                    json.loads(line).get("message", {}).get("content", "")
+                    for line in body.splitlines()
+                    if line.strip()
+                )
+                return idx, tag, st, text
+            st, _, body = _http_request(
+                f"{base_url}/v1/chat/completions",
+                method="POST",
+                body={
+                    "model": "echo-model",
+                    "messages": [{"role": "user", "content": f"{tag} openai {idx}"}],
+                    "max_tokens": 4,
+                },
+            )
+            return idx, tag, st, json.loads(body)["choices"][0]["message"]["content"] if st == 200 else body
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(call_user, range(8)))
+
+        all_tags = {f"USER_{i}_SECRET" for i in range(8)}
+        for idx, tag, st, text in results:
+            assert st == 200, f"user {idx} failed: {st} {text}"
+            assert tag in text, f"user {idx} missing own tag {tag}: {text!r}"
+            other_tags = [other for other in all_tags if other != tag and other in text]
+            assert not other_tags, f"user {idx} leaked other user tags {other_tags}: {text!r}"
+
+        # Interleaved multi-turn sessions (User A vs User B).
+        hist_a = [{"role": "user", "content": "ALICE_TAG turn1"}]
+        st, _, b1 = _http_request(
+            f"{base_url}/api/chat", method="POST",
+            body={"model": "echo-model", "messages": hist_a, "stream": False, "options": {"num_predict": 2}},
+        )
+        assert st == 200
+        hist_a.append({"role": "assistant", "content": json.loads(b1)["message"]["content"]})
+
+        hist_b = [{"role": "user", "content": "BOB_TAG turn1"}]
+        st, _, b2 = _http_request(
+            f"{base_url}/api/chat", method="POST",
+            body={"model": "echo-model", "messages": hist_b, "stream": False, "options": {"num_predict": 2}},
+        )
+        assert st == 200
+        hist_b.append({"role": "assistant", "content": json.loads(b2)["message"]["content"]})
+
+        hist_a.append({"role": "user", "content": "turn2"})
+        st, _, b3 = _http_request(
+            f"{base_url}/api/chat", method="POST",
+            body={"model": "echo-model", "messages": hist_a, "stream": False, "options": {"num_predict": 2}},
+        )
+        assert st == 200
+        reply_a = json.loads(b3)["message"]["content"]
+        assert "ALICE_TAG" in reply_a and "BOB_TAG" not in reply_a
+
+        hist_b.append({"role": "user", "content": "turn2"})
+        st, _, b4 = _http_request(
+            f"{base_url}/api/chat", method="POST",
+            body={"model": "echo-model", "messages": hist_b, "stream": False, "options": {"num_predict": 2}},
+        )
+        assert st == 200
+        reply_b = json.loads(b4)["message"]["content"]
+        assert "BOB_TAG" in reply_b and "ALICE_TAG" not in reply_b
+    finally:
+        server.shutdown()
+        server.server_close()
+        manager.close()
