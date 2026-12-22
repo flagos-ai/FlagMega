@@ -19,6 +19,13 @@ from flagmega.serving.chat import TextStream, load_tokenizer
 from flagmega.serving.engine import GenerationResult, TextGenerationEngine
 from flagmega.serving.hardware import HardwareProfile, resolve_hardware
 from flagmega.serving.hub import ProgressCallback, parse_model_ref
+from flagmega.serving.protocol import (
+    ParsedToolCall,
+    StreamingOutputSplitter,
+    normalize_chat_messages,
+    normalize_tools,
+    parse_assistant_output,
+)
 from flagmega.serving.sampling import SamplingConfig
 from flagmega.serving.store import InstalledModel, ModelStore
 
@@ -86,11 +93,18 @@ def parse_keep_alive(value: Any, *, default: float | None = 300.0) -> float | No
 class _StopAwareStream:
     """Wrap TextStream with stop-sequence holdback so stop tokens are never leaked."""
 
-    def __init__(self, tokenizer: Any, emit: Callable[[str], None], stops: Sequence[str]) -> None:
+    def __init__(
+        self,
+        tokenizer: Any,
+        emit: Callable[[str], None],
+        stops: Sequence[str],
+        *,
+        skip_special_tokens: bool = True,
+    ) -> None:
         self._stops = tuple(item for item in stops if item)
         self._holdback = max((len(item) for item in self._stops), default=0) - 1
         self._emit = emit
-        self._stream = TextStream(tokenizer, self._on_chunk)
+        self._stream = TextStream(tokenizer, self._on_chunk, skip_special_tokens=skip_special_tokens)
         self._buffer = ""
         self._emitted_parts: list[str] = []
         self.stopped = False
@@ -202,6 +216,8 @@ class CompletionOutput:
     context: tuple[int, ...]
     load_duration_ns: int
     result: GenerationResult
+    thinking: str = ""
+    tool_calls: tuple[ParsedToolCall, ...] = ()
 
     def ollama_metrics(self) -> dict[str, Any]:
         metrics = self.result.metrics
@@ -406,12 +422,29 @@ class ModelManager:
         for item in items:
             item.backend.close()
 
-    def _resolve_record(self, model_name: str, *, allow_auto_pull: bool | None = None) -> InstalledModel:
-        record = self.store.get_model(model_name)
+    def _resolve_record(
+        self,
+        model_name: str,
+        *,
+        allow_auto_pull: bool | None = None,
+        fallback_model: str | None = None,
+    ) -> InstalledModel:
+        record = self.store.get_model(model_name) if model_name else None
         if record is not None:
             return record
+        if fallback_model:
+            if fallback_model != "__any__":
+                fallback_record = self.store.get_model(fallback_model)
+                if fallback_record is not None:
+                    return fallback_record
+            with self._lock:
+                if len(self._loaded) == 1:
+                    return next(iter(self._loaded.values())).record
+            installed = self.store.list_models()
+            if len(installed) == 1:
+                return installed[0]
         auto_pull = self.config.auto_pull if allow_auto_pull is None else allow_auto_pull
-        if auto_pull:
+        if auto_pull and model_name:
             parsed = parse_model_ref(model_name, hub=self.config.default_hub)
             if parsed.kind in {"huggingface", "modelscope", "local"}:
                 return self.pull(model_name)
@@ -423,10 +456,15 @@ class ModelManager:
         *,
         keep_alive: Any = None,
         allow_auto_pull: bool | None = None,
+        fallback_model: str | None = None,
     ) -> tuple[LoadedModel, int]:
         """Ensure model is resident in memory and return (LoadedModel, load_duration_ns_for_this_call)."""
         self.reap_expired()
-        record = self._resolve_record(model_name, allow_auto_pull=allow_auto_pull)
+        record = self._resolve_record(
+            model_name,
+            allow_auto_pull=allow_auto_pull,
+            fallback_model=fallback_model,
+        )
         ttl = parse_keep_alive(keep_alive, default=self.config.default_keep_alive)
         now = time.monotonic()
         with self._lock:
@@ -487,21 +525,63 @@ class ModelManager:
     def _encode_prompt(self, tokenizer: Any, prompt: str, *, system: str | None = None, raw: bool = False) -> list[int]:
         if not raw and system and getattr(tokenizer, "chat_template", None):
             messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
-            return self._encode_messages(tokenizer, messages)
+            tokens, _ = self._encode_messages(tokenizer, messages)
+            return tokens
         text = f"{system}\n\n{prompt}" if (system and not raw) else prompt
         encoded = tokenizer.encode(text, add_special_tokens=not raw)
         return [int(token) for token in encoded]
 
-    def _encode_messages(self, tokenizer: Any, messages: Sequence[Mapping[str, Any]]) -> list[int]:
+    def _encode_messages(
+        self,
+        tokenizer: Any,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        template_kwargs: Mapping[str, Any] | None = None,
+    ) -> tuple[list[int], bool]:
+        normalized_messages = normalize_chat_messages(messages)
+        normalized_tools = normalize_tools(tools)
         apply_template = getattr(tokenizer, "apply_chat_template", None)
         if callable(apply_template) and getattr(tokenizer, "chat_template", None):
-            prompt = apply_template(list(messages), tokenize=True, add_generation_prompt=True)
+            kwargs: dict[str, Any] = {"tokenize": True, "add_generation_prompt": True}
+            if normalized_tools:
+                kwargs["tools"] = normalized_tools
+            if template_kwargs:
+                kwargs.update(template_kwargs)
+            try:
+                prompt = apply_template(normalized_messages, **kwargs)
+            except TypeError:
+                prompt = apply_template(normalized_messages, tokenize=True, add_generation_prompt=True)
             if isinstance(prompt, Mapping) and "input_ids" in prompt:
                 prompt = prompt["input_ids"]
             if prompt and isinstance(prompt[0], (list, tuple)):
                 prompt = prompt[0]
-            return [int(token) for token in prompt]
-        return [int(token) for token in tokenizer.encode(_fallback_format_messages(messages), add_special_tokens=True)]
+            token_ids = [int(token) for token in prompt]
+            return token_ids, _prompt_starts_in_thinking(tokenizer, token_ids)
+        token_ids = [
+            int(token)
+            for token in tokenizer.encode(_fallback_format_messages(normalized_messages), add_special_tokens=True)
+        ]
+        return token_ids, False
+
+    def count_chat_tokens(
+        self,
+        model_name: str,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        template_kwargs: Mapping[str, Any] | None = None,
+        fallback_model: str | None = None,
+    ) -> int:
+        """Count the exact tokenized prompt length for a chat request."""
+        loaded, _ = self.ensure_loaded(model_name, fallback_model=fallback_model)
+        tokens, _ = self._encode_messages(
+            loaded.tokenizer,
+            messages,
+            tools=tools,
+            template_kwargs=template_kwargs,
+        )
+        return len(tokens)
 
     def _run_tokens(
         self,
@@ -513,6 +593,10 @@ class ModelManager:
         load_ns: int,
         started: float,
         tokenization_ms: float,
+        on_delta: Callable[[str, str], None] | None = None,
+        parse_structured: bool = False,
+        starts_in_thinking: bool = False,
+        tool_id_prefix: str = "toolu_",
     ) -> CompletionOutput:
         if not prompt_tokens:
             raise ServingRequestError("Prompt encoded to zero tokens.")
@@ -520,7 +604,20 @@ class ModelManager:
         set_sampling = getattr(loaded.backend, "set_sampling", None)
         if callable(set_sampling):
             set_sampling(sampling)
-        stream = _StopAwareStream(loaded.tokenizer, on_chunk, stops)
+
+        splitter: StreamingOutputSplitter | None = None
+        if parse_structured:
+            def _dispatch_delta(kind: str, delta: str) -> None:
+                if on_delta is not None:
+                    on_delta(kind, delta)
+                elif kind == "text":
+                    on_chunk(delta)
+
+            splitter = StreamingOutputSplitter(_dispatch_delta, starts_in_thinking=starts_in_thinking)
+            stream = _StopAwareStream(loaded.tokenizer, splitter.feed, stops, skip_special_tokens=False)
+        else:
+            stream = _StopAwareStream(loaded.tokenizer, on_chunk, stops, skip_special_tokens=True)
+
         result = loaded.engine.generate(
             prompt_tokens,
             max_new_tokens=max_new,
@@ -530,8 +627,26 @@ class ModelManager:
             tokenization_ms=tokenization_ms,
         )
         stream.finish()
+        if splitter is not None:
+            splitter.finish()
         reason = "stop" if stream.stopped else result.finish_reason
         context = (*result.prompt_tokens, *result.token_ids)
+        if parse_structured:
+            parsed = parse_assistant_output(
+                stream.text,
+                starts_in_thinking=starts_in_thinking,
+                id_prefix=tool_id_prefix,
+            )
+            return CompletionOutput(
+                model=loaded.record.name,
+                text=parsed.content,
+                done_reason=reason,
+                context=context,
+                load_duration_ns=load_ns,
+                result=result,
+                thinking=parsed.thinking,
+                tool_calls=parsed.tool_calls,
+            )
         return CompletionOutput(
             model=loaded.record.name,
             text=stream.text,
@@ -590,10 +705,15 @@ class ModelManager:
         model_name: str,
         messages: Sequence[Mapping[str, Any]],
         *,
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        template_kwargs: Mapping[str, Any] | None = None,
         options: Mapping[str, Any] | None = None,
         keep_alive: Any = None,
         on_chunk: Callable[[str], None] = lambda text: None,
+        on_delta: Callable[[str, str], None] | None = None,
         allow_auto_pull: bool | None = None,
+        fallback_model: str | None = None,
+        tool_id_prefix: str = "toolu_",
     ) -> CompletionOutput | dict[str, Any]:
         """Run Ollama-style multi-turn chat completion."""
         if not messages:
@@ -609,7 +729,12 @@ class ModelManager:
                     "done": True,
                     "done_reason": "unload",
                 }
-            loaded, load_ns = self.ensure_loaded(model_name, keep_alive=keep_alive, allow_auto_pull=allow_auto_pull)
+            loaded, load_ns = self.ensure_loaded(
+                model_name,
+                keep_alive=keep_alive,
+                allow_auto_pull=allow_auto_pull,
+                fallback_model=fallback_model,
+            )
             return {
                 "model": loaded.record.name,
                 "created_at": utc_now_iso(),
@@ -620,16 +745,30 @@ class ModelManager:
             }
 
         with self._infer_lock:
-            loaded, load_ns = self.ensure_loaded(model_name, keep_alive=keep_alive, allow_auto_pull=allow_auto_pull)
+            loaded, load_ns = self.ensure_loaded(
+                model_name,
+                keep_alive=keep_alive,
+                allow_auto_pull=allow_auto_pull,
+                fallback_model=fallback_model,
+            )
             try:
                 started = time.perf_counter()
-                tokens = self._encode_messages(loaded.tokenizer, messages)
+                tokens, starts_in_thinking = self._encode_messages(
+                    loaded.tokenizer,
+                    messages,
+                    tools=tools,
+                    template_kwargs=template_kwargs,
+                )
                 tokenization_ms = (time.perf_counter() - started) * 1000
                 output = self._run_tokens(
                     loaded,
                     tokens,
                     options=options,
                     on_chunk=on_chunk,
+                    on_delta=on_delta,
+                    parse_structured=True,
+                    starts_in_thinking=starts_in_thinking,
+                    tool_id_prefix=tool_id_prefix,
                     load_ns=load_ns,
                     started=started,
                     tokenization_ms=tokenization_ms,
@@ -637,6 +776,25 @@ class ModelManager:
             finally:
                 self._apply_keep_alive_post(loaded, keep_alive)
             return output
+
+
+def _prompt_starts_in_thinking(tokenizer: Any, token_ids: Sequence[int]) -> bool:
+    if not token_ids:
+        return False
+    tail_ids = list(token_ids[-8:])
+    try:
+        tail = tokenizer.decode(tail_ids, skip_special_tokens=False)
+    except TypeError:
+        try:
+            tail = tokenizer.decode(tail_ids)
+        except Exception:
+            return False
+    except Exception:
+        return False
+    if not isinstance(tail, str):
+        return False
+    after = tail.split("<|im_start|>assistant")[-1] if "<|im_start|>assistant" in tail else tail
+    return after.rfind("<think>") > after.rfind("</think>")
 
 
 __all__ = [

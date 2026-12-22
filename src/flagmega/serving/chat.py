@@ -36,9 +36,10 @@ class TextStream:
 
     _COMPACT_WINDOW = 16
 
-    def __init__(self, tokenizer, write):
+    def __init__(self, tokenizer, write, *, skip_special_tokens: bool = True):
         self.tokenizer = tokenizer
         self.write = write
+        self.skip_special_tokens = bool(skip_special_tokens)
         self.tokens = []
         self.emitted = 0
         self.text = ""
@@ -47,10 +48,15 @@ class TextStream:
 
     def put(self, token):
         self.tokens.append(token)
-        tail = self.tokenizer.decode(self.tokens[self._committed_tokens:], skip_special_tokens=True,
-                                     clean_up_tokenization_spaces=False)
+        tail = self.tokenizer.decode(
+            self.tokens[self._committed_tokens:],
+            skip_special_tokens=self.skip_special_tokens,
+            clean_up_tokenization_spaces=False,
+        )
         self.text = self._committed_text + tail
         boundary = max(self.text.rfind(" "), self.text.rfind("\n")) + 1
+        if not self.skip_special_tokens:
+            boundary = max(boundary, self.text.rfind(">") + 1)
         # CJK text does not generally delimit words with spaces.
         if self.text and ("\u4e00" <= self.text[-1] <= "\u9fff"):
             boundary = len(self.text)

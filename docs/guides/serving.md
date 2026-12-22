@@ -29,17 +29,41 @@ flagmega serve "$ARTIFACT" --checkpoint "$CHECKPOINT" --name my-model
 flagmega serve --host 0.0.0.0 --port 11434
 ```
 
-Query the server with standard Ollama API calls (or OpenAI-compatible `/v1/chat/completions`):
+Query the server with Ollama (`/api/chat`, `/api/generate`), OpenAI (`/v1/chat/completions`),
+or Anthropic Messages (`/v1/messages`, `/v1/messages/count_tokens`) APIs — all three support
+structured tool calling (`tools`, `tool_use` / `tool_calls`, `tool_result`) and separated
+thinking/reasoning output:
 
 ```sh
-curl http://127.0.0.1:11434/api/pull -d '{"model": "flagos/Qwen4-35B-A3B-FlagMega"}'
+curl http://127.0.0.1:11434/api/pull -d '{"model": "FlagRelease/Qwen4-35B-A3B-FlagMega"}'
 curl http://127.0.0.1:11434/api/tags
 curl http://127.0.0.1:11434/api/chat -d '{
-  "model": "flagos/Qwen4-35B-A3B-FlagMega",
+  "model": "FlagRelease/Qwen4-35B-A3B-FlagMega",
   "messages": [{"role": "user", "content": "Explain paged attention in one sentence."}],
   "stream": false
 }'
 ```
+
+### Connecting Claude Code (`/v1/messages`)
+
+Start `flagmega serve` with a tool-capable model, then point Claude Code at the local server:
+
+```sh
+# Terminal 1: start FlagMega server
+flagmega serve FlagRelease/Qwen4-35B-A3B-FlagMega --fast-load
+
+# Terminal 2: launch Claude Code against FlagMega
+ANTHROPIC_BASE_URL=http://127.0.0.1:11434 \
+ANTHROPIC_API_KEY=local \
+ANTHROPIC_MODEL=FlagRelease/Qwen4-35B-A3B-FlagMega \
+claude
+```
+
+When Claude Code sends background requests using Anthropic model names (such as
+`claude-haiku-*`), `/v1/messages` and `/v1/messages/count_tokens` automatically fall back
+to the model being served. Context overflows return structured HTTP 400 errors (never
+silently truncating conversation history), allowing clients like Claude Code to trigger
+their own compaction cleanly.
 
 ### Hub repository layout (branch-per-variant)
 

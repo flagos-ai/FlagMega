@@ -30,6 +30,13 @@ from flagmega.serving.manager import (
     parse_keep_alive,
     utc_now_iso,
 )
+from flagmega.serving.protocol import (
+    ParsedAssistantOutput,
+    anthropic_error_payload,
+    anthropic_message_response,
+    anthropic_stop_reason,
+    anthropic_to_chat_messages,
+)
 from flagmega.serving.store import ModelStore
 
 CLI_SCHEMA = "flagmega.cli/v1"
@@ -61,8 +68,15 @@ class OllamaServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address: tuple[str, int], manager: ModelManager) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        manager: ModelManager,
+        *,
+        default_model: str | None = None,
+    ) -> None:
         self.manager = manager
+        self.default_model = default_model
         super().__init__(server_address, _OllamaRequestHandler)
 
 
@@ -115,6 +129,11 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {serialized}\n\n".encode())
         self.wfile.flush()
 
+    def _write_sse_event(self, event: str, data: Mapping[str, Any]) -> None:
+        serialized = json.dumps(data, ensure_ascii=False)
+        self.wfile.write(f"event: {event}\ndata: {serialized}\n\n".encode())
+        self.wfile.flush()
+
     def _read_json_body(self) -> dict[str, Any]:
         raw_len = self.headers.get("Content-Length")
         if raw_len is None:
@@ -142,11 +161,19 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         else:
             status = HTTPStatus.INTERNAL_SERVER_ERROR
         route = self._route_path()
-        is_openai = route.startswith("/v1/")
-        payload = _format_error_payload(error, status, route=route) if is_openai else {"error": str(error)}
+        is_anthropic = route.startswith("/v1/messages")
+        is_openai = route.startswith("/v1/") and not is_anthropic
+        if is_anthropic:
+            payload = _format_anthropic_error(error, status)
+        elif is_openai:
+            payload = _format_error_payload(error, status, route=route)
+        else:
+            payload = {"error": str(error)}
         if stream_started:
             with suppress(OSError):
-                if is_openai:
+                if is_anthropic:
+                    self._write_sse_event("error", payload)
+                elif is_openai:
                     self._write_sse(payload)
                 else:
                     self._write_ndjson(payload)
@@ -210,6 +237,8 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             "/api/chat": self._handle_chat,
             "/v1/chat/completions": self._handle_openai_chat,
             "/v1/completions": self._handle_openai_completions,
+            "/v1/messages": self._handle_anthropic_messages,
+            "/v1/messages/count_tokens": self._handle_anthropic_count_tokens,
         }
         handler = handlers.get(path)
         if handler is None:
@@ -324,6 +353,10 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         messages = payload.get("messages", [])
         if not isinstance(messages, list):
             raise ServingRequestError("messages must be a list")
+        tools = payload.get("tools")
+        if tools is not None and not isinstance(tools, list):
+            raise ServingRequestError("tools must be a list")
+        template_kwargs = {"enable_thinking": payload["think"]} if isinstance(payload.get("think"), bool) else None
         stream = bool(payload.get("stream", True))
         options = payload.get("options")
         keep_alive = payload.get("keep_alive")
@@ -331,7 +364,13 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
 
         if not stream:
             result = self.manager.chat(
-                model, messages, options=options, keep_alive=keep_alive, allow_auto_pull=auto_pull,
+                model,
+                messages,
+                tools=tools,
+                template_kwargs=template_kwargs,
+                options=options,
+                keep_alive=keep_alive,
+                allow_auto_pull=auto_pull,
             )
             if isinstance(result, dict):
                 self._send_json(HTTPStatus.OK, result)
@@ -341,22 +380,33 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
 
         stream_started = False
 
-        def on_chunk(text: str) -> None:
+        def on_delta(kind: str, delta: str) -> None:
             nonlocal stream_started
             if not stream_started:
                 self._start_stream()
                 stream_started = True
+            msg: dict[str, Any] = (
+                {"role": "assistant", "content": "", "thinking": delta}
+                if kind == "thinking"
+                else {"role": "assistant", "content": delta}
+            )
             self._write_ndjson({
                 "model": model,
                 "created_at": utc_now_iso(),
-                "message": {"role": "assistant", "content": text},
+                "message": msg,
                 "done": False,
             })
 
         try:
             result = self.manager.chat(
-                model, messages, options=options, keep_alive=keep_alive,
-                on_chunk=on_chunk, allow_auto_pull=auto_pull,
+                model,
+                messages,
+                tools=tools,
+                template_kwargs=template_kwargs,
+                options=options,
+                keep_alive=keep_alive,
+                on_delta=on_delta,
+                allow_auto_pull=auto_pull,
             )
             if not stream_started:
                 self._start_stream()
@@ -383,39 +433,69 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
         messages = payload.get("messages")
         if not isinstance(messages, list) or not messages:
             raise ServingRequestError("messages must be a non-empty list")
+        tools = payload.get("tools")
+        if tools is not None and not isinstance(tools, list):
+            raise ServingRequestError("tools must be a list")
         stream = bool(payload.get("stream", False))
         options = _openai_to_ollama_options(payload)
         req_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
         created = int(time.time())
 
         if not stream:
-            result = self.manager.chat(model, messages, options=options)
+            result = self.manager.chat(
+                model, messages, tools=tools, options=options, tool_id_prefix="call_",
+            )
             assert isinstance(result, CompletionOutput)
             self._send_json(HTTPStatus.OK, _openai_chat_response(req_id, created, result))
             return
 
         stream_started = False
 
-        def on_chunk(text: str) -> None:
+        def on_delta(kind: str, delta: str) -> None:
             nonlocal stream_started
             if not stream_started:
                 self._start_stream("text/event-stream")
                 stream_started = True
+            delta_obj = (
+                {"role": "assistant", "reasoning_content": delta}
+                if kind == "thinking"
+                else {"role": "assistant", "content": delta}
+            )
             self._write_sse({
                 "id": req_id,
                 "object": "chat.completion.chunk",
                 "created": created,
                 "model": model,
-                "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
+                "choices": [{"index": 0, "delta": delta_obj, "finish_reason": None}],
             })
 
         try:
-            result = self.manager.chat(model, messages, options=options, on_chunk=on_chunk)
+            result = self.manager.chat(
+                model, messages, tools=tools, options=options, on_delta=on_delta, tool_id_prefix="call_",
+            )
             assert isinstance(result, CompletionOutput)
             if not stream_started:
                 self._start_stream("text/event-stream")
                 stream_started = True
-            finish = "stop" if result.done_reason in {"eos", "stop"} else result.done_reason
+            if result.tool_calls:
+                self._write_sse({
+                    "id": req_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": result.model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {"index": idx, **call.to_openai()}
+                                for idx, call in enumerate(result.tool_calls)
+                            ],
+                        },
+                        "finish_reason": None,
+                    }],
+                })
+            finish = _openai_finish_reason(result)
             self._write_sse({
                 "id": req_id,
                 "object": "chat.completion.chunk",
@@ -426,6 +506,91 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             self._write_sse("[DONE]")
         except Exception as error:
             self._handle_error(error, stream_started=stream_started)
+
+    def _anthropic_fallback_model(self) -> str:
+        default_model = getattr(self.server, "default_model", None)
+        return str(default_model) if default_model else "__any__"
+
+    def _handle_anthropic_count_tokens(self, payload: Mapping[str, Any]) -> None:
+        model = str(payload.get("model") or "").strip()
+        messages = payload.get("messages")
+        if not isinstance(messages, list):
+            raise ServingRequestError("messages must be a list")
+        tools = payload.get("tools")
+        if tools is not None and not isinstance(tools, list):
+            raise ServingRequestError("tools must be a list")
+        chat_messages = anthropic_to_chat_messages(payload.get("system"), messages)
+        template_kwargs = _anthropic_template_kwargs(payload)
+        count = self.manager.count_chat_tokens(
+            model,
+            chat_messages,
+            tools=tools,
+            template_kwargs=template_kwargs,
+            fallback_model=self._anthropic_fallback_model(),
+        )
+        self._send_json(HTTPStatus.OK, {"input_tokens": count})
+
+    def _handle_anthropic_messages(self, payload: Mapping[str, Any]) -> None:
+        model = str(payload.get("model") or "").strip()
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise ServingRequestError("messages must be a non-empty list")
+        tools = payload.get("tools")
+        if tools is not None and not isinstance(tools, list):
+            raise ServingRequestError("tools must be a list")
+        chat_messages = anthropic_to_chat_messages(payload.get("system"), messages)
+        options = _anthropic_to_ollama_options(payload)
+        template_kwargs = _anthropic_template_kwargs(payload)
+        stream = bool(payload.get("stream", False))
+        msg_id = f"msg_{uuid.uuid4().hex[:20]}"
+        fallback_model = self._anthropic_fallback_model()
+
+        if not stream:
+            result = self.manager.chat(
+                model,
+                chat_messages,
+                tools=tools,
+                template_kwargs=template_kwargs,
+                options=options,
+                fallback_model=fallback_model,
+                tool_id_prefix="toolu_",
+            )
+            assert isinstance(result, CompletionOutput)
+            parsed = ParsedAssistantOutput(
+                content=result.text,
+                thinking=result.thinking,
+                tool_calls=result.tool_calls,
+            )
+            metrics = result.result.metrics
+            self._send_json(
+                HTTPStatus.OK,
+                anthropic_message_response(
+                    msg_id,
+                    model or result.model,
+                    parsed,
+                    done_reason=result.done_reason,
+                    input_tokens=metrics.prompt_tokens,
+                    output_tokens=metrics.output_tokens,
+                ),
+            )
+            return
+
+        writer = _AnthropicStreamWriter(self, msg_id=msg_id, model=model)
+        try:
+            result = self.manager.chat(
+                model,
+                chat_messages,
+                tools=tools,
+                template_kwargs=template_kwargs,
+                options=options,
+                on_delta=writer.emit_delta,
+                fallback_model=fallback_model,
+                tool_id_prefix="toolu_",
+            )
+            assert isinstance(result, CompletionOutput)
+            writer.finish(result)
+        except Exception as error:
+            self._handle_error(error, stream_started=writer.started)
 
     def _handle_openai_completions(self, payload: Mapping[str, Any]) -> None:
         model = str(payload.get("model") or "").strip()
@@ -492,6 +657,140 @@ class _OllamaRequestHandler(BaseHTTPRequestHandler):
             self._handle_error(error, stream_started=stream_started)
 
 
+class _AnthropicStreamWriter:
+    """Emit Anthropic Messages API SSE events incrementally for thinking, text, and tool_use blocks."""
+
+    def __init__(self, handler: _OllamaRequestHandler, *, msg_id: str, model: str) -> None:
+        self._handler = handler
+        self._msg_id = msg_id
+        self._model = model
+        self.started = False
+        self._block_index = -1
+        self._active_kind: str | None = None
+        self._emitted_blocks = 0
+
+    def _ensure_started(self, *, model: str | None = None, input_tokens: int = 0) -> None:
+        if self.started:
+            return
+        self._handler._start_stream("text/event-stream")
+        self.started = True
+        self._handler._write_sse_event("message_start", {
+            "type": "message_start",
+            "message": {
+                "id": self._msg_id,
+                "type": "message",
+                "role": "assistant",
+                "model": self._model or model or "",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": int(input_tokens), "output_tokens": 0},
+            },
+        })
+
+    def _close_active_block(self) -> None:
+        if self._active_kind is None:
+            return
+        self._handler._write_sse_event("content_block_stop", {
+            "type": "content_block_stop",
+            "index": self._block_index,
+        })
+        self._active_kind = None
+
+    def emit_delta(self, kind: str, delta: str) -> None:
+        if not delta:
+            return
+        self._ensure_started()
+        if self._active_kind != kind:
+            self._close_active_block()
+            self._block_index += 1
+            self._active_kind = kind
+            self._emitted_blocks += 1
+            block = (
+                {"type": "thinking", "thinking": ""}
+                if kind == "thinking"
+                else {"type": "text", "text": ""}
+            )
+            self._handler._write_sse_event("content_block_start", {
+                "type": "content_block_start",
+                "index": self._block_index,
+                "content_block": block,
+            })
+        delta_payload = (
+            {"type": "thinking_delta", "thinking": delta}
+            if kind == "thinking"
+            else {"type": "text_delta", "text": delta}
+        )
+        self._handler._write_sse_event("content_block_delta", {
+            "type": "content_block_delta",
+            "index": self._block_index,
+            "delta": delta_payload,
+        })
+
+    def finish(self, output: CompletionOutput) -> None:
+        metrics = output.result.metrics
+        self._ensure_started(model=output.model, input_tokens=metrics.prompt_tokens)
+        self._close_active_block()
+        for call in output.tool_calls:
+            self._block_index += 1
+            self._emitted_blocks += 1
+            self._handler._write_sse_event("content_block_start", {
+                "type": "content_block_start",
+                "index": self._block_index,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.name,
+                    "input": {},
+                },
+            })
+            self._handler._write_sse_event("content_block_delta", {
+                "type": "content_block_delta",
+                "index": self._block_index,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(call.arguments, ensure_ascii=False),
+                },
+            })
+            self._handler._write_sse_event("content_block_stop", {
+                "type": "content_block_stop",
+                "index": self._block_index,
+            })
+        if self._emitted_blocks == 0:
+            self._block_index += 1
+            self._handler._write_sse_event("content_block_start", {
+                "type": "content_block_start",
+                "index": self._block_index,
+                "content_block": {"type": "text", "text": ""},
+            })
+            self._handler._write_sse_event("content_block_stop", {
+                "type": "content_block_stop",
+                "index": self._block_index,
+            })
+        self._handler._write_sse_event("message_delta", {
+            "type": "message_delta",
+            "delta": {
+                "stop_reason": anthropic_stop_reason(output.done_reason, bool(output.tool_calls)),
+                "stop_sequence": None,
+            },
+            "usage": {
+                "input_tokens": int(metrics.prompt_tokens),
+                "output_tokens": int(metrics.output_tokens),
+            },
+        })
+        self._handler._write_sse_event("message_stop", {"type": "message_stop"})
+
+
+def _format_anthropic_error(error: Exception, status: HTTPStatus) -> dict[str, Any]:
+    if isinstance(error, ModelNotFoundError):
+        err_type = "not_found_error"
+    elif status == HTTPStatus.BAD_REQUEST:
+        err_type = "invalid_request_error"
+    else:
+        err_type = "api_error"
+    return anthropic_error_payload(err_type, str(error))
+
+
 def _format_error_payload(error: Exception, status: HTTPStatus, *, route: str) -> dict[str, Any]:
     """Format an OpenAI-compatible structured error payload for /v1/* endpoints."""
     message = str(error)
@@ -527,10 +826,15 @@ def _ollama_generate_final(output: CompletionOutput, *, include_text: bool) -> d
 
 
 def _ollama_chat_final(output: CompletionOutput, *, include_text: bool) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "assistant", "content": output.text if include_text else ""}
+    if include_text and output.thinking:
+        message["thinking"] = output.thinking
+    if output.tool_calls:
+        message["tool_calls"] = [call.to_ollama() for call in output.tool_calls]
     return {
         "model": output.model,
         "created_at": utc_now_iso(),
-        "message": {"role": "assistant", "content": output.text if include_text else ""},
+        "message": message,
         **output.ollama_metrics(),
     }
 
@@ -551,9 +855,47 @@ def _openai_to_ollama_options(payload: Mapping[str, Any]) -> dict[str, Any]:
     return options
 
 
+def _anthropic_to_ollama_options(payload: Mapping[str, Any]) -> dict[str, Any]:
+    options: dict[str, Any] = {"num_predict": int(payload.get("max_tokens") or 4096)}
+    for src, dst in (
+        ("temperature", "temperature"),
+        ("top_p", "top_p"),
+        ("top_k", "top_k"),
+        ("stop_sequences", "stop"),
+    ):
+        if payload.get(src) is not None:
+            options[dst] = payload[src]
+    return options
+
+
+def _anthropic_template_kwargs(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    thinking = payload.get("thinking")
+    if isinstance(thinking, Mapping):
+        ttype = str(thinking.get("type") or "").casefold()
+        if ttype == "disabled":
+            return {"enable_thinking": False}
+        if ttype == "enabled":
+            return {"enable_thinking": True}
+    return None
+
+
+def _openai_finish_reason(output: CompletionOutput) -> str:
+    if output.tool_calls:
+        return "tool_calls"
+    return "stop" if output.done_reason in {"eos", "stop"} else output.done_reason
+
+
 def _openai_chat_response(req_id: str, created: int, output: CompletionOutput) -> dict[str, Any]:
-    finish = "stop" if output.done_reason in {"eos", "stop"} else output.done_reason
+    finish = _openai_finish_reason(output)
     metrics = output.result.metrics
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": output.text if (output.text or not output.tool_calls) else None,
+    }
+    if output.thinking:
+        message["reasoning_content"] = output.thinking
+    if output.tool_calls:
+        message["tool_calls"] = [call.to_openai() for call in output.tool_calls]
     return {
         "id": req_id,
         "object": "chat.completion",
@@ -561,7 +903,7 @@ def _openai_chat_response(req_id: str, created: int, output: CompletionOutput) -
         "model": output.model,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": output.text},
+            "message": message,
             "finish_reason": finish,
         }],
         "usage": {
@@ -723,6 +1065,7 @@ def run_serve_command(
             )
             return 0
 
+        default_model: str | None = None
         if args.model:
             existing = model_store.get_model(args.name or args.model) or model_store.get_model(args.model)
             if existing is not None and existing.artifact_dir.is_dir():
@@ -737,11 +1080,12 @@ def run_serve_command(
                     checkpoint=args.checkpoint,
                     progress=progress_fn,
                 )
+            default_model = record.name
             if args.preload:
                 print(f"[flagmega serve] loading {record.name} on {profile.device}...", file=sys.stderr, flush=True)
                 manager.ensure_loaded(record.name)
 
-        server = OllamaServer((args.host, int(args.port)), manager)
+        server = OllamaServer((args.host, int(args.port)), manager, default_model=default_model)
         host, port = server.server_address[:2]
         print(
             f"FlagMega Ollama-compatible server listening on http://{host}:{port} "
