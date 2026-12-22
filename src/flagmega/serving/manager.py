@@ -49,6 +49,18 @@ class ServingRequestError(ValueError):
     """Raised when a client sends an invalid serving API request."""
 
 
+class ContextLengthExceededError(ServingRequestError):
+    """Raised when a prompt exceeds the loaded model's context capacity."""
+
+    def __init__(self, *, prompt_tokens: int, max_tokens: int) -> None:
+        self.prompt_tokens = int(prompt_tokens)
+        self.max_tokens = int(max_tokens)
+        super().__init__(
+            f"Prompt length {self.prompt_tokens} exceeds context capacity {self.max_tokens}; "
+            "reset or reduce the request"
+        )
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -600,6 +612,11 @@ class ModelManager:
     ) -> CompletionOutput:
         if not prompt_tokens:
             raise ServingRequestError("Prompt encoded to zero tokens.")
+        if len(prompt_tokens) >= loaded.engine.capacity:
+            raise ContextLengthExceededError(
+                prompt_tokens=len(prompt_tokens),
+                max_tokens=loaded.engine.capacity,
+            )
         sampling, max_new, stops = _parse_generation_options(options, loaded.engine.capacity, len(prompt_tokens))
         set_sampling = getattr(loaded.backend, "set_sampling", None)
         if callable(set_sampling):
@@ -799,6 +816,7 @@ def _prompt_starts_in_thinking(tokenizer: Any, token_ids: Sequence[int]) -> bool
 
 __all__ = [
     "CompletionOutput",
+    "ContextLengthExceededError",
     "LoadedModel",
     "ModelManager",
     "ModelNotFoundError",

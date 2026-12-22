@@ -481,7 +481,9 @@ def test_anthropic_context_overflow_error(tool_server):
     payload = json.loads(raw)
     assert payload["type"] == "error"
     assert payload["error"]["type"] == "invalid_request_error"
-    assert "context capacity" in payload["error"]["message"].lower()
+    msg = payload["error"]["message"]
+    assert msg.startswith("prompt is too long: ")
+    assert " tokens > 64 maximum" in msg
 
 
 def test_openai_and_ollama_chat_tool_calls(tool_server):

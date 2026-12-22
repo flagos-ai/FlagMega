@@ -23,6 +23,7 @@ from flagmega.errors import FlagMegaError
 from flagmega.serving.hardware import resolve_hardware
 from flagmega.serving.manager import (
     CompletionOutput,
+    ContextLengthExceededError,
     ModelManager,
     ModelNotFoundError,
     ServeConfig,
@@ -782,13 +783,22 @@ class _AnthropicStreamWriter:
 
 
 def _format_anthropic_error(error: Exception, status: HTTPStatus) -> dict[str, Any]:
+    if isinstance(error, ContextLengthExceededError):
+        return anthropic_error_payload(
+            "invalid_request_error",
+            f"prompt is too long: {error.prompt_tokens} tokens > {error.max_tokens} maximum",
+        )
+    message = str(error)
+    lowered = message.lower()
+    if "context capacity" in lowered or "context length" in lowered:
+        return anthropic_error_payload("invalid_request_error", f"prompt is too long: {message}")
     if isinstance(error, ModelNotFoundError):
         err_type = "not_found_error"
     elif status == HTTPStatus.BAD_REQUEST:
         err_type = "invalid_request_error"
     else:
         err_type = "api_error"
-    return anthropic_error_payload(err_type, str(error))
+    return anthropic_error_payload(err_type, message)
 
 
 def _format_error_payload(error: Exception, status: HTTPStatus, *, route: str) -> dict[str, Any]:
