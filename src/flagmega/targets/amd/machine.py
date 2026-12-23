@@ -158,7 +158,10 @@ class _AmdRdnaMachine:
         )
 
         def _cap_cooperative_warps(impl):
-            if impl.facts.get("portable_triton") is False or "_wmma" in impl.id:
+            if (
+                self.codegen_architecture == "gfx1151"
+                and (impl.facts.get("portable_triton") is False or "_wmma" in impl.id)
+            ):
                 return impl
             params = dict(impl.parameters)
             warps = params.get("compute_num_warps")
