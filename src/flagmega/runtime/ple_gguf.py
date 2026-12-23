@@ -4,21 +4,20 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import mmap
 import os
-from pathlib import Path
 import sys
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
 from flagmega.errors import ImporterError
 
-
 if sys.platform == "win32":
-    class _WIN32_MEMORY_RANGE_ENTRY(ctypes.Structure):
+    class _Win32MemoryRangeEntry(ctypes.Structure):
         _fields_ = [("VirtualAddress", ctypes.c_void_p), ("NumberOfBytes", ctypes.c_size_t)]
 
     try:
@@ -27,7 +26,7 @@ if sys.platform == "win32":
         _K32.PrefetchVirtualMemory.argtypes = [
             ctypes.c_void_p,
             ctypes.c_size_t,
-            ctypes.POINTER(_WIN32_MEMORY_RANGE_ENTRY),
+            ctypes.POINTER(_Win32MemoryRangeEntry),
             ctypes.c_ulong,
         ]
         _K32.PrefetchVirtualMemory.restype = ctypes.c_int
@@ -51,7 +50,7 @@ def _win32_prefetch_rows(base_addr: int, idx: np.ndarray, row_nbytes: int) -> No
     for start in range(0, n, 512):
         chunk = idx[start : start + 512]
         m = int(chunk.size)
-        arr = (_WIN32_MEMORY_RANGE_ENTRY * m)()
+        arr = (_Win32MemoryRangeEntry * m)()
         for j, r in enumerate(chunk.tolist()):
             arr[j].VirtualAddress = base_addr + r * row_nb
             arr[j].NumberOfBytes = row_nb
@@ -73,7 +72,6 @@ def ngram_rows(
     n_gram = len(multipliers)
     ctx = [int(token)]
     cut = False
-    n_prev = n_gram - 1
     for s in range(1, n_gram):
         prev_idx = len(context) - s
         prev_tok = int(context[prev_idx]) if prev_idx >= 0 else -1
@@ -147,8 +145,10 @@ def dequantize_q4_k_bytes(raw: bytes, num_rows: int, row_dim: int) -> np.ndarray
     out = np.empty((n, 8, 32), dtype=np.float32)
     for j in range(4):
         q = qs[:, j * 32:(j + 1) * 32]
-        out[:, 2 * j, :] = d1[:, 2 * j:2 * j + 1] * (q & np.uint8(0x0F)).astype(np.float32) - m1[:, 2 * j:2 * j + 1]
-        out[:, 2 * j + 1, :] = d1[:, 2 * j + 1:2 * j + 2] * (q >> np.uint8(4)).astype(np.float32) - m1[:, 2 * j + 1:2 * j + 2]
+        lo = (q & np.uint8(0x0F)).astype(np.float32)
+        hi = (q >> np.uint8(4)).astype(np.float32)
+        out[:, 2 * j, :] = d1[:, 2 * j:2 * j + 1] * lo - m1[:, 2 * j:2 * j + 1]
+        out[:, 2 * j + 1, :] = d1[:, 2 * j + 1:2 * j + 2] * hi - m1[:, 2 * j + 1:2 * j + 2]
     return out.reshape(num_rows, row_dim)
 
 
@@ -449,7 +449,7 @@ class PleGgufHostTable:
             self._fh.close()
             self._fh = None
 
-    def __enter__(self) -> "PleGgufHostTable":
+    def __enter__(self) -> PleGgufHostTable:
         return self
 
     def __exit__(self, *_exc) -> None:
@@ -546,7 +546,7 @@ class TokenEmbedGgufHostTable:
             self._fh.close()
             self._fh = None
 
-    def __enter__(self) -> "TokenEmbedGgufHostTable":
+    def __enter__(self) -> TokenEmbedGgufHostTable:
         return self
 
     def __exit__(self, *_exc) -> None:

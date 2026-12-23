@@ -16,9 +16,9 @@ from __future__ import annotations
 from dataclasses import replace
 
 from flagmega.ir import IRModule, TensorType, verify_module
-from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.types import VectorType, data_type_to_data
+from flagmega.ir.types.distributed_inference import tensor_of
 
 
 def _innermost_pack_view(node, source_type):

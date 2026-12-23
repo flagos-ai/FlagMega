@@ -14,6 +14,7 @@ loses nothing and never leaves a transition without its event.
 from __future__ import annotations
 
 import copy
+
 try:
     import fcntl
 except ImportError:

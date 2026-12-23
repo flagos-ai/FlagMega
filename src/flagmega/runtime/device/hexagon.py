@@ -17,11 +17,12 @@ side is the generated library built with ``HEXAGON_SDK_ROOT`` set, whose
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
-from pathlib import Path
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from pathlib import Path
 
 from flagmega.errors import RuntimeContractError
 
@@ -100,8 +101,8 @@ class HexagonSession:
     additional cDSP processes, each with its own ~3.5 GB of mappable memory.
     """
 
-    _open: "dict[int, HexagonSession]" = {}
-    _active: "HexagonSession | None" = None
+    _open: dict[int, HexagonSession] = {}
+    _active: HexagonSession | None = None
 
     def __init__(self, library: str, *, session: int = 0, host_library: str | None = None,
                  stack_bytes: int = DEFAULT_STACK_BYTES):
@@ -221,7 +222,10 @@ class HexagonSession:
         microseconds, host microseconds)."""
         segments = list(segments)
         n_seg = len(segments)
-        cache_key = tuple((int(word), len(args), tuple(((-1 if b is None else b.fd), int(off)) for b, off in args)) for args, word in segments)
+        cache_key = tuple(
+            (int(word), len(args), tuple(((-1 if b is None else b.fd), int(off)) for b, off in args))
+            for args, word in segments
+        )
         cached = getattr(self, "_chain_cache", None)
         if cached is None:
             cached = {}
@@ -285,10 +289,8 @@ class HexagonSession:
     def close(self) -> None:
         if HexagonSession._open.get(self.index) is self:
             if self._w8a8_arenas:
-                try:
+                with contextlib.suppress(Exception):
                     self.launch([(self._w8a8_arenas[0], 0)], 0xFFFF)
-                except Exception:
-                    pass
                 self._w8a8_arenas.clear()
             self._host.fmh_close(self.index)
             self._buffers.clear()

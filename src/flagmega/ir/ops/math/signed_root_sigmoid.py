@@ -3,15 +3,20 @@
 """Sigmoid of the signed square root (the PLE gate): sigmoid(sign(x) * sqrt(max(|x|, 1e-6)))."""
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.core.model import DistributedType
 from flagmega.ir.ops.core import OpCost, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.types.type_pattern import is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
-@op_definition("math.signed_root_sigmoid", namespace="math", functional_name="signed_root_sigmoid", display_name="Math.SignedRootSigmoid")
+@op_definition(
+    "math.signed_root_sigmoid",
+    namespace="math",
+    functional_name="signed_root_sigmoid",
+    display_name="Math.SignedRootSigmoid",
+)
 class SignedRootSigmoid(SameTypePointwiseOp):
     const_evaluable = True
     value = input_parameter(is_tensor())
@@ -24,13 +29,6 @@ class SignedRootSigmoid(SameTypePointwiseOp):
         if isinstance(value, DistributedType) and value.partial is not None:
             raise IRSchemaError("SignedRootSigmoid requires materialized input.")
         return value
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        wide = value.float()
-        signed_root = wide.sign() * wide.abs().clamp_min(1e-6).sqrt()
-        return signed_root.sigmoid().to(value.dtype)
 
     @classmethod
     def cost(cls, node):

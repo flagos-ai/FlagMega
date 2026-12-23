@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import os
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 API_VERSION = 3
@@ -25,7 +25,7 @@ class _Chunk(ctypes.Structure):
     _fields_ = [("program", ctypes.c_int), ("valid", ctypes.c_int64)]
 
 
-@lru_cache(maxsize=None)
+@cache
 def library():
     path = os.environ.get("FLAGMEGA_RT_LIBRARY") or str(Path(__file__).with_name("native") / "libflagmega_rt.so")
     try:

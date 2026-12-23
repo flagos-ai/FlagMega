@@ -5,9 +5,9 @@
 from __future__ import annotations
 
 from flagmega.targets.ftt.options import FttTargetOptions
+from flagmega.targets.ftt.pyftt import PyFttTarget
 from flagmega.targets.hexagon.capability import HexagonCapability
 from flagmega.targets.hexagon.machine import HexagonMachine, HexagonPackingPolicy
-from flagmega.targets.ftt.pyftt import PyFttTarget
 
 
 class HexagonTarget(PyFttTarget):

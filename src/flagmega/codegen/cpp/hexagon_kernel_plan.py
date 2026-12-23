@@ -3,7 +3,8 @@
 """The kernel and layout of every Hexagon call, chosen when the program is generated.
 
 Shapes, encodings and index expressions are all known here: one kernel is named per matrix product, and the layout of
-every other call is evaluated once (``LAYOUTS``), so the template emits that kernel alone with its constants. A call no kernel covers keeps the portable scalar loops and is listed in ``hexagon_scalar_calls``:
+every other call is evaluated once (``LAYOUTS``), so the template emits that kernel alone with its constants. A call no
+kernel covers keeps the portable scalar loops and is listed in ``hexagon_scalar_calls``:
 a slow path is a property of the generated program, never of a run.
 """
 
@@ -36,9 +37,11 @@ KERNELS = (
 )
 
 
-_BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
-           ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.LShift: operator.lshift, ast.RShift: operator.rshift,
-           ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor}
+_BINARY = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.LShift: operator.lshift,
+    ast.RShift: operator.rshift, ast.BitAnd: operator.and_, ast.BitOr: operator.or_, ast.BitXor: operator.xor,
+}
 _UNARY = {ast.USub: operator.neg, ast.UAdd: operator.pos, ast.Not: operator.not_, ast.Invert: operator.invert}
 _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
             ast.GtE: operator.ge}
@@ -74,7 +77,8 @@ def _reader(node):
             return value
         return chain
     if isinstance(node, ast.Compare) and all(type(op) in _COMPARE for op in node.ops):
-        first, rest = _reader(node.left), [(_COMPARE[type(op)], _reader(part)) for op, part in zip(node.ops, node.comparators)]
+        first = _reader(node.left)
+        rest = [(_COMPARE[type(op)], _reader(part)) for op, part in zip(node.ops, node.comparators, strict=True)]
 
         def compare(names):
             left, result = first(names), True
@@ -89,7 +93,8 @@ def _reader(node):
     if isinstance(node, ast.IfExp):
         test, then, other = _reader(node.test), _reader(node.body), _reader(node.orelse)
         return lambda names: then(names) if test(names) else other(names)
-    if (isinstance(node, ast.Call) and not node.keywords and len(node.args) == 3 and isinstance(node.func, ast.Attribute)
+    if (isinstance(node, ast.Call) and not node.keywords and len(node.args) == 3
+            and isinstance(node.func, ast.Attribute)
             and node.func.attr == "where" and isinstance(node.func.value, ast.Name) and node.func.value.id == "tl"):
         test, then, other = map(_reader, node.args)
         return lambda names: np.where(test(names), then(names), other(names))
@@ -109,7 +114,7 @@ def _value(expression, row: int, column: int) -> int:
 
 
 def _dense(expression, rows: int, columns: int, row_stride=None, step: int = 1):
-    """The (base, row stride) of ``base + row * stride + column * step``, or None when the expression is anything else."""
+    """Return (base, row stride) of ``base + row * stride + column * step``, or None otherwise."""
     base = _value(expression, 0, 0)
     stride = _value(expression, 1, 0) - base if rows > 1 else (row_stride or columns * step)
     for row in {0, rows - 1}:
@@ -152,8 +157,13 @@ def plan_product(call) -> tuple[dict | None, str]:
             return None, f"a width of {width} for {rows} rows"
         if glu and activation == "int16_block32" and destination[1] != rows:
             return None, "a GLU whose result rows have gaps"
-        return {"name": name, "entry": f"{prefix}{entry}", "arguments": f"{argument}{width}" + (f", {tokens}" if tokens > 1 else ""),
-                "base": destination[0], "stride": destination[1]}, ""
+        return {
+            "name": name,
+            "entry": f"{prefix}{entry}",
+            "arguments": f"{argument}{width}" + (f", {tokens}" if tokens > 1 else ""),
+            "base": destination[0],
+            "stride": destination[1],
+        }, ""
     return None, f"{tokens} rows of {call.get('activation_quantization')} activations by {rows} weight rows"
 
 
@@ -252,7 +262,10 @@ def _plan_norm_stats(call):
     if "norm_outer_index" in str(call["source"]):
         return None, "rows of more than one buffer"
     row = np.arange(rows, dtype=np.int64)
-    source = [int(_over(call["source_offset"], 1, norm_outer_index=at, norm_reduction_offsets=0)[0]) for at in (0, min(1, rows - 1))]
+    source = [
+        int(_over(call["source_offset"], 1, norm_outer_index=at, norm_reduction_offsets=0)[0])
+        for at in (0, min(1, rows - 1))
+    ]
     base, stride = source[0], source[1] - source[0] if rows > 1 else columns
     if not all(_over(call[field], rows, norm_outer_index=row).all() for field in ("outer_active", "writer_active")):
         return None, "rows that are not all active"
@@ -260,7 +273,8 @@ def _plan_norm_stats(call):
     names = {"norm_outer_index": grid_row, "norm_reduction_offsets": grid_column}
     if not _over(call["source_active"], rows * columns, **names).all():
         return None, "elements that are not all active"
-    if not np.array_equal(_over(call["source_offset"], rows * columns, **names), base + grid_row * stride + grid_column):
+    expected_src = base + grid_row * stride + grid_column
+    if not np.array_equal(_over(call["source_offset"], rows * columns, **names), expected_src):
         return None, "rows that are not dense"
     results = []
     for offset in call["result_offsets"][:2 if call.get("use_mean") else 1]:
@@ -333,8 +347,9 @@ def _plan_row_sums(call, row, base):
         return None, "results that are not one run"
     grid_row, grid_term = np.repeat(row, terms), np.tile(np.arange(terms, dtype=np.int64), rows)
     names = {"_fm_row": grid_row, "_fm_offsets": grid_term}
+    expected_src = base + grid_row * stride + grid_term
     if (not _over(call["active"], rows * terms, **names).all()
-            or not np.array_equal(_over(call["source_offset"], rows * terms, **names), base + grid_row * stride + grid_term)):
+            or not np.array_equal(_over(call["source_offset"], rows * terms, **names), expected_src)):
         return None, "terms that are not dense rows"
     return {"source": base, "result": int(target[0]), "stride": stride, "mode": 2}, ""
 
@@ -370,8 +385,11 @@ def _plan_combine(call):
     if not all(_over(call[field], count, **names).all() for field in ("active", "writer_active")):
         return None, "elements that are not all active"
     result = _over(call["result_offset"], count, **names)
-    total, values = (_over(call[f"{field}_owner"], count, **names) * call[f"{field}_owner_stride"]
-                     + _over(call[f"{field}_offset"], count, **names) for field in ("partial_sum", "partial_accumulator"))
+    total, values = (
+        _over(call[f"{field}_owner"], count, **names) * call[f"{field}_owner_stride"]
+        + _over(call[f"{field}_offset"], count, **names)
+        for field in ("partial_sum", "partial_accumulator")
+    )
     if not (np.array_equal(result, result[0] + at) and np.array_equal(values, values[0] + at)
             and np.array_equal(total, total[0] + at // columns)):
         return None, "values that are not dense rows"
@@ -419,13 +437,17 @@ def _plan_gdn(call):
             or not (value < _over(call["active_values"], count, **names)).all()
             or not np.array_equal(_over(call["global_value"], count, **names), value)):
         return None, "a state that is not whole"
-    z, result = (_token_rows(call[field], tokens, count, ("gdn_token", "recurrent_token"), ("local_values", "global_value"))
-                 for field in ("z_offset", "result_offset"))
+    z, result = (
+        _token_rows(call[field], tokens, count, ("gdn_token", "recurrent_token"), ("local_values", "global_value"))
+        for field in ("z_offset", "result_offset")
+    )
     if z is None or result is None or z[1] != result[1] or result[0] or (tokens == 1 and z[0]):
         return None, "output rows that are not dense"
     if tokens > 1:
         token = np.arange(tokens, dtype=np.int64)
-        qkv, core = (_over(call[field], tokens, gdn_token=token) for field in ("qkv_token_offset", "result_token_offset"))
+        qkv, core = (
+            _over(call[field], tokens, gdn_token=token) for field in ("qkv_token_offset", "result_token_offset")
+        )
         if not np.array_equal(qkv, token * int(qkv[1])) or qkv[0] or not np.array_equal(core, token * result[1]):
             return None, "token rows at no fixed distance"
     return {"stride": result[1]}, ""
@@ -496,7 +518,9 @@ def _plan_qkv_head(call, head, prefix: str, tokens: int):
         expected.append(("output_offset", output, output[0] + grid_row * columns + at))
     else:
         heads = call["num_kv_heads"]
-        cache = _over_cache(head["cache_offset"], size, **{f"{prefix}_outer_index": grid_row, f"{prefix}_element_offsets": at})
+        cache = _over_cache(
+            head["cache_offset"], size, **{f"{prefix}_outer_index": grid_row, f"{prefix}_element_offsets": at}
+        )
         names = {f"{prefix}_outer_index": row}
         expected += [("cache_offset", cache, cache[grid_row * columns] + at),
                      ("cache_token", _over(head["cache_token"], rows, **names), row // heads),
@@ -541,7 +565,9 @@ def _plan_qkv(call):
 LAYOUTS = {
     "norm_stats": ("local", _plan_norm_stats, lambda call: call["reduction_capacity"] % 32 == 0),
     "norm_apply": ("local", _plan_norm_apply, lambda call: True),
-    "broadcast_to": ("local", _plan_broadcast, lambda call: call.get("source") is not None and call["capacity"] % 32 == 0),
+    "broadcast_to": (
+        "local", _plan_broadcast, lambda call: call.get("source") is not None and call["capacity"] % 32 == 0
+    ),
     "reduce_sum": ("local", _plan_reduce_sum, lambda call: (call.get("source") is not None and not call.get("identity")
                                                           and call["capacity"] >= 2)),
     "paged_attention_combine": (None, _plan_combine, lambda call: call["context_shards"] == 1),
@@ -554,11 +580,15 @@ LAYOUTS = {
 }
 
 
-_LAYOUT_SUFFIXES = ("_offset", "_offsets", "active", "capacity", "_size", "_coordinate", "_owner", "_stride", "_row", "_dim")
-_LAYOUT_FIELDS = ("rows", "use_mean", "round_before_scale", "identity", "tokens", "hidden", "history", "context_shards", "head",
-                  "query_token", "num_query_heads", "value_heads", "active_values", "global_value", "active_channels",
-                  "global_channel", "cache_table",
-                  "dimension", "cache_token", "k_cache_head", "v_cache_head", "num_tokens", "num_kv_heads")
+_LAYOUT_SUFFIXES = (
+    "_offset", "_offsets", "active", "capacity", "_size", "_coordinate", "_owner", "_stride", "_row", "_dim",
+)
+_LAYOUT_FIELDS = (
+    "rows", "use_mean", "round_before_scale", "identity", "tokens", "hidden", "history", "context_shards", "head",
+    "query_token", "num_query_heads", "value_heads", "active_values", "global_value", "active_channels",
+    "global_channel", "cache_table",
+    "dimension", "cache_token", "k_cache_head", "v_cache_head", "num_tokens", "num_kv_heads",
+)
 
 
 def plan_layout(call) -> tuple[dict | None, str]:
@@ -584,12 +614,13 @@ def _layout_of(family: str, fields: str) -> tuple[dict | None, str]:
 
 
 def plan_hexagon_kernels(descriptor: dict) -> None:
-    """Name the kernel of every product in ``hexagon_kernel``, mark the elementwise calls over plain runs of values
-    ``hexagon_dense`` and give the calls of LAYOUTS their constants in ``hexagon_layout``; list the calls left without."""
+    """Name the kernel of every product in ``hexagon_kernel``, mark elementwise calls over plain runs of values
+    ``hexagon_dense``, give LAYOUTS calls their constants in ``hexagon_layout``, and list any calls left without."""
     scalar, calls = [], []
     stepped = ("gdn_convolution", "gdn_recurrent", "paged_attention_partial", "routed_experts")
     for call in descriptor.get("render_calls", ()):
-        if call.get("family") in ("block_fp8", "matmul_glu", "interleaved_projection") and call.get("variant") == "simt":
+        family = call.get("family")
+        if family in ("block_fp8", "matmul_glu", "interleaved_projection") and call.get("variant") == "simt":
             plan, reason = (plan_interleaved if call["family"] == "interleaved_projection" else plan_product)(call)
             call = {**call, "hexagon_kernel": plan} if plan else call
             if plan is None:

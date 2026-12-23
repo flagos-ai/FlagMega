@@ -9,8 +9,8 @@ in ``flagmega/codegen/cpp/build.py``. ``docs/guides/hexagon.md`` lists the steps
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Iterable, Mapping
 
 from flagmega.errors import IRSchemaError
 
@@ -83,7 +83,7 @@ class HexagonCapability:
                 "hmx_input_formats": list(self.hmx_input_formats)}
 
     @classmethod
-    def from_data(cls, data: Mapping[str, object]) -> "HexagonCapability":
+    def from_data(cls, data: Mapping[str, object]) -> HexagonCapability:
         if data.get("schema") != _SCHEMA:
             raise IRSchemaError(f"Unsupported Hexagon capability schema {data.get('schema')!r}.")
         return cls(**{key: value for key, value in data.items() if key != "schema"})

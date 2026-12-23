@@ -595,7 +595,8 @@ class _MaterializationBudget:
                         ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
                     ]
                 stat = _MEMORYSTATUSEX(dwLength=ctypes.sizeof(_MEMORYSTATUSEX))
-                available = stat.ullAvailPhys if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)) else 8 * 1024**3
+                ok = ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat))
+                available = stat.ullAvailPhys if ok else 8 * 1024**3
             try:
                 for line in Path("/proc/meminfo").read_text().splitlines():
                     if line.startswith("MemAvailable:"):

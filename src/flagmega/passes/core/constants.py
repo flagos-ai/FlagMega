@@ -21,11 +21,13 @@ from flagmega.ir.core.model import (
 )
 from flagmega.ir.core.verify import verify_module
 from flagmega.ir.ops.core import get_definition
-from flagmega.ir.schemas.constant_recipe import ConstantPhase, ConstantRecipe, constant_phase, require_constants_open
-
-CONSTANT_FOLDING = "constant_folding"
-"""Node metadata key. ``"never"`` keeps a pure expression of constants at run time, for a
-value whose folded form would cost more storage than the computation saves."""
+from flagmega.ir.schemas.constant_recipe import (
+    CONSTANT_FOLDING,
+    ConstantPhase,
+    ConstantRecipe,
+    constant_phase,
+    require_constants_open,
+)
 
 
 @dataclass(frozen=True)

@@ -38,10 +38,7 @@ def chunks_of(entries, max_chunk_bytes=0):
             fixed = sorted(cuts)
             cur_lo = None
             for lo, hi in spans:
-                if cur_lo is None:
-                    cuts.add(lo)
-                    cur_lo = lo
-                elif hi - cur_lo > max_chunk_bytes or any(cur_lo < c < hi for c in fixed):
+                if cur_lo is None or hi - cur_lo > max_chunk_bytes or any(cur_lo < c < hi for c in fixed):
                     cuts.add(lo)
                     cur_lo = lo
             cuts |= {spans[-1][1], total}
@@ -67,7 +64,8 @@ def chunk_table(chunks):
         raise ValueError(f"{len(chunks)} chunks: the chunk table holds 1 to 4096")
     words = [TABLE_MAGIC, len(chunks)] + [v for c in chunks for v in c]
     words.append(~sum(words) & (1 << 64) - 1)
-    return ("// The rdata chunks this library's code addresses (flagmega.export.hexagon_chunks): checked against the manifest at load.\n"
+    return ("// The rdata chunks this library's code addresses (flagmega.export.hexagon_chunks):\n"
+            "// checked against the manifest at load.\n"
             f'extern "C" __attribute__((weak, used, visibility("default"))) const unsigned long long {TABLE_SYMBOL}'
             f"[{len(words)}] = {{{', '.join(f'{w}ULL' for w in words)}}};\n")
 
@@ -80,9 +78,9 @@ SIZE = {"float": 4, "unsigned char": 1}
 REF = re.compile(r"reinterpret_cast<(float|unsigned char) \*>\(rdata\)(?: \+ (\d+)LL)?")  # no offset: byte 0
 
 def report_finished_chunks(text):
-    """Call ``ftt_hexagon_chunk_done`` behind the last call of the entry that reads each chunk (its last chunks excepted:
-    the program's end frees them). A chained library then maps the next program's weights in their place early
-    (ftt/arch/hexagon/map_window.h)."""
+    """Call ``ftt_hexagon_chunk_done`` after the last call of the entry that reads each chunk (its last chunks
+    excepted: the program's end frees them). A chained library then maps the next program's weights in their place
+    early (ftt/arch/hexagon/map_window.h)."""
     lines = text.split("\n")
     first = next(i for i, line in enumerate(lines) if line.startswith("FTT_GLOBAL void flagmega_main("))
     end = next(i for i in range(first, len(lines)) if lines[i] == "}")
@@ -135,7 +133,8 @@ def transform(text, chunks, emit_table=True, report_chunks=False):
                      (f"void *delayed_base[{base}] = {{}};", f"void *delayed_base[{total_args}] = {{}};"),
                      (f"unsigned int delayed_len[{base}] = {{}};", f"unsigned int delayed_len[{total_args}] = {{}};"),
                      ("    ftt_hexagon_panel_tag = seg_tag;\n",
-                      f"    for (unsigned int k = 0; k < {nch}u; ++k) ftt_rdata_chunk[k] = static_cast<unsigned char *>(arguments[{base} + k]);\n"
+                      f"    for (unsigned int k = 0; k < {nch}u; ++k)\n"
+                      f"        ftt_rdata_chunk[k] = static_cast<unsigned char *>(arguments[{base} + k]);\n"
                       "    ftt_hexagon_panel_tag = seg_tag;\n"),
                      (f"extern \"C\" int flagmega_argument_count() {{ return {base}; }}",
                       f"extern \"C\" int flagmega_argument_count() {{ return {total_args}; }}")]:
@@ -163,9 +162,11 @@ def transform(text, chunks, emit_table=True, report_chunks=False):
             "                __builtin_memcpy(&rfd, in + 4 + 16 * i, 4);\n"
             "                __builtin_memcpy(&roff, in + 12 + 16 * i, 8);\n"
             "                unsigned int rth = static_cast<unsigned int>(roff >> 32);\n"
-            "                unsigned int rtag = rth ? (static_cast<unsigned int>(rfd) ^ (rth * 2654435761u)) : static_cast<unsigned int>(rfd);\n"
+            "                unsigned int rfd_u = static_cast<unsigned int>(rfd);\n"
+            "                unsigned int rtag = rth ? (rfd_u ^ (rth * 2654435761u)) : rfd_u;\n"
             "                uintptr_t rb = reinterpret_cast<uintptr_t>(delayed_base[i]);\n"
-            "                ftt_hexagon_panel_regions[nreg++] = {rb, rb + static_cast<uintptr_t>(delayed_len[i]), rtag};\n"
+            "                uintptr_t re = rb + static_cast<uintptr_t>(delayed_len[i]);\n"
+            "                ftt_hexagon_panel_regions[nreg++] = {rb, re, rtag};\n"
             "            }\n"
             "        }\n"
             "        ftt_hexagon_panel_region_count = nreg;\n"

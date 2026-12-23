@@ -145,6 +145,7 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
     if encoding not in ("Q4_K", "Q5_K", "Q6_K"):
         return decode_native_rows(weight, encoding, logical_k=logical_k).half().float()
     import numpy as np
+
     from flagmega.errors import EvaluationError
     from flagmega.ir.formats.block_scaled import _torch
     torch = _torch()
@@ -156,7 +157,8 @@ def decode_native_rows_fp16_hmx(weight, encoding, *, logical_k=None):
         raise EvaluationError(f"Native GGUF logical K mismatch: activation {logical_k}, weight {k}.")
     blocks = weight.contiguous().reshape(weight.shape[0], -1, block_bytes)
     group = torch.arange(8, device=weight.device)
-    half = lambda x: x.cpu().numpy().astype(np.float64).astype(np.float16)
+    def half(x):
+        return x.cpu().numpy().astype(np.float64).astype(np.float16)
     if encoding == "Q6_K":
         d = blocks[..., 208:210].contiguous().view(torch.float16).float()
         scales = blocks[..., 192:208].contiguous().view(torch.int8).float()

@@ -97,9 +97,11 @@ def _pair_add_row_stats(descriptor) -> None:
 def _call_input_refs(call: dict) -> list[str]:
     """Return exact buffer-expression strings read by a Hexagon kernel call."""
     refs: list[str] = []
-    for key in ("source", "lhs", "rhs", "input", "value", "value_row", "stats", "query", "key", "qkv", "qkv_raw",
-                "projection_input", "projection_raw", "z", "x", "shared", "hidden", "slots", "weight", "indices", "logits",
-                "partial_accumulator", "partial_sum", "partial_max", "gate"):
+    for key in (
+        "source", "lhs", "rhs", "input", "value", "value_row", "stats", "query", "key", "qkv", "qkv_raw",
+        "projection_input", "projection_raw", "z", "x", "shared", "hidden", "slots", "weight", "indices",
+        "logits", "partial_accumulator", "partial_sum", "partial_max", "gate",
+    ):
         val = call.get(key)
         if isinstance(val, str) and val:
             refs.append(val)
@@ -168,9 +170,9 @@ def _pair_qkv_norm_stats(descriptor) -> None:
         own = _call_owner(call)
         if own is not None and call.get("ordinal") is not None:
             by_owner.setdefault(own, []).append((index, call))
-    for own, fn_list in by_owner.items():
+    for fn_list in by_owner.values():
         fn_list.sort(key=lambda item: int(item[1]["ordinal"]))
-        for pos, (idx_qkv, qkv) in enumerate(fn_list):
+        for pos, (_idx_qkv, qkv) in enumerate(fn_list):
             if qkv.get("family") != "qkv_rope_with_cache" or qkv.get("variant") != "decode":
                 continue
             qkv_ord = int(qkv["ordinal"])
@@ -323,7 +325,8 @@ def _pair_gdn_handoff(descriptor) -> None:
             rec_res = rec.get("result")
             if len(takers) == 1 and int(calls[takers[0]]["ordinal"]) == rec_ord + 1:
                 fw = _w8a8_consumer_fwht(calls[takers[0]])
-                if fw is not None and isinstance(rec_res, str) and ("block_local_data" in rec_res or "workspace" in rec_res):
+                if (fw is not None and isinstance(rec_res, str)
+                        and ("block_local_data" in rec_res or "workspace" in rec_res)):
                     fn_list = by_owner[own]
                     last_pos = next((p for p, (idx_c, _) in enumerate(fn_list) if idx_c == takers[0]), None)
                     if last_pos is not None and _buffer_dead_after(fn_list, last_pos, rec_res):
@@ -332,27 +335,23 @@ def _pair_gdn_handoff(descriptor) -> None:
     descriptor["render_calls"] = calls
 
 
-def _pair_gdn_fp16_io(descriptor) -> None:
-    """Hexagon v81 W8A8: pair GDN prefill intermediates (in_proj_qkv -> gdn_conv ->
-    gdn_recurrent and in_proj_z -> gdn_recurrent, plus gdn_recurrent core -> norm)
-    for compact FP16 UDMA handoff, halving ~1.15 GiB/pass of LPDDR5X traffic on 4B.
-    Runtime full-chunk (valid_rows == tokens) and pointer/shape checks keep fallback 100% safe."""
-    calls = [dict(call) for call in descriptor.get("render_calls", ())]
+def _is_w8a8_mm(call: dict, rows: int, cols: int, *, min_bytes: int = 0) -> bool:
+    if call.get("family") != "block_fp8" or call.get("variant") != "simt":
+        return False
+    if call.get("activation_quantization") != "fp16_hmx":
+        return False
+    enc = call.get("weight_encoding")
+    if enc not in ("Q4_K", "Q5_K", "Q6_K", "Q8_0"):
+        return False
+    unit_k = 64 if enc == "Q8_0" else (512 if enc == "Q6_K" else 256)
+    k = call.get("k")
+    return (call.get("local_m", 1) == rows and call.get("local_n_capacity") == cols
+            and isinstance(k, int) and k >= 64 and k % unit_k == 0
+            and rows >= 128 and rows % 64 == 0 and cols >= 64 and cols % 64 == 0
+            and rows * cols * 2 >= min_bytes)
 
-    def is_w8a8_mm(call: dict, rows: int, cols: int) -> bool:
-        if call.get("family") != "block_fp8" or call.get("variant") != "simt":
-            return False
-        if call.get("activation_quantization") != "fp16_hmx":
-            return False
-        enc = call.get("weight_encoding")
-        if enc not in ("Q4_K", "Q5_K", "Q6_K", "Q8_0"):
-            return False
-        unit_k = 64 if enc == "Q8_0" else (512 if enc == "Q6_K" else 256)
-        k = call.get("k")
-        return (call.get("local_m", 1) == rows and call.get("local_n_capacity") == cols
-                and isinstance(k, int) and k >= 64 and k % unit_k == 0
-                and rows >= 128 and rows % 64 == 0 and cols >= 64 and cols % 64 == 0)
 
+def _group_calls_by_owner(calls: list[dict]) -> dict[str, list[tuple[int, dict]]]:
     by_owner: dict[str, list[tuple[int, dict]]] = {}
     for idx, c in enumerate(calls):
         own = _call_owner(c)
@@ -360,67 +359,94 @@ def _pair_gdn_fp16_io(descriptor) -> None:
             by_owner.setdefault(own, []).append((idx, c))
     for fn_list in by_owner.values():
         fn_list.sort(key=lambda item: int(item[1]["ordinal"]))
-        n = len(fn_list)
+    return by_owner
+
+
+def _mark_w8a8_producer_fp16(
+    calls: list[dict],
+    fn_list: list[tuple[int, dict]],
+    pos: int,
+    buf: object,
+    rows: int,
+    cols: int,
+    *,
+    min_bytes: int = 0,
+    skip_deferred_qkv_stats: bool = False,
+) -> None:
+    if not isinstance(buf, str) or not _buffer_dead_after(fn_list, pos, buf):
+        return
+    for back in range(pos - 1, -1, -1):
+        idx_p, p = fn_list[back]
+        if p.get("result") == buf:
+            if _is_w8a8_mm(p, rows, cols, min_bytes=min_bytes):
+                calls[idx_p]["w8a8_fp16_out"] = True
+            return
+        if (skip_deferred_qkv_stats and p.get("family") == "norm_stats" and p.get("source") == buf
+                and p.get("qkv_defer_norm_stats")
+                and isinstance(p.get("outer_capacity"), int) and p["outer_capacity"] >= 1024):
+            continue
+        if buf in _call_input_refs(p):
+            return
+
+
+def _pair_gdn_conv_fp16(calls: list[dict], fn_list: list[tuple[int, dict]], pos: int, idx_c: int, c: dict) -> None:
+    tokens = c.get("tokens", 1)
+    ch = c.get("local_capacity", 0)
+    if (not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
+            or not isinstance(ch, int) or ch < 512 or ch % 512 != 0
+            or ch * 4 > 0xffff or c.get("history", 0) <= 0
+            or tokens * ch * 2 < 2 * 1024 * 1024):
+        return
+    _mark_w8a8_producer_fp16(calls, fn_list, pos, c.get("qkv"), tokens, ch)
+    conv_res = c.get("result")
+    if not isinstance(conv_res, str):
+        return
+    for fwd in range(pos + 1, len(fn_list)):
+        _idx_r, r = fn_list[fwd]
+        if r.get("result") == conv_res or r.get("output") == conv_res:
+            return
+        if conv_res in _call_input_refs(r):
+            rec_qkv = r.get("qkv_raw") or r.get("qkv")
+            if (r.get("family") == "gdn_recurrent" and r.get("variant") == "persistent"
+                    and rec_qkv == conv_res and r.get("tokens") == tokens
+                    and r.get("key_dim") == 128 and r.get("value_dim") == 128
+                    and isinstance(r.get("value_heads"), int) and 0 < r["value_heads"] <= 32
+                    and _buffer_dead_after(fn_list, fwd, conv_res)):
+                calls[idx_c]["w8a8_fp16_out"] = True
+            return
+
+
+def _pair_gdn_rec_fp16(calls: list[dict], fn_list: list[tuple[int, dict]], pos: int, idx_c: int, c: dict) -> None:
+    tokens = c.get("tokens", 1)
+    vd = c.get("value_dim", 0)
+    vh = c.get("value_heads", 0)
+    if (not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
+            or not isinstance(vd, int) or vd <= 0 or vd % 64 != 0
+            or not isinstance(vh, int) or vh <= 0 or vh > 32):
+        return
+    nv = vh * vd
+    if nv % 64 != 0 or nv > 4096 or tokens * nv * 2 < 2 * 1024 * 1024:
+        return
+    if not calls[idx_c].get("act_handoff_out"):
+        return
+    if c.get("key_dim") == 128 and vd == 128 and nv * 4 <= 0xffff:
+        calls[idx_c]["w8a8_core_fp16_out"] = True
+    _mark_w8a8_producer_fp16(calls, fn_list, pos, c.get("z"), tokens, nv)
+
+
+def _pair_gdn_fp16_io(descriptor) -> None:
+    """Hexagon v81 W8A8: pair GDN prefill intermediates (in_proj_qkv -> gdn_conv ->
+    gdn_recurrent and in_proj_z -> gdn_recurrent, plus gdn_recurrent core -> norm)
+    for compact FP16 UDMA handoff, halving ~1.15 GiB/pass of LPDDR5X traffic on 4B.
+    Runtime full-chunk (valid_rows == tokens) and pointer/shape checks keep fallback 100% safe."""
+    calls = [dict(call) for call in descriptor.get("render_calls", ())]
+    for fn_list in _group_calls_by_owner(calls).values():
         for pos, (idx_c, c) in enumerate(fn_list):
             fam = c.get("family")
             if fam == "gdn_convolution" and c.get("variant") == "persistent":
-                tokens = c.get("tokens", 1)
-                ch = c.get("local_capacity", 0)
-                if (not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
-                        or not isinstance(ch, int) or ch < 512 or ch % 512 != 0
-                        or ch * 4 > 0xffff or c.get("history", 0) <= 0
-                        or tokens * ch * 2 < 2 * 1024 * 1024):
-                    continue
-                qkv_in = c.get("qkv")
-                if isinstance(qkv_in, str) and _buffer_dead_after(fn_list, pos, qkv_in):
-                    for back in range(pos - 1, -1, -1):
-                        idx_p, p = fn_list[back]
-                        if p.get("result") == qkv_in:
-                            if is_w8a8_mm(p, tokens, ch):
-                                calls[idx_p]["w8a8_fp16_out"] = True
-                            break
-                        if qkv_in in _call_input_refs(p):
-                            break
-                conv_res = c.get("result")
-                if isinstance(conv_res, str):
-                    for fwd in range(pos + 1, n):
-                        idx_r, r = fn_list[fwd]
-                        if r.get("result") == conv_res or r.get("output") == conv_res:
-                            break
-                        if conv_res in _call_input_refs(r):
-                            rec_qkv = r.get("qkv_raw") or r.get("qkv")
-                            if (r.get("family") == "gdn_recurrent" and r.get("variant") == "persistent"
-                                    and rec_qkv == conv_res and r.get("tokens") == tokens
-                                    and r.get("key_dim") == 128 and r.get("value_dim") == 128
-                                    and isinstance(r.get("value_heads"), int) and 0 < r["value_heads"] <= 32
-                                    and _buffer_dead_after(fn_list, fwd, conv_res)):
-                                calls[idx_c]["w8a8_fp16_out"] = True
-                            break
+                _pair_gdn_conv_fp16(calls, fn_list, pos, idx_c, c)
             elif fam == "gdn_recurrent" and c.get("variant") == "persistent":
-                tokens = c.get("tokens", 1)
-                vd = c.get("value_dim", 0)
-                vh = c.get("value_heads", 0)
-                if (not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
-                        or not isinstance(vd, int) or vd <= 0 or vd % 64 != 0
-                        or not isinstance(vh, int) or vh <= 0 or vh > 32):
-                    continue
-                nv = vh * vd
-                if nv % 64 != 0 or nv > 4096 or tokens * nv * 2 < 2 * 1024 * 1024:
-                    continue
-                if not calls[idx_c].get("act_handoff_out"):
-                    continue
-                if c.get("key_dim") == 128 and vd == 128 and nv * 4 <= 0xffff:
-                    calls[idx_c]["w8a8_core_fp16_out"] = True
-                z_in = c.get("z")
-                if isinstance(z_in, str) and _buffer_dead_after(fn_list, pos, z_in):
-                    for back in range(pos - 1, -1, -1):
-                        idx_p, p = fn_list[back]
-                        if p.get("result") == z_in:
-                            if is_w8a8_mm(p, tokens, nv):
-                                calls[idx_p]["w8a8_fp16_out"] = True
-                            break
-                        if z_in in _call_input_refs(p):
-                            break
+                _pair_gdn_rec_fp16(calls, fn_list, pos, idx_c, c)
     descriptor["render_calls"] = calls
 
 
@@ -460,20 +486,70 @@ def _pair_gate_handoff(descriptor) -> None:
     descriptor["render_calls"] = calls
 
 
+def _wire_paired_epilogues(descriptor: dict, paired_symbols: dict[str, tuple[str, str]]) -> None:
+    if not paired_symbols:
+        return
+
+    def wire_events(events):
+        events = [dict(ev) for ev in events]
+        for i, ev in enumerate(events):
+            sym = str(ev.get("symbol", ""))
+            if sym not in paired_symbols:
+                continue
+            target_sym, arm_sym = paired_symbols[sym]
+            for j in range(i + 1, len(events)):
+                if events[j].get("kind") == "barrier":
+                    continue
+                if str(events[j].get("symbol", "")) == target_sym:
+                    ev["arm_epilogue_symbol"] = arm_sym
+                    ev["arm_epilogue_arguments"] = events[j].get("arguments", "")
+                    events[i] = ev
+                break
+        return events
+
+    if "entry_events" in descriptor:
+        descriptor["entry_events"] = wire_events(descriptor["entry_events"])
+    if "device_functions" in descriptor:
+        dev_fns = []
+        for fn in descriptor["device_functions"]:
+            fn = dict(fn)
+            sched = dict(fn.get("schedule", {}))
+            if "consumer_events" in sched:
+                sched["consumer_events"] = wire_events(sched["consumer_events"])
+            fn["schedule"] = sched
+            dev_fns.append(fn)
+        descriptor["device_functions"] = dev_fns
+
+
+def _pair_combine_into_gate(calls, by_position, by_owner, index, comb, after, mm) -> None:
+    k = mm.get("handoff_width")
+    cap = comb.get("local_capacity")
+    if not (isinstance(k, int) and k >= 64 and k % 64 == 0 and k % comb["head_dim"] == 0
+            and comb["head_dim"] % 64 == 0 and isinstance(cap, int) and cap % k == 0):
+        return
+    own = _call_owner(comb)
+    rows = cap // k
+    comb_res = comb.get("result")
+    fn_list = by_owner[own]
+    last_pos = next((p for p, (idx_c, _) in enumerate(fn_list) if idx_c == after), None)
+    before = by_position.get((own, int(comb["ordinal"]) - 1))
+    if (rows >= 128 and rows % 64 == 0 and isinstance(comb_res, str)
+            and mm.get("lhs") == comb_res and mm.get("rhs") != comb_res
+            and last_pos is not None and _buffer_dead_after(fn_list, last_pos, comb_res)
+            and before is not None and calls[before].get("family") == "paged_attention_partial"
+            and calls[before].get("context_shards") == 1):
+        calls[index]["handoff_rows"] = rows
+        calls[index]["handoff_width"] = k
+        calls[index]["fuse_into_partial_fp16_ddr"] = True
+
+
 def _pair_combine_handoff(descriptor) -> None:
     """Hexagon: a single-shard paged_attention_combine followed (next ordinal,
     same device function) by a block_fp8 projection (o_proj) may hand its
     rows over as packed FP16 activation tiles in VTCM."""
     calls = [dict(call) for call in descriptor.get("render_calls", ())]
-
     by_position = {(_call_owner(call), call.get("ordinal")): index for index, call in enumerate(calls)}
-    by_owner: dict[str, list[tuple[int, dict]]] = {}
-    for idx, c in enumerate(calls):
-        own = _call_owner(c)
-        if own is not None and c.get("ordinal") is not None:
-            by_owner.setdefault(own, []).append((idx, c))
-    for fn_list in by_owner.values():
-        fn_list.sort(key=lambda item: int(item[1]["ordinal"]))
+    by_owner = _group_calls_by_owner(calls)
     for index, comb in enumerate(calls):
         if (comb.get("family") != "paged_attention_combine" or comb.get("context_shards") != 1
                 or not isinstance(comb.get("head_dim"), int) or comb["head_dim"] % 32
@@ -485,23 +561,7 @@ def _pair_combine_handoff(descriptor) -> None:
             continue
         mm = calls[after]
         if mm.get("family") == "elementwise" and mm.get("variant") == "mul" and mm.get("w8a8_skip_ddr_write"):
-            k = mm.get("handoff_width")
-            cap = comb.get("local_capacity")
-            if (isinstance(k, int) and k >= 64 and k % 64 == 0 and k % comb["head_dim"] == 0
-                    and comb["head_dim"] % 64 == 0 and isinstance(cap, int) and cap % k == 0):
-                rows = cap // k
-                comb_res = comb.get("result")
-                fn_list = by_owner[own]
-                last_pos = next((p for p, (idx_c, _) in enumerate(fn_list) if idx_c == after), None)
-                before = by_position.get((own, int(comb["ordinal"]) - 1))
-                if (rows >= 128 and rows % 64 == 0 and isinstance(comb_res, str)
-                        and mm.get("lhs") == comb_res and mm.get("rhs") != comb_res
-                        and last_pos is not None and _buffer_dead_after(fn_list, last_pos, comb_res)
-                        and before is not None and calls[before].get("family") == "paged_attention_partial"
-                        and calls[before].get("context_shards") == 1):
-                    calls[index]["handoff_rows"] = rows
-                    calls[index]["handoff_width"] = k
-                    calls[index]["fuse_into_partial_fp16_ddr"] = True
+            _pair_combine_into_gate(calls, by_position, by_owner, index, comb, after, mm)
             continue
         rows, k = mm.get("local_m", 1), mm.get("k")
         if (mm.get("family") != "block_fp8" or not isinstance(rows, int) or rows <= 64 or rows % 32
@@ -519,54 +579,103 @@ def _pair_combine_handoff(descriptor) -> None:
             if last_pos is not None and _buffer_dead_after(fn_list, last_pos, comb_res):
                 calls[index]["w8a8_skip_ddr_write"] = True
                 calls[index]["w8a8_handoff_fwht"] = bool(fw)
+                before = by_position.get((own, int(comb["ordinal"]) - 1))
                 if (not fw and rows >= 128 and rows % 64 == 0 and k >= 64 and k % 64 == 0
-                        and k <= 4096 and comb["head_dim"] % 64 == 0):
-                    before = by_position.get((own, int(comb["ordinal"]) - 1))
-                    if (before is not None and calls[before].get("family") == "paged_attention_partial"
-                            and calls[before].get("context_shards") == 1):
-                        calls[index]["fuse_into_partial"] = True
+                        and k <= 4096 and comb["head_dim"] % 64 == 0
+                        and before is not None and calls[before].get("family") == "paged_attention_partial"
+                        and calls[before].get("context_shards") == 1):
+                    calls[index]["fuse_into_partial"] = True
     descriptor["render_calls"] = calls
 
     paired_combine = {}
     for comb in calls:
         if not (comb.get("fuse_into_partial") or comb.get("fuse_into_partial_fp16_ddr")):
             continue
-        own = _call_owner(comb)
-        before = by_position.get((own, int(comb["ordinal"]) - 1))
+        before = by_position.get((_call_owner(comb), int(comb["ordinal"]) - 1))
         if before is not None:
             paired_combine[str(calls[before]["symbol"])] = (str(comb["symbol"]), f"{comb['symbol']}__arm_combine")
-    if not paired_combine:
+    _wire_paired_epilogues(descriptor, paired_combine)
+
+
+def _substr_dead_after(fn_list: list[tuple[int, dict]], start_pos: int, buf_expr: str) -> bool:
+    for _, later in fn_list[start_pos:]:
+        if any(buf_expr in ref for ref in _call_input_refs(later)):
+            return False
+        if later.get("result") == buf_expr or later.get("output") == buf_expr:
+            return True
+    return True
+
+
+def _pair_standalone_rope_fp16(calls: list[dict], fn_list: list[tuple[int, dict]], pos: int, idx_c: int, c: dict):
+    # Standalone RoPE (no-QK-Norm models like MiniCPM5-15B): pair Q_proj -> rope -> paged_attention_partial
+    # for compact FP16 UDMA IO + g_q_max_board (eliminating L2 flushes, scan_q, and half of Q DDR traffic).
+    hd = c.get("head_dim", 0)
+    rot = c.get("rotary_dim", hd)
+    cap = c.get("local_capacity", 0)
+    q_out = c.get("result")
+    if (not isinstance(hd, int) or hd <= 0 or hd % 64 != 0
+            or not isinstance(rot, int) or rot <= 0 or rot % 64 != 0 or rot > hd
+            or not isinstance(cap, int) or cap * 4 < 2 * 1024 * 1024
+            or not isinstance(q_out, str) or ("block_local_data" not in q_out and "workspace" not in q_out)
+            or pos + 1 >= len(fn_list)):
         return
+    _idx_r, r = fn_list[pos + 1]
+    if (int(r["ordinal"]) != int(c["ordinal"]) + 1
+            or r.get("family") != "paged_attention_partial"
+            or r.get("context_shards") != 1
+            or r.get("head_dim") != hd
+            or q_out not in str(r.get("query", ""))):
+        return
+    qh = r.get("num_query_heads", 0)
+    if not isinstance(qh, int) or qh <= 0 or cap % (qh * hd) != 0:
+        return
+    tokens = cap // (qh * hd)
+    if tokens < 128 or tokens % 64 != 0 or r.get("local_capacity") != tokens * qh:
+        return
+    if _substr_dead_after(fn_list, pos + 2, q_out):
+        calls[idx_c]["w8a8_q_fp16_out"] = True
+    _mark_w8a8_producer_fp16(calls, fn_list, pos, c.get("source"), tokens, qh * hd, min_bytes=1024 * 1024)
 
-    def wire_combine_events(events):
-        events = [dict(ev) for ev in events]
-        for i, ev in enumerate(events):
-            sym = str(ev.get("symbol", ""))
-            if sym not in paired_combine:
-                continue
-            comb_sym, arm_sym = paired_combine[sym]
-            for j in range(i + 1, len(events)):
-                if events[j].get("kind") == "barrier":
-                    continue
-                if str(events[j].get("symbol", "")) == comb_sym:
-                    ev["arm_epilogue_symbol"] = arm_sym
-                    ev["arm_epilogue_arguments"] = events[j].get("arguments", "")
-                    events[i] = ev
-                break
-        return events
 
-    if "entry_events" in descriptor:
-        descriptor["entry_events"] = wire_combine_events(descriptor["entry_events"])
-    if "device_functions" in descriptor:
-        dev_fns = []
-        for fn in descriptor["device_functions"]:
-            fn = dict(fn)
-            sched = dict(fn.get("schedule", {}))
-            if "consumer_events" in sched:
-                sched["consumer_events"] = wire_combine_events(sched["consumer_events"])
-            fn["schedule"] = sched
-            dev_fns.append(fn)
-        descriptor["device_functions"] = dev_fns
+def _pair_qkv_rope_fp16(calls: list[dict], fn_list: list[tuple[int, dict]], pos: int, idx_c: int, c: dict):
+    q, k, v = c.get("q"), c.get("k"), c.get("v")
+    if not (isinstance(q, dict) and isinstance(k, dict) and isinstance(v, dict)):
+        return
+    tokens = c.get("num_tokens", 1)
+    hd = q.get("head_dim", 0)
+    kvh = c.get("num_kv_heads", 0)
+    q_rot = q.get("rotary_dim", hd)
+    k_rot = k.get("rotary_dim", k.get("head_dim", 0))
+    if (q.get("use_mean") or k.get("use_mean") or q.get("round_before_scale") or k.get("round_before_scale")
+            or not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
+            or not isinstance(hd, int) or hd <= 0 or hd % 64 != 0
+            or k.get("head_dim") != hd or c.get("v_head_dim") != hd
+            or q.get("apply_capacity") != hd or k.get("apply_capacity") != hd
+            or q_rot != k_rot or not isinstance(q_rot, int) or q_rot % 64 != 0 or q_rot > hd
+            or not isinstance(kvh, int) or kvh <= 0
+            or not isinstance(q.get("outer_capacity"), int) or q["outer_capacity"] % tokens != 0
+            or k.get("outer_capacity") != tokens * kvh
+            or v.get("capacity") != tokens * kvh * hd):
+        return
+    qh = q["outer_capacity"] // tokens
+    if qh <= 0 or qh > 256 or tokens * qh * hd * 4 < 1024 * 1024:
+        return
+    for buf, cols in ((q.get("input"), qh * hd), (k.get("input"), kvh * hd), (v.get("input"), kvh * hd)):
+        _mark_w8a8_producer_fp16(
+            calls, fn_list, pos, buf, tokens, cols, min_bytes=1024 * 1024, skip_deferred_qkv_stats=True
+        )
+    q_out = q.get("output")
+    if isinstance(q_out, str) and ("block_local_data" in q_out or "workspace" in q_out) and pos + 1 < len(fn_list):
+        _idx_r, r = fn_list[pos + 1]
+        if (int(r["ordinal"]) == int(c["ordinal"]) + 1
+                and r.get("family") == "paged_attention_partial"
+                and r.get("context_shards") == 1
+                and r.get("head_dim") == hd
+                and r.get("num_query_heads") == qh
+                and r.get("local_capacity") == tokens * qh
+                and q_out in str(r.get("query", ""))
+                and _substr_dead_after(fn_list, pos + 2, q_out)):
+            calls[idx_c]["w8a8_q_fp16_out"] = True
 
 
 def _pair_attn_fp16_io(descriptor) -> None:
@@ -575,141 +684,233 @@ def _pair_attn_fp16_io(descriptor) -> None:
     halving up to 336 MB/pass of Q/K/V/Q_rot LPDDR5X traffic on 1.7B and 144 MB on 4B.
     Runtime full-chunk (valid_rows == tokens) and pointer/shape checks keep fallback 100% safe."""
     calls = [dict(call) for call in descriptor.get("render_calls", ())]
-
-    def is_w8a8_mm(call: dict, rows: int, cols: int) -> bool:
-        if call.get("family") != "block_fp8" or call.get("variant") != "simt":
-            return False
-        if call.get("activation_quantization") != "fp16_hmx":
-            return False
-        enc = call.get("weight_encoding")
-        if enc not in ("Q4_K", "Q5_K", "Q6_K", "Q8_0"):
-            return False
-        unit_k = 64 if enc == "Q8_0" else (512 if enc == "Q6_K" else 256)
-        k = call.get("k")
-        return (call.get("local_m", 1) == rows and call.get("local_n_capacity") == cols
-                and isinstance(k, int) and k >= 64 and k % unit_k == 0
-                and rows >= 128 and rows % 64 == 0 and cols >= 64 and cols % 64 == 0
-                and rows * cols * 2 >= 1024 * 1024)
-
-    by_owner: dict[str, list[tuple[int, dict]]] = {}
-    for idx, c in enumerate(calls):
-        own = _call_owner(c)
-        if own is not None and c.get("ordinal") is not None:
-            by_owner.setdefault(own, []).append((idx, c))
-    for fn_list in by_owner.values():
-        fn_list.sort(key=lambda item: int(item[1]["ordinal"]))
-        n = len(fn_list)
+    for fn_list in _group_calls_by_owner(calls).values():
         for pos, (idx_c, c) in enumerate(fn_list):
             if c.get("family") == "rope" and c.get("variant") == "decode":
-                # Standalone RoPE (no-QK-Norm models such as MiniCPM5-15B): pair Q_proj -> rope -> paged_attention_partial
-                # for compact FP16 UDMA IO + g_q_max_board (eliminating L2 flushes, scan_q, and half of Q DDR traffic).
-                hd = c.get("head_dim", 0)
-                rot = c.get("rotary_dim", hd)
-                cap = c.get("local_capacity", 0)
-                q_out = c.get("result")
-                if (not isinstance(hd, int) or hd <= 0 or hd % 64 != 0
-                        or not isinstance(rot, int) or rot <= 0 or rot % 64 != 0 or rot > hd
-                        or not isinstance(cap, int) or cap * 4 < 2 * 1024 * 1024
-                        or not isinstance(q_out, str) or ("block_local_data" not in q_out and "workspace" not in q_out)
-                        or pos + 1 >= n):
-                    continue
-                idx_r, r = fn_list[pos + 1]
-                if (int(r["ordinal"]) != int(c["ordinal"]) + 1
-                        or r.get("family") != "paged_attention_partial"
-                        or r.get("context_shards") != 1
-                        or r.get("head_dim") != hd
-                        or q_out not in str(r.get("query", ""))):
-                    continue
-                qh = r.get("num_query_heads", 0)
-                if not isinstance(qh, int) or qh <= 0 or cap % (qh * hd) != 0:
-                    continue
-                tokens = cap // (qh * hd)
-                if tokens < 128 or tokens % 64 != 0 or r.get("local_capacity") != tokens * qh:
-                    continue
-                dead_out = True
-                for _, later in fn_list[pos + 2:]:
-                    if any(q_out in ref for ref in _call_input_refs(later)):
-                        dead_out = False
-                        break
-                    if later.get("result") == q_out or later.get("output") == q_out:
-                        break
-                if dead_out:
-                    calls[idx_c]["w8a8_q_fp16_out"] = True
-                q_in = c.get("source")
-                if isinstance(q_in, str) and _buffer_dead_after(fn_list, pos, q_in):
-                    for back in range(pos - 1, -1, -1):
-                        idx_p, p = fn_list[back]
-                        if p.get("result") == q_in:
-                            if is_w8a8_mm(p, tokens, qh * hd):
-                                calls[idx_p]["w8a8_fp16_out"] = True
-                            break
-                        if q_in in _call_input_refs(p):
-                            break
-                continue
-            if c.get("family") != "qkv_rope_with_cache" or c.get("variant") != "decode":
-                continue
-            q = c.get("q")
-            k = c.get("k")
-            v = c.get("v")
-            if not (isinstance(q, dict) and isinstance(k, dict) and isinstance(v, dict)):
-                continue
-            tokens = c.get("num_tokens", 1)
-            hd = q.get("head_dim", 0)
-            kvh = c.get("num_kv_heads", 0)
-            q_rot = q.get("rotary_dim", hd)
-            k_rot = k.get("rotary_dim", k.get("head_dim", 0))
-            if (q.get("use_mean") or k.get("use_mean") or q.get("round_before_scale") or k.get("round_before_scale")
-                    or not isinstance(tokens, int) or tokens < 128 or tokens % 64 != 0
-                    or not isinstance(hd, int) or hd <= 0 or hd % 64 != 0
-                    or k.get("head_dim") != hd or c.get("v_head_dim") != hd
-                    or q.get("apply_capacity") != hd or k.get("apply_capacity") != hd
-                    or q_rot != k_rot or not isinstance(q_rot, int) or q_rot % 64 != 0 or q_rot > hd
-                    or not isinstance(kvh, int) or kvh <= 0
-                    or not isinstance(q.get("outer_capacity"), int) or q["outer_capacity"] % tokens != 0
-                    or k.get("outer_capacity") != tokens * kvh
-                    or v.get("capacity") != tokens * kvh * hd):
-                continue
-            qh = q["outer_capacity"] // tokens
-            if qh <= 0 or qh > 256 or tokens * qh * hd * 4 < 1024 * 1024:
-                continue
-            # 1. Pair Q/K/V producer block_fp8 projections -> compact FP16 UDMA output
-            for buf, cols in ((q.get("input"), qh * hd), (k.get("input"), kvh * hd), (v.get("input"), kvh * hd)):
-                if not isinstance(buf, str) or not _buffer_dead_after(fn_list, pos, buf):
-                    continue
-                for back in range(pos - 1, -1, -1):
-                    idx_p, p = fn_list[back]
-                    if p.get("result") == buf:
-                        if is_w8a8_mm(p, tokens, cols):
-                            calls[idx_p]["w8a8_fp16_out"] = True
-                        break
-                    # Skip deferred Q/K head-RMS norm_stats (they never read the buffer).
-                    if (p.get("family") == "norm_stats" and p.get("source") == buf
-                            and p.get("qkv_defer_norm_stats")
-                            and isinstance(p.get("outer_capacity"), int) and p["outer_capacity"] >= 1024):
-                        continue
-                    if buf in _call_input_refs(p):
-                        break
-            # 2. Pair Q_rot output -> paged_attention_partial compact FP16 UDMA handoff
-            q_out = q.get("output")
-            if isinstance(q_out, str) and ("block_local_data" in q_out or "workspace" in q_out) and pos + 1 < n:
-                idx_r, r = fn_list[pos + 1]
-                if (int(r["ordinal"]) == int(c["ordinal"]) + 1
-                        and r.get("family") == "paged_attention_partial"
-                        and r.get("context_shards") == 1
-                        and r.get("head_dim") == hd
-                        and r.get("num_query_heads") == qh
-                        and r.get("local_capacity") == tokens * qh
-                        and q_out in str(r.get("query", ""))):
-                    dead = True
-                    for _, later in fn_list[pos + 2:]:
-                        if any(q_out in ref for ref in _call_input_refs(later)):
-                            dead = False
-                            break
-                        if later.get("result") == q_out or later.get("output") == q_out:
-                            break
-                    if dead:
-                        calls[idx_c]["w8a8_q_fp16_out"] = True
+                _pair_standalone_rope_fp16(calls, fn_list, pos, idx_c, c)
+            elif c.get("family") == "qkv_rope_with_cache" and c.get("variant") == "decode":
+                _pair_qkv_rope_fp16(calls, fn_list, pos, idx_c, c)
     descriptor["render_calls"] = calls
+
+
+def _hc_expr_refs(call: dict) -> list[str]:
+    refs = []
+    for k in ("source", "lhs", "rhs", "input", "query", "key", "value", "x", "shared", "hidden"):
+        v = call.get(k)
+        if isinstance(v, str) and v:
+            refs.append(v)
+    return refs
+
+
+def _hc_is_dead_after(fn_list: list[tuple[int, dict]], after_pos: int, buf_expr: object) -> bool:
+    if not isinstance(buf_expr, str) or "block_local_data" not in buf_expr:
+        return False
+    for _, c in fn_list[after_pos + 1:]:
+        if buf_expr in _hc_expr_refs(c):
+            return False
+        if c.get("result") == buf_expr or c.get("output") == buf_expr:
+            return True
+    return True
+
+
+def _bld_offset(expr: object) -> int | None:
+    if not isinstance(expr, str) or "block_local_data" not in expr:
+        return None
+    m_off = re.search(r"\+\s*(\d+)", expr)
+    return int(m_off.group(1)) if m_off else 0
+
+
+def _find_hc_pack0(fn_list: list[tuple[int, dict]], pos: int, other_op: object, cap: int, claimed: set[int]):
+    for back in range(pos - 1, -1, -1):
+        ib, cb = fn_list[back]
+        if cb.get("result") == other_op:
+            if (ib not in claimed and cb.get("family") == "broadcast_to" and cb.get("variant") == "local"
+                    and cb.get("source") is not None and cb.get("capacity") == cap):
+                return back
+            return None
+        if other_op in _hc_expr_refs(cb):
+            return None
+    return None
+
+
+def _pair_hc_pattern3(fn_list: list[tuple[int, dict]], claimed: set[int]) -> None:
+    # Pattern 3: pack0(broadcast) ... pack1(broadcast) -> mul -> add
+    for pos in range(len(fn_list) - 2):
+        i1, c1 = fn_list[pos]
+        i2, c2 = fn_list[pos + 1]
+        i3, c3 = fn_list[pos + 2]
+        if i1 in claimed or i2 in claimed or i3 in claimed:
+            continue
+        if int(c2["ordinal"]) != int(c1["ordinal"]) + 1 or int(c3["ordinal"]) != int(c2["ordinal"]) + 1:
+            continue
+        cap = c1.get("capacity")
+        if (c1.get("family") != "broadcast_to" or c1.get("variant") != "local" or c1.get("source") is None
+                or not isinstance(cap, int) or cap < 4096 or cap % 32 != 0):
+            continue
+        if (c2.get("family") != "elementwise" or c2.get("variant") != "mul" or c2.get("fusion_lines")
+                or c2.get("local_capacity") != cap):
+            continue
+        if (c3.get("family") != "elementwise" or c3.get("variant") != "add" or c3.get("fusion_lines")
+                or c3.get("local_capacity") != cap or c3.get("epilogue_mm_side") is not None):
+            continue
+        b1_res = c1.get("result")
+        if c2.get("lhs") == b1_res:
+            other_op = c2.get("rhs")
+        elif c2.get("rhs") == b1_res:
+            other_op = c2.get("lhs")
+        else:
+            continue
+        c2_res = c2.get("result")
+        if c2_res not in (c3.get("lhs"), c3.get("rhs")) or c3.get("result") == c2_res:
+            continue
+        if c3.get("result") == c1.get("source"):
+            streams_op = c3.get("lhs") if c3.get("rhs") == c2_res else c3.get("rhs")
+            if streams_op == c2_res or (isinstance(streams_op, str) and "block_local_data" in streams_op):
+                continue
+            o2, o3 = _bld_offset(c2_res), _bld_offset(c3.get("result"))
+            if o2 is None or o3 is None or abs(o2 - o3) < cap:
+                continue
+        if not _hc_is_dead_after(fn_list, pos + 1, b1_res) or not _hc_is_dead_after(fn_list, pos + 2, c2_res):
+            continue
+        p0_pos = _find_hc_pack0(fn_list, pos, other_op, cap, claimed)
+        if p0_pos is None or not _hc_is_dead_after(fn_list, pos + 1, other_op):
+            continue
+        i0, c0 = fn_list[p0_pos]
+        c0["hc_defer_inj_m1"] = True
+        c1["hc_defer_inj_m2"] = True
+        c2["hc_defer_inj_mul"] = True
+        c3["hc_consume_inj_add"] = True
+        claimed.update((i0, i1, i2, i3))
+
+
+def _pair_hc_pattern2(calls: list[dict], fn_list: list[tuple[int, dict]], claimed: set[int]) -> None:
+    # Pattern 2: sigmoid(up) -> mul(norm, gate) -> reduce_sum -> scale
+    for pos in range(len(fn_list) - 3):
+        i0, c0 = fn_list[pos]
+        i1, c1 = fn_list[pos + 1]
+        i2, c2 = fn_list[pos + 2]
+        i3, c3 = fn_list[pos + 3]
+        if i0 in claimed or i1 in claimed or i2 in claimed or i3 in claimed:
+            continue
+        if (int(c1["ordinal"]) != int(c0["ordinal"]) + 1
+                or int(c2["ordinal"]) != int(c1["ordinal"]) + 1
+                or int(c3["ordinal"]) != int(c2["ordinal"]) + 1):
+            continue
+        cap = c0.get("local_capacity")
+        if (c0.get("family") != "elementwise" or c0.get("variant") != "sigmoid" or c0.get("fusion_lines")
+                or not isinstance(cap, int) or cap < 4096 or cap % 32 != 0):
+            continue
+        if (c1.get("family") != "elementwise" or c1.get("variant") != "mul" or c1.get("fusion_lines")
+                or c1.get("local_capacity") != cap):
+            continue
+        if (c2.get("family") != "reduce_sum" or c2.get("variant") != "local" or c2.get("identity")
+                or not isinstance(c2.get("rows"), int) or not isinstance(c2.get("capacity"), int)
+                or c2["capacity"] < 2 or c2["rows"] * c2["capacity"] != cap):
+            continue
+        if (c3.get("family") != "elementwise" or c3.get("variant") != "scale" or c3.get("fusion_lines")
+                or c3.get("local_capacity") != c2["rows"]):
+            continue
+        if (c0.get("result") not in (c1.get("lhs"), c1.get("rhs"))
+                or c1.get("result") != c2.get("source")
+                or c2.get("result") != c3.get("lhs")):
+            continue
+        if (not _hc_is_dead_after(fn_list, pos + 1, c0.get("result"))
+                or not _hc_is_dead_after(fn_list, pos + 2, c1.get("result"))
+                or not _hc_is_dead_after(fn_list, pos + 3, c2.get("result"))):
+            continue
+        c0["hc_defer_mix_sig"] = True
+        c1["hc_defer_mix_mul"] = True
+        c2["hc_defer_mix_red"] = True
+        c3["hc_consume_mix_scale"] = True
+        claimed.update((i0, i1, i2, i3))
+        if pos >= 1:
+            i_up, c_up = fn_list[pos - 1]
+            up_buf = c0.get("lhs")
+            up_rows, up_cols = c_up.get("local_m", 1), c_up.get("local_n_capacity")
+            if (int(c0["ordinal"]) == int(c_up["ordinal"]) + 1
+                    and c_up.get("result") == up_buf
+                    and _hc_is_dead_after(fn_list, pos + 3, up_buf)
+                    and isinstance(up_rows, int) and isinstance(up_cols, int)
+                    and up_rows * up_cols == cap
+                    and _is_w8a8_mm(c_up, up_rows, up_cols, min_bytes=1024 * 1024)):
+                calls[i_up]["w8a8_fp16_out"] = True
+
+
+def _pair_hc_pattern4_and_5(fn_list: list[tuple[int, dict]], pos: int, c0: dict, c1: dict, b_res, cap: int, claimed):
+    if pos < 1:
+        return
+    inorm, c_norm = fn_list[pos - 1]
+    other_op = c1.get("lhs") if c1.get("rhs") == b_res else c1.get("rhs")
+    if not (inorm not in claimed
+            and int(c0["ordinal"]) == int(c_norm["ordinal"]) + 1
+            and c_norm.get("family") == "norm_apply" and c_norm.get("variant") == "local"
+            and not c_norm.get("use_mean") and not c_norm.get("round_before_scale")
+            and c_norm.get("local_capacity") == cap
+            and isinstance(c_norm.get("normalization_size"), int)
+            and c_norm["normalization_size"] >= 32
+            and c_norm["normalization_size"] % 32 == 0
+            and cap % c_norm["normalization_size"] == 0
+            and c_norm.get("result") == other_op
+            and _hc_is_dead_after(fn_list, pos + 1, other_op)):
+        return
+    # Verify c1.result does not overlap c_norm.source (exact same pointer is safe per-row; partial overlap is not).
+    o_src, o_res = _bld_offset(c_norm.get("source")), _bld_offset(c1.get("result"))
+    if not (c1.get("result") == c_norm.get("source") or o_src is None or o_res is None or abs(o_res - o_src) >= cap):
+        return
+    c_norm["act_handoff_out"] = False
+    c_norm["hc_defer_norm_to_tile_mul"] = True
+    claimed.add(inorm)
+    if pos < 2:
+        return
+    istats, c_st = fn_list[pos - 2]
+    norm_cols = c_norm["normalization_size"]
+    norm_rows = cap // norm_cols
+    shared_ok = (
+        int(c_norm["ordinal"]) == int(c_st["ordinal"]) + 1
+        and c_st.get("outer_capacity") == norm_rows
+        and c_st.get("reduction_capacity") == norm_cols
+        and c_st.get("source") == c_norm.get("source")
+        and c_st.get("result") == c_norm.get("stats")
+        and _hc_is_dead_after(fn_list, pos - 1, c_st.get("result"))
+    )
+    if not shared_ok:
+        return
+    if (istats not in claimed and c_st.get("family") == "norm_stats" and c_st.get("variant") == "local"
+            and not c_st.get("use_mean") and not c_st.get("row_stats_from_add")):
+        c_st["hc_defer_norm_stats"] = True
+        claimed.add(istats)
+    elif (pos >= 3 and c_st.get("row_stats_from_add")
+            and fn_list[pos - 3][1].get("hc_consume_inj_add")
+            and int(c_st["ordinal"]) == int(fn_list[pos - 3][1]["ordinal"]) + 1
+            and c_st.get("source") == fn_list[pos - 3][1].get("result")):
+        fn_list[pos - 3][1]["hc_defer_inj_add"] = True
+        c_st["hc_defer_pending_stats"] = True
+
+
+def _pair_hc_pattern1(fn_list: list[tuple[int, dict]], claimed: set[int]) -> None:
+    # Pattern 1: broadcast_to(tile) -> elementwise/mul (+ Patterns 4 & 5)
+    for pos in range(len(fn_list) - 1):
+        i0, c0 = fn_list[pos]
+        i1, c1 = fn_list[pos + 1]
+        if i0 in claimed or i1 in claimed or int(c1["ordinal"]) != int(c0["ordinal"]) + 1:
+            continue
+        cap = c0.get("capacity")
+        if (c0.get("family") != "broadcast_to" or c0.get("variant") != "local" or c0.get("source") is None
+                or not isinstance(cap, int) or cap < 4096 or cap % 32 != 0):
+            continue
+        if (c1.get("family") != "elementwise" or c1.get("variant") != "mul" or c1.get("fusion_lines")
+                or c1.get("local_capacity") != cap):
+            continue
+        b_res = c0.get("result")
+        if b_res not in (c1.get("lhs"), c1.get("rhs")) or not _hc_is_dead_after(fn_list, pos + 1, b_res):
+            continue
+        tile = plan_layout(c0)[0]
+        if tile is None or tile["mode"] != 2 or tile["stride"]:
+            continue  # the fused kernel repeats one tile for every token
+        c0["hc_defer_to_mul"] = True
+        c1["hc_consume_tile_mul"] = True
+        claimed.update((i0, i1))
+        _pair_hc_pattern4_and_5(fn_list, pos, c0, c1, b_res, cap, claimed)
 
 
 def _pair_hc_fusions(descriptor) -> None:
@@ -722,247 +923,11 @@ def _pair_hc_fusions(descriptor) -> None:
       5. pattern 3 + pattern 4
     Only defers dead block_local_data intermediates; kernels verify pointers at runtime."""
     calls = [dict(call) for call in descriptor.get("render_calls", ())]
-
-    def expr_refs(call):
-        refs = []
-        for k in ("source", "lhs", "rhs", "input", "query", "key", "value", "x", "shared", "hidden"):
-            v = call.get(k)
-            if isinstance(v, str) and v:
-                refs.append(v)
-        return refs
-
-    def is_dead_after(fn_list, after_pos, buf_expr):
-        if not isinstance(buf_expr, str) or "block_local_data" not in buf_expr:
-            return False
-        for _, c in fn_list[after_pos + 1:]:
-            if buf_expr in expr_refs(c):
-                return False
-            if c.get("result") == buf_expr or c.get("output") == buf_expr:
-                return True
-        return True
-
-    by_fn: dict[str, list[tuple[int, dict]]] = {}
-    for idx, c in enumerate(calls):
-        fn = _call_owner(c)
-        if fn is not None and c.get("ordinal") is not None:
-            by_fn.setdefault(fn, []).append((idx, c))
-
     claimed: set[int] = set()
-    for fn, fn_list in by_fn.items():
-        fn_list.sort(key=lambda item: int(item[1]["ordinal"]))
-        n = len(fn_list)
-
-        # Pattern 3: pack0(broadcast) ... pack1(broadcast) -> mul -> add
-        for pos in range(n - 2):
-            i1, c1 = fn_list[pos]
-            i2, c2 = fn_list[pos + 1]
-            i3, c3 = fn_list[pos + 2]
-            if i1 in claimed or i2 in claimed or i3 in claimed:
-                continue
-            if (int(c2["ordinal"]) != int(c1["ordinal"]) + 1 or int(c3["ordinal"]) != int(c2["ordinal"]) + 1):
-                continue
-            if (c1.get("family") != "broadcast_to" or c1.get("variant") != "local" or c1.get("source") is None):
-                continue
-            cap = c1.get("capacity")
-            if not isinstance(cap, int) or cap < 4096 or cap % 32 != 0:
-                continue
-            if (c2.get("family") != "elementwise" or c2.get("variant") != "mul" or c2.get("fusion_lines")
-                    or c2.get("local_capacity") != cap):
-                continue
-            if (c3.get("family") != "elementwise" or c3.get("variant") != "add" or c3.get("fusion_lines")
-                    or c3.get("local_capacity") != cap or c3.get("epilogue_mm_side") is not None):
-                continue
-            b1_res = c1.get("result")
-            if c2.get("lhs") == b1_res:
-                other_op = c2.get("rhs")
-            elif c2.get("rhs") == b1_res:
-                other_op = c2.get("lhs")
-            else:
-                continue
-            c2_res = c2.get("result")
-            if c2_res not in (c3.get("lhs"), c3.get("rhs")) or c3.get("result") == c2_res:
-                continue
-            if c3.get("result") == c1.get("source"):
-                # Allow res == blk only when delta (c2_res) is a disjoint block_local_data scratch buffer.
-                streams_op = c3.get("lhs") if c3.get("rhs") == c2_res else c3.get("rhs")
-                if streams_op == c2_res or (isinstance(streams_op, str) and "block_local_data" in streams_op):
-                    continue
-                def _bld_off(expr: object) -> int | None:
-                    if not isinstance(expr, str) or "block_local_data" not in expr:
-                        return None
-                    m_off = re.search(r"\+\s*(\d+)", expr)
-                    return int(m_off.group(1)) if m_off else 0
-                o2, o3 = _bld_off(c2_res), _bld_off(c3.get("result"))
-                if o2 is None or o3 is None or abs(o2 - o3) < cap:
-                    continue
-            if not is_dead_after(fn_list, pos + 1, b1_res) or not is_dead_after(fn_list, pos + 2, c2_res):
-                continue
-            # Find matching pack0 earlier in the same function
-            p0_pos = None
-            for back in range(pos - 1, -1, -1):
-                ib, cb = fn_list[back]
-                if cb.get("result") == other_op:
-                    if (ib not in claimed and cb.get("family") == "broadcast_to" and cb.get("variant") == "local"
-                            and cb.get("source") is not None and cb.get("capacity") == cap):
-                        p0_pos = back
-                    break
-                if other_op in expr_refs(cb):
-                    break
-            if p0_pos is None or not is_dead_after(fn_list, pos + 1, other_op):
-                continue
-            i0, c0 = fn_list[p0_pos]
-            c0["hc_defer_inj_m1"] = True
-            c1["hc_defer_inj_m2"] = True
-            c2["hc_defer_inj_mul"] = True
-            c3["hc_consume_inj_add"] = True
-            claimed.update((i0, i1, i2, i3))
-
-        # Pattern 2: sigmoid(up) -> mul(norm, gate) -> reduce_sum -> scale
-        for pos in range(n - 3):
-            i0, c0 = fn_list[pos]
-            i1, c1 = fn_list[pos + 1]
-            i2, c2 = fn_list[pos + 2]
-            i3, c3 = fn_list[pos + 3]
-            if i0 in claimed or i1 in claimed or i2 in claimed or i3 in claimed:
-                continue
-            if (int(c1["ordinal"]) != int(c0["ordinal"]) + 1
-                    or int(c2["ordinal"]) != int(c1["ordinal"]) + 1
-                    or int(c3["ordinal"]) != int(c2["ordinal"]) + 1):
-                continue
-            cap = c0.get("local_capacity")
-            if (c0.get("family") != "elementwise" or c0.get("variant") != "sigmoid" or c0.get("fusion_lines")
-                    or not isinstance(cap, int) or cap < 4096 or cap % 32 != 0):
-                continue
-            if (c1.get("family") != "elementwise" or c1.get("variant") != "mul" or c1.get("fusion_lines")
-                    or c1.get("local_capacity") != cap):
-                continue
-            if (c2.get("family") != "reduce_sum" or c2.get("variant") != "local" or c2.get("identity")
-                    or not isinstance(c2.get("rows"), int) or not isinstance(c2.get("capacity"), int)
-                    or c2["capacity"] < 2 or c2["rows"] * c2["capacity"] != cap):
-                continue
-            if (c3.get("family") != "elementwise" or c3.get("variant") != "scale" or c3.get("fusion_lines")
-                    or c3.get("local_capacity") != c2["rows"]):
-                continue
-            if (c0.get("result") not in (c1.get("lhs"), c1.get("rhs"))
-                    or c1.get("result") != c2.get("source")
-                    or c2.get("result") != c3.get("lhs")):
-                continue
-            if (not is_dead_after(fn_list, pos + 1, c0.get("result"))
-                    or not is_dead_after(fn_list, pos + 2, c1.get("result"))
-                    or not is_dead_after(fn_list, pos + 3, c2.get("result"))):
-                continue
-            c0["hc_defer_mix_sig"] = True
-            c1["hc_defer_mix_mul"] = True
-            c2["hc_defer_mix_red"] = True
-            c3["hc_consume_mix_scale"] = True
-            claimed.update((i0, i1, i2, i3))
-            # Compact FP16 UDMA output for hc_up -> hc_try_mix_scale (halves 32 MB/layer -> 16 MB/layer
-            # and unlocks 256 KB VTCM vgather exact FP32 sigmoid(fp16) LUT in hc_try_mix_scale).
-            if pos >= 1:
-                i_up, c_up = fn_list[pos - 1]
-                up_buf = c0.get("lhs")
-                up_rows = c_up.get("local_m", 1)
-                up_cols = c_up.get("local_n_capacity")
-                up_k = c_up.get("k")
-                up_quant = c_up.get("weight_encoding")
-                unit_k = 64 if up_quant == "Q8_0" else (512 if up_quant == "Q6_K" else 256)
-                if (int(c0["ordinal"]) == int(c_up["ordinal"]) + 1
-                        and c_up.get("family") == "block_fp8" and c_up.get("variant") == "simt"
-                        and c_up.get("activation_quantization") == "fp16_hmx"
-                        and c_up.get("result") == up_buf
-                        and is_dead_after(fn_list, pos + 3, up_buf)
-                        and up_quant in ("Q8_0", "Q4_K", "Q5_K", "Q6_K")
-                        and isinstance(up_rows, int) and up_rows >= 128 and up_rows % 64 == 0
-                        and isinstance(up_cols, int) and up_cols >= 64 and up_cols % 64 == 0
-                        and isinstance(up_k, int) and up_k >= 64 and up_k % unit_k == 0
-                        and up_rows * up_cols == cap
-                        and up_rows * up_cols * 2 >= 1024 * 1024):
-                    calls[i_up]["w8a8_fp16_out"] = True
-
-        # Pattern 1: broadcast_to(tile) -> elementwise/mul
-        for pos in range(n - 1):
-            i0, c0 = fn_list[pos]
-            i1, c1 = fn_list[pos + 1]
-            if i0 in claimed or i1 in claimed:
-                continue
-            if int(c1["ordinal"]) != int(c0["ordinal"]) + 1:
-                continue
-            cap = c0.get("capacity")
-            if (c0.get("family") != "broadcast_to" or c0.get("variant") != "local" or c0.get("source") is None
-                    or not isinstance(cap, int) or cap < 4096 or cap % 32 != 0):
-                continue
-            if (c1.get("family") != "elementwise" or c1.get("variant") != "mul" or c1.get("fusion_lines")
-                    or c1.get("local_capacity") != cap):
-                continue
-            b_res = c0.get("result")
-            if b_res not in (c1.get("lhs"), c1.get("rhs")) or not is_dead_after(fn_list, pos + 1, b_res):
-                continue
-            tile = plan_layout(c0)[0]
-            if tile is None or tile["mode"] != 2 or tile["stride"]:
-                continue  # the fused kernel repeats one tile for every token
-            c0["hc_defer_to_mul"] = True
-            c1["hc_consume_tile_mul"] = True
-            claimed.update((i0, i1))
-            # Pattern 4: (optional norm_stats) -> norm_apply -> broadcast_to(tile) -> mul
-            if pos >= 1:
-                inorm, c_norm = fn_list[pos - 1]
-                other_op = c1.get("lhs") if c1.get("rhs") == b_res else c1.get("rhs")
-                if (inorm not in claimed
-                        and int(c0["ordinal"]) == int(c_norm["ordinal"]) + 1
-                        and c_norm.get("family") == "norm_apply" and c_norm.get("variant") == "local"
-                        and not c_norm.get("use_mean") and not c_norm.get("round_before_scale")
-                        and c_norm.get("local_capacity") == cap
-                        and isinstance(c_norm.get("normalization_size"), int)
-                        and c_norm["normalization_size"] >= 32
-                        and c_norm["normalization_size"] % 32 == 0
-                        and cap % c_norm["normalization_size"] == 0
-                        and c_norm.get("result") == other_op
-                        and is_dead_after(fn_list, pos + 1, other_op)):
-                    # Verify c1.result does not overlap c_norm.source (same exact pointer is safe per-row, partial overlap is not).
-                    def _bld_off4(expr: object) -> int | None:
-                        if not isinstance(expr, str) or "block_local_data" not in expr:
-                            return None
-                        m_off = re.search(r"\+\s*(\d+)", expr)
-                        return int(m_off.group(1)) if m_off else 0
-                    o_src, o_res = _bld_off4(c_norm.get("source")), _bld_off4(c1.get("result"))
-                    safe_out = (c1.get("result") == c_norm.get("source")
-                                or o_src is None or o_res is None or abs(o_res - o_src) >= cap)
-                    if safe_out:
-                        c_norm["act_handoff_out"] = False
-                        c_norm["hc_defer_norm_to_tile_mul"] = True
-                        claimed.add(inorm)
-                        if pos >= 2:
-                            istats, c_st = fn_list[pos - 2]
-                            norm_cols = c_norm["normalization_size"]
-                            norm_rows = cap // norm_cols
-                            if (istats not in claimed
-                                    and int(c_norm["ordinal"]) == int(c_st["ordinal"]) + 1
-                                    and c_st.get("family") == "norm_stats" and c_st.get("variant") == "local"
-                                    and not c_st.get("use_mean")
-                                    and not c_st.get("row_stats_from_add")
-                                    and c_st.get("outer_capacity") == norm_rows
-                                    and c_st.get("reduction_capacity") == norm_cols
-                                    and c_st.get("source") == c_norm.get("source")
-                                    and c_st.get("result") == c_norm.get("stats")
-                                    and is_dead_after(fn_list, pos - 1, c_st.get("result"))):
-                                c_st["hc_defer_norm_stats"] = True
-                                claimed.add(istats)
-                            # Fusion 5: the injection add before such a norm may run inside the mul as well. The add's
-                            # operands are dead after it in the memory plan, so the norm_stats between must not write:
-                            # it defers its sums whenever the add is pending.
-                            elif (pos >= 3 and c_st.get("row_stats_from_add")
-                                    and fn_list[pos - 3][1].get("hc_consume_inj_add")
-                                    and int(c_norm["ordinal"]) == int(c_st["ordinal"]) + 1
-                                    and int(c_st["ordinal"]) == int(fn_list[pos - 3][1]["ordinal"]) + 1
-                                    and c_st.get("outer_capacity") == norm_rows
-                                    and c_st.get("reduction_capacity") == norm_cols
-                                    and c_st.get("source") == c_norm.get("source")
-                                    and c_st.get("source") == fn_list[pos - 3][1].get("result")
-                                    and c_st.get("result") == c_norm.get("stats")
-                                    and is_dead_after(fn_list, pos - 1, c_st.get("result"))):
-                                fn_list[pos - 3][1]["hc_defer_inj_add"] = True
-                                c_st["hc_defer_pending_stats"] = True
-
+    for fn_list in _group_calls_by_owner(calls).values():
+        _pair_hc_pattern3(fn_list, claimed)
+        _pair_hc_pattern2(calls, fn_list, claimed)
+        _pair_hc_pattern1(fn_list, claimed)
     descriptor["render_calls"] = calls
 
 
@@ -1023,7 +988,9 @@ def _hc_mix(calls, start):
     def product(position, rows, columns, source):
         call = calls[position] if position < len(calls) else {}
         return (shape(position, "block_fp8", "simt", weight_encoding="Q8_0", local_n_capacity=rows, k=columns)
-                and call.get("local_m", 1) == tokens and call.get("activation_quantization") == "int16_block32" and source in str(call.get("value")))
+                and call.get("local_m", 1) == tokens
+                and call.get("activation_quantization") == "int16_block32"
+                and source in str(call.get("value")))
 
     sliced = int(tokens > 1)  # the padding of several rows is cut out of the middle
     inject_calls = 6 + sliced
@@ -1044,7 +1011,8 @@ def _hc_mix(calls, start):
             and shape(down + 1, "elementwise", "scale", scale=0.25) and shape(down + 2, "elementwise", "silu")
             and product(down + 3, 8192, 256, str(calls[down + 2].get("result")))
             and shape(down + 4, "elementwise", "sigmoid") and shape(down + 5, "elementwise", "mul")
-            and shape(down + 6, "reduce_sum", "local", rows=2048 * tokens) and shape(down + 7, "elementwise", "scale", scale=0.25)):
+            and shape(down + 6, "reduce_sum", "local", rows=2048 * tokens)
+            and shape(down + 7, "elementwise", "scale", scale=0.25)):
         return None
     end = down + 8
     if inject is None:
@@ -1109,7 +1077,8 @@ def _fuse_hc_decode(descriptor) -> None:
                 spread, scaled, added = body[start - 3:start]
                 operands = {added.get("lhs"), added.get("rhs")}
                 if (previous["gates"] in (scaled.get("lhs"), scaled.get("rhs"))
-                        and spread.get("family") == "broadcast_to" and spread.get("result") in (scaled.get("lhs"), scaled.get("rhs"))
+                        and spread.get("family") == "broadcast_to"
+                        and spread.get("result") in (scaled.get("lhs"), scaled.get("rhs"))
                         and scaled.get("variant") == "mul" and added.get("variant") == "add"
                         and scaled.get("result") in operands and added.get("result") == norm["source"]
                         and added.get("local_capacity") == 8192 * tokens and previous["tokens"] == tokens):
@@ -1170,7 +1139,7 @@ def _pair_matmul_residual(descriptor) -> None:
 
     by_position = {(_call_owner(call), call.get("ordinal")): index for index, call in enumerate(calls)}
     paired_symbols = {}  # mm_symbol -> (add_symbol, arm_symbol)
-    for index, mm in enumerate(calls):
+    for mm in calls:
         if (mm.get("family") != "block_fp8" or mm.get("variant") != "simt"
                 or mm.get("activation_quantization") != "fp16_hmx"
                 or mm.get("weight_encoding") not in ("Q4_K", "Q5_K", "Q6_K", "Q8_0")
@@ -1201,38 +1170,7 @@ def _pair_matmul_residual(descriptor) -> None:
         calls[after] = add
         paired_symbols[str(mm["symbol"])] = (str(add["symbol"]), f"{add['symbol']}__arm_epilogue")
     descriptor["render_calls"] = calls
-    if not paired_symbols:
-        return
-
-    def wire_events(events):
-        events = [dict(ev) for ev in events]
-        for i, ev in enumerate(events):
-            sym = str(ev.get("symbol", ""))
-            if sym not in paired_symbols:
-                continue
-            add_sym, arm_sym = paired_symbols[sym]
-            for j in range(i + 1, len(events)):
-                if events[j].get("kind") == "barrier":
-                    continue
-                if str(events[j].get("symbol", "")) == add_sym:
-                    ev["arm_epilogue_symbol"] = arm_sym
-                    ev["arm_epilogue_arguments"] = events[j].get("arguments", "")
-                    events[i] = ev
-                break
-        return events
-
-    if "entry_events" in descriptor:
-        descriptor["entry_events"] = wire_events(descriptor["entry_events"])
-    if "device_functions" in descriptor:
-        dev_fns = []
-        for fn in descriptor["device_functions"]:
-            fn = dict(fn)
-            sched = dict(fn.get("schedule", {}))
-            if "consumer_events" in sched:
-                sched["consumer_events"] = wire_events(sched["consumer_events"])
-            fn["schedule"] = sched
-            dev_fns.append(fn)
-        descriptor["device_functions"] = dev_fns
+    _wire_paired_epilogues(descriptor, paired_symbols)
 
 
 # Order matters: a later pass reads the flags of the earlier ones.
@@ -1282,7 +1220,9 @@ def apply_hexagon_fusions(descriptor: dict) -> None:
     descriptor["hexagon_moe_rows"] = sorted({
         tuple(call[key] for key in ("tokens", "hidden", "intermediate", "top_k", "experts"))
         for call in descriptor.get("render_calls", ())
-        if call.get("family") == "routed_experts" and call.get("variant") == "hvx" and call.get("tokens", 1) > STEP_ROWS})
+        if (call.get("family") == "routed_experts" and call.get("variant") == "hvx"
+            and call.get("tokens", 1) > STEP_ROWS)
+    })
 
 
 def hexagon_launch_flags(descriptor) -> list[str]:

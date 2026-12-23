@@ -164,7 +164,7 @@ from flagmega.codegen.triton.renderers.moe import (
     sparse_experts_gate_up_call,
     sparse_experts_routes_call,
 )
-from flagmega.codegen.triton.renderers.moe.routed_experts_renderer import routed_experts_call
+from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_experts_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
     _add_norm_stats_call,

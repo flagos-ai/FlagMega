@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -50,6 +51,36 @@ def _canonical_files_digest(files: Mapping[str, Mapping[str, Any]]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _verify_manifest_files(
+    root: Path,
+    files: Mapping[str, Any],
+    *,
+    verify_payloads: bool,
+    trust_verified: bool,
+) -> None:
+    for rel_path, spec in files.items():
+        if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
+            raise ArtifactError(f"Invalid relative file path {rel_path!r} in Hexagon serve manifest.")
+        if not isinstance(spec, Mapping) or "nbytes" not in spec or "sha256" not in spec:
+            raise ArtifactError(f"Invalid file integrity record for {rel_path!r} in Hexagon serve manifest.")
+        target = root / rel_path
+        if not target.is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing required file {rel_path!r}.")
+        expected_size = int(spec["nbytes"])
+        actual_size = target.stat().st_size
+        if actual_size != expected_size:
+            raise ArtifactError(
+                f"File size mismatch for {rel_path!r}: expected {expected_size} bytes, got {actual_size}."
+            )
+        if verify_payloads and not trust_verified:
+            expected_sha = str(spec["sha256"]).strip().lower()
+            actual_sha = hash_file(target).lower()
+            if actual_sha != expected_sha:
+                raise ArtifactError(
+                    f"SHA-256 digest mismatch for {rel_path!r}: expected {expected_sha}, got {actual_sha}."
+                )
+
+
 def verify_hexagon_ggml_artifact(
     artifact_dir: str | Path,
     *,
@@ -79,28 +110,7 @@ def verify_hexagon_ggml_artifact(
     files = manifest.get("files")
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Hexagon serve artifact manifest must declare a non-empty 'files' map.")
-
-    for rel_path, spec in files.items():
-        if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
-            raise ArtifactError(f"Invalid relative file path {rel_path!r} in Hexagon serve manifest.")
-        if not isinstance(spec, Mapping) or "nbytes" not in spec or "sha256" not in spec:
-            raise ArtifactError(f"Invalid file integrity record for {rel_path!r} in Hexagon serve manifest.")
-        target = root / rel_path
-        if not target.is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing required file {rel_path!r}.")
-        expected_size = int(spec["nbytes"])
-        actual_size = target.stat().st_size
-        if actual_size != expected_size:
-            raise ArtifactError(
-                f"File size mismatch for {rel_path!r}: expected {expected_size} bytes, got {actual_size}."
-            )
-        if verify_payloads and not trust_verified:
-            expected_sha = str(spec["sha256"]).strip().lower()
-            actual_sha = hash_file(target).lower()
-            if actual_sha != expected_sha:
-                raise ArtifactError(
-                    f"SHA-256 digest mismatch for {rel_path!r}: expected {expected_sha}, got {actual_sha}."
-                )
+    _verify_manifest_files(root, files, verify_payloads=verify_payloads, trust_verified=trust_verified)
 
     for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
         if not (root / rel_required).is_file():
@@ -126,6 +136,28 @@ def _copy_or_link(src: Path, dst: Path, *, hardlink: bool) -> None:
         except OSError:
             pass
     shutil.copy2(src, dst)
+
+
+def _collect_exported_files(
+    dst: Path,
+    resolved_gguf: Path | None,
+    gguf_meta: Mapping[str, Any],
+    gguf_sha256: str | None,
+) -> dict[str, dict[str, Any]]:
+    files: dict[str, dict[str, Any]] = {}
+    for item in sorted(p for p in dst.rglob("*") if p.is_file()):
+        rel = item.relative_to(dst).as_posix()
+        if rel in _IGNORED_EXPORT_FILES:
+            continue
+        size = item.stat().st_size
+        if resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_sha256:
+            digest = gguf_sha256.strip().lower()
+        elif resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_meta.get("sha256"):
+            digest = str(gguf_meta["sha256"]).strip().lower()
+        else:
+            digest = hash_file(item).lower()
+        files[rel] = {"nbytes": size, "sha256": digest}
+    return files
 
 
 def export_hexagon_ggml_artifact(
@@ -193,19 +225,7 @@ def export_hexagon_ggml_artifact(
         standalone_rel["gguf"] = standalone_gguf
         write_json_atomic(assets_dir / "release.json", standalone_rel)
 
-    files: dict[str, dict[str, Any]] = {}
-    for item in sorted(p for p in dst.rglob("*") if p.is_file()):
-        rel = item.relative_to(dst).as_posix()
-        if rel in _IGNORED_EXPORT_FILES:
-            continue
-        size = item.stat().st_size
-        if resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_sha256:
-            digest = gguf_sha256.strip().lower()
-        elif resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_meta.get("sha256"):
-            digest = str(gguf_meta["sha256"]).strip().lower()
-        else:
-            digest = hash_file(item).lower()
-        files[rel] = {"nbytes": size, "sha256": digest}
+    files = _collect_exported_files(dst, resolved_gguf, gguf_meta, gguf_sha256)
 
     if resolved_gguf is not None and gguf_meta.get("path") in files:
         gguf_meta["sha256"] = files[gguf_meta["path"]]["sha256"]
@@ -561,15 +581,11 @@ class HexagonGgmlServerSession:
                 except Exception:
                     pass
             if proc.stderr is not None:
-                try:
+                with contextlib.suppress(OSError):
                     proc.stderr.close()
-                except OSError:
-                    pass
         if self._parts_file is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._parts_file.unlink(missing_ok=True)
-            except OSError:
-                pass
             self._parts_file = None
 
     def _stream_sse_post(

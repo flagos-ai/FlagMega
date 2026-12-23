@@ -22,6 +22,7 @@ sessions and replays that prefix.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -29,6 +30,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from .sampling import SamplingConfig, sample_logits
 
@@ -178,6 +180,130 @@ def _local_type(value_type):
 class HexagonPart:
     """One artifact in one cDSP session: its states, results and pools in dmabuf."""
 
+    def _build_host_tensors(self, module, signature, pools, artifact):
+        import torch
+
+        from flagmega.abi.states.paged_attention import create_paged_attention_state
+        from flagmega.ir import RefType
+        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
+
+        entry = module.function_map[module.entry]
+        parameter_types = [_local_type(module.node_map[p].type) for p in entry.parameters]
+        host, position, capacity, ref_names, paged_ref_names = {}, 0, None, [], set()
+        for value_type in parameter_types:
+            is_state = isinstance(value_type, RefType)
+            if is_state:
+                paged = None
+                if value_type.name == "paged_attention_kv_cache":
+                    config = paged_attention_state_config_from_type(value_type)
+                    paged, capacity = create_paged_attention_state(config), config.max_sequence_length
+                tensors = _state_tensors(value_type, paged)
+            else:
+                dtype = getattr(torch, value_type.dtype.value)
+                tensors = [torch.zeros(tuple(d.fixed_value for d in value_type.shape), dtype=dtype)]
+            for tensor in tensors:
+                host[signature[position]] = tensor
+                if is_state:
+                    ref_names.append(signature[position])
+                    if value_type.name == "paged_attention_kv_cache":
+                        paged_ref_names.add(signature[position])
+                position += 1
+        outputs = [
+            t for t in (_local_type(module.node_map[v].type) for v in entry.outputs) if not isinstance(t, RefType)
+        ]
+        results = [name for name in signature[position:] if name not in pools]
+        if len(results) != len(outputs):
+            raise ValueError(f"{artifact}: signature {signature} does not match {len(outputs)} entry outputs.")
+        for name, value_type in zip(results, outputs, strict=True):
+            host[name] = torch.zeros(
+                tuple(d.fixed_value for d in value_type.shape),
+                dtype=getattr(torch, value_type.dtype.value),
+            )
+        return host, capacity, results, set(ref_names), paged_ref_names
+
+    def _resolve_shared_rdata(self, artifact, manifest, module, pools, shared_states):
+        if shared_states is None or "rdata" not in pools or "rdata" not in shared_states._signature:
+            return None
+        owner = shared_states.views["rdata"]
+        nbytes = int(pools["rdata"]["nbytes"])
+        digest = (manifest["rdata"].get("sha256"), manifest["rdata"].get("nbytes"))
+        owner_rdata = shared_states.manifest.get("rdata", {})
+        owner_digest = (owner_rdata.get("sha256"), owner_rdata.get("nbytes"))
+        if digest[0] is not None and digest == owner_digest:
+            shared_states._prefix_rdata.add(digest)
+        elif digest[0] is None or digest not in shared_states._prefix_rdata:
+            from flagmega.artifacts import read_rdata_index
+            index = read_rdata_index(artifact / "assets")
+            if index.get("digest_kind") == SOURCE_LAYOUT:
+                import torch
+                fused = torch.zeros(int(index["segment_nbytes"]), dtype=torch.uint8)
+                read_rdata(artifact, manifest, fused, module)
+                mine = fused.numpy().tobytes()
+            else:
+                with open(artifact / manifest["rdata"]["image"], "rb") as image:
+                    mine = image.read()
+            if len(mine) > owner.numel() or mine != owner[:len(mine)].numpy().tobytes():
+                raise ValueError(f"{artifact}: its rdata is not a prefix of the shared part's.")
+            shared_states._prefix_rdata.add(digest)
+        if nbytes > owner.numel():
+            raise ValueError(f"{artifact}: its rdata pool exceeds the shared part's.")
+        return shared_states.buffer("rdata"), owner
+
+    def _configure_host_access(self, signature, pools, state_names, shared_states, shared_pools):
+        for (buffer, _), name in zip(self.arguments, signature, strict=True):
+            pool = pools.get(name)
+            if buffer is None:
+                continue
+            shared = (
+                (shared_states is not None and (name in state_names or name == "rdata"))
+                or (shared_pools is not None and pool is not None and pool["storage"] in shared_pools)
+                or (self._overflow_slot is not None and name == "rdata")
+            )
+            host_io_names = (self.first_name, "last_row", "ple_rows")
+            if name not in host_io_names and name not in self.results and not shared:
+                self.session.set_host_access(buffer, False)
+            elif not shared and os.name == "nt" and os.environ.get("FLAGMEGA_HEXAGON_DIR_SYNC", "1") == "1":
+                if name in host_io_names and name not in self.results:
+                    self.session.set_host_access(buffer, 2)  # host->DSP input-only
+                elif name in self.results and name != self.first_name:
+                    self.session.set_host_access(buffer, 3)  # DSP->host output-only
+
+    def _allocate_buffers(self, signature, pools, host, artifact, manifest, module, state_names, paged_ref_names,
+                          unused_paged, shared_states, shared_rdata, rdata_buffer, shared_pools, rdata_preloaded):
+        allocated = {}
+        for name in sorted(signature, key=lambda item: item != "rdata"):
+            pool = pools.get(name)
+            if unused_paged and name in paged_ref_names:
+                buffer, view = None, host[name]
+            elif shared_states is not None and name in state_names:
+                buffer, view = shared_states.buffer(name), shared_states.views[name]
+            elif shared_rdata is not None and name == "rdata":
+                buffer, view = shared_rdata
+            elif pool is None:
+                value = host[name]
+                buffer = self.session.allocate(value.numel() * value.element_size())
+                view = buffer.tensor(value.dtype, tuple(value.shape))
+                view.copy_(value)
+            else:
+                if rdata_buffer is not None and pool["storage"] == "rdata":
+                    buffer = rdata_buffer
+                elif shared_pools is not None and pool["storage"] in shared_pools:
+                    buffer = shared_pools[pool["storage"]]
+                else:
+                    buffer = self.session.allocate(int(pool["nbytes"]))
+                view = buffer.tensor()
+                if pool["storage"] == "rdata":
+                    if not rdata_preloaded:
+                        read_rdata(artifact, manifest, view, module)
+                elif shared_pools is None or pool["storage"] not in shared_pools:
+                    view.zero_()
+            self.views[name] = view
+            allocated[name] = buffer
+        self.arguments = [
+            (allocated[name], self._rdata_offset if name == "rdata" else 0)
+            for name in signature
+        ]
+
     def __init__(self, index, artifact, library, shared_states=None, program=0, session=None, rdata_buffer=None,
                  shared_pools=None, rdata_preloaded=False, rdata_offset=0, overflow_slot=None, overflow_id=None,
                  overflow_host=None, overflow_nbytes=0, shared_dummy_paged=None):
@@ -191,11 +317,7 @@ class HexagonPart:
         allocated for this part's rdata pool (a caller mapping every part's
         rdata before any state, so large states cannot split the address
         regions the rdata mappings need)."""
-        import torch
         from flagmega.artifacts import load_artifact
-        from flagmega.ir import RefType
-        from flagmega.abi.states.paged_attention import create_paged_attention_state
-        from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
         from flagmega.runtime.device.hexagon import HexagonSession
 
         artifact = Path(artifact)
@@ -206,65 +328,28 @@ class HexagonPart:
         binding = manifest["codegen"]["runtime_binding"]
         signature = list(binding["signature"])
         pools = {pool["name"]: pool for pool in binding["pools"]}
-        entry = module.function_map[module.entry]
-        # One participant: a distributed value is its whole tensor.
-        parameter_types = [_local_type(module.node_map[p].type) for p in entry.parameters]
-        host, position, self.capacity, ref_names, paged_ref_names = {}, 0, None, [], set()
-        for value_type in parameter_types:
-            is_state = isinstance(value_type, RefType)
-            if is_state:
-                paged = None
-                if value_type.name == "paged_attention_kv_cache":
-                    config = paged_attention_state_config_from_type(value_type)
-                    paged, self.capacity = create_paged_attention_state(config), config.max_sequence_length
-                tensors = _state_tensors(value_type, paged)
-            else:
-                dtype = getattr(torch, value_type.dtype.value)
-                tensors = [torch.zeros(tuple(d.fixed_value for d in value_type.shape), dtype=dtype)]
-            for tensor in tensors:
-                host[signature[position]] = tensor
-                if is_state:
-                    ref_names.append(signature[position])
-                    if value_type.name == "paged_attention_kv_cache":
-                        paged_ref_names.add(signature[position])
-                position += 1
-        # States are updated in place; the remaining outputs are the results.
-        outputs = [t for t in (_local_type(module.node_map[v].type) for v in entry.outputs)
-                   if not isinstance(t, RefType)]
-        self.results = [name for name in signature[position:] if name not in pools]
-        if len(self.results) != len(outputs):
-            raise ValueError(f"{artifact}: signature {signature} does not match {len(outputs)} entry outputs.")
-        for name, value_type in zip(self.results, outputs):
-            host[name] = torch.zeros(tuple(d.fixed_value for d in value_type.shape),
-                                     dtype=getattr(torch, value_type.dtype.value))
+        host, self.capacity, self.results, state_names, paged_ref_names = self._build_host_tensors(
+            module, signature, pools, artifact
+        )
         self.first_name = signature[0]
         self.metadata, self.manifest, self.artifact = module.metadata, manifest, artifact
-        state_names = set(ref_names)
-        if "last_row" in host:  # a last_logits prefill suffix: the head reads this row of the chunk
+        if "last_row" in host:
             host["last_row"].fill_(int(module.metadata.get("tokens_per_call", 1)) - 1)
-        # Parts with zero full_attention layers never touch paged_attention_kv_cache (all
-        # paged_state_* args are (void) unused); bind them to fd=-1 (nullptr, 0 bytes dmabuf)
-        # so 4 GDN-only parts on 35B@16K save 130 MiB of MCDM dmabuf.
         layer_types = tuple(module.metadata.get("layer_types") or ())
-        unused_paged = (
-            bool(layer_types)
-            and "full_attention" not in layer_types
-            and bool(paged_ref_names)
-        )
+        unused_paged = bool(layer_types) and "full_attention" not in layer_types and bool(paged_ref_names)
         active_state_names = state_names - paged_ref_names if unused_paged else state_names
         if shared_states is not None:
             if set(shared_states._initial) != active_state_names:
                 raise ValueError(f"{artifact}: its state arguments differ from the part it shares them with.")
             for name in active_state_names:
-                if tuple(shared_states.views[name].shape) != tuple(host[name].shape) \
-                        or shared_states.views[name].dtype != host[name].dtype:
+                if (tuple(shared_states.views[name].shape) != tuple(host[name].shape)
+                        or shared_states.views[name].dtype != host[name].dtype):
                     raise ValueError(f"{artifact}: state {name!r} differs from the shared part's.")
-        # A shared state or unused dummy paged state needs no reset buffer.
         self._initial = {} if shared_states is not None else {
             name: host[name].clone() for name in active_state_names
         }
         self.program = program
-        self._prefix_rdata = set()  # rdata digests verified as a prefix of this part's
+        self._prefix_rdata = set()
         self._aliased_input = False
         self._overflow_slot = shared_states._overflow_slot if shared_states is not None else overflow_slot
         self._overflow_id = shared_states._overflow_id if shared_states is not None else overflow_id
@@ -276,88 +361,14 @@ class HexagonPart:
             raise ValueError("A part takes either shared_states or a session, not both.")
         self.session = (session if session is not None else
                         HexagonSession(library, session=index) if shared_states is None else shared_states.session)
-        shared_rdata = None
-        if shared_states is not None and "rdata" in pools and "rdata" in shared_states._signature:
-            owner = shared_states.views["rdata"]
-            nbytes = int(pools["rdata"]["nbytes"])
-            # Prefill sets of one layer split carry the same rdata image: compare it once.
-            digest = (manifest["rdata"].get("sha256"), manifest["rdata"].get("nbytes"))
-            owner_rdata = shared_states.manifest.get("rdata", {})
-            owner_digest = (owner_rdata.get("sha256"), owner_rdata.get("nbytes"))
-            if digest[0] is not None and digest == owner_digest:
-                shared_states._prefix_rdata.add(digest)
-            elif digest[0] is None or digest not in shared_states._prefix_rdata:
-                from flagmega.artifacts import read_rdata_index
-                index = read_rdata_index(artifact / "assets")
-                if index.get("digest_kind") == SOURCE_LAYOUT:
-                    import torch
-                    fused = torch.zeros(int(index["segment_nbytes"]), dtype=torch.uint8)
-                    read_rdata(artifact, manifest, fused, module)
-                    mine = fused.numpy().tobytes()
-                else:
-                    with open(artifact / manifest["rdata"]["image"], "rb") as image:
-                        mine = image.read()
-                if len(mine) > owner.numel() or mine != owner[:len(mine)].numpy().tobytes():
-                    raise ValueError(f"{artifact}: its rdata is not a prefix of the shared part's.")
-                shared_states._prefix_rdata.add(digest)
-            if nbytes > owner.numel():
-                raise ValueError(f"{artifact}: its rdata pool exceeds the shared part's.")
-            shared_rdata = shared_states.buffer("rdata"), owner
+        shared_rdata = self._resolve_shared_rdata(artifact, manifest, module, pools, shared_states)
         self.views, self.arguments, self._signature = {}, [], signature
-        allocated = {}
         try:
-            # The rdata pool first: one session maps at most ~1.9 GB contiguously,
-            # and earlier small mappings fragment that address space.
-            for name in sorted(signature, key=lambda name: name != "rdata"):
-                pool = pools.get(name)
-                if unused_paged and name in paged_ref_names:
-                    buffer, view = None, host[name]
-                elif shared_states is not None and name in state_names:
-                    buffer = shared_states.buffer(name)
-                    view = shared_states.views[name]
-                elif shared_rdata is not None and name == "rdata":
-                    buffer, view = shared_rdata
-                elif pool is None:
-                    value = host[name]
-                    buffer = self.session.allocate(value.numel() * value.element_size())
-                    view = buffer.tensor(value.dtype, tuple(value.shape))
-                    view.copy_(value)
-                else:
-                    if rdata_buffer is not None and pool["storage"] == "rdata":
-                        buffer = rdata_buffer
-                    elif shared_pools is not None and pool["storage"] in shared_pools:
-                        buffer = shared_pools[pool["storage"]]
-                    else:
-                        buffer = self.session.allocate(int(pool["nbytes"]))
-                    view = buffer.tensor()
-                    if pool["storage"] == "rdata":
-                        if not rdata_preloaded:
-                            read_rdata(artifact, manifest, view, module)
-                    elif shared_pools is None or pool["storage"] not in shared_pools:
-                        view.zero_()
-                self.views[name] = view
-                allocated[name] = buffer
-            self.arguments = [
-                (allocated[name], self._rdata_offset if name == "rdata" else 0)
-                for name in signature
-            ]
-            # Only the input and the results cross to the host per token; the
-            # weights, pools and states stay device-only between launches.
-            for (buffer, _), name in zip(self.arguments, signature):
-                pool = pools.get(name)
-                if buffer is None:
-                    continue
-                shared = (shared_states is not None and (name in state_names or name == "rdata")) or (
-                    shared_pools is not None and pool is not None and pool["storage"] in shared_pools) or (
-                    self._overflow_slot is not None and name == "rdata")
-                # last_row and ple_rows stay host-visible: per-call host inputs.
-                if name != self.first_name and name not in self.results and name not in ("last_row", "ple_rows") and not shared:
-                    self.session.set_host_access(buffer, False)
-                elif not shared and os.name == "nt" and os.environ.get("FLAGMEGA_HEXAGON_DIR_SYNC", "1") == "1":
-                    if name in (self.first_name, "last_row", "ple_rows") and name not in self.results:
-                        self.session.set_host_access(buffer, 2)  # host->DSP input-only
-                    elif name in self.results and name != self.first_name:
-                        self.session.set_host_access(buffer, 3)  # DSP->host output-only
+            self._allocate_buffers(
+                signature, pools, host, artifact, manifest, module, state_names, paged_ref_names,
+                unused_paged, shared_states, shared_rdata, rdata_buffer, shared_pools, rdata_preloaded,
+            )
+            self._configure_host_access(signature, pools, state_names, shared_states, shared_pools)
         except BaseException:
             if self._owns_session:
                 self.session.close()
@@ -424,7 +435,7 @@ class HexagonPart:
             fut = slot.pop("inflight", None)
             if fut is not None:
                 fut.result()
-        buffers = {name: buffer for (buffer, _), name in zip(self.arguments, self._signature)}
+        buffers = {name: buffer for (buffer, _), name in zip(self.arguments, self._signature, strict=True)}
         for name, value in self._initial.items():
             self.session.set_host_access(buffers[name], True)
             self.views[name].copy_(value)
@@ -725,7 +736,322 @@ def _artifact_target(artifact) -> str:
 class HexagonPipelineBackend:
     """The serving backend interface (append/sample/rewind/reset/info/close) on cDSP sessions."""
 
-    def __init__(self, parts, *, prefill=(), session_groups=None, sampling=SamplingConfig(), ple_checkpoint=None,
+    def _init_per_part_sessions(self, parsed_parts, sets):
+        for index, (artifact, library) in enumerate(parsed_parts):
+            if sets:
+                library = Path(sets[0][index]) / "libflagmega_programs.so"
+                if not library.is_file():
+                    raise ValueError(
+                        f"{library} is missing: build it with build_hexagon_program_library "
+                        "from the decode and prefill sources."
+                    )
+            if library is None:
+                manifest = json.loads((artifact / "artifact.json").read_text())
+                library = artifact / manifest["codegen"]["library"]
+            self.parts.append(HexagonPart(index, artifact, library))
+        self.prefill_sets = {}
+        for number, artifacts in enumerate(sets):
+            chain = [
+                HexagonPart(index, artifact, None, shared_states=self.parts[index], program=1 + number)
+                for index, artifact in enumerate(artifacts)
+            ]
+            chunks = {int(p.metadata.get("tokens_per_call", 1)) for p in chain}
+            self.prefill_sets.setdefault(chunks.pop() if len(chunks) == 1 else 0, []).append(chain)
+
+    @staticmethod
+    def _normalize_session_groups(session_groups, num_parts):
+        normalized_groups, covered = [], []
+        for g in session_groups:
+            if (isinstance(g, tuple) and len(g) == 2
+                    and isinstance(g[0], (str, Path)) and not isinstance(g[1], (str, Path))):
+                g_lib, g_indices = Path(g[0]), [int(i) for i in g[1]]
+            else:
+                g_lib, g_indices = None, [int(i) for i in g]
+            if not g_indices:
+                raise ValueError("Each session group must contain at least one part index.")
+            normalized_groups.append((g_lib, g_indices))
+            covered.extend(g_indices)
+        if sorted(covered) != list(range(num_parts)):
+            raise ValueError(
+                f"session_groups must partition part indices 0..{num_parts - 1}, got {covered}."
+            )
+        return normalized_groups
+
+    @staticmethod
+    def _resolve_group_library(g_lib, g_indices, parsed_parts, sets):
+        if g_lib is None:
+            first_art, first_lib = parsed_parts[g_indices[0]]
+            if first_lib is not None:
+                g_lib = first_lib
+            elif sets:
+                g_lib = Path(sets[0][g_indices[0]]) / "libflagmega_programs.so"
+            else:
+                manifest = json.loads((first_art / "artifact.json").read_text())
+                g_lib = first_art / manifest["codegen"]["library"]
+        if not Path(g_lib).is_file():
+            raise ValueError(f"Shared session library {g_lib} is missing.")
+        return Path(g_lib)
+
+    @staticmethod
+    def _detect_host_suffix_parts(g_indices, parsed_parts, host_suffix):
+        use_host_suffix = (
+            bool(host_suffix)
+            if host_suffix is not None
+            else os.environ.get("FLAGMEGA_HEXAGON_HOST_SUFFIX", "0") == "1"
+        )
+        if not use_host_suffix:
+            return set()
+        found = set()
+        for idx in g_indices:
+            m_hs = json.loads((parsed_parts[idx][0] / "artifact.json").read_text())["metadata"]
+            if (m_hs.get("model_type") == "qwen4_moe" and m_hs.get("model_part") == "suffix"
+                    and int(m_hs.get("num_hidden_layers", -1)) == 0):
+                found.add(idx)
+        return found
+
+    @staticmethod
+    def _allocate_group_overflow(sess, group_ov, parsed_parts, rdata_bufs):
+        ov_slot, ov_hosts, ov_nbytes = None, {}, {}
+        if not group_ov:
+            return ov_slot, ov_hosts, ov_nbytes
+        import numpy as np
+        max_ov = 0
+        for idx in group_ov:
+            artifact = parsed_parts[idx][0]
+            manifest = json.loads((artifact / "artifact.json").read_text())
+            pools = {p["name"]: p for p in manifest["codegen"]["runtime_binding"]["pools"]}
+            if "rdata" in pools:
+                nb = int(pools["rdata"]["nbytes"])
+                ov_nbytes[idx] = nb
+                max_ov = max(max_ov, nb)
+                ov_hosts[idx] = np.fromfile(artifact / manifest["rdata"]["image"], dtype=np.uint8)
+                if ov_hosts[idx].nbytes < nb:
+                    padded = np.zeros(nb, dtype=np.uint8)
+                    padded[:ov_hosts[idx].nbytes] = ov_hosts[idx]
+                    ov_hosts[idx] = padded
+        if max_ov > 0:
+            slot_buf = sess.allocate(max_ov)
+            sess.set_host_access(slot_buf, False)
+            ov_slot = {"buffer": slot_buf, "resident": None, "warmed_programs": set()}
+            for idx in group_ov:
+                if idx in ov_nbytes:
+                    rdata_bufs[idx] = slot_buf
+        return ov_slot, ov_hosts, ov_nbytes
+
+    @staticmethod
+    def _allocate_group_rdata_and_scratch(sess, g_indices, parsed_parts, sets, overflow_set, host_suffix_set,
+                                          rdata_bufs):
+        delayed = os.environ.get("FLAGMEGA_HEXAGON_DELAYED_MMAP") == "1"
+        for idx in g_indices:
+            if idx in overflow_set or idx in host_suffix_set:
+                continue
+            artifact = parsed_parts[idx][0]
+            manifest = json.loads((artifact / "artifact.json").read_text())
+            pools = {p["name"]: p for p in manifest["codegen"]["runtime_binding"]["pools"]}
+            if "rdata" in pools:
+                buf = sess.allocate(int(pools["rdata"]["nbytes"]))
+                if delayed:
+                    read_rdata(artifact, manifest, buf.tensor())
+                    sess.set_host_access(buf, False)
+                rdata_bufs[idx] = buf
+        if not delayed:
+            return False, None
+        max_scratch = {}
+        for idx in g_indices:
+            if idx in host_suffix_set:
+                continue
+            for art in [parsed_parts[idx][0]] + [Path(s[idx]) for s in sets]:
+                m = json.loads((art / "artifact.json").read_text())
+                for p in m["codegen"]["runtime_binding"]["pools"]:
+                    st = p["storage"]
+                    if st in ("workspace", "block_local_data"):
+                        max_scratch[st] = max(max_scratch.get(st, 0), int(p["nbytes"]))
+        shared_pools = {}
+        for st, nb in max_scratch.items():
+            buf = sess.allocate(nb)
+            buf.tensor().zero_()
+            sess.set_host_access(buf, False)
+            shared_pools[st] = buf
+        return True, shared_pools
+
+    @staticmethod
+    def _alias_prefill_hidden_buffers(chain, part, index, total_artifacts):
+        if not chain or chain[-1].session is not part.session or len(chain[-1].results) != 1:
+            return
+        prev = chain[-1]
+        out_name, in_name = prev.results[0], part.first_name
+        if (prev.views[out_name].shape != part.views[in_name].shape
+                or prev.views[out_name].dtype != part.views[in_name].dtype):
+            return
+        out_buf = prev.buffer(out_name)
+        old_in_buf = part.buffer(in_name)
+        part.arguments[part._signature.index(in_name)] = (out_buf, 0)
+        part.views[in_name] = prev.views[out_name]
+        if old_in_buf is not out_buf:
+            part.session.free(old_in_buf)
+        part.session.set_host_access(out_buf, False)
+        if len(chain) < 2 or index + 1 >= total_artifacts or len(part.results) != 1:
+            return
+        prev2 = chain[-2]
+        p_out, p2_out = part.results[0], prev2.results[0]
+        if (prev2.session is part.session and len(prev2.results) == 1
+                and prev2.views[p2_out].shape == part.views[p_out].shape
+                and prev2.views[p2_out].dtype == part.views[p_out].dtype):
+            reuse_buf = prev2.buffer(p2_out)
+            old_out_buf = part.buffer(p_out)
+            if reuse_buf is not out_buf and old_out_buf is not reuse_buf:
+                part.arguments[part._signature.index(p_out)] = (reuse_buf, 0)
+                part.views[p_out] = prev2.views[p2_out]
+                part.session.free(old_out_buf)
+
+    def _init_shared_sessions(self, parsed_parts, sets, session_groups, w8_enable, overflow_parts, host_suffix):
+        from flagmega.runtime.device.hexagon import HexagonSession
+
+        normalized_groups = self._normalize_session_groups(session_groups, len(parsed_parts))
+        built_parts = [None] * len(parsed_parts)
+        group_pos, group_shared_pools = {}, {}
+        for g_idx, (g_lib, g_indices) in enumerate(normalized_groups):
+            resolved_lib = self._resolve_group_library(g_lib, g_indices, parsed_parts, sets)
+            sess = HexagonSession(str(resolved_lib), session=g_idx)
+            self._owned_sessions.append(sess)
+            rdata_bufs = {}
+            host_suffix_set = self._detect_host_suffix_parts(g_indices, parsed_parts, host_suffix)
+            overflow_set = {int(i) for i in (overflow_parts or ())} - host_suffix_set
+            group_ov = [idx for idx in g_indices if idx in overflow_set]
+            ov_slot, ov_hosts, ov_nbytes = self._allocate_group_overflow(sess, group_ov, parsed_parts, rdata_bufs)
+            rdata_preloaded, shared_pools = self._allocate_group_rdata_and_scratch(
+                sess, g_indices, parsed_parts, sets, overflow_set, host_suffix_set, rdata_bufs
+            )
+            shared_dummy_paged = {}
+            for local_i, idx in enumerate(g_indices):
+                artifact = parsed_parts[idx][0]
+                if idx in host_suffix_set:
+                    built_parts[idx] = HostQwen4SuffixPart(idx, artifact)
+                    group_pos[idx] = (len(g_indices), local_i)
+                    group_shared_pools[idx] = shared_pools
+                    continue
+                is_ov = idx in ov_hosts
+                if not is_ov and idx in rdata_bufs:
+                    self._w8_rdata_by_session.setdefault(id(sess), []).append(rdata_bufs[idx])
+                built_parts[idx] = HexagonPart(
+                    idx, artifact, None, program=local_i, session=sess,
+                    rdata_buffer=rdata_bufs.get(idx), shared_pools=shared_pools,
+                    rdata_preloaded=rdata_preloaded or is_ov,
+                    rdata_offset=((idx + 1) << 32) if (is_ov or w8_enable) else 0,
+                    overflow_slot=ov_slot if is_ov else None,
+                    overflow_id=idx if is_ov else None,
+                    overflow_host=ov_hosts.get(idx),
+                    overflow_nbytes=ov_nbytes.get(idx, 0),
+                    shared_dummy_paged=shared_dummy_paged,
+                )
+                group_pos[idx] = (len(g_indices), local_i)
+                group_shared_pools[idx] = shared_pools
+        self.parts = built_parts
+        self.prefill_sets = {}
+        for number, artifacts in enumerate(sets):
+            chain = []
+            for index, artifact in enumerate(artifacts):
+                if isinstance(self.parts[index], HostQwen4SuffixPart):
+                    chain.append(HostQwen4SuffixPart(index, artifact, shared_weights=self.parts[index]))
+                    continue
+                g_size, local_i = group_pos[index]
+                part = HexagonPart(
+                    index, artifact, None, shared_states=self.parts[index],
+                    program=(1 + number) * g_size + local_i, shared_pools=group_shared_pools.get(index),
+                )
+                self._alias_prefill_hidden_buffers(chain, part, index, len(artifacts))
+                chain.append(part)
+            chunks = {int(p.metadata.get("tokens_per_call", 1)) for p in chain}
+            self.prefill_sets.setdefault(chunks.pop() if len(chunks) == 1 else 0, []).append(chain)
+
+    def _register_w8a8_arenas(self, w8_enable: bool, w8_mb_env: str | None) -> None:
+        if not (w8_enable and w8_mb_env != "0" and self.prefill_tokens >= 128):
+            return
+        total_rdata = sum(
+            int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in self.parts if p.session is not None
+        )
+        dense_only_large = w8_mb_env is None and total_rdata > (4608 << 20) and _host_total_ram_gb() >= 40.0
+        if not (w8_mb_env is not None or total_rdata <= (4608 << 20) or dense_only_large):
+            return
+        delayed_mode = os.environ.get("FLAGMEGA_HEXAGON_DELAYED_MMAP") == "1"
+        pf_chain = self.prefill_sets.get(self.prefill_tokens, ())
+        sess_parts: dict[int, list[Any]] = {}
+        for p in pf_chain:
+            if p.session is not None:
+                sess_parts.setdefault(id(p.session), []).append(p)
+        for parts_in_sess in sess_parts.values():
+            self._register_session_w8a8_arena(
+                parts_in_sess, total_rdata, dense_only_large, delayed_mode, w8_mb_env
+            )
+
+    @staticmethod
+    def _register_dense_only_arena(sess, parts_in_sess, total_rdata, mapped_b):
+        mcdm_cap_b = int(min(_host_total_ram_gb() * 0.62, 27.5) * (1 << 30))
+        budget_rem = min(3072 << 20, max(0, mcdm_cap_b - total_rdata - mapped_b))
+        for pf_p in parts_in_sess:
+            if budget_rem < (64 << 20):
+                break
+            n_layers = len(pf_p.metadata.get("imported_layer_indices", ()))
+            if n_layers <= 0:
+                continue
+            rb = int(pf_p.manifest.get("rdata", {}).get("nbytes", 0))
+            need = min(256 << 20, max(64 << 20, ((n_layers * 56 + 63) // 64) * (64 << 20)))
+            headroom = max(0, (3072 << 20) - rb - mapped_b)
+            target = (min(need, headroom, budget_rem) // (64 << 20)) * (64 << 20)
+            if target >= (64 << 20):
+                reg = sess.register_w8a8_arena(target, max_slab_bytes=target, bind_program=pf_p.program)
+                budget_rem = max(0, budget_rem - reg)
+
+    def _register_session_w8a8_arena(self, parts_in_sess, total_rdata, dense_only_large, delayed_mode, w8_mb_env):
+        sess = parts_in_sess[0].session
+        can_set_delayed = getattr(sess._host, "fmh_set_delayed", None) is not None
+        sess_rdata = self._w8_rdata_by_session.get(id(sess), [])
+        rdata_ids = {id(b) for b in sess_rdata}
+        mapped_b = sum(b.nbytes for b in sess._buffers.values() if id(b) not in rdata_ids)
+        sess_rdata_b = sum(b.nbytes for b in sess_rdata)
+        max_arena_b = 0
+        if dense_only_large:
+            if delayed_mode or can_set_delayed:
+                self._register_dense_only_arena(sess, parts_in_sess, total_rdata, mapped_b)
+        elif (delayed_mode or can_set_delayed) and w8_mb_env is None:
+            for pf_p in parts_in_sess:
+                rb = int(pf_p.manifest.get("rdata", {}).get("nbytes", 0))
+                need = int(rb * 1.65)
+                headroom = max(0, (3648 << 20) - rb - mapped_b)
+                target = (min(need, headroom, 2048 << 20) // (64 << 20)) * (64 << 20)
+                if target > 0:
+                    reg = sess.register_w8a8_arena(
+                        target, max_slab_bytes=512 << 20, bind_program=pf_p.program
+                    )
+                    max_arena_b = max(max_arena_b, reg)
+            if can_set_delayed and sess_rdata:
+                if sess_rdata_b + mapped_b + max_arena_b <= (3712 << 20):
+                    try:
+                        for b in sess_rdata:
+                            sess.set_delayed(b, False)
+                        self._rdata_is_delayed = False
+                    except Exception:
+                        for b in sess_rdata:
+                            with contextlib.suppress(Exception):
+                                sess.set_delayed(b, True)
+                elif sess_rdata_b + mapped_b <= (3712 << 20):
+                    self._dynamic_rdata_sessions.append((sess, sess_rdata))
+        else:
+            rb = sum(int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in parts_in_sess)
+            max_rb = max(int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in parts_in_sess)
+            if w8_mb_env is not None:
+                target = int(w8_mb_env) << 20
+            else:
+                need = int(rb * 1.15)
+                if delayed_mode:
+                    headroom = max(0, (3712 << 20) - max_rb - mapped_b)
+                    target = (min(need, headroom, 1536 << 20) // (128 << 20)) * (128 << 20)
+                else:
+                    target = min(need, 2048 << 20)
+            if target > 0:
+                sess.register_w8a8_arena(target)
+
+    def __init__(self, parts, *, prefill=(), session_groups=None, sampling=None, ple_checkpoint=None,
                  host_embedding_checkpoint=None, overflow_parts=(), host_suffix=None):
         """``parts``: pipelined artifact directories in order, or (artifact, library)
         pairs; ``prefill``: optional prefill chunk artifacts, one per part, or
@@ -735,8 +1061,9 @@ class HexagonPipelineBackend:
         multi-program library links [decode_0..decode_{k-1}, prefill0_0..prefill0_{k-1}, ...],
         maps all rdata pools before any states, and chains consecutive parts in one FastRPC call."""
         import torch
-        from flagmega.runtime.device.hexagon import HexagonSession
 
+        if sampling is None:
+            sampling = SamplingConfig()
         started = time.perf_counter()
         self.parts = []
         self._owned_sessions = []
@@ -756,217 +1083,16 @@ class HexagonPipelineBackend:
             if any(len(artifacts) != len(parts) for artifacts in sets):
                 raise ValueError("Prefill artifacts must match the decode parts one to one.")
             parsed_parts = [
-                (Path(p), None) if isinstance(p, (str, Path)) else (Path(p[0]), Path(p[1]) if p[1] is not None else None)
+                (Path(p), None) if isinstance(p, (str, Path))
+                else (Path(p[0]), Path(p[1]) if p[1] is not None else None)
                 for p in parts
             ]
             if session_groups is None:
-                # Default: one cDSP session per part (existing behavior).
-                for index, (artifact, library) in enumerate(parsed_parts):
-                    if sets:
-                        library = Path(sets[0][index]) / "libflagmega_programs.so"
-                        if not library.is_file():
-                            raise ValueError(f"{library} is missing: build it with build_hexagon_program_library "
-                                             "from the decode and prefill sources.")
-                    if library is None:
-                        manifest = json.loads((artifact / "artifact.json").read_text())
-                        library = artifact / manifest["codegen"]["library"]
-                    self.parts.append(HexagonPart(index, artifact, library))
-                self.prefill_sets = {}
-                for number, artifacts in enumerate(sets):
-                    chain = [HexagonPart(index, artifact, None, shared_states=self.parts[index], program=1 + number)
-                             for index, artifact in enumerate(artifacts)]
-                    chunks = {int(p.metadata.get("tokens_per_call", 1)) for p in chain}
-                    self.prefill_sets.setdefault(chunks.pop() if len(chunks) == 1 else 0, []).append(chain)
+                self._init_per_part_sessions(parsed_parts, sets)
             else:
-                # Multi-part shared-session mode: pre-allocate all rdata per session before states.
-                normalized_groups = []
-                covered = []
-                for g in session_groups:
-                    if (isinstance(g, tuple) and len(g) == 2
-                            and isinstance(g[0], (str, Path)) and not isinstance(g[1], (str, Path))):
-                        g_lib, g_indices = Path(g[0]), [int(i) for i in g[1]]
-                    else:
-                        g_lib, g_indices = None, [int(i) for i in g]
-                    if not g_indices:
-                        raise ValueError("Each session group must contain at least one part index.")
-                    normalized_groups.append((g_lib, g_indices))
-                    covered.extend(g_indices)
-                if sorted(covered) != list(range(len(parsed_parts))):
-                    raise ValueError(f"session_groups must partition part indices 0..{len(parsed_parts) - 1}, got {covered}.")
-
-                built_parts = [None] * len(parsed_parts)
-                group_pos = {}  # part_index -> (group_size, local_index)
-                group_shared_pools = {}
-                for g_idx, (g_lib, g_indices) in enumerate(normalized_groups):
-                    if g_lib is None:
-                        first_art, first_lib = parsed_parts[g_indices[0]]
-                        if first_lib is not None:
-                            g_lib = first_lib
-                        elif sets:
-                            g_lib = Path(sets[0][g_indices[0]]) / "libflagmega_programs.so"
-                        else:
-                            manifest = json.loads((first_art / "artifact.json").read_text())
-                            g_lib = first_art / manifest["codegen"]["library"]
-                    if not Path(g_lib).is_file():
-                        raise ValueError(f"Shared session library {g_lib} is missing.")
-                    sess = HexagonSession(str(g_lib), session=g_idx)
-                    self._owned_sessions.append(sess)
-                    # Pre-allocate every part's rdata buffer first so states cannot fragment DSP VA space.
-                    # Under FLAGMEGA_HEXAGON_DELAYED_MMAP=1, load & switch each rdata to delayed-mmap
-                    # before allocating any persistent scratch/state buffers so the 32-bit cDSP VA window
-                    # stays completely unfragmented for the largest part (e.g. 1.55 GB Q6_K/MoE parts).
-                    rdata_bufs = {}
-                    rdata_preloaded = False
-                    use_host_suffix = (
-                        bool(host_suffix)
-                        if host_suffix is not None
-                        else os.environ.get("FLAGMEGA_HEXAGON_HOST_SUFFIX", "0") == "1"
-                    )
-                    host_suffix_set = set()
-                    if use_host_suffix:
-                        for idx in g_indices:
-                            m_hs = json.loads((parsed_parts[idx][0] / "artifact.json").read_text())["metadata"]
-                            if (
-                                m_hs.get("model_type") == "qwen4_moe"
-                                and m_hs.get("model_part") == "suffix"
-                                and int(m_hs.get("num_hidden_layers", -1)) == 0
-                            ):
-                                host_suffix_set.add(idx)
-                    overflow_set = {int(i) for i in (overflow_parts or ())} - host_suffix_set
-                    group_ov = [idx for idx in g_indices if idx in overflow_set]
-                    ov_slot = None
-                    ov_hosts = {}
-                    ov_nbytes = {}
-                    if group_ov:
-                        import numpy as np
-                        max_ov = 0
-                        for idx in group_ov:
-                            artifact = parsed_parts[idx][0]
-                            manifest = json.loads((artifact / "artifact.json").read_text())
-                            pools = {p["name"]: p for p in manifest["codegen"]["runtime_binding"]["pools"]}
-                            if "rdata" in pools:
-                                nb = int(pools["rdata"]["nbytes"])
-                                ov_nbytes[idx] = nb
-                                max_ov = max(max_ov, nb)
-                                ov_hosts[idx] = np.fromfile(artifact / manifest["rdata"]["image"], dtype=np.uint8)
-                                if ov_hosts[idx].nbytes < nb:
-                                    padded = np.zeros(nb, dtype=np.uint8)
-                                    padded[:ov_hosts[idx].nbytes] = ov_hosts[idx]
-                                    ov_hosts[idx] = padded
-                        if max_ov > 0:
-                            slot_buf = sess.allocate(max_ov)
-                            sess.set_host_access(slot_buf, False)
-                            ov_slot = {"buffer": slot_buf, "resident": None, "warmed_programs": set()}
-                            for idx in group_ov:
-                                if idx in ov_nbytes:
-                                    rdata_bufs[idx] = slot_buf
-                    if os.environ.get("FLAGMEGA_HEXAGON_DELAYED_MMAP") != "1":
-                        for idx in g_indices:
-                            if idx in overflow_set or idx in host_suffix_set:
-                                continue
-                            artifact = parsed_parts[idx][0]
-                            manifest = json.loads((artifact / "artifact.json").read_text())
-                            pools = {p["name"]: p for p in manifest["codegen"]["runtime_binding"]["pools"]}
-                            if "rdata" in pools:
-                                rdata_bufs[idx] = sess.allocate(int(pools["rdata"]["nbytes"]))
-                    else:
-                        rdata_preloaded = True
-                        for idx in g_indices:
-                            if idx in overflow_set or idx in host_suffix_set:
-                                continue
-                            artifact = parsed_parts[idx][0]
-                            manifest = json.loads((artifact / "artifact.json").read_text())
-                            pools = {p["name"]: p for p in manifest["codegen"]["runtime_binding"]["pools"]}
-                            if "rdata" in pools:
-                                buf = sess.allocate(int(pools["rdata"]["nbytes"]))
-                                read_rdata(artifact, manifest, buf.tensor())
-                                sess.set_host_access(buf, False)
-                                rdata_bufs[idx] = buf
-                    # Share sequential scratch pools (workspace, block_local_data) across all parts in the same session.
-                    shared_pools = None
-                    if os.environ.get("FLAGMEGA_HEXAGON_DELAYED_MMAP") == "1":
-                        max_scratch = {}
-                        for idx in g_indices:
-                            if idx in host_suffix_set:
-                                continue
-                            arts = [parsed_parts[idx][0]] + [Path(s[idx]) for s in sets]
-                            for art in arts:
-                                m = json.loads((art / "artifact.json").read_text())
-                                for p in m["codegen"]["runtime_binding"]["pools"]:
-                                    st = p["storage"]
-                                    if st in ("workspace", "block_local_data"):
-                                        max_scratch[st] = max(max_scratch.get(st, 0), int(p["nbytes"]))
-                        shared_pools = {}
-                        for st, nb in max_scratch.items():
-                            buf = sess.allocate(nb)
-                            buf.tensor().zero_()
-                            sess.set_host_access(buf, False)
-                            shared_pools[st] = buf
-                    shared_dummy_paged = {}
-                    for local_i, idx in enumerate(g_indices):
-                        artifact = parsed_parts[idx][0]
-                        if idx in host_suffix_set:
-                            built_parts[idx] = HostQwen4SuffixPart(idx, artifact)
-                            group_pos[idx] = (len(g_indices), local_i)
-                            group_shared_pools[idx] = shared_pools
-                            continue
-                        is_ov = idx in ov_hosts
-                        if not is_ov and idx in rdata_bufs:
-                            self._w8_rdata_by_session.setdefault(id(sess), []).append(rdata_bufs[idx])
-                        built_parts[idx] = HexagonPart(
-                            idx, artifact, None, program=local_i, session=sess,
-                            rdata_buffer=rdata_bufs.get(idx), shared_pools=shared_pools,
-                            rdata_preloaded=rdata_preloaded or is_ov,
-                            rdata_offset=((idx + 1) << 32) if (is_ov or w8_enable) else 0,
-                            overflow_slot=ov_slot if is_ov else None,
-                            overflow_id=idx if is_ov else None,
-                            overflow_host=ov_hosts.get(idx),
-                            overflow_nbytes=ov_nbytes.get(idx, 0),
-                            shared_dummy_paged=shared_dummy_paged)
-                        group_pos[idx] = (len(g_indices), local_i)
-                        group_shared_pools[idx] = shared_pools
-                self.parts = built_parts
-                self.prefill_sets = {}
-                for number, artifacts in enumerate(sets):
-                    chain = []
-                    for index, artifact in enumerate(artifacts):
-                        if isinstance(self.parts[index], HostQwen4SuffixPart):
-                            chain.append(HostQwen4SuffixPart(index, artifact, shared_weights=self.parts[index]))
-                            continue
-                        g_size, local_i = group_pos[index]
-                        prog = (1 + number) * g_size + local_i
-                        part = HexagonPart(
-                            index, artifact, None, shared_states=self.parts[index],
-                            program=prog, shared_pools=group_shared_pools.get(index))
-                        # Incrementally free duplicate in/out hidden dmabufs as parts are built so
-                        # multi-part prefill chains never spike 25+ MB of transient MCDM dmabuf.
-                        if chain and chain[-1].session is part.session and len(chain[-1].results) == 1:
-                            prev = chain[-1]
-                            out_name, in_name = prev.results[0], part.first_name
-                            if (prev.views[out_name].shape == part.views[in_name].shape
-                                    and prev.views[out_name].dtype == part.views[in_name].dtype):
-                                out_buf = prev.buffer(out_name)
-                                old_in_buf = part.buffer(in_name)
-                                part.arguments[part._signature.index(in_name)] = (out_buf, 0)
-                                part.views[in_name] = prev.views[out_name]
-                                if old_in_buf is not out_buf:
-                                    part.session.free(old_in_buf)
-                                part.session.set_host_access(out_buf, False)
-                                if len(chain) >= 2 and index + 1 < len(artifacts) and len(part.results) == 1:
-                                    prev2 = chain[-2]
-                                    p_out, p2_out = part.results[0], prev2.results[0]
-                                    if (prev2.session is part.session and len(prev2.results) == 1
-                                            and prev2.views[p2_out].shape == part.views[p_out].shape
-                                            and prev2.views[p2_out].dtype == part.views[p_out].dtype):
-                                        reuse_buf = prev2.buffer(p2_out)
-                                        old_out_buf = part.buffer(p_out)
-                                        if reuse_buf is not out_buf and old_out_buf is not reuse_buf:
-                                            part.arguments[part._signature.index(p_out)] = (reuse_buf, 0)
-                                            part.views[p_out] = prev2.views[p2_out]
-                                            part.session.free(old_out_buf)
-                        chain.append(part)
-                    chunks = {int(p.metadata.get("tokens_per_call", 1)) for p in chain}
-                    self.prefill_sets.setdefault(chunks.pop() if len(chunks) == 1 else 0, []).append(chain)
+                self._init_shared_sessions(
+                    parsed_parts, sets, session_groups, w8_enable, overflow_parts, host_suffix
+                )
         except BaseException:
             for part in [*self.parts, *(p for c in getattr(self, "prefill_sets", {}).values() for ch in c for p in ch)]:
                 if part is not None:
@@ -974,7 +1100,10 @@ class HexagonPipelineBackend:
             for sess in self._owned_sessions:
                 sess.close()
             raise
-        layers_of = lambda part: tuple(part.metadata.get("imported_layer_indices", ()))
+
+        def layers_of(part):
+            return tuple(part.metadata.get("imported_layer_indices", ()))
+
         if (0 in self.prefill_sets or 1 in self.prefill_sets
                 or any(len(chains) != 1 for chains in self.prefill_sets.values())
                 or any([layers_of(p) for p in chain[0]] != [layers_of(p) for p in self.parts]
@@ -988,117 +1117,22 @@ class HexagonPipelineBackend:
         self.prefill_sets = {size: chains[0] for size, chains in sorted(self.prefill_sets.items(), reverse=True)}
         self.prefill_parts = [part for chain in self.prefill_sets.values() for part in chain]
         self.prefill_tokens = max(self.prefill_sets, default=0)
-        # Wire zero-copy chained runs for consecutive parts sharing a cDSP session.
         self._decode_runs = _wire_session_chains(self.parts)
         self._prefill_runs = {size: _wire_session_chains(chain) for size, chain in self.prefill_sets.items()}
-        # Single-session pipeline owns the DSP: set KEEP_VTCM (bit 1) to avoid ~120 us/tok VTCM acquire+release.
         unique_sessions = len({id(p.session) for p in self.parts if p.session is not None})
         self._keep_vtcm_flag = 2 if unique_sessions == 1 else 0
-        # Pre-packed W8A8 weight cache arena:
-        # - Small dense models (total_rdata <= 4.5 GiB): cache up to 1.65x rdata per prefill part.
-        # - Large MoE models on >= 40 GiB hosts (e.g. 48 GB X2EE): selectively cache ONLY dense
-        #   projections (~64-256 MiB per prefill part, ~1.4-2.5 GiB total, 0 MoE cache) inside
-        #   delayed per-program slabs (0 impact on Decode, 0 allocation on <= 32 GB hosts).
-        if w8_enable and w8_mb_env != "0" and self.prefill_tokens >= 128:
-            total_rdata = sum(int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in self.parts if p.session is not None)
-            dense_only_large = (w8_mb_env is None and total_rdata > (4608 << 20) and _host_total_ram_gb() >= 40.0)
-            if w8_mb_env is not None or total_rdata <= (4608 << 20) or dense_only_large:
-                delayed_mode = os.environ.get("FLAGMEGA_HEXAGON_DELAYED_MMAP") == "1"
-                # Group prefill parts by session (largest prefill set) to detect multi-part single-session models (e.g. 4B).
-                pf_chain = self.prefill_sets.get(self.prefill_tokens, ())
-                sess_parts: dict[int, list[Any]] = {}
-                for p in pf_chain:
-                    if p.session is not None:
-                        sess_parts.setdefault(id(p.session), []).append(p)
-                for parts_in_sess in sess_parts.values():
-                    sess = parts_in_sess[0].session
-                    can_set_delayed = getattr(sess._host, "fmh_set_delayed", None) is not None
-                    # Count all persistent (non-rdata) dmabufs already mapped in this session (KV cache, GDN states, workspaces).
-                    sess_rdata = self._w8_rdata_by_session.get(id(sess), [])
-                    rdata_ids = {id(b) for b in sess_rdata}
-                    mapped_b = sum(b.nbytes for b in sess._buffers.values() if id(b) not in rdata_ids)
-                    sess_rdata_b = sum(b.nbytes for b in sess_rdata)
-                    max_arena_b = 0
-                    if dense_only_large:
-                        if not (delayed_mode or can_set_delayed):
-                            continue
-                        # Keep >= 3.5 GiB MCDM safety margin below the ~31.06 GiB Windows cap.
-                        mcdm_cap_b = int(min(_host_total_ram_gb() * 0.62, 27.5) * (1 << 30))
-                        budget_rem = min(3072 << 20, max(0, mcdm_cap_b - total_rdata - mapped_b))
-                        for pf_p in parts_in_sess:
-                            if budget_rem < (64 << 20):
-                                break
-                            n_layers = len(pf_p.metadata.get("imported_layer_indices", ()))
-                            if n_layers <= 0:
-                                continue
-                            rb = int(pf_p.manifest.get("rdata", {}).get("nbytes", 0))
-                            # ~56-64 MiB per layer covers all dense projections (QKV/O/Gate/GDN/Shared) without MoE.
-                            need = min(256 << 20, max(64 << 20, ((n_layers * 56 + 63) // 64) * (64 << 20)))
-                            headroom = max(0, (3072 << 20) - rb - mapped_b)
-                            target = (min(need, headroom, budget_rem) // (64 << 20)) * (64 << 20)
-                            if target >= (64 << 20):
-                                reg = sess.register_w8a8_arena(target, max_slab_bytes=target, bind_program=pf_p.program)
-                                budget_rem = max(0, budget_rem - reg)
-                                max_arena_b = max(max_arena_b, reg)
-                    elif (delayed_mode or can_set_delayed) and w8_mb_env is None:
-                        # Per-part delayed W8A8 arena: each prefill part gets its own slab mapped lazily
-                        # AFTER rdata is mapped (zero VA fragmentation, zero mmap overhead on Decode).
-                        for pf_p in parts_in_sess:
-                            rb = int(pf_p.manifest.get("rdata", {}).get("nbytes", 0))
-                            need = int(rb * 1.65)
-                            headroom = max(0, (3648 << 20) - rb - mapped_b)
-                            target = (min(need, headroom, 2048 << 20) // (64 << 20)) * (64 << 20)
-                            if target > 0:
-                                reg = sess.register_w8a8_arena(target, max_slab_bytes=512 << 20, bind_program=pf_p.program)
-                                max_arena_b = max(max_arena_b, reg)
-                        # Eliminate Decode HAP_mmap overhead:
-                        # - If all rdata + persistent buffers + max W8A8 arena fit simultaneously (e.g. 1.7B),
-                        #   pin rdata permanently (0 us/tok Decode AND 0 switch cost on Prefill).
-                        # - Else if all rdata + persistent buffers fit for Decode (e.g. 4B), dynamically pin
-                        #   rdata on Decode and switch to delayed on Prefill (~2 ms one-time transition).
-                        if can_set_delayed and sess_rdata:
-                            if sess_rdata_b + mapped_b + max_arena_b <= (3712 << 20):
-                                try:
-                                    for b in sess_rdata:
-                                        sess.set_delayed(b, False)
-                                    self._rdata_is_delayed = False
-                                except Exception:
-                                    for b in sess_rdata:
-                                        try:
-                                            sess.set_delayed(b, True)
-                                        except Exception:
-                                            pass
-                            elif sess_rdata_b + mapped_b <= (3712 << 20):
-                                self._dynamic_rdata_sessions.append((sess, sess_rdata))
-                    else:
-                        rb = sum(int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in parts_in_sess)
-                        max_rb = max(int(p.manifest.get("rdata", {}).get("nbytes", 0)) for p in parts_in_sess)
-                        if w8_mb_env is not None:
-                            target = int(w8_mb_env) << 20
-                        else:
-                            need = int(rb * 1.15)
-                            if delayed_mode:
-                                headroom = max(0, (3712 << 20) - max_rb - mapped_b)
-                                target = (min(need, headroom, 1536 << 20) // (128 << 20)) * (128 << 20)
-                            else:
-                                target = min(need, 2048 << 20)
-                        if target > 0:
-                            sess.register_w8a8_arena(target)
-        # A prompt's last piece runs padded in a larger chunk only when every
-        # prefill program honors the valid-rows launch flag.
+        self._register_w8a8_arenas(w8_enable, w8_mb_env)
         self.prefill_padding = bool(self.prefill_sets) and all(
             "valid-rows/v1" in part.manifest["codegen"].get("hexagon_launch_flags", ()) for part in self.prefill_parts)
-        # Prefill sets whose last part ends in logits (last_logits): a prompt's
-        # last chunk gives its next-token logits, so every token runs in chunks.
         self.prefill_logits = bool(self.prefill_sets) and all(
             len(chain[-1].results) >= 2 for chain in self.prefill_sets.values())
-        if self.parts[0].first_name not in ("input_ids", "input_embeds") or any(p.first_name != "hidden" for p in self.parts[1:]):
+        if (self.parts[0].first_name not in ("input_ids", "input_embeds")
+                or any(p.first_name != "hidden" for p in self.parts[1:])):
             raise ValueError("A Hexagon pipeline starts at input_ids/input_embeds and continues with hidden states.")
         self.vocab_size = int(self.parts[-1].metadata["vocab_size"])
         layers = [index for part in self.parts for index in part.metadata.get("imported_layer_indices", ())]
         if layers != sorted(set(layers)):
             raise ValueError("Pipelined parts must cover distinct layers in order.")
-        # The serving checks compare this with the checkpoint's layer count.
         self.model = SimpleNamespace(state_config=SimpleNamespace(num_layers=len(layers)))
         self.history = []
         self.capacity = min(part.capacity for part in self.parts if part.capacity is not None)
@@ -1109,8 +1143,12 @@ class HexagonPipelineBackend:
         self._logits_source = None
         self._logits_synced = True
         self.token = None
-        # Keep the large FP32 logits buffer device-only when sync_range is available (Windows MCDM),
-        # syncing on demand only when `.logits` is read: eliminates ~1-2 MB RPC bounce per greedy decode token.
+        self._init_lazy_logits_and_host_tables(ple_checkpoint, host_embedding_checkpoint)
+        self.load_ms = (time.perf_counter() - started) * 1000
+        self.recomputed_tokens = 0
+        self._warmup_and_profile()
+
+    def _init_lazy_logits_and_host_tables(self, ple_checkpoint, host_embedding_checkpoint):
         self._lazy_logits_parts = set()
         if os.environ.get("FLAGMEGA_HEXAGON_LAZY_LOGITS", "1") == "1":
             for tail_part in [self.parts[-1], *(c[-1] for c in self.prefill_sets.values())]:
@@ -1124,31 +1162,26 @@ class HexagonPipelineBackend:
         self._ple_table = None
         ple_meta = next((p.metadata.get("ple") for p in self.parts if p.metadata.get("ple")), None)
         if ple_meta is not None and any("ple_rows" in p.views for p in self.parts):
-            from flagmega.importer.ple_gguf import PleGgufHostTable
+            from flagmega.runtime.ple_gguf import PleGgufHostTable
             self._ple_table = PleGgufHostTable(ple_meta, path=ple_checkpoint)
         self._host_embed_table = None
         if self.parts[0].first_name == "input_embeds":
             emb_meta = self.parts[0].metadata.get("host_embedding")
             if emb_meta is None:
                 raise ValueError("input_embeds part requires host_embedding metadata.")
-            from flagmega.importer.ple_gguf import TokenEmbedGgufHostTable
+            from flagmega.runtime.ple_gguf import TokenEmbedGgufHostTable
             self._host_embed_table = TokenEmbedGgufHostTable(emb_meta, path=host_embedding_checkpoint)
-        self.load_ms = (time.perf_counter() - started) * 1000
-        self.recomputed_tokens = 0
-        # The first launch of each library rearranges its weights for the DSP
-        # kernels (once per load): run it here, not in the first request.
+
+    def _warmup_and_profile(self):
         started = time.perf_counter()
         self.append(0)
         self.reset()
         started_chunk = time.perf_counter()
         self.append(0)  # timed after the first launch (its weight layout)
         self.decode_cost = time.perf_counter() - started_chunk
-        # Every launch from an empty prefix: within the context, and the costs comparable.
         for size in self.prefill_sets:
             self.reset()
             self._prefill_chunk([0] * size)
-        # The cost (seconds) of a chunk of each size, for planning padded prompts: timed on its
-        # second launch (a program's first launch also lays out weights and checks offsets).
         self.prefill_cost = {}
         for size in self.prefill_sets:
             self.reset()
@@ -1200,10 +1233,8 @@ class HexagonPipelineBackend:
         except Exception:
             for sess, bufs in self._dynamic_rdata_sessions:
                 for b in bufs:
-                    try:
+                    with contextlib.suppress(Exception):
                         sess.set_delayed(b, True)
-                    except Exception:
-                        pass
             self._rdata_is_delayed = True
             self._dynamic_rdata_sessions.clear()
 
@@ -1346,7 +1377,10 @@ class HexagonPipelineBackend:
                     continue  # a rest no padded chunk may take: the exact plan
                 tail = min(fits) if rest > 1 else 0  # one last token runs on the decode parts
                 last = rest == 1  # a decode step
-                estimate = (whole * cost[top] + (cost[tail] if tail else 0.0) + (decode if last else 0.0)) if measured else 0.0
+                if measured:
+                    estimate = whole * cost[top] + (cost[tail] if tail else 0.0) + (decode if last else 0.0)
+                else:
+                    estimate = 0.0
                 key = (estimate, whole + bool(tail) + last, whole * top + tail + last, -top)
                 if key < best[0]:
                     best = (key, top, whole, tail)

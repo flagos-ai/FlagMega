@@ -6,9 +6,16 @@ The staged ``nn.routed_experts_*`` operators of ``routed_experts.py`` split this
 GPU/host bank. A target that keeps every expert mapped (Hexagon) runs it as one kernel."""
 
 from flagmega.errors import IRSchemaError
+from flagmega.ir.core.model import DistributedType, DType, NoneType, tensor_type
+from flagmega.ir.ops.core import (
+    OpCost,
+    OpDefinition,
+    attribute_parameter,
+    input_parameter,
+    op_definition,
+    tensor_nbytes,
+)
 from flagmega.ir.types.distributed_inference import tensor_of
-from flagmega.ir.core.model import DType, DistributedType, NoneType, tensor_type
-from flagmega.ir.ops.core import OpCost, OpDefinition, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.types.type_pattern import has_rank, is_none, is_tensor
 
 _ROUTED_ENCODINGS = ("Q4_K", "Q5_K", "Q6_K", "Q8_0")
@@ -125,49 +132,6 @@ class RoutedExperts(OpDefinition):
         result = tensor_type(DType.FLOAT32, value.shape)
         if isinstance(source, DistributedType):
             return DistributedType(result, source.axis_policies, source.placement)
-        return result
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        import torch
-        from flagmega.ir.formats.block_scaled import block_scaled_linear
-        attrs = node.attrs
-        value = cls.value.read(arguments)
-        logits = value.float() @ cls.router_weight.read(arguments).float().T
-        shared = cls.shared.read(arguments).float()
-        shared_gate_w = cls.shared_gate_weight.read(arguments)
-        shared_gate = None if shared_gate_w is None else torch.sigmoid(value.float() @ shared_gate_w.float())
-        router_bias_w = cls.router_bias.read(arguments)
-        stacks = {name: getattr(cls, name + "_weight").read(arguments) for name in ("gate", "up", "down")}
-        hidden, inter, top_k = value.shape[1], attrs["intermediate_size"], attrs["top_k"]
-        quant = {} if attrs["activation_quantization"] is None else {"activation_quantization": attrs["activation_quantization"]}
-        scoring = attrs.get("scoring", "softmax")
-        scaling = float(attrs.get("scaling", 1.0))
-
-        def project(x, name, expert, n, k):
-            scale = torch.ones(((n + 127) // 128, (k + 127) // 128), dtype=torch.float32)
-            return block_scaled_linear(x[None, :], stacks[name][expert], scale, block_n=128, block_k=128,
-                                       output_dtype=torch.float32, weight_encoding=attrs[name + "_encoding"],
-                                       **quant)[0]
-
-        result = torch.zeros((value.shape[0], hidden), dtype=torch.float32)
-        probabilities = torch.sigmoid(logits) if scoring == "sigmoid" else logits.softmax(dim=-1)
-        selection = probabilities + router_bias_w.float() if router_bias_w is not None else probabilities
-        for t in range(value.shape[0]):
-            _, ids = selection[t].topk(top_k)
-            weights = probabilities[t, ids]
-            if attrs["normalize"]:
-                denom = weights.sum().clamp(min=6.103515625e-5) if scoring == "sigmoid" else weights.sum()
-                weights = weights / denom
-            if scaling != 1.0:
-                weights = weights * scaling
-            x = value[t]
-            for weight, expert in zip(weights.tolist(), ids.tolist()):
-                gate = project(x, "gate", expert, inter, hidden)
-                up = project(x, "up", expert, inter, hidden)
-                activation = gate * torch.sigmoid(gate) * up
-                result[t] += weight * project(activation, "down", expert, hidden, inter)
-            result[t] += shared[t] if shared_gate is None else (shared_gate[t] * shared[t])
         return result
 
     @classmethod

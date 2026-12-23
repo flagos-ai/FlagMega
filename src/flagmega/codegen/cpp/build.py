@@ -392,11 +392,12 @@ static int ftt_w8a8_arena_ctrl(unsigned program, const unsigned char *in, int in
                 memcpy(&cap, in + 12 + 16 * i, 8);
                 if (fd < 0 || cap == 0 || g_w8a8_arena_count >= 32u) {{ status = 91; break; }}
                 if (bound_prog >= 0) {{
-                    // If this fd is already registered as a delayed slab, share it across additional programs (e.g. pf512 + pf1024).
+                    // Share an existing delayed slab across additional programs (e.g. pf512 + pf1024).
                     bool merged = false;
                     for (unsigned int j = 0; j < g_w8a8_arena_count; ++j) {{
                         if (g_w8a8_arenas[j].fd == fd && g_w8a8_arenas[j].bound_program >= 0) {{
-                            if (bound_prog < 128) g_w8a8_arenas[j].bound_mask[bound_prog >> 6] |= (1ull << (bound_prog & 63));
+                            if (bound_prog < 128)
+                                g_w8a8_arenas[j].bound_mask[bound_prog >> 6] |= (1ull << (bound_prog & 63));
                             merged = true;
                             break;
                         }}
@@ -418,7 +419,9 @@ static int ftt_w8a8_arena_ctrl(unsigned program, const unsigned char *in, int in
                         if (base == nullptr || base == reinterpret_cast<void *>(-1)) {{ status = 92; break; }}
                         delayed = true;
                     }}
-                    g_w8a8_arenas[g_w8a8_arena_count++] = {{fd, static_cast<unsigned char *>(base), size_t(cap), 0, delayed, -1, {{0ull, 0ull}}}};
+                    g_w8a8_arenas[g_w8a8_arena_count++] = {{
+                        fd, static_cast<unsigned char *>(base), size_t(cap), 0, delayed, -1, {{0ull, 0ull}},
+                    }};
                 }}
             }}
         }}
@@ -508,9 +511,10 @@ static int ftt_dispatch_one(const unsigned char *in, int in_len, unsigned char *
     }}
 #if defined(FTT_HEXAGON_FASTRPC)
     for (unsigned int i = 0; i < g_w8a8_arena_count; ++i) {{
-        if (g_w8a8_arenas[i].bound_program >= 0 && ftt_w8a8_matches(g_w8a8_arenas[i], int(program)) && g_w8a8_arenas[i].base != nullptr) {{
-            HAP_munmap(g_w8a8_arenas[i].base, static_cast<int>(g_w8a8_arenas[i].capacity));
-            g_w8a8_arenas[i].base = nullptr;
+        auto &slab = g_w8a8_arenas[i];
+        if (slab.bound_program >= 0 && ftt_w8a8_matches(slab, int(program)) && slab.base != nullptr) {{
+            HAP_munmap(slab.base, static_cast<int>(slab.capacity));
+            slab.base = nullptr;
         }}
     }}
 #endif
@@ -563,7 +567,7 @@ def build_hexagon_program_library(sources, output: str | Path, *, target: str, d
     for source in sources:
         if not source.is_file():
             raise CodegenError(f"Generated C++ source {source} is missing.")
-    # Libraries of this many programs pass the 8 MiB reach of a direct call (below); skip the attempt without long calls.
+    # Libraries of this many programs pass the 8 MiB reach of a direct call; skip the attempt without long calls.
     use_long_calls = os.environ.get("FLAGMEGA_HEXAGON_LONG_CALLS") == "1" or len(sources) >= 12
     if use_long_calls:
         return _link_hexagon_programs(toolchain, sources, output, work, ("-mlong-calls",), ("-Wl,-Bsymbolic",),
@@ -575,8 +579,8 @@ def build_hexagon_program_library(sources, output: str | Path, *, target: str, d
         # Past +-8 MiB of text (mixed K-quant weights: two forms of each layer per program) a
         # direct call cannot reach every function: rebuild with constant-extended calls, and bind
         # the library's own symbols locally (the prebuilt HexKL code otherwise calls through PLT
-        # entries at the start of the image).
-        if "Relocation overflow" not in str(error) or "B22_PCREL" not in str(error):  # R_HEX_B22_PCREL, R_HEX_PLT_B22_PCREL
+        # entries at the start of the image). R_HEX_B22_PCREL / R_HEX_PLT_B22_PCREL.
+        if "Relocation overflow" not in str(error) or "B22_PCREL" not in str(error):
             raise
     return _link_hexagon_programs(toolchain, sources, output, work, ("-mlong-calls",), ("-Wl,-Bsymbolic",),
                                   defines=defines, extra_objects=extra_objects)
@@ -597,14 +601,20 @@ def _link_hexagon_programs(toolchain, sources, output, work, extra_flags, extra_
         objects.append(str(obj))
         declarations.append(f"int hexagon_forward_buffers__program{index}(const unsigned char *, int, unsigned char *,"
                             f" int, unsigned long long *);")
-        cases.append(f"    case {index}: rc = hexagon_forward_buffers__program{index}(in, in_len, out, out_len, us); break;")
+        cases.append(
+            f"    case {index}: rc = hexagon_forward_buffers__program{index}(in, in_len, out, out_len, us); break;"
+        )
     dispatch = work / "dispatch.cpp"
     reports = ["ftt_hexagon_chunk_done(" in source.read_text(encoding="utf-8") for source in sources]
     window = {name: text if any(reports) else "" for name, text in _HEXAGON_MAP_WINDOW.items()}
-    window["window_include"] = window["window_include"].replace("@", ", ".join("true" if r else "false" for r in reports))
+    report_flags = ", ".join("true" if r else "false" for r in reports)
+    window["window_include"] = window["window_include"].replace("@", report_flags)
     if any(reports):
         extra_link_flags = (*extra_link_flags, *(f"-Wl,--wrap={name}" for name in _HEXAGON_MAP_CALLS))
-    dispatch.write_text(_HEXAGON_DISPATCH.format(declarations="\n".join(declarations), cases="\n".join(cases), **window))
+    dispatch_src = _HEXAGON_DISPATCH.format(
+        declarations="\n".join(declarations), cases="\n".join(cases), **window
+    )
+    dispatch.write_text(dispatch_src)
     dispatch_object = work / "dispatch.o"
     commands.append((str(toolchain.compiler), *toolchain.target_flags, *extra_flags, "-std=c++20", "-O2",
                      *toolchain.host_flags, f"-I{FTT_INCLUDE_DIR}", "-c", str(dispatch), "-o", str(dispatch_object)))
@@ -612,8 +622,12 @@ def _link_hexagon_programs(toolchain, sources, output, work, extra_flags, extra_
     with ThreadPoolExecutor(max_workers=max(1, min(len(commands), max_jobs))) as pool:
         for future in [pool.submit(_run_build, cmd, toolchain) for cmd in commands]:
             future.result()
-    _run_build((str(toolchain.compiler), *toolchain.target_flags, *toolchain.host_flags, "-shared",
-                str(dispatch_object), *objects, *map(str, extra_objects), "-o", str(output), *toolchain.link_flags, *extra_link_flags), toolchain)
+    _run_build(
+        (str(toolchain.compiler), *toolchain.target_flags, *toolchain.host_flags, "-shared",
+         str(dispatch_object), *objects, *map(str, extra_objects), "-o", str(output),
+         *toolchain.link_flags, *extra_link_flags),
+        toolchain,
+    )
     return output
 
 

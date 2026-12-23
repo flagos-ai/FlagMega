@@ -288,7 +288,12 @@ def _block_fp8_call(raw) -> dict[str, object]:
         )
     # IQ4_XS SIMT can replay every row when the row-limited Q8 variants are
     # inapplicable. The native one-row schedules check their shape below.
-    if local_m > _MAX_OWNER_LOCAL_ROWS and encoding != "IQ4_XS" and not dynamic_rows and raw.get("platform") != "hexagon":
+    if (
+        local_m > _MAX_OWNER_LOCAL_ROWS
+        and encoding != "IQ4_XS"
+        and not dynamic_rows
+        and raw.get("platform") != "hexagon"
+    ):
         raise CodegenError(f"TIR block-FP8 supports at most {_MAX_OWNER_LOCAL_ROWS} owner-local rows; got {local_m}.")
     if local_m != 1 and prod(value_local[:-1], start=1) != local_m:
         raise CodegenError("TIR block-FP8 activation/result owner-local rows must match.")

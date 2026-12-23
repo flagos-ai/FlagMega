@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from flagmega.importer import InPlaceGGUFCheckpoint, Qwen4ExpImporter
-from flagmega.importer.ple_gguf import (
+from flagmega.runtime.ple_gguf import (
     PleGgufHostTable,
     dequantize_q5_0_bytes,
     dequantize_q8_0_bytes,

@@ -5,12 +5,12 @@
 import math
 
 from flagmega.errors import IRSchemaError
-from flagmega.ir.types.distributed_inference import tensor_of
 from flagmega.ir.core.model import DistributedType
 from flagmega.ir.ops.core import OpCost, attribute_parameter, input_parameter, op_definition, tensor_nbytes
 from flagmega.ir.ops.pointwise import SameTypePointwiseOp
-from flagmega.ir.types.type_pattern import is_tensor
 from flagmega.ir.types import DType
+from flagmega.ir.types.distributed_inference import tensor_of
+from flagmega.ir.types.type_pattern import is_tensor
 
 
 @op_definition("math.scale", namespace="math", functional_name="scale", display_name="Math.Scale")
@@ -35,11 +35,6 @@ class Scale(SameTypePointwiseOp):
         if isinstance(value, DistributedType) and value.partial is not None:
             raise IRSchemaError("Math.Scale requires materialized input.")
         return value
-
-    @classmethod
-    def evaluate(cls, node, arguments, context):
-        value = cls.value.read(arguments)
-        return (value.float() * float(node.attrs["scale"])).to(value.dtype)
 
     @classmethod
     def cost(cls, node):

@@ -488,7 +488,7 @@ def _remove_unused_functions(module: IRModule, target: Target) -> IRModule:
     if getattr(target, "entry_parameter_pack_views", False):
         # Opt-in: the target passes entry tensors contiguously, so a pack of the
         # innermost axis of an entry parameter is a view, not an adapter.
-        from flagmega.passes.functions.entry_parameter_views import view_entry_parameter_packs
+        from flagmega.passes.functions.pack_entry_parameter_views import view_entry_parameter_packs
         result = view_entry_parameter_packs(result)
     return result
 

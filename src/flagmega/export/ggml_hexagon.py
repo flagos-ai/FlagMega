@@ -59,8 +59,8 @@ class GgufFile:
     def __init__(self, path):
         try:
             from gguf import GGUFReader
-        except ImportError:
-            raise SystemExit("the export needs the 'gguf' package (llama.cpp's gguf-py)")
+        except ImportError as error:
+            raise SystemExit("the export needs the 'gguf' package (llama.cpp's gguf-py)") from error
         self.path = Path(path)
         self.reader = GGUFReader(self.path)
         self.align = int(self.reader.alignment)
@@ -143,6 +143,49 @@ def rdata_identity(artifact, manifest):
     return entries, programs, _IMAGE_SHA[key]
 
 
+def _is_identity_transforms(transforms, nbytes):
+    for tr in transforms:
+        shape = tr.get("shape") or []
+        strides = tr.get("source_strides") or []
+        if len(shape) != len(strides) or not shape:
+            return False
+        prod = 1
+        for dim, st in zip(reversed(shape), reversed(strides), strict=True):
+            if int(st) != prod:
+                return False
+            prod *= int(dim)
+        if prod != nbytes:
+            return False
+    return True
+
+
+def _validate_tensor_pieces(gguf, by_tensor, where):
+    names = {}
+    for name, pieces in by_tensor.items():
+        total = gguf.nbytes[name]
+        if len(pieces) > 1 and any(p[1] == total for p in pieces):
+            raise SystemExit(f"{where}: GGUF tensor {name} declared for two rdata entries")
+        pieces.sort(key=lambda p: p[0])
+        g_cur, r_base = 0, pieces[0][2]
+        for g_off, n, r_off, key in pieces:
+            if g_off != g_cur:
+                raise SystemExit(
+                    f"{where}: rdata entry {key} is GGUF bytes [+{g_off}, +{n}) of {name}, not a whole tensor"
+                )
+            if r_off != r_base + g_cur:
+                raise SystemExit(
+                    f"{where}: GGUF tensor {name} slices are not contiguous in rdata "
+                    f"(expected {r_base + g_cur}, got {r_off})"
+                )
+            g_cur += n
+        if g_cur != total:
+            raise SystemExit(
+                f"{where}: rdata entry {pieces[0][3]} covers {g_cur} of {total} bytes of {name}, not a whole tensor"
+            )
+        names[r_base] = name
+    return names
+
+
 def declared_names(gguf, index, where):
     """rdata offset -> GGUF tensor name for every weight the index declares (v5 programs). Each GGUF tensor must be
     covered exactly once as one whole untransformed tensor (or a set of contiguous slices that partition both the GGUF
@@ -163,27 +206,14 @@ def declared_names(gguf, index, where):
     entries = {e["buffer"]: e for e in index["entries"]}
     if len(entries) != len(index["entries"]):
         raise SystemExit(f"{where}: an rdata buffer has two entries")
-    def _is_identity_transforms(transforms, nbytes):
-        for tr in transforms:
-            shape = tr.get("shape") or []
-            strides = tr.get("source_strides") or []
-            if len(shape) != len(strides) or not shape:
-                return False
-            prod = 1
-            for dim, st in zip(reversed(shape), reversed(strides)):
-                if int(st) != prod:
-                    return False
-                prod *= int(dim)
-            if prod != nbytes:
-                return False
-        return True
 
     by_tensor = {}
     for program in index["programs"]:
         entry = entries.get(program["buffer"])
         operands = program["operands"]
-        if (entry is None or len(operands) != 1
-                or (program["transforms"] and not _is_identity_transforms(program["transforms"], int(entry["nbytes"])))):
+        transforms = program["transforms"]
+        bad_transform = transforms and not _is_identity_transforms(transforms, int(entry["nbytes"]))
+        if entry is None or len(operands) != 1 or bad_transform:
             raise SystemExit(f"{where}: rdata program for {program['buffer']} is not one untransformed source range")
         o = operands[0]
         if sources[o["source"]]["sha256"] != gguf.sha256():
@@ -202,26 +232,7 @@ def declared_names(gguf, index, where):
                              "not a whole tensor")
         by_tensor.setdefault(name, []).append((o_off - t_lo, o_n, r_off, entry["key"]))
 
-    names = {}
-    for name, pieces in by_tensor.items():
-        total = gguf.nbytes[name]
-        if len(pieces) > 1 and any(p[1] == total for p in pieces):
-            raise SystemExit(f"{where}: GGUF tensor {name} declared for two rdata entries")
-        pieces.sort(key=lambda p: p[0])
-        g_cur, r_base = 0, pieces[0][2]
-        for g_off, n, r_off, key in pieces:
-            if g_off != g_cur:
-                raise SystemExit(f"{where}: rdata entry {key} is GGUF bytes [+{g_off}, +{n}) of {name}, "
-                                 "not a whole tensor")
-            if r_off != r_base + g_cur:
-                raise SystemExit(f"{where}: GGUF tensor {name} slices are not contiguous in rdata "
-                                 f"(expected {r_base + g_cur}, got {r_off})")
-            g_cur += n
-        if g_cur != total:
-            raise SystemExit(f"{where}: rdata entry {pieces[0][3]} covers {g_cur} of {total} bytes of {name}, "
-                             "not a whole tensor")
-        names[r_base] = name
-    return names
+    return _validate_tensor_pieces(gguf, by_tensor, where)
 
 
 def coalesce_declared(gguf, entries, declared):
@@ -297,7 +308,7 @@ def read_chunks(path, total):
     """A recorded chunk list (lines "lo hi"): contiguous from 0 to the padded rdata end (total)."""
     chunks = [tuple(int(v) for v in line.split()) for line in Path(path).read_text().splitlines() if line.strip()]
     if (not chunks or any(len(c) != 2 or c[0] > c[1] for c in chunks) or chunks[0][0] != 0
-            or chunks[-1][1] != total or any(a[1] != b[0] for a, b in zip(chunks, chunks[1:]))):
+            or chunks[-1][1] != total or any(a[1] != b[0] for a, b in zip(chunks, chunks[1:], strict=False))):
         raise SystemExit(f"{path}: not contiguous chunks of the {total}-byte rdata")
     return chunks
 
@@ -306,14 +317,15 @@ CHUNK_TABLE_MAGIC = 0x314B4E5548434D46  # "FMCHUNK1": flagmega.export.hexagon_ch
 
 
 def library_chunks(library):
-    """The rdata chunk table hexagon_chunks compiled into the library (64-bit little-endian words: magic, n, lo/hi pairs,
-    ~sum), or None for a library built without one. The runtime's library check reads the same table (flagmega_rt
-    check_chunk_tables)."""
+    """Return the rdata chunk table hexagon_chunks compiled into the library (64-bit little-endian words:
+    magic, n, lo/hi pairs, ~sum), or None for a library built without one. The runtime's library check reads
+    the same table (flagmega_rt check_chunk_tables)."""
     data = Path(library).read_bytes()
     magic = CHUNK_TABLE_MAGIC.to_bytes(8, "little")
     tables, at = set(), data.find(magic)
     while at >= 0:
-        word = lambda i: int.from_bytes(data[at + 8 * i:at + 8 * i + 8], "little")
+        def word(i, base=at):
+            return int.from_bytes(data[base + 8 * i:base + 8 * i + 8], "little")
         n = word(1) if at + 24 <= len(data) else 0
         if 0 < n <= 4096 and (len(data) - at) // 8 >= 3 + 2 * n and \
                 word(2 + 2 * n) == ~sum(word(i) for i in range(2 + 2 * n)) & (1 << 64) - 1:
@@ -328,9 +340,10 @@ def program_args(artifact):
     """The launch arguments of an artifact in signature order: (name, kind, raw initial bytes or None, nbytes), as
     FlagMega's own Hexagon backend constructs them (serving/hexagon_backend.HexagonPart)."""
     import torch
+
+    from flagmega.abi.states.paged_attention import create_paged_attention_state
     from flagmega.artifacts import load_artifact
     from flagmega.ir import RefType
-    from flagmega.abi.states.paged_attention import create_paged_attention_state
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
     from flagmega.serving.hexagon_backend import _local_type, _state_tensors
 
@@ -361,7 +374,7 @@ def program_args(artifact):
     results = [name for name in signature[position:] if name not in pools]
     if len(results) != len(outputs):
         raise SystemExit(f"{artifact}: signature {signature} does not match {len(outputs)} entry outputs")
-    for name, value_type in zip(results, outputs):
+    for name, value_type in zip(results, outputs, strict=True):
         host[name] = torch.zeros(tuple(d.fixed_value for d in value_type.shape),
                                  dtype=getattr(torch, value_type.dtype.value))
         kinds[name] = "result"
@@ -396,6 +409,59 @@ def record_library(manifest, library):
     write_outputs(manifest.parent, {manifest.name: ("\n".join(lines) + "\n").encode()})
 
 
+def _resolve_part_chunks(decode, library, chunks_path, named, total):
+    recorded = Path(chunks_path) if chunks_path is not None else (library.parent / "chunks.txt")
+    table = None if chunks_path is not None else library_chunks(library)
+    if table is not None:
+        chunks = table
+        if (chunks[0][0] != 0 or chunks[-1][1] != total
+                or any(a[1] != b[0] for a, b in zip(chunks, chunks[1:], strict=False))):
+            raise SystemExit(f"{library}: its chunk table does not cover the {total}-byte rdata")
+        if recorded.is_file() and read_chunks(recorded, total) != chunks:
+            raise SystemExit(f"{recorded} differs from the chunk table compiled into {library}")
+    elif recorded.is_file():
+        chunks = read_chunks(recorded, total)
+    else:
+        print(f"{library.parent}: no chunks.txt beside the library: chunks computed from the weights' names (they "
+              "must be the ones hexagon_chunks built the library with)", file=sys.stderr)
+        chunks = chunks_of(named, total)
+    for lo, hi in chunks:
+        for o, n, name in named:
+            if name is not None and o < hi and o + n > lo and not (lo <= o and o + n <= hi):
+                raise SystemExit(f"{decode}: weight {name} straddles rdata chunk [{lo}, {hi})")
+    return chunks
+
+
+def _collect_program_records(decode, artifacts):
+    init = bytearray()
+    records = []
+    decode_manifest, decode_rdata, capacity, blocks = None, None, None, set()
+    for program, (artifact, rows) in enumerate(artifacts):
+        manifest, tokens, args, (cap, nblocks) = program_args(artifact)
+        blocks.add(nblocks)
+        if capacity is None:
+            capacity = cap
+        elif cap is not None and cap != capacity:
+            raise SystemExit(f"{artifact}: KV capacity {cap}, {decode.name}'s {capacity}")
+        if tokens != rows:
+            raise SystemExit(f"{artifact}: {tokens} tokens per call, expected {rows}")
+        if decode_manifest is None:
+            decode_manifest, decode_rdata = manifest, rdata_identity(artifact, manifest)
+        elif rdata_identity(artifact, manifest) != decode_rdata:
+            raise SystemExit(f"{artifact}: its rdata differs from {decode.name}'s (programs of a part share one rdata)")
+        records.append(f"program {program} {rows} {artifact.name}")
+        artifact_meta = json.loads((artifact / "artifact.json").read_text())
+        flags = artifact_meta.get("codegen", {}).get("hexagon_launch_flags") or []
+        records.append("flags " + (",".join(flags) if flags else "-"))
+        for name, kind, raw, nbytes, role in args:
+            off = -1
+            if raw is not None:
+                off = len(init)
+                init += raw
+            records.append(f"arg {name} {kind} {nbytes} {off} {role}")
+    return decode_manifest, capacity, blocks, init, records
+
+
 def export_part(gguf, build, libdir, part, sizes, kv_layout, library_path=None, chunks_path=None,
                 decode_name=None, prefill_names=None):
     decode = build / (decode_name or f"decode-s{part}")
@@ -415,56 +481,16 @@ def export_part(gguf, build, libdir, part, sizes, kv_layout, library_path=None, 
     else:
         print(f"{decode}: rdata index without source programs (v3): naming its entries by their bytes", file=sys.stderr)
         names = name_entries(gguf, entries, image)
-        named = [(o, n, name) for (o, n), name in zip(entries, names)]
+        named = [(o, n, name) for (o, n), name in zip(entries, names, strict=True)]
     # The chunks are compiled into the library (flagmega.export.hexagon_chunks rewrites its rdata references):
     # the table it carries is authoritative (the runtime refuses a manifest with other chunks), then the list it was
     # built with, chunks.txt beside it (libraries chunked before the table). Computing it again here only matches
     # when the weights are named exactly as hexagon_chunks named them.
-    recorded = Path(chunks_path) if chunks_path is not None else (library.parent / "chunks.txt")
-    table = None if chunks_path is not None else library_chunks(library)
-    if table is not None:
-        chunks = table
-        if chunks[0][0] != 0 or chunks[-1][1] != total or any(a[1] != b[0] for a, b in zip(chunks, chunks[1:])):
-            raise SystemExit(f"{library}: its chunk table does not cover the {total}-byte rdata")
-        if recorded.is_file() and read_chunks(recorded, total) != chunks:
-            raise SystemExit(f"{recorded} differs from the chunk table compiled into {library}")
-    elif recorded.is_file():
-        chunks = read_chunks(recorded, total)
-    else:
-        print(f"{library.parent}: no chunks.txt beside the library: chunks computed from the weights' names (they "
-              "must be the ones hexagon_chunks built the library with)", file=sys.stderr)
-        chunks = chunks_of(named, total)
-    for lo, hi in chunks:
-        for o, n, name in named:
-            if name is not None and o < hi and o + n > lo and not (lo <= o and o + n <= hi):
-                raise SystemExit(f"{decode}: weight {name} straddles rdata chunk [{lo}, {hi})")
+    chunks = _resolve_part_chunks(decode, library, chunks_path, named, total)
 
     lines = [f"flagmega-ggml-manifest {MANIFEST_VERSION}"]
-    init, derived = bytearray(), bytearray()
-    records = []
-    decode_manifest, capacity, blocks = None, None, set()
-    for program, (artifact, rows) in enumerate(artifacts):
-        manifest, tokens, args, (cap, nblocks) = program_args(artifact)
-        blocks.add(nblocks)
-        if capacity is None:
-            capacity = cap
-        elif cap is not None and cap != capacity:
-            raise SystemExit(f"{artifact}: KV capacity {cap}, {decode.name}'s {capacity}")
-        if tokens != rows:
-            raise SystemExit(f"{artifact}: {tokens} tokens per call, expected {rows}")
-        if decode_manifest is None:
-            decode_manifest, decode_rdata = manifest, rdata_identity(artifact, manifest)
-        elif rdata_identity(artifact, manifest) != decode_rdata:
-            raise SystemExit(f"{artifact}: its rdata differs from {decode.name}'s (programs of a part share one rdata)")
-        records.append(f"program {program} {rows} {artifact.name}")
-        flags = json.loads((artifact / "artifact.json").read_text()).get("codegen", {}).get("hexagon_launch_flags") or []
-        records.append("flags " + (",".join(flags) if flags else "-"))
-        for name, kind, raw, nbytes, role in args:
-            off = -1
-            if raw is not None:
-                off = len(init)
-                init += raw
-            records.append(f"arg {name} {kind} {nbytes} {off} {role}")
+    derived = bytearray()
+    decode_manifest, capacity, blocks, init, records = _collect_program_records(decode, artifacts)
     lines.append(f"target {decode_manifest['target']}")
     lines.append(f"artifact {decode_manifest.get('flagmega_artifact_version')} {decode_manifest.get('semantic_hash')}")
     # One KV block of the whole context is llama.cpp's KV layout ([layer][K/V][cell][kv head][dim]) as FlagMega
@@ -496,7 +522,8 @@ def export_part(gguf, build, libdir, part, sizes, kv_layout, library_path=None, 
                 lines.append(f"derived {o} {n} {len(derived)}")
                 derived += f.read(n)
             else:
-                lines.append(f"weight {name} {o} {n} {sample_crc(lambda a, k, name=name: gguf.read(name, a, k), n):08x}")
+                crc_val = sample_crc(lambda a, k, name=name: gguf.read(name, a, k), n)
+                lines.append(f"weight {name} {o} {n} {crc_val:08x}")
     lines += records
     out = decode / "assets" / "ggml"
     out.mkdir(parents=True, exist_ok=True)

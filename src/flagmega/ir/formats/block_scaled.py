@@ -76,8 +76,13 @@ def normalize_block_scaled_precision(attrs, opname):
         if attrs.get("weight_dequant_dtype") is not None:
             raise IRSchemaError(f"{opname} q8_1_rne activations keep the native weight dequantization.")
         return {"activation_quantization": Q8_1_RNE}
-    if not isinstance(quantization, str) or quantization not in (
-            {"dynamic_fp8", "none"} | _GGML_Q8_1_MODES | reciprocal_fp8_quantization_modes() | NATIVE_ACTIVATION_QUANTIZATIONS):
+    allowed_modes = (
+        {"dynamic_fp8", "none"}
+        | _GGML_Q8_1_MODES
+        | reciprocal_fp8_quantization_modes()
+        | NATIVE_ACTIVATION_QUANTIZATIONS
+    )
+    if not isinstance(quantization, str) or quantization not in allowed_modes:
         raise IRSchemaError(f"{opname} has an unsupported activation_quantization.")
     if quantization in NATIVE_ACTIVATION_QUANTIZATIONS:
         if attrs.get("weight_encoding") is None or attrs.get("weight_dequant_dtype") is not None:

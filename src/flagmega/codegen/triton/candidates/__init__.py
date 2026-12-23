@@ -54,6 +54,7 @@ from .matmul.split_k_dense_glu import SplitKDenseGluCandidateProvider
 from .moe.fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .moe.routed_bank_down import RoutedBankDownCandidateProvider
 from .moe.routed_bank_gate_up import RoutedBankGateUpCandidateProvider
+from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .moe.sparse_experts import SparseExpertsCandidateProvider
 from .norm.add_norm_stats import AddNormStatsCandidateProvider
 from .norm.gather_reduce_add_norm_apply import (
@@ -68,7 +69,6 @@ from .norm.normalization import (
     NormStatsCandidateProvider,
 )
 from .norm.vectorized_add_norm_stats import VectorizedAddNormStatsCandidateProvider
-from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .recurrent.delta_rule import DeltaRuleCandidateProvider
 from .recurrent.ple import PlePrefillCandidateProvider
 from .tensor.static_tensor import StaticTensorCandidateProvider
