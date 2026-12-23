@@ -613,6 +613,35 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
     with pytest.raises(ArtifactError, match="ple_history"):
         verify_serve_artifact(root, verify_payloads=True)
 
+    # 5. Export path (write_serve_artifact) also rejects otherwise-valid decode/prefill artifacts
+    #    whose context capacity or RefType state ABI disagrees before writing any output.
+    from flagmega.artifacts.serve_package import ServeIRModuleProxy, write_serve_artifact
+
+    dec_src = tmp_path / "src_s1"
+    pre_src = tmp_path / "src_s256"
+    dec_src.mkdir()
+    pre_src.mkdir()
+    dec_proxy = ServeIRModuleProxy(p1["serve_ir"], p1["serve_plan"])
+    bad_kv_proxy = ServeIRModuleProxy(bad_kv["serve_ir"], bad_kv["serve_plan"])
+    with pytest.raises(ArtifactError, match="ref_params"):
+        write_serve_artifact(
+            dec_src,
+            tmp_path / "out_bad_export",
+            source_manifest={"codegen_backend": "cpp", "target": "amd-gfx1151", "semantic_hash": p1["semantic_hash"]},
+            anchor_module=dec_proxy,
+            multi_bucket_package=None,
+            bucket_runtime_facts={},
+            artifact_semantic_hash=p1["semantic_hash"],
+            extra_cpp_programs=[(
+                "s256",
+                pre_src,
+                {"codegen_backend": "cpp", "target": "amd-gfx1151", "semantic_hash": bad_kv["semantic_hash"]},
+                bad_kv_proxy,
+                {},
+            )],
+        )
+    assert not (tmp_path / "out_bad_export").exists()
+
 
 def test_split_cpp_source_rdata_verifies_tail_digests_and_rejects_source_composed(tmp_path):
     from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA_V2

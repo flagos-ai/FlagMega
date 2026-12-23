@@ -1023,7 +1023,6 @@ def _write_cpp_bundle_serve_artifact(
         (f"s{decode_tokens}", decode_src_root, source_manifest, decode_module, decode_facts),
         *extra_cpp_programs,
     ]
-    indices = []
     seen_tokens: set[int] = set()
     for prog_id, prog_src, prog_manifest, prog_module, _ in entries:
         if str(prog_manifest.get("codegen_backend") or "") != "cpp":
@@ -1043,7 +1042,10 @@ def _write_cpp_bundle_serve_artifact(
                 decode_manifest=source_manifest,
                 prog_manifest=prog_manifest,
             )
-        indices.append(_verify_source_rdata_for_split(prog_id, prog_src, trust_verified=trust_verified))
+    indices = [
+        _verify_source_rdata_for_split(prog_id, prog_src, trust_verified=trust_verified)
+        for prog_id, prog_src, _, _, _ in entries
+    ]
 
     leading_nbytes = _common_leading_rdata_bytes(indices, granularity=2 << 20)
     if leading_nbytes <= 0:

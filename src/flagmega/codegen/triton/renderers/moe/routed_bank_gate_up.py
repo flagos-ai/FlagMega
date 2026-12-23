@@ -73,10 +73,13 @@ def _q4_wmma_call(raw, names, *, gate_up):
     if group not in (64, 128):
         raise CodegenError("Routed WMMA needs grouped routes.")
     table, order, length, tiles = group_layout(routes, experts, group)
+    result_dtypes = ("float32",) if gate_up else ("float32", "float16")
     if (shapes[-1] != (routes, rows) or shapes[1] != (1, length) or width % 64 or rows % 128
-            or buffers[-1]["abi"]["scalar_dtype"] != "float32"
+            or buffers[-1]["abi"]["scalar_dtype"] not in result_dtypes
             or (not gate_up and buffers[0]["abi"]["scalar_dtype"] != "float32")):
-        raise CodegenError("Routed WMMA needs one FP32 result row per route and whole 128-column tiles.")
+        raise CodegenError(
+            "Routed WMMA needs one result row per route (FP32, or FP16 for down) and whole 128-column tiles."
+        )
     splits = parameters.get("column_splits", 1)
     return {
         "pointers": [_pointer(buffer) for buffer in buffers],

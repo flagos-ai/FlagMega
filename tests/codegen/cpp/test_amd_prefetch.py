@@ -159,6 +159,7 @@ def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():
             functions=(fn,),
             entry="main",
             metadata={
+                "tokens_per_call": tokens,
                 "numerical_contract": "qwen4-gguf-decode",
                 **({"floating_point_contract": floating_point_contract} if floating_point_contract else {}),
             },
@@ -204,3 +205,15 @@ def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():
     max_abs = float((fp16_out - strict_out).abs().max().item())
     assert torch.isfinite(fp16_out).all()
     assert max_abs < 2e-2
+
+    # Verify full CPU-side lowering through _q4_wmma_call and C++ codegen (no hidden cpp_fp16_routes cast).
+    from flagmega.codegen.cpp import CPP_RENDERER_VERSION, describe_cpp_package, render_cpp_package
+    from flagmega.compiler import Compiler, CompileOptions
+
+    opts = CompileOptions(target="amd-gfx1151", codegen_backend="cpp")
+    compiled = Compiler(opts).compile(default_mod)
+    assert "fp16-routed-moe" in compiled.module.metadata.get("numerical_contract", "")
+    source_text = render_cpp_package(describe_cpp_package(compiled.module), CPP_RENDERER_VERSION)
+    assert "routed_down_tile" in source_text
+    assert "inject_routes" in source_text
+    assert "_Float16" in source_text
