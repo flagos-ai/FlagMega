@@ -120,6 +120,8 @@ WMMA smoke check (command #4, 300-token prompt exercising `s256` + `s1` decode):
 
 Canonical-artifact vs. serve-bundle handoff check (4096-token prefill + 16-token decode handoff): `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
 
+Independent reference validation of explicit FP16 per-route MoE rounding (`nn.routed_bank_down(output_dtype="float16")` -> `nn.hc_inject_routed_rows`, recorded in `numerical_contract` as `+fp16-routed-moe`): compiled `amd-gfx1151` HIP executable on Qwen4 dimensions (`tokens=64, routes=8, width=2048, hidden=512`) matches the independent PyTorch FP16-per-route reference to `max_abs = 2.49e-4` and the pure FP32-per-route reference to `max_abs = 2.71e-4` (covered on CPU by `tests/codegen/cpp/test_amd_prefetch.py`).
+
 ### 2. Published AMD Reference (Windows HIP EP v0.5.4 — Separate OS/Runtime Boundary)
 
 From AMD's Day-0 blog ([Qwen4-35B-A3B on AMD Ryzen AI Max](https://www.amd.com/en/developer/resources/technical-articles/2026/day-0-qwen4-35b-a3b-on-amd-ryzen-ai-max.html)) on Windows ONNX Runtime HIP EP v0.5.4 (reported separately; speedup percentages are omitted across unmatched Windows vs. Linux OS/runtime boundaries — `N/A (different OS/runtime boundary)`):

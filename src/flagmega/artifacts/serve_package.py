@@ -1086,6 +1086,9 @@ def _write_cpp_bundle_serve_artifact(
         dst_lib = resolve_artifact_path(dst_root, dst_lib_rel)
         _link_or_copy(src_lib, dst_lib)
         lib_sha = hash_file(dst_lib)
+        expected_lib_sha = codegen.get("library_sha256")
+        if isinstance(expected_lib_sha, str) and len(expected_lib_sha) == 64 and lib_sha != expected_lib_sha:
+            raise ArtifactError(f"Program {prog_id!r} library SHA-256 differs from its source manifest.")
         files[dst_lib_rel] = {"nbytes": dst_lib.stat().st_size, "sha256": lib_sha}
 
         stripped_codegen = _strip_codegen_for_serve(codegen, prog_facts)
@@ -1254,6 +1257,9 @@ def extend_cpp_serve_bundle(
             dst_lib = resolve_artifact_path(stage_dir, dst_lib_rel)
             _link_or_copy(src_lib, dst_lib)
             lib_sha = hash_file(dst_lib)
+            expected_lib_sha = codegen.get("library_sha256")
+            if isinstance(expected_lib_sha, str) and len(expected_lib_sha) == 64 and lib_sha != expected_lib_sha:
+                raise ArtifactError(f"Program {prog_id!r} library SHA-256 differs from its source manifest.")
             files[dst_lib_rel] = {"nbytes": dst_lib.stat().st_size, "sha256": lib_sha}
 
             stripped_codegen = _strip_codegen_for_serve(codegen, prog_facts)
@@ -1487,6 +1493,12 @@ def _verify_cpp_serve_artifact(
             decode_program = prog
     if decode_program is None or decode_program.tokens != 1 or not verified_programs:
         raise ArtifactError("C++ serve bundle has no valid T=1 decode program.")
+    if (
+        str(manifest.get("semantic_hash") or "") != str(decode_program.manifest.get("semantic_hash") or "")
+        or str((manifest.get("codegen") or {}).get("library") or "")
+        != str((decode_program.manifest.get("codegen") or {}).get("library") or "")
+    ):
+        raise ArtifactError("C++ serve bundle top-level decode summary disagrees with decode program entry.")
     shared_ro = manifest.get("shared_readonly")
     if isinstance(shared_ro, Mapping) and (
         str(shared_ro.get("leading_image") or "") != leading_rel
@@ -1495,6 +1507,21 @@ def _verify_cpp_serve_artifact(
         or int(shared_ro.get("nbytes", -1)) != total_rdata_bytes
     ):
         raise ArtifactError("C++ serve bundle shared_readonly summary disagrees with program split sizes.")
+    host_staging = manifest.get("host_staging")
+    if isinstance(host_staging, Mapping):
+        from flagmega.artifacts.host_staging import verify_host_staging_abi
+
+        for source in host_staging.get("sources") or ():
+            src_path = str(source.get("path") or "") if isinstance(source, Mapping) else ""
+            if (
+                not src_path
+                or src_path not in files
+                or int(source.get("nbytes", -1)) != int(files[src_path]["nbytes"])
+                or str(source.get("sha256") or "") != str(files[src_path]["sha256"])
+            ):
+                raise ArtifactError(f"C++ serve bundle host_staging source {src_path!r} disagrees with files table.")
+        for prog in verified_programs:
+            verify_host_staging_abi(prog.module, host_staging)
     for prog in verified_programs:
         if prog.id != decode_program.id:
             _validate_cpp_bundle_compatibility(decode_program.module, prog.module, prog.id, prog.tokens)
