@@ -317,7 +317,12 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
     assert res.export.file_count == 6
 
     # verify_artifact_directory with strict_full_verify=False must still validate serve-artifact files.
-    from flagmega.serving.hub import verify_artifact_directory
+    from flagmega.serving.hub import _TOKENIZER_FILENAMES, verify_artifact_directory
+    from flagmega.serving.publish import _TOKENIZER_FILES
+
+    # Hub tokenizer downloads must preserve every file publish bundles (including ONNX genai_config.json).
+    assert set(_TOKENIZER_FILES).issubset(_TOKENIZER_FILENAMES)
+    assert "genai_config.json" in _TOKENIZER_FILENAMES
 
     verified_fast = verify_artifact_directory(root, strict_full_verify=False)
     assert verified_fast["schema"] == SERVE_ARTIFACT_SCHEMA

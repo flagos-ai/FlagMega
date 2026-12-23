@@ -33,6 +33,7 @@ HUB_INDEX_SCHEMA = "flagmega.hub-index/v1"
 HUB_INDEX_FILENAME = "flagmega-hub.json"
 _TOKENIZER_FILENAMES = frozenset({
     "config.json",
+    "genai_config.json",
     "generation_config.json",
     "tokenizer.json",
     "tokenizer_config.json",
