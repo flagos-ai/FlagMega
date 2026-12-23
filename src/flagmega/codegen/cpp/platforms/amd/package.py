@@ -818,6 +818,18 @@ def configure_amd_entry(descriptor: dict[str, object]) -> None:
         _validate_amd_call(call, descriptor, warps, blocks, region)
     if scratch:
         descriptor["launch_scratch"] = {**scratch, "counter_nbytes": int(scratch["nbytes"]), "nbytes": cursor}
+    render_calls = descriptor.get("render_calls", ())
+    descriptor["amd_plan"] = {
+        "lds_arena_bytes": LDS_ARENA_BYTES,
+        "prefetch_code": bool(descriptor.get("cpp_prefetch_code", False)),
+        "hc_fused_calls": sum(1 for c in render_calls if "cpp_gate" in c or "cpp_collapse" in c),
+        "q8_shared_producers": sum(1 for c in render_calls if "cpp_q8_target" in c),
+        "q8_shared_consumers": sum(1 for c in render_calls if "cpp_q8_source" in c),
+        "q8_only_producers": sum(1 for c in render_calls if c.get("cpp_q8_only")),
+        "q8_private_calls": sum(1 for c in render_calls if "cpp_q8_private" in c),
+        "weight_prefetch_sites": sum(1 for c in render_calls if "cpp_prefetch_weight" in c),
+        "scratch_regions": sorted(regions.keys()),
+    }
 
 
 def _overlaps(a: tuple[str, int, int], b: tuple[str, int, int]) -> bool:
@@ -927,8 +939,8 @@ def _collect_prefill_fp16_pairs(
     return gate_down_pairs, down_inject_pairs, bad_eids
 
 
-def configure_amd_package(package: dict[str, object]) -> None:
-    """Apply cross-entry AMD prefill workspace contracts without altering the program manifest.
+def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
+    """Apply cross-entry AMD prefill workspace contracts and return their attested plan summary.
 
     1) routed_bank_gate_up/q4_wmma -> routed_bank_down/q4_wmma: store the private intermediate in FP16
        (identical to routed_bank_down's FP16 operand rounding, halving DRAM traffic).
@@ -939,7 +951,7 @@ def configure_amd_package(package: dict[str, object]) -> None:
     manifest = package.get("cpp_programs") or {}
     invocations = manifest.get("invocations") or []
     if not contexts or not invocations:
-        return
+        return {}
     # Build per-function unique chronological entry step sequences from program_execution when available.
     exec_info = manifest.get("program_execution") or {}
     sym_to_eid = {str(c["symbol"]): int(c["entry_id"]) for c in contexts}
@@ -956,14 +968,23 @@ def configure_amd_package(package: dict[str, object]) -> None:
     rw_cache = {int(c["entry_id"]): _entry_rw_extents(c) for c in contexts}
     gate_down_pairs, down_inject_pairs, bad_eids = _collect_prefill_fp16_pairs(contexts, rw_cache, func_seqs)
 
+    applied_mid: list[list[int]] = []
     for geid, deid in gate_down_pairs:
         if geid in bad_eids or deid in bad_eids:
             continue
         contexts[geid]["render_calls"][0]["cpp_fp16_mid"] = True
         contexts[deid]["render_calls"][0]["cpp_fp16_mid"] = True
+        applied_mid.append([geid, deid])
 
+    applied_routes: list[list[int]] = []
     for deid, ieid, _offset, _nbytes in down_inject_pairs:
         if deid in bad_eids or ieid in bad_eids:
             continue
         contexts[deid]["render_calls"][0]["cpp_fp16_routes"] = True
         contexts[ieid]["render_calls"][0]["cpp_fp16_routes"] = True
+        applied_routes.append([deid, ieid])
+
+    return {
+        "fp16_mid_pairs": sorted(applied_mid),
+        "fp16_routes_pairs": sorted(applied_routes),
+    }

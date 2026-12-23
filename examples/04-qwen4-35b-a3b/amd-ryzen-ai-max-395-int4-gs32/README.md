@@ -22,9 +22,9 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \
   --output "$OUT_ROOT"
 ```
 
-## Measured Performance (AMD Ryzen AI Max+ 395, `gfx1151`, `FLAGMEGA_DEVICE_NGRAM_TABLE=1`)
+## Measured Performance (AMD Ryzen AI Max+ 395, `gfx1151`, GPU-resident Engram)
 
-Measured from compiled pure-FlagMega C++ HIP artifacts (`s1` + `s4096`, sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash):
+Measured from compiled pure-FlagMega C++ HIP artifacts (`s1` + `s4096`, sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash). On 64+ GiB HIP devices, `ArtifactBackend` auto-enables the GPU-resident Engram table (set `FLAGMEGA_DEVICE_NGRAM_TABLE=0` to keep it on host or `=1` to force GPU residency):
 
 | Workload | FlagMega (`amd-gfx1151`, pure C++ codegen) | AMD HIP EP (blog baseline) | Delta |
 | :--- | :---: | :---: | :---: |
@@ -34,9 +34,9 @@ Measured from compiled pure-FlagMega C++ HIP artifacts (`s1` + `s4096`, sharing 
 
 Numerics parity against verified canonical `s1`/`s4096` artifacts on a 4096-token prefill + 16-token decode handoff: `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
 
-## Export Minimal Serve Artifact & Serve (Ollama / OpenAI API)
+## Export Minimal Serve Artifact, Verify & Serve (Ollama / OpenAI API)
 
-Export a deduplicated 4-bucket `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1`, `s256`, `s1024`, `s4096`; 11 files, ~42.6 GiB; zero Triton, zero JIT) and serve directly with `flagmega serve` (GPU-resident Engram table is auto-enabled on 64+ GiB HIP devices):
+Export a deduplicated 4-bucket `flagmega.serve-artifact/v1` bundle (`assets/rdata_leading.bin` shared once across `s1`, `s256`, `s1024`, `s4096`; 11 files, ~42.6 GiB; zero Triton, zero JIT), verify every payload SHA-256, and serve directly with `flagmega serve`:
 
 ```bash
 # 1. Export deduplicated 4-bucket C++ serve bundle (11 files total)
@@ -46,15 +46,38 @@ python3 -m flagmega artifact export-serve "$OUT_ROOT/s1" \
   --prefill-artifact "$OUT_ROOT/s4096" \
   --output "$OUT_ROOT/serve-bundle"
 
-# 2. Verify detected Ryzen AI Max+ 395 hardware profile
+# 2. Verify every serve-bundle manifest field and payload SHA-256
+python3 -m flagmega artifact verify "$OUT_ROOT/serve-bundle" --json
+
+# 3. Verify detected Ryzen AI Max+ 395 hardware profile
 python3 -m flagmega serve --show-hardware --json
 
-# 3. Start Ollama / OpenAI-compatible HTTP server (no env vars needed on 64+ GiB HIP)
+# 4. Run a finite-logits prefill + decode smoke check and measure tok/s
+python3 -c '
+import time, torch
+from flagmega.serving.backend import ArtifactBackend
+backend = ArtifactBackend.load("'"$OUT_ROOT"'/serve-bundle", device="cuda:0")
+prompt = [151644, 872, 198, 9707, 151645, 198, 151644, 77091, 198]
+t0 = time.perf_counter()
+backend.prefill(prompt)
+tok = backend.sample()
+assert torch.isfinite(backend.logits).all(), "non-finite logits"
+t1 = time.perf_counter()
+out = [tok]
+for _ in range(127):
+    backend.append(out[-1])
+    out.append(backend.sample())
+t2 = time.perf_counter()
+print(f"prefill={(t1-t0)*1e3:.1f}ms decode={127/(t2-t1):.2f} tok/s first_tokens={out[:8]}")
+backend.close()
+'
+
+# 5. Start Ollama / OpenAI-compatible HTTP server (no env vars needed on 64+ GiB HIP)
 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
   --name qwen4-amd-395
 
-# 4. Publish to Hugging Face (variant branch: amd-ryzen-ai-max-395-int4-gs32)
+# 6. Publish to Hugging Face (variant branch: amd-ryzen-ai-max-395-int4-gs32)
 python3 -m flagmega artifact publish "$OUT_ROOT/serve-bundle" \
   --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
   --hardware amd-ryzen-ai-max-395 \

@@ -709,16 +709,20 @@ def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
     return False
 
 
+def _mark_amd_prefill_tasks(module: IRModule, target) -> IRModule:
+    if getattr(target, "codegen_platform", None) != "amd":
+        return module
+    tiles = tuple(
+        _ordinary(node, dynamic=True) if _is_amd_prefill_task(node, module, True) else node
+        for node in module.nodes
+    )
+    return replace(module, nodes=tiles) if tiles != module.nodes else module
+
+
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return module
-    head_tasks = getattr(target, "codegen_platform", None) == "amd"
-    tiles = tuple(
-        _ordinary(node, dynamic=True) if _is_amd_prefill_task(node, module, head_tasks) else node
-        for node in module.nodes
-    )
-    if tiles != module.nodes:
-        module = replace(module, nodes=tiles)
+    module = _mark_amd_prefill_tasks(module, target)
     topology = getattr(getattr(target, "machine", None), "topology", None)
     cost = getattr(target, "distributed_operation_cost_model", None)
     lookup = getattr(target, "implementation_catalog", None)

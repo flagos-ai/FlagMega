@@ -67,6 +67,7 @@ class DenseMatmulCandidateProvider:
                 return TritonCandidateProposal((candidate,), candidate.id)
         if node.attrs.get("round_product"):
             mesh = effective_execution_mesh(context.module, node)
+            is_amd = context.target.codegen_platform == "amd"
             if mesh is not None and mesh.fixed_size == 1:
                 out_t = logical_type(node.type)
                 in_t = logical_type(context.module.node_map[node.inputs[0]].type)
@@ -77,20 +78,22 @@ class DenseMatmulCandidateProvider:
                                     dense_matmul_distribution_contract(node, context.module))
                                 for implementation in context.implementations("dense_matmul", node=node)
                                 if implementation.variant == "warp_gemv"
-                                and out_n % implementation.parameters["tile_n"] == 0)
+                                and (not is_amd or out_n % implementation.parameters["tile_n"] == 0))
                 if not options:
                     return None
                 preferred = options[0].id
-                if context.target.codegen_platform == "amd":
+                if is_amd:
                     want_tile = 64 if (out_n >= 4096 and in_k <= 512 and out_n % 64 == 0) else 4
                     for opt in options:
                         if opt.parameters.get("tile_n") == want_tile:
                             preferred = opt.id
                             break
                 default = context.choose_default("dense_matmul", options, node=node, portable_fallback=preferred)
-                if context.target.codegen_platform == "amd":
+                if is_amd:
                     default = preferred
                 return TritonCandidateProposal(options, default)
+            if not is_amd:
+                return None
             out_t = logical_type(node.type)
             if not (isinstance(out_t, TensorType) and _scalar_dtype(out_t) == DType.FLOAT32):
                 return None

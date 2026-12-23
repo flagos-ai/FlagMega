@@ -69,6 +69,8 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                 )
                 if candidates:
                     return TritonCandidateProposal(candidates, context.choose_default(family, candidates, node=node))
+        if context.target.codegen_platform != "amd":
+            return None
         if node.op in {"nn.rope", "ftt.vectorized_rope"}:
             mesh = node_execution_mesh(node)  # set by the prefill task marking
             if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:

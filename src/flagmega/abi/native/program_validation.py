@@ -96,6 +96,18 @@ def _verify_native_programs(codegen, module, package, config):
         or str(module.metadata.get("target", "")).startswith("amd-")
     )
     _verify_native_entries(entries, request_by_call, config, is_amd=is_amd)
+    amd_package_plan = actual.get("amd_package_plan")
+    if amd_package_plan is not None:
+        _require(is_amd and isinstance(amd_package_plan, Mapping))
+        for key in ("fp16_mid_pairs", "fp16_routes_pairs"):
+            pairs = amd_package_plan.get(key, ())
+            _require(isinstance(pairs, (tuple, list)))
+            for pair in pairs:
+                _require(
+                    isinstance(pair, (tuple, list))
+                    and len(pair) == 2
+                    and all(type(eid) is int and 0 <= eid < len(entries) for eid in pair)
+                )
 
     invocations = actual["invocations"]
     _require(isinstance(invocations, (tuple, list)) and bool(invocations))

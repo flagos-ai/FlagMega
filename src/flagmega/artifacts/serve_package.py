@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from math import prod
@@ -237,6 +239,7 @@ class ServeIRModuleProxy:
     is_serve_artifact = True
 
     def __init__(self, data: Mapping[str, Any], plan_data: Mapping[str, Any]) -> None:
+        self.ir_version = str(data.get("ir_version", "serve/v1"))
         self.entry = str(data["entry"])
         self.semantic_hash = str(data["semantic_hash"])
         self.dialect = str(data.get("dialect", "tir"))
@@ -250,6 +253,7 @@ class ServeIRModuleProxy:
             )
             for name, fn in data.get("function_map", {}).items()
         }
+        self.functions = tuple(self.function_map.values())
         self.node_map = {
             node_id: SimpleNamespace(
                 id=node_id,
@@ -260,6 +264,9 @@ class ServeIRModuleProxy:
             for node_id, node in data.get("node_map", {}).items()
         }
         self.nodes = ()
+        self.constant_recipes = ()
+        self.selection_points = ()
+        self.selections = ()
         self.serve_buffer_plan = ServeBufferPlanProxy(
             plan_data,
             expert_bank_data=self.metadata.get("expert_bank"),
@@ -692,6 +699,32 @@ def _program_token_count(module: Any) -> int:
     return int(fixed) if fixed is not None else 1
 
 
+def _assert_disjoint_paths(dst_root: Path, sources: Sequence[Path]) -> None:
+    """Reject equal or nested output/input paths before touching any files."""
+    for src in sources:
+        resolved = src.expanduser().resolve()
+        if dst_root == resolved or dst_root.is_relative_to(resolved) or resolved.is_relative_to(dst_root):
+            raise ArtifactError(
+                f"Serve artifact output directory {dst_root} must not overlap input directory {resolved}."
+            )
+
+
+def _replace_directory_atomically(stage_dir: Path, dst_root: Path) -> None:
+    """Commit a verified staging directory into ``dst_root``, restoring any prior directory on failure."""
+    if not dst_root.exists():
+        os.replace(stage_dir, dst_root)
+        return
+    backup_dir = dst_root.parent / f".{dst_root.name}.backup-{os.getpid()}-{secrets.token_hex(4)}"
+    os.replace(dst_root, backup_dir)
+    try:
+        os.replace(stage_dir, dst_root)
+    except Exception:
+        if backup_dir.exists() and not dst_root.exists():
+            os.replace(backup_dir, dst_root)
+        raise
+    shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def write_serve_artifact(
     source_dir: str | Path,
     output_dir: str | Path,
@@ -708,131 +741,144 @@ def write_serve_artifact(
     """Write a minimal verified serve-only binary artifact (flagmega.serve-artifact/v1)."""
     src_root = Path(source_dir).expanduser().resolve()
     dst_root = Path(output_dir).expanduser().resolve()
-    if dst_root == src_root:
-        raise ArtifactError("Serve artifact output directory must differ from the source directory.")
-    if dst_root.exists():
-        shutil.rmtree(dst_root)
-    dst_root.mkdir(parents=True, exist_ok=True)
+    _assert_disjoint_paths(dst_root, [src_root, *(Path(p[1]) for p in extra_cpp_programs)])
 
     backend = str(source_manifest.get("codegen_backend") or "triton")
     is_cpp_bundle = backend == "cpp" and bool(extra_cpp_programs)
     if extra_cpp_programs and backend != "cpp":
         raise ArtifactError("Multi-program serve bundles are only supported for the C++ backend.")
 
-    files = _copy_binary_assets(src_root, dst_root, source_manifest, skip_primary_library=is_cpp_bundle)
+    dst_root.parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".{dst_root.name}.staging-", dir=dst_root.parent))
+    try:
+        files = _copy_binary_assets(src_root, stage_dir, source_manifest, skip_primary_library=is_cpp_bundle)
 
-    if is_cpp_bundle:
-        return _write_cpp_bundle_serve_artifact(
-            src_root,
-            dst_root,
-            source_manifest=source_manifest,
-            decode_module=anchor_module,
-            decode_facts=bucket_runtime_facts.get("single", {}),
-            extra_cpp_programs=extra_cpp_programs,
-            files=files,
-            artifact_semantic_hash=artifact_semantic_hash,
-            verify=verify,
-        )
+        if is_cpp_bundle:
+            result = _write_cpp_bundle_serve_artifact(
+                src_root,
+                stage_dir,
+                source_manifest=source_manifest,
+                decode_module=anchor_module,
+                decode_facts=bucket_runtime_facts.get("single", {}),
+                extra_cpp_programs=extra_cpp_programs,
+                files=files,
+                artifact_semantic_hash=artifact_semantic_hash,
+                verify=verify,
+            )
+            _replace_directory_atomically(stage_dir, dst_root)
+            return ServeExportResult(
+                source_dir=result.source_dir,
+                output_dir=dst_root,
+                file_count=result.file_count,
+                total_bytes=result.total_bytes,
+                manifest_bytes=result.manifest_bytes,
+                rdata_bytes=result.rdata_bytes,
+            )
 
-    # Materialize single flat dense assets/rdata.bin (baking in all assets/sources/!).
-    shared_readonly = source_manifest.get("shared_readonly") or source_manifest.get("rdata")
-    dense_rdata_desc = None
-    if isinstance(shared_readonly, Mapping):
-        dense_rdata_desc = materialize_dense_rdata(
-            src_root / "assets",
-            dst_root / "assets" / "rdata.bin",
-            anchor_module,
-            chip=0,
-            trust_verified=trust_verified,
-        )
-        files["assets/rdata.bin"] = {
-            "nbytes": dense_rdata_desc["nbytes"],
-            "sha256": dense_rdata_desc["sha256"],
+        # Materialize single flat dense assets/rdata.bin (baking in all assets/sources/!).
+        shared_readonly = source_manifest.get("shared_readonly") or source_manifest.get("rdata")
+        dense_rdata_desc = None
+        if isinstance(shared_readonly, Mapping):
+            dense_rdata_desc = materialize_dense_rdata(
+                src_root / "assets",
+                stage_dir / "assets" / "rdata.bin",
+                anchor_module,
+                chip=0,
+                trust_verified=trust_verified,
+            )
+            files["assets/rdata.bin"] = {
+                "nbytes": dense_rdata_desc["nbytes"],
+                "sha256": dense_rdata_desc["sha256"],
+            }
+
+        # Build minimal manifest.
+        out_manifest: dict[str, Any] = {
+            "schema": SERVE_ARTIFACT_SCHEMA,
+            "status": "executable",
+            "target": str(source_manifest.get("target") or ""),
+            "codegen_backend": backend,
+            "artifact_semantic_hash": str(artifact_semantic_hash),
+            "files": files,
         }
+        if dense_rdata_desc is not None:
+            out_manifest["shared_readonly"] = dense_rdata_desc
+        for shared_key in ("expert_bank", "host_staging"):
+            if shared_key in source_manifest and source_manifest[shared_key] is not None:
+                out_manifest[shared_key] = source_manifest[shared_key]
 
-    # Build minimal manifest.
-    out_manifest: dict[str, Any] = {
-        "schema": SERVE_ARTIFACT_SCHEMA,
-        "status": "executable",
-        "target": str(source_manifest.get("target") or ""),
-        "codegen_backend": backend,
-        "artifact_semantic_hash": str(artifact_semantic_hash),
-        "files": files,
-    }
-    if dense_rdata_desc is not None:
-        out_manifest["shared_readonly"] = dense_rdata_desc
-    for shared_key in ("expert_bank", "host_staging"):
-        if shared_key in source_manifest and source_manifest[shared_key] is not None:
-            out_manifest[shared_key] = source_manifest[shared_key]
-
-    if multi_bucket_package is not None:
-        out_manifest["anchor_bucket_id"] = str(source_manifest["anchor_bucket_id"])
-        out_manifest["max_workspace_nbytes"] = int(source_manifest["max_workspace_nbytes"])
-        out_manifest["multi_bucket_abi"] = multi_bucket_package.abi
-        if "shape_bucket" in source_manifest:
-            out_manifest["shape_bucket"] = source_manifest["shape_bucket"]
-        out_buckets = []
-        for bucket in multi_bucket_package.buckets:
-            bid = bucket.spec.id
-            bm = bucket.manifest
-            facts = bucket_runtime_facts.get(bid, {})
+        if multi_bucket_package is not None:
+            out_manifest["anchor_bucket_id"] = str(source_manifest["anchor_bucket_id"])
+            out_manifest["max_workspace_nbytes"] = int(source_manifest["max_workspace_nbytes"])
+            out_manifest["multi_bucket_abi"] = multi_bucket_package.abi
+            if "shape_bucket" in source_manifest:
+                out_manifest["shape_bucket"] = source_manifest["shape_bucket"]
+            out_buckets = []
+            for bucket in multi_bucket_package.buckets:
+                bid = bucket.spec.id
+                bm = bucket.manifest
+                facts = bucket_runtime_facts.get(bid, {})
+                serve_ir, serve_plan = _extract_serve_ir_and_plan(
+                    bucket.module, zeroed_views=facts.get("zeroed_views"),
+                )
+                out_buckets.append(
+                    {
+                        "id": bid,
+                        "index": int(bucket.spec.index),
+                        "semantic_hash": str(bm["semantic_hash"]),
+                        "launch_contract_sha256": str(bm.get("launch_contract_sha256") or ""),
+                        "execution_mode": str(bm["execution_mode"]),
+                        "ranges": bm["ranges"],
+                        "dim_bounds": bm["dim_bounds"],
+                        "fix_var_map": bm["fix_var_map"],
+                        "runtime_dim_symbols": list(bm["runtime_dim_symbols"]),
+                        "is_static_point": bool(bm["is_static_point"]),
+                        "workspace_nbytes": int(bm["workspace_nbytes"]),
+                        "workspace_pools": bm["workspace_pools"],
+                        "target": str(bm.get("target") or source_manifest["target"]),
+                        "status": "executable",
+                        "codegen_backend": str(bm.get("codegen_backend") or "triton"),
+                        "codegen": _strip_codegen_for_serve(bm["codegen"], facts),
+                        "serve_ir": serve_ir,
+                        "serve_plan": serve_plan,
+                    }
+                )
+            out_manifest["buckets"] = out_buckets
+        else:
+            facts = bucket_runtime_facts.get("single", {})
             serve_ir, serve_plan = _extract_serve_ir_and_plan(
-                bucket.module, zeroed_views=facts.get("zeroed_views"),
+                anchor_module, zeroed_views=facts.get("zeroed_views"),
             )
-            out_buckets.append(
-                {
-                    "id": bid,
-                    "index": int(bucket.spec.index),
-                    "semantic_hash": str(bm["semantic_hash"]),
-                    "launch_contract_sha256": str(bm.get("launch_contract_sha256") or ""),
-                    "execution_mode": str(bm["execution_mode"]),
-                    "ranges": bm["ranges"],
-                    "dim_bounds": bm["dim_bounds"],
-                    "fix_var_map": bm["fix_var_map"],
-                    "runtime_dim_symbols": list(bm["runtime_dim_symbols"]),
-                    "is_static_point": bool(bm["is_static_point"]),
-                    "workspace_nbytes": int(bm["workspace_nbytes"]),
-                    "workspace_pools": bm["workspace_pools"],
-                    "target": str(bm.get("target") or source_manifest["target"]),
-                    "status": "executable",
-                    "codegen_backend": str(bm.get("codegen_backend") or "triton"),
-                    "codegen": _strip_codegen_for_serve(bm["codegen"], facts),
-                    "serve_ir": serve_ir,
-                    "serve_plan": serve_plan,
-                }
-            )
-        out_manifest["buckets"] = out_buckets
-    else:
-        facts = bucket_runtime_facts.get("single", {})
-        serve_ir, serve_plan = _extract_serve_ir_and_plan(
-            anchor_module, zeroed_views=facts.get("zeroed_views"),
+            out_manifest["semantic_hash"] = str(source_manifest["semantic_hash"])
+            out_manifest["launch_contract_sha256"] = str(source_manifest.get("launch_contract_sha256") or "")
+            out_manifest["codegen"] = _strip_codegen_for_serve(source_manifest["codegen"], facts)
+            out_manifest["serve_ir"] = serve_ir
+            out_manifest["serve_plan"] = serve_plan
+
+        # Write compact JSON atomically (no indentation bloat).
+        manifest_path = stage_dir / "artifact.json"
+        compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
+        tmp_manifest = stage_dir / ".artifact.json.compact.tmp"
+        tmp_manifest.write_text(compact_text, encoding="utf-8")
+        os.replace(tmp_manifest, manifest_path)
+
+        if verify:
+            verify_serve_artifact(stage_dir, verify_payloads=True, trust_verified=False)
+
+        all_files = [p for p in stage_dir.rglob("*") if p.is_file()]
+        total_bytes = sum(p.stat().st_size for p in all_files)
+        manifest_bytes = manifest_path.stat().st_size
+        _replace_directory_atomically(stage_dir, dst_root)
+        return ServeExportResult(
+            source_dir=src_root,
+            output_dir=dst_root,
+            file_count=len(all_files),
+            total_bytes=total_bytes,
+            manifest_bytes=manifest_bytes,
+            rdata_bytes=int(dense_rdata_desc["nbytes"]) if dense_rdata_desc is not None else 0,
         )
-        out_manifest["semantic_hash"] = str(source_manifest["semantic_hash"])
-        out_manifest["launch_contract_sha256"] = str(source_manifest.get("launch_contract_sha256") or "")
-        out_manifest["codegen"] = _strip_codegen_for_serve(source_manifest["codegen"], facts)
-        out_manifest["serve_ir"] = serve_ir
-        out_manifest["serve_plan"] = serve_plan
-
-    # Write compact JSON atomically (no indentation bloat).
-    manifest_path = dst_root / "artifact.json"
-    compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
-    tmp_manifest = dst_root / ".artifact.json.compact.tmp"
-    tmp_manifest.write_text(compact_text, encoding="utf-8")
-    os.replace(tmp_manifest, manifest_path)
-
-    if verify:
-        verify_serve_artifact(dst_root, verify_payloads=True, trust_verified=False)
-
-    all_files = [p for p in dst_root.rglob("*") if p.is_file()]
-    total_bytes = sum(p.stat().st_size for p in all_files)
-    return ServeExportResult(
-        source_dir=src_root,
-        output_dir=dst_root,
-        file_count=len(all_files),
-        total_bytes=total_bytes,
-        manifest_bytes=manifest_path.stat().st_size,
-        rdata_bytes=int(dense_rdata_desc["nbytes"]) if dense_rdata_desc is not None else 0,
-    )
+    except Exception:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
 
 
 def _write_cpp_bundle_serve_artifact(
@@ -1003,8 +1049,7 @@ def extend_cpp_serve_bundle(
     """Append additional fixed-T C++ prefill programs to an existing C++ serve bundle."""
     src_root = Path(source_bundle_dir).expanduser().resolve()
     dst_root = Path(output_dir).expanduser().resolve()
-    if dst_root == src_root:
-        raise ArtifactError("Serve artifact output directory must differ from the source directory.")
+    _assert_disjoint_paths(dst_root, [src_root, *(Path(p[1]) for p in extra_cpp_programs)])
     if existing_manifest.get("schema") != SERVE_ARTIFACT_SCHEMA or existing_manifest.get("codegen_backend") != "cpp":
         raise ArtifactError("Only C++ flagmega.serve-artifact/v1 bundles can be extended with --prefill-artifact.")
     if "programs" not in existing_manifest or not isinstance(existing_manifest.get("shared_leading_rdata"), Mapping):
@@ -1012,122 +1057,126 @@ def extend_cpp_serve_bundle(
     if not extra_cpp_programs:
         raise ArtifactError("At least one --prefill-artifact is required to extend a C++ serve bundle.")
 
-    if dst_root.exists():
-        shutil.rmtree(dst_root)
-    dst_root.mkdir(parents=True, exist_ok=True)
+    dst_root.parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".{dst_root.name}.staging-", dir=dst_root.parent))
+    try:
+        target = str(existing_manifest.get("target") or "")
+        leading_desc = dict(existing_manifest["shared_leading_rdata"])
+        leading_rel = str(leading_desc["path"])
+        leading_nbytes = int(leading_desc["nbytes"])
+        leading_sha = str(leading_desc["sha256"])
 
-    target = str(existing_manifest.get("target") or "")
-    leading_desc = dict(existing_manifest["shared_leading_rdata"])
-    leading_rel = str(leading_desc["path"])
-    leading_nbytes = int(leading_desc["nbytes"])
-    leading_sha = str(leading_desc["sha256"])
+        files: dict[str, dict[str, Any]] = {}
+        for rel_path, desc in (existing_manifest.get("files") or {}).items():
+            src_file = resolve_artifact_path(src_root, str(rel_path))
+            dst_file = resolve_artifact_path(stage_dir, str(rel_path))
+            _link_or_copy(src_file, dst_file)
+            files[str(rel_path)] = {"nbytes": int(desc["nbytes"]), "sha256": str(desc["sha256"])}
 
-    files: dict[str, dict[str, Any]] = {}
-    for rel_path, desc in (existing_manifest.get("files") or {}).items():
-        src_file = resolve_artifact_path(src_root, str(rel_path))
-        dst_file = resolve_artifact_path(dst_root, str(rel_path))
-        _link_or_copy(src_file, dst_file)
-        files[str(rel_path)] = {"nbytes": int(desc["nbytes"]), "sha256": str(desc["sha256"])}
+        out_programs: list[dict[str, Any]] = [dict(p) for p in existing_manifest["programs"]]
+        seen_tokens = {int(p["tokens"]) for p in out_programs}
+        total_rdata_bytes = int((existing_manifest.get("shared_readonly") or {}).get("nbytes", leading_nbytes))
 
-    out_programs: list[dict[str, Any]] = [dict(p) for p in existing_manifest["programs"]]
-    seen_tokens = {int(p["tokens"]) for p in out_programs}
-    total_rdata_bytes = int((existing_manifest.get("shared_readonly") or {}).get("nbytes", leading_nbytes))
+        for prog_id, prog_src, prog_manifest, prog_module, prog_facts in extra_cpp_programs:
+            if str(prog_manifest.get("codegen_backend") or "") != "cpp":
+                raise ArtifactError(f"Program {prog_id!r} must use codegen_backend='cpp'.")
+            if str(prog_manifest.get("target") or "") != target:
+                raise ArtifactError(f"Program {prog_id!r} target differs from bundle target {target!r}.")
+            tokens = _program_token_count(prog_module)
+            if tokens in seen_tokens:
+                raise ArtifactError(f"Duplicate token count T={tokens} in C++ serve bundle.")
+            seen_tokens.add(tokens)
 
-    for prog_id, prog_src, prog_manifest, prog_module, prog_facts in extra_cpp_programs:
-        if str(prog_manifest.get("codegen_backend") or "") != "cpp":
-            raise ArtifactError(f"Program {prog_id!r} must use codegen_backend='cpp'.")
-        if str(prog_manifest.get("target") or "") != target:
-            raise ArtifactError(f"Program {prog_id!r} target differs from bundle target {target!r}.")
-        tokens = _program_token_count(prog_module)
-        if tokens in seen_tokens:
-            raise ArtifactError(f"Duplicate token count T={tokens} in C++ serve bundle.")
-        seen_tokens.add(tokens)
+            index = read_rdata_index(prog_src / "assets")
+            prog_image = resolve_artifact_path(prog_src / "assets", str(index["image"]))
+            seg_nbytes = int(index.get("segment_nbytes", index["nbytes"]))
+            if seg_nbytes < leading_nbytes:
+                raise ArtifactError(f"Program {prog_id!r} readonly image is smaller than bundle leading extent.")
+            if _hash_slice(prog_image, 0, leading_nbytes) != leading_sha:
+                raise ArtifactError(f"Program {prog_id!r} leading readonly weights differ from the existing bundle.")
 
-        index = read_rdata_index(prog_src / "assets")
-        prog_image = resolve_artifact_path(prog_src / "assets", str(index["image"]))
-        seg_nbytes = int(index.get("segment_nbytes", index["nbytes"]))
-        if seg_nbytes < leading_nbytes:
-            raise ArtifactError(f"Program {prog_id!r} readonly image is smaller than bundle leading extent.")
-        if _hash_slice(prog_image, 0, leading_nbytes) != leading_sha:
-            raise ArtifactError(f"Program {prog_id!r} leading readonly weights differ from the existing bundle.")
+            tail_nbytes = seg_nbytes - leading_nbytes
+            tail_rel = f"programs/{prog_id}/rdata_tail.bin"
+            tail_dst = resolve_artifact_path(stage_dir, tail_rel)
+            tail_sha = _copy_slice_and_hash(prog_image, tail_dst, leading_nbytes, tail_nbytes)
+            files[tail_rel] = {"nbytes": tail_nbytes, "sha256": tail_sha}
+            total_rdata_bytes += tail_nbytes
 
-        tail_nbytes = seg_nbytes - leading_nbytes
-        tail_rel = f"programs/{prog_id}/rdata_tail.bin"
-        tail_dst = resolve_artifact_path(dst_root, tail_rel)
-        tail_sha = _copy_slice_and_hash(prog_image, tail_dst, leading_nbytes, tail_nbytes)
-        files[tail_rel] = {"nbytes": tail_nbytes, "sha256": tail_sha}
-        total_rdata_bytes += tail_nbytes
+            codegen = dict(prog_manifest["codegen"])
+            src_lib = resolve_artifact_path(prog_src, str(codegen["library"]))
+            dst_lib_rel = f"programs/{prog_id}/libflagmega_generated.so"
+            dst_lib = resolve_artifact_path(stage_dir, dst_lib_rel)
+            _link_or_copy(src_lib, dst_lib)
+            lib_sha = hash_file(dst_lib)
+            files[dst_lib_rel] = {"nbytes": dst_lib.stat().st_size, "sha256": lib_sha}
 
-        codegen = dict(prog_manifest["codegen"])
-        src_lib = resolve_artifact_path(prog_src, str(codegen["library"]))
-        dst_lib_rel = f"programs/{prog_id}/libflagmega_generated.so"
-        dst_lib = resolve_artifact_path(dst_root, dst_lib_rel)
-        _link_or_copy(src_lib, dst_lib)
-        lib_sha = hash_file(dst_lib)
-        files[dst_lib_rel] = {"nbytes": dst_lib.stat().st_size, "sha256": lib_sha}
+            stripped_codegen = _strip_codegen_for_serve(codegen, prog_facts)
+            stripped_codegen["library"] = dst_lib_rel
+            stripped_codegen["library_sha256"] = lib_sha
 
-        stripped_codegen = _strip_codegen_for_serve(codegen, prog_facts)
-        stripped_codegen["library"] = dst_lib_rel
-        stripped_codegen["library_sha256"] = lib_sha
+            serve_ir, serve_plan = _extract_serve_ir_and_plan(
+                prog_module, zeroed_views=prog_facts.get("zeroed_views"),
+            )
+            out_programs.append(
+                {
+                    "id": prog_id,
+                    "tokens": tokens,
+                    "semantic_hash": str(prog_manifest["semantic_hash"]),
+                    "launch_contract_sha256": str(prog_manifest.get("launch_contract_sha256") or ""),
+                    "target": target,
+                    "status": "executable",
+                    "codegen_backend": "cpp",
+                    "rdata": {
+                        "leading_image": leading_rel,
+                        "leading_nbytes": leading_nbytes,
+                        "leading_sha256": leading_sha,
+                        "tail_image": tail_rel,
+                        "tail_nbytes": tail_nbytes,
+                        "tail_sha256": tail_sha,
+                        "segment_nbytes": seg_nbytes,
+                        "nbytes": seg_nbytes,
+                    },
+                    "codegen": stripped_codegen,
+                    "serve_ir": serve_ir,
+                    "serve_plan": serve_plan,
+                }
+            )
 
-        serve_ir, serve_plan = _extract_serve_ir_and_plan(
-            prog_module, zeroed_views=prog_facts.get("zeroed_views"),
+        out_programs.sort(key=lambda item: int(item["tokens"]))
+        out_manifest = dict(existing_manifest)
+        out_manifest["files"] = files
+        out_manifest["programs"] = out_programs
+        out_manifest["shared_readonly"] = {
+            "leading_image": leading_rel,
+            "nbytes": total_rdata_bytes,
+            "leading_nbytes": leading_nbytes,
+            "sha256": leading_sha,
+        }
+
+        manifest_path = stage_dir / "artifact.json"
+        compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
+        tmp_manifest = stage_dir / ".artifact.json.compact.tmp"
+        tmp_manifest.write_text(compact_text, encoding="utf-8")
+        os.replace(tmp_manifest, manifest_path)
+
+        if verify:
+            verify_serve_artifact(stage_dir, verify_payloads=True, trust_verified=False)
+
+        all_files = [p for p in stage_dir.rglob("*") if p.is_file()]
+        total_bytes = sum(p.stat().st_size for p in all_files)
+        manifest_bytes = manifest_path.stat().st_size
+        _replace_directory_atomically(stage_dir, dst_root)
+        return ServeExportResult(
+            source_dir=src_root,
+            output_dir=dst_root,
+            file_count=len(all_files),
+            total_bytes=total_bytes,
+            manifest_bytes=manifest_bytes,
+            rdata_bytes=total_rdata_bytes,
         )
-        out_programs.append(
-            {
-                "id": prog_id,
-                "tokens": tokens,
-                "semantic_hash": str(prog_manifest["semantic_hash"]),
-                "launch_contract_sha256": str(prog_manifest.get("launch_contract_sha256") or ""),
-                "target": target,
-                "status": "executable",
-                "codegen_backend": "cpp",
-                "rdata": {
-                    "leading_image": leading_rel,
-                    "leading_nbytes": leading_nbytes,
-                    "leading_sha256": leading_sha,
-                    "tail_image": tail_rel,
-                    "tail_nbytes": tail_nbytes,
-                    "tail_sha256": tail_sha,
-                    "segment_nbytes": seg_nbytes,
-                    "nbytes": seg_nbytes,
-                },
-                "codegen": stripped_codegen,
-                "serve_ir": serve_ir,
-                "serve_plan": serve_plan,
-            }
-        )
-
-    out_programs.sort(key=lambda item: int(item["tokens"]))
-    out_manifest = dict(existing_manifest)
-    out_manifest["files"] = files
-    out_manifest["programs"] = out_programs
-    out_manifest["shared_readonly"] = {
-        "leading_image": leading_rel,
-        "nbytes": total_rdata_bytes,
-        "leading_nbytes": leading_nbytes,
-        "sha256": leading_sha,
-    }
-
-    manifest_path = dst_root / "artifact.json"
-    compact_text = json.dumps(_plain_json(out_manifest), sort_keys=True, separators=(",", ":"))
-    tmp_manifest = dst_root / ".artifact.json.compact.tmp"
-    tmp_manifest.write_text(compact_text, encoding="utf-8")
-    os.replace(tmp_manifest, manifest_path)
-
-    if verify:
-        verify_serve_artifact(dst_root, verify_payloads=True, trust_verified=False)
-
-    all_files = [p for p in dst_root.rglob("*") if p.is_file()]
-    total_bytes = sum(p.stat().st_size for p in all_files)
-    return ServeExportResult(
-        source_dir=src_root,
-        output_dir=dst_root,
-        file_count=len(all_files),
-        total_bytes=total_bytes,
-        manifest_bytes=manifest_path.stat().st_size,
-        rdata_bytes=total_rdata_bytes,
-    )
+    except Exception:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
 
 
 def _verify_serve_files(

@@ -324,8 +324,75 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
     assert set(_TOKENIZER_FILES).issubset(_TOKENIZER_FILENAMES)
     assert "genai_config.json" in _TOKENIZER_FILENAMES
 
+    # CLI `flagmega artifact verify <serve-bundle> --json` must work cleanly on serve artifacts.
+    from flagmega import cli as flagmega_cli
+
+    assert flagmega_cli.main(["artifact", "verify", str(root), "--json"]) == 0
+
     verified_fast = verify_artifact_directory(root, strict_full_verify=False)
     assert verified_fast["schema"] == SERVE_ARTIFACT_SCHEMA
     (root / "programs" / "s4096" / "libflagmega_generated.so").unlink()
     with pytest.raises(ArtifactError, match="Missing serve artifact file"):
         verify_artifact_directory(root, strict_full_verify=False)
+
+
+def test_cli_artifact_verify_accepts_triton_serve_artifact(tmp_path):
+    from flagmega import cli as flagmega_cli
+
+    art = _create_minimal_serve_artifact(tmp_path / "serve-art")
+    assert flagmega_cli.main(["artifact", "verify", str(art), "--json"]) == 0
+
+
+def test_serve_export_rejects_overlapping_paths_and_preserves_existing_dst_on_failure(tmp_path):
+    from flagmega.artifacts.serve_package import extend_cpp_serve_bundle, write_serve_artifact
+
+    src = tmp_path / "src-art"
+    src.mkdir()
+    prefill = tmp_path / "prefill-art"
+    prefill.mkdir()
+    existing_dst = tmp_path / "existing-dst"
+    existing_dst.mkdir()
+    sentinel = existing_dst / "keep.txt"
+    sentinel.write_text("preserved", encoding="utf-8")
+
+    # Reject dst == src, dst inside src, src inside dst, and dst overlapping extra_cpp_programs.
+    for bad_dst in (src, src / "nested", tmp_path, prefill, prefill / "nested"):
+        with pytest.raises(ArtifactError, match="must not overlap"):
+            write_serve_artifact(
+                src,
+                bad_dst,
+                source_manifest={"codegen_backend": "cpp", "target": "amd-gfx1151"},
+                anchor_module=object(),
+                multi_bucket_package=None,
+                bucket_runtime_facts={},
+                artifact_semantic_hash="0" * 64,
+                extra_cpp_programs=[("s256", prefill, {}, object(), {})],
+            )
+
+    # Reject overlapping paths in extend_cpp_serve_bundle too.
+    with pytest.raises(ArtifactError, match="must not overlap"):
+        extend_cpp_serve_bundle(
+            src,
+            src / "sub",
+            existing_manifest={"schema": SERVE_ARTIFACT_SCHEMA, "codegen_backend": "cpp"},
+            extra_cpp_programs=[("s256", prefill, {}, object(), {})],
+        )
+
+    # A failing write_serve_artifact must NOT delete an existing output directory.
+    with pytest.raises(ArtifactError):
+        write_serve_artifact(
+            src,
+            existing_dst,
+            source_manifest={
+                "codegen_backend": "triton",
+                "target": "nvidia-sm120",
+                "semantic_hash": "a" * 64,
+                "codegen": {},
+            },
+            anchor_module=object(),
+            multi_bucket_package=None,
+            bucket_runtime_facts={},
+            artifact_semantic_hash="0" * 64,
+        )
+    assert sentinel.read_text(encoding="utf-8") == "preserved"
+    assert not [p for p in tmp_path.iterdir() if ".staging-" in p.name]

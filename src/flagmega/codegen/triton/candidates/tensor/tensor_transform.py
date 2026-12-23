@@ -51,7 +51,8 @@ class TensorTransformCandidateProvider:
         dynamic = (family in {"slice", "concat", "broadcast_to"} and result.rank
                    and not result.shape[0].is_fixed and all(dim.is_fixed for dim in result.shape[1:])
                    and mesh == ExecutionMesh.dynamic())
-        if (not dynamic and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
+        if (context.target.codegen_platform == "amd"
+                and not dynamic and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
                 and family in TASK_LOOP_FAMILIES and all(dim.is_fixed for dim in result.shape)):
             # A dynamic call walks its result's elements as independent linear tiles (one CTA each).
             # The template walks scalars: a packed vector element holds lane_count of them.

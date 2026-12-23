@@ -137,14 +137,16 @@ def describe_cpp_programs(module, descriptor, describe_entry):
                                                      if key != 'counter_epoch_plan'})
     manifest = dict(schema=PROGRAM_SCHEMA, entries=entries, invocations=invocations,
                     program_execution=descriptor.get('program_execution'), semantic_hash=execution_module.semantic_hash)
-    manifest['plan_sha256'] = identity(manifest)
     package = {**descriptor, 'schema': 'flagmega.cpp-package-descriptor/v1', 'launch_abi_version': 3,
         'launch_admission': 'cuda-program-resources/v3', 'cpp_programs': manifest,
         'native_program_contexts': contexts, 'block_threads': contexts[0]['block_threads'],
         'argument_types': root_types, 'kernel_templates': (), 'entry_template': '', 'launch_scratch': None}
     if descriptor.get('platform') == 'amd':
         from flagmega.codegen.cpp.platforms.amd import configure_amd_package
-        configure_amd_package(package)
+        amd_package_plan = configure_amd_package(package)
+        if amd_package_plan:
+            manifest['amd_package_plan'] = amd_package_plan
+    manifest['plan_sha256'] = identity(manifest)
     if 'counter_epoch_plan' in module.metadata:
         package = configure_counter_epoch_descriptor(package, module.metadata['counter_epoch_plan'])
     return package
@@ -285,6 +287,8 @@ def _project_native_program_entry(
         definition_sha256=identity(program),
         calls=launch["calls"],
     )
+    if context.get("amd_plan") is not None:
+        entry["amd_plan"] = context["amd_plan"]
     if runtime_dimension_arguments(descriptor["runtime_binding"]):
         _project_runtime_dimensions(context, entry, signature, launch)
     context["native_signature"] = signature
