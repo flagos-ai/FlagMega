@@ -139,7 +139,7 @@ def write_artifact(
     options.update({key: value for key, value in (
         ("cpp_max_registers", cpp_max_registers),
         ("cpp_operator_profile", cpp_operator_profile),
-        ("cpp_build_library", cpp_build_library),
+        ("cpp_build_library", None if cpp_build_library else False),
         ("triton_trace", triton_trace),
         ("readonly_layout_policy", readonly_layout_policy),
     ) if value is not None})

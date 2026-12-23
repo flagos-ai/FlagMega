@@ -241,8 +241,8 @@ def export_hexagon_ggml_artifact(
         "metadata": {
             "hardware": hardware,
             "quantization": quantization,
-            "model_family": model_family,
-            "parameter_size": parameter_size,
+            "model_family": model_family or str(rel_meta.get("model_family") or "qwen4exp"),
+            "parameter_size": parameter_size or str(rel_meta.get("parameter_size") or "35B-A3B"),
             "model": str(rel_meta.get("model") or ""),
             "versions": dict(rel_meta.get("versions") or {}),
         },

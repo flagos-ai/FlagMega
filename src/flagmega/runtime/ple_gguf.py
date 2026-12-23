@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Host-side lazy GGUF Per-Layer Embedding (PLE) n-gram lookup for Qwen4."""
+"""Host-side lazy GGUF Per-Layer Embedding (PLE) n-gram lookup."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def ngram_rows(
     offsets: Sequence[int],
     heads_per_ngram: int,
 ) -> list[int]:
-    """Compute global PLE table row indices matching llama.cpp qwen4exp.cpp."""
+    """Compute global PLE table row indices using hashed n-gram rolling context."""
     mask64 = (1 << 64) - 1
     n_gram = len(multipliers)
     ctx = [int(token)]
@@ -259,7 +259,7 @@ def _dequantize_rows(raw: bytes | np.ndarray, num_rows: int, row_dim: int, quant
 
 
 class PleGgufHostTable:
-    """Lazy byte-range reader for Qwen4's ~14 GB `per_layer_token_embd.weight`."""
+    """Lazy byte-range reader for large GGUF `per_layer_token_embd.weight` tables."""
 
     def __init__(self, metadata: Mapping[str, object], *, path: str | Path | None = None) -> None:
         source_path = Path(path) if path is not None else Path(str(metadata["gguf_path"]))

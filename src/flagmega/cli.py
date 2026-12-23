@@ -261,8 +261,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     artifact_export_hex.add_argument("--gguf", help="Optional GGUF model file to bundle under model/")
     artifact_export_hex.add_argument("--gguf-sha256", help="Optional precomputed SHA-256 of --gguf to skip re-hashing")
-    artifact_export_hex.add_argument("--model-family", default="qwen4exp", help="Model family label")
-    artifact_export_hex.add_argument("--parameter-size", default="35B-A3B", help="Parameter size label")
+    artifact_export_hex.add_argument("--model-family", default="", help="Model family label")
+    artifact_export_hex.add_argument("--parameter-size", default="", help="Parameter size label")
     artifact_export_hex.add_argument(
         "--hardlink-gguf", action=argparse.BooleanOptionalAction, default=True,
         help="Hardlink --gguf instead of copying when on the same filesystem (default: true)",
