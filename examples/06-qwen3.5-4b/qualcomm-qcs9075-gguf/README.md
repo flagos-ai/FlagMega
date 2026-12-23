@@ -117,11 +117,19 @@ $FLAGMEGA/src/flagmega/runtime/device/hexagon_host/transport/build.sh ~/fm-trans
 # ~/fm-transport/libflagmega_hexagon_host.so        AP side
 ```
 
-## 3. Build the model
+## 3. Build and verify the model artifacts
 
 ```sh
 python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q8_0.gguf   --out ~/q35-4b-w8a16
 python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out ~/q35-4b-w4a16
+```
+
+Verify the compiled part artifacts before copying them to the board:
+
+```sh
+for d in ~/q35-4b-w8a16/decode-s{0,1,2} ~/q35-4b-w8a16/prefill320-s{0,1,2}; do
+    python -m flagmega artifact verify "$d" --json
+done
 ```
 
 Each build writes `decode-s{0,1,2}` and `prefill{N}-s{0,1,2}` for N in `--prefill-sizes`
@@ -134,24 +142,38 @@ disk; peak use is a few GB more while artifacts wait for their weights to be lin
 
 Python 3.12 with `torch` (CPU), `numpy`, `tokenizers`, `jinja2` and `ortools==9.10.4067`; FlagMega as on the
 host (only the Python package is needed, no Hexagon tools). Copy the transport, a build (`tar` keeps the hard
-links between identical weight images) and the tokenizer files of the HF checkpoint `Qwen/Qwen3.5-4B`
+links between identical weight images), the GGUF file (referenced in place by the build's `assets/rdata.index.json`),
+and the tokenizer files of the HF checkpoint `Qwen/Qwen3.5-4B`
 (`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`, `config.json`):
 
 ```sh
 BOARD=user@board; DIR=/data/fm     # any directory on the board's NVMe
-ssh $BOARD "mkdir -p $DIR/pylib $DIR/transport"
+ssh $BOARD "mkdir -p $DIR/pylib $DIR/transport $DIR/tokenizer"
 tar -C $FLAGMEGA/src -cf - --exclude=__pycache__ flagmega | ssh $BOARD "tar -C $DIR/pylib -xf -"
 scp ~/fm-transport/*.so $BOARD:$DIR/transport/
+scp Qwen3.5-4B-Q8_0.gguf $BOARD:$DIR/
+scp /path/to/Qwen3.5-4B/{tokenizer.json,tokenizer_config.json,chat_template.jinja,config.json} $BOARD:$DIR/tokenizer/
 tar -C ~ -cf - q35-4b-w8a16 | ssh $BOARD "tar -C $DIR -xf -"
 scp $TUTORIAL/*.py $BOARD:$DIR/
 ```
 
-On the board, before every run:
+On the board, before every run (set `FLAGMEGA_SOURCE_PATH` to the directory holding the transferred GGUF file):
 
 ```sh
 cd $DIR
-export PYTHONPATH=$DIR/pylib FLAGMEGA_HEXAGON_HOST_LIBRARY=$DIR/transport/libflagmega_hexagon_host.so
+export PYTHONPATH=$DIR/pylib
+export FLAGMEGA_SOURCE_PATH=$DIR
+export FLAGMEGA_HEXAGON_HOST_LIBRARY=$DIR/transport/libflagmega_hexagon_host.so
 export ADSP_LIBRARY_PATH="$DIR/transport;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp"
+```
+
+Verify the transferred artifacts on the board and run a finite-logits single-step decode check:
+
+```sh
+for d in q35-4b-w8a16/decode-s{0,1,2} q35-4b-w8a16/prefill320-s{0,1,2}; do
+    python -m flagmega artifact verify "$d" --json
+done
+python -c "import torch; from pipeline import open_build; b = open_build('q35-4b-w8a16', prefill=False); b.append(1); assert bool(torch.isfinite(b.logits).all()), 'non-finite logits'; print('ok top1:', b.sample(), 'shape:', tuple(b.logits.shape)); b.close()"
 ```
 
 Leave about three minutes between two processes that open cDSP sessions (FlagMega or llama.cpp): starting the
@@ -172,9 +194,27 @@ holding the libraries); `benchmark.py` uses all of them.
 
 ## 6. Speed
 
+Exact benchmark commands (run on the board after sourcing the environment in step 4):
+
 ```sh
-python benchmark.py q35-4b-w8a16 --out w8a16.json      # decode 64 steps + prefill 288 / 960 / 2304
+python benchmark.py q35-4b-w8a16 --out w8a16.json      # decode 64 steps (3 timed repeats) + prefill 288 / 960 / 2304
+python benchmark.py q35-4b-w4a16 --out w4a16.json
 ```
+
+When `--llama-json` is passed, `benchmark.py` decodes the exact `input_tokens` sequence recorded by
+`llama-performance` (both when `prompt_token_count > 0` and when `prompt_token_count == 0`), verifies that
+warmup decode logits are finite, checks token determinism across all timed repeats, and writes both aggregate
+medians (`decode_median_ms`, `prefill_tok_s`) and per-run values (`decode_run_median_ms`, `prefill_runs_tok_s`)
+into `--out`:
+
+```sh
+python benchmark.py q35-4b-w8a16 --llama-json lp-w8a16.json --out w8a16.json
+python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json
+```
+
+Note: The accepted summary table at the top records the 3-repeat medians (`94.5 ms/token` W8A16 and
+`68.0 ms/token` W4A16; prefill `520 / 527 / 515` and `524 / 518 / 514 tok/s`). Running `benchmark.py --out`
+with this version also records the individual per-run medians (`decode_run_median_ms`, `prefill_runs_tok_s`).
 
 llama.cpp reference: upstream llama.cpp `e8906e6` built for the board with its Hexagon backend
 (`docs/backend/snapdragon`; v73 skel), then the two tools of `llama/` against that package:

@@ -73,10 +73,10 @@ extern "C" __attribute__((weak)) int ftt_hexagon_launch_flags = 0;
     // tir.call {{ event.call }} -> @{{ event.callee }}
 {% if event.participation_active | default("True") != "True" %}
     if ({{ event.participation_active | cppexpr }}) {
-        {% if platform | default("") == "hexagon" and ("_logits" in callee_symbol or "_next_token" in callee_symbol) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ callee_symbol }}({{ event.arguments | cppargs }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
+        {% if event.hexagon_skip_head | default(false) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ callee_symbol }}({{ event.arguments | cppargs }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
     }
 {% else %}
-    {% if platform | default("") == "hexagon" and ("_logits" in callee_symbol or "_next_token" in callee_symbol) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ callee_symbol }}({{ event.arguments | cppargs }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
+    {% if event.hexagon_skip_head | default(false) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ callee_symbol }}({{ event.arguments | cppargs }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
 {% endif %}
 {% else %}
 {% if event.barrier_before %}
@@ -90,10 +90,10 @@ extern "C" __attribute__((weak)) int ftt_hexagon_launch_flags = 0;
 {% set fused = (hexagon_calls | default({})).get(event.symbol, {}) %}
 {{ hexagon_before(fused) }}{% if event.participation_active | default("True") != "True" %}
     if ({{ event.participation_active | cppexpr }}) {
-        {% if event.arm_epilogue_symbol | default(none) %}{{ event.arm_epilogue_symbol }}({{ event.arm_epilogue_arguments }}); {% endif %}{% if platform | default("") == "hexagon" and ("_logits" in event.symbol or "_next_token" in event.symbol) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
+        {% if event.arm_epilogue_symbol | default(none) %}{{ event.arm_epilogue_symbol }}({{ event.arm_epilogue_arguments }}); {% endif %}{% if event.hexagon_skip_head | default(false) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
     }
 {% else %}
-    {% if fused.hc_decode_covers is defined %}if (!{{ fused.hc_decode_covers }}) {% endif %}{% if event.arm_epilogue_symbol | default(none) %}{{ event.arm_epilogue_symbol }}({{ event.arm_epilogue_arguments }}); {% endif %}{% if platform | default("") == "hexagon" and ("_logits" in event.symbol or "_next_token" in event.symbol) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
+    {% if fused.hc_decode_covers is defined %}if (!{{ fused.hc_decode_covers }}) {% endif %}{% if event.arm_epilogue_symbol | default(none) %}{{ event.arm_epilogue_symbol }}({{ event.arm_epilogue_arguments }}); {% endif %}{% if event.hexagon_skip_head | default(false) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
 {% endif %}
 {{ hexagon_after(fused) }}{% endif %}
 {% if program_trace | default(false) %}

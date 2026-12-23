@@ -746,8 +746,17 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
 def _handle_artifact_verify(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.artifacts.reader import read_artifact_manifest
     from flagmega.hosting.compiler_host import default_compiler_host
+    from flagmega.serving.hexagon_ggml import is_hexagon_ggml_manifest, verify_hexagon_ggml_artifact
 
     descriptor = read_artifact_manifest(Path(args.path).resolve())
+    if is_hexagon_ggml_manifest(descriptor):
+        manifest = verify_hexagon_ggml_artifact(args.path, verify_payloads=True)
+        return _ok(
+            "artifact.verify",
+            input_semantic_hash=manifest.get("artifact_semantic_hash"),
+            artifact=manifest,
+            module=None,
+        )
     backend = None
     if descriptor.get("flagmega_artifact_version") in (2, 3) and descriptor.get("status") == "executable":
         registry = default_compiler_host().codegen_backends

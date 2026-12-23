@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,37 @@ def _verify_manifest_files(
                 )
 
 
+def _verify_runtime_entries(root: Path, runtime: Mapping[str, Any], files: Mapping[str, Any]) -> None:
+    for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
+        if rel_required not in files:
+            raise ArtifactError(
+                f"Hexagon serve artifact manifest 'files' is missing required runtime file {rel_required!r}."
+            )
+        if not (root / rel_required).is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing runtime file {rel_required!r}.")
+    subparts = int(runtime["subparts"])
+    parts_rel = str(runtime["parts_dir"]).strip("/")
+    parts_dir = root / parts_rel
+    for idx in range(subparts):
+        rel_manifest = f"{parts_rel}/decode-s{idx}/assets/ggml/manifest.txt"
+        if rel_manifest not in files:
+            raise ArtifactError(
+                f"Hexagon serve artifact manifest 'files' is missing subpart manifest {rel_manifest!r}."
+            )
+        manifest_file = parts_dir / f"decode-s{idx}" / "assets" / "ggml" / "manifest.txt"
+        if not manifest_file.is_file():
+            raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_file}.")
+    gguf_meta = runtime.get("gguf")
+    if isinstance(gguf_meta, Mapping) and gguf_meta.get("path"):
+        rel_gguf = str(gguf_meta["path"])
+        if rel_gguf not in files:
+            raise ArtifactError(f"Hexagon serve artifact manifest 'files' is missing bundled GGUF {rel_gguf!r}.")
+        expected = str(gguf_meta.get("sha256") or "").strip().lower()
+        recorded = str(files[rel_gguf]["sha256"]).strip().lower()
+        if expected and expected != recorded:
+            raise ArtifactError(f"Hexagon serve artifact runtime.gguf.sha256 disagrees with files[{rel_gguf!r}].")
+
+
 def verify_hexagon_ggml_artifact(
     artifact_dir: str | Path,
     *,
@@ -111,17 +143,13 @@ def verify_hexagon_ggml_artifact(
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Hexagon serve artifact manifest must declare a non-empty 'files' map.")
     _verify_manifest_files(root, files, verify_payloads=verify_payloads, trust_verified=trust_verified)
-
-    for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
-        if not (root / rel_required).is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing runtime file {rel_required!r}.")
-    subparts = int(runtime["subparts"])
-    parts_dir = root / str(runtime["parts_dir"])
-    for idx in range(subparts):
-        manifest_file = parts_dir / f"decode-s{idx}" / "assets" / "ggml" / "manifest.txt"
-        if not manifest_file.is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_file}.")
-
+    recorded_hash = manifest.get("artifact_semantic_hash")
+    expected_hash = _canonical_files_digest(files)
+    if recorded_hash != expected_hash:
+        raise ArtifactError(
+            f"Hexagon serve artifact semantic hash mismatch: expected {expected_hash}, got {recorded_hash!r}."
+        )
+    _verify_runtime_entries(root, runtime, files)
     return manifest
 
 
@@ -138,11 +166,17 @@ def _copy_or_link(src: Path, dst: Path, *, hardlink: bool) -> None:
     shutil.copy2(src, dst)
 
 
+def _paths_overlap(first: Path, second: Path) -> bool:
+    return first == second or first.is_relative_to(second) or second.is_relative_to(first)
+
+
 def _collect_exported_files(
     dst: Path,
     resolved_gguf: Path | None,
     gguf_meta: Mapping[str, Any],
     gguf_sha256: str | None,
+    *,
+    verify: bool = True,
 ) -> dict[str, dict[str, Any]]:
     files: dict[str, dict[str, Any]] = {}
     for item in sorted(p for p in dst.rglob("*") if p.is_file()):
@@ -150,14 +184,96 @@ def _collect_exported_files(
         if rel in _IGNORED_EXPORT_FILES:
             continue
         size = item.stat().st_size
-        if resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_sha256:
-            digest = gguf_sha256.strip().lower()
-        elif resolved_gguf is not None and rel == gguf_meta.get("path") and gguf_meta.get("sha256"):
-            digest = str(gguf_meta["sha256"]).strip().lower()
+        if resolved_gguf is not None and rel == gguf_meta.get("path"):
+            expected_sha = (
+                gguf_sha256.strip().lower()
+                if gguf_sha256
+                else (str(gguf_meta["sha256"]).strip().lower() if gguf_meta.get("sha256") else None)
+            )
+            if verify:
+                actual_sha = hash_file(item).lower()
+                if expected_sha and actual_sha != expected_sha:
+                    raise ArtifactError(
+                        f"SHA-256 digest mismatch for {rel!r}: expected {expected_sha}, got {actual_sha}."
+                    )
+                digest = actual_sha
+            else:
+                digest = expected_sha or hash_file(item).lower()
         else:
             digest = hash_file(item).lower()
         files[rel] = {"nbytes": size, "sha256": digest}
     return files
+
+
+def _replace_directory_atomic(staging: Path, dst: Path) -> None:
+    backup: Path | None = None
+    if dst.exists():
+        backup = dst.parent / f".{dst.name}.backup-{uuid.uuid4().hex[:12]}"
+        dst.rename(backup)
+    try:
+        staging.rename(dst)
+    except BaseException:
+        if backup is not None and backup.exists() and not dst.exists():
+            backup.rename(dst)
+        raise
+    if backup is not None and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _load_release_metadata(src: Path) -> dict[str, Any]:
+    release_json = src / "release.json"
+    if not release_json.is_file():
+        raise ArtifactError(f"Expected release.json inside unpacked Hexagon runtime directory {src}.")
+    try:
+        rel_meta = json.loads(release_json.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as error:
+        raise ArtifactError(f"Invalid JSON in {release_json}: {error}") from error
+    if not isinstance(rel_meta, dict):
+        raise ArtifactError(f"Expected a JSON object in {release_json}.")
+    for required_key in ("library", "subparts", "context"):
+        if required_key not in rel_meta:
+            raise ArtifactError(f"Missing required field {required_key!r} in {release_json}.")
+    return rel_meta
+
+
+def _stage_runtime_bundle(
+    src: Path,
+    staging: Path,
+    rel_meta: Mapping[str, Any],
+    resolved_gguf: Path | None,
+    *,
+    hardlink_gguf: bool,
+) -> dict[str, Any]:
+    assets_dir = staging / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for folder in ("bin", "npu", "parts", "licenses"):
+        src_folder = src / folder
+        if src_folder.is_dir():
+            shutil.copytree(src_folder, assets_dir / folder)
+    for root_file in ("flagmega-test.cer", "enable-npu.ps1", "run.ps1"):
+        candidate = src / root_file
+        if candidate.is_file():
+            shutil.copy2(candidate, assets_dir / root_file)
+
+    gguf_meta = dict(rel_meta.get("gguf") or {})
+    if resolved_gguf is not None:
+        rel_gguf = f"assets/model/{resolved_gguf.name}"
+        _copy_or_link(resolved_gguf, staging / rel_gguf, hardlink=hardlink_gguf)
+        gguf_meta["path"] = rel_gguf
+        gguf_meta["file"] = resolved_gguf.name
+        gguf_meta["bytes"] = resolved_gguf.stat().st_size
+        if "ModelScope" in str(gguf_meta.get("source") or ""):
+            gguf_meta["source"] = "bartowski/Qwen4-35B-A3B-GGUF"
+
+    # Keep a standalone release.json alongside assets/run.ps1 so users without `flagmega` can still run it.
+    if (assets_dir / "run.ps1").is_file():
+        standalone_rel = dict(rel_meta)
+        standalone_gguf = dict(gguf_meta)
+        if resolved_gguf is not None:
+            standalone_gguf["file"] = f"model/{resolved_gguf.name}"
+        standalone_rel["gguf"] = standalone_gguf
+        write_json_atomic(assets_dir / "release.json", standalone_rel)
+    return gguf_meta
 
 
 def export_hexagon_ggml_artifact(
@@ -180,96 +296,71 @@ def export_hexagon_ggml_artifact(
     dst = Path(output_dir).expanduser().resolve()
     if not src.is_dir():
         raise ArtifactError(f"Source Hexagon runtime directory does not exist: {src}")
+    if _paths_overlap(src, dst):
+        raise ArtifactError(f"Output directory {dst} must not overlap source Hexagon runtime directory {src}.")
+    if dst.exists() and not dst.is_dir():
+        raise ArtifactError(f"Output path {dst} exists and is not a directory.")
 
-    release_json = src / "release.json"
-    if not release_json.is_file():
-        raise ArtifactError(f"Expected release.json inside unpacked Hexagon runtime directory {src}.")
-    rel_meta = json.loads(release_json.read_text(encoding="utf-8-sig"))
-
-    if dst.exists():
-        shutil.rmtree(dst)
-    dst.mkdir(parents=True, exist_ok=True)
-
-    assets_dir = dst / "assets"
-    assets_dir.mkdir(parents=True, exist_ok=True)
-    for folder in ("bin", "npu", "parts", "licenses"):
-        src_folder = src / folder
-        if src_folder.is_dir():
-            shutil.copytree(src_folder, assets_dir / folder)
-    for root_file in ("flagmega-test.cer", "enable-npu.ps1", "run.ps1"):
-        candidate = src / root_file
-        if candidate.is_file():
-            shutil.copy2(candidate, assets_dir / root_file)
-
-    gguf_meta = dict(rel_meta.get("gguf") or {})
+    rel_meta = _load_release_metadata(src)
     resolved_gguf: Path | None = None
     if gguf_path is not None:
         resolved_gguf = Path(gguf_path).expanduser().resolve()
         if not resolved_gguf.is_file():
             raise ArtifactError(f"GGUF model file not found: {resolved_gguf}")
-        rel_gguf = f"assets/model/{resolved_gguf.name}"
-        _copy_or_link(resolved_gguf, dst / rel_gguf, hardlink=hardlink_gguf)
-        gguf_meta["path"] = rel_gguf
-        gguf_meta["file"] = resolved_gguf.name
-        gguf_meta["bytes"] = resolved_gguf.stat().st_size
-        src_note = str(gguf_meta.get("source") or "")
-        if "ModelScope" in src_note:
-            gguf_meta["source"] = "bartowski/Qwen4-35B-A3B-GGUF"
+        if resolved_gguf.is_relative_to(dst):
+            raise ArtifactError(f"Output directory {dst} must not contain source GGUF file {resolved_gguf}.")
 
-    # Keep a standalone release.json alongside assets/run.ps1 so users without `flagmega` can still run it.
-    if (assets_dir / "run.ps1").is_file():
-        standalone_rel = dict(rel_meta)
-        standalone_gguf = dict(gguf_meta)
-        if resolved_gguf is not None:
-            standalone_gguf["file"] = f"model/{resolved_gguf.name}"
-        standalone_rel["gguf"] = standalone_gguf
-        write_json_atomic(assets_dir / "release.json", standalone_rel)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{dst.name}.staging-", dir=dst.parent))
+    try:
+        gguf_meta = _stage_runtime_bundle(src, staging, rel_meta, resolved_gguf, hardlink_gguf=hardlink_gguf)
+        files = _collect_exported_files(staging, resolved_gguf, gguf_meta, gguf_sha256, verify=verify)
+        if resolved_gguf is not None and gguf_meta.get("path") in files:
+            gguf_meta["sha256"] = files[gguf_meta["path"]]["sha256"]
 
-    files = _collect_exported_files(dst, resolved_gguf, gguf_meta, gguf_sha256)
+        library_name = str(rel_meta["library"])
+        manifest: dict[str, Any] = {
+            "schema": HEXAGON_GGML_SERVE_SCHEMA,
+            "status": "executable",
+            "target": target,
+            "codegen_backend": HEXAGON_GGML_BACKEND,
+            "artifact_semantic_hash": _canonical_files_digest(files),
+            "metadata": {
+                "hardware": hardware,
+                "quantization": quantization,
+                "model_family": model_family or str(rel_meta.get("model_family") or "qwen4exp"),
+                "parameter_size": parameter_size or str(rel_meta.get("parameter_size") or "35B-A3B"),
+                "model": str(rel_meta.get("model") or ""),
+                "versions": dict(rel_meta.get("versions") or {}),
+            },
+            "runtime": {
+                "server_binary": "assets/bin/llama-server.exe",
+                "library": f"assets/npu/{library_name}",
+                "catalog": "assets/npu/flagmega.cat",
+                "certificate": "assets/flagmega-test.cer",
+                "enable_script": "assets/enable-npu.ps1",
+                "parts_dir": "assets/parts",
+                "subparts": int(rel_meta["subparts"]),
+                "context": int(rel_meta["context"]),
+                "threads": 12,
+                "batch_size": 1024,
+                "ubatch_size": 1024,
+                "cpu_tensors": list(rel_meta.get("cpu_tensors") or ()),
+                "extra_args": list(extra_args) if extra_args is not None else ["-lzm", "on"],
+                "gguf": gguf_meta,
+            },
+            "files": files,
+        }
+        write_json_atomic(staging / "artifact.json", manifest)
+        if verify:
+            verify_hexagon_ggml_artifact(staging, verify_payloads=True, trust_verified=False)
+        _replace_directory_atomic(staging, dst)
+    except BaseException:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-    if resolved_gguf is not None and gguf_meta.get("path") in files:
-        gguf_meta["sha256"] = files[gguf_meta["path"]]["sha256"]
-
-    library_name = str(rel_meta["library"])
-    resolved_extra = list(extra_args) if extra_args is not None else ["-lzm", "on"]
-    manifest: dict[str, Any] = {
-        "schema": HEXAGON_GGML_SERVE_SCHEMA,
-        "status": "executable",
-        "target": target,
-        "codegen_backend": HEXAGON_GGML_BACKEND,
-        "artifact_semantic_hash": _canonical_files_digest(files),
-        "metadata": {
-            "hardware": hardware,
-            "quantization": quantization,
-            "model_family": model_family or str(rel_meta.get("model_family") or "qwen4exp"),
-            "parameter_size": parameter_size or str(rel_meta.get("parameter_size") or "35B-A3B"),
-            "model": str(rel_meta.get("model") or ""),
-            "versions": dict(rel_meta.get("versions") or {}),
-        },
-        "runtime": {
-            "server_binary": "assets/bin/llama-server.exe",
-            "library": f"assets/npu/{library_name}",
-            "catalog": "assets/npu/flagmega.cat",
-            "certificate": "assets/flagmega-test.cer",
-            "enable_script": "assets/enable-npu.ps1",
-            "parts_dir": "assets/parts",
-            "subparts": int(rel_meta["subparts"]),
-            "context": int(rel_meta["context"]),
-            "threads": 12,
-            "batch_size": 1024,
-            "ubatch_size": 1024,
-            "cpu_tensors": list(rel_meta.get("cpu_tensors") or ()),
-            "extra_args": resolved_extra,
-            "gguf": gguf_meta,
-        },
-        "files": files,
-    }
     manifest_path = dst / "artifact.json"
-    write_json_atomic(manifest_path, manifest)
-
-    if verify:
-        verify_hexagon_ggml_artifact(dst, verify_payloads=True, trust_verified=bool(resolved_gguf and gguf_sha256))
-
     total_bytes = sum(int(entry["nbytes"]) for entry in files.values()) + manifest_path.stat().st_size
     rdata_bytes = int(gguf_meta.get("bytes") or 0)
     return ServeExportResult(

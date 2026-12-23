@@ -54,6 +54,7 @@ class Qwen4ExpConfig:
     ple_embed_dim: int = 0
     ple_ngram_size: int = 3
     ple_conv_kernel: int = 4
+    indexer_budget: int = 2048
 
     @property
     def hc_width(self) -> int:
@@ -115,6 +116,10 @@ class Qwen4ExpConfig:
         ple_embed_dim = int(ple.get("embed_dim", 0) or 0)
         ple_ngram_size = int(ple.get("ngram_size", 3) or 3)
         ple_conv_kernel = int(ple.get("conv_kernel", 4) or 4)
+        raw_budget = text.get("indexer_budget", 2048)
+        indexer_budget = 2048 if raw_budget is None else int(raw_budget)
+        if indexer_budget <= 0:
+            raise ImporterError("Qwen4Exp indexer_budget must be a positive integer.")
         return cls(
             vocab_size=vocab,
             num_hidden_layers=layers,
@@ -147,6 +152,7 @@ class Qwen4ExpConfig:
             ple_embed_dim=ple_embed_dim,
             ple_ngram_size=ple_ngram_size,
             ple_conv_kernel=ple_conv_kernel,
+            indexer_budget=indexer_budget,
         )
 
     def weight_shapes(self, kind: str, *, has_ple: bool = False) -> dict[str, tuple[int, ...]]:
@@ -233,6 +239,19 @@ class Qwen4ExpImporter:
         self.numerics = numerics if isinstance(numerics, DenseDecodeNumerics) else dense_decode_numerics(numerics)
         if type(num_tokens) is not int or num_tokens <= 0:
             raise ImporterError("Qwen4Exp num_tokens must be a positive integer.")
+        if type(block_size) is not int or block_size <= 0 or type(num_blocks) is not int or num_blocks <= 0:
+            raise ImporterError("Qwen4Exp block_size and num_blocks must be positive integers.")
+        context_capacity = block_size * num_blocks
+        if context_capacity > c.indexer_budget:
+            raise ImporterError(
+                f"Qwen4Exp dense paged attention only matches QSA within the indexer_budget ({c.indexer_budget} "
+                f"tokens); requested context capacity {context_capacity} (block_size={block_size}, "
+                f"num_blocks={num_blocks})."
+            )
+        if num_tokens > context_capacity:
+            raise ImporterError(
+                f"Qwen4Exp num_tokens ({num_tokens}) exceeds context capacity ({context_capacity})."
+            )
         self.num_tokens = num_tokens
         self.execution_phase = execution_phase or ("decode" if num_tokens == 1 else "prefill")
         if self.execution_phase not in ("decode", "prefill"):

@@ -310,3 +310,67 @@ def test_ollama_and_openai_bridge_with_hexagon_ggml_session(tmp_path):
         manager.close()
         fake_llama.shutdown()
         fake_llama.server_close()
+
+
+def test_export_hexagon_ggml_is_transactional_and_verifies_gguf_sha256(tmp_path):
+    from flagmega.cli import main as cli_main
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path)
+    out_dir = tmp_path / "serve-hexagon"
+
+    # Overlapping source and destination paths are rejected before touching anything.
+    for bad_dst in (src_runtime, src_runtime / "nested", tmp_path):
+        with pytest.raises(ArtifactError, match="overlap"):
+            export_hexagon_ggml_artifact(
+                src_runtime, bad_dst, hardware="qualcomm-x2-elite-extreme", quantization="q4_k_m", gguf_path=gguf,
+            )
+    assert (src_runtime / "release.json").is_file()
+
+    # Initial valid export succeeds and agrees across export, artifact verify CLI, and publish --dry-run.
+    export_hexagon_ggml_artifact(
+        src_runtime, out_dir, hardware="qualcomm-x2-elite-extreme", quantization="q4_k_m", gguf_path=gguf, verify=True,
+    )
+    sentinel = out_dir / "assets" / "sentinel.txt"
+    sentinel.write_text("keep-me", encoding="utf-8")
+    original_manifest = (out_dir / "artifact.json").read_text(encoding="utf-8")
+
+    # A mismatched --gguf-sha256 must fail verify=True and leave the existing output directory intact.
+    with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            out_dir,
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+            gguf_sha256="0" * 64,
+            verify=True,
+        )
+    assert sentinel.read_text(encoding="utf-8") == "keep-me"
+    assert (out_dir / "artifact.json").read_text(encoding="utf-8") == original_manifest
+    assert not list(tmp_path.glob(".serve-hexagon.staging-*"))
+    assert not list(tmp_path.glob(".serve-hexagon.backup-*"))
+    sentinel.unlink()
+
+    # `flagmega artifact verify` verifies flagmega.hexagon-ggml-serve/v1 with the same verifier.
+    assert cli_main(["artifact", "verify", str(out_dir), "--json"]) == 0
+    pub = publish_artifact_to_hub(
+        out_dir,
+        repo_id="FlagRelease/Qwen4-35B-A3B-FlagMega",
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        dry_run=True,
+    )
+    assert pub.dry_run is True
+
+    # Tampering a payload file makes `flagmega artifact verify` and `publish --dry-run` fail identically.
+    so_path = out_dir / "assets" / "npu" / "libqwen4_35b_ggml.so"
+    so_path.write_bytes(b"\x7fELFTAMPERED!!!")
+    assert cli_main(["artifact", "verify", str(out_dir), "--json"]) != 0
+    with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
+        publish_artifact_to_hub(
+            out_dir,
+            repo_id="FlagRelease/Qwen4-35B-A3B-FlagMega",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            dry_run=True,
+        )

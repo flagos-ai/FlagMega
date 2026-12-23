@@ -253,3 +253,16 @@ def test_qwen4exp_importer_phases_and_parts(qwen4_gguf):
     verify_module(p0_pf)
     verify_module(p1_pf)
     assert p1_pf.metadata.get("ple") is not None
+
+
+def test_qwen4exp_enforces_qsa_context_budget(qwen4_gguf):
+    from flagmega.errors import ImporterError
+
+    ckpt = InPlaceGGUFCheckpoint(qwen4_gguf)
+    # Within the 2048-token QSA budget (dense paged attention matches QSA exactly).
+    verify_module(Qwen4ExpImporter(ckpt, layers=(1,), block_size=2048, num_blocks=1).import_module())
+    # Above the 2048-token QSA budget is rejected until QSA top-k selection is implemented.
+    with pytest.raises(ImporterError, match="indexer_budget"):
+        Qwen4ExpImporter(ckpt, layers=(1,), block_size=2304, num_blocks=1)
+    with pytest.raises(ImporterError, match="indexer_budget"):
+        Qwen4ExpImporter(ckpt, layers=(1,), block_size=16, num_blocks=129)

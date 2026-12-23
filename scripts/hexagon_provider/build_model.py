@@ -19,14 +19,134 @@ from __future__ import annotations
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 IMPORTERS = ("ggml_decoder", "qwen4_exp")
+_BUILD_INPUTS_FILE = "build_inputs.json"
+_GGUF_DIGEST_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(4 * 1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def gguf_fingerprint(gguf_path: Path) -> dict[str, Any]:
+    resolved = gguf_path.expanduser().resolve()
+    stat = resolved.stat()
+    key = (str(resolved), stat.st_size, stat.st_mtime_ns)
+    cached = _GGUF_DIGEST_CACHE.get(key)
+    if cached is None:
+        cached = {"file": resolved.name, "nbytes": stat.st_size, "sha256": _hash_file(resolved)}
+        _GGUF_DIGEST_CACHE[key] = cached
+    return dict(cached)
+
+
+def _program_build_inputs(
+    spec: ModelSpec,
+    gguf_fp: dict[str, Any],
+    index: int,
+    *,
+    target: str,
+    context: int,
+    phase: str,
+    tokens: int,
+) -> dict[str, Any]:
+    return {
+        "schema": "flagmega.hexagon-program-build-inputs/v1",
+        "target": target,
+        "context": context,
+        "phase": phase,
+        "tokens": tokens,
+        "part_index": index,
+        "layers": list(spec.parts[index]),
+        "role": spec.role(index),
+        "importer": spec.importer,
+        "host_embedding": spec.host_embedding,
+        "host_output": spec.host_output,
+        "numerics": spec.numerics[phase],
+        "gguf": gguf_fp,
+    }
+
+
+def _part_build_inputs(
+    spec: ModelSpec,
+    gguf_fp: dict[str, Any],
+    index: int,
+    *,
+    target: str,
+    context: int,
+    prefill: list[int],
+) -> dict[str, Any]:
+    return {
+        "schema": "flagmega.hexagon-part-build-inputs/v1",
+        "name": spec.name,
+        "library": spec.library,
+        "target": target,
+        "context": context,
+        "prefill_sizes": list(prefill),
+        "part_index": index,
+        "layers": list(spec.parts[index]),
+        "role": spec.role(index),
+        "importer": spec.importer,
+        "host_embedding": spec.host_embedding,
+        "host_output": spec.host_output,
+        "cpu_tensors": list(spec.cpu_tensors),
+        "numerics": dict(spec.numerics),
+        "max_chunk_mib": spec.max_chunk_mib,
+        "gguf": gguf_fp,
+    }
+
+
+def library_build_inputs(
+    spec: ModelSpec,
+    gguf_path: Path,
+    *,
+    target: str,
+    context: int,
+    prefill: list[int] | None = None,
+) -> dict[str, Any]:
+    return {
+        "schema": "flagmega.hexagon-library-build-inputs/v1",
+        "name": spec.name,
+        "library": spec.library,
+        "target": target,
+        "context": context,
+        "prefill_sizes": list(spec.prefill_sizes if prefill is None else prefill),
+        "parts": [list(part) for part in spec.parts],
+        "importer": spec.importer,
+        "host_embedding": spec.host_embedding,
+        "host_output": spec.host_output,
+        "cpu_tensors": list(spec.cpu_tensors),
+        "numerics": dict(spec.numerics),
+        "max_chunk_mib": spec.max_chunk_mib,
+        "gguf": gguf_fingerprint(gguf_path),
+    }
+
+
+def _read_stamp(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_stamp(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
 @dataclass(frozen=True)
@@ -104,12 +224,23 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
     from flagmega.options import CompileOptions
 
     options = CompileOptions(target=target, bufferize_opt_level="optimized")
+    gguf_fp = gguf_fingerprint(Path(checkpoint.path))
     for index in range(len(spec.parts)) if parts is None else parts:
         layers = spec.parts[index]
         for name, phase, tokens in [("decode", "decode", 1), *((f"prefill{n}", "prefill", n) for n in prefill)]:
             directory = out / f"{name}-s{index}"
             weights = directory / "assets" / "rdata.bin"
-            if not force and (directory / "artifact.json").is_file() and (phase == "prefill" or weights.is_file()):
+            stamp_path = directory / _BUILD_INPUTS_FILE
+            expected_inputs = _program_build_inputs(
+                spec, gguf_fp, index, target=target, context=context, phase=phase, tokens=tokens,
+            )
+            reusable = (
+                not force
+                and (directory / "artifact.json").is_file()
+                and (phase == "prefill" or weights.is_file())
+                and _read_stamp(stamp_path) == expected_inputs
+            )
+            if reusable:
                 print(f"  reusing {directory.name}", flush=True)
             else:
                 start = time.perf_counter()
@@ -118,6 +249,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
                 compiled = Compiler(options).compile(module).module
                 write_artifact(compiled, directory, target=target, checkpoint=checkpoint, emit_executable=True,
                                codegen_backend="cpp", cpp_build_library=False)
+                _write_stamp(stamp_path, expected_inputs)
                 del module, compiled
                 gc.collect()
                 print(f"  {directory.name}: layers {layers[0]}-{layers[-1]}, {time.perf_counter() - start:.0f} s",
@@ -164,12 +296,31 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
     out.mkdir(parents=True, exist_ok=True)
     library = out / spec.library
     gguf, checkpoint = GgufFile(str(gguf_path)), InPlaceGGUFCheckpoint(gguf_path)
+    gguf_fp = gguf_fingerprint(gguf_path)
     sources, manifests = [], []
     print(f"[1/2] Compiling {len(spec.parts)} parts x {1 + len(prefill)} programs to C++", flush=True)
     for index in range(len(spec.parts)):
-        programs = [out / f"{name}-s{index}" for name in ("decode", *(f"prefill{n}" for n in prefill))]
-        manifests.append(programs[0] / "assets" / "ggml" / "manifest.txt")
-        done = manifests[-1].is_file() and all((p / "artifact.json").is_file() for p in programs)
+        program_specs = [("decode", "decode", 1), *((f"prefill{n}", "prefill", n) for n in prefill)]
+        programs = [out / f"{name}-s{index}" for name, _, _ in program_specs]
+        ggml_dir = programs[0] / "assets" / "ggml"
+        manifests.append(ggml_dir / "manifest.txt")
+        part_stamp_path = ggml_dir / _BUILD_INPUTS_FILE
+        expected_part_inputs = _part_build_inputs(
+            spec, gguf_fp, index, target=target, context=context, prefill=prefill,
+        )
+        done = (
+            all((ggml_dir / fname).is_file() for fname in ("manifest.txt", "derived.bin", "init.bin"))
+            and _read_stamp(part_stamp_path) == expected_part_inputs
+            and all(
+                (out / f"{name}-s{index}" / "artifact.json").is_file()
+                and (out / f"{name}-s{index}" / "generated_kernels.cpp").is_file()
+                and _read_stamp(out / f"{name}-s{index}" / _BUILD_INPUTS_FILE)
+                == _program_build_inputs(
+                    spec, gguf_fp, index, target=target, context=context, phase=phase, tokens=tokens,
+                )
+                for name, phase, tokens in program_specs
+            )
+        )
         if done and not force:
             print(f"  reusing part {index}", flush=True)
         else:
@@ -178,6 +329,7 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
         sources += part_sources
         if force or not done:
             export_part(gguf, out, out, index, prefill, "llama", library_path=library, chunks_path=chunks)
+            _write_stamp(part_stamp_path, expected_part_inputs)
         if not keep_weights:  # a copy of the part's GGUF tensors: delete it before the next part writes its own
             for program in programs:
                 (program / "assets" / "rdata.bin").unlink(missing_ok=True)
@@ -188,6 +340,13 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
         record_library(manifest, library)
     (out / "parts.txt").write_text(
         "".join(f"{(out / f'decode-s{index}').resolve()}\n" for index in range(len(spec.parts))), encoding="utf-8")
+    _write_stamp(
+        out / _BUILD_INPUTS_FILE,
+        {
+            **library_build_inputs(spec, gguf_path, target=target, context=context, prefill=prefill),
+            "library_sha256": _hash_file(library),
+        },
+    )
     return library
 
 

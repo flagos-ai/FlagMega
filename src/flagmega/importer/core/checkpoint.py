@@ -400,7 +400,14 @@ def checkpoint_from_path(path: str | Path) -> Checkpoint:
 
     value = Path(path)
     if value.is_file() and value.suffix.lower() == ".gguf":
-        return GGUFCheckpoint(value)
+        try:
+            return GGUFCheckpoint(value)
+        except ImporterError as error:
+            if "Unsupported GGUF checkpoint architecture" not in str(error):
+                raise
+            from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+
+            return InPlaceGGUFCheckpoint(value)
     return DirectoryCheckpoint(value)
 
 

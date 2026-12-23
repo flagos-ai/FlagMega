@@ -29,6 +29,34 @@ from flagmega.ir.schemas.shape_bucket import DECLARATION_SCHEMA_V2, parse_shape_
 importer_registry = ModelImporterRegistry()
 
 
+def _is_in_place_gguf(source: Checkpoint) -> bool:
+    return bool(getattr(source, "references_sources", False)) and isinstance(source.config.get("gguf"), Mapping)
+
+
+def _import_ggml_decoder_layer(source: Checkpoint, layer: int, revision: str | None) -> IRModule:
+    from flagmega.importer.ggml_decoder import GgmlDecoderImporter
+
+    return GgmlDecoderImporter(source, layers=(layer,), revision=revision or "ggml-gguf").import_module()
+
+
+def _import_ggml_decoder_model(source: Checkpoint, revision: str | None) -> IRModule:
+    from flagmega.importer.ggml_decoder import GgmlDecoderImporter
+
+    return GgmlDecoderImporter(source, revision=revision or "ggml-gguf").import_module()
+
+
+def _import_qwen4_exp_layer(source: Checkpoint, layer: int, revision: str | None) -> IRModule:
+    from flagmega.importer.qwen4_exp import Qwen4ExpImporter
+
+    return Qwen4ExpImporter(source, layers=(layer,), revision=revision or "qwen4exp-gguf").import_module()
+
+
+def _import_qwen4_exp_model(source: Checkpoint, revision: str | None) -> IRModule:
+    from flagmega.importer.qwen4_exp import Qwen4ExpImporter
+
+    return Qwen4ExpImporter(source, revision=revision or "qwen4exp-gguf").import_module()
+
+
 def register_builtin_importers(registry: ModelImporterRegistry) -> None:
     registry.register(ModelImporterSpec(
         "llama3", frozenset({"LlamaForCausalLM"}), frozenset({"llama"}),
@@ -59,12 +87,16 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
         "qwen3",
         frozenset({"Qwen3ForCausalLM"}),
         frozenset({"qwen3"}),
-        lambda source, layer, revision, **options: Qwen3LayerImporter(
-            source, layer=layer, revision=revision, **options
-        ).import_module(),
-        lambda source, revision, **options: Qwen3ModelImporter(
-            source, revision=revision, **options
-        ).import_module(),
+        lambda source, layer, revision, **options: (
+            _import_ggml_decoder_layer(source, layer, revision)
+            if _is_in_place_gguf(source)
+            else Qwen3LayerImporter(source, layer=layer, revision=revision, **options).import_module()
+        ),
+        lambda source, revision, **options: (
+            _import_ggml_decoder_model(source, revision)
+            if _is_in_place_gguf(source)
+            else Qwen3ModelImporter(source, revision=revision, **options).import_module()
+        ),
         numerical_profiles={VLLM_INDUCTOR_LEVEL3: apply_qwen3_vllm_profile},
     ))
     registry.register(
@@ -72,9 +104,16 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
             "qwen3.5",
             frozenset({"Qwen3_5ForConditionalGeneration"}),
             frozenset({"qwen3_5"}),
-            _import_qwen35_layer,
-            lambda source, revision, **options: Qwen35DenseImporter(
-                source, revision=revision, **options).import_module(),
+            lambda source, layer, revision, **options: (
+                _import_ggml_decoder_layer(source, layer, revision)
+                if _is_in_place_gguf(source)
+                else _import_qwen35_layer(source, layer, revision, **options)
+            ),
+            lambda source, revision, **options: (
+                _import_ggml_decoder_model(source, revision)
+                if _is_in_place_gguf(source)
+                else Qwen35DenseImporter(source, revision=revision, **options).import_module()
+            ),
         ))
     registry.register(ModelImporterSpec(
         "glm5_moe",
@@ -89,22 +128,40 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
             "qwen3.5_moe",
             frozenset({"Qwen3_5MoeForConditionalGeneration", "Qwen3_5MoeForCausalLM"}),
             frozenset({"qwen3_5_moe", "qwen3_5_moe_text"}),
-            lambda source, layer, revision, **options: Qwen35MoeImporter(source, layer=layer, revision=revision, **
-                                                                         options).import_module(),
-            lambda source, revision, **options: Qwen35MoeImporter(source, revision=revision, **options).import_module(),
+            lambda source, layer, revision, **options: (
+                _import_ggml_decoder_layer(source, layer, revision)
+                if _is_in_place_gguf(source)
+                else Qwen35MoeImporter(source, layer=layer, revision=revision, **options).import_module()
+            ),
+            lambda source, revision, **options: (
+                _import_ggml_decoder_model(source, revision)
+                if _is_in_place_gguf(source)
+                else Qwen35MoeImporter(source, revision=revision, **options).import_module()
+            ),
             numerical_profiles={VLLM_AE10_INDUCTOR_LEVEL3: apply_qwen35_moe_vllm_profile},
         ))
-
+    registry.register(ModelImporterSpec(
+        "minicpm5_moe",
+        frozenset({"MiniCPM5MoEForCausalLM"}),
+        frozenset({"minicpm5_moe"}),
+        lambda source, layer, revision, **options: _import_ggml_decoder_layer(source, layer, revision),
+        lambda source, revision, **options: _import_ggml_decoder_model(source, revision),
+    ))
     registry.register(ModelImporterSpec(
         "qwen4_moe",
         frozenset({"Qwen4MoeForConditionalGeneration", "Qwen4MoeForCausalLM",
                    "Qwen4ExpForConditionalGeneration", "Qwen4ExpForCausalLM"}),
         frozenset({"qwen4_moe", "qwen4_moe_text", "qwen4_exp", "qwen4_exp_text", "qwen4exp"}),
-        lambda source, layer, revision, **options: Qwen4MoeImporter(
-            source, layer=layer, revision=revision).import_module(),
-        lambda source, revision, **options: Qwen4MoeImporter(
-            source, revision=revision, buckets=options.get("buckets"),
-        ).import_module(),
+        lambda source, layer, revision, **options: (
+            _import_qwen4_exp_layer(source, layer, revision)
+            if _is_in_place_gguf(source)
+            else Qwen4MoeImporter(source, layer=layer, revision=revision).import_module()
+        ),
+        lambda source, revision, **options: (
+            _import_qwen4_exp_model(source, revision)
+            if _is_in_place_gguf(source)
+            else Qwen4MoeImporter(source, revision=revision, buckets=options.get("buckets")).import_module()
+        ),
     ))
 
 

@@ -84,6 +84,8 @@ class CppCodegenBackend:
 
         if manifest["target"] == TARGET:
             self._verify_runner_layout(manifest["codegen"], module)
+        elif manifest["codegen"].get("platform") == "hexagon" or str(manifest.get("target", "")).startswith("hexagon-"):
+            self._verify_hexagon_execution_plan(manifest["codegen"], module)
 
     @staticmethod
     def _verify_runner_layout(codegen, module):
@@ -97,6 +99,24 @@ class CppCodegenBackend:
             raise ArtifactError(f"Invalid ESP32-P4 runner layout: {error}") from error
         if expected != codegen.get("native_runner"):
             raise ArtifactError("ESP32-P4 runner layout differs from the verified IR buffer plan.")
+
+    @staticmethod
+    def _verify_hexagon_execution_plan(codegen, module):
+        from flagmega.abi.native.config import CppCodegenConfig
+        from flagmega.abi.package.package_plan import plain_package_value
+        from flagmega.codegen.cpp.renderer import describe_cpp_package
+
+        try:
+            config = CppCodegenConfig.from_data(codegen["cpp_codegen_config"])
+            expected = describe_cpp_package(module, config=config)
+            expected_plan = plain_package_value(expected["hexagon_execution_plan"])
+            expected_flags = plain_package_value(expected["hexagon_launch_flags"])
+        except (CodegenError, KeyError, TypeError, ValueError) as error:
+            raise ArtifactError(f"Invalid Hexagon execution plan: {error}") from error
+        if expected_plan != codegen.get("hexagon_execution_plan"):
+            raise ArtifactError("Hexagon execution plan differs from the verified IR schedule.")
+        if expected_flags != codegen.get("hexagon_launch_flags"):
+            raise ArtifactError("Hexagon launch flags differ from the verified IR schedule.")
 
     def validate_refresh(self, manifest):
         raise ArtifactError("Codegen refresh requires a current executable Triton artifact.")

@@ -113,6 +113,22 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
     build_model.build(spec, qwen4_gguf, out, target="hexagon-v81")
     assert len(images) == 4  # reused
 
+    # Changing context, target, prefill_sizes, or GGUF contents invalidates cached parts.
+    build_model.build(spec, qwen4_gguf, out, target="hexagon-v81", context=768)
+    assert len(images) == 6
+    build_model.build(spec, qwen4_gguf, out, target="hexagon-v73", context=768)
+    assert len(images) == 8
+    spec_more_prefill = build_model.ModelSpec.parse(_model(context=768, prefill_sizes=[64, 32]))
+    build_model.build(spec_more_prefill, qwen4_gguf, out, target="hexagon-v73", context=768)
+    assert len(images) == 10
+    # Modifying GGUF bytes (even with a different file copy) invalidates cached parts.
+    gguf_copy = tmp_path / "mutated.gguf"
+    raw = bytearray(qwen4_gguf.read_bytes())
+    raw[-1] ^= 0x01
+    gguf_copy.write_bytes(raw)
+    build_model.build(spec_more_prefill, gguf_copy, out, target="hexagon-v73", context=768)
+    assert len(images) == 12
+
 
 class _TinyGguf:
     """A GGUF with random K-quant and FP32 tensors; ``shape`` is (rows, columns), as numpy has it."""

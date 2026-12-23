@@ -6,7 +6,7 @@
 #   .\run.ps1                              complete a prompt (default "The capital of France is")
 #   .\run.ps1 -Prompt "Why is the sky blue?" -Tokens 200
 #   .\run.ps1 server                       OpenAI-compatible server on http://127.0.0.1:8080/v1
-#   .\run.ps1 bench                        llama-bench, prompt 512 to 32768 tokens and generation
+#   .\run.ps1 bench                        llama-bench, prompts up to the library's context and tg128
 #
 # -Extra passes more arguments to the llama.cpp program, for example  -Extra '--top-k','40'
 param(
@@ -54,7 +54,8 @@ switch ($Mode) {
         & "$BIN\llama-server.exe" @npu -c $ctx -np 1 -fit off -ot ($place -join ",") --port $Port @Extra
     }
     "bench" {
-        & "$BIN\llama-bench.exe" @npu -fa 1 -r 2 -ot ($place -join ";") -p 512,1024,4096,16384,32768 -n 128 @Extra
+        $prompts = @(512, 1024, 4096, 16384, 32768) | Where-Object { $_ -le [int]$ctx }
+        & "$BIN\llama-bench.exe" @npu -fa 1 -r 2 -ot ($place -join ";") -p ($prompts -join ",") -n 128 @Extra
     }
 }
 exit $LASTEXITCODE

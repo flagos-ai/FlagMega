@@ -75,14 +75,20 @@ To undo it later, run `bcdedit /set testsigning off` and delete the certificate 
 
 ```powershell
 $Root = "D:\fm"; mkdir $Root; cd $Root
-git clone -b x2ee https://github.com/kevinzs2048/FlagMega.git
+git clone -b hexagon-qwen4 https://github.com/kevinzs2048/FlagMega.git
 git clone -b x2ee https://github.com/kevinzs2048/ggml-flagos.git
+git -C ggml-flagos checkout 0b06e9a
 git clone https://github.com/ggml-org/llama.cpp.git
 git -C llama.cpp checkout d264076
 mkdir out\models
 ```
 
-This work is on the `x2ee` branches of these two forks until it is merged into `flagos-ai`.
+Pinned revisions used for the measurements below:
+
+- `FlagMega`: PR #34 (`hexagon-qwen4`; 2026-12-21 measurements on `1fe9ab6`)
+- `ggml-flagos`: `0b06e9a` (includes the `hexagon` provider)
+- `llama.cpp`: `d264076` (baseline comparison: upstream `llama.cpp` `b13548`, 2026-12-20)
+
 llama.cpp changes its backend interface often; `d264076` is the revision this was checked with. The NPU device comes
 from the `hexagon` provider of ggml-flagos; `setup.ps1` stops if your clone does not have it.
 
@@ -110,8 +116,20 @@ model file, and stops with the reason if one is missing. Then it:
 The first run took 59 minutes, almost all of it step 4 (2026-12-18; MiniCPM-V-4.7: 27 minutes, Qwen4: 40 minutes on 2026-12-21). If it stops halfway, run `.\setup.ps1` again: finished work
 is kept.
 
-To update, run `git pull` in `FlagMega` and `ggml-flagos`, then `.\setup.ps1 -Force`. Without `-Force` the library that
-is already there stays in use. Do the same after changing FlagMega's kernels.
+To update, run `git pull` in `FlagMega` and `ggml-flagos`, then `.\setup.ps1`. Both `build.py` and
+`scripts/hexagon_provider/build_model.py` record and validate the build inputs (`build_inputs.json`: GGUF SHA-256
+and size, target, context length, prefill sizes, model spec, and `libhexagon_buffer_runner_skel.so` SHA-256), so
+changing any input invalidates cached parts and triggers a rebuild. Pass `.\setup.ps1 -Force` after changing
+FlagMega's C++ kernel headers.
+
+Verify the compiled part artifacts after step 4:
+
+```powershell
+. .\env.ps1 -Root D:\fm
+foreach ($part in 0..14) {
+    & $PY -m flagmega artifact verify "$MODEL_OUT\decode-s$part" --json
+}
+```
 
 ## 4. Run
 
@@ -119,11 +137,66 @@ is already there stays in use. Do the same after changing FlagMega's kernels.
 .\run.ps1                                  # complete "The capital of France is"; expect "Paris"
 .\run.ps1 -Prompt "Why is the sky blue?" -Tokens 200
 .\run.ps1 server                           # OpenAI-compatible server on http://127.0.0.1:8080/v1
-.\run.ps1 bench                            # llama-bench: prompts of 512 to 32768 tokens, and generation
+.\run.ps1 bench                            # llama-bench: prompt lengths within the library's context + tg128
 ```
 
 Loading takes about 3 minutes; the server is ready when `http://127.0.0.1:8080/health` returns `ok`. Run one NPU
 process at a time. After one exits, Windows can take several minutes to return its memory: wait before the next.
+
+### Finite-logits decode check
+
+With `.\run.ps1 server` running (or via `check\check_text.py` below), verify that a single-step decode returns
+finite log-probabilities:
+
+```powershell
+python -c "import json, math, urllib.request; req = urllib.request.Request('http://127.0.0.1:8080/completion', data=json.dumps({'prompt': 'The capital of France is', 'n_predict': 1, 'temperature': 0, 'n_probs': 20}).encode(), headers={'Content-Type': 'application/json'}); resp = json.loads(urllib.request.urlopen(req, timeout=120).read()); probs = resp['completion_probabilities'][0]['top_logprobs']; assert probs and all(math.isfinite(p['logprob']) for p in probs), probs; print('ok top1:', probs[0])"
+```
+
+### Package and verify a `flagmega serve` bundle
+
+To turn the local build (`D:\fm\out` and `D:\fm\ggml-flagos\build\bin`) into the unpacked runtime bundle expected
+by `flagmega artifact export-hexagon-ggml`, assemble `bin/`, `npu/`, `parts/`, `licenses/`, `flagmega-test.cer`,
+`enable-npu.ps1`, `run.ps1`, and `release.json`, then export and verify:
+
+```powershell
+. .\env.ps1 -Root D:\fm
+$BUNDLE = "$OUT\runtime-bundle"
+New-Item -ItemType Directory -Force -Path "$BUNDLE\bin", "$BUNDLE\npu", "$BUNDLE\parts", "$BUNDLE\licenses" | Out-Null
+Copy-Item "$BIN\llama-server.exe", "$BIN\ggml-flagos.dll", "$BIN\llama.dll", "$BIN\ggml*.dll", `
+    "$OUT\flagmega_rt.dll", "$OUT\flagmega_hexagon_host.dll" "$BUNDLE\bin\"
+Copy-Item "$stage\$($spec.library)", "$stage\libhexagon_buffer_runner_skel.so", "$stage\flagmega.cat" "$BUNDLE\npu\"
+foreach ($i in 0..($spec.parts.Count - 1)) {
+    $dst = "$BUNDLE\parts\decode-s$i\assets\ggml"
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    Copy-Item "$MODEL_OUT\decode-s$i\assets\ggml\manifest.txt", `
+        "$MODEL_OUT\decode-s$i\assets\ggml\derived.bin", `
+        "$MODEL_OUT\decode-s$i\assets\ggml\init.bin" $dst
+}
+Copy-Item "$FM\LICENSE" "$BUNDLE\licenses\FlagMega-LICENSE.txt"
+$cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -like "CN=FlagMega*" } | Select-Object -First 1
+Export-Certificate -Cert $cert -FilePath "$BUNDLE\flagmega-test.cer" | Out-Null
+@{
+    name        = "flagos-qwen4-35b-a3b-q4_k_m-x2ee-win-arm64"
+    model       = "Qwen4-35B-A3B"
+    library     = $spec.library
+    subparts    = $spec.parts.Count
+    context     = $spec.context
+    cpu_tensors = $spec.cpu_tensors
+    versions    = @{ FlagMega = (git -C $FM rev-parse --short HEAD); ggml_flagos = (git -C $FLAGOS rev-parse --short HEAD); llama_cpp = (git -C $LLAMA rev-parse --short HEAD) }
+    gguf        = @{ file = (Split-Path -Leaf $MODEL_GGUF); bytes = (Get-Item $MODEL_GGUF).Length; source = "bartowski/Qwen4-35B-A3B-GGUF" }
+} | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$BUNDLE\release.json"
+
+& $PY -m flagmega artifact export-hexagon-ggml "$BUNDLE" `
+    --output "$OUT\serve-qwen4-x2ee" `
+    --hardware qualcomm-x2-elite-extreme `
+    --quantization q4_k_m `
+    --gguf "$MODEL_GGUF" --json
+& $PY -m flagmega artifact verify "$OUT\serve-qwen4-x2ee" --json
+& $PY -m flagmega artifact publish "$OUT\serve-qwen4-x2ee" `
+    --repo FlagRelease/Qwen4-35B-A3B-FlagMega `
+    --hardware qualcomm-x2-elite-extreme `
+    --quantization q4_k_m --dry-run --json
+```
 
 [`run.ps1`](run.ps1) passes `-Extra` on to llama.cpp:
 
@@ -136,29 +209,43 @@ The server returns the model's reasoning in `reasoning_content`. It counts towar
 
 ## Results
 
-Each table says when it was measured. All on the machine above, on AC power, llama-bench with the settings of
-`.\run.ps1 bench`, two repetitions, in tokens/s. "llama.cpp" is llama.cpp b13548 (2026-12-20) with its own Hexagon
-backend (`-dev HTP0`, default `-lzm`, which is faster for it than `-lzm on`). `4096 + 1024` is one run: 4096 prompt
-tokens, then 1024 generated. `tg1024 @ 4096` generates 1024 tokens after a 4096-token context.
+Each table says when it was measured. All on the machine above, on AC power, llama-bench with `-r 2` repetitions,
+in tokens/s. "llama.cpp" is llama.cpp b13548 (2026-12-20) with its own Hexagon backend (`-dev HTP0`, default `-lzm`,
+which is faster for it than `-lzm on`).
 
-### Measured 2026-12-21
+Exact benchmark commands:
 
-FlagMega `1fe9ab6`, ggml-flagos `0b06e9a`. This backend / llama.cpp:
+```powershell
+# Qwen4-35B-A3B (context enforced at 2048 tokens to match the model's top-2048 QSA budget):
+.\run.ps1 bench                                     # runs llama-bench -p 512,1024 -n 128 -r 2
+.\run.ps1 bench -Extra '-pg','1024,128'             # combined prompt + generation within 2048 tokens
 
-| Test | Qwen4-35B-A3B | MiniCPM5-15B-A2.5B | MiniCPM-V-4.7-35B-A3B (text) |
+# MiniCPM5-15B-A2.5B and MiniCPM-V-4.7-35B-A3B (dense attention, 33792 context):
+.\run.ps1 bench -Model minicpm5-15b-a2.5b           # runs llama-bench -p 512,1024,4096,16384,32768 -n 128 -r 2
+.\run.ps1 bench -Model minicpm-v-4.7-35b-a3b
+```
+
+### Measured 2026-12-21 (within validated attention regimes)
+
+FlagMega `1fe9ab6`, ggml-flagos `0b06e9a`. Reported values are the 2-repetition means from `llama-bench -r 2`
+(This backend / llama.cpp). Qwen4-35B-A3B is scoped strictly to `<= 2048` tokens because `Qwen4ExpImporter` enforces
+the 2048-token QSA budget until QSA top-k selection is implemented on Hexagon; MiniCPM5-15B-A2.5B and
+MiniCPM-V-4.7-35B-A3B use dense attention and are shown across their validated context range:
+
+| Test | Qwen4-35B-A3B (`<= 2048` QSA budget) | MiniCPM5-15B-A2.5B | MiniCPM-V-4.7-35B-A3B (text) |
 | --- | ---: | ---: | ---: |
 | pp512 | 907 / 660 | 1863 / 795 | 1468 / 819 |
 | pp1024 | 1040 / 874 | 2083 / 993 | 1769 / 1190 |
-| pp4096 | 1035 / 874 | 1801 / 919 | 1726 / 1158 |
 | tg128 | 29.9 / 20.9 | 59.2 / 43.8 | 42.6 / 42.5 |
-| tg1024 @ 4096 | 28.3 / 20.1 | 52.5 / 39.1 | 40.7 / 40.2 |
 | 1024 + 128 | 216 / 156 | 430 / 281 | 314 / 294 |
-| 4096 + 256 | 336 / 250 | 613 / 396 | 499 / 440 |
-| 4096 + 1024 | 129 / 92 | 235 / 167 | 185 / 175 |
-| 4096 + 1024, seconds | 39.7 / 55.7 | 21.8 / 30.7 | 27.6 / 29.2 |
+| pp4096 | — (gated on QSA) | 1801 / 919 | 1726 / 1158 |
+| tg1024 @ 4096 | — (gated on QSA) | 52.5 / 39.1 | 40.7 / 40.2 |
+| 4096 + 256 | — (gated on QSA) | 613 / 396 | 499 / 440 |
+| 4096 + 1024 | — (gated on QSA) | 235 / 167 | 185 / 175 |
+| 4096 + 1024, seconds | — (gated on QSA) | 21.8 / 30.7 | 27.6 / 29.2 |
 
-Most likely next token equal to llama.cpp's on the CPU at 48 places in English, Chinese and Python text, with the mean
-KL divergence (`check\check_text.py`):
+Most likely next token equal to llama.cpp's on the CPU at 48 places in English, Chinese and Python text (lengths
+560 to 1085 tokens, within the 2048-token QSA budget), with the mean KL divergence (`check\check_text.py`):
 
 | | Qwen4-35B-A3B | MiniCPM5-15B-A2.5B | MiniCPM-V-4.7-35B-A3B |
 | --- | ---: | ---: | ---: |
@@ -166,32 +253,23 @@ KL divergence (`check\check_text.py`):
 | This backend, decode | 46, 0.009 | 46, 0.012 | 47, 0.004 |
 | llama.cpp's Hexagon backend | | 40, 0.130 | 42, 0.079 |
 
-### Measured earlier, Qwen4-35B-A3B
-
-| Test | Tokens/s | Measured |
-| --- | ---: | --- |
-| pp16384 | 971 | 2026-12-19 |
-| pp32768 | 930 | 2026-12-19 |
-
-llama-server with a 2243-token English prompt and 200 generated tokens, 2026-12-20:
-
-| Context checkpoints | Prompt, first run | Prompt, later runs | Generation |
-| --- | ---: | ---: | ---: |
-| On (default) | 848 tokens/s | 960, 961 tokens/s | 30 tokens/s |
-| Off (`--ctx-checkpoints 0`) | 910 tokens/s | 1053, 1058 tokens/s | 30 tokens/s |
+Additional verified measurements:
 
 - The 13.4 GB n-gram (per-layer) embedding stays on the SSD and its rows are read on demand. Loading it into RAM
   (`-lzm off`) gave the same text at the same speed, and left 0.2 GB of memory free while loading (2026-12-20).
 - How a prompt is cut into chunks changes the rounding, so checkpoints on and off can give different text.
-- [NPU against CPU](#check-the-npu-against-the-cpu), all 15 subparts: median relative error per token 0.004 to 0.056,
-  largest 0.21 (one token in subpart 12). Repeated runs gave identical bytes (2026-12-18).
+- [NPU against CPU](#check-the-npu-against-the-cpu), all 15 subparts up to 2048 tokens: median relative error per
+  token 0.004 to 0.056, largest 0.21 (one token in subpart 12). Repeated runs gave identical bytes (2026-12-18).
 
 ## Limitations
 
-- Full-attention layers should attend to the top 2048 positions only (QSA). Above 2048 tokens this build attends to
-  all of them. Output stays coherent, but it has not been compared with a reference.
+- Qwen4 full-attention layers use top-2048 QSA in the reference model; because this Hexagon path uses dense paged
+  attention, `Qwen4ExpImporter` enforces `context <= 2048` (`qwen4-35b-a3b-q4_k_m.json` sets `"context": 2048`) so
+  every supported Qwen4 context stays mathematically equivalent to QSA. Contexts above 2048 tokens require
+  implementing QSA top-k selection on Hexagon.
 - Batch size one, text only.
-- The compiled library depends on the GGUF file, the context size and the prefill sizes. Rebuild when one changes.
+- The compiled library depends on the GGUF file, the target, the context size and the prefill sizes; `build_model.py`
+  and `build.py` record and validate these inputs before reusing cached parts or libraries.
 
 ## Troubleshooting
 
@@ -222,7 +300,8 @@ cd D:\fm\FlagMega\examples\04-qwen4-35b-a3b\qualcomm-x2-elite-extreme-q4_k_m
 
 Step 3 is the CMake build in [`setup.ps1`](setup.ps1), with `-DGGML_FLAGOS_HEXAGON=ON` (it is off by default, and
 without it the build succeeds but has no NPU device). `run.ps1` reads the context size from the compiled manifests,
-because llama.cpp's `-c` must equal the KV capacity the library was built for (33792 by default).
+because llama.cpp's `-c` must equal the KV capacity the library was built for (2048 by default for Qwen4, matching
+the QSA budget; 33792 for MiniCPM5 and MiniCPM-V-4.7).
 
 ### Check the NPU against the CPU
 

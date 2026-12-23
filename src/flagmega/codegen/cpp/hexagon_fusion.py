@@ -1192,6 +1192,166 @@ _PASSES = (
 
 
 _SCHEDULE_FIELDS = ("hc_decode", "hc_decode_covers", "hc_decode_gates", "weights_next")
+_HEAD_OUTPUT_ARGUMENTS = frozenset({"logits", "next_token"})
+_FUSION_PLAN_KEYS = (
+    "row_stats_rows", "row_stats_columns", "row_stats_from_add",
+    "qkv_defer_norm_stats",
+    "act_handoff_out", "act_handoff_in", "handoff_rows", "handoff_width",
+    "w8a8_skip_ddr_write", "w8a8_handoff_fwht", "w8a8_fp16_out", "w8a8_core_fp16_out", "w8a8_q_fp16_out",
+    "fuse_into_partial", "fuse_into_partial_fp16_ddr",
+    "epilogue_mm_side", "epilogue_rows", "epilogue_cols",
+    "hc_defer_inj_m1", "hc_defer_inj_m2", "hc_defer_inj_mul", "hc_consume_inj_add", "hc_defer_inj_add",
+    "hc_defer_mix_sig", "hc_defer_mix_mul", "hc_defer_mix_red", "hc_consume_mix_scale",
+    "hc_defer_to_mul", "hc_consume_tile_mul", "hc_defer_norm_to_tile_mul",
+    "hc_defer_norm_stats", "hc_defer_pending_stats",
+    "hc_decode", "hc_decode_covers", "hc_decode_gates",
+    "gate_rows_ahead",
+)
+
+
+def _entry_head_outputs(descriptor: dict) -> frozenset[str]:
+    binding = descriptor.get("runtime_binding")
+    if isinstance(binding, dict):
+        values = binding.get("values")
+        if isinstance(values, (list, tuple)) and values:
+            entry_outputs = {
+                str(item.get("runtime_argument"))
+                for item in values
+                if isinstance(item, dict) and item.get("role") == "output" and item.get("runtime_argument")
+            }
+            return frozenset(entry_outputs & _HEAD_OUTPUT_ARGUMENTS)
+    return _HEAD_OUTPUT_ARGUMENTS
+
+
+def _call_output_arguments(call: dict) -> set[str]:
+    names: set[str] = set()
+    for group in call.get("outputs", ()):
+        if not isinstance(group, dict):
+            continue
+        for buf in group.get("buffers", ()):
+            if isinstance(buf, dict) and isinstance(buf.get("runtime_argument"), str):
+                names.add(buf["runtime_argument"])
+    result = call.get("result")
+    if isinstance(result, str) and result in _HEAD_OUTPUT_ARGUMENTS:
+        names.add(result)
+    return names
+
+
+def _mark_skip_head_events(descriptor: dict) -> list[dict[str, object]]:
+    """Mark head-skippable calls from structured IR outputs and kernel family (never generated symbol names)."""
+    head_outputs = _entry_head_outputs(descriptor)
+    calls = [dict(call) for call in descriptor.get("render_calls", ())]
+    skip_symbols: set[str] = set()
+    for call in calls:
+        is_head = call.get("family") == "greedy_sample" or bool(_call_output_arguments(call) & head_outputs)
+        if is_head:
+            call["hexagon_skip_head"] = True
+            if isinstance(call.get("symbol"), str):
+                skip_symbols.add(call["symbol"])
+    descriptor["render_calls"] = calls
+
+    skip_head_events: list[dict[str, object]] = []
+    head_only_functions: set[str] = set()
+    if "device_functions" in descriptor:
+        updated_fns = []
+        for fn in descriptor["device_functions"]:
+            fn_copy = dict(fn)
+            sched = dict(fn_copy.get("schedule", {}))
+            events = [dict(ev) for ev in sched.get("consumer_events", ())]
+            non_barrier = 0
+            skipped_in_fn = 0
+            for ev in events:
+                if ev.get("kind") in ("barrier", "loop_copy"):
+                    continue
+                non_barrier += 1
+                if ev.get("symbol") in skip_symbols:
+                    ev["hexagon_skip_head"] = True
+                    skipped_in_fn += 1
+                    skip_head_events.append({
+                        "scope": str(fn_copy.get("function", "")),
+                        "kind": str(ev.get("kind", "")),
+                        "call": ev.get("call"),
+                        "symbol": ev.get("symbol"),
+                    })
+            if non_barrier > 0 and skipped_in_fn == non_barrier:
+                head_only_functions.add(str(fn_copy.get("function", "")))
+            sched["consumer_events"] = events
+            fn_copy["schedule"] = sched
+            updated_fns.append(fn_copy)
+        descriptor["device_functions"] = updated_fns
+
+    if "entry_events" in descriptor:
+        updated_entry = []
+        for ev in descriptor["entry_events"]:
+            ev_copy = dict(ev)
+            kind = ev_copy.get("kind")
+            if kind == "function_call" and str(ev_copy.get("callee", "")) in head_only_functions:
+                ev_copy["hexagon_skip_head"] = True
+                skip_head_events.append({
+                    "scope": "entry",
+                    "kind": "function_call",
+                    "call": ev_copy.get("call"),
+                    "callee": ev_copy.get("callee"),
+                })
+            elif kind not in ("barrier", "loop_copy", "function_call") and ev_copy.get("symbol") in skip_symbols:
+                ev_copy["hexagon_skip_head"] = True
+                skip_head_events.append({
+                    "scope": "entry",
+                    "kind": str(kind or ""),
+                    "call": ev_copy.get("call"),
+                    "symbol": ev_copy.get("symbol"),
+                })
+            updated_entry.append(ev_copy)
+        descriptor["entry_events"] = updated_entry
+
+    return skip_head_events
+
+
+def _build_hexagon_execution_plan(descriptor: dict, skip_head_events: list[dict[str, object]]) -> dict[str, object]:
+    call_fusions: list[dict[str, object]] = []
+    weight_prefetches: list[dict[str, object]] = []
+    for call in descriptor.get("render_calls", ()):
+        flags = {key: call[key] for key in _FUSION_PLAN_KEYS if key in call and call[key] is not False}
+        if flags:
+            call_fusions.append({
+                "symbol": call.get("symbol"),
+                "call": call.get("call"),
+                "family": call.get("family"),
+                "flags": flags,
+            })
+        if "weights_next" in call:
+            weight_prefetches.append({
+                "symbol": call.get("symbol"),
+                "call": call.get("call"),
+                "load": dict(call["weights_next"]),
+            })
+    paired_epilogues: list[dict[str, object]] = []
+    for ev in descriptor.get("entry_events", ()):
+        if ev.get("arm_epilogue_symbol"):
+            paired_epilogues.append({
+                "scope": "entry",
+                "symbol": ev.get("symbol"),
+                "arm_epilogue_symbol": ev.get("arm_epilogue_symbol"),
+            })
+    for fn in descriptor.get("device_functions", ()):
+        scope = str(fn.get("function", ""))
+        for ev in fn.get("schedule", {}).get("consumer_events", ()):
+            if ev.get("arm_epilogue_symbol"):
+                paired_epilogues.append({
+                    "scope": scope,
+                    "symbol": ev.get("symbol"),
+                    "arm_epilogue_symbol": ev.get("arm_epilogue_symbol"),
+                })
+    return {
+        "schema": "hexagon-execution-plan/v1",
+        "launch_flags": hexagon_launch_flags(descriptor),
+        "skip_head_events": skip_head_events,
+        "call_fusions": call_fusions,
+        "weight_prefetches": weight_prefetches,
+        "paired_epilogues": paired_epilogues,
+        "hc_inject_matrices": descriptor["hexagon_hc_matrices"],
+        "moe_rows": [list(row) for row in descriptor["hexagon_moe_rows"]],
+    }
 
 
 def _hc_inject_matrices(descriptor) -> int:
@@ -1210,6 +1370,7 @@ def apply_hexagon_fusions(descriptor: dict) -> None:
     """Run every fusion pass on one entry descriptor, in place."""
     for fusion in _PASSES:
         fusion(descriptor)
+    skip_head_events = _mark_skip_head_events(descriptor)
     plan_hexagon_kernels(descriptor)
     # What the schedule emits around a call, by symbol (entrypoints/call_graph.cpp.jinja).
     descriptor["hexagon_calls"] = {
@@ -1223,6 +1384,7 @@ def apply_hexagon_fusions(descriptor: dict) -> None:
         if (call.get("family") == "routed_experts" and call.get("variant") == "hvx"
             and call.get("tokens", 1) > STEP_ROWS)
     })
+    descriptor["hexagon_execution_plan"] = _build_hexagon_execution_plan(descriptor, skip_head_events)
 
 
 def hexagon_launch_flags(descriptor) -> list[str]:

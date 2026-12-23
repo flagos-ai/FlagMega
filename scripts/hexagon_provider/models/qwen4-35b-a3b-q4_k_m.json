@@ -8,7 +8,7 @@
   "host_embedding": true,
   "host_output": true,
   "cpu_tensors": ["^token_embd\\.weight", "^per_layer_token_embd.*", "^hc_head.*", "^output.*"],
-  "context": 33792,
+  "context": 2048,
   "prefill_sizes": [1024, 512],
   "numerics": {"decode": "hexagon-decode", "prefill": "hexagon-prefill-fp16-softmax"},
   "max_chunk_mib": 1000

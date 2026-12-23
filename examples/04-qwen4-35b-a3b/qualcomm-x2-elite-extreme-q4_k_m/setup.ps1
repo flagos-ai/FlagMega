@@ -83,14 +83,9 @@ Native "cmake" @("--build", "$FLAGOS\build", "--target", "ggml-flagos", "flagos-
 Native "$BIN\flagos-check-core.exe" @()
 
 Step "4/4 The model library (about an hour the first time)"
-$library = Join-Path $stage $spec.library
-if ((Test-Path $library) -and -not $Force) {
-    "already built: $library (-Force compiles it again)"
-} else {
-    $arguments = @((Join-Path $PSScriptRoot "build.py"), "--model", $Model, "--gguf", $Gguf)
-    if ($Force) { $arguments += "--force" }
-    Native $PY $arguments
-}
+$arguments = @((Join-Path $PSScriptRoot "build.py"), "--model", $Model, "--gguf", $Gguf)
+if ($Force) { $arguments += "--force" }
+Native $PY $arguments
 
 $minutes = [math]::Round(((Get-Date) - $started).TotalMinutes)
 Write-Host "`nsetup.ps1: done in $minutes min. Next: .\run.ps1 -Model $Model (or with server, bench)" `

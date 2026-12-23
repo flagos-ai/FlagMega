@@ -33,9 +33,12 @@ def main():
     result = {"build": args.build, "load_ms": round(backend.load_ms), "prefill_chunks": list(backend.prefill_sets)}
 
     forced = []
+    llama_run = None
     if args.llama_json:
-        run = json.load(open(args.llama_json))
-        forced = run["input_tokens"][:run["prompt_token_count"]]
+        llama_run = json.load(open(args.llama_json))
+        prompt_count = int(llama_run.get("prompt_token_count") or 0)
+        raw_inputs = list(llama_run["input_tokens"])
+        forced = raw_inputs[:prompt_count] if prompt_count > 0 else raw_inputs[:args.steps]
 
     def step(token):
         started = time.perf_counter()
@@ -44,6 +47,12 @@ def main():
         return sampled, (time.perf_counter() - started) * 1e3
 
     step(1)  # warmup
+    logits = backend.logits
+    if logits is not None:
+        import torch
+
+        if not bool(torch.isfinite(logits).all()):
+            raise SystemExit("warmup decode produced non-finite logits")
     backend.reset()
     inputs, outputs, token = [], [], 1
     for i in range(args.steps):
@@ -52,27 +61,35 @@ def main():
         token, _ = step(token)
         outputs.append(token)
     latencies = []
+    run_medians = []
     for repeat in range(args.repeats + 1):
         backend.reset()
+        run_latencies = []
         for i, token in enumerate(inputs):
             sampled, ms = step(token)
             if sampled != outputs[i]:
                 raise SystemExit(f"decode run {repeat} changed its tokens")
             if repeat:
                 latencies.append(ms)
+                run_latencies.append(ms)
+        if repeat:
+            run_medians.append(round(statistics.median(run_latencies), 2))
     result["decode_median_ms"] = round(statistics.median(latencies), 2)
     result["decode_mean_ms"] = round(statistics.mean(latencies), 2)
+    result["decode_run_median_ms"] = run_medians
     result["decode_input_tokens"], result["decode_tokens"] = inputs, outputs
     line = (f"decode: median {result['decode_median_ms']} ms/token ({1e3 / result['decode_median_ms']:.2f} tok/s), "
-            f"mean {result['decode_mean_ms']}, {len(latencies)} steps")
-    if args.llama_json:
-        theirs = json.load(open(args.llama_json))["tokens"]
-        diff = [i for i in range(max(0, len(forced) - 1), args.steps) if outputs[i] != theirs[i]]
+            f"mean {result['decode_mean_ms']}, per-run medians {run_medians}, {len(latencies)} steps")
+    if llama_run is not None:
+        theirs = llama_run["tokens"]
+        compare_start = max(0, int(llama_run.get("prompt_token_count") or 0) - 1)
+        diff = [i for i in range(compare_start, args.steps) if outputs[i] != theirs[i]]
         result["first_diff_vs_llama"] = diff[0] if diff else None
         line += f", first token differing from llama.cpp: {result['first_diff_vs_llama']}"
     print(line, flush=True)
 
     result["prefill_tok_s"] = {}
+    result["prefill_runs_tok_s"] = {}
     for n in lengths:
         tokens = [1000 + (i * 7919) % 20000 for i in range(n)]
         times = []
@@ -82,8 +99,9 @@ def main():
             backend.prefill(tokens)
             backend.sample()
             times.append(time.perf_counter() - started)
+        result["prefill_runs_tok_s"][n] = [round(n / elapsed, 1) for elapsed in times]
         result["prefill_tok_s"][n] = round(n / statistics.median(times), 1)
-        print(f"prefill {n}: {result['prefill_tok_s'][n]} tok/s", flush=True)
+        print(f"prefill {n}: {result['prefill_tok_s'][n]} tok/s (runs: {result['prefill_runs_tok_s'][n]})", flush=True)
     backend.close()
     if args.out:
         json.dump(result, open(args.out, "w"), indent=1)

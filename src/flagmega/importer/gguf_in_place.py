@@ -67,6 +67,7 @@ class InPlaceGGUFCheckpoint(GGUFCheckpoint):
     def __init__(self, path: str | Path) -> None:
         # Alias -> (tensor, first row, rows): one matrix of a fused GGUF tensor.
         self._virtual_slices: dict[str, tuple[str, int, int]] = {}
+        self._typed_infos: dict[str, TensorInfo] = {}
         super().__init__(path)
         sources = {**self._aliases, **{key: raw for key, (raw, _, _) in self._virtual_slices.items()}}
         self._virtual_scales = {
@@ -94,8 +95,8 @@ class InPlaceGGUFCheckpoint(GGUFCheckpoint):
         return int(self._metadata("qwen4exp.ple.ngram_size", 3))
 
     def tensor_info(self, key: str) -> TensorInfo:
-        if key in self._infos:
-            return self._infos[key]
+        if key in self._typed_infos:
+            return self._typed_infos[key]
         raw_key = self._raw_key(key)
         if key in self._virtual_scales or raw_key == key or raw_key not in self._raw:
             return super().tensor_info(key)
@@ -116,7 +117,7 @@ class InPlaceGGUFCheckpoint(GGUFCheckpoint):
         if self._architecture == "qwen4exp" and info.quant_type is None and info.dtype == DType.BFLOAT16:
             # The kernels that read these small matrices take FP32.
             info = replace(info, dtype=DType.FLOAT32, physical_shape=info.shape)
-        self._infos[key] = info
+        self._typed_infos[key] = info
         return info
 
     def load_tensor(self, key: str, *, device: str = "cpu"):
@@ -382,9 +383,27 @@ class InPlaceGGUFCheckpoint(GGUFCheckpoint):
             "router_bias": False,
             "norm_topk_prob": True,
             "routed_scaling_factor": 1.0,
-            "indexer_n_heads": int(self._metadata(f"{arch}.indexer.head_count", 4) or 4),
-            "indexer_head_dim": int(self._metadata(f"{arch}.indexer.key_length", 128) or 128),
-            "indexer_budget": int(self._metadata(f"{arch}.indexer.top_k", 2048) or 2048),
+            "indexer_n_heads": int(
+                self._metadata(
+                    f"{arch}.attention.indexer.head_count",
+                    self._metadata(f"{arch}.indexer.head_count", 4),
+                )
+                or 4
+            ),
+            "indexer_head_dim": int(
+                self._metadata(
+                    f"{arch}.attention.indexer.key_length",
+                    self._metadata(f"{arch}.indexer.key_length", 128),
+                )
+                or 128
+            ),
+            "indexer_budget": int(
+                self._metadata(
+                    f"{arch}.attention.indexer.top_k",
+                    self._metadata(f"{arch}.indexer.top_k", 2048),
+                )
+                or 2048
+            ),
             "indexer_compress_ratio": compress_ratio,
             "ple": ple_info,
         }
