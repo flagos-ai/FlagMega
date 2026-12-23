@@ -609,8 +609,9 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
     options = dict(revision=args.revision, numerical_profile=args.numerical_profile or "nncase",
                    max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
-                   in_place_gguf=bool(getattr(args, "in_place_gguf", False)),
                    **_read_import_buckets(args.buckets))
+    if getattr(args, "in_place_gguf", False):
+        options["in_place_gguf"] = True
     if args.full_model:
         return import_model(args.model, **options)
     return import_model_layer(args.model, layer=args.layer, **options)
@@ -702,11 +703,14 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
             capture.check_requested()
         checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
             args, "checkpoint", None))
+        in_place_gguf = bool(getattr(args, "in_place_gguf", False))
         checkpoint = (
             None
             if checkpoint_path is None
-            else checkpoint_from_path(
-                checkpoint_path, in_place_gguf=bool(getattr(args, "in_place_gguf", False)),
+            else (
+                checkpoint_from_path(checkpoint_path, in_place_gguf=True)
+                if in_place_gguf
+                else checkpoint_from_path(checkpoint_path)
             )
         )
         integrity_report = getattr(args, "checkpoint_integrity_report", None)
