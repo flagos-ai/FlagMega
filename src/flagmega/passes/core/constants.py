@@ -23,6 +23,10 @@ from flagmega.ir.core.verify import verify_module
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.schemas.constant_recipe import ConstantPhase, ConstantRecipe, constant_phase, require_constants_open
 
+CONSTANT_FOLDING = "constant_folding"
+"""Node metadata key. ``"never"`` keeps a pure expression of constants at run time, for a
+value whose folded form would cost more storage than the computation saves."""
+
 
 @dataclass(frozen=True)
 class ConstnessResult:
@@ -57,6 +61,7 @@ class ConstnessAnalysis:
             if (
                 definition.const_evaluable
                 and not node.metadata.get("defer_constant_materialization")
+                and node.metadata.get(CONSTANT_FOLDING) != "never"
                 and definition.deterministic
                 and node.effect.is_pure
                 and node.inputs
@@ -423,6 +428,7 @@ def _plain(value: Any) -> Any:
 
 
 __all__ = [
+    "CONSTANT_FOLDING",
     "ConstantCSEPass",
     "ConstnessAnalysis",
     "ConstnessResult",

@@ -32,6 +32,9 @@ from flagmega.importer.models.qwen3_5.dense import supports_sm120_ordinary_decod
 from flagmega.importer.models.qwen3_5.dflash import DFlashImporter, import_dflash
 from flagmega.importer.models.qwen3_5.moe import Qwen35MoeImporter
 from flagmega.importer.models.qwen3_5.mtp import Qwen35MTPImporter, import_qwen35_mtp
+from flagmega.importer.ggml_decoder import GgmlDecoderConfig, GgmlDecoderImporter
+from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+from flagmega.importer.qwen4_exp import Qwen4ExpConfig, Qwen4ExpImporter
 from flagmega.importer.numerics import VLLM_AE10_INDUCTOR_LEVEL3, VLLM_INDUCTOR_LEVEL3
 
 __all__ = [
@@ -54,6 +57,11 @@ __all__ = [
     "import_dflash",
     "Qwen35MoeConfig",
     "Qwen35MoeImporter",
+    "GgmlDecoderConfig",
+    "GgmlDecoderImporter",
+    "InPlaceGGUFCheckpoint",
+    "Qwen4ExpConfig",
+    "Qwen4ExpImporter",
     "TensorInfo",
     "TensorByteRange",
     "checkpoint_from_path",

@@ -68,6 +68,7 @@ from .norm.normalization import (
     NormStatsCandidateProvider,
 )
 from .norm.vectorized_add_norm_stats import VectorizedAddNormStatsCandidateProvider
+from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .recurrent.delta_rule import DeltaRuleCandidateProvider
 from .recurrent.ple import PlePrefillCandidateProvider
 from .tensor.static_tensor import StaticTensorCandidateProvider
@@ -115,6 +116,7 @@ def default_triton_candidate_registry(
             SplitKDenseGluCandidateProvider(),
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
+            RoutedExpertsCandidateProvider(),
             RmsNormCandidateProvider(),
             norm_stats_provider or NormStatsCandidateProvider(),
             norm_apply_provider or NormApplyCandidateProvider(),
@@ -160,6 +162,7 @@ __all__ = [
     "EmbeddingCandidateProvider",
     "GdnCandidateProvider",
     "GreedySampleCandidateProvider",
+    "RoutedExpertsCandidateProvider",
     "MatmulGluCandidateProvider",
     "MhcCandidateProvider",
     "GatedNormApplyCandidateProvider",

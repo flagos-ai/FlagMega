@@ -37,32 +37,42 @@ class CppCodegenBackend:
         return describe_execution_package(module, pool_function_arguments=False).to_data()
 
     def render_artifact(self, request: CodegenRenderRequest):
+        build_library = bool(request.backend_options.get("cpp_build_library", True))
         codegen = render_cpp_package_artifact(
             request.module, request.destination, target=request.target_name,
             cpp_max_registers=request.backend_options.get("cpp_max_registers"),
             cpp_operator_profile=request.backend_options.get("cpp_operator_profile"),
             dumper=request.dumper, capability_snapshot=request.capability_snapshot,
+            build_library=build_library,
         )
+        if codegen.get("library") is None:
+            return codegen, ()
         return codegen, (ArtifactSectionSpec("codegen.library", _LIBRARY_KIND, codegen["library"]),)
 
     def required_sections(self, manifest):
-        return {"codegen.source": self.source_section_kind, "codegen.library": _LIBRARY_KIND}
+        sections = {"codegen.source": self.source_section_kind}
+        if manifest.get("codegen", {}).get("library") is not None:
+            sections["codegen.library"] = _LIBRARY_KIND
+        return sections
 
     def verify_manifest_codegen(self, artifact, manifest, sections_by_name):
         codegen = manifest["codegen"]
         verify_program_source_sections(codegen, sections_by_name, supported=False)
-        library = sections_by_name["codegen.library"]
-        if codegen.get("library") != library.path or codegen.get("library_sha256") != library.sha256:
-            raise ArtifactError("Artifact codegen descriptor does not match its built library section.")
-        if manifest["target"] == TARGET:
-            if library.path != RUNNER_NAME:
-                raise ArtifactError("ESP32-P4 artifact is missing its bFLT runner.")
-            with (artifact / RUNNER_NAME).open("rb") as handle:
-                if handle.read(4) != b"bFLT":
-                    raise ArtifactError("ESP32-P4 artifact runner must be in bFLT format.")
-            rdata = manifest.get("rdata")
-            if rdata is not None and rdata.get("digest_kind") != "sha256":
-                raise ArtifactError("ESP32-P4 requires a contiguous readonly data image.")
+        if codegen.get("library") is not None:
+            library = sections_by_name["codegen.library"]
+            if codegen.get("library") != library.path or codegen.get("library_sha256") != library.sha256:
+                raise ArtifactError("Artifact codegen descriptor does not match its built library section.")
+            if manifest["target"] == TARGET:
+                if library.path != RUNNER_NAME:
+                    raise ArtifactError("ESP32-P4 artifact is missing its bFLT runner.")
+                with (artifact / RUNNER_NAME).open("rb") as handle:
+                    if handle.read(4) != b"bFLT":
+                        raise ArtifactError("ESP32-P4 artifact runner must be in bFLT format.")
+                rdata = manifest.get("rdata")
+                if rdata is not None and rdata.get("digest_kind") != "sha256":
+                    raise ArtifactError("ESP32-P4 requires a contiguous readonly data image.")
+        elif "codegen.library" in sections_by_name:
+            raise ArtifactError("Unexpected codegen.library section when codegen.library is null.")
         if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in sections_by_name:
             raise ArtifactError("Readonly layout section requires the Triton codegen backend.")
 
