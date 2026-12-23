@@ -34,7 +34,7 @@ _KNOWN_HARDWARE: Mapping[str, tuple[str, str, str, tuple[str, ...]]] = {
         "amd",
         "amd-gfx1151",
         "gfx1151",
-        ("ryzen-ai-max-395", "ryzen-ai-max-plus-395", "radeon-8060s", "8060s", "strix-halo"),
+        ("ryzen-ai-max-395", "ryzen-ai-max-plus-395", "radeon-8060s", "8060s"),
     ),
     "ascend-910c-24aic": ("ascend", "ascend-910", "910", ("ascend-910c", "910c")),
     "ascend-910b-24aic": ("ascend", "ascend-910", "910", ("ascend-910b", "910b", "910b-24aic")),
@@ -81,7 +81,7 @@ _ROCM_NAME_MATCHERS: tuple[tuple[str, str], ...] = (
     (r"\bw7900\b", "amd-w7900"),
     (r"\b7900\s*xtx\b", "amd-rx7900xtx"),
     (r"\b8060s\b", "amd-ryzen-ai-max-395"),
-    (r"\bryzen\s+ai\s+max\b", "amd-ryzen-ai-max-395"),
+    (r"\bryzen\s+ai\s+max(?:\s*\+)?\s+395\b", "amd-ryzen-ai-max-395"),
 )
 
 
@@ -216,8 +216,6 @@ def _match_rocm_sku(arch: str, device_name: str) -> str:
     for pattern, sku in _ROCM_NAME_MATCHERS:
         if re.search(pattern, lowered):
             return sku
-    if arch == "gfx1151":
-        return "amd-ryzen-ai-max-395"
     return _slugify_unknown_card("amd", device_name, arch or "unknown")
 
 

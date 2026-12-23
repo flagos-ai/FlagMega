@@ -17,7 +17,7 @@ from flagmega.ir.types.distributed_inference import tensor_of
 
 def _row_task_mapping(node, context, dims, *, lanes=1, tile):
     """A dynamic (prefill) norm walks independent rows (stats) or scalars (apply) as linear tiles."""
-    if context.target.codegen_platform != "amd":
+    if getattr(context.target, "codegen_platform", None) != "amd":
         return {}
     mesh = effective_execution_mesh(context.module, node)
     if mesh is None or mesh.kind is not ExecutionMeshKind.DYNAMIC or any(not d.is_fixed for d in dims):

@@ -36,7 +36,13 @@ def _routed_rows_call(raw):
 
     names = ("streams", "rows", "shared", "shared_gate", "injection")
     buffers = {**{name: _buffer(raw, "inputs", name) for name in names}, "result": _buffer(raw, "outputs", "result")}
-    shapes = {name: dense_row_abi(item["abi"], "float32") for name, item in buffers.items()}
+    rows_dtype = buffers["rows"]["abi"]["scalar_dtype"]
+    if rows_dtype not in {"float32", "float16"}:
+        raise CodegenError("Injection of routed rows requires FP32 or FP16 route activations.")
+    shapes = {
+        name: dense_row_abi(item["abi"], rows_dtype if name == "rows" else "float32")
+        for name, item in buffers.items()
+    }
     tokens, packed = shapes["streams"]
     width, routes = packed // 4, shapes["rows"][0] // tokens
     if (width % 256 or not raw["parameters"].get("task_mapping")

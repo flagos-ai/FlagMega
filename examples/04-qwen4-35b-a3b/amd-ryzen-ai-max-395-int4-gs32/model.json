@@ -19,16 +19,16 @@
   },
   "backend": "cpp-hip",
   "performance": {
-    "metric": "Batch-1 decode throughput (no MTP)",
-    "value": "84.58",
+    "metric": "Batch-1 decode throughput (no MTP, 3-run median)",
+    "value": "84.10",
     "unit": "tokens/s",
-    "boundary": "Measured from compiled pure-FlagMega C++ HIP artifacts (`s1` + `s4096`, sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash)",
+    "boundary": "Measured via command #5 above on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash)",
     "flagtree_ref": null,
-    "workload": "Decode 128 tokens (32K context) + 32K prefill (8 x 4096)",
+    "workload": "Decode 128 tokens (16-tok prompt, 3 runs) + 16K/32K TTFT (3 runs each)",
     "baseline": {
-      "name": "AMD HIP EP v0.5.4 (Day-0 blog)",
+      "name": "AMD HIP EP v0.5.4 (Windows Day-0 blog reference)",
       "value": "63.8",
-      "speedup": "+32.6%"
+      "speedup": "N/A (different OS/runtime boundary)"
     }
   },
   "commands": {

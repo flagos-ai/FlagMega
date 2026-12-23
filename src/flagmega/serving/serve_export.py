@@ -208,8 +208,9 @@ def export_serve_artifact(
 ) -> ServeExportResult:
     """Export a full compiled FlagMega artifact (+ cubins or C++ .so) into a minimal serve-only artifact."""
     src = Path(source_dir).expanduser().resolve()
+    verify_source_payload = not trust_verified
     manifest, anchor_module, package = _read_artifact(
-        src, verify_rdata_payload=False, trust_verified=trust_verified,
+        src, verify_rdata_payload=verify_source_payload, trust_verified=trust_verified,
     )
     if manifest.get("status") != "executable":
         raise ArtifactError("Only executable FlagMega artifacts can be exported for serving.")
@@ -218,7 +219,7 @@ def export_serve_artifact(
     for raw_prefill in prefill_artifacts:
         p_src = Path(raw_prefill).expanduser().resolve()
         p_manifest, p_module, p_package = _read_artifact(
-            p_src, verify_rdata_payload=False, trust_verified=trust_verified,
+            p_src, verify_rdata_payload=verify_source_payload, trust_verified=trust_verified,
         )
         if p_manifest.get("status") != "executable" or isinstance(p_package, VerifiedMultiBucketPackage):
             raise ArtifactError(f"Prefill artifact {p_src} must be a single executable C++ artifact.")
@@ -235,6 +236,7 @@ def export_serve_artifact(
             existing_manifest=manifest,
             extra_cpp_programs=tuple(extra_cpp_programs),
             verify=verify,
+            trust_verified=True,
         )
 
     root_hash = artifact_semantic_hash_of(manifest)
@@ -265,7 +267,7 @@ def export_serve_artifact(
         artifact_semantic_hash=root_hash,
         extra_cpp_programs=tuple(extra_cpp_programs),
         verify=verify,
-        trust_verified=trust_verified,
+        trust_verified=True,
     )
 
 

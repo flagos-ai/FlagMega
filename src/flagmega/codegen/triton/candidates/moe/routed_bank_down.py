@@ -23,7 +23,7 @@ class RoutedBankDownCandidateProvider:
     def propose(self, node, context):
         mesh = effective_execution_mesh(context.module, node)
         is_dynamic = mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
-        if not is_dynamic and context.target.codegen_platform != "amd":
+        if not is_dynamic and getattr(context.target, "codegen_platform", None) != "amd":
             return None
         if node.attrs.get("activation_quantization") == "fp16_operands":
             from .routed_bank_gate_up import _q4_wmma_proposal

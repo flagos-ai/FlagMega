@@ -572,14 +572,43 @@ def _fuse_routed_tail(module):
             or _shape(gate) != (_shape(inject)[0], 1)
         ):
             continue
+        routed_source = rows
+        if (
+            module.metadata.get("floating_point_contract") != "strict"
+            and rows.attrs.get("activation_quantization") == "fp16_operands"
+            and rows.attrs.get("weight_encoding") == "Q4_0X8"
+            and _shape(inject)[0] >= 64
+            and uses[rows.id] == {stacked.id}
+            and rows.id not in returns
+            and rows.attrs.get("output_dtype", "float32") != "float16"
+        ):
+            routed_source = make_node(
+                "nn.routed_bank_down",
+                rows.id,
+                tuple(nodes[value] for value in rows.inputs),
+                {**rows.attrs, "output_dtype": "float16"},
+                rows.metadata,
+            )
+            fused[rows.id] = routed_source
         fused[inject.id] = make_node("nn.hc_inject_routed_rows", inject.id, (
-            nodes[inject.inputs[0]], rows, down, gate, nodes[inject.inputs[2]]), {}, inject.metadata)
+            nodes[inject.inputs[0]], routed_source, down, gate, nodes[inject.inputs[2]]), {}, inject.metadata)
         for node in (nodes[inject.inputs[1]], routed, shared, stacked, spread):
             fused[node.id] = None
     if not fused:
         return module
-    return verify_module(replace(module, nodes=tuple(
-        new for node in module.nodes if (new := fused.get(node.id, node)) is not None)))
+    metadata = dict(module.metadata)
+    if any(
+        node is not None and node.op == "nn.routed_bank_down" and node.attrs.get("output_dtype") == "float16"
+        for node in fused.values()
+    ):
+        contract = str(metadata.get("numerical_contract") or "default")
+        if "fp16-routed-moe" not in contract:
+            metadata["numerical_contract"] = f"{contract}+fp16-routed-moe"
+    return verify_module(replace(
+        module,
+        nodes=tuple(new for node in module.nodes if (new := fused.get(node.id, node)) is not None),
+        metadata=metadata,
+    ))
 
 
 def _fuse_collapse_rows(module):

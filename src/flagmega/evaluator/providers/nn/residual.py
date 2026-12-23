@@ -250,7 +250,7 @@ def evaluate_hc_inject_norm_rows(cls, node, arguments, context):
 
 def evaluate_hc_inject_routed_rows(cls, node, arguments, context):
     streams, rows, shared, gate, injection = arguments
-    routes = rows.reshape(streams.shape[0], -1, rows.shape[1])
+    routes = rows.float().reshape(streams.shape[0], -1, rows.shape[1])
     value = routes[:, 0]
     for route in range(1, routes.shape[1]):
         value = value + routes[:, route]

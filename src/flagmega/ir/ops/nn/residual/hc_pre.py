@@ -470,9 +470,10 @@ class HcInjectRoutedRows(_HcProjection):
         tokens, packed = (dim.fixed_value for dim in streams.shape)
         width = packed // _HC_COUNT
         if (streams.dtype != DType.FLOAT32 or packed % _HC_COUNT or rows.shape[0].fixed_value % tokens
-                or rows != tensor_type("float32", (rows.shape[0], width))
+                or rows.dtype not in (DType.FLOAT32, DType.FLOAT16)
+                or rows != tensor_type(rows.dtype, (rows.shape[0], width))
                 or shared != tensor_type("float32", (tokens, width))
                 or gate != tensor_type("float32", (tokens, 1))
                 or injection != tensor_type("float32", (tokens, _HC_COUNT))):
-            raise IRSchemaError("Injection of routed rows needs matching dense FP32 rows.")
+            raise IRSchemaError("Injection of routed rows needs matching dense rows (FP32/FP16 routes).")
         return _broadcast_result(inputs, streams)

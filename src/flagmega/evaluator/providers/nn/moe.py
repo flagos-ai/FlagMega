@@ -85,7 +85,8 @@ def evaluate_routed_bank_down(cls, node, arguments, context):
             result = weighted if result is None else result + weighted
         rows.append(result)
     if node.attrs.get("per_route"):
-        return torch.cat(routed)
+        out = torch.cat(routed)
+        return out.half() if node.attrs.get("output_dtype") == "float16" else out
     return rows[0] if tokens == 1 else torch.cat(rows)
 
 

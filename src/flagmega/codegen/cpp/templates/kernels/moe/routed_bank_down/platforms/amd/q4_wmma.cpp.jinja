@@ -17,7 +17,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         {% if call.cpp_fp16_mid | default(false) %}reinterpret_cast<const _Float16 *>({{ call.pointers[0] | cppexpr }}){% else %}{{ call.pointers[0] | cppexpr }}{% endif %}, {{ call.hidden_size }},
         {{ call.pointers[3] | cppexpr }},
         reinterpret_cast<const unsigned char *>({{ call.pointers[2] | cppexpr }}),
-        {{ call.expert_rows }}, {% if call.cpp_fp16_routes | default(false) %}reinterpret_cast<_Float16 *>({{ call.pointers[4] | cppexpr }}){% else %}{{ call.pointers[4] | cppexpr }}{% endif %}, ftt_tile, ftt_task % {{ split }} * 128,
+        {{ call.expert_rows }}, {{ call.pointers[4] | cppexpr }}, ftt_tile, ftt_task % {{ split }} * 128,
         ftt_shared, ftt_routes);
 }
 {% endif %}

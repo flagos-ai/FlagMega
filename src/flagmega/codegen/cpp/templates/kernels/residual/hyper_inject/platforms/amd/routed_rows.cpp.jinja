@@ -15,7 +15,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     const long long ftt_token = (long long)ftt::arch::block_id();
     ftt::hc_rows::inject_routes<{{ call.width }}, {{ call.routes }}>(
         ftt_streams + ftt_token * {{ 4 * call.width }},
-        {% if call.cpp_fp16_routes | default(false) %}reinterpret_cast<const _Float16 *>(ftt_routes){% else %}ftt_routes{% endif %} + ftt_token * {{ call.routes * call.width }},
+        ftt_routes + ftt_token * {{ call.routes * call.width }},
         ftt_expert + ftt_token * {{ call.width }}, ftt_expert_gate[ftt_token], ftt_gates + ftt_token * 4,
         ftt_updated + ftt_token * {{ 4 * call.width }});
 }

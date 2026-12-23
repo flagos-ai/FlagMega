@@ -13,7 +13,7 @@ class ReductionCandidateProvider:
         semantic = {}
         from flagmega.ir.schemas.execution_mesh import ExecutionMeshKind, effective_execution_mesh
         mesh = effective_execution_mesh(context.module, node)
-        if (context.target.codegen_platform == "amd"
+        if (getattr(context.target, "codegen_platform", None) == "amd"
                 and family == "reduce_sum" and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC):
             # A dynamic reduction walks its output rows as independent tiles; a warp reduces a row.
             from math import prod

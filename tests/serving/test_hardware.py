@@ -78,6 +78,24 @@ def test_detect_amd_rocm_iluvatar_ascend_and_cpu():
     assert parse_hardware_spec("8060s") == ("amd", "amd-gfx1151", "gfx1151", "amd-ryzen-ai-max-395")
     assert parse_hardware_spec("ryzen-ai-max-395") == ("amd", "amd-gfx1151", "gfx1151", "amd-ryzen-ai-max-395")
 
+    # Other gfx1151 SKUs (e.g. 32-CU Radeon 8050S) and ambiguous gfx1151 names must NOT map to 395.
+    torch_8050s = _fake_cuda_torch(
+        name="Radeon 8050S Graphics", major=11, minor=5, sm_count=16,
+        total_memory=64 * 1024**3, hip="7.2.0", gcn_arch="gfx1151",
+    )
+    amd_8050s = detect_hardware(torch_module=torch_8050s)
+    assert amd_8050s.target == "amd-gfx1151"
+    assert amd_8050s.hardware == "amd-radeon-8050s-graphics"
+    assert amd_8050s.hardware != "amd-ryzen-ai-max-395"
+
+    torch_generic_gfx1151 = _fake_cuda_torch(
+        name="AMD Radeon Graphics", major=11, minor=5, sm_count=16,
+        total_memory=64 * 1024**3, hip="7.2.0", gcn_arch="gfx1151",
+    )
+    amd_generic = detect_hardware(torch_module=torch_generic_gfx1151)
+    assert amd_generic.target == "amd-gfx1151"
+    assert amd_generic.hardware == "amd-radeon-graphics"
+
     torch_corex = _fake_cuda_torch(name="Iluvatar BI-V150", major=7, minor=1, sm_count=32, corex=True)
     corex = detect_hardware(torch_module=torch_corex)
     assert corex.vendor == "iluvatar"

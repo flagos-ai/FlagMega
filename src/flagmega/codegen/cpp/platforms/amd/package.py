@@ -890,9 +890,8 @@ def _collect_prefill_fp16_pairs(
     contexts: list[dict[str, object]],
     rw_cache: dict[int, tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]],
     func_seqs: list[list[int]],
-) -> tuple[list[tuple[int, int]], list[tuple[int, int, int, int]], set[int]]:
+) -> tuple[list[tuple[int, int]], set[int]]:
     gate_down_pairs: list[tuple[int, int]] = []
-    down_inject_pairs: list[tuple[int, int, int, int]] = []
     bad_eids: set[int] = set()
     for seq in func_seqs:
         for idx, eid in enumerate(seq):
@@ -912,40 +911,16 @@ def _collect_prefill_fp16_pairs(
                             bad_eids.update((eid, ceid))
                     else:
                         bad_eids.add(eid)
-            dcall = _single_call(contexts, eid, "routed_bank_down", "q4_wmma")
-            if dcall is None:
-                continue
-            per = int(dcall.get("routes_per_token") or 1)
-            routes = int(dcall.get("routes") or 0)
-            rows = int(dcall.get("expert_rows") or 0)
-            tokens = routes // per if per > 0 else 0
-            _, writes = rw_cache[eid]
-            if per > 1 and tokens >= 64 and len(writes) == 1:
-                cpos = _sole_workspace_consumer(
-                    contexts, rw_cache, seq, idx, writes[0], "hyper_inject", "routed_rows",
-                )
-                if cpos is not None:
-                    ceid = seq[cpos]
-                    icall = _single_call(contexts, ceid, "hyper_inject", "routed_rows")
-                    creads, _ = rw_cache[ceid]
-                    if (icall is not None and int(icall.get("routes") or 0) == per
-                            and int(icall.get("width") or 0) == rows
-                            and any(r == writes[0] for r in creads)):
-                        down_inject_pairs.append((eid, ceid, writes[0][1], tokens * rows * 4))
-                    else:
-                        bad_eids.update((eid, ceid))
-                else:
-                    bad_eids.add(eid)
-    return gate_down_pairs, down_inject_pairs, bad_eids
+    return gate_down_pairs, bad_eids
 
 
 def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
-    """Apply cross-entry AMD prefill workspace contracts and return their attested plan summary.
+    """Apply lossless cross-entry AMD prefill workspace contracts and return their attested plan summary.
 
-    1) routed_bank_gate_up/q4_wmma -> routed_bank_down/q4_wmma: store the private intermediate in FP16
-       (identical to routed_bank_down's FP16 operand rounding, halving DRAM traffic).
-    2) routed_bank_down/q4_wmma -> hyper_inject/routed_rows: store per-route weighted outputs in FP16
-       when hyper_inject/routed_rows is the sole workspace consumer (deterministic, halves 21.5 GB DRAM traffic).
+    routed_bank_gate_up/q4_wmma -> routed_bank_down/q4_wmma: store the private intermediate in FP16
+    (value-preserving because routed_bank_down already declares activation_quantization='fp16_operands',
+    halving workspace DRAM traffic). Per-route FP16 output rounding is declared directly in the typed IR
+    (nn.routed_bank_down output_dtype='float16' -> nn.hc_inject_routed_rows) and numerical_contract.
     """
     contexts: list[dict[str, object]] = package.get("native_program_contexts") or []
     manifest = package.get("cpp_programs") or {}
@@ -966,7 +941,7 @@ def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
         func_seqs = [[int(inv["entry_id"]) for inv in invocations]]
 
     rw_cache = {int(c["entry_id"]): _entry_rw_extents(c) for c in contexts}
-    gate_down_pairs, down_inject_pairs, bad_eids = _collect_prefill_fp16_pairs(contexts, rw_cache, func_seqs)
+    gate_down_pairs, bad_eids = _collect_prefill_fp16_pairs(contexts, rw_cache, func_seqs)
 
     applied_mid: list[list[int]] = []
     for geid, deid in gate_down_pairs:
@@ -976,15 +951,6 @@ def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
         contexts[deid]["render_calls"][0]["cpp_fp16_mid"] = True
         applied_mid.append([geid, deid])
 
-    applied_routes: list[list[int]] = []
-    for deid, ieid, _offset, _nbytes in down_inject_pairs:
-        if deid in bad_eids or ieid in bad_eids:
-            continue
-        contexts[deid]["render_calls"][0]["cpp_fp16_routes"] = True
-        contexts[ieid]["render_calls"][0]["cpp_fp16_routes"] = True
-        applied_routes.append([deid, ieid])
-
     return {
         "fp16_mid_pairs": sorted(applied_mid),
-        "fp16_routes_pairs": sorted(applied_routes),
     }

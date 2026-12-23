@@ -24,8 +24,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
-from flagmega.artifacts.rdata import read_rdata_index
-from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, component_layouts
+from flagmega.artifacts.rdata import read_rdata_index, verify_rdata
+from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, SOURCE_LAYOUT_SCHEMA, component_layouts
 from flagmega.errors import ArtifactError
 from flagmega.ir import (
     AnyType,
@@ -325,6 +325,8 @@ def materialize_dense_rdata(
     segment_nbytes = int(index.get("segment_nbytes", index["nbytes"]))
 
     if digest_kind != SOURCE_LAYOUT_DIGEST:
+        if not trust_verified:
+            verify_rdata(src_assets, verify_image_bytes=True)
         src_image = resolve_artifact_path(src_assets, str(index["image"]))
         start = chip * segment_nbytes
         if start == 0 and int(index.get("chip_count", 1)) == 1 and src_image.stat().st_size == segment_nbytes:
@@ -764,6 +766,7 @@ def write_serve_artifact(
                 files=files,
                 artifact_semantic_hash=artifact_semantic_hash,
                 verify=verify,
+                trust_verified=trust_verified,
             )
             _replace_directory_atomically(stage_dir, dst_root)
             return ServeExportResult(
@@ -881,6 +884,123 @@ def write_serve_artifact(
         raise
 
 
+_SHARED_CPP_BUNDLE_METADATA_KEYS = (
+    "architecture",
+    "model_type",
+    "vocab_size",
+    "hidden_size",
+    "context_length",
+    "num_layers",
+    "num_hidden_layers",
+    "num_experts",
+    "num_experts_per_tok",
+    "ple_layer_ids",
+    "kv_cache_config",
+    "host_token_embedding",
+    "host_table_storage",
+    "host_staging_tables",
+)
+
+
+def _verify_source_rdata_for_split(
+    prog_id: str,
+    prog_src: Path,
+    *,
+    trust_verified: bool,
+) -> Mapping[str, Any]:
+    assets_dir = prog_src / "assets"
+    index = read_rdata_index(assets_dir)
+    digest_kind = str(index.get("digest_kind") or "sha256")
+    if digest_kind == SOURCE_LAYOUT_DIGEST or index.get("schema") == SOURCE_LAYOUT_SCHEMA:
+        raise ArtifactError(
+            f"Program {prog_id!r} uses source-composed rdata layout ({SOURCE_LAYOUT_DIGEST}), "
+            "which is not supported for split C++ serve bundles; materialize dense rdata first."
+        )
+    if not trust_verified:
+        verify_rdata(assets_dir, verify_image_bytes=True)
+    return index
+
+
+def _extract_program_state_signature(module: Any, tokens: int, prog_id: str) -> dict[str, Any]:
+    entry = module.function_map.get(module.entry)
+    if entry is None or not entry.parameters or not entry.outputs:
+        raise ArtifactError(f"Program {prog_id!r} entry signature is missing parameters or outputs.")
+    first_type = module.node_map[entry.parameters[0]].type
+    first_shape = getattr(first_type, "shape", ())
+    first_fixed = getattr(first_shape[0], "fixed_value", None) if first_shape else None
+    if len(first_shape) != 1 or first_fixed != tokens:
+        raise ArtifactError(
+            f"Program {prog_id!r} input_ids shape does not match declared token count T={tokens}."
+        )
+    ref_params: list[RefType] = []
+    ple_rows: list[tuple[Any, tuple[Any, ...]]] = []
+    ple_history: list[tuple[Any, tuple[Any, ...]]] = []
+    for pid in entry.parameters[1:]:
+        ptype = module.node_map[pid].type
+        if isinstance(ptype, RefType):
+            ref_params.append(ptype)
+        elif isinstance(ptype, TensorType) and str(pid).startswith("ple_rows_"):
+            if not ptype.shape or getattr(ptype.shape[0], "fixed_value", None) != tokens:
+                raise ArtifactError(
+                    f"Program {prog_id!r} host-staged input {pid!r} leading extent must equal T={tokens}."
+                )
+            ple_rows.append((ptype.dtype, ptype.shape[1:]))
+        elif isinstance(ptype, TensorType) and str(pid).startswith("ple_history_"):
+            ple_history.append((ptype.dtype, ptype.shape))
+    out_type = module.node_map[entry.outputs[0]].type
+    out_sig = (getattr(out_type, "dtype", None), getattr(out_type, "shape", ()))
+    return {
+        "input_dtype": getattr(first_type, "dtype", None),
+        "ref_params": tuple(ref_params),
+        "ple_rows": tuple(ple_rows),
+        "ple_history": tuple(ple_history),
+        "output": out_sig,
+    }
+
+
+def _validate_cpp_bundle_compatibility(
+    decode_module: Any,
+    prog_module: Any,
+    prog_id: str,
+    prog_tokens: int,
+    *,
+    decode_manifest: Mapping[str, Any] | None = None,
+    prog_manifest: Mapping[str, Any] | None = None,
+) -> None:
+    decode_meta = getattr(decode_module, "metadata", {}) or {}
+    prog_meta = getattr(prog_module, "metadata", {}) or {}
+    for key in _SHARED_CPP_BUNDLE_METADATA_KEYS:
+        if (key in decode_meta or key in prog_meta) and decode_meta.get(key) != prog_meta.get(key):
+            raise ArtifactError(
+                f"Program {prog_id!r} metadata {key!r} ({prog_meta.get(key)!r}) "
+                f"disagrees with decode program ({decode_meta.get(key)!r})."
+            )
+    if "tokens_per_call" in prog_meta and int(prog_meta["tokens_per_call"]) != prog_tokens:
+        raise ArtifactError(
+            f"Program {prog_id!r} metadata tokens_per_call={prog_meta['tokens_per_call']!r} "
+            f"disagrees with T={prog_tokens}."
+        )
+    ctx_len = prog_meta.get("context_length")
+    if isinstance(ctx_len, int) and prog_tokens > ctx_len:
+        raise ArtifactError(
+            f"Program {prog_id!r} token count T={prog_tokens} exceeds context_length={ctx_len}."
+        )
+    if (
+        decode_manifest is not None
+        and prog_manifest is not None
+        and decode_manifest.get("host_staging") != prog_manifest.get("host_staging")
+    ):
+        raise ArtifactError(f"Program {prog_id!r} host_staging manifest differs from decode program.")
+
+    decode_sig = _extract_program_state_signature(decode_module, 1, "decode")
+    prog_sig = _extract_program_state_signature(prog_module, prog_tokens, prog_id)
+    for field in ("input_dtype", "ref_params", "ple_rows", "ple_history", "output"):
+        if decode_sig[field] != prog_sig[field]:
+            raise ArtifactError(
+                f"Program {prog_id!r} state/IO ABI {field!r} is incompatible with decode program."
+            )
+
+
 def _write_cpp_bundle_serve_artifact(
     decode_src_root: Path,
     dst_root: Path,
@@ -892,6 +1012,7 @@ def _write_cpp_bundle_serve_artifact(
     files: dict[str, dict[str, Any]],
     artifact_semantic_hash: str,
     verify: bool,
+    trust_verified: bool = False,
 ) -> ServeExportResult:
     target = str(source_manifest.get("target") or "")
     decode_tokens = _program_token_count(decode_module)
@@ -913,7 +1034,16 @@ def _write_cpp_bundle_serve_artifact(
         if tokens in seen_tokens:
             raise ArtifactError(f"Duplicate token count T={tokens} in C++ serve bundle.")
         seen_tokens.add(tokens)
-        indices.append(read_rdata_index(prog_src / "assets"))
+        if prog_src != decode_src_root:
+            _validate_cpp_bundle_compatibility(
+                decode_module,
+                prog_module,
+                prog_id,
+                tokens,
+                decode_manifest=source_manifest,
+                prog_manifest=prog_manifest,
+            )
+        indices.append(_verify_source_rdata_for_split(prog_id, prog_src, trust_verified=trust_verified))
 
     leading_nbytes = _common_leading_rdata_bytes(indices, granularity=2 << 20)
     if leading_nbytes <= 0:
@@ -1045,6 +1175,7 @@ def extend_cpp_serve_bundle(
     existing_manifest: Mapping[str, Any],
     extra_cpp_programs: Sequence[tuple[str, Path, Mapping[str, Any], Any, Mapping[str, Any]]],
     verify: bool = True,
+    trust_verified: bool = False,
 ) -> ServeExportResult:
     """Append additional fixed-T C++ prefill programs to an existing C++ serve bundle."""
     src_root = Path(source_bundle_dir).expanduser().resolve()
@@ -1076,6 +1207,11 @@ def extend_cpp_serve_bundle(
         out_programs: list[dict[str, Any]] = [dict(p) for p in existing_manifest["programs"]]
         seen_tokens = {int(p["tokens"]) for p in out_programs}
         total_rdata_bytes = int((existing_manifest.get("shared_readonly") or {}).get("nbytes", leading_nbytes))
+        decode_id = str(existing_manifest.get("decode_program_id") or "")
+        decode_data = next((p for p in out_programs if str(p.get("id") or "") == decode_id), None)
+        if decode_data is None:
+            raise ArtifactError("Source C++ serve bundle has no valid decode program.")
+        decode_proxy = ServeIRModuleProxy(decode_data["serve_ir"], decode_data["serve_plan"])
 
         for prog_id, prog_src, prog_manifest, prog_module, prog_facts in extra_cpp_programs:
             if str(prog_manifest.get("codegen_backend") or "") != "cpp":
@@ -1086,8 +1222,16 @@ def extend_cpp_serve_bundle(
             if tokens in seen_tokens:
                 raise ArtifactError(f"Duplicate token count T={tokens} in C++ serve bundle.")
             seen_tokens.add(tokens)
+            _validate_cpp_bundle_compatibility(
+                decode_proxy,
+                prog_module,
+                prog_id,
+                tokens,
+                decode_manifest=existing_manifest,
+                prog_manifest=prog_manifest,
+            )
 
-            index = read_rdata_index(prog_src / "assets")
+            index = _verify_source_rdata_for_split(prog_id, prog_src, trust_verified=trust_verified)
             prog_image = resolve_artifact_path(prog_src / "assets", str(index["image"]))
             seg_nbytes = int(index.get("segment_nbytes", index["nbytes"]))
             if seg_nbytes < leading_nbytes:
@@ -1242,6 +1386,61 @@ def _build_serve_buckets(
     return anchor_module, VerifiedMultiBucketPackage(abi=manifest["multi_bucket_abi"], buckets=tuple(verified_buckets))
 
 
+def _verify_cpp_program_entry(
+    p_data: Mapping[str, Any],
+    files: Mapping[str, Any],
+    *,
+    target: str,
+    leading_rel: str,
+    leading_nbytes: int,
+    leading_sha: str,
+    seen_tokens: set[int],
+) -> tuple[VerifiedCppProgram, int]:
+    pid = str(p_data.get("id") or "")
+    if not pid:
+        raise ArtifactError("C++ serve bundle program entry is missing its id.")
+    if str(p_data.get("target") or "") != target or str(p_data.get("codegen_backend") or "") != "cpp":
+        raise ArtifactError(f"C++ serve bundle program {pid!r} target/backend disagrees with bundle manifest.")
+    if p_data.get("status") != "executable":
+        raise ArtifactError(f"C++ serve bundle program {pid!r} must have status='executable'.")
+    tokens = int(p_data.get("tokens", 0))
+    if tokens <= 0 or tokens in seen_tokens:
+        raise ArtifactError(f"C++ serve bundle program {pid!r} has invalid or duplicate token count {tokens}.")
+    seen_tokens.add(tokens)
+
+    codegen = p_data.get("codegen")
+    if not isinstance(codegen, Mapping):
+        raise ArtifactError(f"C++ serve bundle program {pid!r} is missing its codegen descriptor.")
+    lib_rel = str(codegen.get("library") or "")
+    if lib_rel not in files or str(codegen.get("library_sha256") or "") != str(files[lib_rel]["sha256"]):
+        raise ArtifactError(f"C++ serve bundle is missing or mismatched library {lib_rel!r} for program {pid!r}.")
+
+    rdata = p_data.get("rdata")
+    if not isinstance(rdata, Mapping):
+        raise ArtifactError(f"C++ serve bundle program {pid!r} is missing its rdata descriptor.")
+    tail_rel = str(rdata.get("tail_image") or "")
+    if tail_rel not in files:
+        raise ArtifactError(f"C++ serve bundle is missing rdata tail {tail_rel!r} for program {pid!r}.")
+    tail_nbytes = int(rdata.get("tail_nbytes", -1))
+    seg_nbytes = int(rdata.get("segment_nbytes", -1))
+    total_nbytes = int(rdata.get("nbytes", -1))
+    if (
+        str(rdata.get("leading_image") or "") != leading_rel
+        or int(rdata.get("leading_nbytes", -1)) != leading_nbytes
+        or str(rdata.get("leading_sha256") or "") != leading_sha
+        or tail_nbytes < 0
+        or tail_nbytes != int(files[tail_rel]["nbytes"])
+        or str(rdata.get("tail_sha256") or "") != str(files[tail_rel]["sha256"])
+        or seg_nbytes != leading_nbytes + tail_nbytes
+        or total_nbytes != seg_nbytes
+    ):
+        raise ArtifactError(f"C++ serve bundle program {pid!r} readonly split layout is inconsistent.")
+
+    ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
+    prog_manifest = {**dict(p_data), "schema": SERVE_ARTIFACT_SCHEMA, "files": dict(files)}
+    return VerifiedCppProgram(id=pid, tokens=tokens, manifest=prog_manifest, module=ir_proxy), tail_nbytes
+
+
 def _verify_cpp_serve_artifact(
     manifest: Mapping[str, Any],
     files: Mapping[str, Any],
@@ -1252,36 +1451,52 @@ def _verify_cpp_serve_artifact(
             raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
         return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
     leading_desc = manifest.get("shared_leading_rdata")
-    if not isinstance(leading_desc, Mapping) or str(leading_desc.get("path") or "") not in files:
+    leading_rel = str(leading_desc.get("path") or "") if isinstance(leading_desc, Mapping) else ""
+    if not leading_rel or leading_rel not in files:
         raise ArtifactError("C++ multi-program serve artifact is missing shared_leading_rdata.")
-    verified_programs: list[VerifiedCppProgram] = []
-    decode_module = None
+    leading_nbytes = int(leading_desc.get("nbytes", -1))
+    leading_sha = str(leading_desc.get("sha256") or "")
+    if (
+        leading_nbytes <= 0
+        or leading_nbytes != int(files[leading_rel]["nbytes"])
+        or leading_sha != str(files[leading_rel]["sha256"])
+    ):
+        raise ArtifactError("C++ serve bundle shared_leading_rdata disagrees with files table.")
+
+    target = str(manifest.get("target") or "")
     decode_id = str(manifest.get("decode_program_id") or "")
+    verified_programs: list[VerifiedCppProgram] = []
+    decode_program: VerifiedCppProgram | None = None
+    seen_tokens: set[int] = set()
+    total_rdata_bytes = leading_nbytes
     for p_data in manifest["programs"]:
-        pid = str(p_data["id"])
-        lib_rel = str((p_data.get("codegen") or {}).get("library") or "")
-        tail_rel = str((p_data.get("rdata") or {}).get("tail_image") or "")
-        if lib_rel not in files:
-            raise ArtifactError(f"C++ serve bundle is missing library {lib_rel!r} for program {pid!r}.")
-        if tail_rel not in files:
-            raise ArtifactError(f"C++ serve bundle is missing rdata tail {tail_rel!r} for program {pid!r}.")
-        ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
-        prog_manifest = {
-            **dict(p_data),
-            "schema": SERVE_ARTIFACT_SCHEMA,
-            "files": dict(files),
-        }
-        verified_programs.append(VerifiedCppProgram(
-            id=pid,
-            tokens=int(p_data["tokens"]),
-            manifest=prog_manifest,
-            module=ir_proxy,
-        ))
-        if pid == decode_id:
-            decode_module = ir_proxy
-    if decode_module is None or not verified_programs:
-        raise ArtifactError("C++ serve bundle has no valid decode program.")
-    return dict(manifest), decode_module, VerifiedCppProgramBundle(
+        prog, tail_nbytes = _verify_cpp_program_entry(
+            p_data,
+            files,
+            target=target,
+            leading_rel=leading_rel,
+            leading_nbytes=leading_nbytes,
+            leading_sha=leading_sha,
+            seen_tokens=seen_tokens,
+        )
+        total_rdata_bytes += tail_nbytes
+        verified_programs.append(prog)
+        if prog.id == decode_id:
+            decode_program = prog
+    if decode_program is None or decode_program.tokens != 1 or not verified_programs:
+        raise ArtifactError("C++ serve bundle has no valid T=1 decode program.")
+    shared_ro = manifest.get("shared_readonly")
+    if isinstance(shared_ro, Mapping) and (
+        str(shared_ro.get("leading_image") or "") != leading_rel
+        or int(shared_ro.get("leading_nbytes", -1)) != leading_nbytes
+        or str(shared_ro.get("sha256") or "") != leading_sha
+        or int(shared_ro.get("nbytes", -1)) != total_rdata_bytes
+    ):
+        raise ArtifactError("C++ serve bundle shared_readonly summary disagrees with program split sizes.")
+    for prog in verified_programs:
+        if prog.id != decode_program.id:
+            _validate_cpp_bundle_compatibility(decode_program.module, prog.module, prog.id, prog.tokens)
+    return dict(manifest), decode_program.module, VerifiedCppProgramBundle(
         decode_id=decode_id, programs=tuple(verified_programs),
     )
 

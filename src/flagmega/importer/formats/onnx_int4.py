@@ -2,10 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read AMD's INT4-gs32 ONNX release of Qwen4-35B-A3B without converting it on disk.
 
-The release stores every projection as 4-bit codes with one FP16 scale per 32
-columns, which is the arithmetic of GGUF Q4_0. The checkpoint therefore presents
-itself with the GGUF tensor names and packs Q4_0 blocks when a tensor is read.
-The n-gram table keeps its FP8 storage and is only ever read row by row.
+Supported export profile:
+- Directory containing ``text.onnx``, ``embedding.onnx``, ``engram.onnx``, and ``genai_config.json``
+  matching the AMD ONNX GenAI Qwen4-35B-A3B INT4-gs32 layout
+  (``amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32``).
+- Quantized projections stored as uint8 4-bit codes with one FP16 scale per 32 columns
+  (repacked lazily to GGUF ``Q4_0`` blocks on read).
+- FP8 E4M3 n-gram embedding table with a single scalar FP32 scale in ``engram.onnx``.
+- Fixed Qwen4 hybrid decoder profile parameters folded into the ONNX graph
+  (16 GDN key heads, state size 128, top-8 routed experts, 64 rotary dims, 4 QSA indexer heads,
+  2048 indexer top-k budget, and 4 hyper-connection streams).
 """
 
 from __future__ import annotations
@@ -162,11 +168,38 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
         if missing:
             raise ImporterError(f"INT4 ONNX checkpoint {root} lacks {', '.join(missing)}.")
         self.path = root / "text.onnx"
-        self._model = json.loads((root / "genai_config.json").read_text(encoding="utf-8"))["model"]
+        try:
+            raw_config = json.loads((root / "genai_config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ImporterError(f"INT4 ONNX checkpoint {root} has unreadable genai_config.json: {error}") from error
+        if not isinstance(raw_config, dict) or not isinstance(raw_config.get("model"), dict):
+            raise ImporterError(f"INT4 ONNX checkpoint {root} genai_config.json lacks a valid 'model' profile.")
+        self._model = raw_config["model"]
+        decoder = self._model.get("decoder")
+        required_decoder = (
+            "num_hidden_layers", "hidden_size", "num_attention_heads",
+            "num_key_value_heads", "head_size", "indexer_compress_ratio",
+        )
+        if not isinstance(decoder, dict) or any(not isinstance(decoder.get(k), int) for k in required_decoder):
+            raise ImporterError(
+                f"INT4 ONNX checkpoint {root} genai_config.json does not match the AMD Qwen4 decoder profile."
+            )
         self._text = read_initializers(self.path)
-        self._embedding = read_initializers(root / "embedding.onnx")["model.embed_tokens.weight"]
+        embedding_inits = read_initializers(root / "embedding.onnx")
+        if "model.embed_tokens.weight" not in embedding_inits:
+            raise ImporterError(f"INT4 ONNX checkpoint {root} embedding.onnx lacks 'model.embed_tokens.weight'.")
+        self._embedding = embedding_inits["model.embed_tokens.weight"]
         self._engram = {name.removeprefix("model.ple."): value
                         for name, value in read_initializers(root / "engram.onnx").items()}
+        required_engram = (
+            "layer_multipliers", "head_offsets", "head_vocab_sizes",
+            "eos_token_id", "ngram_embedding.weight", "ngram_embedding.weight_scale",
+        )
+        missing_engram = [name for name in required_engram if name not in self._engram]
+        if missing_engram:
+            raise ImporterError(
+                f"INT4 ONNX checkpoint {root} engram.onnx lacks {', '.join(missing_engram)}."
+            )
         self._source_digests = {}
         self._raw: dict[str, Any] = {}
         self._fields = self._metadata_fields()

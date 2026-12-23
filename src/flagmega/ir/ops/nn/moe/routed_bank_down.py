@@ -57,9 +57,10 @@ class RoutedBankDown(OpDefinition):
             mode = "fp16_operands"
         if not attrs["per_route"]:
             attrs = {key: value for key, value in attrs.items() if key != "per_route"}
-        if mode is None or mode != attrs["activation_quantization"] or attrs["output_dtype"] != "float32":
+        allowed_output = ("float32", "float16") if attrs.get("per_route") and mode == "fp16_operands" else ("float32",)
+        if mode is None or mode != attrs["activation_quantization"] or attrs["output_dtype"] not in allowed_output:
             raise IRSchemaError(
-                "Routed down requires a supported native encoding, its activation mode and FP32 output."
+                "Routed down requires a supported native encoding, its activation mode and valid output dtype."
             )
         if int(attrs["group_rows"]) and mode != "fp16_operands":
             raise IRSchemaError("Grouped routes need FP16 operands.")
@@ -101,7 +102,10 @@ class RoutedBankDown(OpDefinition):
             raise IRSchemaError(
                 "Routed down requires FP32 activations and scores, integer route IDs, and a matching byte bank."
             )
-        result = tensor_type("float32", (routes if attrs.get("per_route") else int(attrs.get("tokens", 1)), rows))
+        result = tensor_type(
+            attrs["output_dtype"],
+            (routes if attrs.get("per_route") else int(attrs.get("tokens", 1)), rows),
+        )
         placement = placement_of(*types)
         if placement is None:
             return result
