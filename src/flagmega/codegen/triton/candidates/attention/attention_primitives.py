@@ -49,30 +49,11 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
         "nn.rms_norm_rope",
         "ftt.vectorized_rope"})
 
-    def propose(
+    def _propose_dynamic_attention(
         self,
         node: Node,
-        context: TritonCandidateContext | None,
+        context: TritonCandidateContext,
     ) -> TritonCandidateProposal | None:
-        if node.op not in self.op_names:
-            return None
-        if context is not None and (prefill := _propose_sm120_prefill(node, context)) is not None:
-            return prefill
-        if context is not None and node.op == "nn.rotary_embedding":
-            source = context.module.node_map[node.inputs[1]].type
-            if not isinstance(source, RefType):
-                return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
-        if context is not None and node.op in {"nn.paged_attention", "nn.update_paged_attention_kv_cache",
-                       "nn.update_paged_attention_kv_cache_pair"}:
-            state = context.module.node_map[node.inputs[1]].type
-            if is_ragged_paged_type(state):
-                if node.op == "nn.paged_attention":
-                    query = tensor_of(context.module.node_map[node.inputs[0]].type)
-                    heads = query.shape[node.attrs["layout"].index("head")].fixed_value
-                    return propose_ragged(node, context, "ragged_paged_attention", query.shape[0] * heads)
-                return propose_ragged(node, context, "ragged_kv_update", dict(state.fields)["slot_mapping"].shape[0])
-        if node.op == "nn.paged_attention":
-            return None
         if node.op in {"nn.ple_short_conv", "nn.ple_grouped_gate", "nn.ple_gated_norm"}:
             mesh = effective_execution_mesh(context.module, node)
             if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
@@ -120,6 +101,34 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                         if impl.variant == "prefill_rows")
                     if candidates:
                         return TritonCandidateProposal(candidates, candidates[0].id)
+        return None
+
+    def propose(
+        self,
+        node: Node,
+        context: TritonCandidateContext | None,
+    ) -> TritonCandidateProposal | None:
+        if node.op not in self.op_names:
+            return None
+        if context is not None and (prefill := _propose_sm120_prefill(node, context)) is not None:
+            return prefill
+        if context is not None and node.op == "nn.rotary_embedding":
+            source = context.module.node_map[node.inputs[1]].type
+            if not isinstance(source, RefType):
+                return propose_ragged(node, context, "rotary_positions", tensor_of(source).shape[0])
+        if context is not None and node.op in {"nn.paged_attention", "nn.update_paged_attention_kv_cache",
+                       "nn.update_paged_attention_kv_cache_pair"}:
+            state = context.module.node_map[node.inputs[1]].type
+            if is_ragged_paged_type(state):
+                if node.op == "nn.paged_attention":
+                    query = tensor_of(context.module.node_map[node.inputs[0]].type)
+                    heads = query.shape[node.attrs["layout"].index("head")].fixed_value
+                    return propose_ragged(node, context, "ragged_paged_attention", query.shape[0] * heads)
+                return propose_ragged(node, context, "ragged_kv_update", dict(state.fields)["slot_mapping"].shape[0])
+        if node.op == "nn.paged_attention":
+            return None
+        if context is not None and (dynamic := self._propose_dynamic_attention(node, context)) is not None:
+            return dynamic
         whole_head = node_execution_mesh(node) == ExecutionMesh.fixed((1,), axes=("b",))
         if whole_head and node.op in {"nn.dsa_paged_attention", "nn.dsa_paged_attention_gated", "nn.rms_norm_rope"}:
             family = "rms_norm_rope" if node.op == "nn.rms_norm_rope" else "dsa_paged_attention"

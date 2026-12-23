@@ -566,7 +566,11 @@ def _fuse_routed_tail(module):
         if not private(stacked, "tensors.reshape") or not private(spread, "tensors.broadcast_to"):
             continue
         rows, gate = nodes[stacked.inputs[0]], nodes[spread.inputs[0]]
-        if rows.op != "nn.routed_bank_down" or not rows.attrs.get("per_route") or _shape(gate) != (_shape(inject)[0], 1):
+        if (
+            rows.op != "nn.routed_bank_down"
+            or not rows.attrs.get("per_route")
+            or _shape(gate) != (_shape(inject)[0], 1)
+        ):
             continue
         fused[inject.id] = make_node("nn.hc_inject_routed_rows", inject.id, (
             nodes[inject.inputs[0]], rows, down, gate, nodes[inject.inputs[2]]), {}, inject.metadata)
@@ -618,7 +622,11 @@ def _fuse_collapse_rows(module):
         }, norm.metadata)
         half, inverse = (make_node("builtin.get_item", _claim_id(f"{norm.id}.{label}", occupied), (joined,),
                                    {"index": index + inject}, {}) for index, label in enumerate(("half", "inverse")))
-        updated = make_node("builtin.get_item", streams.id, (joined,), {"index": 0}, streams.metadata) if inject else streams
+        updated = (
+            make_node("builtin.get_item", streams.id, (joined,), {"index": 0}, streams.metadata)
+            if inject
+            else streams
+        )
         fused[norm.id] = (*(() if inject else (none,)), joined, *((updated,) if inject else ()), half, inverse)
         if inject:
             fused[streams.id] = ()

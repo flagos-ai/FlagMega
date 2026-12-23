@@ -288,8 +288,12 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
                 # One head of queries, then the output gate of the same head.
                 other = self._codes(mix)
                 heads = self._model["decoder"]["num_attention_heads"]
-                join = lambda a, b: np.stack(
-                    [value.reshape(heads, -1, *value.shape[1:]) for value in (a, b)], 1).reshape(-1, *a.shape[1:])
+
+                def join(a, b):
+                    return np.stack(
+                        [value.reshape(heads, -1, *value.shape[1:]) for value in (a, b)], 1,
+                    ).reshape(-1, *a.shape[1:])
+
                 q, s = (join(q, other[0].array().reshape(*other[1].shape, 16)), join(s, other[1].array()))
             return pack_q4_0(q, s)
 
@@ -301,11 +305,15 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
         if codes:
             q, s = self._codes(source)
             natural = (*s.shape[:-1], s.shape[-1] * 32)
-            read = lambda: _decode(q.array().reshape(*s.shape, 16), s.array())
+
+            def read():
+                return _decode(q.array().reshape(*s.shape, 16), s.array())
         else:
             value = source if isinstance(source, Initializer) else self._tensor(source)
             natural = value.shape
-            read = lambda: np.asarray(value.array(), np.float32)
+
+            def read():
+                return np.asarray(value.array(), np.float32)
         shape = natural if shape is None else shape
         self._add(name, "F32", shape, shape, read if transform is None else lambda: transform(read()))
 
@@ -318,7 +326,9 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
         # The release groups value heads by key head; GGUF tiles them.
         order = np.concatenate([np.arange(0, heads, 2), np.arange(1, heads, 2)])
         inner = heads * size
-        value_rows = lambda start: np.concatenate([start + size * head + np.arange(size) for head in order])
+
+        def value_rows(start):
+            return np.concatenate([start + size * head + np.arange(size) for head in order])
         final = f"model.layers.{fields['block_count']}.final_hyper_connection"
         self._q4("output.weight", "lm_head.MatMul")
         self._f32("token_embd.weight", self._embedding)
@@ -358,8 +368,12 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
                           tuple(reversed(self._tensor(a + "a_b_proj.MatMul.weight").shape)))
                 self._f32(out + "ssm_a", a + "A_log", lambda v: -np.exp(v.ravel()[order]), (heads,))
                 self._f32(out + "ssm_dt.bias", a + "dt_bias", lambda v: v.ravel()[order], (heads,))
-                self._f32(out + "ssm_conv1d.weight", a + "conv1d.weight",
-                          lambda v, rows=conv_rows, kernel=kernel: v.reshape(-1, kernel)[rows], (len(conv_rows), kernel))
+                self._f32(
+                    out + "ssm_conv1d.weight",
+                    a + "conv1d.weight",
+                    lambda v, rows=conv_rows, kernel=kernel: v.reshape(-1, kernel)[rows],
+                    (len(conv_rows), kernel),
+                )
                 self._f32(out + "ssm_norm.weight", a + "norm.weight")
             shared = fields["expert_shared_feed_forward_length"]
             gate_up = p + ".mlp.gate_up_proj.MatMul.input_1"

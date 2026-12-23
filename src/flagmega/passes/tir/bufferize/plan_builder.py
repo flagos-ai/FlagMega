@@ -360,6 +360,14 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
             distributed_storage_kind=storage_kind,
         )
 
+    def _order_leading_ungrouped(self, ungrouped: list[object]) -> None:
+        if not self.options.rdata_leading_bytes:
+            return
+        sizes = {node.id: self._rdata_node_nbytes(node) for node in ungrouped}
+        ungrouped.sort(
+            key=lambda node: -sizes[node.id] if sizes[node.id] >= self.options.rdata_leading_bytes else 0,
+        )
+
     def _plan_rdata(self) -> None:
         pinned = self.options.pinned_readonly_plan
         self.pinned_readonly_allocations = None if pinned is None else pinned.physical_by_owner
@@ -398,10 +406,7 @@ class BufferPlanner(AliasSolver, ArenaAllocator, BufferLiveness):
                 group_order.append(name)
             grouped[name].append((node, hint))
 
-        if self.options.rdata_leading_bytes:
-            sizes = {node.id: self._rdata_node_nbytes(node) for node in ungrouped}
-            ungrouped.sort(key=lambda node: -sizes[node.id]
-                           if sizes[node.id] >= self.options.rdata_leading_bytes else 0)
+        self._order_leading_ungrouped(ungrouped)
 
         # Identical ungrouped WeightRefs share one immutable physical range.
         deduplicated: dict[tuple[object, ...], str] = {}

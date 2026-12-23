@@ -166,6 +166,19 @@ class Qwen4MoeImporter:
             raise ImporterError(f"Unsupported FLAGMEGA_QWEN4_KV_QUANT {kv_quant!r}.")
         return prefill_max, num_blocks, kv_quant
 
+    def _configure_modelopt_profile(self, c, layer, use_hc_pre):
+        if layer is not None:
+            raise ImporterError("Qwen4 ModelOpt expert bank requires a full-model import.")
+        self._configure_dense_packing(c, use_hc_pre)
+        if self.hybrid_q6k_q8 and not self.int8_fp32_streams:
+            raise ImporterError("The hybrid Q6_K/Q8 profile requires the packed INT8 FP32 streams profile.")
+        self.pack_dense_q6_k = (
+            self.hybrid_q6k_q8 or os.environ.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
+        )
+        if self.pack_dense_q6_k and not self.int8_fp32_streams:
+            raise ImporterError("Dense Q6_K requires the packed INT8 FP32 streams profile.")
+        self.expert_bank = self.modelopt_expert_bank()
+
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16, use_hc_pre=False,
                  enable_prefill=None, buckets=None, context_tokens=None, num_tokens=1, qsa_query_block=1):
         if type(num_tokens) is not int or num_tokens <= 0:
@@ -224,17 +237,7 @@ class Qwen4MoeImporter:
         self.nvfp4_dense_policy = "all"
         self.host_token_embedding = None
         if modelopt and validate_quantization(self.checkpoint, c, self.model_prefix):
-            if layer is not None:
-                raise ImporterError("Qwen4 ModelOpt expert bank requires a full-model import.")
-            self._configure_dense_packing(c, use_hc_pre)
-            if self.hybrid_q6k_q8 and not self.int8_fp32_streams:
-                raise ImporterError("The hybrid Q6_K/Q8 profile requires the packed INT8 FP32 streams profile.")
-            self.pack_dense_q6_k = (
-                self.hybrid_q6k_q8 or os.environ.get("FLAGMEGA_QWEN4_PACK_DENSE_Q6_K") == "1"
-            )
-            if self.pack_dense_q6_k and not self.int8_fp32_streams:
-                raise ImporterError("Dense Q6_K requires the packed INT8 FP32 streams profile.")
-            self.expert_bank = self.modelopt_expert_bank()
+            self._configure_modelopt_profile(c, layer, use_hc_pre)
         if self.enable_prefill:
             if self.expert_bank is None or use_hc_pre:
                 raise ImporterError("Qwen4 prefill requires ModelOpt NVFP4 experts and primitive HC import.")
@@ -426,9 +429,11 @@ class Qwen4MoeImporter:
                 del types[stem + "input_mix_weight_down.weight"], types[stem + "block_inject_weight.weight"]
                 types[combined] = tensor_type("bfloat16", (c.hc_lowrank + c.hc_count, c.hc_width))
         shexp_gate = "mlp.shared_expert_gate.weight"
-        if prefix + shexp_gate in self.checkpoint.keys:
-            if self.checkpoint.tensor_info(prefix + shexp_gate).shape == (c.hidden_size,):
-                types[shexp_gate] = tensor_type("float32", (c.hidden_size,))
+        if (
+            prefix + shexp_gate in self.checkpoint.keys
+            and self.checkpoint.tensor_info(prefix + shexp_gate).shape == (c.hidden_size,)
+        ):
+            types[shexp_gate] = tensor_type("float32", (c.hidden_size,))
         return types
 
     def _build_shape_bucket_metadata(self):
@@ -656,15 +661,15 @@ class _Qwen4MoeGraph(Module):
             params.append(node)
             return node
 
-        T = importer.num_tokens
+        num_tokens = importer.num_tokens
         streams = parameter("streams", tensor_type(importer.activation_dtype, (importer.tokens, c.hc_width)))
         state = parameter("state", importer.gdn_config.ref_type if is_linear else importer.paged_config.ref_type)
         layer_id = parameter("layer_id", tensor_type("int32", ()))
         slots = tuple(parameter(f"token_state_{t}", importer.gdn_config.ref_type)
-                      for t in range(T - 1)) if is_linear and 1 < T < PREFILL_MIN_TOKENS else ()
+                      for t in range(num_tokens - 1)) if is_linear and 1 < num_tokens < PREFILL_MIN_TOKENS else ()
         updates = parameter("updates", importer.gdn_updates_type) if slots else None
         kept = (parameter("kept_rows", importer.kept_rows_type), parameter("gate_padding", importer.gate_padding_type)
-                ) if is_linear and T >= PREFILL_MIN_TOKENS else None
+                ) if is_linear and num_tokens >= PREFILL_MIN_TOKENS else None
         if not is_linear:
             index = parameter("index_state", importer.index_config.ref_type)
             advance = parameter("advance", tensor_type("bool", ()))
@@ -750,7 +755,7 @@ class _Qwen4MoeGraph(Module):
 
     def _ple_inputs(self, prefix):
         importer, c = self.importer, self.config
-        T = importer.num_tokens
+        num_tokens = importer.num_tokens
         ple_inputs = {}
         for layer in importer.ple_layers:
             rows_type = tensor_type("bfloat16", (importer.tokens, c.ple_embed_dim))
@@ -759,10 +764,10 @@ class _Qwen4MoeGraph(Module):
                 key = f"{prefix}layers.{layer}.ple.ple_embedding.weight"
                 info = importer.checkpoint.tensor_info(key)
                 if info.dtype is DType.FLOAT8_E4M3FN:
-                    rows_type = tensor_type("float32", (T, c.ple_embed_dim))
+                    rows_type = tensor_type("float32", (num_tokens, c.ple_embed_dim))
                 else:
                     row_bytes = packed_ple_row_bytes(info, c.ple_embed_dim // c.ngram_heads)
-                    rows_type = tensor_type("uint8", (T * c.ngram_heads, row_bytes))
+                    rows_type = tensor_type("uint8", (num_tokens * c.ngram_heads, row_bytes))
                     encoding = info.quant_type
             rows = self.input(f"ple_rows_{layer}", rows_type, id=f"ple_rows_{layer}")
             history = self.input(
@@ -773,10 +778,89 @@ class _Qwen4MoeGraph(Module):
 
         return ple_inputs
 
+    def _apply_ple_layer(self, layer, layer_prefix, streams, ple_entry, kept, num_tokens):
+        importer, c = self.importer, self.config
+        rows, history, encoding = ple_entry
+        if encoding is not None:
+            head_ids = [F.builtin.splat_const(tensor_type("int32", (1,)), i)
+                        for i in range(num_tokens * c.ngram_heads)]
+            head_ids = head_ids[0] if len(head_ids) == 1 else F.tensors.concat(*head_ids, axis=0)
+            rows = F.tensors.reshape(
+                F.nn.embedding(head_ids, rows, weight_encoding=encoding, output_data_type=importer.activation_dtype),
+                (num_tokens, c.ple_embed_dim),
+            )
+        weights = {key: self.projection_at(layer_prefix + key, type_, name=key)
+                   for key, type_ in c.ple_types().items()}
+        return ple(streams, rows, history, weights, c, prefix=f"layer_{layer}_ple",
+                   kept_rows=kept[0] if kept else None, return_steps=True)
+
+    def _record_dflash_tap(self, taps, layer, streams, num_tokens):
+        c = self.config
+        if num_tokens < PREFILL_MIN_TOKENS:
+            rows_view = F.tensors.reshape(streams, (num_tokens * c.hc_count, c.hidden_size))
+            taps[layer] = []
+            for t in range(num_tokens):
+                total = None
+                for k in range(c.hc_count):
+                    row = t * c.hc_count + k
+                    part = F.tensors.slice(rows_view, starts=(row,), ends=(row + 1,), axes=(0,))
+                    total = part if total is None else F.math.add(total, part)
+                taps[layer].append(F.math.mul(
+                    total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
+                    name=f"dflash_tap_{layer}_{t}"))
+        else:
+            parts = [F.tensors.slice(streams, starts=(k * c.hidden_size,), ends=((k + 1) * c.hidden_size,),
+                                     axes=(1,)) for k in range(c.hc_count)]
+            total = parts[0]
+            for part in parts[1:]:
+                total = F.math.add(total, part)
+            taps[layer] = F.math.mul(total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
+                                     name=f"dflash_tap_{layer}")
+
+    def _apply_expert_bank_layer(self, fields, weights, roots, layer):
+        importer, c = self.importer, self.config
+        streams, mixed, injection, *rest = fields
+        router = weights["mlp.gate.weight"]
+        if importer.int8_fp32_streams:
+            states = rest
+            shared_gate = F.math.sigmoid(linear(mixed, weights["mlp.shared_expert_gate.weight"]))
+            shared = dense_shared_expert(mixed, weights, shared_gate, prefix=f"layer_{layer}")
+        else:
+            shared, *states = rest
+        route_plan = nvfp4_route_plan(mixed, router, c, importer.expert_bank, roots, layer,
+                                      fp32_router=importer.int8_fp32_streams)
+        routed = nvfp4_route_apply(mixed, route_plan, importer.expert_bank.nvfp4, layer,
+                                   preactivated=self._preactivate_experts)
+        routed = F.tensors.cast(routed, shared.type.dtype)
+        # Visit the shared branch first when the gather can overlap it.
+        mlp = F.math.add(shared, routed) if importer.hybrid_q6k_q8 else F.math.add(routed, shared)
+        return hyper_inject(streams, mlp, injection, c), states
+
+    def _layer_decoder_and_weights(self, decoders, kind, layer_prefix, ordinal, layer, rotary):
+        importer = self.importer
+        if importer.gguf:
+            layout = importer.gguf_layer_types(kind, layer_prefix)
+            native = {key: self.weight_abi(layer_prefix + key, type_) for key, type_ in layout.items()}
+            signature = (kind, tuple(native.items()))
+            if signature not in decoders:
+                decoders[signature] = self.decoder(kind, rotary, native_types=native, suffix=f"_gguf_{layer}")
+            decoder, weight_keys, result_types = decoders[signature]
+            weights = {key: self.weight_at(layer_prefix + key, type_) for key, type_ in layout.items()}
+            return decoder, weight_keys, result_types, weights
+        decoder, weight_keys, result_types = decoders[kind]
+        return decoder, weight_keys, result_types, self.dense_layer_weights(kind, layer_prefix, ordinal, layer)
+
+    def _assemble_dflash_taps(self, taps, tap_layers, num_tokens):
+        c = self.config
+        if num_tokens < PREFILL_MIN_TOKENS:
+            joined = F.tensors.concat(*(taps[layer][t] for t in range(num_tokens) for layer in tap_layers), axis=0)
+            return F.tensors.reshape(joined, (num_tokens, len(tap_layers) * c.hidden_size), name="dflash_taps")
+        return F.tensors.concat(*(taps[layer] for layer in tap_layers), axis=1, name="dflash_taps")
+
     def forward(self):
         importer = self.importer
         c = self.config
-        T = importer.num_tokens
+        num_tokens = importer.num_tokens
         ids = self.input("input_ids", tensor_type("int32", (importer.tokens,)), id="input_ids")
         gdn = self.input("gated_delta_net_state", importer.gdn_config.ref_type, id="gdn_state")
         paged = self.input("paged_attention_state", importer.paged_config.ref_type, id="paged_state")
@@ -799,11 +883,11 @@ class _Qwen4MoeGraph(Module):
             params.extend(roots.values())
 
         token_slots = [self.input(f"gdn_token_state_{t}", importer.gdn_config.ref_type, id=f"gdn_token_state_{t}")
-                       for t in range(T - 1 if 1 < T < PREFILL_MIN_TOKENS else 0)]
+                       for t in range(num_tokens - 1 if 1 < num_tokens < PREFILL_MIN_TOKENS else 0)]
         params.extend(token_slots)
         updates = (self.input("gdn_updates", importer.gdn_updates_type, id="gdn_updates"),) if token_slots else ()
         params.extend(updates)
-        kept = () if T < PREFILL_MIN_TOKENS else (
+        kept = () if num_tokens < PREFILL_MIN_TOKENS else (
             self.input("kept_rows", importer.kept_rows_type, id="kept_rows"),
             self.input("gate_padding", importer.gate_padding_type, id="gate_padding"))
         params.extend(kept)
@@ -831,24 +915,17 @@ class _Qwen4MoeGraph(Module):
         next_history = []
         history_steps = []
         taps = {}
-        tap_layers = importer.dflash_tap_layers if T > 1 and len(importer.layers) == c.num_hidden_layers else ()
+        tap_layers = (
+            importer.dflash_tap_layers if num_tokens > 1 and len(importer.layers) == c.num_hidden_layers else ()
+        )
         indices = Counter()
         for layer in importer.layers:
             kind = c.layer_types[layer]
             layer_prefix = f"{prefix}layers.{layer}."
             if layer in ple_inputs:
-                rows, history, encoding = ple_inputs[layer]
-                if encoding is not None:
-                    head_ids = [F.builtin.splat_const(tensor_type("int32", (1,)), i)
-                                for i in range(T * c.ngram_heads)]
-                    head_ids = head_ids[0] if len(head_ids) == 1 else F.tensors.concat(*head_ids, axis=0)
-                    rows = F.tensors.reshape(F.nn.embedding(head_ids, rows, weight_encoding=encoding,
-                                                                         output_data_type=importer.activation_dtype),
-                                             (T, c.ple_embed_dim))
-                weights = {key: self.projection_at(layer_prefix + key, type_, name=key)
-                           for key, type_ in c.ple_types().items()}
-                streams, history, steps = ple(streams, rows, history, weights, c, prefix=f"layer_{layer}_ple",
-                                              kept_rows=kept[0] if kept else None, return_steps=True)
+                streams, history, steps = self._apply_ple_layer(
+                    layer, layer_prefix, streams, ple_inputs[layer], kept, num_tokens,
+                )
                 next_history.append(history)
                 if steps is not None:
                     history_steps.append(steps)
@@ -860,22 +937,13 @@ class _Qwen4MoeGraph(Module):
             args = [streams, states[0], layer_id]
             if is_linear:
                 args.extend((*token_slots, *updates, *kept))
-            if not is_linear:
+            else:
                 advance = F.builtin.scalar_const(tensor_type("bool", ()),
                                                  indices[kind] == importer.counts[kind])
                 args.extend((index, advance, cos, sin))
-            if importer.gguf:
-                layout = importer.gguf_layer_types(kind, layer_prefix)
-                native = {key: self.weight_abi(layer_prefix + key, type_) for key, type_ in layout.items()}
-                signature = (kind, tuple(native.items()))
-                if signature not in decoders:
-                    decoders[signature] = self.decoder(kind, rotary, native_types=native,
-                                                       suffix=f"_gguf_{layer}")
-                decoder, weight_keys, result_types = decoders[signature]
-                weights = {key: self.weight_at(layer_prefix + key, type_) for key, type_ in layout.items()}
-            else:
-                decoder, weight_keys, result_types = decoders[kind]
-                weights = self.dense_layer_weights(kind, layer_prefix, ordinal, layer)
+            decoder, weight_keys, result_types, weights = self._layer_decoder_and_weights(
+                decoders, kind, layer_prefix, ordinal, layer, rotary,
+            )
             for key in weight_keys:
                 weight = weights[key]
                 args.extend(weight if isinstance(weight, tuple) else (weight,))
@@ -885,22 +953,7 @@ class _Qwen4MoeGraph(Module):
                                   metadata={"layer_index": layer, "state_layer_index": ordinal})
             fields = F.tensors.get_items(call, *range(len(result_types)), name_prefix=f"layer_{layer}")
             if importer.expert_bank:
-                streams, mixed, injection, *rest = fields
-                router = weights["mlp.gate.weight"]
-                if importer.int8_fp32_streams:
-                    states = rest
-                    shared_gate = F.math.sigmoid(linear(mixed, weights["mlp.shared_expert_gate.weight"]))
-                    shared = dense_shared_expert(mixed, weights, shared_gate, prefix=f"layer_{layer}")
-                else:
-                    shared, *states = rest
-                route_plan = nvfp4_route_plan(mixed, router, c, importer.expert_bank, roots, layer,
-                                              fp32_router=importer.int8_fp32_streams)
-                routed = nvfp4_route_apply(mixed, route_plan, importer.expert_bank.nvfp4, layer,
-                                           preactivated=self._preactivate_experts)
-                routed = F.tensors.cast(routed, shared.type.dtype)
-                # Visit the shared branch first when the gather can overlap it.
-                mlp = F.math.add(shared, routed) if importer.hybrid_q6k_q8 else F.math.add(routed, shared)
-                streams = hyper_inject(streams, mlp, injection, c)
+                streams, states = self._apply_expert_bank_layer(fields, weights, roots, layer)
             else:
                 streams, *states = fields
             if is_linear:
@@ -908,46 +961,23 @@ class _Qwen4MoeGraph(Module):
             else:
                 paged, index = states
             if layer in tap_layers:
-                if T < PREFILL_MIN_TOKENS:
-                    rows_view = F.tensors.reshape(streams, (T * c.hc_count, c.hidden_size))
-                    taps[layer] = []
-                    for t in range(T):
-                        total = None
-                        for k in range(c.hc_count):
-                            row = t * c.hc_count + k
-                            part = F.tensors.slice(rows_view, starts=(row,), ends=(row + 1,), axes=(0,))
-                            total = part if total is None else F.math.add(total, part)
-                        taps[layer].append(F.math.mul(
-                            total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
-                            name=f"dflash_tap_{layer}_{t}"))
-                else:
-                    parts = [F.tensors.slice(streams, starts=(k * c.hidden_size,), ends=((k + 1) * c.hidden_size,),
-                                             axes=(1,)) for k in range(c.hc_count)]
-                    total = parts[0]
-                    for part in parts[1:]:
-                        total = F.math.add(total, part)
-                    taps[layer] = F.math.mul(total, F.builtin.splat_const(total.type, 1.0 / c.hc_count),
-                                             name=f"dflash_tap_{layer}")
+                self._record_dflash_tap(taps, layer, streams, num_tokens)
 
         head_streams = streams
         if importer.enable_prefill:
             head_streams = F.tensors.slice(streams, starts=(-1,), ends=(None,), axes=(0,), name="last_streams")
         logits, token = self._decode_head(head_streams, prefix)
-        hidden_streams = (F.tensors.reshape(streams, (T, c.hc_width), name="hidden_streams"),) if T > 1 else ()
+        hidden_streams = (
+            (F.tensors.reshape(streams, (num_tokens, c.hc_width), name="hidden_streams"),) if num_tokens > 1 else ()
+        )
         if tap_layers:
-            if T < PREFILL_MIN_TOKENS:
-                joined = F.tensors.concat(*(taps[layer][t] for t in range(T) for layer in tap_layers), axis=0)
-                hidden_streams += (F.tensors.reshape(joined, (T, len(tap_layers) * c.hidden_size),
-                                                     name="dflash_taps"),)
-            else:
-                hidden_streams += (F.tensors.concat(*(taps[layer] for layer in tap_layers), axis=1,
-                                                    name="dflash_taps"),)
+            hidden_streams += (self._assemble_dflash_taps(taps, tap_layers, num_tokens),)
         self.function("main", params, (logits, token, gdn, paged, index, *next_history,
                                        *token_slots, *history_steps, *hidden_streams))
 
     def _decode_head(self, streams, prefix):
         importer, c = self.importer, self.config
-        T = importer.num_tokens
+        num_tokens = importer.num_tokens
         embedding_key = prefix + "embed_tokens.weight"
         embedding_type = tensor_type("bfloat16", (c.vocab_size, c.hidden_size))
         mixer = {key: self.projection_at(prefix + key, type_, name=key)
@@ -967,8 +997,8 @@ class _Qwen4MoeGraph(Module):
                 activation_quantization="none", output_data_type="float32",
                 int8_plane_screen=self._screen_head_mode, name="logits")
         else:
-            if T >= PREFILL_MIN_TOKENS:
-                hidden = F.tensors.slice(hidden, starts=(T - 1,), ends=(T,), axes=(0,))
+            if num_tokens >= PREFILL_MIN_TOKENS:
+                hidden = F.tensors.slice(hidden, starts=(num_tokens - 1,), ends=(num_tokens,), axes=(0,))
             logits = linear(hidden, head, output_dtype="float32", name="logits", matrix_cores=False)
         token = F.nn.greedy_sample(logits, name="next_token")
         return logits, token

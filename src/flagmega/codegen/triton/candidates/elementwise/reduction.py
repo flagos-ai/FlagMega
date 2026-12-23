@@ -16,6 +16,7 @@ class ReductionCandidateProvider:
         if family == "reduce_sum" and mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
             # A dynamic reduction walks its output rows as independent tiles; a warp reduces a row.
             from math import prod
+
             from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
             from flagmega.ir.types.distributed_inference import tensor_of
             out_tensor = tensor_of(node.type)

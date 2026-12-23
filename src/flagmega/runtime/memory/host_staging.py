@@ -899,7 +899,7 @@ class HostStagedDecodeEntry:
                 cache.kv_caches.zero_()
         state.gdn.convolution.zero_()
         state.gdn.recurrent.zero_()
-        if state.gdn_updates is not None:
+        if getattr(state, "gdn_updates", None) is not None:
             state.gdn_updates.keep(0)
         for cache in (state.paged, state.index):
             cache.seq_lens.zero_()
@@ -970,8 +970,9 @@ class HostStagedDecodeEntry:
                     )
         if state.length >= self._capacity:
             raise RuntimeContractError("Host-staged decode exceeds artifact cache capacity.")
-        if self._tokens > 1:
-            if state.length + self._tokens > self._capacity:
+        step_tokens = getattr(self, "_tokens", 1)
+        if step_tokens > 1:
+            if state.length + step_tokens > self._capacity:
                 raise RuntimeContractError("Host-staged verify step exceeds artifact cache capacity.")
             tokens = [int(value) for value in input_ids.tolist()]
         else:
@@ -980,7 +981,7 @@ class HostStagedDecodeEntry:
                 or any(type(value) is not int or not 0 <= value < self._config["vocab_size"]
                        for value in (*state.context, *tokens))):
             raise RuntimeContractError("Host-staged decode requires a valid token and complete n-gram context.")
-        return tokens[0] if self._tokens == 1 else tokens
+        return tokens[0] if step_tokens == 1 else tokens
 
     @staticmethod
     def _token_version(tensor):
@@ -1089,7 +1090,9 @@ class HostStagedDecodeEntry:
         if not 1 <= accepted <= tokens:
             raise RuntimeContractError("A verify step keeps between one and all of its tokens.")
         if state.kept_tokens is not None and accepted != state.kept_tokens:
-            raise RuntimeContractError("A prefill chunk is cut back to the tokens that keep_tokens named before it ran.")
+            raise RuntimeContractError(
+                "A prefill chunk is cut back to the tokens that keep_tokens named before it ran."
+            )
         if accepted == tokens:
             return
         if state.kept_tokens is None:

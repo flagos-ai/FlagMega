@@ -32,25 +32,7 @@ def verify_whole_head_partition(request, selected, tasks, grid):
             )
 
 
-def verify_owner_local_task_writes(
-    request, logical, selected, tasks, vectorized, *, greedy_sample_chunk, native_gemv_task_geometry
-):
-    routers = [call for call in selected if call["family"] == "fp32_router_logits" and call["variant"] == "row_k256_v1"]
-    if routers and (
-        len(selected) != 1
-        or logical != [1, 1, 1]
-        or request.get("program_kind") != "ordinary"
-        or request["num_warps"] != routers[0]["parameters"]["num_warps"]
-        or request.get("requires_grid_wide_sync") is not False
-    ):
-        raise CodegenError("FP32 router logits require an independent four-warp launch for one owner.")
-    if (len(selected) == 1 and selected[0]["family"] == "q6_k_q8_1_prepare") and (
-        logical != [1, 1, 1]
-        or request["num_warps"] != 4
-        or request.get("program_kind", "ordinary") != "ordinary"
-        or (request.get("requires_grid_wide_sync") is not False)
-    ):
-        raise CodegenError("Q6_K activation preparation requires independent four-warp tasks for one owner.")
+def _verify_greedy_and_warp_gemv(request, logical, selected, tasks, greedy_sample_chunk):
     if any(call["family"] == "greedy_sample" for call in selected):
         call = selected[0]
         if (
@@ -100,6 +82,29 @@ def verify_owner_local_task_writes(
                 },
             }
         ]
+    return selected
+
+
+def verify_owner_local_task_writes(
+    request, logical, selected, tasks, vectorized, *, greedy_sample_chunk, native_gemv_task_geometry
+):
+    routers = [call for call in selected if call["family"] == "fp32_router_logits" and call["variant"] == "row_k256_v1"]
+    if routers and (
+        len(selected) != 1
+        or logical != [1, 1, 1]
+        or request.get("program_kind") != "ordinary"
+        or request["num_warps"] != routers[0]["parameters"]["num_warps"]
+        or request.get("requires_grid_wide_sync") is not False
+    ):
+        raise CodegenError("FP32 router logits require an independent four-warp launch for one owner.")
+    if (len(selected) == 1 and selected[0]["family"] == "q6_k_q8_1_prepare") and (
+        logical != [1, 1, 1]
+        or request["num_warps"] != 4
+        or request.get("program_kind", "ordinary") != "ordinary"
+        or (request.get("requires_grid_wide_sync") is not False)
+    ):
+        raise CodegenError("Q6_K activation preparation requires independent four-warp tasks for one owner.")
+    selected = _verify_greedy_and_warp_gemv(request, logical, selected, tasks, greedy_sample_chunk)
     if len(selected) == 1 and selected[0]["family"] == "block_fp8" and selected[0]["variant"] == "q4_wmma":
         # One CTA per tile of the [M, N] result: the tiles partition it disjointly.
         call = selected[0]

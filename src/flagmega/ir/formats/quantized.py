@@ -6,7 +6,10 @@ from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import tensor_type
 from flagmega.ir.types import DType, VectorType
 
-BLOCK_BYTES = {"IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_0X8": 144, "Q4_K": 144, "Q5_0": 22, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34}
+BLOCK_BYTES = {
+    "IQ4_NL": 18, "IQ4_XS": 136, "Q4_0": 18, "Q4_0X8": 144, "Q4_K": 144,
+    "Q5_0": 22, "Q5_K": 176, "Q6_K": 210, "Q8_0": 34,
+}
 
 
 def block_elements(encoding):

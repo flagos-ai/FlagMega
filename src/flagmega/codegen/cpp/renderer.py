@@ -238,6 +238,43 @@ def describe_cpp_package(
     return _describe_cpp_entry(module, descriptor, config=active, capability_snapshot=capability_snapshot)
 
 
+def _configure_sme_entry(module, descriptor, *, block_threads: int, warp_size: int, config: CppCodegenConfig) -> None:
+    from flagmega.codegen.cpp.readonly_layout import select_readonly_layouts
+
+    descriptor.update(block_threads=block_threads, warp_size=warp_size,
+                      sme_slots=config.sme_slots, sme_pad=config.sme_pad)
+    descriptor["readonly_device_layout"] = select_readonly_layouts(module, descriptor)
+    for call in descriptor.get("render_calls", ()):
+        if call.get("cpp_shard_major_weight") and call.get("variant") == "packed_k_major_gemv_norm_stats":
+            groups = call["local_k_capacity"] // call["weight_k_lane"]
+            tiles = call["local_n_capacity"] * call["weight_k_lane"] // 512
+            concurrency = block_threads // warp_size // tiles
+            if groups % (6 * concurrency) == 0:
+                call["sme_slots"] = 6
+        if call.get("family") == "qkv_parallel_linear":
+            outputs = call.get("outputs", ())
+            source_walk = _affine_source_walk(call.get("source_offset", ""), "qkv_local_k_offsets")
+            if source_walk is not None:
+                call["cpp_sme_source_base"], call["cpp_sme_source_stride"] = source_walk
+            call["cpp_fused_sme"] = (
+                block_threads == 1024 and config.sme_pad == 0
+                and call.get("k_lane") == 16
+                and call.get("n_lane") == 4
+                and [o["local_n_capacity"] for o in outputs] == [128, 64, 64]
+                and [o["weight_group_start"] for o in outputs] == [0, 32, 48]
+                and call.get("k_predicate_redundant")
+                and call.get("local_k_capacity", 0) % 256 == 0
+                and call.get("weight_n_group_stride") == 64
+                and call.get("weight_k_group_stride") == 4096
+                and source_walk is not None and source_walk[1] == 1
+                and call.get("weight_owner_stride") == (call.get("local_k_capacity", 0) // 16) * 4096)
+    # A schedule barrier immediately after the call drains every CTA's
+    # partial readers before any following call can reuse shared storage.
+    # Standalone calls and schedules without that proof retain the exit
+    # rendezvous in the fused template.
+    _mark_shared_exit_barriers(descriptor)
+
+
 def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capability_snapshot=None):
     descriptor = dict(descriptor)
     platform = str(descriptor.get("platform", ""))
@@ -273,8 +310,6 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
     # The flat SME ISA and FIFO count waits are an ivcore11 capability.
     from types import SimpleNamespace
 
-    from flagmega.codegen.cpp.readonly_layout import select_readonly_layouts
-
     snapshot = capability_snapshot or module.metadata.get("target_capability")
     if not isinstance(snapshot, Mapping):
         snapshot = resolve_capability_snapshot(architecture)
@@ -287,38 +322,7 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
         raise CodegenError("NVIDIA FTT requires the target's physical 32-lane warp contract.")
     use_sme = config.use_sme and getattr(capability, "supports_flat_sme_count_wait", False)
     if use_sme:
-        descriptor.update(block_threads=block_threads, warp_size=warp_size,
-                          sme_slots=config.sme_slots, sme_pad=config.sme_pad)
-        descriptor["readonly_device_layout"] = select_readonly_layouts(module, descriptor)
-        for call in descriptor.get("render_calls", ()):
-            if call.get("cpp_shard_major_weight") and call.get("variant") == "packed_k_major_gemv_norm_stats":
-                groups = call["local_k_capacity"] // call["weight_k_lane"]
-                tiles = call["local_n_capacity"] * call["weight_k_lane"] // 512
-                concurrency = block_threads // warp_size // tiles
-                if groups % (6 * concurrency) == 0:
-                    call["sme_slots"] = 6
-            if call.get("family") == "qkv_parallel_linear":
-                outputs = call.get("outputs", ())
-                source_walk = _affine_source_walk(call.get("source_offset", ""), "qkv_local_k_offsets")
-                if source_walk is not None:
-                    call["cpp_sme_source_base"], call["cpp_sme_source_stride"] = source_walk
-                call["cpp_fused_sme"] = (
-                    block_threads == 1024 and config.sme_pad == 0
-                    and call.get("k_lane") == 16
-                    and call.get("n_lane") == 4
-                    and [o["local_n_capacity"] for o in outputs] == [128, 64, 64]
-                    and [o["weight_group_start"] for o in outputs] == [0, 32, 48]
-                    and call.get("k_predicate_redundant")
-                    and call.get("local_k_capacity", 0) % 256 == 0
-                    and call.get("weight_n_group_stride") == 64
-                    and call.get("weight_k_group_stride") == 4096
-                    and source_walk is not None and source_walk[1] == 1
-                    and call.get("weight_owner_stride") == (call.get("local_k_capacity", 0) // 16) * 4096)
-        # A schedule barrier immediately after the call drains every CTA's
-        # partial readers before any following call can reuse shared storage.
-        # Standalone calls and schedules without that proof retain the exit
-        # rendezvous in the fused template.
-        _mark_shared_exit_barriers(descriptor)
+        _configure_sme_entry(module, descriptor, block_threads=block_threads, warp_size=warp_size, config=config)
     descriptor.update({
         "schema": CPP_PACKAGE_DESCRIPTOR_SCHEMA,
         "kernel_templates": tuple(registry.resolve(spec) for spec in specs),

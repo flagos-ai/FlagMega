@@ -1193,6 +1193,50 @@ def _build_serve_buckets(
     return anchor_module, VerifiedMultiBucketPackage(abi=manifest["multi_bucket_abi"], buckets=tuple(verified_buckets))
 
 
+def _verify_cpp_serve_artifact(
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+) -> tuple[dict[str, Any], ServeIRModuleProxy, Any | None]:
+    if "programs" not in manifest:
+        lib_rel = str((manifest.get("codegen") or {}).get("library") or "")
+        if not lib_rel or lib_rel not in files:
+            raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
+        return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
+    leading_desc = manifest.get("shared_leading_rdata")
+    if not isinstance(leading_desc, Mapping) or str(leading_desc.get("path") or "") not in files:
+        raise ArtifactError("C++ multi-program serve artifact is missing shared_leading_rdata.")
+    verified_programs: list[VerifiedCppProgram] = []
+    decode_module = None
+    decode_id = str(manifest.get("decode_program_id") or "")
+    for p_data in manifest["programs"]:
+        pid = str(p_data["id"])
+        lib_rel = str((p_data.get("codegen") or {}).get("library") or "")
+        tail_rel = str((p_data.get("rdata") or {}).get("tail_image") or "")
+        if lib_rel not in files:
+            raise ArtifactError(f"C++ serve bundle is missing library {lib_rel!r} for program {pid!r}.")
+        if tail_rel not in files:
+            raise ArtifactError(f"C++ serve bundle is missing rdata tail {tail_rel!r} for program {pid!r}.")
+        ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
+        prog_manifest = {
+            **dict(p_data),
+            "schema": SERVE_ARTIFACT_SCHEMA,
+            "files": dict(files),
+        }
+        verified_programs.append(VerifiedCppProgram(
+            id=pid,
+            tokens=int(p_data["tokens"]),
+            manifest=prog_manifest,
+            module=ir_proxy,
+        ))
+        if pid == decode_id:
+            decode_module = ir_proxy
+    if decode_module is None or not verified_programs:
+        raise ArtifactError("C++ serve bundle has no valid decode program.")
+    return dict(manifest), decode_module, VerifiedCppProgramBundle(
+        decode_id=decode_id, programs=tuple(verified_programs),
+    )
+
+
 def verify_serve_artifact(
     artifact_dir: str | Path,
     *,
@@ -1220,44 +1264,7 @@ def verify_serve_artifact(
     )
 
     if backend == "cpp":
-        if "programs" in manifest:
-            leading_desc = manifest.get("shared_leading_rdata")
-            if not isinstance(leading_desc, Mapping) or str(leading_desc.get("path") or "") not in files:
-                raise ArtifactError("C++ multi-program serve artifact is missing shared_leading_rdata.")
-            verified_programs: list[VerifiedCppProgram] = []
-            decode_module = None
-            decode_id = str(manifest.get("decode_program_id") or "")
-            for p_data in manifest["programs"]:
-                pid = str(p_data["id"])
-                lib_rel = str((p_data.get("codegen") or {}).get("library") or "")
-                tail_rel = str((p_data.get("rdata") or {}).get("tail_image") or "")
-                if lib_rel not in files:
-                    raise ArtifactError(f"C++ serve bundle is missing library {lib_rel!r} for program {pid!r}.")
-                if tail_rel not in files:
-                    raise ArtifactError(f"C++ serve bundle is missing rdata tail {tail_rel!r} for program {pid!r}.")
-                ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
-                prog_manifest = {
-                    **dict(p_data),
-                    "schema": SERVE_ARTIFACT_SCHEMA,
-                    "files": dict(files),
-                }
-                verified_programs.append(VerifiedCppProgram(
-                    id=pid,
-                    tokens=int(p_data["tokens"]),
-                    manifest=prog_manifest,
-                    module=ir_proxy,
-                ))
-                if pid == decode_id:
-                    decode_module = ir_proxy
-            if decode_module is None or not verified_programs:
-                raise ArtifactError("C++ serve bundle has no valid decode program.")
-            return dict(manifest), decode_module, VerifiedCppProgramBundle(
-                decode_id=decode_id, programs=tuple(verified_programs),
-            )
-        lib_rel = str((manifest.get("codegen") or {}).get("library") or "")
-        if not lib_rel or lib_rel not in files:
-            raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
-        return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
+        return _verify_cpp_serve_artifact(manifest, files)
 
     cubin_manifest = json.loads((root / "assets" / "cubins" / "manifest.json").read_text(encoding="utf-8"))
     if not cubin_manifest.get("direct_launch"):

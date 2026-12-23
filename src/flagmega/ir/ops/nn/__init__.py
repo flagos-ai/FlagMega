@@ -56,7 +56,7 @@ from flagmega.ir.ops.nn.quantized.gated_block_scaled_matmul import GatedBlockSca
 from flagmega.ir.ops.nn.quantized.matmul_glu import MatMulGlu
 from flagmega.ir.ops.nn.quantized.pack_int8_weight import PackInt8Weight
 from flagmega.ir.ops.nn.quantized.pack_nvfp4_weight import PackNvfp4Weight
-from flagmega.ir.ops.nn.quantized.pack_q4_0x8_weight import PackQ4_0X8Weight
+from flagmega.ir.ops.nn.quantized.pack_q4_0x8_weight import PackQ40X8Weight
 from flagmega.ir.ops.nn.quantized.pack_q6_k_weight import PackQ6KWeight
 from flagmega.ir.ops.nn.quantized.packed_matmul_glu import PackedMatMulGlu
 from flagmega.ir.ops.nn.quantized.partitioned_block_scaled_linear import PartitionedBlockScaledLinear
@@ -95,8 +95,8 @@ from flagmega.ir.ops.nn.residual.hc_pre import HcUpCollapseRows as HcUpCollapseR
 from flagmega.ir.ops.nn.residual.hyper_inject import HyperInject
 from flagmega.ir.ops.nn.residual.mhc_post import MhcPost
 from flagmega.ir.ops.nn.residual.mhc_pre import MhcPre
-from flagmega.ir.ops.nn.residual.token_rows import GateDotRows as GateDotRows
 from flagmega.ir.ops.nn.residual.token_rows import GatedAttentionRows as GatedAttentionRows
+from flagmega.ir.ops.nn.residual.token_rows import GateDotRows as GateDotRows
 from flagmega.ir.ops.nn.residual.token_rows import QueryNormRopeRows as QueryNormRopeRows
 from flagmega.ir.ops.nn.sampling.greedy_sample import GreedySample
 from flagmega.ir.schemas.states.dsa_indexer import DsaIndexerStateConfig
@@ -316,7 +316,7 @@ __all__ = [
     "MlaProjection", "KdaInputProjection", "PartitionedLinear", "PartitionedBlockScaledLinear",
     "PackInt8Weight",
     "PackNvfp4Weight",
-    "PackQ4_0X8Weight",
+    "PackQ40X8Weight",
     "PackQ6KWeight",
     "RequantizeBlockScaledFP8",
     "Embedding", "InterleavedProjection",

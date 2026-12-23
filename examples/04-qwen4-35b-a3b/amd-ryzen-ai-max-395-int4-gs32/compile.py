@@ -57,7 +57,7 @@ def main() -> int:
                 "compile",
                 "--model", str(args.checkpoint),
                 "--full-model",
-                "--num-tokens", str(count),
+                "--fixed-tokens", str(count),
                 "--context-tokens", str(args.context_tokens),
                 *common,
                 "--output", str(out_dir),

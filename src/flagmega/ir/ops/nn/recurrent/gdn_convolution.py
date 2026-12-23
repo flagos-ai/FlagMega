@@ -77,7 +77,7 @@ class GatedDeltaNetConvolution(OpDefinition):
         round_products: bool = True,
         round_before_activation: bool = True,
         accumulation_order: str = "current_first",
-        token_states: Sequence[Node] = (),
+        token_states: "Sequence[Node]" = (),
         name: str | None = None,
         metadata=None,
     ) -> Node:

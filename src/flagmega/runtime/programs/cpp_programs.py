@@ -6,12 +6,12 @@ Preparation is the only path that queries resources or allocates slot arrays.
 Enqueue consumes prepared arrays on one caller stream; CUDA graph ownership is
 explicit and no tensor scalar is ever converted into a host value.
 """
-from collections import OrderedDict
 import ctypes
 import hashlib
 import json
 import threading
 import weakref
+from collections import OrderedDict
 from contextlib import contextmanager
 from math import prod
 from pathlib import Path

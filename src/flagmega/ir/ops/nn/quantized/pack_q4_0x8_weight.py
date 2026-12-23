@@ -16,7 +16,7 @@ from flagmega.ir.types.type_pattern import is_tensor
 
 @op_definition("nn.pack_q4_0x8_weight", namespace="nn", functional_name="pack_q4_0x8_weight",
                display_name="NN.PackQ4_0X8Weight")
-class PackQ4_0X8Weight(OpDefinition):
+class PackQ40X8Weight(OpDefinition):
     const_evaluable = True
     supports_broadcast_lifting = False
     weight = input_parameter(is_tensor())

@@ -113,7 +113,9 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
     if raw["variant"] == "prefill_tiles":
         shape, warps = _static_shape(result_abi, "logical_shape"), int(raw["parameters"]["warps_per_cta"])
         if local_shape != shape or _token_state_pointers(raw, 0) or shape[0] < kernel:
-            raise CodegenError("Prefill GDN convolution tiles need whole [tokens, channels] values and no token states.")
+            raise CodegenError(
+                "Prefill GDN convolution tiles need whole [tokens, channels] values and no token states."
+            )
         tiles = {"cpp_task_mapping": "independent-cta", "tile_tokens": int(raw["parameters"]["tile_tokens"]),
                  "channel_blocks": shape[1] // (int(raw["parameters"]["tile_channels"]) * warps)}
     return {
@@ -233,6 +235,37 @@ def _gdn_sequence_call(raw, **views) -> dict[str, object]:
     }
 
 
+def _gdn_sm120_v4_split_call(raw, state, result) -> dict[str, object]:
+    scratch = _buffer(raw, "workspaces", "core_scratch")
+    from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as contract
+    from flagmega.ir import DType
+
+    views = {name: (_buffer(raw, "inputs", name), spec) for name, spec in contract.RECURRENT_INPUTS.items()}
+    views.update(
+        state=(state, contract.STATE),
+        result=(result, contract.Z),
+        core_scratch=(scratch, (DType.FLOAT32, (48, 128))),
+    )
+    for name, size in (("normalized_qkv", 10240), ("beta", 48), ("gate", 48)):
+        views[name] = (_buffer(raw, "workspaces", name), (DType.FLOAT32, (size,)))
+    attrs = raw["semantic_attrs"]
+    key_tile, value_tile = raw["parameters"]["tile_state"]
+    if key_tile != 128 or value_tile not in (8, 16) or not contract.matches_recurrent_attrs(attrs):
+        raise CodegenError("Invalid SM120 split-V GDN arithmetic or tile contract.")
+    return {
+        **_gdn_sm120_views(raw, views),
+        "value_tile": value_tile,
+        "epsilon": repr(float(attrs["epsilon"])),
+        "qk_norm_add": attrs.get("qk_norm_mode", "clamp") == "add",
+        "qk_norm_epsilon": repr(float(attrs.get("qk_norm_epsilon", 1e-12))),
+        "round_normalized_qk": bool(attrs.get("round_normalized_qk", False)),
+        "round_beta": bool(attrs.get("round_beta", True)),
+        "round_core": bool(attrs.get("round_core", False)),
+        "sigmoid_only": attrs.get("output_gate", "silu") == "sigmoid",
+        "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
+    }
+
+
 def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
     from flagmega.codegen.triton.candidates.recurrent import gdn_head_cta
 
@@ -247,32 +280,7 @@ def _gdn_recurrent_decode_call(raw) -> dict[str, object]:
     norm_weight = _buffer(raw, "inputs", "norm_weight")
     result = _buffer(raw, "outputs", "result_0")
     if raw["variant"] == "sm120_v4_split":
-        scratch = _buffer(raw, "workspaces", "core_scratch")
-        from flagmega.codegen.triton.candidates.recurrent.platforms.nvidia.sm120 import gdn as contract
-        from flagmega.ir import DType
-        views = {name: (_buffer(raw, "inputs", name), spec)
-                 for name, spec in contract.RECURRENT_INPUTS.items()}
-        views.update(state=(state, contract.STATE), result=(result, contract.Z),
-                     core_scratch=(scratch, (DType.FLOAT32, (48, 128))))
-        for name, size in (("normalized_qkv", 10240), ("beta", 48), ("gate", 48)):
-            views[name] = (_buffer(raw, "workspaces", name), (DType.FLOAT32, (size,)))
-        attrs = raw["semantic_attrs"]
-        key_tile, value_tile = raw["parameters"]["tile_state"]
-        if (key_tile != 128 or value_tile not in (8, 16)
-                or not contract.matches_recurrent_attrs(attrs)):
-            raise CodegenError("Invalid SM120 split-V GDN arithmetic or tile contract.")
-        return {
-            **_gdn_sm120_views(raw, views),
-            "value_tile": value_tile,
-            "epsilon": repr(float(attrs["epsilon"])),
-            "qk_norm_add": attrs.get("qk_norm_mode", "clamp") == "add",
-            "qk_norm_epsilon": repr(float(attrs.get("qk_norm_epsilon", 1e-12))),
-            "round_normalized_qk": bool(attrs.get("round_normalized_qk", False)),
-            "round_beta": bool(attrs.get("round_beta", True)),
-            "round_core": bool(attrs.get("round_core", False)),
-            "sigmoid_only": attrs.get("output_gate", "silu") == "sigmoid",
-            "tiled_value_heads": attrs.get("value_head_order", "grouped") == "tiled",
-        }
+        return _gdn_sm120_v4_split_call(raw, state, result)
     if raw["variant"] == "sequence":
         return _gdn_sequence_call(raw, state=state, qkv=qkv, z=z, projection_input=projection_input,
                                   b_weight=b_weight, a_weight=a_weight, a_log=a_log, dt_bias=dt_bias,

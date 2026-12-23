@@ -238,7 +238,7 @@ def _parser() -> argparse.ArgumentParser:
     artifact_export_serve.add_argument("--device", default="cuda:0", help="Target accelerator device (default: cuda:0)")
     artifact_export_serve.add_argument(
         "--prefill-artifact", action="append", default=[],
-        help="Optional fixed-token C++ prefill chunk artifact directory to bundle with shared leading weights (repeatable)",
+        help="Optional fixed-token C++ prefill chunk artifact directory with shared leading weights (repeatable)",
     )
     artifact_export_serve.add_argument(
         "--precompile-cubins", action="store_true",
@@ -284,7 +284,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     artifact_publish.add_argument(
         "--prefill-artifact", action="append", default=[],
-        help="Optional fixed-token C++ prefill chunk artifact directory to bundle with shared leading weights (repeatable)",
+        help="Optional fixed-token C++ prefill chunk artifact directory with shared leading weights (repeatable)",
     )
     artifact_publish.add_argument(
         "--dry-run", action="store_true", help="Export and verify locally without uploading to the Hub",
@@ -353,9 +353,9 @@ def _import_options(parser: argparse.ArgumentParser) -> None:
     buckets.add_argument("--no-shape-bucket", action="store_true", help="Compile the full bounded dynamic interval")
     parser.add_argument("--max-num-seqs", type=int, help="Maximum active sequences and selected logits rows")
     parser.add_argument("--max-batched-tokens", type=int, help="Upper bound on the total input tokens in one call")
-    parser.add_argument("--num-tokens", type=int, default=1, help="Fixed tokens per call for decode/verify/prefill")
+    parser.add_argument("--fixed-tokens", type=int, help="Fixed tokens per call for static decode/verify/prefill")
     parser.add_argument("--context-tokens", type=int, help="KV cache capacity in tokens for model import")
-    parser.add_argument("--qsa-query-block", type=int, default=1,
+    parser.add_argument("--qsa-query-block", type=int,
                         help="Opt-in QSA query block size for shared sparse-attention selection")
     parser.add_argument("--entry", help="Select a named function from the imported module")
 
@@ -588,9 +588,13 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
     options = dict(revision=args.revision, numerical_profile=args.numerical_profile or "nncase",
                    max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
-                   num_tokens=args.num_tokens, context_tokens=args.context_tokens,
-                   qsa_query_block=args.qsa_query_block,
                    **_read_import_buckets(args.buckets))
+    if args.fixed_tokens is not None:
+        options["num_tokens"] = args.fixed_tokens
+    if args.context_tokens is not None:
+        options["context_tokens"] = args.context_tokens
+    if args.qsa_query_block is not None:
+        options["qsa_query_block"] = args.qsa_query_block
     if args.full_model:
         return import_model(args.model, **options)
     return import_model_layer(args.model, layer=args.layer, **options)

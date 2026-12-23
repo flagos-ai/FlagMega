@@ -324,8 +324,14 @@ class DenseMatmulCandidateProvider:
                 or implementation.contract.get("required_input_dtype", input_type.dtype.value) != input_type.dtype.value
                 or implementation.contract.get("required_output_dtype", output_type.dtype.value)
                 != output_type.dtype.value
-                or (implementation.contract.get("min_k") is not None and reduction_extent < implementation.contract["min_k"])
-                or (implementation.contract.get("max_k") is not None and reduction_extent > implementation.contract["max_k"])
+                or (
+                    implementation.contract.get("min_k") is not None
+                    and reduction_extent < implementation.contract["min_k"]
+                )
+                or (
+                    implementation.contract.get("max_k") is not None
+                    and reduction_extent > implementation.contract["max_k"]
+                )
                 or input_type.shape[0].fixed_value != 1
                 or reduction_extent < 64
                 or local_output_extent is None

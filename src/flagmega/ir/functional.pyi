@@ -989,7 +989,7 @@ class _nn:
         round_products: bool = ...,
         round_before_activation: bool = ...,
         accumulation_order: str = ...,
-        token_states: collections.abc.Sequence[flagmega.ir.core.model.Node] = ...,
+        token_states: Sequence[Node] = ...,
         name: str | None = ...,
         metadata: Metadata = ...,
     ) -> Node: ...

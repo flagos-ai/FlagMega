@@ -25,6 +25,98 @@ def _fp16_projection(node):
     return node.op == "math.block_scaled_matmul" and node.attrs.get("activation_quantization") == "fp16_operands"
 
 
+def _is_private(node, op, uses, returns):
+    return node.op == op and len(uses[node.id]) == 1 and node.id not in returns and not has_ops(node.attrs)
+
+
+def _match_interleaved_half(node, index, nodes, uses):
+    """The projection whose interleaved heads ``node`` takes half ``index`` of, and the nodes between."""
+    if node.op != "tensors.reshape" or nodes[node.inputs[0]].op != "tensors.slice":
+        return None
+    part = nodes[node.inputs[0]]
+    split, attrs = nodes[part.inputs[0]], part.attrs
+    expected_slice = ((2,), (index,), (index + 1,))
+    if (split.op != "tensors.reshape" or not _fp16_projection(nodes[split.inputs[0]]) or len(_shape(split)) != 4
+            or _shape(split)[2] != 2 or _shape(split)[0] < _MIN_TOKENS
+            or (tuple(attrs["axes"]), tuple(attrs["starts"]), tuple(attrs["ends"])) != expected_slice
+            or len(uses[part.id]) != 1):
+        return None
+    tokens, heads, _, width = _shape(split)
+    return (nodes[split.inputs[0]], part, split) if _shape(node) == (tokens, heads, width) else None
+
+
+def _match_query_rows(pack, nodes, uses, returns):
+    if pack.op != "tensors.pack" or pack.attrs["axis"] not in (-1, 2) or len(pack.attrs["lanes"]) != 1:
+        return None
+    rope = nodes[pack.inputs[0]]
+    if (
+        not _is_private(rope, "nn.rope", uses, returns)
+        or not _is_private(nodes[rope.inputs[0]], "nn.norm_apply", uses, returns)
+    ):
+        return None
+    apply = nodes[rope.inputs[0]]
+    value, stats, scale, bias = (nodes[name] for name in apply.inputs)
+    found = _match_interleaved_half(value, 0, nodes, uses)
+    if (found is None or not _is_private(stats, "nn.norm_stats", uses, returns) or stats.attrs["use_mean"]
+            or nodes[stats.inputs[0]] is not value
+            or uses[value.id] != {apply.id, stats.id} or apply.attrs.get("round_before_scale")
+            or apply.attrs["output_dtype"] != "float32" or bias.op != "builtin.splat_const"
+            or bias.attrs["value"] != 0.0
+            or rope.attrs["rotary_dim"] != 64 or len(_shape(scale)) != 1):
+        return None
+    return make_node("nn.query_norm_rope_rows", pack.id, (found[0], scale, *(
+        nodes[name] for name in rope.inputs[1:3])), {
+        "heads": _shape(value)[1], "lanes": pack.attrs["lanes"][0], "epsilon": apply.attrs["epsilon"],
+        "rotary_dim": rope.attrs["rotary_dim"]}, pack.metadata)
+
+
+def _match_gated_rows(cast, nodes, uses, returns):
+    if (cast.op != "tensors.cast" or logical_type(cast.type).dtype != DType.FLOAT16 or has_ops(cast.attrs)
+            or not all(_fp16_projection(nodes[name]) for name in uses[cast.id])):
+        return None
+    flat = nodes[cast.inputs[0]]
+    if (
+        not _is_private(flat, "tensors.reshape", uses, returns)
+        or not _is_private(nodes[flat.inputs[0]], "math.mul", uses, returns)
+    ):
+        return None
+    attention, gate = (nodes[name] for name in nodes[flat.inputs[0]].inputs)
+    if (
+        not _is_private(attention, "tensors.unpack", uses, returns)
+        or not _is_private(gate, "math.sigmoid", uses, returns)
+    ):
+        return None
+    found = _match_interleaved_half(nodes[gate.inputs[0]], 1, nodes, uses)
+    if found is None or len(uses[gate.inputs[0]]) != 1 or nodes[attention.inputs[0]].op != "nn.dsa_paged_attention":
+        return None
+    return make_node("nn.gated_attention_rows", cast.id, (nodes[attention.inputs[0]], found[0]), {}, cast.metadata)
+
+
+def _match_gate_dot_rows(gate, nodes, uses, returns):
+    if (
+        gate.op != "math.sigmoid"
+        or not _is_private(nodes[gate.inputs[0]], "math.reduce_sum", uses, returns)
+        or has_ops(gate.attrs)
+    ):
+        return None
+    total = nodes[gate.inputs[0]]
+    if (tuple(total.attrs["axes"]) not in ((-1,), (1,)) or not total.attrs["keep_dims"]
+            or not _is_private(nodes[total.inputs[0]], "math.mul", uses, returns)):
+        return None
+    value, spread = (nodes[name] for name in nodes[total.inputs[0]].inputs)
+    has_fp16_reader = any(
+        _fp16_projection(nodes[reader])
+        for name in uses[value.id] if nodes[name].op == "tensors.cast"
+        for reader in uses[name]
+    )
+    if (not _is_private(spread, "tensors.broadcast_to", uses, returns) or len(_shape(value)) != 2
+            or _shape(value)[0] < _MIN_TOKENS or _shape(value)[0] % GATE_DOT_TOKENS
+            or _shape(nodes[spread.inputs[0]]) not in ((1, _shape(value)[1]), (_shape(value)[1],))
+            or not has_fp16_reader):
+        return None
+    return make_node("nn.gate_dot_rows", gate.id, (value, nodes[spread.inputs[0]]), {}, gate.metadata)
+
+
 def form_token_rows(module):
     nodes = module.node_map
     uses = defaultdict(set)
@@ -33,81 +125,11 @@ def form_token_rows(module):
             uses[value].add(node.id)
     returns = {value for function in module.functions for value in function.outputs}
     fused = {}
-
-    def private(node, op):
-        return node.op == op and len(uses[node.id]) == 1 and node.id not in returns and not has_ops(node.attrs)
-
-    def source(node, index=0):
-        return nodes[node.inputs[index]]
-
-    def half(node, index):
-        """The projection whose interleaved heads ``node`` takes half ``index`` of, and the nodes between."""
-        if node.op != "tensors.reshape" or source(node).op != "tensors.slice":
-            return None
-        part = source(node)
-        split, attrs = source(part), part.attrs
-        if (split.op != "tensors.reshape" or not _fp16_projection(source(split)) or len(_shape(split)) != 4
-                or _shape(split)[2] != 2 or _shape(split)[0] < _MIN_TOKENS
-                or (tuple(attrs["axes"]), tuple(attrs["starts"]), tuple(attrs["ends"])) != ((2,), (index,), (index + 1,))
-                or len(uses[part.id]) != 1):
-            return None
-        tokens, heads, _, width = _shape(split)
-        return (source(split), part, split) if _shape(node) == (tokens, heads, width) else None
-
-    def query(pack):
-        if pack.op != "tensors.pack" or pack.attrs["axis"] not in (-1, 2) or len(pack.attrs["lanes"]) != 1:
-            return
-        rope = source(pack)
-        if not private(rope, "nn.rope") or not private(source(rope), "nn.norm_apply"):
-            return
-        apply = source(rope)
-        value, stats, scale, bias = (nodes[name] for name in apply.inputs)
-        found = half(value, 0)
-        if (found is None or not private(stats, "nn.norm_stats") or stats.attrs["use_mean"] or source(stats) is not value
-                or uses[value.id] != {apply.id, stats.id} or apply.attrs.get("round_before_scale")
-                or apply.attrs["output_dtype"] != "float32" or bias.op != "builtin.splat_const" or bias.attrs["value"] != 0.0
-                or rope.attrs["rotary_dim"] != 64 or len(_shape(scale)) != 1):
-            return
-        fused[pack.id] = make_node("nn.query_norm_rope_rows", pack.id, (found[0], scale, *(
-            nodes[name] for name in rope.inputs[1:3])), {
-            "heads": _shape(value)[1], "lanes": pack.attrs["lanes"][0], "epsilon": apply.attrs["epsilon"],
-            "rotary_dim": rope.attrs["rotary_dim"]}, pack.metadata)
-
-    def gated(cast):
-        if (cast.op != "tensors.cast" or logical_type(cast.type).dtype != DType.FLOAT16 or has_ops(cast.attrs)
-                or not all(_fp16_projection(nodes[name]) for name in uses[cast.id])):
-            return
-        flat = source(cast)
-        if not private(flat, "tensors.reshape") or not private(source(flat), "math.mul"):
-            return
-        attention, gate = (nodes[name] for name in source(flat).inputs)
-        if not private(attention, "tensors.unpack") or not private(gate, "math.sigmoid"):
-            return
-        found = half(source(gate), 1)
-        if found is None or len(uses[gate.inputs[0]]) != 1 or source(attention).op != "nn.dsa_paged_attention":
-            return
-        fused[cast.id] = make_node("nn.gated_attention_rows", cast.id, (source(attention), found[0]), {}, cast.metadata)
-
-    def gate_dot(gate):
-        if gate.op != "math.sigmoid" or not private(source(gate), "math.reduce_sum") or has_ops(gate.attrs):
-            return
-        total = source(gate)
-        if (tuple(total.attrs["axes"]) not in ((-1,), (1,)) or not total.attrs["keep_dims"]
-                or not private(source(total), "math.mul")):
-            return
-        value, spread = (nodes[name] for name in source(total).inputs)
-        if (not private(spread, "tensors.broadcast_to") or len(_shape(value)) != 2 or _shape(value)[0] < _MIN_TOKENS
-                or _shape(value)[0] % GATE_DOT_TOKENS
-                or _shape(source(spread)) not in ((1, _shape(value)[1]), (_shape(value)[1],))
-                or not any(_fp16_projection(nodes[reader]) for name in uses[value.id] if nodes[name].op == "tensors.cast"
-                           for reader in uses[name])):
-            return
-        fused[gate.id] = make_node("nn.gate_dot_rows", gate.id, (value, source(spread)), {}, gate.metadata)
-
     for node in module.nodes:
-        query(node)
-        gated(node)
-        gate_dot(node)
+        for matcher in (_match_query_rows, _match_gated_rows, _match_gate_dot_rows):
+            replacement = matcher(node, nodes, uses, returns)
+            if replacement is not None:
+                fused[node.id] = replacement
     if not fused:
         return module
     result = replace(module, nodes=tuple(fused.get(node.id, node) for node in module.nodes))

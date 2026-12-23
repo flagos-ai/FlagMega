@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-import os
+import contextlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -234,10 +234,8 @@ class HostStagedCppBundleRuntime:
         self._prefill_prepared.clear()
         self._decode_history_base.clear()
         for _, rt in self._programs:
-            try:
+            with contextlib.suppress(Exception):
                 rt.close()
-            except Exception:
-                pass
         if self._mapped_pool is not None:
             try:
                 self._mapped_pool.close()

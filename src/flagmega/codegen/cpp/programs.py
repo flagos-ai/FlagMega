@@ -292,7 +292,9 @@ def _project_native_program_entry(
     contexts.append(context)
 
 
-def _native_pointer_bounds(program, module, buffer_plan, names, bindings, describe_function_runtime_binding, runtime_bindings):
+def _native_pointer_bounds(
+    program, module, buffer_plan, names, bindings, describe_function_runtime_binding, runtime_bindings,
+):
     owner = program.get('owning_function')
     bounds = {}
     if owner is not None or not program.get('scoped_entry_arguments'):
@@ -358,7 +360,9 @@ def _render_device_programs(descriptor):
         kernels = []
         parts.append('namespace flagmega_entry_'+str(context['entry_id'])+' {')
         if context.get('cpp_prefetch_code'):
-            parts.append('static __device__ __attribute__((noinline, used)) void ftt_code_begin() { __asm__ __volatile__(""); }')
+            parts.append(
+                'static __device__ __attribute__((noinline, used)) void ftt_code_begin() { __asm__ __volatile__(""); }'
+            )
         for template in context['kernel_templates']:
             source = registry.render(template, context)
             lines = []

@@ -41,13 +41,12 @@ class HcPreCandidateProvider:
             ))
         return _proposal(tuple(candidates)) if candidates else None
 
-    def propose(self, node, context):
+    def _propose_special_hc(self, node, context):
         from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
         from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
 
         if node.op == "nn.hc8_up_collapse":
             return self._propose_hc8_up_collapse(node, context)
-
         if node.op in self._cofused:
             family, variant = self._cofused[node.op]
             cores = getattr(context.target.capability, "vector_core_num", 0)
@@ -60,7 +59,6 @@ class HcPreCandidateProvider:
                 if impl.variant == variant
             )
             return _proposal(candidates) if candidates else None
-
         if node.op == "nn.hc_inject_norm_rows":
             if effective_execution_mesh(context.module, node) != ExecutionMesh.dynamic():
                 return None
@@ -75,10 +73,24 @@ class HcPreCandidateProvider:
                 return None
             rows, width = (dim.fixed_value for dim in tensor_of(node.type).shape)
             candidates = tuple(
-                context.configure_implementation(impl, semantic_parameters={"task_mapping": TaskLaunchRecipe(
-                    -(-rows // impl.parameters["tile_m"]) * (width // impl.parameters["tile_n"]), 1, "ordinary").to_data()})
+                context.configure_implementation(impl, semantic_parameters={
+                    "task_mapping": TaskLaunchRecipe(
+                        -(-rows // impl.parameters["tile_m"]) * (width // impl.parameters["tile_n"]),
+                        1,
+                        "ordinary",
+                    ).to_data(),
+                })
                 for impl in context.implementations("hc_pre_collapse") if impl.variant == "q4_wmma")
             return _proposal(candidates) if candidates else None
+        return False
+
+    def propose(self, node, context):
+        from flagmega.ir.schemas.execution_mesh import ExecutionMesh, effective_execution_mesh
+        from flagmega.ir.schemas.launch_recipe import TaskLaunchRecipe
+
+        special = self._propose_special_hc(node, context)
+        if special is not False:
+            return special
 
         tokens = None
         gate_rows = None
@@ -97,8 +109,9 @@ class HcPreCandidateProvider:
                 tokens = rows
 
         candidates = []
+        skip_variants = ("norm_down_gate", "up_collapse", "sm120_hc8_up_collapse", "q4_wmma", "inject_norm_rows")
         for impl in context.implementations(node.op.removeprefix("nn.")):
-            if impl.variant in ("norm_down_gate", "up_collapse", "sm120_hc8_up_collapse", "q4_wmma", "inject_norm_rows"):
+            if impl.variant in skip_variants:
                 continue
             semantic = {}
             if tokens is not None and tokens.maximum is not None:

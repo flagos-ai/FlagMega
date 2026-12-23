@@ -21,7 +21,9 @@ LDS_ARENA_BYTES = 20 * 1024
 SPLIT_QUANTIZATION_ROWS = 4
 # Weight bytes one CTA reads ahead; all CTAs together must stay well inside the 2 MB L2 cache.
 PREFETCH_BYTES = 8 * 1024
-LDS_ARENA_DECLARATION = f"static __shared__ __attribute__((aligned(16))) unsigned char _ftt_lds_arena[{LDS_ARENA_BYTES}];"
+LDS_ARENA_DECLARATION = (
+    f"static __shared__ __attribute__((aligned(16))) unsigned char _ftt_lds_arena[{LDS_ARENA_BYTES}];"
+)
 
 _SCRATCH_ALIGNMENT = 128
 
@@ -67,8 +69,10 @@ def fold_layer_calls(body: str) -> str:
     calls = [index for index, line in enumerate(lines) if _LAYER_CALL.match(line)]
     if len(calls) < 4:
         return body
-    between = ["\n".join(line for line in lines[left + 1:right] if line.strip() and not line.lstrip().startswith("//"))
-               for left, right in zip(calls, calls[1:])]
+    between = [
+        "\n".join(line for line in lines[left + 1:right] if line.strip() and not line.lstrip().startswith("//"))
+        for left, right in zip(calls, calls[1:], strict=False)
+    ]
     # One barrier between layers, possibly after its code prefetch.
     statements = between[0].count(";") - between[0].count("ftt::arch::prefetch_code(")
     if len(set(between)) != 1 or statements != 1:
@@ -98,19 +102,31 @@ def fold_layer_calls(body: str) -> str:
                 continue
             if moved not in columns:
                 columns[moved] = len(columns)
-                for index, displacement in zip(members, moved):
+                for index, displacement in zip(members, moved, strict=True):
                     table[index].append(displacement)
             values.append(f"(ftt_row[{columns[moved]}] + {first}LL)")
-        cases.append((kind, name, re.sub(r"ftt_row\[(\d+)\]", lambda match: values[int(match[1])], shape)))
+        cases.append((kind, name, re.sub(r"ftt_row\[(\d+)\]", lambda match, vals=values: vals[int(match[1])], shape)))
     width = max(map(len, table))
-    text = ",\n".join("        {" + ", ".join(f"{value}LL" for value in (*row, *([0] * (width - len(row))))) + "}" for row in table)
-    loop = [f"    static constexpr long long ftt_layers[{len(rows)}][{width}] __attribute__((aligned(64))) = {{\n{text}}};",
-            f"    for (int ftt_layer = 0; ftt_layer < {len(rows)}; ++ftt_layer) {{",
-            "        const long long *const ftt_row = ftt_layers[ftt_layer] + 1;",
-            "        switch (static_cast<int>(ftt_row[-1])) {"]
+    text = ",\n".join(
+        "        {" + ", ".join(f"{value}LL" for value in (*row, *([0] * (width - len(row))))) + "}"
+        for row in table
+    )
+    loop = [
+        f"    static constexpr long long ftt_layers[{len(rows)}][{width}] __attribute__((aligned(64))) = {{\n{text}}};",
+        f"    for (int ftt_layer = 0; ftt_layer < {len(rows)}; ++ftt_layer) {{",
+        "        const long long *const ftt_row = ftt_layers[ftt_layer] + 1;",
+        "        switch (static_cast<int>(ftt_row[-1])) {",
+    ]
     for kind, name, arguments in cases:
         loop += [f"        case {kind}:", f"    {name}({arguments});", "            break;"]
-    loop += ["        default: break;", "        }", f"        if (ftt_layer + 1 < {len(rows)}) {{", between[0], "        }", "    }"]
+    loop += [
+        "        default: break;",
+        "        }",
+        f"        if (ftt_layer + 1 < {len(rows)}) {{",
+        between[0],
+        "        }",
+        "    }",
+    ]
     return "\n".join((*lines[:calls[0]], *loop, *lines[calls[-1] + 1:]))
 
 
@@ -180,7 +196,8 @@ def _validate_attention(call, descriptor) -> None:
     axes = [axis for axis, name in enumerate(("shard_y", "shard_x")) if name in coordinates]
     hierarchy = tuple(descriptor.get("mesh_hierarchy", ()))
     if (len(hierarchy) != 2 or len(axes) != 1 or not call.get("head_sharded") or int(call["head_dim"]) % 256
-            or int(call["topk_stride"]) != 1 or int(call["query_dim_stride"]) != 8 or int(call["result_dim_stride"]) != 8
+            or int(call["topk_stride"]) != 1 or int(call["query_dim_stride"]) != 8
+            or int(call["result_dim_stride"]) != 8
             or int(call["query_head_stride"]) != int(call["head_dim"]) or call.get("query_value_type") != "tl.float32"
             or (int(call["global_query_heads"]) // int(call["num_kv_heads"])) % int(call["num_query_heads"])):
         raise CodegenError("AMD sparse attention needs whole query heads sharded over exactly one mesh axis.")
@@ -263,8 +280,12 @@ def share_kernel_bodies(text: str) -> str:
             emitted.add(name)
             types = ", ".join(f"class T{index}" for index in range(len(names)))
             parameters = ", ".join(f"T{index} *const {pointer}" for index, pointer in enumerate(names))
-            definition = f"template <{types}>\n{_OUTLINED} {name}({parameters}, unsigned int *ftt_grid_barrier) {{\n{shared}\n}}\n\n"
-        call = f"    {name}({', '.join(names)}, {'ftt_grid_barrier' if 'ftt_grid_barrier' in signature else 'nullptr'});"
+            definition = (
+                f"template <{types}>\n{_OUTLINED} {name}({parameters}, unsigned int *ftt_grid_barrier) "
+                f"{{\n{shared}\n}}\n\n"
+            )
+        barrier_arg = "ftt_grid_barrier" if "ftt_grid_barrier" in signature else "nullptr"
+        call = f"    {name}({', '.join(names)}, {barrier_arg});"
         if "block_index" in head:
             head = "\n    const ftt::dim_t block_index = ftt::arch::block_id();" + head
         return f"{definition}static FTT_DEVICE void {symbol}({signature}) {{\n{head}{call}\n}}\n"
@@ -316,7 +337,10 @@ def _overlap_shared_expert(descriptor, region) -> None:
             if event["kind"] == "barrier" and event["scope"] == "grid":
                 epochs.append([event])
             epochs[-1].append(event) if not (event["kind"] == "barrier" and event["scope"] == "grid") else None
-        members = [[calls.get(event.get("symbol")) for event in epoch if event["kind"] != "barrier"] for epoch in epochs]
+        members = [
+            [calls.get(event.get("symbol")) for event in epoch if event["kind"] != "barrier"]
+            for epoch in epochs
+        ]
         for index in range(1, len(epochs) - 3):
             router, routing, gate_up, down, tail = members[index - 1:index + 4]
             if (None in (*router, *routing, *gate_up, *down, *tail)
@@ -324,23 +348,46 @@ def _overlap_shared_expert(descriptor, region) -> None:
                     or router[0]["family"] not in {"dense_matmul", "block_fp8"}
                     or [call["family"] for call in routing] != ["staged_routing"]
                     or [call["family"] for call in gate_up] != ["routed_bank_gate_up"]
-                    or [call["family"] for call in down] != ["routed_bank_down", "block_fp8", "block_fp8", "elementwise"]
+                    or [call["family"] for call in down] != [
+                        "routed_bank_down", "block_fp8", "block_fp8", "elementwise"]
                     or len(tail) < 3 or tail[0]["family"] != "block_fp8" or tail[-1]["family"] != "elementwise"):
                 continue
             hidden, product, merge = _actual(gate_up[0], "inputs"), down[3], tail[-1]
             produced = _extent(_storage(product, writes=True)[0])
-            reads = {buffer["buffer"]: buffer for call in (*down[1:], *tail[:-1]) for buffer in _storage(call, writes=False)}
-            hidden_abi = next((buffer for buffer in _storage(gate_up[0], writes=False) if buffer["buffer"] == hidden), None)
-            foreign = [buffer for buffer in reads.values() if buffer["storage"] == "workspace" and _extent(buffer) != produced
-                       and (hidden_abi is None or buffer["pool_byte_offset"] != hidden_abi["pool_byte_offset"])]
-            fixed = [buffer for call in (*router, *routing, *gate_up, down[0]) for buffer in _storage(call, writes=False)]
+            reads = {
+                buffer["buffer"]: buffer
+                for call in (*down[1:], *tail[:-1])
+                for buffer in _storage(call, writes=False)
+            }
+            hidden_abi = next(
+                (buffer for buffer in _storage(gate_up[0], writes=False) if buffer["buffer"] == hidden), None,
+            )
+            foreign = [
+                buffer for buffer in reads.values()
+                if buffer["storage"] == "workspace" and _extent(buffer) != produced
+                and (hidden_abi is None or buffer["pool_byte_offset"] != hidden_abi["pool_byte_offset"])
+            ]
+            fixed = [
+                buffer for call in (*router, *routing, *gate_up, down[0])
+                for buffer in _storage(call, writes=False)
+            ]
             if (foreign or any(buffer["storage"] == "block_local_data" for buffer in fixed)
-                    or any(buffer["storage"] == "workspace" for call in tail[:-1] for buffer in _storage(call, writes=True))
-                    or _extent(_storage(tail[0], writes=False)[0]) != produced or product["result"] not in tail[0]["value"]):
+                    or any(
+                        buffer["storage"] == "workspace"
+                        for call in tail[:-1] for buffer in _storage(call, writes=True)
+                    )
+                    or _extent(_storage(tail[0], writes=False)[0]) != produced
+                    or product["result"] not in tail[0]["value"]):
                 continue
-            sync = next((event for event in epochs[index + 2] if event["kind"] == "barrier" and event["scope"] == "block"), None)
-            split = next((position for position, event in enumerate(epochs[index + 2]) if event.get("symbol") == down[1]["symbol"]), None)
-            last = next((position for position, event in enumerate(epochs[index + 3]) if event.get("symbol") == merge["symbol"]), None)
+            sync = next(
+                (e for e in epochs[index + 2] if e["kind"] == "barrier" and e["scope"] == "block"), None,
+            )
+            split = next(
+                (pos for pos, e in enumerate(epochs[index + 2]) if e.get("symbol") == down[1]["symbol"]), None,
+            )
+            last = next(
+                (pos for pos, e in enumerate(epochs[index + 3]) if e.get("symbol") == merge["symbol"]), None,
+            )
             if sync is None or split is None or last is None:
                 continue
             sync = {**sync}
@@ -350,8 +397,11 @@ def _overlap_shared_expert(descriptor, region) -> None:
             stage = epochs[index + 3][1:last]
             # The scalar gate depends on the layer input alone; find where the projection is first read.
             projected = _extent(_storage(tail[0], writes=True)[0])
-            ready = next((position for position, event in enumerate(stage) if position and event["kind"] != "barrier"
-                          and projected in [_extent(buffer) for buffer in _storage(calls[event["symbol"]], writes=False)]), None)
+            ready = next(
+                (pos for pos, e in enumerate(stage) if pos and e["kind"] != "barrier"
+                 and projected in [_extent(buf) for buf in _storage(calls[e["symbol"]], writes=False)]),
+                None,
+            )
             if ready is None:
                 continue
             # One row per token, as the product it replaces.
@@ -359,8 +409,10 @@ def _overlap_shared_expert(descriptor, region) -> None:
             private = f"(ftt_grid_barrier.to(tl.pointer_type(tl.uint8)) + {offset}).to(tl.pointer_type(tl.float32))"
             tail[0]["value"] = tail[0]["value"].replace(product["result"], private)
             product["result"] = private
-            scalar_end = max(position for position in range(1, ready) if stage[position]["kind"] != "barrier"
-                             and _actual_location(calls[stage[position]["symbol"]]) == _first_input(calls, stage, ready))
+            scalar_end = max(
+                pos for pos in range(1, ready) if stage[pos]["kind"] != "barrier"
+                and _actual_location(calls[stage[pos]["symbol"]]) == _first_input(calls, stage, ready)
+            )
             begin = next(position for position in range(1, ready) if stage[position]["kind"] != "barrier")
             epochs[index - 1] += [sync, *epochs[index + 2][split:], sync, *stage[begin:scalar_end + 1]]
             epochs[index + 1] += [sync, stage[0], sync, *stage[scalar_end + 1:]]
@@ -393,7 +445,10 @@ def _overlap_multi_token_shared_expert(descriptor, region) -> None:
             if event["kind"] == "barrier" and event["scope"] == "grid":
                 epochs.append([])
             epochs[-1].append(event)
-        members = [[calls.get(event.get("symbol")) for event in epoch if event["kind"] != "barrier"] for epoch in epochs]
+        members = [
+            [calls.get(event.get("symbol")) for event in epoch if event["kind"] != "barrier"]
+            for epoch in epochs
+        ]
         removed = []
         for index in range(1, len(epochs) - 4):
             group = members[index - 1:index + 5]
@@ -401,7 +456,8 @@ def _overlap_multi_token_shared_expert(descriptor, region) -> None:
                 continue
             router, routing, gate_up, down, projection, tail = group
             families = [[call["family"] for call in epoch] for epoch in group]
-            if (len(router) != 1 or families[0][0] not in {"dense_matmul", "block_fp8"} or _q8_operand(router[0]) is not None
+            if (len(router) != 1 or families[0][0] not in {"dense_matmul", "block_fp8"}
+                    or _q8_operand(router[0]) is not None
                     or families[1] != ["staged_routing"] or families[2] != ["routed_bank_gate_up"]
                     or families[3] != ["routed_bank_down", "block_fp8", "block_fp8", "elementwise"]
                     or families[4] != ["block_fp8", "broadcast_to", "elementwise"]
@@ -416,35 +472,48 @@ def _overlap_multi_token_shared_expert(descriptor, region) -> None:
                     for call in moved for buffer in _storage(call, writes=False))
                     or any(buffer["storage"] == "workspace" for call in (*tail[:-1], *down[1:3], *projection[:2])
                            for buffer in _storage(call, writes=True))
-                    or any(buffer["storage"] == "block_local_data" for call in fixed for buffer in _storage(call, writes=False))
+                    or any(
+                        buffer["storage"] == "block_local_data"
+                        for call in fixed for buffer in _storage(call, writes=False)
+                    )
                     or hidden not in [_extent(buffer) for buffer in _storage(gate_up[0], writes=False)]
                     or _extent(_storage(projection[0], writes=False)[0]) != produced
                     or _extent(_storage(tail[0], writes=False)[0]) != scaled
                     or product["result"] not in projection[0]["value"]
                     or not any(isinstance(value, str) and weighted["result"] in value for value in tail[0].values())):
                 continue
-            sync = next((event for event in epochs[index + 2] if event["kind"] == "barrier" and event["scope"] == "block"), None)
-            split = next(position for position, event in enumerate(epochs[index + 2]) if event.get("symbol") == down[1]["symbol"])
-            last = next(position for position, event in enumerate(epochs[index + 4]) if event.get("symbol") == merge["symbol"])
+            sync = next(
+                (e for e in epochs[index + 2] if e["kind"] == "barrier" and e["scope"] == "block"), None,
+            )
+            split = next(
+                pos for pos, e in enumerate(epochs[index + 2]) if e.get("symbol") == down[1]["symbol"]
+            )
+            last = next(
+                pos for pos, e in enumerate(epochs[index + 4]) if e.get("symbol") == merge["symbol"]
+            )
             if sync is None:
                 continue
             offsets = {}
             for name, writer, reader, (_, begin, end) in (
-                    ("shared_expert", product, projection[0], produced), ("shared_expert_gate", weighted, tail[0], scaled)):
+                ("shared_expert", product, projection[0], produced),
+                ("shared_expert_gate", weighted, tail[0], scaled),
+            ):
                 offset = region(name, end - begin)
                 offsets[name] = offset
                 private = f"(ftt_grid_barrier.to(tl.pointer_type(tl.uint8)) + {offset}).to(tl.pointer_type(tl.float32))"
                 _redirect(reader, writer["result"], private)
                 writer["result"] = private
             gate = epochs[index + 3]
-            project = next(position for position, event in enumerate(gate) if event.get("symbol") == projection[0]["symbol"])
+            project = next(pos for pos, e in enumerate(gate) if e.get("symbol") == projection[0]["symbol"])
             epochs[index - 1] += [sync, *epochs[index + 2][split:], sync, *gate[project + 1:]]
             # Fuse the shared-expert scalar gate: compute sigmoid(reduce_sum(scaled)) on idle CTAs
             # [rows..2*rows-1] in parallel with staged_routing (CTAs [0..rows-1]), writing each token's
             # scalar in-place into scaled[row, 0] (zero extra scratch), then multiply shared_down's output.
             fuse_gate = (
                 len(tail) == 7
-                and [call["family"] for call in tail[:-1]] == ["reduce_sum", "pad", "elementwise", "slice", "broadcast_to", "elementwise"]
+                and [call["family"] for call in tail[:-1]] == [
+                    "reduce_sum", "pad", "elementwise", "slice", "broadcast_to", "elementwise",
+                ]
                 and tail[2].get("variant") == "sigmoid" and tail[5].get("variant") == "mul"
                 and tail[5].get("lhs") == projection[0]["result"]
                 and tail[5].get("lhs_offset") == "local_offsets" and tail[5].get("result_offset") == "local_offsets"
@@ -459,7 +528,9 @@ def _overlap_multi_token_shared_expert(descriptor, region) -> None:
                 tail[0]["cpp_shared_gate_reduce"] = {"offset": gate_offset, "stride": stride_floats, "cta_base": rows}
                 projection[0]["cpp_shared_gate_mul"] = {"offset": gate_offset, "stride": stride_floats}
                 projection[0]["result"] = tail[5]["result"]
-                reduce_pos = next(pos for pos, ev in enumerate(epochs[index + 4]) if ev.get("symbol") == tail[0]["symbol"])
+                reduce_pos = next(
+                    pos for pos, ev in enumerate(epochs[index + 4]) if ev.get("symbol") == tail[0]["symbol"]
+                )
                 epochs[index].append(epochs[index + 4][reduce_pos])
                 epochs[index + 1] += [sync, gate[project]]
             else:
@@ -478,9 +549,13 @@ def _prefetch_weights(descriptor) -> None:
     blocks, threads = int(descriptor["grid_total_blocks"]), int(descriptor["block_threads"])
     for function in descriptor.get("device_functions", ()):
         events = list(function["schedule"]["consumer_events"])
-        for index, (barrier, event) in enumerate(zip(events, events[1:])):
+        for index, (barrier, event) in enumerate(zip(events, events[1:], strict=False)):
             call = calls.get(event.get("symbol"))
-            if (barrier["kind"], barrier.get("scope")) != ("barrier", "grid") or call is None or call["family"] != "block_fp8":
+            if (
+                (barrier["kind"], barrier.get("scope")) != ("barrier", "grid")
+                or call is None
+                or call["family"] != "block_fp8"
+            ):
                 continue
             row_bytes = int(call["k"]) // 256 * 144
             segments, stride = 1, 0
@@ -518,15 +593,23 @@ def _fuse_hyper_connections(descriptor, region) -> None:
     for function in descriptor.get("device_functions", ()):
         events = list(function["schedule"]["consumer_events"])
         dropped: set[int] = set()
-        stages = [(index, calls.get(event.get("symbol"))) for index, event in enumerate(events) if event["kind"] != "barrier"]
-        for window in zip(*(stages[offset:] for offset in range(5))):
-            positions, (norm, down, gate, up, collapse) = zip(*window)
+        stages = [
+            (index, calls.get(event.get("symbol")))
+            for index, event in enumerate(events)
+            if event["kind"] != "barrier"
+        ]
+        for window in zip(*(stages[offset:] for offset in range(5)), strict=False):
+            positions, (norm, down, gate, up, collapse) = zip(*window, strict=True)
             if None in (norm, down, gate, up, collapse):
                 continue
             if [call["family"] for call in (norm, down, gate, up, collapse)] != [
                     "hc_pre_norm", "block_fp8", "hc_pre_down_gate", "block_fp8", "hc_pre_collapse"]:
                 continue
-            between = [events[index] for left, right in zip(positions, positions[1:]) for index in range(left + 1, right)]
+            between = [
+                events[index]
+                for left, right in zip(positions, positions[1:], strict=False)
+                for index in range(left + 1, right)
+            ]
             if len(between) != 4 or any(event["kind"] != "barrier" or event["scope"] != "grid" for event in between):
                 continue
             rank, up_rank, width = int(gate["rank"]), int(gate["up_rank"]), int(collapse["width"])
@@ -534,7 +617,9 @@ def _fuse_hyper_connections(descriptor, region) -> None:
             tokens = int(norm["tokens"])
             if (not gate.get("inject") or any(int(call["tokens"]) != tokens for call in (gate, collapse))
                     or any(int(call.get("local_m") or 1) != tokens for call in (down, up))
-                    or down["result"] != gate["down"] or up["result"] != collapse["up"] or norm["result"] != collapse["norm"]
+                    or down["result"] != gate["down"]
+                    or up["result"] != collapse["up"]
+                    or norm["result"] != collapse["norm"]
                     or gate["result"] not in up["value"] or norm["result"] not in down["value"]
                     or up_rank % blocks or not 0 < rank - up_rank <= blocks or columns != 32 or width % blocks
                     or int(down["k"]) // 2048 not in {2, 4} or int(up["k"]) not in {256, 512}
@@ -546,16 +631,24 @@ def _fuse_hyper_connections(descriptor, region) -> None:
             # The collapse output may reuse the storage of the gate output, which the
             # up projection of a slower CTA can still be reading: keep the latter private.
             # It holds one row per token.
-            private = f"(ftt_grid_barrier.to(tl.pointer_type(tl.uint8)) + {region('hyper_connection_gate', 4 * up_rank * tokens)}).to(tl.pointer_type(tl.float32))"
+            gate_off = region("hyper_connection_gate", 4 * up_rank * tokens)
+            private = f"(ftt_grid_barrier.to(tl.pointer_type(tl.uint8)) + {gate_off}).to(tl.pointer_type(tl.float32))"
             up["value"], gate["result"] = up["value"].replace(gate["result"], private), private
             down["cpp_gate"], up["cpp_collapse"] = gate, collapse
             dropped |= {positions[2], positions[2] - 1, positions[4], positions[4] - 1}
         if dropped:
-            function["schedule"]["consumer_events"] = [event for index, event in enumerate(events) if index not in dropped]
+            function["schedule"]["consumer_events"] = [
+                event for index, event in enumerate(events) if index not in dropped
+            ]
 
 
 def _names(*expressions) -> list[str]:
-    return [name for text in expressions for name in _POINTER_NAME.findall(str(text)) if name not in {"to", "tl", "pointer_type", "float32"}]
+    return [
+        name
+        for text in expressions
+        for name in _POINTER_NAME.findall(str(text))
+        if name not in {"to", "tl", "pointer_type", "float32"}
+    ]
 
 
 def _published_row(read, width, rows, producer) -> int | None:
@@ -613,13 +706,81 @@ def _share_quantized(descriptor, region) -> None:
             width = _q8_width(call)
             if width is None or (call["family"] == "routed_bank_gate_up" and width // blocks % 32):
                 continue
-            result = next((extent for extent in written if extent[2] - extent[1] == 4 * width * _q8_published_rows(call)), None)
+            result = next(
+                (ext for ext in written if ext[2] - ext[1] == 4 * width * _q8_published_rows(call)), None,
+            )
             # One region per width: an unfinished reader keeps the next producer private.
             live[width] = (result, call, epoch) if result and last_read.get(width, -1) < epoch else None
         # Any routed_bank_gate_up that published Q8 and had no float reader can skip its dead workspace float write.
         for call in calls.values():
-            if call.get("family") == "routed_bank_gate_up" and "cpp_q8_target" in call and not call.get("cpp_q8_has_float_reader"):
+            if (
+                call.get("family") == "routed_bank_gate_up"
+                and "cpp_q8_target" in call
+                and not call.get("cpp_q8_has_float_reader")
+            ):
                 call["cpp_q8_only"] = True
+
+
+def _validate_amd_call(call: dict[str, object], descriptor: dict[str, object], warps: int, blocks: int, region) -> None:
+    family = call.get("family")
+    if call.get("variant") in ("q4_wmma", "sequence"):
+        return  # prefill tiles and heads: ordinary CTAs with their own preconditions
+    if family == "block_fp8":
+        pairs = int(call["k"]) // 64
+        if (int(call["k"]) % 256 or pairs & (pairs - 1) or pairs // 32 > warps
+                or call.get("activation_quantization") not in {"ggml_q8_1", "none"}):
+            raise CodegenError(f"AMD INT4 projection does not support K={call['k']}.")
+    elif family in {"routed_bank_gate_up", "routed_bank_down"}:
+        if int(call["expert_rows"]) * int(call["routes"]) % blocks or int(call["expert_rows"]) % blocks:
+            raise CodegenError("AMD routed banks need a grid that divides the expert rows.")
+        if family == "routed_bank_gate_up" and int(call["hidden_size"]) != 2048:
+            raise CodegenError("AMD routed gate/up needs 2048 input features.")
+        if family == "routed_bank_down" and (int(call["hidden_size"]) not in {256, 512, 1024, 2048}
+                                             or int(call["routes"]) % (2048 // int(call["hidden_size"]))):
+            raise CodegenError("AMD routed down needs whole warps of routes.")
+    elif family == "gdn_recurrent":
+        if (call.get("a_weight_encoding") or call.get("b_weight_encoding") or not call.get("qk_norm_add")
+                or call.get("round_normalized_qk") or call.get("round_beta") or call.get("round_core")
+                or int(call["local_m"]) > 8 or int(call["key_dim"]) % 128 or int(call["value_dim"]) % 32
+                or int(call["value_dim"]) % int(call["local_capacity"])
+                or str(call["active_values"]) != str(call["local_capacity"])):
+            raise CodegenError("AMD GDN update needs dense gate projections and value rows of one head per CTA.")
+        if int(call["local_m"]) > 1:
+            # The tokens' core outputs all wait for one barrier; the IR scratch holds one token.
+            call["cpp_core_offset"] = region(
+                "gdn_core", 4 * int(call["local_m"]) * int(call["value_heads"]) * int(call["value_dim"]))
+    elif family == "qsa_indexer":
+        _configure_qsa_indexer_call(call, blocks, region)
+    elif family == "dsa_paged_attention":
+        _validate_attention(call, descriptor)
+        call["cpp_scratch_offset"] = region(
+            "attention_partials",
+            4 * int(call.get("tokens", 1)) * blocks * int(call["num_query_heads"]) * (int(call["head_dim"]) + 2))
+    if _arena_bytes(call, descriptor) > LDS_ARENA_BYTES:
+        raise CodegenError(f"{call.get('call')} exceeds the shared LDS arena.")
+
+
+def _configure_qsa_indexer_call(call: dict[str, object], blocks: int, region) -> None:
+    if (int(call["dim"]) != 128 or int(call["rotary_half"]) != 32 or int(call["page_size"]) % int(call["ratio"])
+            or not call.get("can_rank") or int(call["budget"]) % int(call["ratio"])):
+        raise CodegenError("AMD sparse index needs 128 key features with a 64-feature rotary prefix.")
+    # A decode step of several tokens ranks its query rows side by side.
+    toks = int(call.get("tokens", 1))
+    rows = toks if 1 < toks <= blocks and toks < 16 else 1
+    # A prefill chunk prepares the keys once and ranks four rows per CTA at a time.
+    chunk = toks >= 16 and int(call["tokens"]) % 4 == 0 and blocks > 1
+    winner_rows = blocks if chunk else rows
+    block = int(call.get("query_block", 1))
+    if block > 1 and (not chunk or int(call["tokens"]) % block):
+        raise CodegenError("AMD shared QSA selection needs a prefill chunk of whole query blocks.")
+    call["cpp_scratch_offset"] = region(
+        "qsa_winners", 4 * winner_rows * int(call["budget"]) // int(call["ratio"]),
+    )
+    if chunk:
+        call["cpp_prepared_offset"] = region("qsa_prepared", 2 * int(call["group_tile"]) * int(call["dim"]))
+        call["cpp_row_keys_offset"] = region("qsa_row_keys", 4 * 4 * blocks * int(call["group_tile"]))
+    if rows > 1:
+        call["cpp_keys_offset"] = region("qsa_keys", 4 * rows * int(call["group_tile"]))
 
 
 def configure_amd_entry(descriptor: dict[str, object]) -> None:
@@ -654,57 +815,7 @@ def configure_amd_entry(descriptor: dict[str, object]) -> None:
         # Only the resident grid runs long enough to lose its own instructions from L2.
         descriptor["cpp_prefetch_code"] = blocks > 1 and warps >= 4
     for call in descriptor.get("render_calls", ()):
-        family = call.get("family")
-        if call.get("variant") in ("q4_wmma", "sequence"):
-            continue  # prefill tiles and heads: ordinary CTAs with their own preconditions
-        if family == "block_fp8":
-            pairs = int(call["k"]) // 64
-            if (int(call["k"]) % 256 or pairs & (pairs - 1) or pairs // 32 > warps
-                    or call.get("activation_quantization") not in {"ggml_q8_1", "none"}):
-                raise CodegenError(f"AMD INT4 projection does not support K={call['k']}.")
-        elif family in {"routed_bank_gate_up", "routed_bank_down"}:
-            if int(call["expert_rows"]) * int(call["routes"]) % blocks or int(call["expert_rows"]) % blocks:
-                raise CodegenError("AMD routed banks need a grid that divides the expert rows.")
-            if family == "routed_bank_gate_up" and int(call["hidden_size"]) != 2048:
-                raise CodegenError("AMD routed gate/up needs 2048 input features.")
-            if family == "routed_bank_down" and (int(call["hidden_size"]) not in {256, 512, 1024, 2048}
-                                                 or int(call["routes"]) % (2048 // int(call["hidden_size"]))):
-                raise CodegenError("AMD routed down needs whole warps of routes.")
-        elif family == "gdn_recurrent":
-            if (call.get("a_weight_encoding") or call.get("b_weight_encoding") or not call.get("qk_norm_add")
-                    or call.get("round_normalized_qk") or call.get("round_beta") or call.get("round_core")
-                    or int(call["local_m"]) > 8 or int(call["key_dim"]) % 128 or int(call["value_dim"]) % 32
-                    or int(call["value_dim"]) % int(call["local_capacity"]) or str(call["active_values"]) != str(call["local_capacity"])):
-                raise CodegenError("AMD GDN update needs dense gate projections and value rows of one head per CTA.")
-            if int(call["local_m"]) > 1:
-                # The tokens' core outputs all wait for one barrier; the IR scratch holds one token.
-                call["cpp_core_offset"] = region(
-                    "gdn_core", 4 * int(call["local_m"]) * int(call["value_heads"]) * int(call["value_dim"]))
-        elif family == "qsa_indexer":
-            if (int(call["dim"]) != 128 or int(call["rotary_half"]) != 32 or int(call["page_size"]) % int(call["ratio"])
-                    or not call.get("can_rank") or int(call["budget"]) % int(call["ratio"])):
-                raise CodegenError("AMD sparse index needs 128 key features with a 64-feature rotary prefix.")
-            # A decode step of several tokens ranks its query rows side by side.
-            rows = int(call.get("tokens", 1)) if 1 < int(call.get("tokens", 1)) <= blocks and int(call.get("tokens", 1)) < 16 else 1
-            # A prefill chunk prepares the keys once and ranks four rows per CTA at a time.
-            chunk = int(call.get("tokens", 1)) >= 16 and int(call["tokens"]) % 4 == 0 and blocks > 1
-            winner_rows = blocks if chunk else rows
-            block = int(call.get("query_block", 1))
-            if block > 1 and (not chunk or int(call["tokens"]) % block):
-                raise CodegenError("AMD shared QSA selection needs a prefill chunk of whole query blocks.")
-            call["cpp_scratch_offset"] = region("qsa_winners", 4 * winner_rows * int(call["budget"]) // int(call["ratio"]))
-            if chunk:
-                call["cpp_prepared_offset"] = region("qsa_prepared", 2 * int(call["group_tile"]) * int(call["dim"]))
-                call["cpp_row_keys_offset"] = region("qsa_row_keys", 4 * 4 * blocks * int(call["group_tile"]))
-            if rows > 1:
-                call["cpp_keys_offset"] = region("qsa_keys", 4 * rows * int(call["group_tile"]))
-        elif family == "dsa_paged_attention":
-            _validate_attention(call, descriptor)
-            call["cpp_scratch_offset"] = region(
-                "attention_partials",
-                4 * int(call.get("tokens", 1)) * blocks * int(call["num_query_heads"]) * (int(call["head_dim"]) + 2))
-        if _arena_bytes(call, descriptor) > LDS_ARENA_BYTES:
-            raise CodegenError(f"{call.get('call')} exceeds the shared LDS arena.")
+        _validate_amd_call(call, descriptor, warps, blocks, region)
     if scratch:
         descriptor["launch_scratch"] = {**scratch, "counter_nbytes": int(scratch["nbytes"]), "nbytes": cursor}
 
@@ -727,6 +838,95 @@ def _entry_rw_extents(ctx: Mapping[str, object]) -> tuple[list[tuple[str, int, i
     return reads, writes
 
 
+def _single_call(contexts: list[dict[str, object]], eid: int, family: str, variant: str):
+    calls = contexts[eid].get("render_calls") or ()
+    if len(calls) != 1:
+        return None
+    call = calls[0]
+    return call if call.get("family") == family and call.get("variant") == variant else None
+
+
+def _sole_workspace_consumer(
+    contexts: list[dict[str, object]],
+    rw_cache: dict[int, tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]],
+    seq: list[int],
+    prod_idx: int,
+    ext: tuple[str, int, int],
+    consumer_family: str,
+    consumer_variant: str,
+) -> int | None:
+    if ext[0] != "workspace":
+        return None
+    consumer_pos = None
+    for pos in range(prod_idx + 1, len(seq)):
+        eid = seq[pos]
+        reads, writes = rw_cache[eid]
+        if any(_overlaps(ext, r) for r in reads):
+            if consumer_pos is not None or _single_call(contexts, eid, consumer_family, consumer_variant) is None:
+                return None
+            consumer_pos = pos
+        if any(_overlaps(ext, w) for w in writes):
+            if consumer_pos is None:
+                return None
+            # Overwritten cleanly after the sole consumer; if exact/superset overwrite, live range ends.
+            if any(w[0] == ext[0] and w[1] <= ext[1] and w[2] >= ext[2] for w in writes):
+                break
+    return consumer_pos
+
+
+def _collect_prefill_fp16_pairs(
+    contexts: list[dict[str, object]],
+    rw_cache: dict[int, tuple[list[tuple[str, int, int]], list[tuple[str, int, int]]]],
+    func_seqs: list[list[int]],
+) -> tuple[list[tuple[int, int]], list[tuple[int, int, int, int]], set[int]]:
+    gate_down_pairs: list[tuple[int, int]] = []
+    down_inject_pairs: list[tuple[int, int, int, int]] = []
+    bad_eids: set[int] = set()
+    for seq in func_seqs:
+        for idx, eid in enumerate(seq):
+            if _single_call(contexts, eid, "routed_bank_gate_up", "q4_wmma") is not None:
+                _, writes = rw_cache[eid]
+                if len(writes) == 1:
+                    cpos = _sole_workspace_consumer(
+                        contexts, rw_cache, seq, idx, writes[0], "routed_bank_down", "q4_wmma",
+                    )
+                    if cpos is not None:
+                        ceid = seq[cpos]
+                        dcall = _single_call(contexts, ceid, "routed_bank_down", "q4_wmma")
+                        creads, _ = rw_cache[ceid]
+                        if dcall is not None and creads and creads[0] == writes[0]:
+                            gate_down_pairs.append((eid, ceid))
+                        else:
+                            bad_eids.update((eid, ceid))
+                    else:
+                        bad_eids.add(eid)
+            dcall = _single_call(contexts, eid, "routed_bank_down", "q4_wmma")
+            if dcall is None:
+                continue
+            per = int(dcall.get("routes_per_token") or 1)
+            routes = int(dcall.get("routes") or 0)
+            rows = int(dcall.get("expert_rows") or 0)
+            tokens = routes // per if per > 0 else 0
+            _, writes = rw_cache[eid]
+            if per > 1 and tokens >= 64 and len(writes) == 1:
+                cpos = _sole_workspace_consumer(
+                    contexts, rw_cache, seq, idx, writes[0], "hyper_inject", "routed_rows",
+                )
+                if cpos is not None:
+                    ceid = seq[cpos]
+                    icall = _single_call(contexts, ceid, "hyper_inject", "routed_rows")
+                    creads, _ = rw_cache[ceid]
+                    if (icall is not None and int(icall.get("routes") or 0) == per
+                            and int(icall.get("width") or 0) == rows
+                            and any(r == writes[0] for r in creads)):
+                        down_inject_pairs.append((eid, ceid, writes[0][1], tokens * rows * 4))
+                    else:
+                        bad_eids.update((eid, ceid))
+                else:
+                    bad_eids.add(eid)
+    return gate_down_pairs, down_inject_pairs, bad_eids
+
+
 def configure_amd_package(package: dict[str, object]) -> None:
     """Apply cross-entry AMD prefill workspace contracts without altering the program manifest.
 
@@ -740,14 +940,6 @@ def configure_amd_package(package: dict[str, object]) -> None:
     invocations = manifest.get("invocations") or []
     if not contexts or not invocations:
         return
-    by_func: dict[str, list[int]] = {}
-    for inv in invocations:
-        eid = int(inv["entry_id"])
-        ctx = contexts[eid]
-        fn = str(ctx.get("owning_function") or "")
-        seq = by_func.setdefault(fn, [])
-        if not seq or seq[-1] != eid or len(seq) < len(contexts):
-            seq.append(eid)
     # Build per-function unique chronological entry step sequences from program_execution when available.
     exec_info = manifest.get("program_execution") or {}
     sym_to_eid = {str(c["symbol"]): int(c["entry_id"]) for c in contexts}
@@ -762,79 +954,7 @@ def configure_amd_package(package: dict[str, object]) -> None:
         func_seqs = [[int(inv["entry_id"]) for inv in invocations]]
 
     rw_cache = {int(c["entry_id"]): _entry_rw_extents(c) for c in contexts}
-
-    def single_call(eid: int, family: str, variant: str):
-        calls = contexts[eid].get("render_calls") or ()
-        if len(calls) != 1:
-            return None
-        call = calls[0]
-        return call if call.get("family") == family and call.get("variant") == variant else None
-
-    def sole_workspace_consumer(seq: list[int], prod_idx: int, ext: tuple[str, int, int],
-                                consumer_family: str, consumer_variant: str) -> int | None:
-        if ext[0] != "workspace":
-            return None
-        consumer_pos = None
-        for pos in range(prod_idx + 1, len(seq)):
-            eid = seq[pos]
-            reads, writes = rw_cache[eid]
-            if any(_overlaps(ext, r) for r in reads):
-                if consumer_pos is not None:
-                    return None
-                if single_call(eid, consumer_family, consumer_variant) is None:
-                    return None
-                consumer_pos = pos
-            if any(_overlaps(ext, w) for w in writes):
-                if consumer_pos is None:
-                    return None
-                # Overwritten cleanly after the sole consumer; if exact/superset overwrite, live range ends.
-                if any(w[0] == ext[0] and w[1] <= ext[1] and w[2] >= ext[2] for w in writes):
-                    break
-        return consumer_pos
-
-    gate_down_pairs: list[tuple[int, int]] = []
-    down_inject_pairs: list[tuple[int, int, int, int]] = []  # (down_eid, inject_eid, offset, nbytes)
-    bad_eids: set[int] = set()
-
-    for seq in func_seqs:
-        for idx, eid in enumerate(seq):
-            gcall = single_call(eid, "routed_bank_gate_up", "q4_wmma")
-            if gcall is not None:
-                _, writes = rw_cache[eid]
-                if len(writes) == 1:
-                    cpos = sole_workspace_consumer(seq, idx, writes[0], "routed_bank_down", "q4_wmma")
-                    if cpos is not None:
-                        ceid = seq[cpos]
-                        dcall = single_call(ceid, "routed_bank_down", "q4_wmma")
-                        creads, _ = rw_cache[ceid]
-                        if dcall is not None and creads and creads[0] == writes[0]:
-                            gate_down_pairs.append((eid, ceid))
-                        else:
-                            bad_eids.update((eid, ceid))
-                    else:
-                        bad_eids.add(eid)
-            dcall = single_call(eid, "routed_bank_down", "q4_wmma")
-            if dcall is not None:
-                per = int(dcall.get("routes_per_token") or 1)
-                routes = int(dcall.get("routes") or 0)
-                rows = int(dcall.get("expert_rows") or 0)
-                tokens = routes // per if per > 0 else 0
-                _, writes = rw_cache[eid]
-                if per > 1 and tokens >= 64 and len(writes) == 1:
-                    cpos = sole_workspace_consumer(seq, idx, writes[0], "hyper_inject", "routed_rows")
-                    if cpos is not None:
-                        ceid = seq[cpos]
-                        icall = single_call(ceid, "hyper_inject", "routed_rows")
-                        creads, _ = rw_cache[ceid]
-                        # hyper_inject inputs: streams, rows (routes), shared, shared_gate, injection
-                        if (icall is not None and int(icall.get("routes") or 0) == per
-                                and int(icall.get("width") or 0) == rows
-                                and any(r == writes[0] for r in creads)):
-                            down_inject_pairs.append((eid, ceid, writes[0][1], tokens * rows * 4))
-                        else:
-                            bad_eids.update((eid, ceid))
-                    else:
-                        bad_eids.add(eid)
+    gate_down_pairs, down_inject_pairs, bad_eids = _collect_prefill_fp16_pairs(contexts, rw_cache, func_seqs)
 
     for geid, deid in gate_down_pairs:
         if geid in bad_eids or deid in bad_eids:

@@ -648,72 +648,75 @@ def _prefill_task_domain(node, module):
     return is_batched_hc8_projection(node, module)
 
 
+def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
+    if node.metadata.get("kernel_program_kind") not in (None, "ordinary") or node_execution_mesh(node) is not None:
+        return False
+    tokens_per_call = module.metadata.get("tokens_per_call")
+    if node.op in ("math.block_scaled_matmul", "nn.routed_bank_gate_up", "nn.routed_bank_down"):
+        return node.attrs.get("activation_quantization") == "fp16_operands"
+    if node.op == "nn.group_routes":
+        return True
+    if node.op in (
+        "nn.hc_pre_norm", "nn.hc_pre_down_gate", "nn.hc_pre_collapse", "nn.hc_up_collapse_rows",
+        "nn.hc_inject_norm_rows", "nn.hc_inject_routed_rows", "nn.query_norm_rope_rows",
+        "nn.gated_attention_rows", "nn.gate_dot_rows",
+    ):
+        value = module.node_map[node.inputs[0]].type
+        return (isinstance(value, TensorType) and value.shape[0].is_fixed and value.shape[0].fixed_value >= 16
+                and value.shape[0].fixed_value == tokens_per_call)
+    if node.op == "nn.dsa_paged_attention":
+        query = module.node_map[node.inputs[0]].type
+        return (isinstance(query, TensorType) and query.rank == 3 and query.shape[0].is_fixed
+                and query.shape[0].fixed_value >= 16 and query.shape[0].fixed_value == tokens_per_call)
+    if node.op == "math.matmul":
+        from flagmega.ir.formats.split_product import split_wmma_shape
+
+        return head_tasks and split_wmma_shape(node, module) is not None
+    if node.op == "nn.gdn_convolution":
+        output = node.type.fields[0]
+        return (head_tasks and not node.attrs.get("token_states") and not node.attrs["round_products"]
+                and not node.attrs["round_before_activation"] and output.rank == 2 and output.shape[0].is_fixed
+                and output.shape[1].is_fixed and output.shape[1].fixed_value % 256 == 0
+                and output.shape[0].fixed_value >= 16)
+    if node.op == "nn.gdn_recurrent_core":
+        output = node.type.fields[0]
+        return output.rank == 2 and output.shape[0].is_fixed and output.shape[0].fixed_value >= 16
+    if node.op == "nn.rms_norm":
+        value = module.node_map[node.inputs[0]].type
+        return (isinstance(value, TensorType) and value.rank >= 2 and all(d.is_fixed for d in value.shape)
+                and (head_tasks or value.shape[-1].fixed_value * getattr(value.dtype, "lane_count", 1) >= 1024)
+                and value.shape[0].fixed_value == tokens_per_call)
+    if node.op in ("nn.norm_stats", "nn.norm_apply"):
+        value = module.node_map[node.inputs[0]].type
+        if not isinstance(value, TensorType):
+            return False
+        axis = int(node.attrs["axis"]) % value.rank
+        width = prod(d.fixed_value for d in value.shape[axis:]) * getattr(value.dtype, "lane_count", 1)
+        if any(not d.is_fixed for d in value.shape) or (width < 1024 and not head_tasks):
+            return False
+    if node.op in ("nn.rope", "ftt.vectorized_rope", "nn.hyper_inject"):
+        value = module.node_map[node.inputs[0]].type
+        return (head_tasks and isinstance(value, TensorType) and value.shape[0].is_fixed
+                and value.shape[0].fixed_value >= 16 and value.shape[0].fixed_value == tokens_per_call)
+    if node.op in ("nn.staged_routing", "nn.norm_stats", "nn.norm_apply"):
+        value = module.node_map[node.inputs[0]].type
+        return (isinstance(value, TensorType) and value.rank >= 2 and value.shape[0].is_fixed
+                and value.shape[0].fixed_value >= 16 and value.shape[0].fixed_value == tokens_per_call)
+    if (node.op in (*ELEMENTWISE_OP_NAMES, *_PREFILL_TRANSFORM_OPS)
+            and isinstance(node.type, TensorType) and node.type.rank >= 2):
+        rows = node.type.shape[0]
+        return rows.is_fixed and rows.fixed_value >= 16 and rows.fixed_value == tokens_per_call
+    return False
+
+
 def apply_independent_task_domains(module: IRModule, target) -> IRModule:
     if module.metadata.get("kernel_program_kind") not in (None, "ordinary"):
         return module
     head_tasks = getattr(target, "codegen_platform", None) == "amd"
-
-    def prefill_task(node):
-        if node.metadata.get("kernel_program_kind") not in (None, "ordinary") or node_execution_mesh(node) is not None:
-            return False
-        if node.op in ("math.block_scaled_matmul", "nn.routed_bank_gate_up", "nn.routed_bank_down"):
-            return node.attrs.get("activation_quantization") == "fp16_operands"
-        if node.op == "nn.group_routes":
-            return True
-        if node.op in ("nn.hc_pre_norm", "nn.hc_pre_down_gate", "nn.hc_pre_collapse", "nn.hc_up_collapse_rows",
-                       "nn.hc_inject_norm_rows", "nn.hc_inject_routed_rows", "nn.query_norm_rope_rows",
-                       "nn.gated_attention_rows", "nn.gate_dot_rows"):
-            value = module.node_map[node.inputs[0]].type
-            return (isinstance(value, TensorType) and value.shape[0].is_fixed and value.shape[0].fixed_value >= 16
-                    and value.shape[0].fixed_value == module.metadata.get("tokens_per_call"))
-        if node.op == "nn.dsa_paged_attention":
-            query = module.node_map[node.inputs[0]].type
-            return (isinstance(query, TensorType) and query.rank == 3 and query.shape[0].is_fixed
-                    and query.shape[0].fixed_value >= 16
-                    and query.shape[0].fixed_value == module.metadata.get("tokens_per_call"))
-        if node.op == "math.matmul":
-            from flagmega.ir.formats.split_product import split_wmma_shape
-
-            return head_tasks and split_wmma_shape(node, module) is not None
-        if node.op == "nn.gdn_convolution":
-            output = node.type.fields[0]
-            return (head_tasks and not node.attrs.get("token_states") and not node.attrs["round_products"]
-                    and not node.attrs["round_before_activation"] and output.rank == 2 and output.shape[0].is_fixed
-                    and output.shape[1].is_fixed and output.shape[1].fixed_value % 256 == 0
-                    and output.shape[0].fixed_value >= 16)
-        if node.op == "nn.gdn_recurrent_core":
-            output = node.type.fields[0]
-            return output.rank == 2 and output.shape[0].is_fixed and output.shape[0].fixed_value >= 16
-        if node.op == "nn.rms_norm":
-            value = module.node_map[node.inputs[0]].type
-            return (isinstance(value, TensorType) and value.rank >= 2 and all(d.is_fixed for d in value.shape)
-                    and (head_tasks or value.shape[-1].fixed_value * getattr(value.dtype, "lane_count", 1) >= 1024)
-                    and value.shape[0].fixed_value == module.metadata.get("tokens_per_call"))
-        if node.op in ("nn.norm_stats", "nn.norm_apply"):
-            value = module.node_map[node.inputs[0]].type
-            if not isinstance(value, TensorType):
-                return False
-            axis = int(node.attrs["axis"]) % value.rank
-            width = prod(d.fixed_value for d in value.shape[axis:]) * getattr(value.dtype, "lane_count", 1)
-            if any(not d.is_fixed for d in value.shape) or (width < 1024 and not head_tasks):
-                return False
-        if node.op in ("nn.rope", "ftt.vectorized_rope", "nn.hyper_inject"):
-            value = module.node_map[node.inputs[0]].type
-            return (head_tasks and isinstance(value, TensorType) and value.shape[0].is_fixed
-                    and value.shape[0].fixed_value >= 16
-                    and value.shape[0].fixed_value == module.metadata.get("tokens_per_call"))
-        if node.op in ("nn.staged_routing", "nn.norm_stats", "nn.norm_apply"):
-            value = module.node_map[node.inputs[0]].type
-            return (isinstance(value, TensorType) and value.rank >= 2 and value.shape[0].is_fixed
-                    and value.shape[0].fixed_value >= 16
-                    and value.shape[0].fixed_value == module.metadata.get("tokens_per_call"))
-        if (node.op in (*ELEMENTWISE_OP_NAMES, *_PREFILL_TRANSFORM_OPS)
-                and isinstance(node.type, TensorType) and node.type.rank >= 2):
-            rows = node.type.shape[0]
-            return rows.is_fixed and rows.fixed_value >= 16 and rows.fixed_value == module.metadata.get("tokens_per_call")
-        return False
-
-    tiles = tuple(_ordinary(node, dynamic=True) if prefill_task(node) else node for node in module.nodes)
+    tiles = tuple(
+        _ordinary(node, dynamic=True) if _is_amd_prefill_task(node, module, head_tasks) else node
+        for node in module.nodes
+    )
     if tiles != module.nodes:
         module = replace(module, nodes=tiles)
     topology = getattr(getattr(target, "machine", None), "topology", None)

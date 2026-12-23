@@ -48,7 +48,9 @@ class QueryNormRopeRows(_TokenRows):
                 or rotary != 64 or width < rotary or scale != tensor_type("float32", (width,))
                 or any(value != tensor_type("float32", (tokens, 1, rotary)) for value in (cosine, sine))):
             raise IRSchemaError("Query rows need interleaved FP32 heads, their scale and one rotation per token.")
-        return _broadcast_result(inputs, TensorType(VectorType(DType.FLOAT32, (lanes,)), (tokens, heads, width // lanes)))
+        return _broadcast_result(
+            inputs, TensorType(VectorType(DType.FLOAT32, (lanes,)), (tokens, heads, width // lanes)),
+        )
 
 
 @op_definition("nn.gated_attention_rows")

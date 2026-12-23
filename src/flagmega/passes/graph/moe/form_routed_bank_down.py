@@ -138,7 +138,11 @@ def fuse_routed_bank_down(module: IRModule, *, admit=None, cooperative: bool = F
             else:
                 value = _call(Concat, f"{node.id}.routed_activations", values, {"axis": 0}, {})
                 inserted = (value,)
-            meta = dict(node.metadata) if cooperative else {**node.metadata, "execution_mesh": "*", "kernel_program_kind": "ordinary"}
+            meta = (
+                dict(node.metadata)
+                if cooperative
+                else {**node.metadata, "execution_mesh": "*", "kernel_program_kind": "ordinary"}
+            )
             down = _call(
                 RoutedBankDown, node.id, (value, ids, bank, scores),
                 {"weight_encoding": encoding, "activation_quantization": ACTIVATION_QUANTIZATION[encoding]},

@@ -36,9 +36,7 @@ def is_reciprocal_fp8_quantization(mode: object) -> bool:
     return isinstance(mode, str) and mode in reciprocal_fp8_quantization_modes()
 
 
-def normalize_block_scaled_precision(attrs, opname):
-    """Normalize optional operand precision independently of packed storage."""
-    quantization = attrs.get("activation_quantization", "dynamic_fp8")
+def _normalize_native_activation_quantization(attrs, opname, quantization):
     if attrs.get("weight_encoding") == "NVFP4":
         if quantization != "none" or attrs.get("weight_dequant_dtype") is not None:
             raise IRSchemaError(f"{opname} NVFP4 requires unquantized activations.")
@@ -57,6 +55,15 @@ def normalize_block_scaled_precision(attrs, opname):
         if attrs.get("weight_encoding") != "Q4_0X8" or attrs.get("weight_dequant_dtype") is not None:
             raise IRSchemaError(f"{opname} fp16_operands requires Q4_0X8 weights and their native decode.")
         return {"activation_quantization": FP16_OPERANDS}
+    return None
+
+
+def normalize_block_scaled_precision(attrs, opname):
+    """Normalize optional operand precision independently of packed storage."""
+    quantization = attrs.get("activation_quantization", "dynamic_fp8")
+    native = _normalize_native_activation_quantization(attrs, opname, quantization)
+    if native is not None:
+        return native
     if not isinstance(quantization, str) or quantization not in (
             {"dynamic_fp8", "none"} | _GGML_Q8_1_MODES | reciprocal_fp8_quantization_modes()):
         raise IRSchemaError(f"{opname} has an unsupported activation_quantization.")

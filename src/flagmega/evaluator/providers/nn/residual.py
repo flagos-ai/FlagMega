@@ -255,7 +255,9 @@ def evaluate_hc_inject_routed_rows(cls, node, arguments, context):
     for route in range(1, routes.shape[1]):
         value = value + routes[:, route]
     value = value + shared * gate
-    return (streams.reshape(streams.shape[0], _HC_COUNT, -1) + value.unsqueeze(1) * injection.unsqueeze(-1)).reshape_as(streams)
+    return (
+        streams.reshape(streams.shape[0], _HC_COUNT, -1) + value.unsqueeze(1) * injection.unsqueeze(-1)
+    ).reshape_as(streams)
 
 
 def evaluate_query_norm_rope_rows(cls, node, arguments, context):

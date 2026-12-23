@@ -116,6 +116,19 @@ def _entry_item_id(event, function):
     return f"{function}.{event['loop_var']}" if event["kind"] == "loop" else str(event["call"])
 
 
+def _amd_native_gemv_geometry(encoding, rows, width, amd_tile):
+    if (
+        encoding in ("Q4_K", "Q4_0X8", "Q6_K")
+        and rows == 1
+        and amd_tile >= 4
+        and amd_tile % 4 == 0
+        and width > amd_tile
+        and width % amd_tile == 0
+    ):
+        return width // amd_tile, 4
+    return None
+
+
 def native_gemv_task_geometry(
     encoding,
     rows,
@@ -134,16 +147,7 @@ def native_gemv_task_geometry(
 ):
     """Return the CTA count and warps for a complete native GEMV partition."""
     if amd_tile is not None:
-        if (
-            encoding in ("Q4_K", "Q4_0X8", "Q6_K")
-            and rows == 1
-            and amd_tile >= 4
-            and amd_tile % 4 == 0
-            and width > amd_tile
-            and width % amd_tile == 0
-        ):
-            return width // amd_tile, 4
-        return None
+        return _amd_native_gemv_geometry(encoding, rows, width, amd_tile)
     if prepared_warps is not None:
         if (
             encoding == "Q6_K"

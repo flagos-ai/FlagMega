@@ -201,7 +201,10 @@ def _split_wmma_call(raw) -> dict[str, object]:
     weight = _buffer_from_formals(raw, "inputs", ("rhs", "weight"))
     shapes = [_static_shape(item["abi"], "logical_shape") for item in (source, weight, result)]
     for item, shape in zip((source, weight, result), shapes, strict=True):
-        if _static_shape(item["abi"], "local_capacity_shape") != shape or tuple(item["abi"]["scalar_storage_strides"])[-1] != 1:
+        if (
+            _static_shape(item["abi"], "local_capacity_shape") != shape
+            or tuple(item["abi"]["scalar_storage_strides"])[-1] != 1
+        ):
             raise CodegenError("Matrix-core FP32 tiles need whole row-major operands.")
     strides = [int(item["abi"]["scalar_storage_strides"][0]) for item in (source, weight, result)]
     return {"source": _pointer(source), "weight": _pointer(weight), "result": _pointer(result),

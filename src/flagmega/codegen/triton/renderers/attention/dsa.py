@@ -42,6 +42,32 @@ def _head_window_pointer(binding, window):
     return f"({pointer} + {start * strides[-1]})", (*strides[:2], strides[-1])
 
 
+def _dsa_head_sharded_fields(raw, query, result, state, cache_shape, query_type, result_type, attrs, head_sharded):
+    if head_sharded:
+        if tuple(attrs['layout']) != ('seq', 'head', 'dim'):
+            raise CodegenError("DSA head-sharded decode requires the implemented seq/head/dim layout.")
+        if (not isinstance(result_type, DistributedType) or result_type.placement != query_type.placement
+                or result_type.axis_policies != query_type.axis_policies
+                or result_type.partial is not None or result_type.exclusive is not None):
+            raise CodegenError("DSA result must preserve complete query head ownership.")
+    owned = {}
+    if head_sharded:
+        def packed_offset(binding, head, feature):
+            lanes = int(binding['abi'].get('scalar_lane_count', 1))
+            return emit_local_scalar_offset(binding['abi'], ('0', head, f'({feature} // {lanes})'),
+                lane_coordinate=f'({feature} % {lanes})' if lanes > 1 else None)
+        owned['mma_query_offset'] = packed_offset(query, '_fm_dsa_head[:, None]', '_fm_dsa_reduction[None, :]')
+        owned['mma_result_offset'] = packed_offset(result, '_fm_dsa_head[:, None]', '_fm_dsa_dim[None, :]')
+        owned['head_active'] = emit_active_extent(query['abi'], 1)
+        owned['simt_query_offset'] = packed_offset(query, 'head', 'query_dim')
+        owned['simt_result_offset'] = packed_offset(result, 'head', 'query_dim')
+        owned['global_head'] = emit_logical_coordinate(query['abi'], 1, ('0', 'head', '0'))
+    if raw.get("variant") == "prefill_rows":
+        owned["cpp_task_mapping"] = "independent-cta"
+        owned["context_tokens"] = _static_shape(state[4]["abi"], "logical_shape")[-1] * cache_shape[3]
+    return owned
+
+
 def _dsa_paged_attention_call(raw) -> dict[str, object]:
     query = _buffer(raw, "inputs", "q")
     topk = _buffer(raw, "inputs", "topk")
@@ -67,28 +93,9 @@ def _dsa_paged_attention_call(raw) -> dict[str, object]:
     head_sharded = isinstance(query_type, DistributedType) and isinstance(
         query_type.axis_policies[tuple(attrs["layout"]).index("head")], SBPSplit
     )
-    if head_sharded:
-        if tuple(attrs['layout']) != ('seq', 'head', 'dim'):
-            raise CodegenError("DSA head-sharded decode requires the implemented seq/head/dim layout.")
-        if (not isinstance(result_type, DistributedType) or result_type.placement != query_type.placement
-                or result_type.axis_policies != query_type.axis_policies
-                or result_type.partial is not None or result_type.exclusive is not None):
-            raise CodegenError("DSA result must preserve complete query head ownership.")
-    owned = {}
-    if head_sharded:
-        def packed_offset(binding, head, feature):
-            lanes = int(binding['abi'].get('scalar_lane_count', 1))
-            return emit_local_scalar_offset(binding['abi'], ('0', head, f'({feature} // {lanes})'),
-                lane_coordinate=f'({feature} % {lanes})' if lanes > 1 else None)
-        owned['mma_query_offset'] = packed_offset(query, '_fm_dsa_head[:, None]', '_fm_dsa_reduction[None, :]')
-        owned['mma_result_offset'] = packed_offset(result, '_fm_dsa_head[:, None]', '_fm_dsa_dim[None, :]')
-        owned['head_active'] = emit_active_extent(query['abi'], 1)
-        owned['simt_query_offset'] = packed_offset(query, 'head', 'query_dim')
-        owned['simt_result_offset'] = packed_offset(result, 'head', 'query_dim')
-        owned['global_head'] = emit_logical_coordinate(query['abi'], 1, ('0', 'head', '0'))
-    if raw.get("variant") == "prefill_rows":
-        owned["cpp_task_mapping"] = "independent-cta"
-        owned["context_tokens"] = _static_shape(state[4]["abi"], "logical_shape")[-1] * cache_shape[3]
+    owned = _dsa_head_sharded_fields(
+        raw, query, result, state, cache_shape, query_type, result_type, attrs, head_sharded,
+    )
     cache_scalar_dtype = state[0]["abi"]["scalar_dtype"]
     kv_quant = "int8_g64" if cache_scalar_dtype == "uint8" else None
     block_size = cache_shape[3] * 32 // 33 if kv_quant == "int8_g64" else cache_shape[3]
