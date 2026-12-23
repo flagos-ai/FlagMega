@@ -82,6 +82,54 @@ def _verify_manifest_files(
                 )
 
 
+def _parse_positive_int(value: Any, label: str) -> int:
+    if isinstance(value, bool):
+        raise ArtifactError(f"Hexagon serve artifact {label} must be a positive integer, got {value!r}.")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as error:
+        raise ArtifactError(f"Hexagon serve artifact {label} must be a positive integer, got {value!r}.") from error
+    if parsed <= 0:
+        raise ArtifactError(f"Hexagon serve artifact {label} must be a positive integer, got {parsed}.")
+    return parsed
+
+
+def _read_part_manifest_capacity(manifest_path: Path) -> int:
+    if not manifest_path.is_file():
+        raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_path}.")
+    try:
+        lines = manifest_path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ArtifactError(f"Failed to read subpart manifest {manifest_path}: {error}") from error
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 2 and parts[0] == "capacity":
+            try:
+                capacity = int(parts[1])
+            except ValueError as error:
+                raise ArtifactError(f"Invalid capacity line {line!r} in {manifest_path}.") from error
+            if capacity <= 0:
+                raise ArtifactError(f"Subpart manifest {manifest_path} capacity must be positive, got {capacity}.")
+            return capacity
+    raise ArtifactError(f"Subpart manifest {manifest_path} is missing a 'capacity <tokens>' entry.")
+
+
+def _resolve_parts_context(parts_dir: Path, subparts: int) -> int:
+    if subparts <= 0:
+        raise ArtifactError(f"Hexagon serve artifact subparts must be positive, got {subparts}.")
+    capacities: list[tuple[int, int]] = []
+    for idx in range(subparts):
+        manifest_file = parts_dir / f"decode-s{idx}" / "assets" / "ggml" / "manifest.txt"
+        capacities.append((idx, _read_part_manifest_capacity(manifest_file)))
+    expected = capacities[0][1]
+    for idx, cap in capacities[1:]:
+        if cap != expected:
+            raise ArtifactError(
+                f"Subpart context capacity mismatch: decode-s0 has {expected}, decode-s{idx} has {cap}."
+            )
+    return expected
+
+
 def _verify_runtime_entries(root: Path, runtime: Mapping[str, Any], files: Mapping[str, Any]) -> None:
     for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
         if rel_required not in files:
@@ -90,7 +138,7 @@ def _verify_runtime_entries(root: Path, runtime: Mapping[str, Any], files: Mappi
             )
         if not (root / rel_required).is_file():
             raise ArtifactError(f"Hexagon serve artifact is missing runtime file {rel_required!r}.")
-    subparts = int(runtime["subparts"])
+    subparts = _parse_positive_int(runtime["subparts"], "runtime.subparts")
     parts_rel = str(runtime["parts_dir"]).strip("/")
     parts_dir = root / parts_rel
     for idx in range(subparts):
@@ -99,9 +147,13 @@ def _verify_runtime_entries(root: Path, runtime: Mapping[str, Any], files: Mappi
             raise ArtifactError(
                 f"Hexagon serve artifact manifest 'files' is missing subpart manifest {rel_manifest!r}."
             )
-        manifest_file = parts_dir / f"decode-s{idx}" / "assets" / "ggml" / "manifest.txt"
-        if not manifest_file.is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_file}.")
+    parts_context = _resolve_parts_context(parts_dir, subparts)
+    runtime_context = _parse_positive_int(runtime["context"], "runtime.context")
+    if runtime_context != parts_context:
+        raise ArtifactError(
+            f"Hexagon serve artifact runtime.context ({runtime_context}) disagrees with compiled part manifest "
+            f"capacity ({parts_context})."
+        )
     gguf_meta = runtime.get("gguf")
     if isinstance(gguf_meta, Mapping) and gguf_meta.get("path"):
         rel_gguf = str(gguf_meta["path"])
@@ -230,7 +282,7 @@ def _load_release_metadata(src: Path) -> dict[str, Any]:
         raise ArtifactError(f"Invalid JSON in {release_json}: {error}") from error
     if not isinstance(rel_meta, dict):
         raise ArtifactError(f"Expected a JSON object in {release_json}.")
-    for required_key in ("library", "subparts", "context"):
+    for required_key in ("library", "subparts"):
         if required_key not in rel_meta:
             raise ArtifactError(f"Missing required field {required_key!r} in {release_json}.")
     return rel_meta
@@ -302,6 +354,16 @@ def export_hexagon_ggml_artifact(
         raise ArtifactError(f"Output path {dst} exists and is not a directory.")
 
     rel_meta = _load_release_metadata(src)
+    subparts = _parse_positive_int(rel_meta["subparts"], "release.json subparts")
+    parts_context = _resolve_parts_context(src / "parts", subparts)
+    if rel_meta.get("context") is not None:
+        declared_context = _parse_positive_int(rel_meta["context"], "release.json context")
+        if declared_context != parts_context:
+            raise ArtifactError(
+                f"release.json context ({declared_context}) disagrees with compiled part manifest capacity "
+                f"({parts_context})."
+            )
+    rel_meta = {**rel_meta, "context": parts_context}
     resolved_gguf: Path | None = None
     if gguf_path is not None:
         resolved_gguf = Path(gguf_path).expanduser().resolve()
@@ -520,7 +582,15 @@ class HexagonGgmlServerSession:
         self.artifact_dir = artifact_dir.expanduser().resolve()
         self.manifest = dict(manifest)
         self.runtime = dict(manifest["runtime"])
-        self.capacity = int(ctx_size or self.runtime["context"])
+        compiled_context = _parse_positive_int(self.runtime["context"], "runtime.context")
+        if ctx_size is not None:
+            requested_context = _parse_positive_int(ctx_size, "ctx_size")
+            if requested_context != compiled_context:
+                raise ArtifactError(
+                    f"Requested ctx_size ({requested_context}) does not match compiled Hexagon artifact context "
+                    f"({compiled_context})."
+                )
+        self.capacity = compiled_context
         self.vocab_size = int(self.runtime.get("vocab_size") or 0) or None
         self.num_layers = int(self.runtime.get("num_layers") or 0) or None
         self.engine_view = _ManagedEngineView(capacity=self.capacity)

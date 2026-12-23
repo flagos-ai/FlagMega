@@ -186,10 +186,11 @@ def import_model_layer(
     buckets: Sequence[tuple[str, int, int]] | None = None,
     enable_shape_bucket: bool = True,
     entry: str | None = None,
+    in_place_gguf: bool = False,
 ) -> IRModule:
     """Import one layer after resolving the architecture from the checkpoint."""
     return _import(checkpoint, layer, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry)
+                   shape_bucket, buckets, enable_shape_bucket, entry, in_place_gguf)
 
 
 def import_model(
@@ -203,14 +204,22 @@ def import_model(
     buckets: Sequence[tuple[str, int, int]] | None = None,
     enable_shape_bucket: bool = True,
     entry: str | None = None,
+    in_place_gguf: bool = False,
 ) -> IRModule:
     """Import a complete supported model after architecture dispatch."""
     return _import(checkpoint, None, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry)
+                   shape_bucket, buckets, enable_shape_bucket, entry, in_place_gguf)
 
 
-def _import(checkpoint, layer, revision, profile, token_limit, seq_limit, shape_bucket, buckets, enable, entry):
-    source = checkpoint_from_path(checkpoint) if isinstance(checkpoint, (str, Path)) else checkpoint
+def _import(
+    checkpoint, layer, revision, profile, token_limit, seq_limit, shape_bucket, buckets, enable, entry,
+    in_place_gguf=False,
+):
+    source = (
+        checkpoint_from_path(checkpoint, in_place_gguf=in_place_gguf)
+        if isinstance(checkpoint, (str, Path))
+        else checkpoint
+    )
     spec = importer_registry.resolve(source.config, full_model=layer is None)
     transform = spec.numerical_transform(profile)
     if shape_bucket is not None and buckets is not None:

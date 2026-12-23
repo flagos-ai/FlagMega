@@ -148,6 +148,11 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--output", required=True)
         command.add_argument("--stop-after")
         command.add_argument("--checkpoint", help="Checkpoint root used to materialize executable rdata")
+        command.add_argument(
+            "--in-place-gguf",
+            action="store_true",
+            help="Open GGUF checkpoints with the in-place source-referenced loader used by ggml/Hexagon builds",
+        )
         emission = command.add_mutually_exclusive_group()
         emission.add_argument("--emit-executable", action="store_true")
         emission.add_argument(
@@ -369,6 +374,11 @@ def _import_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--max-num-seqs", type=int, help="Maximum active sequences and selected logits rows")
     parser.add_argument("--max-batched-tokens", type=int, help="Upper bound on the total input tokens in one call")
     parser.add_argument("--entry", help="Select a named function from the imported module")
+    parser.add_argument(
+        "--in-place-gguf",
+        action="store_true",
+        help="Open GGUF checkpoints with the in-place source-referenced loader used by ggml/Hexagon builds",
+    )
 
 
 def _bucket_options(parser: argparse.ArgumentParser) -> None:
@@ -599,6 +609,7 @@ def _import_from_args(args: argparse.Namespace) -> IRModule:
     options = dict(revision=args.revision, numerical_profile=args.numerical_profile or "nncase",
                    max_num_seqs=args.max_num_seqs, max_batched_tokens=args.max_batched_tokens,
                    enable_shape_bucket=not args.no_shape_bucket, entry=args.entry,
+                   in_place_gguf=bool(getattr(args, "in_place_gguf", False)),
                    **_read_import_buckets(args.buckets))
     if args.full_model:
         return import_model(args.model, **options)
@@ -691,7 +702,13 @@ def _handle_compile(args: argparse.Namespace) -> dict[str, Any]:
             capture.check_requested()
         checkpoint_path = (args.model if args.command == "compile" and args.model is not None else getattr(
             args, "checkpoint", None))
-        checkpoint = None if checkpoint_path is None else checkpoint_from_path(checkpoint_path)
+        checkpoint = (
+            None
+            if checkpoint_path is None
+            else checkpoint_from_path(
+                checkpoint_path, in_place_gguf=bool(getattr(args, "in_place_gguf", False)),
+            )
+        )
         integrity_report = getattr(args, "checkpoint_integrity_report", None)
         if integrity_report is not None:
             attach_report = getattr(checkpoint, "attach_integrity_report", None)

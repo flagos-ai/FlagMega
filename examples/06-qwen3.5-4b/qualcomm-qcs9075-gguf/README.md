@@ -14,15 +14,19 @@ W8A8 (int8 activations into the HMX integer path) is not supported.
 ## Accepted results
 
 QCS9075 board (Radxa image, Hexagon SDK 6.5.0.0), against upstream llama.cpp `e8906e6` with its Hexagon backend
-(all layers on HTP0-2). Both sides without a CPU PM QoS request.
+(all layers on HTP0-2). Both sides without a CPU PM QoS request. Re-measured 2026-12-23 using the updated
+`benchmark.py --llama-json` token replay (`inputs_identical=True` for both formats, warmup finite-logits check
+enabled, existing 2026-11-30 compiled builds on the board):
 
-| Format | Decode, FlagMega | Decode, llama.cpp Hexagon | Speedup | Prefill 288 / 960 / 2304 tokens, FlagMega |
+| Format | Decode, FlagMega (median; 3 runs) | Decode, llama.cpp Hexagon (median; 3 runs) | Speedup | Prefill 288 / 960 / 2304 tokens, FlagMega |
 | --- | ---: | ---: | ---: | ---: |
-| W8A16 (Q8_0) | **94.5 ms/token** (10.58 tok/s) | 113.6 ms/token (8.80 tok/s) | **1.20x** | 520 / 527 / 515 tok/s |
-| W4A16 (Q4_K_M) | **68.0 ms/token** (14.70 tok/s) | 97.9 ms/token (10.22 tok/s) | **1.44x** | 524 / 518 / 514 tok/s |
+| W8A16 (Q8_0) | **97.9 ms/token** (10.21 tok/s; `97.51`, `97.99`, `97.94`) | 113.8 ms/token (8.79 tok/s; `114.40`, `113.71`, `113.76`) | **1.16x** | 511.4 / 512.6 / 506.8 tok/s |
+| W4A16 (Q4_K_M) | **66.0 ms/token** (15.16 tok/s; `66.10`, `65.82`, `66.01`) | 96.4 ms/token (10.38 tok/s; `95.99`, `96.42`, `96.77`) | **1.46x** | 521.3 / 518.4 / 514.8 tok/s |
 
-With W8A16 the 64 generated tokens equal llama.cpp's; with W4A16 they part from step 11 on (see the precision
-table below).
+With W8A16 the 64 generated tokens equal llama.cpp's (`first_diff_vs_llama = None`); with W4A16 they part from
+step 11 on while still replaying llama.cpp's exact 64 input tokens (`inputs_identical = True`, see the precision
+table below). Per-run prefill samples (`tok/s`, 3 runs): W8A16 288 `[512.5, 511.4, 511.1]`, 960
+`[512.6, 513.2, 512.4]`; W4A16 288 `[520.6, 521.3, 521.4]`, 960 `[519.6, 516.9, 518.4]`.
 
 Decode is timed the same way on both sides: one step = one token through the model plus the greedy token back on
 the host (`benchmark.py` and `llama/llama_performance.cpp`), 64 steps from an empty context with the same input
@@ -212,9 +216,10 @@ python benchmark.py q35-4b-w8a16 --llama-json lp-w8a16.json --out w8a16.json
 python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json
 ```
 
-Note: The accepted summary table at the top records the 3-repeat medians (`94.5 ms/token` W8A16 and
-`68.0 ms/token` W4A16; prefill `520 / 527 / 515` and `524 / 518 / 514 tok/s`). Running `benchmark.py --out`
-with this version also records the individual per-run medians (`decode_run_median_ms`, `prefill_runs_tok_s`).
+Note: The accepted summary table at the top records the 2026-12-23 replay-aligned 3-repeat medians and per-run
+medians (`97.9 ms/token` W8A16 and `66.0 ms/token` W4A16; both with `inputs_identical=True` against
+`llama-performance`). Earlier 2026-11-30 runs on the same compiled builds measured `94.5 vs 113.6 ms/token`
+(`1.20x`) on W8A16 and `68.0 vs 97.9 ms/token` (`1.44x`) on W4A16.
 
 llama.cpp reference: upstream llama.cpp `e8906e6` built for the board with its Hexagon backend
 (`docs/backend/snapdragon`; v73 skel), then the two tools of `llama/` against that package:

@@ -94,6 +94,12 @@ class InPlaceGGUFCheckpoint(GGUFCheckpoint):
     def _ple_dilation(self) -> int:
         return int(self._metadata("qwen4exp.ple.ngram_size", 3))
 
+    def raw_tensor_meta(self, key: str):
+        raw_key = self._raw_key(key)
+        if raw_key != key and raw_key in self._raw:
+            return self.tensor_info(key)._to_raw()
+        return super().raw_tensor_meta(key)
+
     def tensor_info(self, key: str) -> TensorInfo:
         if key in self._typed_infos:
             return self._typed_infos[key]

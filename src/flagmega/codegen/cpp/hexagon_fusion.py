@@ -1217,9 +1217,15 @@ def _entry_head_outputs(descriptor: dict) -> frozenset[str]:
             entry_outputs = {
                 str(item.get("runtime_argument"))
                 for item in values
-                if isinstance(item, dict) and item.get("role") == "output" and item.get("runtime_argument")
+                if isinstance(item, dict)
+                and item.get("role") == "result"
+                and item.get("runtime_argument")
+                and (
+                    item.get("runtime_argument") in _HEAD_OUTPUT_ARGUMENTS
+                    or item.get("value") in _HEAD_OUTPUT_ARGUMENTS
+                )
             }
-            return frozenset(entry_outputs & _HEAD_OUTPUT_ARGUMENTS)
+            return frozenset(entry_outputs)
     return _HEAD_OUTPUT_ARGUMENTS
 
 

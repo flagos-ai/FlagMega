@@ -102,9 +102,9 @@ def test_skip_head_uses_structured_outputs_not_generated_symbol_names():
     descriptor = {
         "runtime_binding": {
             "values": [
-                {"role": "input", "runtime_argument": "hidden"},
-                {"role": "output", "runtime_argument": "logits"},
-                {"role": "output", "runtime_argument": "next_token"},
+                {"role": "parameter", "value": "hidden", "runtime_argument": "hidden"},
+                {"role": "result", "value": "logits", "runtime_argument": "logits"},
+                {"role": "result", "value": "next_token", "runtime_argument": "next_token"},
             ],
         },
         "render_calls": [
@@ -134,6 +134,70 @@ def test_skip_head_uses_structured_outputs_not_generated_symbol_names():
     assert all(ev.get("hexagon_skip_head") is True for ev in descriptor["entry_events"])
     plan = descriptor["hexagon_execution_plan"]
     assert [item["call"] for item in plan["skip_head_events"]] == ["opaque_proj", "opaque_sample"]
+
+
+@pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
+def test_skip_head_guards_both_logits_and_sampler_on_real_abi(tmp_path, target):
+    pytest.importorskip("gguf")
+    pytest.importorskip("torch")
+    from flagmega.artifacts import load_artifact, write_artifact
+    from flagmega.compiler import Compiler
+    from flagmega.importer import InPlaceGGUFCheckpoint, Qwen4ExpImporter
+    from tests.importer.test_qwen4_exp import qwen4_gguf
+
+    gguf_path = qwen4_gguf.__wrapped__(tmp_path)
+    ckpt = InPlaceGGUFCheckpoint(gguf_path)
+    module = Qwen4ExpImporter(
+        ckpt,
+        layers=(1,),
+        part="suffix",
+        num_blocks=1,
+        block_size=256,
+        execution_phase="prefill",
+        num_tokens=8,
+        last_logits=True,
+        numerics="hexagon-prefill-fp16-softmax",
+    ).import_module()
+    compiled = Compiler(CompileOptions(target=target, bufferize_opt_level="optimized")).compile(module).module
+    art_dir = tmp_path / f"prefill-{target}"
+    write_artifact(
+        compiled,
+        art_dir,
+        target=target,
+        checkpoint=ckpt,
+        emit_executable=True,
+        codegen_backend="cpp",
+        cpp_build_library=False,
+    )
+    host = CompilerHost.create_default()
+    manifest, _ = load_artifact(art_dir, backend=host.codegen_backends.get("cpp"))
+    skip_events = manifest["codegen"]["hexagon_execution_plan"]["skip_head_events"]
+    assert [ev["call"] for ev in skip_events] == ["logits", "next_token"]
+
+    cpp_source = (art_dir / manifest["codegen"]["source"]).read_text(encoding="utf-8")
+    for ev in skip_events:
+        assert f"if (!(ftt_hexagon_launch_flags & 1)) {ev['symbol']}(" in cpp_source
+
+
+def test_cli_import_and_compile_in_place_gguf_qwen4(tmp_path):
+    pytest.importorskip("gguf")
+    pytest.importorskip("torch")
+    from tests.importer.test_qwen4_exp import qwen4_gguf
+
+    gguf_path = qwen4_gguf.__wrapped__(tmp_path)
+    imported_ir = tmp_path / "qwen4_imported.py"
+    assert cli_main([
+        "import", "--model", str(gguf_path), "--full-model", "--in-place-gguf",
+        "--output", str(imported_ir), "--json",
+    ]) == 0
+    assert imported_ir.is_file()
+
+    art_dir = tmp_path / "qwen4_art"
+    assert cli_main([
+        "compile", "--model", str(gguf_path), "--full-model", "--in-place-gguf",
+        "--target", "hexagon-v81", "--output", str(art_dir), "--json",
+    ]) == 0
+    assert cli_main(["artifact", "verify", str(art_dir), "--json"]) == 0
 
 
 def test_compiler_host_registers_gguf_importers():

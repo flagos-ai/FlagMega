@@ -374,3 +374,62 @@ def test_export_hexagon_ggml_is_transactional_and_verifies_gguf_sha256(tmp_path)
             quantization="q4_k_m",
             dry_run=True,
         )
+
+
+def test_hexagon_ggml_derives_and_validates_context_from_compiled_parts(tmp_path):
+    from flagmega.cli import main as cli_main
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path)
+    rel_path = src_runtime / "release.json"
+    rel_data = json.loads(rel_path.read_text(encoding="utf-8"))
+
+    # 1. Explicit release.json context disagreeing with compiled part manifest (33792) must fail export.
+    rel_path.write_text(json.dumps({**rel_data, "context": 2048}), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="disagrees with compiled part manifest capacity"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-ctx",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+        )
+
+    # 2. Omitting context from release.json derives it directly from compiled part manifests.
+    rel_no_ctx = {k: v for k, v in rel_data.items() if k != "context"}
+    rel_path.write_text(json.dumps(rel_no_ctx), encoding="utf-8")
+    out_dir = tmp_path / "derived-ctx"
+    export_hexagon_ggml_artifact(
+        src_runtime,
+        out_dir,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=gguf,
+    )
+    manifest = verify_hexagon_ggml_artifact(out_dir, verify_payloads=True)
+    assert manifest["runtime"]["context"] == 33792
+
+    # 3. Serving session rejects any ctx_size override that disagrees with the compiled context.
+    with pytest.raises(ArtifactError, match="does not match compiled Hexagon artifact context"):
+        HexagonGgmlServerSession(out_dir, manifest, ctx_size=2048, base_url="http://127.0.0.1:1")
+
+    # 4. Tampering runtime.context in artifact.json fails both verify_hexagon_ggml_artifact and CLI verify.
+    tampered = json.loads((out_dir / "artifact.json").read_text(encoding="utf-8"))
+    tampered["runtime"]["context"] = 2048
+    (out_dir / "artifact.json").write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="disagrees with compiled part manifest capacity"):
+        verify_hexagon_ggml_artifact(out_dir, verify_payloads=True)
+    assert cli_main(["artifact", "verify", str(out_dir), "--json"]) != 0
+
+    # 5. Disagreement across subparts fails export.
+    part1 = src_runtime / "parts" / "decode-s1" / "assets" / "ggml"
+    part1.mkdir(parents=True)
+    (part1 / "manifest.txt").write_text("flagmega-ggml-manifest 2\ncapacity 2048\n", encoding="utf-8")
+    rel_path.write_text(json.dumps({**rel_no_ctx, "subparts": 2}), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="Subpart context capacity mismatch"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "mismatch-parts",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+        )

@@ -122,14 +122,18 @@ and size, target, context length, prefill sizes, model spec, and `libhexagon_buf
 changing any input invalidates cached parts and triggers a rebuild. Pass `.\setup.ps1 -Force` after changing
 FlagMega's C++ kernel headers.
 
-Verify the compiled part artifacts after step 4:
+`scripts/hexagon_provider/build_model.py` verifies every freshly rendered part artifact (`decode-s*` and
+`prefill*-s*`) with FlagMega's artifact verifier before cleaning up the temporary `assets\rdata.bin` copies (if you
+pass `--keep-weights` to `build_model.py`, you can also re-run `& $PY -m flagmega artifact verify` on individual
+part directories afterward). After step 4 finishes, verify the signed NPU library catalog:
 
 ```powershell
 . .\env.ps1 -Root D:\fm
-foreach ($part in 0..14) {
-    & $PY -m flagmega artifact verify "$MODEL_OUT\decode-s$part" --json
-}
+(Get-AuthenticodeSignature -LiteralPath "$stage\flagmega.cat").Status   # expect Valid
 ```
+
+To verify the final linked serving bundle end to end with `flagmega artifact verify`, assemble and export it as
+shown in [Package and verify a serving bundle](#package-and-verify-a-serving-bundle) below.
 
 ## 4. Run
 
@@ -152,7 +156,7 @@ finite log-probabilities:
 python -c "import json, math, urllib.request; req = urllib.request.Request('http://127.0.0.1:8080/completion', data=json.dumps({'prompt': 'The capital of France is', 'n_predict': 1, 'temperature': 0, 'n_probs': 20}).encode(), headers={'Content-Type': 'application/json'}); resp = json.loads(urllib.request.urlopen(req, timeout=120).read()); probs = resp['completion_probabilities'][0]['top_logprobs']; assert probs and all(math.isfinite(p['logprob']) for p in probs), probs; print('ok top1:', probs[0])"
 ```
 
-### Package and verify a `flagmega serve` bundle
+### Package and verify a serving bundle
 
 To turn the local build (`D:\fm\out` and `D:\fm\ggml-flagos\build\bin`) into the unpacked runtime bundle expected
 by `flagmega artifact export-hexagon-ggml`, assemble `bin/`, `npu/`, `parts/`, `licenses/`, `flagmega-test.cer`,
@@ -175,12 +179,13 @@ foreach ($i in 0..($spec.parts.Count - 1)) {
 Copy-Item "$FM\LICENSE" "$BUNDLE\licenses\FlagMega-LICENSE.txt"
 $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -like "CN=FlagMega*" } | Select-Object -First 1
 Export-Certificate -Cert $cert -FilePath "$BUNDLE\flagmega-test.cer" | Out-Null
+$ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Where-Object { $_ -like "capacity *" }) -split " ")[1])
 @{
     name        = "flagos-qwen4-35b-a3b-q4_k_m-x2ee-win-arm64"
     model       = "Qwen4-35B-A3B"
     library     = $spec.library
     subparts    = $spec.parts.Count
-    context     = $spec.context
+    context     = $ctx
     cpu_tensors = $spec.cpu_tensors
     versions    = @{ FlagMega = (git -C $FM rev-parse --short HEAD); ggml_flagos = (git -C $FLAGOS rev-parse --short HEAD); llama_cpp = (git -C $LLAMA rev-parse --short HEAD) }
     gguf        = @{ file = (Split-Path -Leaf $MODEL_GGUF); bytes = (Get-Item $MODEL_GGUF).Length; source = "bartowski/Qwen4-35B-A3B-GGUF" }
@@ -213,19 +218,38 @@ Each table says when it was measured. All on the machine above, on AC power, lla
 in tokens/s. "llama.cpp" is llama.cpp b13548 (2026-12-20) with its own Hexagon backend (`-dev HTP0`, default `-lzm`,
 which is faster for it than `-lzm on`).
 
-Exact benchmark commands:
+Exact benchmark commands (both sides on the same machine, AC power, `-r 2`, `-t 12 -b 1024 -ub 1024 -fa 1`):
 
 ```powershell
-# Qwen4-35B-A3B (context enforced at 2048 tokens to match the model's top-2048 QSA budget):
-.\run.ps1 bench                                     # runs llama-bench -p 512,1024 -n 128 -r 2
-.\run.ps1 bench -Extra '-pg','1024,128'             # combined prompt + generation within 2048 tokens
+# FlagMega / ggml-flagos (Qwen4-35B-A3B, <= 2048 QSA budget; outputs per-run samples_ts JSON):
+llama-bench.exe -m Qwen4-35B-A3B-Q4_K_M.gguf -dev FlagOS:Hexagon:0 -ngl 99 -t 12 -b 1024 -ub 1024 -lzm on -fa 1 -r 2 `
+    -ot "^token_embd\.weight=CPU;^per_layer_token_embd.*=CPU;^hc_head.*=CPU;^output.*=CPU" `
+    -p 512,1024 -n 128 -pg 1024,128 -o json
 
-# MiniCPM5-15B-A2.5B and MiniCPM-V-4.7-35B-A3B (dense attention, 33792 context):
-.\run.ps1 bench -Model minicpm5-15b-a2.5b           # runs llama-bench -p 512,1024,4096,16384,32768 -n 128 -r 2
+# llama.cpp Hexagon baseline (build 18e1bd7 / b13548, default -lzm):
+llama-bench.exe -m Qwen4-35B-A3B-Q4_K_M.gguf -dev HTP0 -ngl 99 -t 12 -b 1024 -ub 1024 -fa 1 -r 2 `
+    -p 512,1024 -n 128 -pg 1024,128 -o json
+
+# Or via run.ps1 (auto-filters prompts to the compiled manifest context):
+.\run.ps1 bench
+.\run.ps1 bench -Extra '-pg','1024,128'
+.\run.ps1 bench -Model minicpm5-15b-a2.5b
 .\run.ps1 bench -Model minicpm-v-4.7-35b-a3b
 ```
 
-### Measured 2026-12-21 (within validated attention regimes)
+### Qwen4-35B-A3B per-run results (measured 2026-12-23, `<= 2048` QSA budget)
+
+Exact `-o json` per-run `samples_ts` values (`run 1`, `run 2`) and mean (tokens/s) using the two commands above
+(`FlagOS:Hexagon:0` with `llama.cpp d264076` / `ggml-flagos 0b06e9a` vs `llama.cpp 18e1bd7` `HTP0`):
+
+| Test | FlagMega (`FlagOS:Hexagon:0`, `-lzm on`) | llama.cpp (`HTP0`, default `-lzm`) | Speedup |
+| --- | ---: | ---: | ---: |
+| `pp512` | **890.8** (`904.2`, `877.3`) | 647.2 (`650.4`, `644.0`) | **1.38x** |
+| `pp1024` | **1020.3** (`1003.7`, `1036.9`) | 832.6 (`823.4`, `841.8`) | **1.23x** |
+| `tg128` | **29.57** (`29.61`, `29.53`) | 20.86 (`20.85`, `20.86`) | **1.42x** |
+| `pp1024+tg128` | **214.3** (`214.1`, `214.5`) | 155.7 (`155.5`, `155.9`) | **1.38x** |
+
+### Cross-model summary (measured 2026-12-21, within validated attention regimes)
 
 FlagMega `1fe9ab6`, ggml-flagos `0b06e9a`. Reported values are the 2-repetition means from `llama-bench -r 2`
 (This backend / llama.cpp). Qwen4-35B-A3B is scoped strictly to `<= 2048` tokens because `Qwen4ExpImporter` enforces

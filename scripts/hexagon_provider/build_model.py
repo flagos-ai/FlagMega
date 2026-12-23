@@ -219,11 +219,13 @@ def import_part(spec: ModelSpec, checkpoint, index: int, *, phase: str, tokens: 
 
 def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int, prefill: list[int],
            force: bool, parts: list[int] | None = None) -> None:
-    from flagmega.artifacts import write_artifact
+    from flagmega.artifacts import load_artifact, write_artifact
     from flagmega.compiler import Compiler
+    from flagmega.hosting.compiler_host import default_compiler_host
     from flagmega.options import CompileOptions
 
     options = CompileOptions(target=target, bufferize_opt_level="optimized")
+    cpp_backend = default_compiler_host().codegen_backends.get("cpp")
     gguf_fp = gguf_fingerprint(Path(checkpoint.path))
     for index in range(len(spec.parts)) if parts is None else parts:
         layers = spec.parts[index]
@@ -249,6 +251,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
                 compiled = Compiler(options).compile(module).module
                 write_artifact(compiled, directory, target=target, checkpoint=checkpoint, emit_executable=True,
                                codegen_backend="cpp", cpp_build_library=False)
+                load_artifact(directory, backend=cpp_backend)
                 _write_stamp(stamp_path, expected_inputs)
                 del module, compiled
                 gc.collect()

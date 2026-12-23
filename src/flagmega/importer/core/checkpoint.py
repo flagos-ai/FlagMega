@@ -395,10 +395,16 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
         return aliases
 
 
-def checkpoint_from_path(path: str | Path) -> Checkpoint:
+def checkpoint_from_path(path: str | Path, *, in_place_gguf: bool = False) -> Checkpoint:
     """Open a safetensors directory, safetensors file, or GGUF file."""
 
     value = Path(path)
+    if in_place_gguf:
+        if not (value.is_file() and value.suffix.lower() == ".gguf"):
+            raise ImporterError("--in-place-gguf requires a .gguf checkpoint file.")
+        from flagmega.importer.gguf_in_place import InPlaceGGUFCheckpoint
+
+        return InPlaceGGUFCheckpoint(value)
     if value.is_file() and value.suffix.lower() == ".gguf":
         try:
             return GGUFCheckpoint(value)
