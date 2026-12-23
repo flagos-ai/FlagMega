@@ -1,0 +1,36 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "qwen4-35b-a3b-qualcomm-x2-elite-extreme-q4_k_m",
+  "model": {
+    "name": "Qwen4-35B-A3B",
+    "family": "qwen4",
+    "task": "llm-prefill-decode",
+    "checkpoint": "Qwen4-35B-A3B-Q4_K_M.gguf"
+  },
+  "hardware": {
+    "vendor": "Qualcomm",
+    "device": "Snapdragon X2 Elite Extreme (Hexagon v81)",
+    "target": "hexagon-v81",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "Q4_K_M",
+    "format": "gguf"
+  },
+  "backend": "cpp-ftt",
+  "performance": null,
+  "commands": {
+    "setup": "Set-ExecutionPolicy -Scope Process Bypass\ncd D:\\fm\\FlagMega\\examples\\04-qwen4-35b-a3b\\qualcomm-x2-elite-extreme-q4_k_m\n.\\setup.ps1 -Python C:\\path\\to\\x64\\python.exe",
+    "compile": "& $PY build.py --gguf $MODEL_GGUF --force",
+    "run": ".\\run.ps1 server"
+  },
+  "figures": [],
+  "published_artifact": null,
+  "flagrelease": {
+    "release_id": "qwen4-35b-a3b-qualcomm-x2-elite-extreme-q4_k_m",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}

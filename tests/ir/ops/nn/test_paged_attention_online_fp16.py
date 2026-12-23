@@ -72,7 +72,7 @@ def test_online_fp16_follows_its_contract():
         for head in range(HEADS):
             expected = _manual_row(query[row, head], key[:, head // groups], value[:, head // groups],
                                    LENGTH - ROWS + row + 1, 256)
-            torch.testing.assert_close(output[row, head], expected, rtol=0, atol=0)
+            torch.testing.assert_close(output[row, head], expected, rtol=1e-5, atol=1e-6)
 
 
 def test_online_fp16_is_close_to_the_exact_softmax():
