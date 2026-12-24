@@ -45,9 +45,12 @@ inline bool gdn_conv_a100_enabled() {
     if (x.dense_f32() && out.dense_f32() && weight.dense_f32() && history.type == Type::f32 &&
         next.type == Type::f32 && history.stride[3] == 1 && next.stride == history.stride &&
         x.data != out.data) {
+        const bool packed_gdn_shape =
+            (weight.rank == 3 && weight.shape[0] == width && weight.shape[1] == 1 && weight.shape[2] == taps)
+            || (weight.rank == 2 && weight.shape[0] == width && weight.shape[1] == taps);
         if (rows == 1 && taps == 4 && lanes == 8 && width % lanes == 0 && weight.panel &&
             __riscv_vsetvlmax_e32m1() >= std::size_t(lanes) &&
-            weight.rank == 3 && weight.shape[0] == width && weight.shape[1] == 1 && weight.shape[2] == taps &&
+            packed_gdn_shape &&
             history.dense_f32() && next.dense_f32() && history.stride[1] == 3 * lanes &&
             history.stride[2] == lanes) {
             const bool current_first = order == "current_first";
@@ -120,14 +123,26 @@ inline bool gdn_conv_a100_enabled() {
                 }
                 j += length;
             }
-            for (Index j = 0; j < count;) {
-                const auto vl = __riscv_vsetvl_e32m4(count - j);
-                for (Index tap = 0; tap < taps; ++tap) {
-                    const auto w = __riscv_vlse32_v_f32m4(weight.floats() + (first + j) * taps + tap,
-                                                         taps * sizeof(float), vl);
-                    __riscv_vse32_v_f32m4(weights[tap] + j, w, vl);
+            if (weight.panel && taps == 4 && lanes == 8 && width % lanes == 0) {
+                const auto *packed_w = reinterpret_cast<const float *>(weight.panel);
+                for (Index j = 0; j < count; j += lanes) {
+                    const Index channel = first + j;
+                    const Index length = std::min(lanes, count - j);
+                    const auto *group = packed_w + channel * 4;
+                    for (Index tap = 0; tap < 4; ++tap) {
+                        std::copy_n(group + tap * lanes, length, weights[tap] + j);
+                    }
                 }
-                j += vl;
+            } else {
+                for (Index j = 0; j < count;) {
+                    const auto vl = __riscv_vsetvl_e32m4(count - j);
+                    for (Index tap = 0; tap < taps; ++tap) {
+                        const auto w = __riscv_vlse32_v_f32m4(weight.floats() + (first + j) * taps + tap,
+                                                             taps * sizeof(float), vl);
+                        __riscv_vse32_v_f32m4(weights[tap] + j, w, vl);
+                    }
+                    j += vl;
+                }
             }
             const auto source = [&](Index row) -> const float * {
                 return row < 0 ? past[row + taps - 1] : x.floats() + row * width + first;
@@ -170,7 +185,14 @@ inline bool gdn_conv_a100_enabled() {
             for (Index tap = 0; tap < taps - 1; ++tap) {
                 window[tap][j] = history.get_at(at + tap * history.stride[2]);
             }
-            for (Index tap = 0; tap < taps; ++tap) weights[tap][j] = weight.get(channel * taps + tap);
+            if (weight.panel && taps == 4 && lanes == 8 && width % lanes == 0) {
+                const auto *packed_w = reinterpret_cast<const float *>(weight.panel);
+                const Index group = (channel / lanes) * (lanes * 4);
+                const Index lane = channel % lanes;
+                for (Index tap = 0; tap < 4; ++tap) weights[tap][j] = packed_w[group + tap * lanes + lane];
+            } else {
+                for (Index tap = 0; tap < taps; ++tap) weights[tap][j] = weight.get(channel * taps + tap);
+            }
         }
         Index oldest = 0;
         const bool current_first = order == "current_first";

@@ -561,14 +561,16 @@ def _redirect_silu_up(graph, last, silu, inputs):
 
 
 def _q8_pair_inputs(graph, first, second):
-    _require(first.op == second.op == QMATMUL and len(first.inputs) == len(second.inputs) == 3)
+    _require(first.op == second.op == QMATMUL and len(first.inputs) in (2, 3) and len(second.inputs) in (2, 3))
     attrs = second.attrs
     _require({k: v for k, v in first.attrs.items() if k != "output_lanes"}
              == {k: v for k, v in attrs.items() if k != "output_lanes"}
              and attrs.get("weight_encoding") == "Q8_0"
              and attrs.get("activation_quantization") == "q8_0_rne_f32")
-    x, weight, scale = first.inputs
-    other, other_weight, other_scale = second.inputs
+    x, weight = first.inputs[:2]
+    scale = first.inputs[2] if len(first.inputs) == 3 else weight
+    other, other_weight = second.inputs[:2]
+    other_scale = second.inputs[2] if len(second.inputs) == 3 else other_weight
     _dense(x)
     shape = _shape(x)
     _require(len(shape) == 2 and shape[1] == "2048" and _shape(other) == shape
@@ -600,10 +602,10 @@ def _q8_gate_up_silu(graph, last):
 
 
 def _shared_moe_mlp(graph, last):
-    _require(len(last.inputs) == 3 and _shape(last.output) == ("1", "2048")
+    _require(len(last.inputs) in (2, 3) and _shape(last.output) == ("1", "2048")
              and last.attrs.get("weight_encoding") == "Q8_0"
              and last.attrs.get("activation_quantization") == "q8_0_rne_f32")
-    hidden, weight, _ = last.inputs
+    hidden, weight = last.inputs[:2]
     _require(_shape(hidden) == ("1", "512") and _shape(weight) == ("2048", "544"))
     _dense(hidden)
     _dense(last.output)

@@ -351,13 +351,8 @@ class _K3Packer:
                 or not ((wt.rank == 2 and wt.shape[1].fixed_value == 4)
                         or (wt.rank == 3 and wt.shape[1].fixed_value == 1 and wt.shape[2].fixed_value == 4))):
             return None
-        w_2d = w_n
-        if wt.rank == 3:
-            w_2d = _make_node(self.fresh(f"{w_n.id}.k3_2d"), "tensors.reshape", (w_n,),
-                              {"shape": (wt.shape[0].fixed_value, 4)})
-            self.out.append(w_2d)
         return _make_node(
-            node.id, "spacemit_k3.packed_gdn_convolution", (qkv_n, state_n, self.emit_pack(w_2d, "gdn_conv"), *extra_n),
+            node.id, "spacemit_k3.packed_gdn_convolution", (qkv_n, state_n, self.emit_pack(w_n, "gdn_conv"), *extra_n),
             {
                 "conv_kernel_size": 4,
                 "round_products": node.attrs.get("round_products", True),

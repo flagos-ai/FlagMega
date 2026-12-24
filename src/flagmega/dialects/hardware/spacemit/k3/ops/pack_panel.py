@@ -197,9 +197,13 @@ def packed_panel_nbytes(shape: tuple[int, ...], dtype: DType, panel_kind: str) -
     if panel_kind in ("dense_q8", "dense_q8_tail"):
         return _dense_q8_panel_nbytes(shape, dtype, with_tail=panel_kind == "dense_q8_tail")
     if panel_kind == "gdn_conv":
-        if dtype != DType.FLOAT32 or len(shape) != 2 or shape[1] != 4 or shape[0] <= 0 or shape[0] % 8:
-            raise IRSchemaError(f"gdn_conv requires FLOAT32 shape (C, 4) with C % 8 == 0, got {shape}.")
-        return shape[0] * shape[1] * 4
+        if dtype != DType.FLOAT32 or shape[0] <= 0 or shape[0] % 8 or not (
+            (len(shape) == 2 and shape[1] == 4) or (len(shape) == 3 and shape[1] == 1 and shape[2] == 4)
+        ):
+            raise IRSchemaError(
+                f"gdn_conv requires FLOAT32 shape (C, 4) or (C, 1, 4) with C % 8 == 0, got {shape}."
+            )
+        return shape[0] * 4 * 4
     raise IRSchemaError(f"Unsupported SpacemiT K3 panel_kind {panel_kind!r}.")
 
 
@@ -462,11 +466,12 @@ def pack_bf16_ime2_bundle(u16, k: int, n: int, *, with_q8: bool):
     return out
 
 
-def pack_gdn_conv(f32, channels: int):
+def pack_gdn_conv(f32, shape: tuple[int, ...]):
     import numpy as np
 
+    channels = shape[0]
     src = f32.reshape(channels // 8, 8, 4).transpose(0, 2, 1)
-    return np.ascontiguousarray(src.astype(np.float32, copy=False)).reshape(channels, 4)
+    return np.ascontiguousarray(src.astype(np.float32, copy=False)).reshape(shape)
 
 
 @op_definition(
@@ -542,5 +547,5 @@ class PackPanel(OpDefinition):
                 raise EvaluationError(f"Nonfinite weight cannot be packed with {kind!r}.")
             return result[0]
         if kind == "gdn_conv":
-            return pack_gdn_conv(arr, shape[0])
+            return pack_gdn_conv(arr, shape)
         raise EvaluationError(f"Unsupported PackPanel kind {kind!r}.")

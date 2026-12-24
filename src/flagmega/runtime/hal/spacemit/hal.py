@@ -15,6 +15,19 @@ class SpacemitDeviceHal(BaseDeviceHal):
     shared_memory_limits = {"spacemit-k3": 0}
     warp_size = 1
 
+    def prepare_process_environment(self, target):
+        # Keep PyTorch's host OpenMP pool from competing with K3's native 16-core
+        # ThreadPool and resident A100 libspert spin-pool.
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        os.environ.setdefault("MKL_NUM_THREADS", "1")
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+        try:
+            import torch
+        except ImportError:
+            return
+        if torch.get_num_threads() > 1:
+            torch.set_num_threads(1)
+
     def validate_device(self, torch, device, target):
         try:
             resolved = torch.device(device)

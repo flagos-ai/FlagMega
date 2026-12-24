@@ -384,8 +384,9 @@ def _tensor(edge, binding, referenced_buffers, slots):
     panel_kind = abi.get("panel_kind")
     if panel_kind is not None:
         cpp_kind = _PANEL_KIND_CPP[panel_kind]
-        rows = int(dims[-2]) if len(dims) >= 2 and dims[-2].isdigit() else 0
-        cols = int(dims[-1]) if len(dims) >= 1 and dims[-1].isdigit() else 0
+        raw_dims = [*map(str, abi["active_shape_expressions"]), *map(str, abi["scalar_lane_shape"])]
+        rows = int(raw_dims[-2]) if len(raw_dims) >= 2 and raw_dims[-2].isdigit() else 0
+        cols = int(raw_dims[-1]) if len(raw_dims) >= 1 and raw_dims[-1].isdigit() else 0
         if address.startswith("context.readonly_at("):
             offset = _offset(abi, binding)
             stmt = (f"cache.bind_packed_readonly(SLOT_REF, {offset}, Type::{dtype}, "

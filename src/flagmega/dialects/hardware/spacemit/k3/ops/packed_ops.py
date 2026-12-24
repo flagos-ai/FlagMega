@@ -276,7 +276,7 @@ class PackedGdnConvolution(OpDefinition):
     functional_optional_operand = "state_out"
     qkv = input_parameter(is_tensor() & has_rank(2))
     state = input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(convolution=MemoryEffect.READ_WRITE))
-    conv_weight = input_parameter(is_tensor() & has_rank(2))
+    conv_weight = input_parameter(is_tensor() & (has_rank(2) | has_rank(3)))
     state_out = variadic_input_parameter(is_ref(), memory_effect=MemoryEffect.for_fields(
         convolution=MemoryEffect.WRITE))
     conv_kernel_size = attribute_parameter()
@@ -312,7 +312,11 @@ class PackedGdnConvolution(OpDefinition):
             raise IRSchemaError("PackedGdnConvolution accepts at most one state_out matching state.")
         weight = tensor_of(cls.conv_weight.type_of(inputs))
         qkv = tensor_of(qkv_type)
-        if weight.dtype != DType.FLOAT32 or weight.shape[1].fixed_value != 4 or qkv.shape[1] != weight.shape[0]:
+        valid_shape = (
+            (weight.rank == 2 and weight.shape[1].fixed_value == 4)
+            or (weight.rank == 3 and weight.shape[1].fixed_value == 1 and weight.shape[2].fixed_value == 4)
+        )
+        if weight.dtype != DType.FLOAT32 or not valid_shape or qkv.shape[1] != weight.shape[0]:
             raise IRSchemaError("PackedGdnConvolution weight shape or dtype mismatch.")
         if weight.shape[0].fixed_value is None or weight.shape[0].fixed_value % 8:
             raise IRSchemaError("PackedGdnConvolution requires channel count divisible by 8.")
