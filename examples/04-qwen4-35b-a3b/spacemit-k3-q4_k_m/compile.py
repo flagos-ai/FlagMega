@@ -10,8 +10,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 LOCAL = ROOT / ".local"
-CHECKPOINT = LOCAL / "qwen4.gguf-manifest.json"
-ARTIFACT = LOCAL / "optimize" / "artifacts" / "s0-baseline"
+CHECKPOINT = Path(os.environ.get(
+    "FLAGMEGA_K3_CHECKPOINT",
+    "/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+))
+ARTIFACT = LOCAL / "optimize" / "artifacts" / "k3-artifact"
 
 
 def compile_artifact(checkpoint, output):

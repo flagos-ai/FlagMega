@@ -63,15 +63,9 @@ static void score(Runtime &runtime, const std::vector<int> &prompt, const std::v
 
 int main(int argc, char **argv) {
     try {
-        if (argc == 4 && std::string_view(argv[3]) == "--prepare-repack-cache") {
-            Runtime runtime(argv[1], argv[2], true);
-            std::cout << "{\"repack_cache\":\"ready\"}\n";
-            return 0;
-        }
-        require(argc >= 4, "usage: k3_runner ARTIFACT MODEL_DIR TOKEN_IDS [--steps N] [--runs N] "
+        require(argc >= 3, "usage: k3_runner ARTIFACT TOKEN_IDS [--steps N] [--runs N] "
                            "[--warmup N] [--scan-prompt] [--profile] [--logits FILE] "
-                           "[--expect TOKEN_IDS] [--teacher-force TOKEN_IDS] "
-                           "or k3_runner ARTIFACT MODEL_DIR --prepare-repack-cache");
+                           "[--expect TOKEN_IDS] [--teacher-force TOKEN_IDS]");
         int steps = 0, runs = 1, warmup = 0;
         bool scan = false;
         const char *profile_env = std::getenv("FLAGMEGA_K3_PROFILE");
@@ -80,7 +74,7 @@ int main(int argc, char **argv) {
         const bool profile_prefill = profile_mode == "2";
         const char *logits_path = nullptr;
         std::vector<int> expected, targets;
-        for (int i = 4; i < argc; ++i) {
+        for (int i = 3; i < argc; ++i) {
             const std::string_view flag = argv[i];
             if (flag == "--profile") profile = true;
             else if (flag == "--scan-prompt") scan = true;
@@ -100,8 +94,8 @@ int main(int argc, char **argv) {
         }
         require(steps >= 0 && runs >= 1 && warmup >= 0, "invalid run count");
         require(expected.empty() || expected.size() == std::size_t(steps) + 1, "unexpected reference length");
-        const auto prompt = parse_tokens(argv[3]);
-        Runtime runtime(argv[1], argv[2]);
+        const auto prompt = parse_tokens(argv[2]);
+        Runtime runtime(argv[1]);
         require(!prompt.empty() && prompt.size() <= std::size_t(runtime.max_batch()),
                 "prompt length exceeds artifact limit");
         if (!targets.empty()) {

@@ -13,7 +13,6 @@ from flagmega.errors import ImporterError
 from flagmega.io.checkpoint_storage import (
     CheckpointStorage,
     DictStorage,
-    ExternalGgufStorage,
     GgufStorage,
     RawTensorMeta,
     SafetensorsStorage,
@@ -394,16 +393,10 @@ class GGUFCheckpoint(GgufStorage, _TypedCheckpoint):
         return aliases
 
 
-class ExternalGGUFCheckpoint(GGUFCheckpoint, ExternalGgufStorage):
-    """Typed GGUF model bindings over an audited external manifest."""
-
-
 def checkpoint_from_path(path: str | Path) -> Checkpoint:
     """Open a safetensors directory, safetensors file, or GGUF file."""
 
     value = Path(path)
-    if value.name.lower().endswith(".gguf-manifest.json"):
-        return ExternalGGUFCheckpoint(value)
     if value.is_file() and value.suffix.lower() == ".gguf":
         return GGUFCheckpoint(value)
     return DirectoryCheckpoint(value)

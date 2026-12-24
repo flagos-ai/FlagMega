@@ -155,6 +155,56 @@ inline void pack_q8(Q8PanelV2 &out, const std::uint8_t *input, std::int64_t stri
     }
 }
 
+template<class Weight>
+inline bool quantize_dense_q8_weight(const Weight *source, _Float16 &scale16, std::int8_t *qs) {
+    float values[32], peak = 0.f;
+    for (int i = 0; i < 32; ++i) {
+        if constexpr (std::is_same_v<Weight, float>) values[i] = source[i];
+        else values[i] = std::bit_cast<float>(std::uint32_t(source[i]) << 16);
+        if (!std::isfinite(values[i])) return false;
+        peak = std::max(peak, std::abs(values[i]));
+    }
+    const float scale = peak / 127.f;
+    if (scale > 65504.f) return false;
+    scale16 = static_cast<_Float16>(scale);
+    const float rounded_scale = static_cast<float>(scale16);
+    for (int i = 0; i < 32; ++i) {
+        const float magnitude = rounded_scale ? std::min(127.f, std::abs(values[i]) / rounded_scale) : 0.f;
+        const int whole = static_cast<int>(magnitude);
+        const float fraction = magnitude - whole;
+        const int rounded = whole + (fraction > .5f || (fraction == .5f && (whole & 1)));
+        qs[i] = static_cast<std::int8_t>(values[i] < 0.f ? -rounded : rounded);
+    }
+    return true;
+}
+
+template<class Weight>
+inline bool pack_dense_q8_tile(Q8PanelV2 *panels, const Weight *source, std::int64_t width, int lanes) {
+    for (std::int64_t block = 0; block < width / 32; ++block) {
+        auto &panel = panels[block];
+        panel = {};
+        for (int lane = 0; lane < lanes; ++lane) {
+            std::int8_t qs[32];
+            if (!quantize_dense_q8_weight(source + lane * width + block * 32, panel.scale[lane], qs))
+                return false;
+            std::memcpy(panel.qs[lane / 8][0][lane % 8], qs, 16);
+            std::memcpy(panel.qs[lane / 8][1][lane % 8], qs + 16, 16);
+        }
+    }
+    return true;
+}
+
+inline void pack_dense_q8_tail(std::uint8_t *out, const Q8PanelV2 *last, std::int64_t lanes, std::int64_t blocks) {
+    for (std::int64_t lane = 0; lane < lanes; ++lane) {
+        for (std::int64_t block = 0; block < blocks; ++block, out += q8_block_bytes) {
+            const auto &panel = last[block];
+            std::memcpy(out, panel.scale + lane, 2);
+            std::memcpy(out + 2, panel.qs[lane / 8][0][lane % 8], 16);
+            std::memcpy(out + 18, panel.qs[lane / 8][1][lane % 8], 16);
+        }
+    }
+}
+
 namespace dense {
 inline constexpr int panel_n = 16;
 inline constexpr int ime_rows = 16;

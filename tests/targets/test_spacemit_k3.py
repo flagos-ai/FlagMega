@@ -1,43 +1,46 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
+import struct
 
+import numpy as np
 import pytest
 
 from flagmega import ir
-from flagmega.artifacts import verify_artifact, write_artifact, write_multi_bucket_artifact
-from flagmega.artifacts.rdata import RDATA_EXTERNAL_DIGEST_KIND, RDATA_EXTERNAL_SCHEMA, verify_rdata
+from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
+from flagmega.artifacts.rdata import RDATA_PACKED_INDEX_SCHEMA
 from flagmega.cli import main
-from flagmega.errors import ArtifactError, CodegenError, ImporterError
-from flagmega.importer.core.checkpoint import ExternalGGUFCheckpoint, checkpoint_from_path
-from flagmega.io.checkpoint_storage import ExternalGgufStorage
+from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata, verify_k3_rdata
+from flagmega.errors import ArtifactError, CodegenError
+from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 from flagmega.optimize import jobs, profile, task
 from flagmega.targets import SpacemitK3Target, get_target
-from tests.artifacts.test_multi_bucket_artifact_v3 import HIDDEN, VOCAB, imported_model
 from tests.optimize.conftest import task_document
 
 
-def _manifest(root, tensors, *, metadata=None):
-    root.mkdir(exist_ok=True)
-    shard = root / "test.gguf"
-    manifest = root / "test.gguf-manifest.json"
-    manifest.write_text(json.dumps({
-        "schema": "flagmega.gguf-external-manifest/v1",
-        "checkpoint_root": str(root),
-        "shards": [{
-            "file": shard.name, "remote_path": str(shard), "nbytes": 4096, "sha256": "a" * 64,
-            "kv_metadata": metadata or {}, "tensors": tensors,
-        }],
-    }))
-    return manifest, shard
+def _memory_storage(tensors: dict[str, object], *, cache_id: str | None = None) -> DictStorage:
+    import torch
 
+    metas: dict[str, RawTensorMeta] = {}
+    values: dict[str, object] = {}
+    for key, value in tensors.items():
+        if isinstance(value, torch.Tensor):
+            dtype_name = str(value.dtype).removeprefix("torch.")
+            shape = tuple(int(dim) for dim in value.shape)
+            values[key] = value
+        else:
+            arr = np.asarray(value)
+            dtype_name = str(arr.dtype)
+            shape = tuple(int(dim) for dim in arr.shape)
+            values[key] = torch.from_numpy(arr)
+        metas[key] = RawTensorMeta(key=key, dtype_name=dtype_name, shape=shape, source="memory")
 
-def _tensor(name, encoding, shape, storage, offset, nbytes):
-    return {
-        "name": name, "ggml_type": encoding, "shape": shape, "physical_shape": storage,
-        "data_offset": offset, "nbytes": nbytes,
-    }
+    class _CacheableDictStorage(DictStorage):
+        def cache_identity(self, keys):
+            super().cache_identity(keys)
+            return {"id": cache_id, "keys": sorted(keys)} if cache_id is not None else None
+
+    return _CacheableDictStorage({}, metas, values)
 
 
 def test_spacemit_k3_target():
@@ -46,48 +49,16 @@ def test_spacemit_k3_target():
     assert target.capability.features == frozenset({"rvv", "ime2"})
     assert target.machine.bufferization_options().memory_spaces[0].granularity == 64
     assert target.options.placements == (ir.Placement((1,), "x", "b"),)
+    assert target.specializes_buckets_before_fusion is True
     with pytest.raises(CodegenError, match="C\\+\\+"):
         SpacemitK3Target(codegen_backend="triton")
 
 
-def test_external_gguf_storage_and_typed_checkpoint(tmp_path):
-    manifest, shard = _manifest(tmp_path, [
-        _tensor("token_embd.weight", "Q8_0", [4, 32], [4, 34], 128, 136),
-    ], metadata={
-        "general.architecture": "qwen3", "qwen3.embedding_length": 32,
-        "qwen3.block_count": 1, "qwen3.feed_forward_length": 64,
-        "qwen3.attention.head_count": 4, "qwen3.attention.head_count_kv": 2,
-        "qwen3.attention.key_length": 8, "qwen3.context_length": 128,
-    })
-    raw = ExternalGgufStorage(manifest)
-    assert raw.keys == ("token_embd.weight",)
-    checkpoint = checkpoint_from_path(manifest)
-    assert isinstance(checkpoint, ExternalGGUFCheckpoint)
-    key = "model.embed_tokens.weight"
-    assert checkpoint.tensor_info(key).physical_shape == (4, 34)
-    assert checkpoint.quantization_of(key) == "Q8_0"
-    assert checkpoint.external_tensor_source(key) == {
-        "shard_index": 0, "remote_path": str(shard), "sha256": "a" * 64,
-        "data_offset": 128, "nbytes": 136, "ggml_type": "Q8_0", "transform": "identity",
-    }
-    assert checkpoint.tensor_byte_range(key).offset == 128
-    assert checkpoint.source_file_digest(shard) == "a" * 64
-    assert checkpoint.cache_identity([key]) == raw.cache_identity(raw.keys)
-    with pytest.raises(ImporterError, match="unavailable locally"):
-        checkpoint.load_tensor(key)
-    document = json.loads(manifest.read_text())
-    document["shards"][0]["tensors"][0]["data_offset"] = 4090
-    manifest.write_text(json.dumps(document))
-    with pytest.raises(ImporterError, match="Invalid or duplicate external GGUF tensor"):
-        ExternalGgufStorage(manifest)
-
-
-def test_external_rdata_artifact(tmp_path):
-    manifest, shard = _manifest(tmp_path, [_tensor("bias", "F32", [1, 4], [1, 4], 128, 16)])
+def test_k3_packed_rdata_and_tamper_rejection(tmp_path):
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     tensor = ir.tensor_type("float32", (1, 4))
     value = builder.var("x", tensor, id="x")
-    bias = builder.weight("bias", tensor, id="bias", key="bias", source=shard.name)
+    bias = builder.weight("bias", tensor, id="bias", key="bias", source="memory")
     result = builder.call("math.add", (value, bias), tensor, id="y")
     builder.function("main", (value,), (result,))
     imported = ir.emit_module(builder.build(entry="main"), tmp_path / "imported.py")
@@ -95,58 +66,105 @@ def test_external_rdata_artifact(tmp_path):
     assert main(["compile", "--input", str(imported), "--target", "spacemit-k3", "--stop-after", "bufferize",
                  "--output", str(staged), "--json"]) == 0
     module = ir.load_module(staged / "ir" / "final.py")
-    artifact = write_artifact(module, tmp_path / "artifact", target="spacemit-k3", codegen_backend="cpp",
-                              checkpoint=ExternalGgufStorage(manifest), external_readonly=True)
-    assert main(["artifact", "verify", str(artifact), "--json"]) == 0
-    assets = artifact / "assets"
-    path = assets / "rdata.index.json"
-    index = verify_rdata(assets, module=module)
-    assert index["schema"] == RDATA_EXTERNAL_SCHEMA
-    assert index["digest_kind"] == RDATA_EXTERNAL_DIGEST_KIND
-    assert index["entries"][0]["tensor_offset"] == 128
-    assert not (assets / "rdata.bin").exists()
+    checkpoint = _memory_storage({"bias": np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)}, cache_id="bias-v1")
+    assets = tmp_path / "assets"
+    index = pack_k3_rdata(module, checkpoint, assets, cache_dir=tmp_path / "cache")
+    assert index["schema"] == RDATA_PACKED_INDEX_SCHEMA
+    assert index["target"] == "spacemit-k3"
+    assert index["image"] == "rdata.bin"
+    assert index["digest_kind"] == "sha256"
+    assert (assets / "rdata.bin").is_file()
+    assert verify_k3_rdata(assets, index, module) == index
 
-    for field, value in (("transform", "unknown"), ("tensor_offset", 4096), ("tensor_nbytes", 1)):
-        tampered = {**index, "entries": [{**index["entries"][0], field: value}]}
-        path.write_text(json.dumps(tampered))
-        with pytest.raises(ArtifactError, match="external rdata"):
-            verify_rdata(assets, module=module)
-    tampered = {**index, "external_sources": [{**index["external_sources"][0], "sha256": "g" * 64}]}
-    path.write_text(json.dumps(tampered))
-    with pytest.raises(ArtifactError, match="Invalid external rdata source"):
-        verify_rdata(assets, module=module)
-    path.write_text(json.dumps(index))
-    shard.write_bytes(bytes(4096))
-    assert verify_rdata(assets, module=module) == index
-    shard.write_bytes(b"x")
-    with pytest.raises(ArtifactError, match="wrong size"):
-        verify_rdata(assets, module=module)
+    # Verify cache reuse returns identical index and image without re-evaluating weights.
+    assets2 = tmp_path / "assets2"
+    index2 = pack_k3_rdata(module, checkpoint, assets2, cache_dir=tmp_path / "cache")
+    assert index2 == index
+    assert (assets2 / "rdata.bin").read_bytes() == (assets / "rdata.bin").read_bytes()
+    assert any((tmp_path / "cache" / "spacemit-k3").rglob("rdata.bin"))
+
+    # Verify tamper detection on metadata and payload.
+    tampered = {**index, "entries": [{**index["entries"][0], "data_offset": 128}]}
+    with pytest.raises(ArtifactError, match="digest mismatch"):
+        verify_k3_rdata(assets, tampered, module)
+    (assets / "rdata.bin").write_bytes(b"\x00" * index["nbytes"])
+    with pytest.raises(ArtifactError, match="SHA-256 mismatch"):
+        verify_k3_rdata(assets, index, module, verify_payload=True)
 
 
-def test_multi_bucket_external_rdata(tmp_path):
-    from flagmega.compiler import Compiler
-    from flagmega.options import CompileOptions
+def test_k3_gguf_host_staging_packs_self_contained_tables(tmp_path):
+    shard = tmp_path / "rows.gguf"
+    iq4 = struct.pack("<e", 1) + bytes(16)
+    q8 = struct.pack("<e", 2) + bytes([3] * 32)
+    shard.write_bytes(bytes(128) + iq4 + q8)
 
-    model = imported_model()
-    compiled = Compiler(CompileOptions(target="nvidia-sm120", codegen_backend="triton")).compile_buckets(model)
-    tensors = []
-    offset = 128
-    for key, shape in (("embedding", [VOCAB, HIDDEN]), ("scale", [HIDDEN]), ("weight", [HIDDEN, HIDDEN])):
-        nbytes = 2 * HIDDEN * (shape[0] if len(shape) == 2 else 1)
-        tensors.append(_tensor(key, "BF16", shape, shape, offset, nbytes))
-        offset += nbytes
-    manifest, _ = _manifest(tmp_path, tensors)
-    data = json.loads(manifest.read_text())
-    data["shards"][0]["nbytes"] = offset
-    manifest.write_text(json.dumps(data))
-    artifact = write_multi_bucket_artifact(
-        compiled, tmp_path / "multi", target="nvidia-sm120", checkpoint=ExternalGgufStorage(manifest),
-        external_readonly=True,
+    builder = ir.IRBuilder(
+        dialect="bufferized_tir",
+        stage="bufferized_tir",
+        metadata={
+            "host_staging_tables": {
+                "vocab_size": 1,
+                "eos_token_id": 0,
+                "ngram_size": 2,
+                "ngram_heads": 1,
+                "heads_per_ngram": 1,
+                "sources": [{"path": str(shard)}],
+                "token_embedding": {
+                    "source": 0,
+                    "offset": 146,
+                    "nbytes": 34,
+                    "rows_parameter_index": 6,
+                    "host_shape": [1, 32],
+                    "host_dtype": "float32",
+                    "padding_idx": None,
+                    "encoding": "q8_0",
+                    "ggml_type": "Q8_0",
+                    "block_size": 32,
+                    "row_bytes": 34,
+                },
+                "tables": [{
+                    "rows_parameter_index": 4,
+                    "history_parameter_index": 5,
+                    "next_history_output_index": 5,
+                    "row_bytes": 18,
+                    "host_dtype": "float32",
+                    "host_shape": [1, 32],
+                    "multipliers": [3, 5],
+                    "sizes": [1],
+                    "offsets": [0],
+                    "encoding": "gguf",
+                    "ggml_type": "IQ4_NL",
+                    "shards": [{"source": 0, "offset": 128, "nbytes": 18, "row_end": 1}],
+                }],
+            },
+            "host_token_embedding": {"width": 32, "padding_idx": None},
+        },
     )
-    descriptor, _ = verify_artifact(artifact)
-    assert descriptor["shared_readonly"]["digest_kind"] == RDATA_EXTERNAL_DIGEST_KIND
-    assert not list(artifact.rglob("rdata.bin"))
-    assert len(list(artifact.rglob("rdata.index.json"))) == 1
+    p0 = builder.var("p0", ir.tensor_type("int32", (1,)))
+    p1 = builder.var("p1", ir.tensor_type("int32", (1,)))
+    p2 = builder.var("p2", ir.tensor_type("int32", (1,)))
+    p3 = builder.var("p3", ir.tensor_type("int32", (1,)))
+    ple_rows = builder.var("ple_rows", ir.tensor_type("float32", (1, 32)))
+    ple_hist = builder.var("ple_hist", ir.tensor_type("int32", (1,)))
+    tok_rows = builder.var("token_embedding_row", ir.tensor_type("float32", (1, 32)), id="token_embedding_row")
+    logits = builder.var("logits", ir.tensor_type("float32", (1, 1)))
+    builder.function(
+        "main",
+        (p0, p1, p2, p3, ple_rows, ple_hist, tok_rows),
+        (logits, p1, p2, p3, p0, ple_hist),
+    )
+    module = builder.build(entry="main")
+
+    out = tmp_path / "artifact"
+    out.mkdir()
+    descriptor, sections = pack_host_staging(module, DictStorage({}, {}), out)
+    assert descriptor.get("storage") is None
+    assert len(descriptor["sources"]) == 2
+    assert descriptor["sources"][0]["path"] == "assets/host_tables/0000.bin"
+    assert descriptor["sources"][1]["path"] == "assets/host_tables/0001.bin"
+    assert (out / "assets/host_tables/0000.bin").read_bytes() == q8
+    assert (out / "assets/host_tables/0001.bin").read_bytes() == iq4
+    verify_host_staging(out, descriptor, {s.name: s for s in sections})
 
 
 def test_spacemit_vendor_and_remote_capture(tmp_path, monkeypatch):
@@ -157,15 +175,14 @@ def test_spacemit_vendor_and_remote_capture(tmp_path, monkeypatch):
         profile.capture_device(None, work_dir=tmp_path)
 
 
-def test_external_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
+def test_gguf_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
     import os
-    import struct
 
     import torch
 
     from flagmega.runtime.memory.host_staging import ArtifactHostLookupTable, ExternalHostTokenEmbedding
 
-    shard = tmp_path / "rows.gguf"
+    shard = tmp_path / "rows.bin"
     iq4 = struct.pack("<e", 1) + bytes(16)
     q8 = struct.pack("<e", 2) + bytes([3] * 32)
     shard.write_bytes(bytes(128) + iq4 + q8)
@@ -182,7 +199,7 @@ def test_external_host_rows_read_only_requested_ranges(tmp_path, monkeypatch):
                    "row_bytes": 18, "host_dtype": "float32", "host_shape": [1, 32],
                    "multipliers": [3, 5], "sizes": [1], "offsets": [0],
                    "encoding": "gguf", "ggml_type": "IQ4_NL"},
-        eos=0, heads_per_ngram=1, external=True,
+        eos=0, heads_per_ngram=1,
     )
     embedding = ExternalHostTokenEmbedding(shard, {"host_shape": [1, 32], "host_dtype": "float32",
                                                    "padding_idx": None, "offset": 146, "row_bytes": 34, "nbytes": 34})

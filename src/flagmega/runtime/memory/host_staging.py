@@ -630,25 +630,17 @@ class HostStagedDecodeEntry:
         descriptor = self.manifest.get("host_staging")
         if descriptor is None:
             raise ArtifactError("Host-staged decode requires a host staging descriptor.")
-        external = descriptor.get("storage") == "external-gguf"
-        if external:
-            verify_host_staging_payload(self.artifact, descriptor["sources"])
-            sources = tuple(source["remote_path"] for source in descriptor["sources"])
-            if any(not os.path.isfile(path) for path in sources):
-                raise ArtifactError("External host staging requires all GGUF shards on the execution host.")
-        elif getattr(self, "_trust_verified", False):
+        if getattr(self, "_trust_verified", False):
             for source in descriptor["sources"]:
                 path = resolve_artifact_path(self.artifact, source["path"])
                 if not path.is_file() or path.stat().st_size != source["nbytes"]:
                     raise ArtifactError(f"Host staging source size mismatch: {source['path']}.")
         else:
             verify_host_staging_payload(self.artifact, descriptor["sources"])
-        if not external:
-            sources = tuple(resolve_artifact_path(self.artifact, source["path"]) for source in descriptor["sources"])
+        sources = tuple(resolve_artifact_path(self.artifact, source["path"]) for source in descriptor["sources"])
         verify_host_staging_abi(self.ir_module, descriptor)
         tables = tuple(ArtifactHostLookupTable(
             sources, table, eos=descriptor["eos_token_id"], heads_per_ngram=descriptor["heads_per_ngram"],
-            external=external,
         ) for table in descriptor["tables"])
         self._tables = tuple(zip(tables, descriptor["tables"], strict=True))
         self._staged_rows = self._tables
@@ -659,7 +651,7 @@ class HostStagedDecodeEntry:
             embedding = descriptor.get("token_embedding")
             if embedding is not None:
                 source = sources[embedding["source"]]
-                if external or embedding.get("ggml_type") == "Q8_0":
+                if embedding.get("ggml_type") == "Q8_0":
                     table = ExternalHostTokenEmbedding(source, embedding)
                 else:
                     table = ArtifactHostTokenEmbedding(source, embedding, descriptor["vocab_size"],

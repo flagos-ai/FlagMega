@@ -3,12 +3,10 @@
 """Deploy verified native executables and run the SpacemiT K3 board harness."""
 
 import hashlib
-import io
 import json
 import os
 import shlex
 import subprocess
-import tarfile
 import time
 from pathlib import Path
 
@@ -60,18 +58,17 @@ def deploy(artifact):
     binary = runner.read_bytes()
     if not is_riscv_elf(binary[:64], shared=False):
         raise ValueError("k3_runner must be an ELF64 RISC-V executable.")
-    bundle = io.BytesIO()
-    paths = ["artifact.json", "assets/rdata.index.json", "k3_runner"]
+    paths = ["artifact.json", "assets/rdata.index.json", "assets/rdata.bin", "k3_runner"]
+    paths.extend(source["path"] for source in manifest.get("host_staging", {}).get("sources", ()))
     paths.extend(bucket["codegen"]["library"] for bucket in manifest["buckets"])
-    with tarfile.open(fileobj=bundle, mode="w:gz") as archive:
-        for relative in paths:
-            archive.add(artifact / relative, arcname=relative, recursive=False)
-    if bundle.tell() >= 10_000_000:
-        raise ValueError("Compressed K3 deployment exceeds 10 MB.")
-    digest = hashlib.sha256(bundle.getbuffer()).hexdigest()
+    digest = hashlib.sha256((artifact / "artifact.json").read_bytes()).hexdigest()
     destination = f"{REMOTE_ROOT}/{digest[:24]}"
-    command = f"mkdir -p {shlex.quote(destination)} && tar -xzf - -C {shlex.quote(destination)}"
-    subprocess.run([*SSH, command], input=bundle.getvalue(), check=True)
+    subprocess.run([*SSH, f"mkdir -p {shlex.quote(destination)}"], check=True)
+    for relative in paths:
+        local_file = artifact / relative
+        remote_file = f"{destination}/{relative}"
+        subprocess.run([*SSH, f"mkdir -p {shlex.quote(str(Path(remote_file).parent))}"], check=True)
+        subprocess.run(["scp", "-q", str(local_file), f"{HOST}:{remote_file}"], check=True)
     return destination, manifest
 
 
@@ -83,17 +80,12 @@ def execute(directory, tokens, *, steps=0, runs=1, warmup=0, scan=False, profile
     environment_args = ["env", f"FLAGMEGA_K3_THREADS={threads}", f"FLAGMEGA_K3_PROFILE={int(profile)}"]
     if mask is not None:
         environment_args.append(f"FLAGMEGA_K3_CPU_MASK={mask}")
-    for opt_var in (
-        "FLAGMEGA_K3_Q8_BF16_PANELS",
-        "FLAGMEGA_K3_Q8_ROUTER_PANEL",
-        "FLAGMEGA_K3_GDN_FP16_STATE",
-        "FLAGMEGA_K3_REPACK_CACHE",
-    ):
+    for opt_var in ("FLAGMEGA_K3_GDN_FP16_STATE",):
         value = os.environ.get(opt_var)
         if value is not None:
             environment_args.append(f"{opt_var}={value}")
     argv = [
-        *environment_args, f"{directory}/k3_runner", directory, MODEL, ",".join(map(str, tokens)),
+        *environment_args, f"{directory}/k3_runner", directory, ",".join(map(str, tokens)),
         "--steps", str(steps), "--runs", str(runs), "--warmup", str(warmup),
     ]
     if scan:

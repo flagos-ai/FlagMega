@@ -55,7 +55,7 @@
   },
   "commands": {
     "setup": "export PATH=\"$PWD/.venv/bin:$PATH\"\nWORK_DIR=\"examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m\"\nOUT_DIR=\"$WORK_DIR/.local/repro-artifact\"",
-    "compile": "python \"$WORK_DIR/compile.py\" --checkpoint \"<path-to-audited.gguf-manifest.json>\" --output \"$OUT_DIR\"",
+    "compile": "python \"$WORK_DIR/compile.py\" --checkpoint \"/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf\" --output \"$OUT_DIR\"",
     "run": "python \"$WORK_DIR/benchmark/benchmark.py\" \\\n  --artifact \"$OUT_DIR\" \\\n  --runs 3 --warmup 1 \\\n  --output \"$WORK_DIR/.local/repro-bench\""
   },
   "figures": [

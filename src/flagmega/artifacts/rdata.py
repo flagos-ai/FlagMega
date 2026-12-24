@@ -13,7 +13,6 @@ from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from itertools import pairwise, product
-from math import prod
 from pathlib import Path
 from threading import Condition, Event, Lock
 
@@ -29,12 +28,11 @@ from flagmega.artifacts.source_verification import (
     remember_snapshot_digest,
     verified_source_digest,
 )
-from flagmega.errors import ArtifactError, ImporterError, IRSchemaError
+from flagmega.contracts.codegen import RDATA_PACKED_INDEX_SCHEMA
+from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import (
-    GGUF_EXTERNAL_TRANSFORMS,
     CheckpointStorage,
     TensorByteRange,
-    validate_external_gguf_sources,
 )
 from flagmega.io.file_integrity import (
     _FICLONE as _FICLONE,
@@ -63,10 +61,9 @@ from flagmega.io.file_integrity import (
     write_json_atomic as _write_json_atomic,
 )
 from flagmega.ir import DistributedBufferStorageKind, IRModule, VectorType, verify_buffer_plan, verify_module
-from flagmega.ir.formats.quantized import BLOCK_BYTES
 from flagmega.ir.ops.core import get_definition
 from flagmega.ir.schemas.pinned_readonly import is_readonly_view as _aliases_rdata_owner
-from flagmega.ir.types import data_type_from_data, data_type_to_data
+from flagmega.ir.types import data_type_to_data
 from flagmega.ir.types.distributed_type import block_owner_axes, chip_owner_axes, launch_chip_count
 from flagmega.ir.types.local_shard import local_shard_descriptor, unravel_placement_index
 
@@ -75,10 +72,8 @@ RDATA_INDEX_SCHEMA_V3 = "flagmega.rdata-index/v3"
 RDATA_INDEX_SCHEMA_V2 = "flagmega.rdata-index/v2"
 # v1 lacks ``segment_sha256``.  Such an image can only be verified whole.
 RDATA_INDEX_SCHEMA_V1 = "flagmega.rdata-index/v1"
-RDATA_EXTERNAL_SCHEMA = "flagmega.rdata-external-index/v1"
-RDATA_EXTERNAL_DIGEST_KIND = "sha256-external-gguf/v1"
 _SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset(
-    {RDATA_EXTERNAL_SCHEMA, SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3,
+    {RDATA_PACKED_INDEX_SCHEMA, SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3,
      RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1}
 )
 RDATA_SEGMENT_DIGEST_KIND = "sha256-segments/v1"
@@ -194,7 +189,6 @@ def pack_rdata(
     readonly_source=None,
     require_reflink: bool = False,
     source_layout: bool = True,
-    external_readonly: bool = False,
 ) -> dict[str, object]:
     """Pack readonly data, optionally reusing a trusted local build cache.
 
@@ -204,10 +198,6 @@ def pack_rdata(
     if type(require_reflink) is not bool:
         raise TypeError("require_reflink must be a bool")
     verify_module(module)
-    if external_readonly:
-        if readonly_source is not None:
-            raise ArtifactError("External readonly storage cannot reuse a packed readonly source.")
-        return _pack_external_rdata(module, checkpoint, output_dir)
     if readonly_source is not None:
         from flagmega.artifacts.materialized_source import prove_output_reuse, require
         prove_output_reuse(module, readonly_source)
@@ -231,183 +221,6 @@ def pack_rdata(
             )
     return _pack_rdata_uncached(module, checkpoint, output_dir, source_layout=source_layout,
                                 readonly_source=readonly_source, require_reflink=require_reflink)
-
-
-_EXTERNAL_BUFFER_FIELDS = {"buffer", "key", "dtype", "shape", "offset", "nbytes"}
-_EXTERNAL_BINDING_FIELDS = {"shard_index", "tensor_offset", "tensor_nbytes", "ggml_type", "transform"}
-_EXTERNAL_SCALARS = {
-    "F32": ("float32", 4), "F16": ("float16", 2), "BF16": ("bfloat16", 2),
-    "I32": ("int32", 4), "I64": ("int64", 8),
-}
-
-
-def _external_digest(index):
-    content = {key: value for key, value in index.items() if key != "sha256"}
-    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def _pack_external_rdata(module, checkpoint, output_dir):
-    external_sources = getattr(checkpoint, "external_sources", None)
-    if external_sources is None:
-        raise ArtifactError("External readonly data requires an audited GGUF manifest.")
-    plan = verify_buffer_plan(module)
-    entries = []
-    recipes = {output: recipe for recipe in module.constant_recipes for output in recipe.outputs}
-    for buffer in plan.buffers:
-        if buffer.storage != "rdata" or _aliases_rdata_owner(buffer):
-            continue
-        if buffer.fused_weight_keys or buffer.distributed_storage_kind is DistributedBufferStorageKind.COMPACT_PER_CHIP:
-            raise ArtifactError(f"External GGUF cannot bind fused or chip-sharded rdata buffer {buffer.id!r}.")
-        key = buffer.weight_key
-        recipe = recipes.get(key)
-        source_key = _checkpoint_storage_key(module, key) if recipe is not None else key
-        entry = _rdata_entry(buffer)
-        if source_key is not None:
-            entry.update(_external_tensor_binding(checkpoint, source_key))
-        else:
-            # Constant islands are part of the verified IR. Keep their recipe
-            # fingerprints and bind only the checkpoint tensors they read.
-            weights = _external_recipe_weights(recipe, key)
-            entry.update(recipe=recipe.fingerprint, inputs=[
-                {"key": weight, **_external_tensor_binding(checkpoint, weight)} for weight in sorted(weights)
-            ])
-        entries.append(entry)
-    index = {
-        "schema": RDATA_EXTERNAL_SCHEMA, "image": None, "digest_kind": RDATA_EXTERNAL_DIGEST_KIND,
-        "nbytes": plan.rdata_bytes, "segment_nbytes": plan.rdata_bytes, "chip_count": 1,
-        "alignment": plan.alignment, "entries": entries, "external_sources": external_sources(),
-    }
-    index["sha256"] = _external_digest(index)
-    _verify_external_rdata(index, module)
-    destination = Path(output_dir)
-    destination.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(destination / "rdata.index.json", index)
-    return index
-
-
-def _external_tensor_binding(checkpoint, key):
-    try:
-        source = checkpoint.external_tensor_source(key)
-    except ImporterError as error:
-        raise ArtifactError(f"External rdata tensor {key!r} has no GGUF span: {error}") from error
-    return {"shard_index": source["shard_index"], "tensor_offset": source["data_offset"],
-            "tensor_nbytes": source["nbytes"], "ggml_type": source["ggml_type"], "transform": source["transform"]}
-
-
-def _external_recipe_weights(recipe, output):
-    pending = [output]
-    visited, weights = set(), {}
-    while pending:
-        node_id = pending.pop()
-        if node_id in visited:
-            continue
-        visited.add(node_id)
-        node = recipe.node_map[node_id]
-        if node.op == "builtin.weight":
-            weights[node.attrs["key"]] = node.type
-        pending.extend(node.inputs)
-    return weights
-
-
-def _verify_external_tensor_binding(binding, sources, dtype_data=None, shape=None):
-    shard, offset, length = (binding.get(key) for key in ("shard_index", "tensor_offset", "tensor_nbytes"))
-    encoding, transform = (binding.get(key) for key in ("ggml_type", "transform"))
-    if (not all(type(value) is int for value in (shard, offset, length))
-            or not 0 <= shard < len(sources) or offset < 0 or length <= 0
-            or offset + length > sources[shard]["nbytes"] or not isinstance(encoding, str)
-            or not isinstance(transform, str) or transform not in GGUF_EXTERNAL_TRANSFORMS):
-        raise ArtifactError("Invalid external rdata tensor span or transform.")
-    dtype, block_bytes = (
-        ("uint8", BLOCK_BYTES[encoding]) if encoding in BLOCK_BYTES else _EXTERNAL_SCALARS.get(encoding, (None, 1))
-    )
-    if dtype is None or length % block_bytes or (transform != "identity" and encoding not in {"F16", "BF16", "F32"}):
-        raise ArtifactError("Invalid external rdata encoding or transform.")
-    if dtype_data is not None:
-        try:
-            dtype_desc = data_type_from_data(dtype_data)
-            scalar = dtype_desc.elem_type if isinstance(dtype_desc, VectorType) else dtype_desc
-            if scalar.value != dtype or prod(shape) * dtype_desc.itemsize != length:
-                raise ValueError("tensor shape or dtype differs from its external byte range")
-        except (AttributeError, KeyError, TypeError, ValueError, IRSchemaError) as error:
-            raise ArtifactError(f"Invalid external rdata tensor type: {error}.") from error
-
-
-def _verify_external_rdata(index, module):
-    sources = index.get("external_sources")
-    try:
-        validate_external_gguf_sources(sources, check_local=True)
-    except (ValueError, OSError) as error:
-        raise ArtifactError(f"Invalid external rdata source: {error}") from error
-    size, alignment = index.get("nbytes"), index.get("alignment")
-    if (index.get("digest_kind") != RDATA_EXTERNAL_DIGEST_KIND or index.get("image", False) is not None
-            or type(index.get("chip_count")) is not int or index["chip_count"] != 1
-            or type(size) is not int or size < 0 or type(index.get("segment_nbytes")) is not int
-            or index["segment_nbytes"] != size
-            or type(alignment) is not int or alignment <= 0 or alignment & (alignment - 1)
-            or any(field in index for field in ("sources", "segment_sha256", "segment_chunks", "programs"))):
-        raise ArtifactError("Invalid external rdata layout.")
-    entries, _ = _verify_rdata_index_entries(index, size)
-    recipes = {} if module is None else {
-        output: recipe for recipe in module.constant_recipes for output in recipe.outputs
-    }
-    for entry in entries:
-        shape = entry.get("shape")
-        if (type(entry.get("nbytes")) is not int or entry["nbytes"] <= 0
-                or type(entry.get("offset")) is not int or entry["offset"] % alignment
-                or not isinstance(shape, list) or any(type(dim) is not int or dim <= 0 for dim in shape)):
-            raise ArtifactError("Invalid external rdata buffer layout.")
-        try:
-            dtype = data_type_from_data(entry["dtype"])
-            if entry["nbytes"] != prod(shape) * dtype.itemsize:
-                raise ValueError("byte size differs from the buffer type")
-        except (KeyError, TypeError, ValueError, IRSchemaError) as error:
-            raise ArtifactError(f"Invalid external rdata buffer type: {error}.") from error
-        if "recipe" not in entry:
-            if set(entry) != _EXTERNAL_BUFFER_FIELDS | _EXTERNAL_BINDING_FIELDS:
-                raise ArtifactError("Invalid external rdata buffer binding fields.")
-            _verify_external_tensor_binding(entry, sources, entry["dtype"], shape)
-            if entry["tensor_nbytes"] != entry["nbytes"]:
-                raise ArtifactError("External tensor span differs from its readonly buffer size.")
-            if entry["key"] in recipes and _checkpoint_storage_key(module, entry["key"]) is None:
-                raise ArtifactError("External rdata tensor bypasses its constant recipe.")
-            continue
-        _verify_external_recipe(entry, sources, recipes, verify_recipe=module is not None)
-    if module is not None:
-        _verify_module_contract(module, index, entries)
-    if index.get("sha256") != _external_digest(index):
-        raise ArtifactError("External rdata digest does not match its source and tensor declarations.")
-    return index
-
-
-def _verify_external_recipe(entry, sources, recipes, *, verify_recipe):
-    fingerprint = entry["recipe"]
-    inputs = entry.get("inputs")
-    if (set(entry) != _EXTERNAL_BUFFER_FIELDS | {"recipe", "inputs"}
-            or not isinstance(fingerprint, str) or len(fingerprint) != 64
-            or any(char not in "0123456789abcdef" for char in fingerprint)
-            or not isinstance(inputs, list) or any(
-                not isinstance(value, dict) or set(value) != _EXTERNAL_BINDING_FIELDS | {"key"}
-                or not isinstance(value.get("key"), str) for value in inputs
-            )):
-        raise ArtifactError("Invalid external rdata constant recipe.")
-    keys = [value["key"] for value in inputs]
-    if keys != sorted(set(keys)):
-        raise ArtifactError("External rdata recipe inputs must have unique ordered keys.")
-    weights = {}
-    if verify_recipe:
-        recipe = recipes.get(entry["key"])
-        if recipe is None or recipe.fingerprint != fingerprint:
-            raise ArtifactError("External rdata constant recipe does not match the module.")
-        weights = _external_recipe_weights(recipe, entry["key"])
-        if set(keys) != set(weights):
-            raise ArtifactError("External rdata constant recipe has incorrect tensor bindings.")
-    for value in inputs:
-        type_ = weights.get(value["key"])
-        if type_ is None:
-            _verify_external_tensor_binding(value, sources)
-        else:
-            _verify_external_tensor_binding(value, sources, data_type_to_data(type_.dtype),
-                                            [dim.fixed_value for dim in type_.shape])
 
 
 def _pack_rdata_uncached(
@@ -1520,10 +1333,8 @@ def verify_rdata(
         )
     root = Path(path)
     index = read_rdata_index(root)
-    if index["schema"] == RDATA_EXTERNAL_SCHEMA:
-        if segment is not None and (type(segment) is not int or segment != 0):
-            raise ArtifactError("External rdata has only one chip segment.")
-        return _verify_external_rdata(index, module)
+    if index["schema"] == RDATA_PACKED_INDEX_SCHEMA:
+        raise ArtifactError("Target-packed rdata index must be verified through its codegen backend.")
     image_name = str(index.get("image", ""))
     if not image_name or Path(image_name).is_absolute() or ".." in Path(image_name).parts:
         raise ArtifactError(f"Rdata image must be a safe relative path, got {image_name!r}.")

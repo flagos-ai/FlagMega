@@ -119,16 +119,15 @@ export PATH="$PWD/.venv/bin:$PATH"
 WORK_DIR="examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m"
 OUT_DIR="$WORK_DIR/.local/repro-artifact"
 
-# When compiling/running from a non-RISC-V host, point to your SpacemiT K3 SSH host and model directory:
+# When compiling/running from a non-RISC-V host, point to your SpacemiT K3 SSH host:
 export FLAGMEGA_K3_BUILD_HOST="<your-k3-ssh-host>"
 export FLAGMEGA_K3_HOST="<your-k3-ssh-host>"
-export FLAGMEGA_K3_MODEL_DIR="/mnt/nvme/models/ggml-org-Q4_K_M"
-export FLAGMEGA_K3_REPACK_CACHE="/mnt/nvme/flagmega-k3-cache"
 
-# 1. Compile dual-bucket C++/FTT executable targeting SpacemiT K3 (zero weight transfer over SSH)
-python "$WORK_DIR/compile.py" --checkpoint "<path-to-audited.gguf-manifest.json>" --output "$OUT_DIR"
+# 1. Compile self-contained dual-bucket C++/FTT executable targeting SpacemiT K3
+#    (packs all K3 hardware panels into assets/rdata.bin and PLE/token_embd into assets/host_tables/*.bin)
+python "$WORK_DIR/compile.py" --checkpoint "/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" --output "$OUT_DIR"
 
-# 2. Verify executable artifact integrity & IR buffer plan
+# 2. Verify executable artifact integrity (assets/rdata.bin, host_tables, and IR buffer plan)
 flagmega artifact verify "$OUT_DIR" --json
 
 # 3a. Exact-precision default mode (strict 32/32 greedy & scan parity; ~6.98 tok/s decode, ~80.5 tok/s pp512):
@@ -142,7 +141,9 @@ python "$WORK_DIR/benchmark/benchmark.py" \
 
 # 3b. Opt-in bandwidth-maximized mode (PPL-verified 0.149% delta vs canonical CPU llama.cpp;
 #     8.51 tok/s decode @d512, 80.20 tok/s pp512):
-#     Enable load-time Q8 compaction for F32 router + BF16 decode projections and FP16 GDN state:
-FLAGMEGA_K3_Q8_BF16_PANELS=1 FLAGMEGA_K3_Q8_ROUTER_PANEL=1 FLAGMEGA_K3_GDN_FP16_STATE=1 \
-  "$OUT_DIR/k3_runner" "$OUT_DIR" "$FLAGMEGA_K3_MODEL_DIR" "<prompt-token-ids>" --steps 128 --runs 3 --warmup 1
+#     Enable compile-time Q8 compaction for F32 router + BF16 decode projections and runtime FP16 GDN state:
+FLAGMEGA_K3_Q8_BF16_PANELS=1 FLAGMEGA_K3_Q8_ROUTER_PANEL=1 \
+  python "$WORK_DIR/compile.py" --checkpoint "/mnt/nvme/models/ggml-org-Q4_K_M/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" --output "$OUT_DIR"
+FLAGMEGA_K3_GDN_FP16_STATE=1 \
+  "$OUT_DIR/k3_runner" "$OUT_DIR" "<prompt-token-ids>" --steps 128 --runs 3 --warmup 1
 ```

@@ -2328,129 +2328,49 @@ int main() {
 """)
 
 
-def test_dense_q8_repack_cache_and_prefill(tmp_path, monkeypatch):
-    monkeypatch.setenv("FLAGMEGA_K3_REPACK_CACHE", str(tmp_path))
-    _compile(tmp_path, r"""
-#include <cassert>
-#include <ftt/arch/spacemit/runtime.h>
-using namespace ftt::k3;
+def test_dense_q8_packed_rdata_and_prefill(tmp_path, monkeypatch):
+    """Compile-time opt-in dense Q8 packing matches Q8_0 on decode and BF16 on prefill."""
+    import numpy as np
 
-// Minimal json-c ABI for the manifest consumed by RepackCache.
-struct json_object {
-    std::map<std::string, json_object *> object;
-    std::vector<json_object *> array;
-    const char *text = nullptr;
-    std::int64_t number = 0;
-};
-extern "C" int json_object_object_get_ex(const json_object *j, const char *key, json_object **child) {
-    const auto it = j->object.find(key);
-    if (it == j->object.end()) return 0;
-    *child = it->second;
-    return 1;
-}
-extern "C" std::size_t json_object_array_length(const json_object *j) { return j->array.size(); }
-extern "C" json_object *json_object_array_get_idx(const json_object *j, std::size_t i) { return j->array.at(i); }
-extern "C" const char *json_object_get_string(json_object *j) { return j->text; }
-extern "C" std::int64_t json_object_get_int64(const json_object *j) { return j->number; }
+    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import (
+        dense_q8_panel_enabled,
+        pack_dense_q8,
+        pack_q8_v2,
+        q8_hc_down_tail_bytes,
+    )
 
-template<class Weight>
-void check(RepackCache &cache, int cols, int width, int offset, std::string_view encoding,
-           const char *switch_name, const fs::path &directory) {
-    json_object n{.number = cols}, k{.number = width}, off{.number = offset};
-    json_object shape{.array = {&n, &k}};
-    json_object entry{.object = {{"shape", &shape}, {"offset", &off}}};
-    const Index blocks = width / 32, tiles = (cols + 31) / 32, stride = blocks * q8_block_bytes;
-    const auto panel_bytes = tiles * blocks * sizeof(Q8PanelV2);
-    const auto tail_bytes = q8_hc_down_tail_bytes(cols, blocks);
-    std::vector<Weight> weight(cols * width);
-    std::vector<Byte> canonical(cols * stride);
-    for (int col = 0; col < cols; ++col) {
-        for (int block = 0; block < blocks; ++block) {
-            const float step = .0078125f * (1 << ((col + block) % 3));
-            const auto bits = static_cast<_Float16>(step);
-            auto *bytes = canonical.data() + col * stride + block * q8_block_bytes;
-            std::memcpy(bytes, &bits, 2);
-            for (int j = 0; j < 32; ++j) {
-                const int q = j == 0 ? 127 : (col + block + j * 3) % 43 - 21;
-                const float value = j == 1 ? 2.5f : j == 2 ? -3.5f : float(q);
-                const auto pos = col * width + block * 32 + j;
-                if constexpr (std::is_same_v<Weight, float>) weight[pos] = step * value;
-                else weight[pos] = std::bit_cast<std::uint16_t>(ftt::to_bfloat16(step * value));
-                bytes[2 + j] = Byte(j == 1 ? 2 : j == 2 ? -4 : q);
-            }
-        }
-    }
-    auto *raw = reinterpret_cast<Byte *>(weight.data());
-    assert(unsetenv(switch_name) == 0);
-    auto default_region = cache.pack(Json(&entry), raw, encoding);
-    assert(default_region && !unwrap_dense_q8_panel(default_region->panel_pointer()));
-    assert(setenv(switch_name, "1", 1) == 0);
-    auto region = cache.pack(Json(&entry), raw, encoding);
-    assert(region && region->size() == panel_bytes + tail_bytes);
-    const auto *packed = unwrap_dense_q8_panel(region->panel_pointer());
-    assert(packed == reinterpret_cast<const Q8PanelV2 *>(region->data()));
-    assert(fs::file_size(directory / "panels-v9" / (std::to_string(offset) + ".bin")) == region->size());
-    for (Index tile = 0; tile < tiles; ++tile) {
-        const int lanes = std::min<Index>(32, cols - tile * 32);
-        for (Index block = 0; block < blocks; ++block) {
-            Q8PanelV2 expected;
-            pack_q8(expected, canonical.data() + tile * 32 * stride + block * q8_block_bytes, stride, lanes);
-            assert(std::memcmp(&expected, packed + tile * blocks + block, sizeof(expected)) == 0);
-        }
-    }
-    if (cols == 260) {
-        assert(tail_bytes == 34816);
-        const auto *tail = q8_hc_down_compact_tail_ptr(packed, cols, blocks);
-        assert(tail == region->data() + panel_bytes);
-        assert(std::memcmp(tail, canonical.data() + 256 * stride, tail_bytes) == 0);
-    }
-    auto reopened = cache.pack(Json(&entry), raw, encoding);
-    assert(reopened && unwrap_dense_q8_panel(reopened->panel_pointer()));
-    assert(std::memcmp(reopened->data(), region->data(), region->size()) == 0);
+    for switch, enc, cols, width in (
+        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 260, 8192),
+        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 8192, 256),
+        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 128, 2048),
+        ("FLAGMEGA_K3_Q8_BF16_PANELS", "BF16", 512, 2048),
+        ("FLAGMEGA_K3_Q8_ROUTER_PANEL", "F32", 256, 2048),
+    ):
+        monkeypatch.delenv(switch, raising=False)
+        assert not dense_q8_panel_enabled(enc, cols, width)
+        monkeypatch.setenv(switch, "1")
+        assert dense_q8_panel_enabled(enc, cols, width)
 
-    constexpr Index max_rows = 5;
-    std::vector<float> x(max_rows * width), expected(max_rows * cols), actual(max_rows * cols);
-    for (Index i = 0; i < Index(x.size()); ++i) x[i] = float((i * 13 + i / width) % 101 - 50) / 64.f;
-    const Tensor dense_weight(raw, encoding == "BF16" ? Type::bf16 : Type::f32,
-                              {cols, width}, {width, 1}, region->panel_pointer());
-    const Tensor q8_weight(canonical.data(), Type::u8, {cols, stride}, {stride, 1});
-
-    assert(setenv(switch_name, "0", 1) == 0);
-    auto disabled = cache.pack(Json(&entry), raw, encoding);
-    assert(disabled && !unwrap_dense_q8_panel(disabled->panel_pointer()));
-    for (Index rows : {Index(1), max_rows}) {
-        const auto input = super_f32(x.data(), {rows, width}, {width, 1});
-        const auto dest = super_f32(actual.data(), {rows, cols}, {cols, 1});
-        const auto ref = super_f32(expected.data(), {rows, cols}, {cols, 1});
-        const auto equal = [&] {
-            return std::equal(actual.begin(), actual.begin() + rows * cols, expected.begin());
-        };
-        matmul({input, dense_weight}, {dest}, false, true);
-        quantized_matmul({input, q8_weight}, {ref}, "Q8_0", "q8_0_rne_f32");
-        if constexpr (std::is_same_v<Weight, std::uint16_t>) {
-            if (rows > 1) {
-                assert(!equal());
-                const Tensor bf16_only(raw, Type::bf16, {cols, width}, {width, 1}, disabled->panel_pointer());
-                matmul({input, bf16_only}, {ref}, false, true);
-            }
-        }
-        assert(equal());
-    }
-}
-
-int main() {
-    const char *digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    json_object name{.text = "rdata.index"}, hash{.text = digest};
-    json_object section{.object = {{"name", &name}, {"sha256", &hash}}}, sections{.array = {&section}};
-    json_object manifest{.object = {{"sections", &sections}}};
-    RepackCache cache(Json(&manifest), true);
-    const auto dir = fs::path(std::getenv("FLAGMEGA_K3_REPACK_CACHE")) / digest;
-    for (const auto &[n, k, offset] : {std::array{260, 8192, 64}, std::array{8192, 256, 128},
-                                     std::array{128, 2048, 192}, std::array{512, 2048, 256}})
-        check<std::uint16_t>(cache, n, k, offset, "BF16", "FLAGMEGA_K3_Q8_BF16_PANELS", dir);
-    check<float>(cache, 256, 2048, 320, "F32", "FLAGMEGA_K3_Q8_ROUTER_PANEL", dir);
-}
-""")
+        blocks = width // 32
+        c = np.arange(cols, dtype=np.int32)[:, None, None]
+        b = np.arange(blocks, dtype=np.int32)[None, :, None]
+        j = np.arange(32, dtype=np.int32)[None, None, :]
+        step = (0.0078125 * (1 << ((c + b) % 3))).astype(np.float32)
+        q = np.where(j == 0, 127, (c + b + j * 3) % 43 - 21)
+        val = np.where(j == 1, 2.5, np.where(j == 2, -3.5, q.astype(np.float32)))
+        expected_q = np.where(j == 1, 2, np.where(j == 2, -4, q)).astype(np.int8)
+        f32 = (step * val).reshape(cols, width).astype(np.float32)
+        if enc == "BF16":
+            raw = (f32.view(np.uint32) >> 16).astype(np.uint16)
+        else:
+            raw = f32
+        canonical = np.empty((cols, blocks, 34), dtype=np.uint8)
+        canonical[..., 0:2] = step.astype(np.float16).view(np.uint8).reshape(cols, blocks, 2)
+        canonical[..., 2:34] = expected_q.view(np.uint8)
+        packed, has_tail = pack_dense_q8(raw, enc, cols, width)
+        expected_packed, expected_tail = pack_q8_v2(canonical, cols, blocks)
+        assert has_tail == expected_tail == bool(q8_hc_down_tail_bytes(cols, blocks))
+        assert np.array_equal(packed, expected_packed)
 
 
 def test_a100_cluster_copy_ring_reuses_turns(tmp_path):

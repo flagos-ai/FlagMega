@@ -1,6 +1,7 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 from hashlib import sha256
 from types import SimpleNamespace
 
@@ -394,167 +395,362 @@ def test_k3_loop1_kernel_suite(tmp_path, monkeypatch):
             assert len(case["gate_up"]["runs"]) == len(case["down"]["runs"]) == len(case["runs"])
 
 
-@pytest.fixture(scope="module")
-def k3_readonly_fixture(tmp_path_factory):
+_JSON_C_TEST_SHIM = r"""
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+struct json_object {
+    enum Kind { kNull, kBool, kInt, kDouble, kString, kArray, kObject } kind = kNull;
+    bool boolean = false;
+    std::int64_t integer = 0;
+    double number = 0.0;
+    std::string text;
+    std::vector<std::unique_ptr<json_object>> array;
+    std::map<std::string, std::unique_ptr<json_object>> object;
+};
+
+namespace {
+struct MiniJsonParser {
+    const std::string &src;
+    std::size_t pos = 0;
+    void ws() { while (pos < src.size() && std::isspace(static_cast<unsigned char>(src[pos]))) ++pos; }
+    std::string parse_string() {
+        assert(src[pos++] == '"');
+        std::string out;
+        while (src[pos] != '"') {
+            if (src[pos] == '\\') { ++pos; out.push_back(src[pos++]); }
+            else out.push_back(src[pos++]);
+        }
+        ++pos;
+        return out;
+    }
+    std::unique_ptr<json_object> parse_value() {
+        ws();
+        auto node = std::make_unique<json_object>();
+        char c = src[pos];
+        if (c == 'n') { pos += 4; node->kind = json_object::kNull; return node; }
+        if (c == 't') { pos += 4; node->kind = json_object::kBool; node->boolean = true; return node; }
+        if (c == 'f') { pos += 5; node->kind = json_object::kBool; node->boolean = false; return node; }
+        if (c == '"') { node->kind = json_object::kString; node->text = parse_string(); return node; }
+        if (c == '[') {
+            node->kind = json_object::kArray;
+            ++pos; ws();
+            if (src[pos] == ']') { ++pos; return node; }
+            while (true) {
+                node->array.push_back(parse_value());
+                ws();
+                if (src[pos] == ']') { ++pos; break; }
+                assert(src[pos++] == ',');
+            }
+            return node;
+        }
+        if (c == '{') {
+            node->kind = json_object::kObject;
+            ++pos; ws();
+            if (src[pos] == '}') { ++pos; return node; }
+            while (true) {
+                ws();
+                auto key = parse_string();
+                ws(); assert(src[pos++] == ':');
+                node->object[key] = parse_value();
+                ws();
+                if (src[pos] == '}') { ++pos; break; }
+                assert(src[pos++] == ',');
+            }
+            return node;
+        }
+        std::size_t start = pos;
+        while (pos < src.size() && (std::isdigit(static_cast<unsigned char>(src[pos])) ||
+               src[pos] == '-' || src[pos] == '+' || src[pos] == '.' || src[pos] == 'e' || src[pos] == 'E'))
+            ++pos;
+        std::string tok = src.substr(start, pos - start);
+        if (tok.find('.') != std::string::npos || tok.find('e') != std::string::npos || tok.find('E') != std::string::npos) {
+            node->kind = json_object::kDouble;
+            node->number = std::stod(tok);
+            node->integer = static_cast<std::int64_t>(node->number);
+        } else {
+            node->kind = json_object::kInt;
+            node->integer = std::stoll(tok);
+            node->number = static_cast<double>(node->integer);
+        }
+        return node;
+    }
+};
+}
+
+extern "C" json_object *json_object_from_file(const char *path) {
+    std::ifstream in(path);
+    if (!in) return nullptr;
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    MiniJsonParser parser{content};
+    return parser.parse_value().release();
+}
+extern "C" int json_object_put(json_object *j) { delete j; return 1; }
+extern "C" int json_object_object_get_ex(const json_object *j, const char *key, json_object **out) {
+    auto it = j->object.find(key);
+    if (it == j->object.end()) { *out = nullptr; return 0; }
+    *out = it->second->kind == json_object::kNull ? nullptr : it->second.get();
+    return 1;
+}
+extern "C" std::size_t json_object_array_length(const json_object *j) { return j->array.size(); }
+extern "C" json_object *json_object_array_get_idx(const json_object *j, std::size_t i) { return j->array.at(i).get(); }
+extern "C" const char *json_object_get_string(json_object *j) { return j->text.c_str(); }
+extern "C" std::int64_t json_object_get_int64(json_object *j) { return j->integer; }
+extern "C" double json_object_get_double(const json_object *j) { return j->number; }
+extern "C" int json_object_get_boolean(const json_object *j) { return j->boolean ? 1 : 0; }
+"""
+
+
+def test_k3_python_panel_packers_match_cpp_bit_exact(tmp_path):
+    """Compile-time NumPy panel packers match panels.h bit-for-bit."""
     import shutil
     import subprocess
-    from pathlib import Path
+
+    import numpy as np
 
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import (
+        pack_bf16_ime2,
+        pack_bf16_panel_v2,
+        pack_f32_panel,
+        pack_gdn_conv,
+        pack_q4_v2,
+        pack_q8_v2,
+    )
 
     compiler = shutil.which("clang++") or shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
-    fixture = (Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m"
-               / "benchmark/kernels/k3_repack_cache.cc")
-    folder = tmp_path_factory.mktemp("k3-readonly")
-    binary = folder / "readonly"
-    # The benchmark fixture predates the two-bucket Readonly constructor.
-    # Exercise the same library layout for both buckets in this single-library test.
-    source = folder / fixture.name
-    cache_source = fixture.read_text().replace(
-        "library.parent_path(), bucket, Json(&manifest), false",
-        "library.parent_path(), bucket, bucket, Json(&manifest), false",
-    ).replace(
-        "auto hc = cache.pack",
-        """const auto hc_path = v4.parent_path() / "panels-v8" / "256.bin";
-    const auto v7 = v4.parent_path() / "panels-v7";
-    fs::create_directories(v7);
-    const auto old_hc = v7 / "256.bin";
-    const int old_hc_fd = open(old_hc.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-    if (old_hc_fd < 0 || ftruncate(old_hc_fd, dense::bf16_panel_bytes(width.number, rows.number)) ||
-        close(old_hc_fd)) return 1;
-    auto hc = cache.pack""",
-    ).replace(
-        'dense::bf16_panel_bytes(width.number, rows.number)', 'dense::bf16_ime2_panel_bytes(width.number, rows.number)',
-    ).replace(
-        'fs::file_size(v4 / "256.bin")', 'fs::file_size(hc_path)',
-    ).replace(
-        'reinterpret_cast<const std::uint16_t *>(hc->data())', 'hc->bf16_ime2_panel()',
-    ).replace(
-        'tile(256)[8191 * 4 + 3]', 'tile(256)[3 * 8192 + 8191]',
-    ).replace(
-        'float(ime2.data[weights.size() - 1]) * ime2.output_scale', 'float(ime2.data[weights.size() - 1])',
-    ).replace(
-        'reopened.tile(256)[3 * 8192 + 8191] != 0xbc80',
-        'float(dense::ime2_weights(reopened).data[weights.size() - 1]) != dense::expand(0xbc80)',
-    ).replace(
-        'fs::file_size(stale_indexer) != indexer_bytes',
-        'fs::file_size(v4.parent_path() / "panels-v8" / "288.bin") != indexer_bytes',
-    ).replace(
-        'reinterpret_cast<const std::uint16_t *>(indexer->data())', 'indexer->bf16_ime2_panel()',
-    ).replace(
-        'require(panel && panel[0] == 0x3c00 && panel[k * n - 1] == 0x3f80,',
-        """const dense::BF16PanelV2 packed{panel, k, n};
-    require(bool(unwrap_dense_q8_panel(panel)) == dense_q8_panel_enabled("BF16", n, k),
-            "cache-disabled BF16 panel has the wrong decode representation");
-    require(packed.ime2 && packed.tile(0)[0] == 0x3c00 && packed.tile(n - 1)[k - 1] == 0x3f80,""",
-    )
-    source.write_text(cache_source.replace("int main(int argc, char **argv) {", r"""
-void check_compact_tail(Json manifest, Json entry, const fs::path &root) {
-    constexpr int cols = 260, blocks = 256, stride = 34 * blocks, panel_count = 9 * blocks;
-    constexpr auto panel_bytes = panel_count * sizeof(Q8PanelV2);
-    constexpr auto tail_bytes = std::size_t(4 * stride);
-    std::vector<Byte> raw(cols * stride);
-    std::vector<ActivationBlock> a(blocks);
-    const _Float16 scale = 0.03125f;
-    for (int k = 0; k < blocks; ++k) {
-        a[k].scale = 0.0625f + 0.00371f * (k % 7);
-        for (int j = 0; j < 32; ++j) a[k].qs[j] = k == 0 ? -128 : (k + 5 * j) % 21 - 10;
-        for (int col = 0; col < cols; ++col) {
-            auto *block = raw.data() + col * stride + k * 34;
-            std::memcpy(block, &scale, sizeof(scale));
-            for (int j = 0; j < 32; ++j)
-                block[2 + j] = k == 0 ? 128 : std::uint8_t((col + k + 3 * j) % 23 - 11);
-        }
-    }
-    const auto old_path = root / "panels-v2" / "352.bin";
-    const auto new_dir = root / "panels-v8";
-    fs::create_directories(new_dir);
-    for (const auto &path : {old_path, new_dir / old_path.filename()}) {
-        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-        require(fd >= 0 && ftruncate(fd, panel_bytes) == 0 && close(fd) == 0, "make stale Q8 cache");
-    }
 
-    RepackCache cache(manifest, true);
-    auto region = cache.pack(entry, raw.data(), "Q8_0");
-    require(region && region->size() == panel_bytes + tail_bytes, "incorrect Q8 suffix size");
-    require(fs::file_size(old_path) == panel_bytes &&
-            fs::file_size(new_dir / old_path.filename()) == panel_bytes + tail_bytes, "incorrect Q8 cache version");
-    const auto *packed = reinterpret_cast<const Q8PanelV2 *>(region->data());
-    const auto *tail = q8_hc_down_compact_tail_ptr(packed, cols, blocks);
-    require(tail == region->data() + panel_bytes &&
-            std::memcmp(tail, raw.data() + 256 * stride, tail_bytes) == 0, "incorrect compact Q8 suffix");
-    require(!q8_hc_down_compact_tail_ptr(packed, cols + 1, blocks), "wrong tail width accepted");
+    rng = np.random.default_rng(2026)
+    q4_raw = rng.integers(0, 256, size=(2, 35, 2, 144), dtype=np.uint8)
+    q8_raw = rng.integers(0, 256, size=(260, 256, 34), dtype=np.uint8)
+    bf16_ime_raw = (rng.uniform(-2.0, 2.0, size=(128, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    bf16_outer_raw = (rng.uniform(-2.0, 2.0, size=(260, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    f32_router_raw = rng.uniform(-1.5, 1.5, size=(256, 2048)).astype(np.float32)
+    conv_raw = rng.uniform(-1.0, 1.0, size=(64, 1, 4)).astype(np.float32)
 
-    std::vector<Q8PanelV2> plain(packed, packed + panel_count);
-    Q8CompactTailRegistration unregistered;
-    unregistered.attach(plain.data(), panel_bytes, cols, blocks);
-    require(!q8_hc_down_compact_tail_ptr(plain.data(), cols, blocks), "plain panels expose an absent suffix");
-    float reference[4], actual[4];
-    q8_hc_down_packed_tail(plain.data(), a.data(), cols, reference);
-    q8_hc_down_packed_tail(packed, a.data(), cols, actual);
-    require(std::equal(std::begin(reference), std::end(reference), actual), "compact Q8 tail parity");
-    for (int n = 0; n < 4; ++n) {
-        float expected = 0;
-        for (int k = 0; k < blocks; ++k) {
-            int dot = 0;
-            for (int j = 0; j < 32; ++j)
-                dot += a[k].qs[j] * std::int8_t(raw[(256 + n) * stride + k * 34 + 2 + j]);
-            expected = std::fma(float(dot), a[k].scale * float(scale), expected);
-        }
-        require(actual[n] == expected, "canonical Q8 tail reference mismatch");
-    }
-    require(packed[8 * blocks].scale[3] == scale && packed[8 * blocks].scale[4] == 0,
-            "Q8 tile 8 changed");
-    region.reset();
-    // The arena still owns the address, but a released Region loses its registration.
-    require(!q8_hc_down_compact_tail_ptr(packed, cols, blocks), "Q8 suffix registration survived its owner");
-    region = cache.pack(entry, nullptr, "Q8_0");
-    require(region && q8_hc_down_compact_tail_ptr(reinterpret_cast<const Q8PanelV2 *>(region->data()), cols, blocks),
-            "reopened Q8 cache did not register its suffix");
-}
+    q4_py = pack_q4_v2(q4_raw, 2, 35, 2)
+    q8_py, has_tail = pack_q8_v2(q8_raw, 260, 256)
+    assert has_tail
+    bf16_ime_py, bf16_scale = pack_bf16_ime2(bf16_ime_raw, 2048, 128)
+    bf16_outer_py, is_outer = pack_bf16_panel_v2(bf16_outer_raw, 2048, 260)
+    assert is_outer
+    f32_router_py = pack_f32_panel(f32_router_raw, 2048, 256)
+    conv_py = pack_gdn_conv(conv_raw, 64)
 
-int main(int argc, char **argv) {
-""").replace(
-        "if (router_ime2.data[0] != 0 || small != router[0]) return 1;",
-        """if (router_ime2.data[0] != 0 || small != router[0]) return 1;
-    rows.number = 260;
-    width.number = 256 * 34;
-    offset.number = 352;
-    check_compact_tail(Json(&manifest), Json(&entry), v4.parent_path());""",
-    ))
-    subprocess.run([compiler, "-std=c++20", "-O2", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
-                    "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary), "-ldl"], check=True)
-    return compiler, binary
+    for name, arr in (
+        ("q4_raw", q4_raw), ("q4_py", q4_py),
+        ("q8_raw", q8_raw), ("q8_py", q8_py),
+        ("bf16_ime_raw", bf16_ime_raw), ("bf16_ime_py", bf16_ime_py),
+        ("bf16_outer_raw", bf16_outer_raw), ("bf16_outer_py", bf16_outer_py),
+        ("f32_router_raw", f32_router_raw), ("f32_router_py", f32_router_py),
+        ("conv_raw", conv_raw), ("conv_py", conv_py),
+    ):
+        (tmp_path / f"{name}.bin").write_bytes(np.ascontiguousarray(arr).tobytes())
 
+    source = tmp_path / "check_packers.cc"
+    binary = tmp_path / "check_packers"
+    source.write_text(f"""
+#include <cassert>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+#include <ftt/arch/spacemit/panels.h>
 
-def test_k3_repack_cache_is_atomic_and_reused(tmp_path, k3_readonly_fixture):
-    import os
-    import subprocess
+using namespace ftt::k3;
 
-    _, binary = k3_readonly_fixture
-    env = {**os.environ, "FLAGMEGA_K3_Q8_BF16_PANELS": "0", "FLAGMEGA_K3_Q8_ROUTER_PANEL": "0"}
-    subprocess.run([str(binary), str(tmp_path / "cache")], check=True, env=env)
+static std::vector<std::uint8_t> load(const std::string &path) {{
+    std::ifstream in(path, std::ios::binary);
+    assert(in.good());
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}}
 
-
-@pytest.mark.parametrize("dual_panel", [False, True])
-def test_k3_unused_readonly_offset_resolves_only_at_entry_start(tmp_path, k3_readonly_fixture, dual_panel):
-    import os
-    import subprocess
-
-    compiler, binary = k3_readonly_fixture
-    source = tmp_path / "launch.cc"
-    source.write_text("""
-extern "C" int flagmega_k3_launch(void **, void *, int) { return 0; }
-extern "C" int flagmega_k3_materialize(const char *, void *, unsigned long long, void *const *) { return 1; }
-extern "C" int flagmega_abi_version() { return 1; }
-extern "C" int flagmega_argument_count() { return 0; }
+int main(int argc, char **argv) {{
+    assert(argc == 2);
+    const std::string dir = argv[1];
+    // 1. Q4PanelV2
+    {{
+        auto raw = load(dir + "/q4_raw.bin"), py = load(dir + "/q4_py.bin");
+        std::vector<Q4PanelV2> cpp(2 * 2 * 2);
+        for (int e = 0; e < 2; ++e)
+            for (int t = 0; t < 2; ++t)
+                for (int b = 0; b < 2; ++b)
+                    pack_q4(cpp[(e * 2 + t) * 2 + b],
+                            raw.data() + ((e * 35 + t * 32) * 2 + b) * 144, 2 * 144, std::min(32, 35 - t * 32));
+        assert(py.size() == cpp.size() * sizeof(Q4PanelV2));
+        assert(std::memcmp(py.data(), cpp.data(), py.size()) == 0);
+    }}
+    // 2. Q8PanelV2 + compact tail
+    {{
+        auto raw = load(dir + "/q8_raw.bin"), py = load(dir + "/q8_py.bin");
+        constexpr int cols = 260, blocks = 256, stride = blocks * 34;
+        std::vector<std::uint8_t> cpp(q8_hc_down_panel_bytes + 4 * stride);
+        auto *panels = reinterpret_cast<Q8PanelV2 *>(cpp.data());
+        for (int t = 0; t < 9; ++t)
+            for (int b = 0; b < blocks; ++b)
+                pack_q8(panels[t * blocks + b], raw.data() + (t * 32 * stride) + b * 34,
+                        stride, std::min(32, cols - t * 32));
+        std::memcpy(cpp.data() + q8_hc_down_panel_bytes, raw.data() + 256 * stride, 4 * stride);
+        assert(py == cpp);
+    }}
+    // 3. BF16Ime2Panel
+    {{
+        auto raw = load(dir + "/bf16_ime_raw.bin"), py = load(dir + "/bf16_ime_py.bin");
+        const auto *src = reinterpret_cast<const std::uint16_t *>(raw.data());
+        const float scale = dense::bf16_ime2_weight_scale(src, 2048, 128);
+        assert(std::abs((1.f / scale) - {bf16_scale!r}) < 1e-12);
+        std::vector<_Float16> cpp(128 * 2048);
+        for (int col = 0; col < 128; col += 16)
+            dense::pack_bf16_ime2_tile(cpp.data() + col * 2048, src + col * 2048, 2048, 16, 16, scale);
+        assert(py.size() == cpp.size() * sizeof(_Float16));
+        assert(std::memcmp(py.data(), cpp.data(), py.size()) == 0);
+    }}
+    // 4. BF16PanelV2 outer
+    {{
+        auto raw = load(dir + "/bf16_outer_raw.bin"), py = load(dir + "/bf16_outer_py.bin");
+        const auto *src = reinterpret_cast<const std::uint16_t *>(raw.data());
+        std::vector<std::uint16_t> cpp(260 * 2048);
+        for (int col = 0; col < 260; col += 32)
+            dense::pack_bf16_tile(cpp.data() + col * 2048, src + col * 2048, 2048, 260, col, std::min(32, 260 - col));
+        assert(py.size() == cpp.size() * sizeof(std::uint16_t));
+        assert(std::memcmp(py.data(), cpp.data(), py.size()) == 0);
+    }}
+    // 5. F32Panel router + hi/lo IME2
+    {{
+        auto raw = load(dir + "/f32_router_raw.bin"), py = load(dir + "/f32_router_py.bin");
+        const auto *src = reinterpret_cast<const float *>(raw.data());
+        std::vector<std::uint8_t> cpp(dense::f32_panel_bytes(2048, 256));
+        auto *dst = reinterpret_cast<float *>(cpp.data());
+        for (int col = 0; col < 256; col += 32)
+            dense::pack_dense(dst + col * 2048, src + col * 2048, 2048, 32);
+        const float scale = dense::ime2_weight_scale(src, 256 * 2048);
+        const float out_scale = 1.f / scale;
+        auto *extra = reinterpret_cast<_Float16 *>(dst + 256 * 2048);
+        std::memcpy(extra + 2 * 256 * 2048, &out_scale, sizeof(out_scale));
+        for (int col = 0; col < 256; col += 32) {{
+            dense::pack_ime2<false>(extra + col * 2048, src + col * 2048, 2048, 32, scale);
+            dense::pack_ime2<true>(extra + 256 * 2048 + col * 2048, src + col * 2048, 2048, 32, scale);
+        }}
+        assert(py == cpp);
+    }}
+    // 6. GDN conv
+    {{
+        auto raw = load(dir + "/conv_raw.bin"), py = load(dir + "/conv_py.bin");
+        const auto *src = reinterpret_cast<const float *>(raw.data());
+        std::vector<float> cpp(64 * 4);
+        for (int ch = 0; ch < 64; ch += 8)
+            for (int tap = 0; tap < 4; ++tap)
+                for (int lane = 0; lane < 8; ++lane)
+                    cpp[ch * 4 + tap * 8 + lane] = src[(ch + lane) * 4 + tap];
+        assert(py.size() == cpp.size() * sizeof(float));
+        assert(std::memcmp(py.data(), cpp.data(), py.size()) == 0);
+    }}
+    return 0;
+}}
 """)
-    library = tmp_path / "launch.so"
-    subprocess.run([compiler, "-shared", "-fPIC", str(source), "-o", str(library)], check=True)
-    env = {**os.environ, "FLAGMEGA_K3_Q8_BF16_PANELS": str(int(dual_panel)), "FLAGMEGA_K3_Q8_ROUTER_PANEL": "0"}
-    subprocess.run([str(binary), "--unused-readonly", str(library)], check=True, cwd=tmp_path, env=env)
+    subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
+                    "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary)], check=True)
+    subprocess.run([str(binary), str(tmp_path)], check=True, timeout=30)
+
+
+def test_k3_packed_rdata_mmap_readonly_and_unused_offsets(tmp_path):
+    """Compile-time packed assets/rdata.bin loads directly via ftt::k3::Readonly mmap."""
+    import shutil
+    import subprocess
+
+    import numpy as np
+
+    from flagmega import ir
+    from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata
+    from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
+
+    compiler = shutil.which("clang++") or shutil.which("c++")
+    if compiler is None:
+        pytest.skip("C++20 compiler unavailable")
+
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    x = builder.var("x", ir.tensor_type("float32", (1, 2048)))
+    w_bf16 = builder.weight("w_bf16", ir.tensor_type("bfloat16", (128, 2048)), key="w_bf16", source="memory")
+    w_f32 = builder.call("tensors.cast", (w_bf16,), ir.tensor_type("float32", (128, 2048)), attrs={"dtype": "float32"})
+    w_unused = builder.weight("w_unused", ir.tensor_type("float32", (1, 4)), key="w_unused", source="memory")
+    y = builder.call("math.matmul", (x, w_f32), ir.tensor_type("float32", (1, 128)),
+                     attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("main", (x,), (y, w_unused))
+    mod = builder.build(entry="main")
+    from flagmega.compiler import Compiler
+    from flagmega.options import CompileOptions
+    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
+        mod, stop_after="bufferize",
+    ).module
+
+    rng = np.random.default_rng(7)
+    raw_u16 = (rng.uniform(-1.0, 1.0, size=(128, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    import torch
+    ckpt = DictStorage(
+        {},
+        {
+            "w_bf16": RawTensorMeta(key="w_bf16", dtype_name="bfloat16", shape=(128, 2048), source="memory"),
+            "w_unused": RawTensorMeta(key="w_unused", dtype_name="float32", shape=(1, 4), source="memory"),
+        },
+        {
+            "w_bf16": torch.from_numpy(raw_u16.view(np.int16)).view(torch.bfloat16),
+            "w_unused": torch.tensor([[1.0, 2.0, 3.0, 4.0]], dtype=torch.float32),
+        },
+    )
+    plan = ir.verify_buffer_plan(compiled)
+    bf16_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (128, 2048))
+    unused_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (1, 4))
+    assets = tmp_path / "assets"
+    index = pack_k3_rdata(
+        compiled, ckpt, assets,
+        bucket_descriptors=({"codegen": {"native_runner": {
+            "compact_readonly": [bf16_buf.weight_key],
+            "unused_readonly": [unused_buf.weight_key],
+        }}},),
+    )
+    assert index["image"] == "rdata.bin"
+
+    source = tmp_path / "readonly_test.cc"
+    binary = tmp_path / "readonly_test"
+    source.write_text(_JSON_C_TEST_SHIM + f"""
+#include <ftt/arch/spacemit/runtime.h>
+using namespace ftt::k3;
+
+int main() {{
+    Document doc({json.dumps(str(assets / "rdata.index.json"))});
+    Readonly ro({json.dumps(str(assets))}, doc.root());
+    const std::uint64_t bf16_off = {int(bf16_buf.offset)};
+    const std::uint64_t unused_off = {int(unused_buf.offset)};
+    assert(ro.at(unused_off) == nullptr);
+    bool threw = false;
+    try {{ (void)ro.at(unused_off + 4); }} catch (const std::runtime_error &) {{ threw = true; }}
+    assert(threw);
+    auto *compact_ptr = ro.at(bf16_off | compact_readonly_tag);
+    assert(compact_ptr != nullptr && compact_ptr == ro.at(bf16_off));
+    auto *panel_ptr = ro.at(bf16_off | panel_readonly_tag);
+    assert(panel_ptr != nullptr);
+    assert((reinterpret_cast<std::uintptr_t>(panel_ptr) & 3) == 3);
+    const dense::BF16PanelV2 packed(reinterpret_cast<const std::uint16_t *>(panel_ptr), 2048, 128);
+    assert(packed.ime2 != nullptr);
+    assert(packed.ime2->canonical == reinterpret_cast<const std::uint16_t *>(compact_ptr));
+    assert(packed.ime2->q8_decode == nullptr);
+    return 0;
+}}
+""")
+    subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
+                    "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary), "-ldl"], check=True)
+    subprocess.run([str(binary)], check=True, timeout=30)
 
 
 def test_k3_projection_modes_use_packed_panels(tmp_path):
@@ -1216,83 +1412,103 @@ def k3_native_flags(request):
 
 
 def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
+    """Compile-time opt-in BF16+Q8 dual panel in rdata.bin dispatches Q8 on decode and BF16 on prefill."""
     import shutil
     import subprocess
-    from pathlib import Path
 
+    import numpy as np
+    import torch
+
+    from flagmega import ir
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
+    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata
+    from flagmega.compiler import Compiler
+    from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
+    from flagmega.options import CompileOptions
 
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("C++20 compiler unavailable")
     flags, libraries = k3_native_flags
-    fixture = (Path(__file__).resolve().parents[3] / "examples/04-qwen4-35b-a3b/spacemit-k3-q4_k_m"
-               / "benchmark/kernels/k3_repack_cache.cc")
-    json_fixture = fixture.read_text().split("void check_unused_readonly", 1)[0]
-    source, binary = tmp_path / "dual.cc", tmp_path / "dual"
-    source.write_text(json_fixture + r"""
-#include <cassert>
+    k, n = 8192, 260
+    raw = np.empty((n, k), dtype=np.uint16)
+    cols = np.arange(n, dtype=np.int32)[:, None]
+    js = np.arange(k, dtype=np.int32)[None, :]
+    vals = (((cols * 11 + js * 7) % 53 - 26).astype(np.float32) / 128.0)
+    raw[:] = (vals.view(np.uint32) >> 16).astype(np.uint16)
 
-int main(int argc, char **argv) {
-    assert(argc == 2);
-    constexpr char digest[] = "0000000000000000000000000000000000000000000000000000000000000000";
-    json_object name{.text = "rdata.index"}, hash{.text = digest};
-    json_object section{.object = {{"name", &name}, {"sha256", &hash}}}, sections{.array = {&section}};
-    json_object manifest{.object = {{"sections", &sections}}};
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    x = builder.var("x", ir.tensor_type("float32", (1, k)))
+    w = builder.weight("w", ir.tensor_type("bfloat16", (n, k)), key="w", source="memory")
+    w_f32 = builder.call("tensors.cast", (w,), ir.tensor_type("float32", (n, k)), attrs={"dtype": "float32"})
+    y = builder.call("math.matmul", (x, w_f32), ir.tensor_type("float32", (1, n)),
+                     attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("main", (x,), (y,))
+    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
+        builder.build(entry="main"), stop_after="bufferize",
+    ).module
+    plan = ir.verify_buffer_plan(compiled)
+    w_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (n, k))
+    ckpt = DictStorage(
+        {},
+        {"w": RawTensorMeta(key="w", dtype_name="bfloat16", shape=(n, k), source="memory")},
+        {"w": torch.from_numpy(raw.view(np.int16)).view(torch.bfloat16)},
+    )
+
+    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
+    assets = tmp_path / "assets"
+    index = pack_k3_rdata(
+        compiled, ckpt, assets,
+        bucket_descriptors=({"codegen": {"native_runner": {"compact_readonly": [w_buf.weight_key]}}},),
+    )
+    assert index["entries"][0]["panel_kind"] == "bf16_ime2_dual_q8"
+    assert index["entries"][0]["q8_compact_tail"] is True
+
+    source, binary = tmp_path / "dual.cc", tmp_path / "dual"
+    source.write_text(_JSON_C_TEST_SHIM + f"""
+#include <ftt/arch/spacemit/runtime.h>
+using namespace ftt::k3;
+
+int main() {{
+    Document doc({json.dumps(str(assets / "rdata.index.json"))});
+    Readonly ro({json.dumps(str(assets))}, doc.root());
     constexpr int k = 8192, n = 260, blocks = k / 32;
-    json_object rows{.number = n}, width{.number = k}, shape{.array = {&rows, &width}}, offset{.number = 64};
-    json_object entry{.object = {{"shape", &shape}, {"offset", &offset}}};
-    std::vector<std::uint16_t> raw(k * n);
-    for (int col = 0; col < n; ++col)
-        for (int j = 0; j < k; ++j)
-            raw[col * k + j] = std::bit_cast<std::uint32_t>(float((col * 11 + j * 7) % 53 - 26) / 128) >> 16;
-    auto *weights = reinterpret_cast<Byte *>(raw.data());
-    const auto root = fs::path(argv[1]) / digest;
-    const auto q8_path = root / "panels-v9" / "64.bin";
-    const auto bf16_path = root / "panels-v8" / "64.bin";
-    auto prepared = RepackCache(Json(&manifest), true, true).pack(Json(&entry), weights, "BF16");
-    assert(prepared && fs::file_size(q8_path) == prepared->size());
-    assert(fs::exists(bf16_path) && fs::file_size(bf16_path) == dense::bf16_ime2_panel_bytes(k, n));
-    assert(fs::remove(bf16_path));
-    // An existing v9 entry must rebuild its missing v8 companion in prepare-only mode.
-    prepared = RepackCache(Json(&manifest), true, true).pack(Json(&entry), weights, "BF16");
-    assert(prepared && fs::exists(bf16_path));
-    auto region = RepackCache(Json(&manifest), true).pack(Json(&entry), weights, "BF16");
-    assert(region);
-    const auto *tagged = region->panel_pointer();
+    const std::uint64_t off = {int(w_buf.offset)};
+    auto *weights = ro.at(off);
+    auto *tagged = ro.at(off | panel_readonly_tag);
     assert((reinterpret_cast<std::uintptr_t>(tagged) & 3) == 3);
     const auto *q8 = unwrap_dense_q8_panel(tagged);
-    assert(reinterpret_cast<const Byte *>(q8) == region->data());
-    assert(q8_hc_down_compact_tail_ptr(q8, n, blocks) == region->data() + q8_hc_down_panel_bytes);
+    assert(q8 != nullptr);
+    assert(q8_hc_down_compact_tail_ptr(q8, n, blocks) ==
+           reinterpret_cast<const std::uint8_t *>(q8) + q8_hc_down_panel_bytes);
 
-    const Tensor w(weights, Type::bf16, {n, k}, {k, 1}, tagged);
-    for (int m : {1, 3, 32}) {
+    const auto *raw_u16 = reinterpret_cast<const std::uint16_t *>(weights);
+    const Tensor w(weights, Type::bf16, {{n, k}}, {{k, 1}}, tagged);
+    for (int m : {{1, 3, 32}}) {{
         std::vector<float> x(m * k), actual(m * n), expected(m * n);
         for (int i = 0; i < m * k; ++i) x[i] = float((i * 3 + i / k) % 17 - 8) / 32;
-        const Tensor a(reinterpret_cast<Byte *>(x.data()), Type::f32, {m, k}, {k, 1});
-        const Tensor y(reinterpret_cast<Byte *>(actual.data()), Type::f32, {m, n}, {n, 1});
-        matmul({a, w}, {y}, false, true);
+        const Tensor a(reinterpret_cast<Byte *>(x.data()), Type::f32, {{m, k}}, {{k, 1}});
+        const Tensor y(reinterpret_cast<Byte *>(actual.data()), Type::f32, {{m, n}}, {{n, 1}});
+        matmul({{a, w}}, {{y}}, false, true);
         for (int r = 0; r < m; ++r)
             for (int col = 0; col < n; ++col)
                 for (int j = 0; j < k; ++j)
-                    expected[r * n + col] += x[r * k + j] * dense::expand(raw[col * k + j]);
+                    expected[r * n + col] += x[r * k + j] * dense::expand(raw_u16[col * k + j]);
         for (int i = 0; i < m * n; ++i)
             assert(std::isfinite(actual[i]) && std::abs(actual[i] - expected[i]) < (m == 1 ? .05f : 1e-5f));
-        if (m == 1) {
+        if (m == 1) {{
             assert(actual != expected);
             const auto act = quantize(a, false, "q8_0_rne_f32");
-            q8_matmul(nullptr, q8, 0, act.data(), m, n, blocks, expected.data(), [](auto, auto, auto) {});
+            q8_matmul(nullptr, q8, 0, act.data(), m, n, blocks, expected.data(), [](auto, auto, auto) {{}});
             assert(actual == expected);
-        }
-    }
-}
+        }}
+    }}
+    return 0;
+}}
 """)
-    cache = tmp_path / "cache"
-    monkeypatch.setenv("FLAGMEGA_K3_REPACK_CACHE", str(cache))
-    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
     subprocess.run([compiler, "-std=c++20", "-O2", "-ffp-contract=off", "-pthread", "-DFTT_ARCH_SPACEMIT_K3",
                     *flags, "-I", str(FTT_INCLUDE_DIR), str(source), "-o", str(binary), *libraries], check=True)
-    subprocess.run([str(binary), str(cache)], check=True, timeout=60)
+    subprocess.run([str(binary)], check=True, timeout=60)
 
 
 def test_k3_mlp_hc_prepare_eight_matches_four(tmp_path, monkeypatch, k3_native_flags):

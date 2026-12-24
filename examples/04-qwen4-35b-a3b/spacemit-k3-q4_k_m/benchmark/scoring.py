@@ -83,7 +83,7 @@ def native_scores(destination, runner, prompt, targets, output):
     subprocess.run([*SSH, f"cat > {path} && chmod 755 {path}"], input=data, check=True)
     logits = f"{destination}/teacher-first-logits.f32"
     return collect([
-        "env", "FLAGMEGA_K3_THREADS=8", binary, destination, MODEL, tokens(prompt),
+        "env", "FLAGMEGA_K3_THREADS=8", binary, destination, tokens(prompt),
         "--teacher-force", tokens(targets), "--logits", logits,
     ], output, "k3-teacher", logits)
 

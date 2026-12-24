@@ -98,7 +98,7 @@ def captured_native(directory, evidence, prompt, targets):
     destination = argv[3]
     scorer = hashlib.sha256((directory / "k3_score_runner").read_bytes()).hexdigest()[:16]
     expected = [
-        "env", "FLAGMEGA_K3_THREADS=8", f"{destination}/k3-score-{scorer}", destination, MODEL, tokens(prompt),
+        "env", "FLAGMEGA_K3_THREADS=8", f"{destination}/k3-score-{scorer}", destination, tokens(prompt),
         "--teacher-force", tokens(targets), "--logits", f"{destination}/teacher-first-logits.f32",
     ]
     if command[:-1] != list(SSH) or not destination.startswith(f"{REMOTE_ROOT}/") or argv != expected:

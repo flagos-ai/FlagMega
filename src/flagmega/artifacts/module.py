@@ -116,7 +116,6 @@ def write_artifact(
     rdata_cache_dir: str | Path | None = None,
     readonly_source=None,
     require_reflink: bool = False,
-    external_readonly: bool = False,
     expert_bank_manifest: str | Path | None = None,
     expert_bank_grid: str | Path | None = None,
     expert_bank_pins: Mapping[str, object] | None = None,
@@ -139,7 +138,7 @@ def write_artifact(
     backend.validate_options(options, target=target, emit_executable=emit_executable)
     verify_module(module)
     plan = None
-    if module.stage == "bufferized_tir" or (external_readonly and "buffer_plan" in module.metadata):
+    if module.stage == "bufferized_tir":
         from flagmega.ir import verify_buffer_plan
 
         plan = verify_buffer_plan(module)
@@ -164,9 +163,8 @@ def write_artifact(
         expert_bank_manifest, expert_bank_grid, expert_bank_pins, require_reflink,
     )
     host_staging, host_staging_sections = (
-        pack_host_staging(module, checkpoint, destination, require_reflink=require_reflink,
-                          external_readonly=external_readonly)
-        if (emit_executable or external_readonly) and checkpoint is not None else (None, [])
+        pack_host_staging(module, checkpoint, destination, require_reflink=require_reflink)
+        if emit_executable and checkpoint is not None else (None, [])
     )
     ir_dir = destination / "ir"
     ir_dir.mkdir(exist_ok=True)
@@ -175,21 +173,38 @@ def write_artifact(
     # both producers together rather than putting serialization on the weight
     # materialization critical path. Publish the manifest only after both join.
     source_layout = getattr(backend, "supports_source_layout", lambda target: True)(target)
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flagmega-assets") as worker:
-        rdata_future = (
-            worker.submit(pack_rdata, module, checkpoint, destination / "assets",
-                          cache_dir=rdata_cache_dir, readonly_source=readonly_source,
-                          require_reflink=require_reflink, source_layout=source_layout,
-                          external_readonly=external_readonly)
-            if checkpoint is not None else None
-        )
-        final_ir = emit_module(module, ir_dir / "final.py")
-        rendered, extra_sections = (
-            backend.render_artifact(CodegenRenderRequest(
-                module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
-            )) if emit_executable or emit_source else (None, ())
-        )
-        rdata = rdata_future.result() if rdata_future is not None else None
+    pack_custom = getattr(backend, "pack_readonly", None) if emit_executable else None
+    final_ir = emit_module(module, ir_dir / "final.py")
+    if pack_custom is not None:
+        rendered, extra_sections = backend.render_artifact(CodegenRenderRequest(
+            module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
+        ))
+        rdata = None
+        if checkpoint is not None:
+            rdata = pack_custom(
+                module, checkpoint, destination / "assets", target=target,
+                bucket_descriptors=({"codegen": rendered},), cache_dir=rdata_cache_dir,
+            )
+            if rdata is None:
+                rdata = pack_rdata(
+                    module, checkpoint, destination / "assets",
+                    cache_dir=rdata_cache_dir, readonly_source=readonly_source,
+                    require_reflink=require_reflink, source_layout=source_layout,
+                )
+    else:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flagmega-assets") as worker:
+            rdata_future = (
+                worker.submit(pack_rdata, module, checkpoint, destination / "assets",
+                              cache_dir=rdata_cache_dir, readonly_source=readonly_source,
+                              require_reflink=require_reflink, source_layout=source_layout)
+                if checkpoint is not None else None
+            )
+            rendered, extra_sections = (
+                backend.render_artifact(CodegenRenderRequest(
+                    module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
+                )) if emit_executable or emit_source else (None, ())
+            )
+            rdata = rdata_future.result() if rdata_future is not None else None
     if plan is not None and not emit_executable:
         backend.dump_schedules(module, dumper)
     sections = [
@@ -272,7 +287,6 @@ def write_multi_bucket_artifact(
     checkpoint: CheckpointStorage | None = None, codegen_backend: str = "triton",
     backend: CodegenBackend | None = None, backend_options: Mapping[str, object] | None = None,
     rdata_cache_dir: str | Path | None = None,
-    external_readonly: bool = False,
 ) -> Path:
     """Emit executable bucket packages over one verified readonly byte layout."""
     backend = _registered_codegen_backend(codegen_backend, backend)
@@ -320,8 +334,14 @@ def write_multi_bucket_artifact(
     shared = {"segment_nbytes": pinned.segment_nbytes}
     sections = []
     if checkpoint is not None:
-        index = pack_rdata(anchor.module, checkpoint, destination / "assets", cache_dir=rdata_cache_dir,
-                           external_readonly=external_readonly)
+        pack_custom = getattr(backend, "pack_readonly", None)
+        index = (
+            pack_custom(anchor.module, checkpoint, destination / "assets", target=target,
+                        bucket_descriptors=descriptors, cache_dir=rdata_cache_dir)
+            if pack_custom is not None else None
+        )
+        if index is None:
+            index = pack_rdata(anchor.module, checkpoint, destination / "assets", cache_dir=rdata_cache_dir)
         sections.extend(_readonly_sections(destination, index))
         shared.update({
             "index": "assets/rdata.index.json", "image": None if index["image"] is None else "assets/rdata.bin",
@@ -336,8 +356,7 @@ def write_multi_bucket_artifact(
     if anchor.module.metadata.get("host_staging_tables") is not None:
         if checkpoint is None:
             raise ArtifactError("Host staging requires a checkpoint to snapshot lookup tables.")
-        host_staging, host_sections = pack_host_staging(anchor.module, checkpoint, destination,
-                                                        external_readonly=external_readonly)
+        host_staging, host_sections = pack_host_staging(anchor.module, checkpoint, destination)
         sections.extend(host_sections)
         for bucket in result.buckets:
             verify_host_staging_abi(bucket.module, host_staging)

@@ -71,6 +71,34 @@ class ArtifactRefreshValidator(Protocol):
     def validate_refresh(self, manifest: Mapping[str, object]) -> None: ...
 
 
+RDATA_PACKED_INDEX_SCHEMA = "flagmega.rdata-packed-index/v1"
+
+
+class ReadonlyLayoutPacker(Protocol):
+    """Optional backend-owned packed readonly image (assets/rdata.bin + assets/rdata.index.json)."""
+
+    def pack_readonly(
+        self,
+        module: IRModule,
+        checkpoint: Any,
+        output_dir: Path,
+        *,
+        target: str,
+        bucket_descriptors: Sequence[Mapping[str, object]] = (),
+        cache_dir: Path | None = None,
+    ) -> dict[str, object] | None: ...
+
+    def verify_readonly(
+        self,
+        output_dir: Path,
+        index: Mapping[str, object],
+        module: IRModule | None,
+        *,
+        target: str,
+        verify_payload: bool = True,
+    ) -> dict[str, object] | None: ...
+
+
 _source_package_loader: Callable[[], Any] | None = None
 _backend_registry_loader: Callable[[], Any] | None = None
 

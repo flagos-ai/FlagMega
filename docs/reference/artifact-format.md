@@ -236,24 +236,19 @@ FlagMega revision may refuse an artifact rather than misread it. When upgrading:
 - [ABI and runtime design](../design/04-abi-artifacts-and-runtime.md) — storage and execution contracts.
 
 
-## External GGUF readonly data
+## Target-packed readonly data (`rdata.bin`) and GGUF host tables
 
-Compiling from a `*.gguf-manifest.json` file records audited shard paths and
-SHA-256 digests in `assets/rdata.index.json` using
-`flagmega.rdata-external-index/v1`. The summary uses digest kind
-`sha256-external-gguf/v1` and sets `image` to null. Each readonly buffer
-records a native GGUF span or an IR constant recipe with its GGUF input spans.
+Targets whose native kernels require hardware-specific weight panel layouts can
+pack all readonly weights, hardware panels, and materialized `constant_recipes`
+at compile time into the standard `assets/rdata.bin` image alongside a
+`flagmega.rdata-packed-index/v1` index (`assets/rdata.index.json`). The image
+section records a standard whole-file `sha256` digest (`rdata.image/v1`), while
+each index entry pins its logical buffer offset, 64-byte-aligned physical spans
+inside `assets/rdata.bin`, and panel metadata so runtimes map `assets/rdata.bin`
+read-only with zero runtime repacking.
 
-Host staging can reference the same external shards via `storage: "external-gguf"`
-with table/embedding entries carrying `encoding: "gguf"` and their source
-`ggml_type` (for example `Q8_0` or `IQ4_NL`) so native runtimes can stage
-embedding and n-gram rows directly from disk with `pread`.
-
-`flagmega artifact verify` checks every binding against the buffer plan, shard
-sizes, and recorded transforms. It checks the file size for each shard present
-on the verification host. The shard digests come from the original audit.
-
-For an external checkpoint with multiple enabled buckets, an early-stop
-compile writes independent compiler IR artifacts under `buckets/<id>/`. Targets
-that specialize buckets before fusion emit one library per bucket sharing the
-same external readonly index and host-staging descriptor.
+Host staging tables sourced from GGUF checkpoints (`encoding: "gguf"`, e.g.
+`Q8_0` token embeddings and `IQ4_NL` PLE n-gram tables) are extracted at
+compile time into self-contained `assets/host_tables/*.bin` files with SHA-256
+section digests, allowing native runtimes to stream rows via `pread` without
+any external checkpoint path at deployment time.

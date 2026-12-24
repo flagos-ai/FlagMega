@@ -144,7 +144,7 @@ class Runtime {
     float output[2]{1.f, 0.f};
 
 public:
-    Runtime(const char *, const char *, bool = false) {}
+    explicit Runtime(const char *) {}
     void reset() { ++iteration; }
     int step(const std::vector<int> &tokens, std::vector<std::uint64_t> *timing = nullptr) {
         require(!timing || iteration > 0, "warmup must be unprofiled");
@@ -162,7 +162,7 @@ public:
     subprocess.run([compiler, "-std=c++20", "-x", "c++", "-I", str(tmp_path), str(source),
                     "-o", str(runner)], check=True)
     for mode, decode in (("0", []), ("1", [1, 11]), ("2", [])):
-        cmd = [str(runner), "artifact", "model", "1,2", "--steps", "1", "--warmup", "1"]
+        cmd = [str(runner), "artifact", "1,2", "--steps", "1", "--warmup", "1"]
         run = subprocess.run(cmd, env={**os.environ, "FLAGMEGA_K3_PROFILE": mode},
                              capture_output=True, text=True, check=True)
         row = json.loads(run.stdout)

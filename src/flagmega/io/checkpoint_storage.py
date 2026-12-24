@@ -9,7 +9,6 @@ use raw metadata to identify the encoding.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import struct
@@ -20,7 +19,6 @@ from itertools import pairwise
 from math import prod
 from pathlib import Path
 from threading import RLock
-from types import SimpleNamespace
 from typing import Any, Protocol
 
 from flagmega.errors import ImporterError
@@ -901,179 +899,9 @@ class GgufStorage:
         }
 
 
-GGUF_EXTERNAL_MANIFEST_SCHEMA = "flagmega.gguf-external-manifest/v1"
-GGUF_EXTERNAL_TRANSFORMS = frozenset({"identity", "subtract_one", "log_neg"})
-
-
-def validate_external_gguf_sources(sources, *, check_local=False):
-    """Validate the shared declaration used by manifests and artifact indexes."""
-    if not isinstance(sources, list):
-        raise ValueError("External GGUF sources must be a list.")
-    seen = set()
-    for shard in sources:
-        if not isinstance(shard, dict):
-            raise ValueError("External GGUF source must be an object.")
-        name, remote = shard.get("file"), shard.get("remote_path")
-        size, digest = shard.get("nbytes"), shard.get("sha256")
-        if (not isinstance(name, str) or Path(name).name != name or not name.endswith(".gguf")
-                or not isinstance(remote, str) or "\0" in remote or not Path(remote).is_absolute()
-                or ".." in Path(remote).parts or Path(remote).name != name or remote in seen
-                or type(size) is not int or size <= 0
-                or not isinstance(digest, str) or re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None):
-            raise ValueError(f"Invalid external GGUF source {name!r}.")
-        seen.add(remote)
-        if check_local:
-            path = Path(remote)
-            if path.exists() and (not path.is_file() or path.stat().st_size != size):
-                raise ValueError(f"External GGUF shard {remote} has the wrong size or is not a regular file.")
-
-
-class ExternalGgufStorage(GgufStorage):
-    """Open audited GGUF headers without opening or transferring shard payloads."""
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path).resolve()
-        self._raw = {}
-        self._tensor_files = {}
-        self._source_indices = {}
-        self._readers = {}
-        try:
-            payload = self.path.read_bytes()
-            manifest = json.loads(payload)
-            self._manifest_sha256 = hashlib.sha256(payload).hexdigest()
-            if not isinstance(manifest, dict) or manifest.get("schema") != GGUF_EXTERNAL_MANIFEST_SCHEMA:
-                raise ValueError("Unknown external GGUF manifest schema.")
-            root = manifest["checkpoint_root"]
-            if (not isinstance(root, str) or "\0" in root or not Path(root).is_absolute()
-                    or ".." in Path(root).parts):
-                raise ValueError("The external GGUF checkpoint root must be an absolute path.")
-            shards = manifest["shards"]
-            validate_external_gguf_sources(shards)
-            self._sources = [{key: shard[key] for key in ("file", "remote_path", "nbytes", "sha256")}
-                             for shard in shards]
-            self._kv = {}
-            for index, shard in enumerate(shards):
-                source = Path(shard["remote_path"])
-                if not source.is_relative_to(root):
-                    raise ValueError(f"External GGUF shard {source} escapes {root}.")
-                self._source_indices[source] = index
-                metadata = shard["kv_metadata"]
-                if not isinstance(metadata, dict):
-                    raise ValueError("GGUF kv_metadata must be an object.")
-                for key, value in metadata.items():
-                    self._kv.setdefault(key, value)
-                self._add_external_tensors(source, shard)
-            if not self._raw:
-                raise ValueError("The external GGUF manifest contains no tensors.")
-        except (OSError, KeyError, ValueError, TypeError) as error:
-            raise ImporterError(f"Cannot open external GGUF manifest {self.path}: {error}") from error
-        self._initialize_tensor_views(self._metadata("general.architecture", ""))
-
-    def _add_external_tensors(self, source, shard):
-        spans = []
-        for tensor in shard["tensors"]:
-            name, encoding = tensor["name"], tensor["ggml_type"]
-            shape, physical = tensor["shape"], tensor["physical_shape"]
-            offset, size = tensor["data_offset"], tensor["nbytes"]
-            if (not isinstance(name, str) or not name or name in self._raw
-                    or not isinstance(encoding, str) or re.fullmatch(r"[A-Z][A-Z0-9_]*", encoding) is None
-                    or not all(isinstance(dims, list) and dims and all(type(d) is int and d > 0 for d in dims)
-                               for dims in (shape, physical))
-                    or type(offset) is not int or type(size) is not int
-                    or offset < 0 or size <= 0 or offset + size > shard["nbytes"]
-                    or (encoding in self._QUANTIZED and prod(physical) != size)):
-                raise ValueError(f"Invalid or duplicate external GGUF tensor {name!r}.")
-            self._raw[name] = SimpleNamespace(
-                tensor_type=SimpleNamespace(name=encoding), shape=tuple(reversed(shape)),
-                data=SimpleNamespace(shape=tuple(physical)), data_offset=offset, n_bytes=size,
-            )
-            self._tensor_files[name] = source
-            spans.append((offset, offset + size))
-        if any(left[1] > right[0] for left, right in pairwise(sorted(spans))):
-            raise ValueError(f"Overlapping external GGUF tensors in {source}.")
-
-    def _metadata(self, key, default=None):
-        return self._kv.get(key, default)
-
-    def external_sources(self):
-        return [dict(source) for source in self._sources]
-
-    def external_tensor_source(self, key):
-        self.raw_tensor_meta(key)
-        raw = self._aliases.get(key, key)
-        tensor = self._raw.get(raw)
-        if tensor is None:
-            raise ImporterError(f"GGUF tensor {key!r} is virtual and has no external byte range.")
-        source = self._tensor_files[raw]
-        index = self._source_indices[source]
-        offset, size = tensor.data_offset, tensor.n_bytes
-        if (rows := self._row_slices.get(key)) is not None:
-            row_bytes = size // tensor.data.shape[0]
-            offset += rows.start * row_bytes
-            size = (rows.stop - rows.start) * row_bytes
-        return {"shard_index": index, "remote_path": str(source), "sha256": self._sources[index]["sha256"],
-                "data_offset": offset, "nbytes": size, "ggml_type": tensor.tensor_type.name,
-                "transform": self._external_transform(key)}
-
-    def _external_transform(self, key):
-        return "identity"
-
-    def tensor_byte_range(self, key):
-        if key in self._virtual_scales:
-            return None
-        entry = self.external_tensor_source(key)
-        if entry["transform"] != "identity":
-            return None
-        return TensorByteRange(Path(entry["remote_path"]), entry["data_offset"], entry["nbytes"],
-                               self.raw_tensor_meta(key).quant_type)
-
-    def _tensor_data(self, raw_key):
-        source = self._tensor_files[raw_key]
-        if not source.is_file():
-            raise ImporterError(f"External GGUF shard {source} is unavailable locally for tensor {raw_key!r}.")
-        if source not in self._readers:
-            try:
-                validate_external_gguf_sources([self._sources[self._source_indices[source]]], check_local=True)
-                reader = self._read_shard(source)
-                self._readers[source] = {tensor.name: tensor for tensor in reader.tensors}
-            except (OSError, ValueError) as error:
-                raise ImporterError(f"Cannot read local external GGUF shard {source}: {error}") from error
-        actual = self._readers[source].get(raw_key)
-        expected = self._raw[raw_key]
-        if (actual is None or actual.data_offset != expected.data_offset or actual.n_bytes != expected.n_bytes
-                or actual.tensor_type.name != expected.tensor_type.name
-                or tuple(actual.shape) != expected.shape):
-            raise ImporterError(f"Local external GGUF tensor {raw_key!r} differs from its manifest.")
-        return actual.data
-
-    def load_tensor(self, key, *, device="cpu"):
-        if key not in self._virtual_scales:
-            source = self.external_tensor_source(key)["remote_path"]
-            if not Path(source).is_file():
-                raise ImporterError(f"External GGUF shard {source} is unavailable locally for tensor {key!r}.")
-        return super().load_tensor(key, device=device)
-
-    def attach_integrity_report(self, path):
-        raise ImporterError("External GGUF manifests already carry audited shard digests.")
-
-    def source_file_digest(self, path):
-        source = Path(path)
-        index = self._source_indices.get(source)
-        if index is None:
-            raise ImporterError(f"Digest source {source} is not an external GGUF shard.")
-        return self._sources[index]["sha256"]
-
-    def cache_identity(self, keys):
-        for key in keys:
-            self.raw_tensor_meta(key)
-        return {"schema": GGUF_EXTERNAL_MANIFEST_SCHEMA, "path": str(self.path), "sha256": self._manifest_sha256}
-
-
 def open_checkpoint_storage(path: str | Path, *, revision: str | None = None) -> CheckpointStorage:
     """Open local storage. For a versioned snapshot, pass its resolved path."""
     value = Path(path)
-    if value.name.lower().endswith(".gguf-manifest.json"):
-        return ExternalGgufStorage(value)
     if value.is_file() and value.suffix.lower() == ".gguf":
         return GgufStorage(value)
     return SafetensorsStorage(value)
