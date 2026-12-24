@@ -16,36 +16,43 @@ W8A8 (int8 activations into the HMX integer path) is not supported.
 
 QCS9075 board (Radxa Linux aarch64 image, Hexagon SDK 6.5.0.0), against upstream llama.cpp `e8906e6` with its
 Hexagon backend (all layers on HTP0-2). Both sides without a CPU PM QoS request (180 s cooldown between runs,
-35-38 C board temperature). Re-measured 2026-12-23 using PR #34's `benchmark.py --llama-json` token replay
-(`sha256` prefix `467e5e11`, `inputs_identical=True` for both formats, warmup finite-logits check enabled).
-Note on compiled artifact provenance: these board runs replayed the prebuilt 2026-11-30 QCS9075 artifacts
-(`tut-q4` / `tut-q8`, built from the pre-PR `triton.flagmega` package lineage prior to the `src/flagmega` tree
-layout); raw replay data is recorded in
-[`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json):
+one cDSP process at a time). Measured 2026-12-24 (`08:12:46Z..08:38:14Z`) on fresh builds compiled from pinned
+FlagMega revision `3c73cb7` (`src/flagmega`, `src/flagmega/runtime/device/hexagon_host/transport`, and
+`benchmark.py --llama-json`, `inputs_identical=True` for both formats, warmup finite-logits check enabled).
+The summary index is in [`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json) and the
+four verbatim original tool outputs (recorded `input_tokens`, `tokens`, and per-step `latency_ms`) are checked in
+alongside it: [`benchmark/lp-w4a16.json`](benchmark/lp-w4a16.json),
+[`benchmark/w4a16.json`](benchmark/w4a16.json), [`benchmark/lp-w8a16.json`](benchmark/lp-w8a16.json), and
+[`benchmark/w8a16.json`](benchmark/w8a16.json):
 
-| Format | Decode, FlagMega (median; 3 runs) | Decode, llama.cpp Hexagon (median; 3 runs) | Speedup | Prefill 288 / 960 / 2304 tokens, FlagMega |
+| Format | Decode, FlagMega `3c73cb7` (median; 3 runs) | Decode, llama.cpp `e8906e6` (median; 3 runs) | Speedup | Prefill 288 / 960 / 2304 tokens, FlagMega |
 | --- | ---: | ---: | ---: | ---: |
-| W4A16 (Q4_K_M) | **66.0 ms/token** (15.16 tok/s; `66.10`, `65.82`, `66.01`) | 96.4 ms/token (10.38 tok/s; `95.99`, `96.42`, `96.77`) | **1.46x** | 521.3 / 518.4 / 514.8 tok/s |
-| W8A16 (Q8_0) | **97.9 ms/token** (10.21 tok/s; `97.51`, `97.99`, `97.94`) | 113.8 ms/token (8.79 tok/s; `114.40`, `113.71`, `113.76`) | **1.16x** | 511.4 / 512.6 / 506.8 tok/s |
+| W4A16 (Q4_K_M) | **63.61 ms/token** (15.72 tok/s; `63.74`, `63.49`, `63.58`) | 99.58 ms/token (10.04 tok/s; `99.80`, `99.80`, `98.39`) | **1.57x** | 568.8 / 565.2 / 559.7 tok/s |
+| W8A16 (Q8_0) | **93.96 ms/token** (10.64 tok/s; `93.71`, `93.91`, `94.57`) | 119.24 ms/token (8.39 tok/s; `118.93`, `118.76`, `119.65`) | **1.27x** | 564.2 / 564.3 / 558.8 tok/s |
 
-With W8A16 the 64 generated tokens equal llama.cpp's (`first_diff_vs_llama = None`); with W4A16 they diverge from
-llama.cpp starting at step 11 (`first_diff_vs_llama = 11`) while still replaying llama.cpp's exact 64 input tokens
-(`inputs_identical = True`; see the precision table below). Per-run prefill samples (`tok/s`, 3 runs): W4A16 288
-`[520.6, 521.3, 521.4]`, 960 `[519.6, 516.9, 518.4]`; W8A16 288 `[512.5, 511.4, 511.1]`, 960
-`[512.6, 513.2, 512.4]`.
+Both formats replay llama.cpp's exact 64 input tokens (`inputs_identical = True`): W4A16 matches 62/64 next-token
+predictions (steps 11 and 16 differ; `first_diff_vs_llama = 11`) and W8A16 matches 63/64 next-token predictions
+(step 11 differs; `first_diff_vs_llama = 11`; see the precision table below). Per-run prefill samples (`tok/s`,
+3 runs): W4A16 288 `[568.8, 569.1, 567.2]`, 960 `[565.0, 565.2, 565.9]`, 2304 `[560.3, 559.7, 558.8]`; W8A16
+288 `[564.3, 563.3, 564.2]`, 960 `[564.0, 564.3, 564.9]`, 2304 `[558.8, 558.8, 557.8]`.
 
 Decode is timed the same way on both sides: one step = one token through the model plus the greedy token back on
 the host (`benchmark.py` and `llama/llama_performance.cpp`), 64 steps from an empty context with the same input
-tokens, 3 timed repeats after an untimed one, the median of all timed steps.
+tokens, 3 timed repeats after an untimed one, the median of all 192 timed steps.
 
 ### Figures and raw benchmark data
 
-The replay measurements for both `Q4_K_M` and `Q8_0` (both FlagMega and `llama.cpp e8906e6`), exact commands,
-per-run medians, artifact provenance, and measurement boundary are recorded in
-[`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json)
-(SHA-256: `69913f8adc09eaa6a557e456a1e6b7820af8a53391dde651138515bb0f5bbb4e`). To regenerate the provenance-bound
-figure input (`figures/sources/qwen3.5-qcs9075-decode.json`) and SVG via `flagmega.optimize.render.workspace`
-from the repository root:
+The summary index and all four verbatim original outputs for both `Q4_K_M` and `Q8_0` (`FlagMega 3c73cb7` vs
+`llama.cpp e8906e6`) are checked in under `benchmark/`:
+
+- [`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json) (SHA-256: `af12bb12099eb2f8cebc25bf19ea214b9095cf0ca8ee59b521c9c5d43cec0012`)
+- [`benchmark/lp-w4a16.json`](benchmark/lp-w4a16.json) (SHA-256: `ca4456c29cb3b424c9655f6fb01417d78ffd3c628cf15f4d41b0edb25ee902c6`)
+- [`benchmark/w4a16.json`](benchmark/w4a16.json) (SHA-256: `76c76d1085096bdf9b177e1abe811b78c6cacc791eada2bae0bd39d9e40aabe1`)
+- [`benchmark/lp-w8a16.json`](benchmark/lp-w8a16.json) (SHA-256: `99e0335544d77b128ae6d61ba3d754a1b35c3517b626a6b95568fb0bc383a405`)
+- [`benchmark/w8a16.json`](benchmark/w8a16.json) (SHA-256: `bf55a21e9b244b34d850011a43a11b6fa9517ebd31062428b4d7350dcc971ce2`)
+
+To regenerate the provenance-bound figure input (`figures/sources/qwen3.5-qcs9075-decode.json`) and SVG via
+`flagmega.optimize.render.workspace` from the repository root:
 
 ```sh
 python examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/render_figures.py
@@ -55,7 +62,7 @@ flagmega opt figures render \
   --output examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/figures/qwen3.5-qcs9075-decode.svg
 ```
 
-*Qwen3.5-4B decode latency on QCS9075 (Hexagon v73, 64-step `benchmark.py --llama-json` input replay on 2026-12-23, prebuilt 2026-11-30 board artifacts vs `llama.cpp e8906e6` `HTP0-2`; Q4_K_M output tokens diverge from llama.cpp starting at step 11):*
+*Qwen3.5-4B decode latency on QCS9075 (Hexagon v73, 64-step `benchmark.py --llama-json` input replay on 2026-12-24, FlagMega `3c73cb7` vs `llama.cpp e8906e6` `HTP0-2`; W4A16 matches 62/64 outputs and W8A16 matches 63/64 outputs, both with first diff at step 11):*
 
 ![Qwen3.5-4B decode latency on QCS9075](figures/qwen3.5-qcs9075-decode.svg)
 
@@ -171,7 +178,9 @@ done
 ```
 
 Each build writes `decode-s{0,1,2}` and `prefill{N}-s{0,1,2}` for N in `--prefill-sizes`
-(default 320, 288, ..., 4, 2: 14 sizes), then the three program libraries into `prefill320-s{0,1,2}/`.
+(default 320, 288, ..., 16, 8: 12 HMX prefill sizes; `hexagon-prefill-fp16-softmax` / `online_fp16` targets HMX
+prefill chunks of at least 8 tokens, while shorter prompt remainders run via decode), then the three program
+libraries into `prefill320-s{0,1,2}/`.
 On the reference host (16 cores, `--jobs 2`) a build took 50-75 minutes and takes 3.6 GB (W4A16) or 5.2 GB (W8A16) on
 disk; peak use is a few GB more while artifacts wait for their weights to be linked.
 `--num-blocks` sets the KV capacity in blocks of 256 tokens (default 16 = 4096 tokens).
@@ -256,10 +265,11 @@ python benchmark.py q35-4b-w8a16 --llama-json lp-w8a16.json --out w8a16.json
 python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json
 ```
 
-Note: The accepted summary table at the top records the 2026-12-23 replay-aligned 3-repeat medians and per-run
-medians (`97.9 ms/token` W8A16 and `66.0 ms/token` W4A16; both with `inputs_identical=True` against
-`llama-performance`). Earlier 2026-11-30 runs on the same compiled builds measured `94.5 vs 113.6 ms/token`
-(`1.20x`) on W8A16 and `68.0 vs 97.9 ms/token` (`1.44x`) on W4A16.
+Historical note (pre-PR 2026-11-30 compiled builds, superseded by the `3c73cb7` table at the top): the earlier
+prebuilt 2026-11-30 board artifacts (`tut-q4` / `tut-q8`, old `triton.flagmega` package lineage) measured
+`68.0 vs 97.9 ms/token` (`1.44x`) on W4A16 and `94.5 vs 113.6 ms/token` (`1.20x`) on W8A16 on 2026-11-30, and
+`65.97 vs 96.38 ms/token` (`1.46x`) on W4A16 and `97.90 vs 113.80 ms/token` (`1.16x`) on W8A16 when replayed on
+2026-12-23.
 
 llama.cpp reference: upstream llama.cpp `e8906e6` built for the board with its Hexagon backend
 (`docs/backend/snapdragon`; v73 skel), then the two tools of `llama/` against that package:
@@ -281,12 +291,12 @@ because the Hexagon backend cannot store a BF16 KV cache. `benchmark.py --llama-
 same input tokens and reports the first generated token that differs from llama.cpp's.
 
 Long contexts (a `--num-blocks 72` build). Build it with fewer prefill sizes: the W8A16 third part maps 1.86 GB of
-weights in one buffer, and with all 14 prefill programs its library leaves too little of the session's address space
+weights in one buffer, and with all 12 prefill programs its library leaves too little of the session's address space
 for it (`Hexagon dmabuf allocation of 1858942976 bytes failed`):
 
 ```sh
 python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q8_0.gguf --out ~/q35-4b-w8a16-18k --num-blocks 72 \
-    --prefill-sizes 320,256,64,32,8,2
+    --prefill-sizes 320,256,64,32,8
 python long_context.py q35-4b-w8a16-18k --lengths 4096,8192,16384 --out long.json
 ```
 

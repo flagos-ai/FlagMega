@@ -20,15 +20,15 @@
   "backend": "cpp-ftt",
   "performance": {
     "metric": "Median decode latency",
-    "value": "66.0",
+    "value": "63.61",
     "unit": "ms/token",
     "boundary": "one step = one token through the model plus the greedy token back on",
-    "flagtree_ref": "N/A (native C++/FTT)",
+    "flagtree_ref": "N/A (native C++/FTT, FlagMega 3c73cb7)",
     "workload": "W4A16 (Q4_K_M), 64 decode steps",
     "baseline": {
       "name": "llama.cpp Hexagon (e8906e6, HTP0-2)",
-      "value": "96.4",
-      "speedup": "1.46x"
+      "value": "99.58",
+      "speedup": "1.57x"
     }
   },
   "commands": {

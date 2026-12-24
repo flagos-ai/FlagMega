@@ -36,7 +36,7 @@ def main():
     ap.add_argument("--gguf", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--parts", default="0-9,10-21,22-31", help="decoder layer ranges (default: Qwen3.5-4B)")
-    ap.add_argument("--prefill-sizes", default="320,256,64,32,8,2", help="largest first")
+    ap.add_argument("--prefill-sizes", default="320,256,64,32,8", help="largest first")
     ap.add_argument("--context", type=int, default=18432, help="KV cells per sequence (a multiple of 256)")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--from-step", type=int, default=1, choices=(1, 2))

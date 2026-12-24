@@ -1,26 +1,46 @@
 {
-  "schema": "flagmega.hexagon-v73-replay/v1",
+  "schema": "flagmega.hexagon-v73-replay/v2",
   "model": "Qwen3.5-4B",
   "hardware": {
     "board": "Qualcomm QCS9075 (Radxa Linux aarch64 image)",
     "target": "hexagon-v73",
     "sdk": "Hexagon SDK 6.5.0.0",
-    "board_temp_c": "35-38",
     "pm_qos": "none",
     "cooldown_s": 180
   },
   "revisions": {
-    "flagmega_compiled_artifacts": "2026-11-30 prebuilt QCS9075 board artifacts (tut-q4 / tut-q8, pre-PR triton.flagmega package lineage)",
-    "flagmega_benchmark_script": "PR #34 benchmark.py (sha256 prefix 467e5e11)",
+    "flagmega_compiled_artifacts": "3c73cb7 (PR #34, built from src/flagmega with 12 HMX prefill sizes 320..8)",
+    "flagmega_transport": "3c73cb7 (src/flagmega/runtime/device/hexagon_host/transport)",
+    "flagmega_benchmark_script": "3c73cb7 (examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/benchmark.py)",
     "llama_cpp_baseline": "e8906e6"
   },
-  "measured_utc": "2026-12-23T14:40:53Z..2026-12-23T14:56:00Z",
-  "measurement_boundary": "one step = one token through the model plus the greedy token back on the host (benchmark.py and llama/llama_performance.cpp), 64 steps from an empty context replaying llama-performance's recorded input_tokens (prompt_token_count=0, inputs_identical=True), 3 timed repeats after 1 untimed warmup, median of all timed steps",
+  "measured_utc": "2026-12-24T08:12:46Z..2026-12-24T08:38:14Z",
+  "measurement_boundary": "one step = one token through the model plus the greedy token back on the host (benchmark.py and llama/llama_performance.cpp), 64 steps from an empty context replaying llama-performance's recorded input_tokens (prompt_token_count=0, inputs_identical=True), 3 timed repeats after 1 untimed warmup, median of all 192 timed steps",
   "commands": {
-    "llama_cpp_w4a16": "export LD_LIBRARY_PATH=pkg-linux/lib ADSP_LIBRARY_PATH=\"pkg-linux/lib;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp\" GGML_HEXAGON_DEVICES=3 GGML_HEXAGON_VMEM=2200M GGML_HEXAGON_MBUF=256M,512M LP_KV=f16 && pkg-linux/bin/llama-performance Qwen3.5-4B-Q4_K_M.gguf 64 3 1 > lp-w4a16.json",
+    "build_w4a16": "python examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out ~/q35-4b-w4a16 --prefill-sizes 320,288,256,224,192,160,128,96,64,32,16,8",
+    "build_w8a16": "python examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build.py --gguf Qwen3.5-4B-Q8_0.gguf --out ~/q35-4b-w8a16 --prefill-sizes 320,288,256,224,192,160,128,96,64,32,16,8",
     "llama_cpp_w8a16": "export LD_LIBRARY_PATH=pkg-linux/lib ADSP_LIBRARY_PATH=\"pkg-linux/lib;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp\" GGML_HEXAGON_DEVICES=3 GGML_HEXAGON_VMEM=2200M GGML_HEXAGON_MBUF=256M,512M LP_KV=f16 && pkg-linux/bin/llama-performance Qwen3.5-4B-Q8_0.gguf 64 3 1 > lp-w8a16.json",
-    "flagmega_w4a16": "python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json",
-    "flagmega_w8a16": "python benchmark.py q35-4b-w8a16 --llama-json lp-w8a16.json --out w8a16.json"
+    "llama_cpp_w4a16": "export LD_LIBRARY_PATH=pkg-linux/lib ADSP_LIBRARY_PATH=\"pkg-linux/lib;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp\" GGML_HEXAGON_DEVICES=3 GGML_HEXAGON_VMEM=2200M GGML_HEXAGON_MBUF=256M,512M LP_KV=f16 && pkg-linux/bin/llama-performance Qwen3.5-4B-Q4_K_M.gguf 64 3 1 > lp-w4a16.json",
+    "flagmega_w8a16": "python benchmark.py q35-4b-w8a16 --llama-json lp-w8a16.json --out w8a16.json",
+    "flagmega_w4a16": "python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json"
+  },
+  "raw_output_files": {
+    "lp-w4a16.json": {
+      "sha256": "ca4456c29cb3b424c9655f6fb01417d78ffd3c628cf15f4d41b0edb25ee902c6",
+      "description": "Verbatim llama-performance output for Qwen3.5-4B-Q4_K_M (64 input_tokens, 64 tokens, 192 per-step latency_ms)"
+    },
+    "w4a16.json": {
+      "sha256": "76c76d1085096bdf9b177e1abe811b78c6cacc791eada2bae0bd39d9e40aabe1",
+      "description": "Verbatim FlagMega 3c73cb7 benchmark.py output for Qwen3.5-4B-Q4_K_M (64 decode_input_tokens, 64 decode_tokens, inputs_identical=true, per-run medians, prefill runs)"
+    },
+    "lp-w8a16.json": {
+      "sha256": "99e0335544d77b128ae6d61ba3d754a1b35c3517b626a6b95568fb0bc383a405",
+      "description": "Verbatim llama-performance output for Qwen3.5-4B-Q8_0 (64 input_tokens, 64 tokens, 192 per-step latency_ms)"
+    },
+    "w8a16.json": {
+      "sha256": "bf55a21e9b244b34d850011a43a11b6fa9517ebd31062428b4d7350dcc971ce2",
+      "description": "Verbatim FlagMega 3c73cb7 benchmark.py output for Qwen3.5-4B-Q8_0 (64 decode_input_tokens, 64 decode_tokens, inputs_identical=true, per-run medians, prefill runs)"
+    }
   },
   "results": {
     "w4a16": {
@@ -31,33 +51,39 @@
       "warmup_repeats": 1,
       "llama_cpp": {
         "source_file": "lp-w4a16.json",
+        "sha256": "ca4456c29cb3b424c9655f6fb01417d78ffd3c628cf15f4d41b0edb25ee902c6",
         "prompt_token_count": 0,
-        "decode_median_ms": 96.38,
-        "decode_mean_ms": 96.5,
-        "decode_tok_s": 10.38,
-        "decode_run_median_ms": [95.99, 96.42, 96.77]
+        "decode_median_ms": 99.58,
+        "decode_mean_ms": 99.31,
+        "decode_tok_s": 10.04,
+        "decode_run_median_ms": [99.8, 99.8, 98.39]
       },
       "flagmega": {
         "source_file": "w4a16.json",
-        "decode_median_ms": 65.97,
-        "decode_mean_ms": 66.05,
-        "decode_tok_s": 15.16,
-        "decode_run_median_ms": [66.1, 65.82, 66.01],
+        "sha256": "76c76d1085096bdf9b177e1abe811b78c6cacc791eada2bae0bd39d9e40aabe1",
+        "load_ms": 334652,
+        "prefill_chunks": [320, 288, 256, 224, 192, 160, 128, 96, 64, 32, 16, 8],
+        "decode_median_ms": 63.61,
+        "decode_mean_ms": 63.56,
+        "decode_tok_s": 15.72,
+        "decode_run_median_ms": [63.74, 63.49, 63.58],
         "inputs_identical": true,
         "warmup_logits_finite": true,
         "first_diff_vs_llama": 11,
-        "token_agreement_note": "Replays all 64 llama.cpp input tokens identically; output tokens diverge from llama.cpp starting at step 11.",
+        "matching_output_tokens": 62,
+        "token_agreement_note": "Replays all 64 llama.cpp input tokens identically; 62/64 next-token predictions match llama.cpp (steps 11 and 16 differ; first_diff_vs_llama=11).",
         "prefill_medians_tok_s": {
-          "288": 521.3,
-          "960": 518.4,
-          "2304": 514.8
+          "288": 568.8,
+          "960": 565.2,
+          "2304": 559.7
         },
         "prefill_runs_tok_s": {
-          "288": [520.6, 521.3, 521.4],
-          "960": [519.6, 516.9, 518.4]
+          "288": [568.8, 569.1, 567.2],
+          "960": [565.0, 565.2, 565.9],
+          "2304": [560.3, 559.7, 558.8]
         }
       },
-      "speedup_vs_llama_cpp": 1.46
+      "speedup_vs_llama_cpp": 1.57
     },
     "w8a16": {
       "quantization": "Q8_0",
@@ -67,33 +93,51 @@
       "warmup_repeats": 1,
       "llama_cpp": {
         "source_file": "lp-w8a16.json",
+        "sha256": "99e0335544d77b128ae6d61ba3d754a1b35c3517b626a6b95568fb0bc383a405",
         "prompt_token_count": 0,
-        "decode_median_ms": 113.8,
-        "decode_mean_ms": 113.96,
-        "decode_tok_s": 8.79,
-        "decode_run_median_ms": [114.4, 113.71, 113.76]
+        "decode_median_ms": 119.24,
+        "decode_mean_ms": 119.16,
+        "decode_tok_s": 8.39,
+        "decode_run_median_ms": [118.93, 118.76, 119.65]
       },
       "flagmega": {
         "source_file": "w8a16.json",
-        "decode_median_ms": 97.9,
-        "decode_mean_ms": 97.54,
-        "decode_tok_s": 10.21,
-        "decode_run_median_ms": [97.51, 97.99, 97.94],
+        "sha256": "bf55a21e9b244b34d850011a43a11b6fa9517ebd31062428b4d7350dcc971ce2",
+        "load_ms": 451102,
+        "prefill_chunks": [320, 288, 256, 224, 192, 160, 128, 96, 64, 32, 16, 8],
+        "decode_median_ms": 93.96,
+        "decode_mean_ms": 94.06,
+        "decode_tok_s": 10.64,
+        "decode_run_median_ms": [93.71, 93.91, 94.57],
         "inputs_identical": true,
         "warmup_logits_finite": true,
-        "first_diff_vs_llama": null,
-        "token_agreement_note": "All 64 generated tokens match llama.cpp exactly.",
+        "first_diff_vs_llama": 11,
+        "matching_output_tokens": 63,
+        "token_agreement_note": "Replays all 64 llama.cpp input tokens identically; 63/64 next-token predictions match llama.cpp (step 11 differs; first_diff_vs_llama=11).",
         "prefill_medians_tok_s": {
-          "288": 511.4,
-          "960": 512.6,
-          "2304": 506.8
+          "288": 564.2,
+          "960": 564.3,
+          "2304": 558.8
         },
         "prefill_runs_tok_s": {
-          "288": [512.5, 511.4, 511.1],
-          "960": [512.6, 513.2, 512.4]
+          "288": [564.3, 563.3, 564.2],
+          "960": [564.0, 564.3, 564.9],
+          "2304": [558.8, 558.8, 557.8]
         }
       },
-      "speedup_vs_llama_cpp": 1.16
+      "speedup_vs_llama_cpp": 1.27
+    }
+  },
+  "historical_2026_11_30_builds": {
+    "note": "Historical reference measurements on pre-PR 2026-11-30 compiled board artifacts (tut-q4 / tut-q8, old triton.flagmega package lineage), kept for traceability only and superseded by the 3c73cb7 results above.",
+    "replay_2026_12_23": {
+      "measured_utc": "2026-12-23T14:40:53Z..2026-12-23T14:56:00Z",
+      "w4a16": {"flagmega_median_ms": 65.97, "llama_cpp_median_ms": 96.38, "speedup": 1.46},
+      "w8a16": {"flagmega_median_ms": 97.9, "llama_cpp_median_ms": 113.8, "speedup": 1.16}
+    },
+    "initial_2026_11_30": {
+      "w4a16": {"flagmega_median_ms": 68.0, "llama_cpp_median_ms": 97.9, "speedup": 1.44},
+      "w8a16": {"flagmega_median_ms": 94.5, "llama_cpp_median_ms": 113.6, "speedup": 1.20}
     }
   }
 }

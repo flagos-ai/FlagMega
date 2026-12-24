@@ -20,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-SIZES = "320,288,256,224,192,160,128,96,64,32,16,8,4,2"
+SIZES = "320,288,256,224,192,160,128,96,64,32,16,8"
 
 
 def build_one(gguf, layers, out, role, prefill, num_blocks, block_size=256, all_logits=False):
