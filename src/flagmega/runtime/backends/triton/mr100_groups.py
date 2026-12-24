@@ -517,7 +517,7 @@ class Mr100ExtraGroups:
         _set_rdata_state(_RDATA_DENSE_UNPACKED_STATE, rdata, "ready")
         return True
 
-    def _prepare_decode_groups(self, runtime, specs, arguments, device) -> list[object]:
+    def _prepare_decode_groups(self, runtime, specs, arguments, device, track) -> list[object]:
         skip_moe_dispatch = "decfuse" in self._libs and self.stats.decfuse is not None
         fuse_routed_sum = bool(
             skip_moe_dispatch
@@ -525,34 +525,34 @@ class Mr100ExtraGroups:
             and len(self._libs["moe"]) > 3
             and self._libs["moe"][3] is not None
         )
-        score_grp = score49._prepare_score_adapter(
-            runtime, specs, arguments, device=device, lib_tuple=self._libs["score"],
+        score_grp = track(
+            score49._prepare_score_adapter, lib_tuple=self._libs["score"],
             stats=self.stats.score, flash_mode=self.use_score_flash,
         )
-        gemv_grp = gemv61._prepare_gemv_adapter(
-            runtime, specs, arguments, device=device, lib_tuple=self._libs["gemv"],
+        gemv_grp = track(
+            gemv61._prepare_gemv_adapter, lib_tuple=self._libs["gemv"],
             selected=self._gemv_selected, stats=self.stats.gemv,
         )
-        moe_grp = moe57._prepare_moe_adapter(
-            runtime, specs, arguments, device=device, lib_tuple=self._libs["moe"],
+        moe_grp = track(
+            moe57._prepare_moe_adapter, lib_tuple=self._libs["moe"],
             selected=self._moe_selected, stats=self.stats.moe,
             skip_dispatch=skip_moe_dispatch, fuse_routed_sum=fuse_routed_sum,
         )
-        decgdn_grp = dg68._prepare_decgdn_adapter(
-            runtime, specs, arguments, device=device, lib_tuple=self._libs["decgdn"],
+        decgdn_grp = track(
+            dg68._prepare_decgdn_adapter, lib_tuple=self._libs["decgdn"],
             cfg=_DECGDN_CFG, stats=self.stats.decgdn,
         )
         groups: list[object] = [g for g in (score_grp, gemv_grp, decgdn_grp) if g is not None]
         if "decfast" in self._libs and self.stats.decfast is not None:
-            grp = decfast._prepare_decfast_adapter(
-                runtime, specs, arguments, device=device,
+            grp = track(
+                decfast._prepare_decfast_adapter,
                 lib_tuple=self._libs["decfast"], stats=self.stats.decfast,
             )
             if grp is not None:
                 groups.append(grp)
         if "compact_gemv" in self._libs and self.stats.compact_gemv is not None:
-            grp = compact_gemv._prepare_compact_gemv_adapter(
-                runtime, specs, arguments, device=device, lib_tuple=self._libs["compact_gemv"],
+            grp = track(
+                compact_gemv._prepare_compact_gemv_adapter, lib_tuple=self._libs["compact_gemv"],
                 cfgs=self._compact_cfgs, blob_cache=self._compact_blob_cache, stats=self.stats.compact_gemv,
             )
             if grp is not None:
@@ -561,11 +561,13 @@ class Mr100ExtraGroups:
                     self.ensure_inplace_dense_unpacked(runtime, len(specs), arguments, device)
         decfuse_grp = None
         if "decfuse" in self._libs and self.stats.decfuse is not None:
-            decfuse_grp = decfuse._prepare_decfuse_adapter(
-                runtime, specs, arguments, device=device, lib_tuple=self._libs["decfuse"],
+            decfuse_grp = track(
+                decfuse._prepare_decfuse_adapter, lib_tuple=self._libs["decfuse"],
                 stats=self.stats.decfuse, skip_dispatch=skip_moe_dispatch, skip_routed_sum=fuse_routed_sum,
             )
         if (skip_moe_dispatch or fuse_routed_sum) and (moe_grp is None) != (decfuse_grp is None):
+            if self.inplace_fl_packed:
+                raise RuntimeError("MR100 packed decode requires paired MoE and decfuse adapters")
             if moe_grp is not None:
                 moe_grp.uninstall()
                 moe_grp = None
@@ -577,43 +579,45 @@ class Mr100ExtraGroups:
                 if self.stats.decfuse is not None:
                     self.stats.decfuse.prepare_skips += 1
                     self.stats.decfuse.skip_reason = "moe_pairing_failed"
+        if self.inplace_fl_packed and moe_grp is None:
+            raise RuntimeError("MR100 packed decode requires a compatible MoE adapter")
         for grp in (moe_grp, decfuse_grp):
             if grp is not None:
                 groups.append(grp)
         return groups
 
-    def _prepare_prefill_groups(self, runtime, specs, arguments, device) -> list[object]:
+    def _prepare_prefill_groups(self, runtime, specs, arguments, device, track) -> list[object]:
         unpacked = False
         if self.inplace_dense_unpacked:
             unpacked = self.ensure_inplace_dense_unpacked(runtime, len(specs), arguments, device)
         hcdown_cfg = 100 if (self._hcdown_cfg == 100 and unpacked) else (98 if self._mma else _HCDOWN_CFG)
         self.stats.hcdown.cfg = hcdown_cfg
         candidates = [
-            hcdown55._prepare_hcdown_adapter(
-                runtime, specs, arguments, device=device,
+            track(
+                hcdown55._prepare_hcdown_adapter,
                 lib_tuple=self._libs["hcdown"], cfg=hcdown_cfg, stats=self.stats.hcdown,
             ),
-            shared56._prepare_shared_adapter(
-                runtime, specs, arguments, device=device, lib_tuple=self._libs["shared"],
+            track(
+                shared56._prepare_shared_adapter, lib_tuple=self._libs["shared"],
                 gate_cfg=_SHARED_GATE_CFG, down_cfg=_SHARED_DOWN_CFG, stats=self.stats.shared,
             ),
-            hc51._prepare_hc_adapter(
-                runtime, specs, arguments, device=device,
+            track(
+                hc51._prepare_hc_adapter,
                 lib_tuple=self._libs["hc"], mode=self._hc_mode_int, stats=self.stats.hc,
             ),
-            rope66._prepare_rope_adapter(
-                runtime, specs, arguments, device=device,
+            track(
+                rope66._prepare_rope_adapter,
                 lib_tuple=self._libs["rope"], stats=self.stats.rope,
             ),
-            extra70._prepare_extra_adapter(
-                runtime, specs, arguments, device=device, lib_tuple=self._libs["extra"],
+            track(
+                extra70._prepare_extra_adapter, lib_tuple=self._libs["extra"],
                 configs=self._extra_configs, stats=self.stats.extra,
             ),
         ]
         if "prefill_turbo" in self._libs and self.stats.prefill_turbo is not None:
             candidates.append(
-                prefill_turbo._prepare_prefill_turbo_adapter(
-                    runtime, specs, arguments, device=device, lib_tuple=self._libs["prefill_turbo"],
+                track(
+                    prefill_turbo._prepare_prefill_turbo_adapter, lib_tuple=self._libs["prefill_turbo"],
                     stats=self.stats.prefill_turbo, bf16_routed_moe=self._bf16_routed_moe,
                 )
             )
@@ -633,25 +637,33 @@ class Mr100ExtraGroups:
         n_specs = len(specs)
         if n_specs not in (QSA_DECODE_KERNEL_COUNT, _PREFILL_KERNEL_COUNT):
             return base_adapter
-        if self.inplace_fl_packed:
-            self.ensure_inplace_fl_packed(runtime, n_specs, arguments, device)
-        adapter = base_adapter
         created: list[object] = []
+
+        def track(factory, **kwargs):
+            group = factory(runtime, specs, arguments, device=device, **kwargs)
+            if group is not None:
+                created.append(group)
+            return group
+
         try:
-            groups = (
-                self._prepare_decode_groups(runtime, specs, arguments, device)
-                if n_specs == QSA_DECODE_KERNEL_COUNT
-                else self._prepare_prefill_groups(runtime, specs, arguments, device)
+            prepare_groups = (
+                self._prepare_decode_groups if n_specs == QSA_DECODE_KERNEL_COUNT else self._prepare_prefill_groups
             )
+            groups = prepare_groups(runtime, specs, arguments, device, track)
+            adapter = base_adapter
+            refs = []
             for grp in groups:
-                created.append(grp)
-                self._adapter_refs.append(weakref.ref(grp))
+                refs.append(weakref.ref(grp))
                 adapter = compose_native_adapters(adapter, grp)
+            # Commit the MoE layout only after the adapters have been validated and composed.
+            if self.inplace_fl_packed and not self.ensure_inplace_fl_packed(runtime, n_specs, arguments, device):
+                raise RuntimeError("MR100 could not pack MoE weights in place")
         except Exception:
             for grp in reversed(created):
-                if hasattr(grp, "uninstall"):
+                if hasattr(grp, "uninstall") and not getattr(grp, "_uninstalled", False):
                     grp.uninstall()
             raise
+        self._adapter_refs.extend(refs)
         return adapter
 
     def uninstall(self) -> None:

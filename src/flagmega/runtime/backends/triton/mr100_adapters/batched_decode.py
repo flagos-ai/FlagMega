@@ -331,7 +331,7 @@ class MR100BatchedDecodeRunner:
             raise RuntimeError("Seq 0 and Seq 1 QSA rank workspaces must not alias.")
         pairs = [
             ("gdn.recurrent", self.state0.gdn.recurrent, self.state1.gdn.recurrent),
-            ("gdn.conv", getattr(self.state0.gdn, "conv", None), getattr(self.state1.gdn, "conv", None)),
+            ("gdn.convolution", self.state0.gdn.convolution, self.state1.gdn.convolution),
             ("paged.kv_caches", self.state0.paged.kv_caches, self.state1.paged.kv_caches),
             (
                 "paged.seq_lens",
@@ -349,10 +349,8 @@ class MR100BatchedDecodeRunner:
             ("history", getattr(self.state0, "history", None), getattr(self.state1, "history", None)),
             ("next_history", getattr(self.state0, "next_history", None), getattr(self.state1, "next_history", None)),
         ]
-        qidx0 = getattr(self.state0, "qsa_index", None)
-        qidx1 = getattr(self.state1, "qsa_index", None)
-        if qidx0 is not None and qidx1 is not None:
-            pairs.append(("qsa_index.kv_caches", getattr(qidx0, "kv_caches", None), getattr(qidx1, "kv_caches", None)))
+        if self.state0.index is not None and self.state1.index is not None:
+            pairs.append(("index.kv_caches", self.state0.index.kv_caches, self.state1.index.kv_caches))
         for label, a, b in pairs:
             pa = set(_tensor_ptrs(a, self._torch))
             pb = set(_tensor_ptrs(b, self._torch))

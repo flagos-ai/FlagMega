@@ -133,6 +133,14 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFA
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 16 --ignore-eos --repeat 1
 ```
 
+For strict parity checks, pass `--ref-dir DIR` to `run_b2.py`. Supply one
+`<prompt-stem>-1.json` per input in DIR, containing a JSON token array or an
+object with an `output_ids` array. Each must contain exactly `--max-new-tokens`
+IDs. Missing references and mismatches on either sequence fail the run before
+the report is replaced. Without this option, the runner checks finite logits
+and records tokens for later comparison. Keep reports outside artifact,
+tokenizer and reference directories. Use a `.jsonl` name inside the library directory.
+
 ## Measured Performance on MR100 (`4096+1024`)
 
 - **Boundary** — Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.

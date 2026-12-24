@@ -1636,6 +1636,12 @@ def prepare_native_prefill(
     adapter = None
     if config.dense or config.moe:
         adapter = _prepare_projections(runtime, specs, arguments, device, config)
+    if (
+        len(specs) == _EXPECTED_KERNEL_COUNT
+        and getattr(config.extra_groups, "inplace_fl_packed", False)
+        and (not config.moe or adapter is None)
+    ):
+        raise RuntimeError("MR100 packed prefill requires a compatible MoE projection adapter")
     if config.stats.attention is not None:
         from .mr100_attention import prepare_native_attention
 

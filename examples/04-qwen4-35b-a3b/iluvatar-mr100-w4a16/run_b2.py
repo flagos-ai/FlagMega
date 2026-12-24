@@ -12,6 +12,7 @@ from pathlib import Path
 
 import torch
 
+from flagmega.io.file_integrity import write_text_atomic
 from flagmega.runtime.backends.triton.mr100 import MR100BatchedDecodeRunner, native_prefill
 from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import load_tokenizer
@@ -57,11 +58,37 @@ def _sha_ids(ids: list[int]) -> str:
     return hashlib.sha256(",".join(map(str, ids)).encode("utf-8")).hexdigest()
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+def _validate_output(args: argparse.Namespace) -> None:
+    if args.jsonl_out is None:
+        return
+    dest = args.jsonl_out.resolve()
+    if args.jsonl_out.is_symlink() or dest.is_dir():
+        raise ValueError("--jsonl-out must be a regular file path")
+    for path in (args.ids_0, args.ids_1, args.artifact, args.tokenizer, args.ref_dir):
+        if path is not None and dest.is_relative_to(path.resolve()):
+            raise ValueError(f"--jsonl-out overlaps input {path}")
+    # The documented command writes the report alongside the shared libraries.
+    if dest.is_relative_to(args.lib_dir.resolve()) and dest.suffix != ".jsonl":
+        raise ValueError("--jsonl-out inside --lib-dir must use the .jsonl extension")
+
+
+def _load_reference(path: Path, length: int) -> list[int]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    tokens = raw.get("output_ids") if isinstance(raw, dict) else raw
+    if not isinstance(tokens, list) or any(type(t) is not int for t in tokens):
+        raise ValueError(f"Invalid reference token IDs in {path}")
+    if len(tokens) != length:
+        raise ValueError(f"Reference length in {path} is {len(tokens)}, expected {length}")
+    return tokens
+
+
+def _check_reference(seq: int, tokens: list[int], expected: list[int]) -> int:
+    if len(tokens) != len(expected):
+        raise ValueError(f"sequence {seq} output length differs from the reference")
+    for i, (actual, target) in enumerate(zip(tokens, expected, strict=True)):
+        if actual != target:
+            raise ValueError(f"sequence {seq} token {i} differs from the reference ({actual} != {target})")
+    return len(tokens)
 
 
 def main() -> None:
@@ -73,7 +100,7 @@ def main() -> None:
     ap.add_argument("--max-new-tokens", type=int, default=1024)
     ap.add_argument("--repeat", type=int, default=4, help="Total runs (1 cold + N-1 warm).")
     ap.add_argument("--tokenizer", type=Path, default=None)
-    ap.add_argument("--ref-dir", type=Path, default=None, help="Optional dir with 4096-1-1.json / reading32-1.json.")
+    ap.add_argument("--ref-dir", type=Path, default=None, help="Require exact parity with <prompt-stem>-1.json for each input.")
     ap.add_argument("--jsonl-out", type=Path, default=None)
     ap.add_argument(
         "--mr100-strict-fp32-moe",
@@ -87,6 +114,13 @@ def main() -> None:
         ap.error("--max-new-tokens must be >= 1")
 
     tuned_lib = _validate_b2_inputs(args)
+    _validate_output(args)
+    references = []
+    if args.ref_dir is not None:
+        references = [
+            _load_reference(args.ref_dir / f"{path.stem}-1.json", args.max_new_tokens)
+            for path in (args.ids_0, args.ids_1)
+        ]
     ids0 = _read_ids(args.ids_0)
     ids1 = _read_ids(args.ids_1)
     if not ids0 or not ids1:
@@ -143,28 +177,14 @@ def main() -> None:
                             "finite_logits": res["finite_logits"],
                             "stats": res["stats"],
                         }
-                        if args.ref_dir is not None:
-                            for idx_s, name, toks in (
-                                (0, args.ids_0.stem, res["tokens_0"]),
-                                (1, args.ids_1.stem, res["tokens_1"]),
-                            ):
-                                ref_p = args.ref_dir / f"{name}-1.json"
-                                if ref_p.is_file():
-                                    raw_ref = json.loads(ref_p.read_text(encoding="utf-8"))
-                                    ref_toks = raw_ref["output_ids"] if isinstance(raw_ref, dict) else raw_ref
-                                    pm = 0
-                                    for a, b in zip(toks, ref_toks, strict=False):
-                                        if a == b:
-                                            pm += 1
-                                        else:
-                                            break
-                                    rec[f"ref_prefix_match_{idx_s}"] = pm
+                        for seq, expected in enumerate(references):
+                            rec[f"ref_prefix_match_{seq}"] = _check_reference(seq, res[f"tokens_{seq}"], expected)
                         if tok_dec is not None and run_idx == args.repeat - 1:
                             rec["preview_1"] = tok_dec.decode(res["tokens_1"][:120], skip_special_tokens=False)
                         records.append(rec)
                         print(json.dumps(rec, ensure_ascii=False, allow_nan=False), flush=True)
                 if args.jsonl_out is not None:
-                    _atomic_write_text(
+                    write_text_atomic(
                         args.jsonl_out,
                         "\n".join(json.dumps(r, ensure_ascii=False, allow_nan=False) for r in records) + "\n",
                     )

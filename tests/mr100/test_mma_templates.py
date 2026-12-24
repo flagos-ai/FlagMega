@@ -482,3 +482,137 @@ def test_benchmark_logs_match_published_runs():
             assert record["decode_tokens_per_second"] == published["decode_tokens_per_second"]
             encoded = ",".join(map(str, record["token_ids"])).encode()
             assert hashlib.sha256(encoded).hexdigest() == published["sha256"]
+
+
+@pytest.mark.parametrize("field", ["convolution", "index", "recurrent"])
+def test_b2_rejects_shared_state(field):
+    from types import SimpleNamespace
+
+    import torch
+
+    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import MR100BatchedDecodeRunner
+
+    def state():
+        return SimpleNamespace(
+            gdn=SimpleNamespace(recurrent=torch.empty(1), convolution=torch.empty(1)),
+            paged=SimpleNamespace(kv_caches=torch.empty(1)),
+            index=SimpleNamespace(kv_caches=torch.empty(1)),
+        )
+
+    runner = object.__new__(MR100BatchedDecodeRunner)
+    runner._torch = torch
+    runner._ws0_ptr, runner._ws1_ptr, runner._qsa_ws0 = 1, 2, None
+    runner.state0, runner.state1 = state(), state()
+    runner.logits0, runner.logits1 = torch.empty(1), torch.empty(1)
+    runner.token0, runner.token1 = torch.empty(1), torch.empty(1)
+    runner.input_ids0, runner.input_ids1 = torch.empty(1), torch.empty(1)
+    runner._verify_isolated_buffers()
+    if field == "index":
+        runner.state1.index.kv_caches = runner.state0.index.kv_caches
+    else:
+        setattr(runner.state1.gdn, field, getattr(runner.state0.gdn, field))
+    with pytest.raises(RuntimeError, match=field):
+        runner._verify_isolated_buffers()
+
+
+@pytest.mark.parametrize("failure", ["pack", "missing_moe", "factory"])
+def test_mma_prepare_aborts_and_uninstalls(monkeypatch, failure):
+    from unittest.mock import Mock
+
+    from flagmega.runtime.backends.triton import mr100_groups as groups
+
+    bundle = object.__new__(groups.Mr100ExtraGroups)
+    bundle.inplace_fl_packed = True
+    bundle._adapter_refs = []
+    bundle._libs = dict.fromkeys(("score", "gemv", "moe", "decgdn"), ())
+    bundle._gemv_selected = bundle._moe_selected = {}
+    bundle.use_score_flash = False
+    bundle.stats = Mock()
+    adapter = Mock(_uninstalled=False)
+    pack = Mock(return_value=False)
+    monkeypatch.setattr(bundle, "ensure_inplace_fl_packed", pack)
+    monkeypatch.setattr(groups.score49, "_prepare_score_adapter", Mock(return_value=adapter))
+    monkeypatch.setattr(groups.gemv61, "_prepare_gemv_adapter", Mock(return_value=None))
+    moe = Mock(return_value=None if failure == "missing_moe" else Mock(_uninstalled=False))
+    monkeypatch.setattr(groups.moe57, "_prepare_moe_adapter", moe)
+    gdn = Mock(return_value=None, side_effect=RuntimeError("factory") if failure == "factory" else None)
+    monkeypatch.setattr(groups.dg68, "_prepare_decgdn_adapter", gdn)
+    message = {"pack": "could not pack", "missing_moe": "MoE", "factory": "factory"}[failure]
+    with pytest.raises(RuntimeError, match=message):
+        bundle.prepare(None, [{}] * groups.QSA_DECODE_KERNEL_COUNT, (), device="cpu")
+    assert pack.call_count == int(failure == "pack")
+    adapter.uninstall.assert_called_once()
+    if moe.return_value is not None:
+        moe.return_value.uninstall.assert_called_once()
+    assert not bundle._adapter_refs
+
+
+def test_b2_reference_requires_exact_tokens(tmp_path):
+    mod = _load_module("mr100_ref_test", _EXAMPLE / "run_b2.py")
+    ref = tmp_path / "prompt-1.json"
+    with pytest.raises(FileNotFoundError):
+        mod._load_reference(ref, 2)
+    ref.write_text('{"output_ids":[4,5]}', encoding="utf-8")
+    expected = mod._load_reference(ref, 2)
+    assert mod._check_reference(0, [4, 5], expected) == 2
+    with pytest.raises(ValueError, match="length"):
+        mod._load_reference(ref, 3)
+    for tokens in ([4], [4, 6], [4, 5, 6]):
+        with pytest.raises(ValueError, match="sequence 0"):
+            mod._check_reference(0, tokens, expected)
+
+
+def test_b2_output_protects_inputs(tmp_path):
+    mod = _load_module("mr100_output_test", _EXAMPLE / "run_b2.py")
+    art, lib = tmp_path / "art", tmp_path / "lib"
+    art.mkdir()
+    lib.mkdir()
+    ids = tmp_path / "prompt.jsonl"
+    ids.write_text("1 2", encoding="utf-8")
+    alias = tmp_path / "alias.jsonl"
+    alias.symlink_to(ids)
+    args = argparse.Namespace(artifact=art, lib_dir=lib, ids_0=ids, ids_1=ids, ref_dir=None, tokenizer=None)
+    for dest in (ids, alias, art / "artifact.json", lib / "tuned.so", lib / "compact_w8a16.bin"):
+        args.jsonl_out = dest
+        with pytest.raises(ValueError):
+            mod._validate_output(args)
+    args.jsonl_out = lib / "result.jsonl"
+    mod._validate_output(args)
+    assert ids.read_text(encoding="utf-8") == "1 2"
+
+
+def test_mma_no_packed_prefill_without_projection(monkeypatch):
+    from unittest.mock import Mock
+
+    from flagmega.runtime.backends.triton import mr100
+
+    config = Mock(dense=True, moe=True, qsa_decode=False, hc_decode=False)
+    config.extra_groups.inplace_fl_packed = True
+    monkeypatch.setattr(mr100, "_ACTIVE_CONFIG", Mock(get=lambda: config))
+    monkeypatch.setattr(mr100, "_prepare_projections", lambda *args: None)
+    with pytest.raises(RuntimeError, match="MoE projection"):
+        mr100.prepare_native_prefill(None, [{}] * mr100._EXPECTED_KERNEL_COUNT, (), device="cpu")
+    config.extra_groups.prepare.assert_not_called()
+
+
+def test_mma_partial_pack_marks_weights_corrupt(monkeypatch):
+    from unittest.mock import Mock
+
+    from flagmega.runtime.backends.triton import mr100_groups as groups
+
+    bundle = object.__new__(groups.Mr100ExtraGroups)
+    bundle.inplace_fl_packed = True
+    bundle._pack_inplace_fn = Mock(side_effect=[0, 1])
+    data = Mock()
+    data.numel.return_value = 1 << 30
+    data.element_size.return_value = 1
+    data.data_ptr.return_value = 4096
+    torch = Mock()
+    torch.cuda.current_stream.return_value.cuda_stream = 1
+    torch.empty.return_value.data_ptr.return_value = 8192
+    monkeypatch.setattr(groups, "_validate_rdata_for_inplace", lambda *args: (torch, None, data, False))
+    monkeypatch.setattr(groups, "_extract_frame_bases", lambda *args: ([0], []))
+    monkeypatch.setattr(groups, "_RDATA_FL_PACKED_STATE", {})
+    with pytest.raises(RuntimeError, match="fm_pack_q4_0_inplace failed"):
+        bundle.ensure_inplace_fl_packed(None, groups.QSA_DECODE_KERNEL_COUNT, (), None)
+    assert groups._RDATA_FL_PACKED_STATE[groups._rdata_key(data)] == "corrupt"
