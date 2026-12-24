@@ -150,6 +150,11 @@ flagmega artifact publish /path/to/compiled-artifact \
   --private
 ```
 
+Publication checks declared quantization against `--quantization` before staging
+the export. The MR100 G32 example uses W4A16 weights, including when its routed
+outputs use BF16. It is a source-only example. Its local MMA bundle cannot be
+published as a standalone CUDA serving package.
+
 For Qualcomm Snapdragon X2 Elite Extreme (Hexagon v81, Windows 11 ARM64), export an unpacked
 `ggml-flagos` Hexagon runtime bundle into a `flagmega.hexagon-ggml-serve/v1` artifact and
 publish it to the matching variant branch (`qualcomm-x2-elite-extreme-q4_k_m`):
