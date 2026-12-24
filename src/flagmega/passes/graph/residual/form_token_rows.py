@@ -64,6 +64,9 @@ def _match_query_rows(pack, nodes, uses, returns):
     if (not _is_private(stats, "nn.norm_stats", uses, returns) or stats.attrs["use_mean"]
             or stats.attrs.get("axis") not in (-1, 2) or apply.attrs.get("axis") not in (-1, 2)
             or apply.attrs.get("use_mean")
+            or apply.attrs.get("input_dtype", "float32") != "float32"
+            or apply.attrs.get("math_mode", "fast") != "fast"
+            or apply.attrs.get("compute_profile", "default") != "default"
             or nodes[stats.inputs[0]] is not value
             or uses[value.id] != {apply.id, stats.id} or apply.attrs.get("round_before_scale")
             or apply.attrs["output_dtype"] != "float32" or bias.op != "builtin.splat_const"
@@ -114,6 +117,8 @@ def _match_gate_dot_rows(gate, nodes, uses, returns):
             or not _is_private(nodes[total.inputs[0]], "math.mul", uses, returns)):
         return None
     value, spread = (nodes[name] for name in nodes[total.inputs[0]].inputs)
+    if not _is_private(spread, "tensors.broadcast_to", uses, returns) or len(spread.inputs) != 1:
+        return None
     has_fp16_reader = any(
         _fp16_projection(nodes[reader])
         for name in uses[value.id] if nodes[name].op == "tensors.cast"
@@ -121,7 +126,7 @@ def _match_gate_dot_rows(gate, nodes, uses, returns):
     )
     weight = nodes[spread.inputs[0]]
     v_shape = _shape(value)
-    if (not _is_private(spread, "tensors.broadcast_to", uses, returns) or len(v_shape) != 2
+    if (len(v_shape) != 2
             or v_shape[0] < _MIN_TOKENS or v_shape[0] % GATE_DOT_TOKENS or v_shape[1] % 32
             or logical_type(value.type).dtype != DType.FLOAT32
             or logical_type(weight.type).dtype != DType.FLOAT32

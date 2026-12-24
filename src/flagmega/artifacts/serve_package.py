@@ -169,13 +169,20 @@ class ServeBufferPlanProxy:
             )
             for name, space in data.get("memory_space_map", {}).items()
         }
-        self.zeroed_views = {
-            str(space): tuple(
-                SimpleNamespace(byte_offset=int(v[0]), byte_size=int(v[1]))
-                for v in views
-            )
-            for space, views in data.get("zeroed_views", {}).items()
-        }
+        self.zeroed_views = {}
+        for space, views in data.get("zeroed_views", {}).items():
+            if space not in self.memory_space_map:
+                raise ArtifactError(f"Unknown zeroed_views storage {space!r}.")
+            memory = self.memory_space_map[space]
+            if views and (memory.kind == "shared" or memory.allocation_scope.value == "external"):
+                raise ArtifactError(f"Unsupported zeroed_views storage {space!r}.")
+            ranges = []
+            for view in views:
+                if (not isinstance(view, (list, tuple)) or len(view) != 2
+                        or any(type(v) is not int for v in view) or view[0] < 0 or view[1] <= 0):
+                    raise ArtifactError(f"Invalid zeroed_views range for {space!r}.")
+                ranges.append(SimpleNamespace(byte_offset=view[0], byte_size=view[1]))
+            self.zeroed_views[space] = tuple(ranges)
         zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
         self.buffers = tuple(
             SimpleNamespace(role=zeroed_role, storage=space)
@@ -1092,6 +1099,7 @@ def _write_cpp_bundle_serve_artifact(
                 decode_manifest=source_manifest,
                 prog_manifest=prog_manifest,
             )
+    _require_cpp_bundle_staging(source_manifest)
     indices = [
         _verify_source_rdata_for_split(prog_id, prog_src, trust_verified=trust_verified)
         for prog_id, prog_src, _, _, _ in entries
@@ -1240,6 +1248,7 @@ def extend_cpp_serve_bundle(
         raise ArtifactError("Only C++ flagmega.serve-artifact/v1 bundles can be extended with --prefill-artifact.")
     if "programs" not in existing_manifest or not isinstance(existing_manifest.get("shared_leading_rdata"), Mapping):
         raise ArtifactError("Source C++ serve artifact must be a multi-program bundle with shared_leading_rdata.")
+    _require_cpp_bundle_staging(existing_manifest)
     if not extra_cpp_programs:
         raise ArtifactError("At least one --prefill-artifact is required to extend a C++ serve bundle.")
 
@@ -1487,6 +1496,7 @@ def _verify_cpp_codegen_descriptor(
                 not isinstance(entry, Mapping)
                 or type(entry.get("entry_id")) is not int
                 or not isinstance(entry.get("signature"), Sequence)
+                or isinstance(entry.get("signature"), (str, bytes))
             ):
                 raise ArtifactError(f"{context} cpp_programs entry is missing required entry_id or signature.")
 
@@ -1539,8 +1549,36 @@ def _verify_cpp_program_entry(
         raise ArtifactError(f"C++ serve bundle program {pid!r} readonly split layout is inconsistent.")
 
     ir_proxy = ServeIRModuleProxy(p_data["serve_ir"], p_data["serve_plan"])
+    _verify_cpp_zeroed_views(ir_proxy, p_data["codegen"])
     prog_manifest = {**dict(p_data), "schema": SERVE_ARTIFACT_SCHEMA, "files": dict(files)}
     return VerifiedCppProgram(id=pid, tokens=tokens, manifest=prog_manifest, module=ir_proxy), tail_nbytes
+
+
+def _verify_cpp_zeroed_views(module: ServeIRModuleProxy, codegen: Mapping[str, Any]) -> None:
+    views = module.serve_buffer_plan.zeroed_views
+    pending = {space for space, ranges in views.items() if ranges}
+    if not pending:
+        return
+    for pool in codegen.get("runtime_binding", {}).get("pools", ()):
+        storage = pool["storage"]
+        if not views.get(storage):
+            continue
+        nbytes = pool["nbytes"]
+        count = pool.get("scope_count", 1)
+        extent = pool.get("scope_nbytes", nbytes)
+        if (storage == "rdata" or pool.get("expert_bank") is not None
+                or any(type(v) is not int or v <= 0 for v in (nbytes, count, extent))
+                or count * extent > nbytes
+                or any(view.byte_offset + view.byte_size > extent for view in views[storage])):
+            raise ArtifactError(f"Invalid zeroed_views pool or scope for {storage!r}.")
+        pending.discard(storage)
+    if pending:
+        raise ArtifactError(f"Missing zeroed_views pools for {sorted(pending)}.")
+
+
+def _require_cpp_bundle_staging(manifest: Mapping[str, Any]) -> None:
+    if not isinstance(manifest.get("host_staging"), Mapping):
+        raise ArtifactError("C++ serve bundle is missing its host_staging descriptor.")
 
 
 def _verify_cpp_host_staging(
@@ -1591,6 +1629,7 @@ def _verify_single_cpp_serve_artifact(
         ):
             raise ArtifactError(f"C++ serve artifact readonly image {rdata_rel!r} disagrees with files table.")
     ir_proxy = ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"])
+    _verify_cpp_zeroed_views(ir_proxy, manifest["codegen"])
     _verify_cpp_host_staging(manifest, files, (ir_proxy,))
     return dict(manifest), ir_proxy, None
 
@@ -1653,6 +1692,7 @@ def _verify_cpp_serve_artifact(
         raise ArtifactError(
             "C++ serve bundle shared_readonly summary is missing or disagrees with program split sizes."
         )
+    _require_cpp_bundle_staging(manifest)
     _verify_cpp_host_staging(manifest, files, tuple(prog.module for prog in verified_programs))
     _extract_program_state_signature(decode_program.module, 1, decode_program.id)
     for prog in verified_programs:

@@ -12,6 +12,7 @@ from html import escape
 import json
 from pathlib import Path
 import platform
+import shlex
 import statistics
 import subprocess
 import sys
@@ -31,9 +32,12 @@ AMD_DAY0_BLOG_URL = (
 
 
 def _git_head() -> str:
+    import flagmega
+
     try:
         out = subprocess.check_output(
             ["git", "rev-parse", "--short=8", "HEAD"],
+            cwd=Path(flagmega.__file__).resolve().parent,
             stderr=subprocess.DEVNULL,
             text=True,
         ).strip()
@@ -56,16 +60,24 @@ def _run_benchmark(
     backend = ArtifactBackend.load(artifact_dir, device=device)
     try:
         prompt_16 = [151644, 872, 198, 9707, 11, 1265, 374, 264, 1296, 13, 151645, 198, 151644, 77091, 198, 198]
-        # Warmup decode and capture before timed runs.
-        backend.reset()
-        backend.prefill(prompt_16)
-        tok = backend.sample()
-        for _ in range(8):
-            backend.append(tok)
-            tok = backend.sample()
-        torch.cuda.synchronize()
-        if not bool(torch.isfinite(backend.logits).all().item()):
-            raise RuntimeError("Non-finite logits during decode warmup.")
+        prompt_300 = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
+
+        def checked_decode(prompt, steps):
+            backend.reset()
+            backend.prefill(prompt)
+            tokens = []
+            for step in range(steps + 1):
+                if not bool(torch.isfinite(backend.logits).all().item()):
+                    raise RuntimeError(f"Non-finite logits for prompt length {len(prompt)} at step {step}.")
+                tokens.append(int(backend.sample()))
+                if step < steps:
+                    backend.append(tokens[-1])
+            return tokens
+
+        # Capture and check greedy replay outside the timed regions.
+        for prompt, steps in ((prompt_16, 128), (prompt_300, 127)):
+            if checked_decode(prompt, steps) != checked_decode(prompt, steps):
+                raise RuntimeError(f"Greedy replay mismatch after reset for prompt length {len(prompt)}.")
 
         decode_runs = []
         for idx in range(1, runs + 1):
@@ -97,7 +109,6 @@ def _run_benchmark(
             })
 
         # WMMA smoke check (300-token prompt exercising s256 + s1 decode).
-        prompt_300 = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
         backend.reset()
         torch.cuda.synchronize()
         t0 = time.perf_counter()
@@ -161,12 +172,8 @@ def _run_benchmark(
         "runtime_flagmega_revision": _git_head(),
         "artifact_semantic_hash": manifest.get("artifact_semantic_hash"),
         "programs": [p["id"] for p in manifest.get("programs", ())],
-        "command": (
-            'python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py '
-            '"$OUT_ROOT/serve-bundle" --device cuda:0 --runs 3 '
-            '--output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json '
-            '--svg examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg'
-        ),
+        "device": device,
+        "decode_preflight": {"finite_logits_each_step": True, "greedy_reset_replay": True},
         "checkpoint": {
             "repo": "amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32",
             "hf_revision": "ddd740721c058a6cb261f39b37251c7f224fc874",
@@ -254,10 +261,12 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
             f'fill="#334155" text-anchor="middle">{escape(sub)}</text>'
         )
 
+    runs = len(data["flagmega"]["decode_128"]["runs"])
+    device = f", {data['device']}" if "device" in data else ""
     subtitle = (
-        f"Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151) | "
+        f"Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (Radeon 8060S, gfx1151{device}) | "
         f"FlagMega compiled rev {data.get('compiled_flagmega_revision')} / runtime rev "
-        f"{data.get('runtime_flagmega_revision')} (Linux ROCm 7.2, 3-run median, exact QSA, no MTP)"
+        f"{data.get('runtime_flagmega_revision')} (Linux ROCm 7.2, {runs}-run median, exact QSA, no MTP)"
     )
     footnote = (
         f"Separate OS/runtime boundaries: FlagMega runs on Linux ROCm 7.2 (source {source_json.name} "
@@ -275,7 +284,7 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         f'<text x="28" y="57" font-size="12" fill="#475569">{escape(subtitle)}</text>',
         # Legend
         '<rect x="28" y="74" width="12" height="12" rx="2" fill="#0072b2"/>',
-        '<text x="46" y="84" font-size="12" fill="#334155">FlagMega C++ HIP (Linux ROCm 7.2, 3-run median)</text>',
+        f'<text x="46" y="84" font-size="12" fill="#334155">FlagMega C++ HIP (Linux ROCm 7.2, {runs}-run median)</text>',
         '<rect x="370" y="74" width="12" height="12" rx="2" fill="#64748b"/>',
         '<text x="388" y="84" font-size="12" fill="#334155">'
         "AMD HIP EP v0.5.4 (Windows Day-0 blog, separate boundary)</text>",
@@ -287,7 +296,7 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         bar_rect(
             135, 110, fm_decode, dec_max, "#0072b2",
             f"{fm_decode:.2f} tok/s", f"FlagMega ({fm_ms:.2f} ms/tok)",
-            f"FlagMega Linux ROCm 7.2 decode 3-run median: {fm_decode:.2f} tok/s ({fm_ms:.2f} ms/tok)",
+            f"FlagMega Linux ROCm 7.2 decode {runs}-run median: {fm_decode:.2f} tok/s ({fm_ms:.2f} ms/tok)",
         ),
         bar_rect(
             335, 110, ref_decode, dec_max, "#64748b",
@@ -302,12 +311,12 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         bar_rect(
             640, 115, fm_16k, ttft_max, "#0284c7",
             f"{fm_16k:.3f} s", f"FlagMega 16K ({fm_16k_tps:.0f} t/s)",
-            f"FlagMega Linux ROCm 7.2 16K TTFT 3-run median: {fm_16k:.3f} s ({fm_16k_tps:.1f} tok/s)",
+            f"FlagMega Linux ROCm 7.2 16K TTFT {runs}-run median: {fm_16k:.3f} s ({fm_16k_tps:.1f} tok/s)",
         ),
         bar_rect(
             815, 115, fm_32k, ttft_max, "#0072b2",
             f"{fm_32k:.3f} s", f"FlagMega 32K ({fm_32k_tps:.0f} t/s)",
-            f"FlagMega Linux ROCm 7.2 32K TTFT 3-run median: {fm_32k:.3f} s ({fm_32k_tps:.1f} tok/s)",
+            f"FlagMega Linux ROCm 7.2 32K TTFT {runs}-run median: {fm_32k:.3f} s ({fm_32k_tps:.1f} tok/s)",
         ),
         bar_rect(
             990, 115, ref_32k, ttft_max, "#64748b",
@@ -327,13 +336,15 @@ def main() -> int:
     parser.add_argument("artifact", nargs="?", type=Path, help="Path to verified 4-bucket serve-bundle directory")
     parser.add_argument("--device", default="cuda:0", help="ROCm/HIP device string (default: cuda:0)")
     parser.add_argument("--runs", type=int, default=3, help="Measured repetitions per workload (default: 3)")
-    parser.add_argument("--compiled-revision", default="89b4c54d", help="FlagMega revision that compiled the bundle")
+    parser.add_argument("--compiled-revision", default="471fdba5", help="FlagMega revision that compiled the bundle")
     parser.add_argument("--output", type=Path, required=True, help="Output JSON path (or SVG path with --render-svg)")
     parser.add_argument("--svg", type=Path, help="Optional SVG figure path to render from the recorded JSON")
     parser.add_argument("--render-svg", action="store_true", help="Render SVG deterministically from --input JSON")
     parser.add_argument("--input", type=Path, help="Source benchmark JSON path for --render-svg")
     args = parser.parse_args()
 
+    if args.runs < 1:
+        parser.error("--runs must be at least 1")
     if args.render_svg:
         if args.input is None:
             raise SystemExit("--render-svg requires --input <benchmark-results.json>.")
@@ -349,6 +360,13 @@ def main() -> int:
         runs=args.runs,
         compiled_revision=args.compiled_revision,
     )
+    command = [
+        "python3", sys.argv[0], str(args.artifact), "--device", args.device, "--runs", str(args.runs),
+        "--compiled-revision", args.compiled_revision, "--output", str(args.output),
+    ]
+    if args.svg is not None:
+        command.extend(["--svg", str(args.svg)])
+    result["command"] = shlex.join(command)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"Wrote {args.output}")

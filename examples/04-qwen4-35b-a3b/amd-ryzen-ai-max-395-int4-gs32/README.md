@@ -56,7 +56,7 @@ python3 -m flagmega serve --show-hardware --json
 python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py \
   "$OUT_ROOT/serve-bundle" \
   --device cuda:0 \
-  --runs 3 \
+  --compiled-revision 471fdba5 --runs 3 \
   --output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json \
   --svg examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg
 
@@ -70,6 +70,11 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/bench
 ## Measured Performance (Two Separate Measurement Boundaries)
 
 ![Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (gfx1151)](figures/comparison.svg)
+
+This pure C++ HIP path does not use FlagTree, so the recorded `flagtree_ref` is `null`.
+When testing another bundle, set `--compiled-revision` to the commit used to build it.
+The current script checks finite logits and greedy replay after reset for both decode workloads before timing.
+The pinned results predate these checks.
 
 Raw benchmark provenance: [figures/benchmark-results.json](figures/benchmark-results.json) (SHA-256 `816552e1b55c89786793c66a62f87bbef920734f0b5633f0915b1a417e3e40fc`, rendered by command #5 above).
 
@@ -101,7 +106,7 @@ From AMD's Day-0 blog ([Qwen4-35B-A3B on AMD Ryzen AI Max](https://www.amd.com/e
 ## Serve (Ollama / OpenAI API) & Publish
 
 ```bash
-# Start Ollama / OpenAI-compatible HTTP server with a fresh --models-dir so the newly exported bundle is always selected
+# Start the server. On subsequent exports, choose a new --models-dir to avoid reusing a cached model.
 python3 -m flagmega serve "$OUT_ROOT/serve-bundle" \
   --checkpoint "$CHECKPOINT" \
   --models-dir "$OUT_ROOT/serve-models" \

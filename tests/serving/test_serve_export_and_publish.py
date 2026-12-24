@@ -175,7 +175,56 @@ def test_publish_rejects_hardware_target_mismatch(tmp_path):
         )
 
 
+@pytest.mark.parametrize("space, view", [("unknown", [0, 1]), ("workspace", [-1, 1]), ("workspace", [0, 0])])
+def test_invalid_zeroed_views(space, view):
+    from flagmega.artifacts.serve_package import ServeBufferPlanProxy
+
+    plan = {
+        "memory_space_map": {"workspace": {"kind": "global", "allocation_scope": "function"}},
+        "zeroed_views": {space: [view]},
+    }
+    with pytest.raises(ArtifactError, match="zeroed_views"):
+        ServeBufferPlanProxy(plan, expert_bank_data=None)
+
+
+def _add_host_embedding(manifest, root):
+    path = "assets/embedding.bin"
+    blob = bytes(32 * 2)
+    (root / path).write_bytes(blob)
+    manifest["files"][path] = {"nbytes": len(blob), "sha256": hashlib.sha256(blob).hexdigest()}
+    manifest["host_staging"] = {
+        "schema": "flagmega.host-staging/v1", "vocab_size": 32, "eos_token_id": 0,
+        "ngram_size": 2, "ngram_heads": 1, "heads_per_ngram": 1,
+        "sources": [{"path": path, **manifest["files"][path]}], "tables": [],
+        "token_embedding": {
+            "source": 0, "offset": 0, "nbytes": len(blob), "rows_parameter_index": 4,
+            "host_shape": [1, 1], "padding_idx": None,
+        },
+    }
+    for program in manifest["programs"]:
+        ir = program["serve_ir"]
+        tokens = program["tokens"]
+        ir["metadata"].update(rollback_slots=0, host_token_embedding={"width": 1, "padding_idx": None})
+        entry = ir["function_map"]["main"]
+        nodes = ir["node_map"]
+        while len(entry["parameters"]) < 4:
+            name = f"state_{len(entry['parameters'])}"
+            nodes[name] = {**nodes[entry["parameters"][0]], "attrs": {"name": name}}
+            entry["parameters"].append(name)
+        if "token_embedding_row" not in entry["parameters"]:
+            entry["parameters"].append("token_embedding_row")
+        nodes["token_embedding_row"] = {
+            "op": "core.parameter", "attrs": {"name": "token_embedding_row"},
+            "type": {"kind": "tensor", "dtype": "bfloat16", "layout": {},
+                     "shape": [{"kind": "fixed", "value": value} for value in (tokens, 1)]},
+        }
+        entry["outputs"] = ["o0", *entry["parameters"][:4]]
+        if tokens > 1:
+            entry["outputs"].append("token_embedding_row")
+
+
 def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
+    """Verify manifest structure and publish dry-run only. ELF placeholders cannot be loaded."""
     from flagmega.artifacts.reader import VerifiedCppProgramBundle
 
     root = tmp_path / "amd-cpp-bundle"
@@ -294,6 +343,20 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
         "serve_ir": p1["serve_ir"],
         "serve_plan": p1["serve_plan"],
     }
+    (root / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="missing its host_staging descriptor"):
+        verify_serve_artifact(root, verify_payloads=True)
+    _add_host_embedding(manifest, root)
+    pool = {"storage": "workspace", "nbytes": 8192, "scope_nbytes": 4096, "scope_count": 2}
+    p4096["codegen"]["runtime_binding"]["pools"] = [pool]
+    for offset, count in ((4096, 2), (4080, 2), (0, 3)):
+        pool["scope_count"] = count
+        p4096["serve_plan"]["zeroed_views"] = {"workspace": [[offset, 64]]}
+        (root / "artifact.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ArtifactError, match="zeroed_views"):
+            verify_serve_artifact(root, verify_payloads=True)
+    pool["scope_count"] = 2
+    p4096["serve_plan"]["zeroed_views"] = {"workspace": [[4032, 64]]}
     (root / "artifact.json").write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
 
     verified_manifest, decode_ir, bundle = verify_serve_artifact(root, verify_payloads=True)
@@ -314,7 +377,7 @@ def test_verify_and_publish_cpp_multi_program_serve_bundle(tmp_path):
     assert res.branch == "amd-ryzen-ai-max-395-int4-gs32"
     assert res.hardware == "amd-ryzen-ai-max-395"
     assert res.target == "amd-gfx1151"
-    assert res.export.file_count == 6
+    assert res.export.file_count == 7
 
     # verify_artifact_directory with strict_full_verify=False must still validate serve-artifact files.
     from flagmega.serving.hub import _TOKENIZER_FILENAMES, verify_artifact_directory
@@ -574,6 +637,8 @@ def test_cpp_bundle_verifier_rejects_state_context_and_rdata_mismatches(tmp_path
             "serve_ir": p1["serve_ir"],
             "serve_plan": p1["serve_plan"],
         }
+        if "host_staging_tables" not in p1["serve_ir"]["metadata"]:
+            _add_host_embedding(manifest, root)
         (root / "artifact.json").write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
 
     # Missing host_staging descriptor when host_staging_tables is declared -> rejected.
@@ -863,6 +928,12 @@ def test_cpp_serve_verify_hardening_and_host_staging_path_sanitization(tmp_path)
     no_sig_plan = {"schema": PROGRAM_SCHEMA, "entries": [{"entry_id": 0}]}
     no_sig_plan["plan_sha256"] = program_identity(no_sig_plan)
     bad_progs["codegen"]["cpp_programs"] = no_sig_plan
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="signature"):
+        verify_serve_artifact(root, verify_payloads=True)
+    string_sig = {"schema": PROGRAM_SCHEMA, "entries": [{"entry_id": 0, "signature": "xy"}]}
+    string_sig["plan_sha256"] = program_identity(string_sig)
+    bad_progs["codegen"]["cpp_programs"] = string_sig
     (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
     with pytest.raises(ArtifactError, match="signature"):
         verify_serve_artifact(root, verify_payloads=True)
