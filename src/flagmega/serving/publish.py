@@ -253,6 +253,17 @@ def publish_artifact_to_hub(
 
     src = Path(artifact_dir).expanduser().resolve()
     manifest = read_artifact_manifest(src)
+    is_hexagon_src = is_hexagon_ggml_manifest(manifest)
+    if is_hexagon_src:
+        metadata = manifest.get("metadata")
+        declared_quantization = metadata.get("quantization") if isinstance(metadata, Mapping) else None
+        if declared_quantization is not None and (
+            not isinstance(declared_quantization, str)
+            or normalize_token(declared_quantization) != quant_norm
+        ):
+            raise ArtifactError(
+                f"Artifact quantization {declared_quantization!r} does not match --quantization {quantization!r}."
+            )
     artifact_target = str(manifest.get("target") or "")
     if artifact_target and normalize_token(artifact_target) != normalize_token(profile.target):
         raise ArtifactError(
@@ -283,7 +294,6 @@ def publish_artifact_to_hub(
     with tempfile.TemporaryDirectory(prefix=".flagmega-publish-", dir=stage_parent) as tmp:
         tmp_path = Path(tmp)
         is_minimal_src = manifest.get("schema") == SERVE_ARTIFACT_SCHEMA
-        is_hexagon_src = is_hexagon_ggml_manifest(manifest)
         cubin_manifest_path = src / "assets" / "cubins" / "manifest.json"
         has_direct_cubins = False
         if cubin_manifest_path.is_file():

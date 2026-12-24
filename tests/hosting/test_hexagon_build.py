@@ -174,6 +174,32 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
     assert cli_main(["artifact", "verify", str(out / "prefill32-s0"), "--json"]) == 0
 
 
+def test_build_repairs_cached_provider_files(qwen4_gguf, tmp_path, monkeypatch):  # noqa: F811
+    import flagmega.codegen.cpp.build as cpp_build
+
+    monkeypatch.setattr(cpp_build, "build_hexagon_program_library",
+                        lambda sources, library, target: library.write_bytes(b"fixture library"))
+    spec = hexagon_build.ModelSpec.parse(_model(parts=["0-1"], host_output=False))
+    build_options = {"target": "hexagon-v81", "keep_weights": True}
+    hexagon_build.build(spec, qwen4_gguf, tmp_path, **build_options)
+
+    provider = tmp_path / "decode-s0" / "assets" / "ggml"
+    names = ("manifest.txt", "init.bin", "derived.bin")
+    expected = {name: (provider / name).read_bytes() for name in names}
+    assert expected["init.bin"]
+    derived = expected["derived.bin"]
+    damaged = {
+        "manifest.txt": expected["manifest.txt"].replace(b"kv_layout llama", b"kv_layout paged"),
+        "init.bin": b"",
+        "derived.bin": bytes([derived[0] ^ 1]) + derived[1:],
+    }
+    for name, data in damaged.items():
+        assert data != expected[name]
+        (provider / name).write_bytes(data)
+        hexagon_build.build(spec, qwen4_gguf, tmp_path, **build_options)
+        assert {name: (provider / name).read_bytes() for name in names} == expected
+
+
 class _TinyGguf:
     """A GGUF with random K-quant and FP32 tensors; ``shape`` is (rows, columns), as numpy has it."""
 

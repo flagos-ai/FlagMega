@@ -126,9 +126,9 @@ def write_artifact(
     The explicit policy crosses the asset worker boundary. It does not prohibit
     ordinary checkpoint materialization or copying small metadata files.
 
-    ``cpp_build_library=False`` writes a C++ artifact without its library, for a
-    caller that links the sources of several artifacts into one. The runtime
-    cannot launch such an artifact by itself.
+    ``cpp_build_library=False`` writes a Hexagon C++ intermediate for a caller
+    that links several programs into one library. The linked library is
+    required to run the programs.
     """
     if not cpp_build_library and (codegen_backend != "cpp" or not emit_executable):
         raise ArtifactError("cpp_build_library=False requires an executable C++ artifact.")

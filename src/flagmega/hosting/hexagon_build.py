@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import gc
-import hashlib
 import json
 import os
 import shutil
@@ -30,17 +29,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from flagmega.io.file_integrity import hash_file, write_json_atomic
+
 IMPORTERS = ("ggml_decoder", "qwen4_exp")
 _BUILD_INPUTS_FILE = "build_inputs.json"
+_PROVIDER_FILES = ("manifest.txt", "derived.bin", "init.bin")
 _GGUF_DIGEST_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
-
-
-def _hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(4 * 1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def gguf_fingerprint(gguf_path: Path) -> dict[str, Any]:
@@ -49,7 +43,7 @@ def gguf_fingerprint(gguf_path: Path) -> dict[str, Any]:
     key = (str(resolved), stat.st_size, stat.st_mtime_ns)
     cached = _GGUF_DIGEST_CACHE.get(key)
     if cached is None:
-        cached = {"file": resolved.name, "nbytes": stat.st_size, "sha256": _hash_file(resolved)}
+        cached = {"file": resolved.name, "nbytes": stat.st_size, "sha256": hash_file(resolved)}
         _GGUF_DIGEST_CACHE[key] = cached
     return dict(cached)
 
@@ -146,9 +140,19 @@ def _read_stamp(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _write_stamp(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+def _provider_digests(directory: Path) -> dict[str, str]:
+    return {name: hash_file(directory / name) for name in _PROVIDER_FILES}
+
+
+def _cached_provider_digests(directory: Path, inputs: dict[str, Any]) -> dict[str, str] | None:
+    stamp = _read_stamp(directory / _BUILD_INPUTS_FILE)
+    if stamp is None or stamp.get("inputs") != inputs:
+        return None
+    try:
+        digests = _provider_digests(directory)
+    except OSError:
+        return None
+    return digests if digests == stamp.get("sha256") else None
 
 
 @dataclass(frozen=True)
@@ -287,7 +291,7 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
                 weights.unlink(missing_ok=True)
                 os.link(decode_weights, weights)
             load_artifact(directory, backend=cpp_backend, verify_rdata_payload=True)
-            _write_stamp(stamp_path, expected_inputs)
+            write_json_atomic(stamp_path, expected_inputs)
             del module, compiled
             gc.collect()
             print(f"  {directory.name}: layers {layers[0]}-{layers[-1]}, {time.perf_counter() - start:.0f} s",
@@ -357,21 +361,18 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
     cpp_backend = default_compiler_host().codegen_backends.get("cpp")
     gguf, checkpoint = GgufFile(str(gguf_path)), InPlaceGGUFCheckpoint(gguf_path)
     gguf_fp = gguf_fingerprint(gguf_path)
-    sources, manifests = [], []
+    sources, provider_parts = [], []
     print(f"[1/2] Compiling {len(spec.parts)} parts x {1 + len(prefill)} programs to C++", flush=True)
     for index in range(len(spec.parts)):
         program_specs = [("decode", "decode", 1), *((f"prefill{n}", "prefill", n) for n in prefill)]
         programs = [out / f"{name}-s{index}" for name, _, _ in program_specs]
         ggml_dir = programs[0] / "assets" / "ggml"
-        manifests.append(ggml_dir / "manifest.txt")
-        part_stamp_path = ggml_dir / _BUILD_INPUTS_FILE
         expected_part_inputs = _part_build_inputs(
             spec, gguf_fp, index, target=target, context=context, prefill=prefill,
         )
+        provider_digests = None if force else _cached_provider_digests(ggml_dir, expected_part_inputs)
         done = (
-            not force
-            and all((ggml_dir / fname).is_file() for fname in ("manifest.txt", "derived.bin", "init.bin"))
-            and _read_stamp(part_stamp_path) == expected_part_inputs
+            provider_digests is not None
             and all(
                 (out / f"{name}-s{index}" / "artifact.json").is_file()
                 and (out / f"{name}-s{index}" / "generated_kernels.cpp").is_file()
@@ -394,22 +395,26 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
         sources += part_sources
         if not done:
             export_part(gguf, out, out, index, prefill, "llama", library_path=library, chunks_path=chunks)
-            _write_stamp(part_stamp_path, expected_part_inputs)
+            provider_digests = _provider_digests(ggml_dir)
+        provider_parts.append((ggml_dir, expected_part_inputs, provider_digests))
         if not keep_weights:  # a copy of the part's GGUF tensors: delete it before the next part writes its own
             for program in programs:
                 (program / "assets" / "rdata.bin").unlink(missing_ok=True)
     print(f"[2/2] Building {spec.library} from {len(sources)} programs", flush=True)
     shutil.rmtree(f"{library}.objects", ignore_errors=True)  # the kernel headers may have changed
     build_hexagon_program_library(sources, library, target=target)
-    for manifest in manifests:
+    for ggml_dir, inputs, digests in provider_parts:
+        manifest = ggml_dir / "manifest.txt"
         record_library(manifest, library)
+        digests["manifest.txt"] = hash_file(manifest)
+        write_json_atomic(ggml_dir / _BUILD_INPUTS_FILE, {"inputs": inputs, "sha256": digests})
     (out / "parts.txt").write_text(
         "".join(f"{(out / f'decode-s{index}').resolve()}\n" for index in range(len(spec.parts))), encoding="utf-8")
-    _write_stamp(
+    write_json_atomic(
         out / _BUILD_INPUTS_FILE,
         {
             **library_build_inputs(spec, gguf_path, target=target, context=context, prefill=prefill),
-            "library_sha256": _hash_file(library),
+            "library_sha256": hash_file(library),
         },
     )
     return library

@@ -184,6 +184,7 @@ $ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Whe
 @{
     name        = "flagos-qwen4-35b-a3b-q4_k_m-x2ee-win-arm64"
     model       = "Qwen4-35B-A3B"
+    quantization = "q4_k_m"
     library     = $spec.library
     subparts    = $spec.parts.Count
     context     = $ctx
@@ -201,7 +202,8 @@ $ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Whe
 & $PY -m flagmega artifact publish "$OUT\serve-qwen4-x2ee" `
     --repo FlagRelease/Qwen4-35B-A3B-FlagMega `
     --hardware qualcomm-x2-elite-extreme `
-    --quantization q4_k_m --dry-run --json
+    --quantization q4_k_m `
+    --branch qualcomm-x2-elite-extreme-q4_k_m --dry-run --json
 ```
 
 Smoke-test the exported bundle end to end by launching it with `flagmega serve` using a fresh temporary

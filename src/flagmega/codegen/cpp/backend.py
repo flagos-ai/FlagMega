@@ -17,6 +17,10 @@ from flagmega.errors import ArtifactError, CodegenError
 _LIBRARY_KIND = "codegen.cpp-library/v1"
 
 
+def _can_defer_library(target: str) -> bool:
+    return target.startswith("hexagon-")
+
+
 class CppCodegenBackend:
     name = "cpp"
     package_kind = "tir_call_graph_cpp/v1"
@@ -26,6 +30,8 @@ class CppCodegenBackend:
         validate_builtin_options(
             backend_options, target=target, backend=self.name, emit_executable=emit_executable,
         )
+        if not backend_options.get("cpp_build_library", True) and not _can_defer_library(target):
+            raise CodegenError(f"C++ target {target!r} requires a built library.")
 
     def supports_source_layout(self, target):
         return target != TARGET
@@ -54,7 +60,7 @@ class CppCodegenBackend:
 
     def required_sections(self, manifest):
         sections = {"codegen.source": self.source_section_kind}
-        if manifest.get("codegen", {}).get("library") is not None:
+        if not _can_defer_library(manifest["target"]) or manifest.get("codegen", {}).get("library") is not None:
             sections["codegen.library"] = _LIBRARY_KIND
         return sections
 
@@ -79,6 +85,8 @@ class CppCodegenBackend:
                 rdata = manifest.get("rdata")
                 if rdata is not None and rdata.get("digest_kind") != "sha256":
                     raise ArtifactError("ESP32-P4 requires a contiguous readonly data image.")
+        elif not _can_defer_library(manifest["target"]):
+            raise ArtifactError(f"C++ target {manifest['target']!r} requires a built library.")
         elif "codegen.library" in sections_by_name:
             raise ArtifactError("Unexpected codegen.library section when codegen.library is null.")
         if codegen.get("triton_readonly_layout") is not None or "codegen.readonly_layout" in sections_by_name:

@@ -1033,6 +1033,24 @@ def test_hexagon_ggml_quantization_validation_errors(tmp_path, capsys, declared,
             )
 
 
+def test_hexagon_publish_checks_artifact_quantization(tmp_path, capsys):
+    from flagmega.cli import main as cli_main
+
+    source, gguf = _make_fake_unpacked_release(tmp_path)
+    artifact = tmp_path / "serve"
+    export_hexagon_ggml_artifact(
+        source, artifact, hardware="qualcomm-x2-elite-extreme", quantization="q8_0", gguf_path=gguf,
+    )
+    args = [
+        "artifact", "publish", str(artifact), "--repo", "FlagRelease/Fixture",
+        "--hardware", "qualcomm-x2-elite-extreme", "--dry-run", "--json",
+    ]
+    assert cli_main([*args, "--quantization", "q4_k_m"]) != 0
+    assert "does not match" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert cli_main([*args, "--quantization", "Q8-0"]) == 0
+    assert json.loads(capsys.readouterr().out)["branch"] == "qualcomm-x2-elite-extreme-q8-0"
+
+
 def test_hexagon_ggml_rejects_whole_bundle_provider_incompatibilities(tmp_path):
     """Reject kv_layout != llama, target mismatch vs bundle/parts, and block_count mismatch across subparts."""
     from flagmega.cli import main as cli_main

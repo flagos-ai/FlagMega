@@ -165,6 +165,7 @@ flagmega artifact publish /path/to/hexagon-serve-artifact \
   --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
   --hardware qualcomm-x2-elite-extreme \
   --quantization q4_k_m \
+  --branch qualcomm-x2-elite-extreme-q4_k_m \
   --min-vram-gb 48
 ```
 
