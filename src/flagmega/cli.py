@@ -264,8 +264,10 @@ def _parser() -> argparse.ArgumentParser:
     artifact_export_hex.add_argument(
         "--quantization", default="q4_k_m", help="Quantization label (default: q4_k_m)",
     )
-    artifact_export_hex.add_argument("--gguf", help="Optional GGUF model file to bundle under model/")
-    artifact_export_hex.add_argument("--gguf-sha256", help="Optional precomputed SHA-256 of --gguf to skip re-hashing")
+    artifact_export_hex.add_argument("--gguf", help="Optional GGUF model file to bundle under assets/model/")
+    artifact_export_hex.add_argument(
+        "--gguf-sha256", help="Optional expected SHA-256 of --gguf verified against the bundled file",
+    )
     artifact_export_hex.add_argument("--model-family", default="", help="Model family label")
     artifact_export_hex.add_argument("--parameter-size", default="", help="Parameter size label")
     artifact_export_hex.add_argument(

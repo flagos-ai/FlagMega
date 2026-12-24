@@ -39,7 +39,10 @@ def _make_fake_unpacked_release(root: Path) -> tuple[Path, Path]:
 
     (runtime_dir / "bin" / "llama-server.exe").write_bytes(b"FAKE-LLAMA-SERVER")
     (runtime_dir / "bin" / "ggml-flagos.dll").write_bytes(b"FAKE-GGML-FLAGOS")
+    (runtime_dir / "bin" / "flagmega_rt.dll").write_bytes(b"FAKE-FLAGMEGA-RT")
+    (runtime_dir / "bin" / "flagmega_hexagon_host.dll").write_bytes(b"FAKE-HEXAGON-HOST")
     (runtime_dir / "npu" / "libqwen4_35b_ggml.so").write_bytes(b"\x7fELFFAKEHEXAGON")
+    (runtime_dir / "npu" / "libhexagon_buffer_runner_skel.so").write_bytes(b"\x7fELFFAKESKEL")
     (runtime_dir / "npu" / "flagmega.cat").write_bytes(b"FAKE-CAT")
     (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt").write_text(
         "flagmega-ggml-manifest 2\ncapacity 33792\n", encoding="utf-8",
@@ -424,6 +427,8 @@ def test_hexagon_ggml_derives_and_validates_context_from_compiled_parts(tmp_path
     part1 = src_runtime / "parts" / "decode-s1" / "assets" / "ggml"
     part1.mkdir(parents=True)
     (part1 / "manifest.txt").write_text("flagmega-ggml-manifest 2\ncapacity 2048\n", encoding="utf-8")
+    (part1 / "init.bin").write_bytes(b"\x00" * 16)
+    (part1 / "derived.bin").write_bytes(b"\x01" * 16)
     rel_path.write_text(json.dumps({**rel_no_ctx, "subparts": 2}), encoding="utf-8")
     with pytest.raises(ArtifactError, match="Subpart context capacity mismatch"):
         export_hexagon_ggml_artifact(
@@ -433,3 +438,246 @@ def test_hexagon_ggml_derives_and_validates_context_from_compiled_parts(tmp_path
             quantization="q4_k_m",
             gguf_path=gguf,
         )
+
+
+@pytest.mark.parametrize(
+    "missing_rel",
+    [
+        "bin/ggml-flagos.dll",
+        "bin/flagmega_rt.dll",
+        "bin/flagmega_hexagon_host.dll",
+        "npu/libhexagon_buffer_runner_skel.so",
+        "npu/flagmega.cat",
+        "parts/decode-s0/assets/ggml/derived.bin",
+        "parts/decode-s0/assets/ggml/init.bin",
+    ],
+)
+def test_hexagon_ggml_rejects_incomplete_bundle(tmp_path, missing_rel):
+    from flagmega.cli import main as cli_main
+    from flagmega.serving.hexagon_ggml import _canonical_files_digest
+
+    # 1. Removing any required file from the source bundle fails export (both verify=True and verify=False).
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "export-case")
+    (src_runtime / missing_rel).unlink()
+    for verify_flag in (True, False):
+        with pytest.raises(ArtifactError, match="missing required"):
+            export_hexagon_ggml_artifact(
+                src_runtime,
+                tmp_path / f"out-{verify_flag}",
+                hardware="qualcomm-x2-elite-extreme",
+                quantization="q4_k_m",
+                gguf_path=gguf,
+                verify=verify_flag,
+            )
+
+    # 2. Removing the file and rewriting files/semantic hash on an exported bundle still fails verify & CLI verify.
+    full_src, full_gguf = _make_fake_unpacked_release(tmp_path / "verify-case")
+    exported = tmp_path / "exported"
+    export_hexagon_ggml_artifact(
+        full_src,
+        exported,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=full_gguf,
+        verify=True,
+    )
+    asset_rel = f"assets/{missing_rel}"
+    (exported / asset_rel).unlink()
+    manifest_path = exported / "artifact.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["files"].pop(asset_rel, None)
+    manifest["artifact_semantic_hash"] = _canonical_files_digest(manifest["files"])
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(ArtifactError, match="missing required"):
+        verify_hexagon_ggml_artifact(exported, verify_payloads=True)
+    assert cli_main(["artifact", "verify", str(exported), "--json"]) != 0
+
+
+def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "lib-check")
+    lib_bytes = (src_runtime / "npu" / "libqwen4_35b_ggml.so").read_bytes()
+    manifest_file = src_runtime / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt"
+
+    # 1. Wrong library basename fails export.
+    manifest_file.write_text(
+        f"flagmega-ggml-manifest 2\ncapacity 33792\nlibrary 00000000 {len(lib_bytes)} other.so\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ArtifactError, match="expects library 'other.so'"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-name",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+        )
+
+    # 2. Wrong library CRC-32 fails verified export.
+    manifest_file.write_text(
+        f"flagmega-ggml-manifest 2\ncapacity 33792\nlibrary deadbeef {len(lib_bytes)} libqwen4_35b_ggml.so\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ArtifactError, match="expects library CRC-32 deadbeef"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-crc",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+            verify=True,
+        )
+
+    # 3. Truncated derived.bin or init.bin referenced by manifest.txt fails export.
+    manifest_file.write_text(
+        "flagmega-ggml-manifest 2\ncapacity 33792\nderived 0 32 0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ArtifactError, match="exceeds derived.bin size"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-derived",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+        )
+
+    manifest_file.write_text(
+        "flagmega-ggml-manifest 2\ncapacity 33792\narg state0 state 32 0 -\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ArtifactError, match="exceeds init.bin size"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-init",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_path=gguf,
+        )
+
+    # 4. --gguf-sha256 without --gguf is rejected.
+    manifest_file.write_text("flagmega-ggml-manifest 2\ncapacity 33792\n", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="--gguf-sha256 requires --gguf"):
+        export_hexagon_ggml_artifact(
+            src_runtime,
+            tmp_path / "bad-sha-no-gguf",
+            hardware="qualcomm-x2-elite-extreme",
+            quantization="q4_k_m",
+            gguf_sha256="0" * 64,
+        )
+
+
+def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
+    """Launch an exported v81 bundle through `flagmega serve` (`run_serve_command`) and serve one request."""
+    from flagmega import cli
+    from flagmega.serving import server as serve_mod
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path)
+    exported = tmp_path / "serve-qwen4-x2ee"
+    export_hexagon_ggml_artifact(
+        src_runtime,
+        exported,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=gguf,
+        verify=True,
+    )
+    manifest = verify_hexagon_ggml_artifact(exported, verify_payloads=True)
+
+    class _FakeLlamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            events = [
+                {"choices": [{"index": 0, "delta": {"content": "Paris"}, "finish_reason": None}]},
+                {
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+                    "timings": {"prompt_n": 5, "prompt_ms": 10.0, "predicted_n": 1, "predicted_ms": 20.0},
+                },
+            ]
+            raw = ("".join(f"data: {json.dumps(ev)}\n\n" for ev in events) + "data: [DONE]\n\n").encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    fake_llama = ThreadingHTTPServer(("127.0.0.1", 0), _FakeLlamaHandler)
+    fake_url = f"http://127.0.0.1:{fake_llama.server_port}"
+    threading.Thread(target=fake_llama.serve_forever, daemon=True).start()
+
+    ready = threading.Event()
+    server_box: list[OllamaServer] = []
+    real_ollama_server = serve_mod.OllamaServer
+
+    class _CapturingOllamaServer(real_ollama_server):
+        def __init__(self, server_address, manager, default_model=None):
+            super().__init__(server_address, manager, default_model=default_model)
+            server_box.append(self)
+
+        def serve_forever(self, poll_interval=0.5):
+            ready.set()
+            super().serve_forever(poll_interval=0.05)
+
+    monkeypatch.setattr(serve_mod, "OllamaServer", _CapturingOllamaServer)
+
+    store = ModelStore(tmp_path / "models")
+    args = cli._parser().parse_args([
+        "serve",
+        str(exported),
+        "--name",
+        "qwen4-x2ee",
+        "--hardware",
+        "qualcomm-x2-elite-extreme",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "0",
+    ])
+    rc_box: list[int] = []
+
+    def _run():
+        rc_box.append(
+            serve_mod.run_serve_command(
+                args,
+                store=store,
+                manager_factory=lambda st, cfg: ModelManager(
+                    st,
+                    cfg,
+                    backend_loader=lambda rec, _c: HexagonGgmlServerSession(
+                        rec.artifact_dir, manifest, base_url=fake_url
+                    ),
+                ),
+            )
+        )
+
+    srv_thread = threading.Thread(target=_run, daemon=True)
+    srv_thread.start()
+    try:
+        assert ready.wait(timeout=10.0), "flagmega serve did not start listening"
+        srv_port = server_box[0].server_port
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{srv_port}/v1/chat/completions",
+            data=json.dumps({
+                "model": "qwen4-x2ee",
+                "messages": [{"role": "user", "content": "The capital of France is"}],
+                "max_tokens": 16,
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        assert body["choices"][0]["message"]["content"] == "Paris"
+    finally:
+        if server_box:
+            server_box[0].shutdown()
+        srv_thread.join(timeout=10.0)
+        fake_llama.shutdown()
+        fake_llama.server_close()
+
+    assert rc_box == [0]

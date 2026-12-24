@@ -85,9 +85,9 @@ mkdir out\models
 
 Pinned revisions used for the measurements below:
 
-- `FlagMega`: PR #34 (`hexagon-qwen4`; 2026-12-21 measurements on `1fe9ab6`)
+- `FlagMega`: PR #34 (`hexagon-qwen4`; compiled `libqwen4_35b_ggml.so` built on `1fe9ab6`, measured 2026-12-21 and re-measured 2026-12-23 within the `<= 2048` QSA budget)
 - `ggml-flagos`: `0b06e9a` (includes the `hexagon` provider)
-- `llama.cpp`: `d264076` (baseline comparison: upstream `llama.cpp` `b13548`, 2026-12-20)
+- `llama.cpp`: `d264076` (baseline comparison: upstream `llama.cpp` `18e1bd7` / `b13548`, 2026-12-20)
 
 llama.cpp changes its backend interface often; `d264076` is the revision this was checked with. The NPU device comes
 from the `hexagon` provider of ggml-flagos; `setup.ps1` stops if your clone does not have it.
@@ -166,7 +166,7 @@ by `flagmega artifact export-hexagon-ggml`, assemble `bin/`, `npu/`, `parts/`, `
 . .\env.ps1 -Root D:\fm
 $BUNDLE = "$OUT\runtime-bundle"
 New-Item -ItemType Directory -Force -Path "$BUNDLE\bin", "$BUNDLE\npu", "$BUNDLE\parts", "$BUNDLE\licenses" | Out-Null
-Copy-Item "$BIN\llama-server.exe", "$BIN\ggml-flagos.dll", "$BIN\llama.dll", "$BIN\ggml*.dll", `
+Copy-Item "$BIN\llama-server.exe", "$BIN\*.dll", `
     "$OUT\flagmega_rt.dll", "$OUT\flagmega_hexagon_host.dll" "$BUNDLE\bin\"
 Copy-Item "$stage\$($spec.library)", "$stage\libhexagon_buffer_runner_skel.so", "$stage\flagmega.cat" "$BUNDLE\npu\"
 foreach ($i in 0..($spec.parts.Count - 1)) {
@@ -201,6 +201,36 @@ $ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Whe
     --repo FlagRelease/Qwen4-35B-A3B-FlagMega `
     --hardware qualcomm-x2-elite-extreme `
     --quantization q4_k_m --dry-run --json
+```
+
+Smoke-test the exported bundle end to end by launching it with `flagmega serve` and sending one request:
+
+```powershell
+$srv = Start-Process -PassThru -FilePath $PY `
+    -ArgumentList "-m", "flagmega", "serve", "$OUT\serve-qwen4-x2ee", "--name", "qwen4-x2ee", `
+                  "--hardware", "qualcomm-x2-elite-extreme", "--host", "127.0.0.1", "--port", "11434"
+try {
+    while ($true) {
+        if ($srv.HasExited) { throw "flagmega serve exited early with code $($srv.ExitCode)" }
+        try {
+            $tags = Invoke-RestMethod "http://127.0.0.1:11434/api/tags"
+            if ($tags.models | Where-Object { $_.name -like "qwen4-x2ee*" }) { break }
+        } catch {}
+        Start-Sleep -Seconds 2
+    }
+    $body = @{
+        model       = "qwen4-x2ee"
+        messages    = @(@{ role = "user"; content = "The capital of France is" })
+        max_tokens  = 16
+        temperature = 0
+    } | ConvertTo-Json -Depth 4
+    $resp = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:11434/v1/chat/completions" `
+        -ContentType "application/json" -Body $body
+    $resp.choices[0].message
+} finally {
+    # Terminate the process tree so both `flagmega serve` and its child `llama-server.exe` release the NPU.
+    cmd /c "taskkill /PID $($srv.Id) /T /F >nul 2>&1"
+}
 ```
 
 [`run.ps1`](run.ps1) passes `-Extra` on to llama.cpp:
@@ -240,7 +270,8 @@ llama-bench.exe -m Qwen4-35B-A3B-Q4_K_M.gguf -dev HTP0 -ngl 99 -t 12 -b 1024 -ub
 ### Qwen4-35B-A3B per-run results (measured 2026-12-23, `<= 2048` QSA budget)
 
 Exact `-o json` per-run `samples_ts` values (`run 1`, `run 2`) and mean (tokens/s) using the two commands above
-(`FlagOS:Hexagon:0` with `llama.cpp d264076` / `ggml-flagos 0b06e9a` vs `llama.cpp 18e1bd7` `HTP0`):
+(`FlagOS:Hexagon:0` using the compiled `FlagMega 1fe9ab6` library with `llama.cpp d264076` / `ggml-flagos 0b06e9a`
+vs upstream `llama.cpp 18e1bd7` `HTP0`):
 
 | Test | FlagMega (`FlagOS:Hexagon:0`, `-lzm on`) | llama.cpp (`HTP0`, default `-lzm`) | Speedup |
 | --- | ---: | ---: | ---: |

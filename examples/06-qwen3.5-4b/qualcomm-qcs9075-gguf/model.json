@@ -34,7 +34,7 @@
   "commands": {
     "setup": "$FLAGMEGA/src/flagmega/runtime/device/hexagon_host/transport/build.sh ~/fm-transport",
     "compile": "python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out ~/q35-4b-w4a16",
-    "run": "python benchmark.py q35-4b-w8a16 --out w8a16.json"
+    "run": "python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json"
   },
   "figures": [],
   "published_artifact": null,

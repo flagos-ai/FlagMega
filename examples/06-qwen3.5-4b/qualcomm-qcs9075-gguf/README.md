@@ -231,7 +231,9 @@ clang++ --target=aarch64-linux-gnu -O3 -std=c++17 llama/llama_performance.cpp -I
 export LD_LIBRARY_PATH=pkg-linux/lib ADSP_LIBRARY_PATH="pkg-linux/lib;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp"
 export GGML_HEXAGON_DEVICES=3 GGML_HEXAGON_VMEM=2200M GGML_HEXAGON_MBUF=256M,512M LP_KV=f16
 pkg-linux/bin/llama-performance Qwen3.5-4B-Q8_0.gguf 64 3 1 > lp-w8a16.json
+pkg-linux/bin/llama-performance Qwen3.5-4B-Q4_K_M.gguf 64 3 1 > lp-w4a16.json
 python $DIR/llama_summary.py lp-w8a16.json
+python $DIR/llama_summary.py lp-w4a16.json
 ```
 
 The `GGML_HEXAGON_*` settings keep llama.cpp's buffers inside the board's per-mapping limit; `LP_KV=f16`

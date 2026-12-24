@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,23 +131,143 @@ def _resolve_parts_context(parts_dir: Path, subparts: int) -> int:
     return expected
 
 
-def _verify_runtime_entries(root: Path, runtime: Mapping[str, Any], files: Mapping[str, Any]) -> None:
-    for rel_required in (str(runtime["server_binary"]), str(runtime["library"])):
-        if rel_required not in files:
-            raise ArtifactError(
-                f"Hexagon serve artifact manifest 'files' is missing required runtime file {rel_required!r}."
-            )
-        if not (root / rel_required).is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing runtime file {rel_required!r}.")
+_REQUIRED_BIN_FILES = ("ggml-flagos.dll", "flagmega_rt.dll", "flagmega_hexagon_host.dll")
+_REQUIRED_NPU_FILES = ("libhexagon_buffer_runner_skel.so",)
+_REQUIRED_PART_GGML_FILES = ("manifest.txt", "derived.bin", "init.bin")
+
+
+def _join_rel(parent: str, name: str) -> str:
+    return name if not parent or parent == "." else f"{parent}/{name}"
+
+
+def _require_runtime_file(root: Path, files: Mapping[str, Any], rel_path: str, label: str) -> None:
+    if rel_path not in files:
+        raise ArtifactError(
+            f"Hexagon serve artifact manifest 'files' is missing required {label} {rel_path!r}."
+        )
+    if not (root / rel_path).is_file():
+        raise ArtifactError(f"Hexagon serve artifact is missing required {label} {rel_path!r}.")
+
+
+def _verify_part_manifest_assets(
+    manifest_path: Path,
+    library_path: Path,
+    derived_path: Path,
+    init_path: Path,
+    *,
+    verify_payloads: bool,
+) -> None:
+    try:
+        lines = manifest_path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise ArtifactError(f"Failed to read subpart manifest {manifest_path}: {error}") from error
+    derived_size = derived_path.stat().st_size
+    init_size = init_path.stat().st_size
+    for line in lines:
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) == 4 and parts[0] == "library":
+            expected_name = parts[3]
+            if expected_name != library_path.name:
+                raise ArtifactError(
+                    f"Subpart manifest {manifest_path} expects library {expected_name!r}, "
+                    f"but runtime.library is {library_path.name!r}."
+                )
+            try:
+                expected_crc = int(parts[1], 16)
+                expected_bytes = int(parts[2])
+            except ValueError as error:
+                raise ArtifactError(f"Invalid library record {line!r} in {manifest_path}.") from error
+            if expected_bytes > 0:
+                actual_bytes = library_path.stat().st_size
+                if actual_bytes != expected_bytes:
+                    raise ArtifactError(
+                        f"Subpart manifest {manifest_path} expects library size {expected_bytes} bytes, "
+                        f"got {actual_bytes} bytes for {library_path.name!r}."
+                    )
+                if verify_payloads:
+                    crc = 0
+                    with library_path.open("rb") as handle:
+                        while block := handle.read(1 << 20):
+                            crc = zlib.crc32(block, crc)
+                    actual_crc = crc & 0xFFFFFFFF
+                    if actual_crc != expected_crc:
+                        raise ArtifactError(
+                            f"Subpart manifest {manifest_path} expects library CRC-32 {expected_crc:08x}, "
+                            f"got {actual_crc:08x} for {library_path.name!r}."
+                        )
+        elif len(parts) == 4 and parts[0] == "derived":
+            try:
+                nbytes = int(parts[2])
+                derived_off = int(parts[3])
+            except ValueError as error:
+                raise ArtifactError(f"Invalid derived record {line!r} in {manifest_path}.") from error
+            if nbytes < 0 or derived_off < 0 or derived_off + nbytes > derived_size:
+                raise ArtifactError(
+                    f"Subpart manifest {manifest_path} derived range [{derived_off}, +{nbytes}) "
+                    f"exceeds derived.bin size ({derived_size} bytes)."
+                )
+        elif len(parts) == 6 and parts[0] == "arg":
+            try:
+                nbytes = int(parts[3])
+                init_off = int(parts[4])
+            except ValueError as error:
+                raise ArtifactError(f"Invalid arg record {line!r} in {manifest_path}.") from error
+            if init_off >= 0 and (nbytes < 0 or init_off + nbytes > init_size):
+                raise ArtifactError(
+                    f"Subpart manifest {manifest_path} arg init range [{init_off}, +{nbytes}) "
+                    f"exceeds init.bin size ({init_size} bytes)."
+                )
+
+
+def _verify_runtime_entries(
+    root: Path,
+    runtime: Mapping[str, Any],
+    files: Mapping[str, Any],
+    *,
+    verify_payloads: bool = False,
+) -> None:
+    server_rel = str(runtime["server_binary"])
+    library_rel = str(runtime["library"])
+    _require_runtime_file(root, files, server_rel, "runtime file")
+    _require_runtime_file(root, files, library_rel, "runtime file")
+
+    bin_dir_rel = Path(server_rel).parent.as_posix()
+    for name in _REQUIRED_BIN_FILES:
+        _require_runtime_file(root, files, _join_rel(bin_dir_rel, name), "launcher/provider library")
+
+    npu_dir_rel = Path(library_rel).parent.as_posix()
+    for name in _REQUIRED_NPU_FILES:
+        _require_runtime_file(root, files, _join_rel(npu_dir_rel, name), "Hexagon DSP skeleton")
+
+    catalog_rel = str(runtime.get("catalog") or "").strip()
+    if not catalog_rel:
+        raise ArtifactError("Hexagon serve artifact runtime section is missing 'catalog'.")
+    _require_runtime_file(root, files, catalog_rel, "Windows catalog file")
+
+    for optional_key, label in (("certificate", "certificate file"), ("enable_script", "enable script")):
+        rel_value = runtime.get(optional_key)
+        if rel_value:
+            _require_runtime_file(root, files, str(rel_value), label)
+
     subparts = _parse_positive_int(runtime["subparts"], "runtime.subparts")
     parts_rel = str(runtime["parts_dir"]).strip("/")
     parts_dir = root / parts_rel
+    library_path = root / library_rel
     for idx in range(subparts):
-        rel_manifest = f"{parts_rel}/decode-s{idx}/assets/ggml/manifest.txt"
-        if rel_manifest not in files:
-            raise ArtifactError(
-                f"Hexagon serve artifact manifest 'files' is missing subpart manifest {rel_manifest!r}."
-            )
+        part_ggml_rel = f"{parts_rel}/decode-s{idx}/assets/ggml"
+        for filename in _REQUIRED_PART_GGML_FILES:
+            _require_runtime_file(root, files, f"{part_ggml_rel}/{filename}", "subpart asset")
+        part_ggml_dir = parts_dir / f"decode-s{idx}" / "assets" / "ggml"
+        _verify_part_manifest_assets(
+            part_ggml_dir / "manifest.txt",
+            library_path,
+            part_ggml_dir / "derived.bin",
+            part_ggml_dir / "init.bin",
+            verify_payloads=verify_payloads,
+        )
+
     parts_context = _resolve_parts_context(parts_dir, subparts)
     runtime_context = _parse_positive_int(runtime["context"], "runtime.context")
     if runtime_context != parts_context:
@@ -201,7 +322,7 @@ def verify_hexagon_ggml_artifact(
         raise ArtifactError(
             f"Hexagon serve artifact semantic hash mismatch: expected {expected_hash}, got {recorded_hash!r}."
         )
-    _verify_runtime_entries(root, runtime, files)
+    _verify_runtime_entries(root, runtime, files, verify_payloads=verify_payloads and not trust_verified)
     return manifest
 
 
@@ -371,6 +492,8 @@ def export_hexagon_ggml_artifact(
             raise ArtifactError(f"GGUF model file not found: {resolved_gguf}")
         if resolved_gguf.is_relative_to(dst):
             raise ArtifactError(f"Output directory {dst} must not contain source GGUF file {resolved_gguf}.")
+    elif gguf_sha256:
+        raise ArtifactError("--gguf-sha256 requires --gguf.")
 
     dst.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{dst.name}.staging-", dir=dst.parent))
@@ -380,6 +503,8 @@ def export_hexagon_ggml_artifact(
         if resolved_gguf is not None and gguf_meta.get("path") in files:
             gguf_meta["sha256"] = files[gguf_meta["path"]]["sha256"]
 
+        cert_rel = "assets/flagmega-test.cer" if (staging / "assets" / "flagmega-test.cer").is_file() else None
+        enable_rel = "assets/enable-npu.ps1" if (staging / "assets" / "enable-npu.ps1").is_file() else None
         library_name = str(rel_meta["library"])
         manifest: dict[str, Any] = {
             "schema": HEXAGON_GGML_SERVE_SCHEMA,
@@ -399,8 +524,8 @@ def export_hexagon_ggml_artifact(
                 "server_binary": "assets/bin/llama-server.exe",
                 "library": f"assets/npu/{library_name}",
                 "catalog": "assets/npu/flagmega.cat",
-                "certificate": "assets/flagmega-test.cer",
-                "enable_script": "assets/enable-npu.ps1",
+                "certificate": cert_rel,
+                "enable_script": enable_rel,
                 "parts_dir": "assets/parts",
                 "subparts": int(rel_meta["subparts"]),
                 "context": int(rel_meta["context"]),
@@ -416,6 +541,8 @@ def export_hexagon_ggml_artifact(
         write_json_atomic(staging / "artifact.json", manifest)
         if verify:
             verify_hexagon_ggml_artifact(staging, verify_payloads=True, trust_verified=False)
+        else:
+            _verify_runtime_entries(staging, manifest["runtime"], files)
         _replace_directory_atomic(staging, dst)
     except BaseException:
         if staging.exists():
@@ -627,8 +754,8 @@ class HexagonGgmlServerSession:
             raise ArtifactError("Hexagon ggml-flagos serving requires Windows 11 ARM64 with the Qualcomm NPU driver.")
         _check_no_competing_llama_process()
         driver_dir = _find_hexagon_driver_dir()
-        catalog = self.artifact_dir / str(self.runtime.get("catalog") or "npu/flagmega.cat")
-        enable_script = self.artifact_dir / str(self.runtime.get("enable_script") or "enable-npu.ps1")
+        catalog = self.artifact_dir / str(self.runtime.get("catalog") or "assets/npu/flagmega.cat")
+        enable_script = self.artifact_dir / str(self.runtime.get("enable_script") or "assets/enable-npu.ps1")
         _check_windows_catalog_signature(catalog, enable_script)
         gguf_path = _resolve_gguf_path(self.artifact_dir, self.runtime, gguf_override)
 
