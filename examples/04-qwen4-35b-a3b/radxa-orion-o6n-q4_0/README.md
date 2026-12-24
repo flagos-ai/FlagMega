@@ -69,19 +69,17 @@ The boundary is synchronous llama-bench in-process throughput, not a standalone
 FlagMega artifact run.
 
 **pp512 protocol note.** The harness keeps the rdata pool resident across rounds, so
-its pp512 (~68.9 tok/s) runs higher than the stricter chunked A/B protocol in the
-[final report](../../../docs/arm-cpu/QWEN4_35B_A3B_FINAL_REPORT.md) §3, which clears the
-counterpart version's rdata pages between blocks (pp512 65.95 / 66.16 / 65.51, +22.7%
-vs the same 53.72 baseline; tg128 14.28 / 14.30 / 14.31). tg128 agrees across both
-protocols. Read the pp512 speedup with its protocol boundary; the report's A/B figure
-is the conservative same-session comparison.
+its pp512 (~68.9 tok/s) runs higher than a stricter chunked A/B protocol that clears
+the counterpart version's rdata pages between blocks (pp512 65.95 / 66.16 / 65.51,
++22.7% vs the same 53.72 baseline; tg128 14.28 / 14.30 / 14.31). tg128 agrees across
+both protocols. Read the pp512 speedup with its protocol boundary; the chunked A/B
+figure is the conservative same-session comparison.
 
 ## Correctness
 
 The k15 fusion is bit-for-bit identical to the unfused chain: a separate-process
 numerical gate (P3) compares logits and GDN recurrent state at steps 8/16/32 with
-`torch.equal`. See the [final report](../../../docs/arm-cpu/QWEN4_35B_A3B_FINAL_REPORT.md)
-§3 for the full protocol and the k13 vs k15 A/B comparison.
+`torch.equal`, alongside a k13 vs k15 A/B comparison.
 
 ## Limitations
 

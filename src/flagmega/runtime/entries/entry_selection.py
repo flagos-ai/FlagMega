@@ -97,19 +97,21 @@ def entry_interface(ir_module):
         tensors = tuple(ir_module.node_map[value] for value in function.parameters
                         if not isinstance(ir_module.node_map[value].type, RefType))
         # State field names alone do not establish the convenience ABI. These
-        # wrappers accept int32 token vectors, not arbitrary tensors; a
-        # multi-token chunk is only the paged-attention prefill adapter's
-        # logits entry. Other entries expose the kernel through the raw ABI.
-        token_type = logical_type(tensors[0].type) if len(tensors) == 1 else None
-        if (
+        # wrappers accept int32 token vectors, not arbitrary tensors. The
+        # paged-attention entries carry several (input_ids, positions,
+        # logits_indices); a multi-token chunk is the prefill adapter's logits
+        # entry. Other entries expose the kernel through the raw ABI.
+        token_types = tuple(logical_type(node.type) for node in tensors)
+        if not token_types or any(
             not isinstance(token_type, TensorType)
             or token_type.dtype != DType.INT32
-            or not all(axis.is_fixed for axis in token_type.shape)
             or len(token_type.shape) != 1
+            or not all(axis.is_fixed for axis in token_type.shape)
             or token_type.shape[0].fixed_value < 1
+            for token_type in token_types
         ):
             return None
-        tokens = token_type.shape[0].fixed_value
+        tokens = token_types[0].shape[0].fixed_value
         scalar_token = tokens == 1
         if len(reference_types) == 1 and is_ragged_paged_type(reference_types[0]):
             names = tuple(node.attrs.get("name") for node in tensors)

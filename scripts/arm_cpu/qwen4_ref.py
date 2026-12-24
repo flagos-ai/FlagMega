@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qwen4-35B-A3B (llama.cpp qwen4exp) reference forward in numpy, one token at a time, from the GGUF weights.
 
-The oracle for the FlagMega Qwen4 importer and kernels: every step follows docs/arm-cpu/QWEN4_35B_A3B_SPEC.md
+The oracle for the FlagMega Qwen4 importer and kernels: every step follows the Qwen4-35B-A3B specification
 (llama.cpp src/models/qwen4exp.cpp), in float32 with dequantized weights. Dense attention only (exact for the
 first 2051 tokens of a sequence, where QSA selects every block); no MTP.
 

@@ -1,6 +1,6 @@
 #!/bin/bash
-# In-process Qwen4-35B-A3B Q4_0 llama-bench, the target measurement口径 of
-# docs/arm-cpu/QWEN4_35B_A3B_FINAL_REPORT.md §2/§3 (k15 = int8 activations +
+# In-process Qwen4-35B-A3B Q4_0 llama-bench, the target measurement口径
+# (k15 = int8 activations +
 # --fused-hc-norm + --ple-table-input). Build the artifact first with build_ggml.py
 # (--model qwen4 --fused-hc-norm --ple-table-input --workers 8), then run this.
 #

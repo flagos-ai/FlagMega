@@ -29,7 +29,7 @@ def qwen4_gguf_config(checkpoint):
 
     The shared GGUFCheckpoint dispatch synthesizes the upstream ``qwen4_moe``
     descriptor for this architecture; the native decode importer instead needs
-    the ``qwen4`` text_config schema (docs/arm-cpu/QWEN4_35B_A3B_SPEC.md) plus the
+    the ``qwen4`` text_config schema plus the
     gguf quantization_config descriptor, so rebuild it from the raw metadata.
     """
     arch = str(checkpoint._metadata("general.architecture", ""))

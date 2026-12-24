@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 
@@ -229,6 +230,7 @@ def test_cpu_launch_primitives_and_recovery(tmp_path):
     subprocess.run([str(binary)], check=True, timeout=20)
 
 
+@pytest.mark.skipif(platform.machine() not in ('aarch64', 'arm64'), reason='ARM native reduce kernel build')
 @pytest.mark.parametrize("sve_dot", [False, True], ids=["serial", "sve"])
 def test_cpu_lane_reductions_and_dot_runs(tmp_path, sve_dot):
     toolchain = resolve_toolchain("cpu-aarch64")

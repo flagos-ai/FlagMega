@@ -1,5 +1,5 @@
 #!/bin/bash
-# Qwen4-35B-A3B decode checks on the Orion O6N (see QWEN4_35B_A3B_OPTIMIZATION_LOG.md §0.1).
+# Qwen4-35B-A3B decode checks on the Orion O6N.
 # Stages (default: all):
 #   sys     read-only board snapshot (qwen4_sys_check.sh)
 #   stats   standalone probe with FTT_BARRIER_STATS=1: grid/cta/group wait counts and time

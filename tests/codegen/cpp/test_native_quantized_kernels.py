@@ -19,6 +19,10 @@ from flagmega.codegen.cpp.templates import CppTemplateRegistry
 FTT_INCLUDE = Path(cpp_codegen.__file__).parent / 'ftt/include'
 LUT = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.float32)
 pytestmark = pytest.mark.skipif(shutil.which('c++') is None, reason='A host C++ compiler is required')
+# These native kernels build with the device arch headers (FTT_ARCH_ILUVATAR by
+# default) or NEON intrinsics, which only compile on an ARM host; they run on the
+# aarch64 board and skip elsewhere rather than fail an x86 CI compile.
+_arm_host_only = pytest.mark.skipif(platform.machine() not in ('aarch64', 'arm64'), reason='ARM native kernel host build')
 
 
 def bf16(value):
@@ -167,6 +171,7 @@ def omp_flags():
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K', 'Q4_0', 'Q4_1', 'Q6_K'])
+@_arm_host_only
 def test_cpu_worker_projection_team_covers_every_row_once(tmp_path, encoding):
     packed, decoded = packed_rows(encoding, rows=41)
     source = bf16(np.random.default_rng(72).normal(0, 0.04, 512))
@@ -183,6 +188,7 @@ def test_cpu_worker_projection_team_covers_every_row_once(tmp_path, encoding):
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K', 'Q4_0', 'Q4_1', 'Q6_K'])
+@_arm_host_only
 def test_cpu_worker_glu_team_matches_scalar_reference(tmp_path, encoding):
     packed, decoded = packed_rows(encoding, rows=25)
     up = packed[::-1].copy(); up_decoded = decoded[::-1].copy()
@@ -237,6 +243,7 @@ def test_int8_activation_build_matches_q8_block_scheme(tmp_path, encoding, k):
 
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
+@_arm_host_only
 def test_cpu_worker_embedding_team_decodes_native_and_dense_rows(tmp_path):
     packed, decoded = packed_rows('Q6_K', rows=6)
     types = {'indices': 'int', 'weight': 'unsigned char', 'result': 'ftt::bfloat16_t'}
@@ -263,6 +270,7 @@ def test_cpu_worker_embedding_team_decodes_native_and_dense_rows(tmp_path):
     np.testing.assert_array_equal(actual, bf16(expected))
 
 
+@_arm_host_only
 def test_cpu_worker_embedding_prefetches_future_rows(tmp_path):
     """The native embedding gather must software-prefetch a future row so the
     random PLE table lookup pipelines TLB/fault latency (qwen4 ple_embedding)."""
@@ -298,6 +306,7 @@ def run(lib, *arrays):
 
 
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K', 'Q4_0', 'Q4_1', 'Q6_K'])
+@_arm_host_only
 def test_native_embedding_decodes_all_groups_and_batched_ids(tmp_path, encoding):
     packed, decoded = packed_rows(encoding)
     types = {'indices': 'int', 'weight': 'unsigned char', 'result': 'ftt::bfloat16_t'}
@@ -318,6 +327,7 @@ def test_native_embedding_decodes_all_groups_and_batched_ids(tmp_path, encoding)
 
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K', 'Q4_0', 'Q4_1', 'Q6_K'])
 @pytest.mark.parametrize('glu', [False, True])
+@_arm_host_only
 def test_native_projections_use_global_rows_and_output_dtype(tmp_path, encoding, glu):
     packed, decoded = packed_rows(encoding, rows=6)
     up = packed[::-1].copy(); up_decoded = decoded[::-1].copy()
@@ -343,6 +353,7 @@ def test_native_projections_use_global_rows_and_output_dtype(tmp_path, encoding,
         np.testing.assert_allclose(actual, expected, rtol=2e-5, atol=2e-6)
 
 
+@_arm_host_only
 def test_quantized_half_decode_preserves_subnormals_and_special_values(tmp_path):
     body = '#include <ftt/quantized_ops.h>'
     types = {}
@@ -357,6 +368,7 @@ def test_quantized_half_decode_preserves_subnormals_and_special_values(tmp_path)
     np.testing.assert_array_equal(actual, expected)
 
 
+@_arm_host_only
 def test_ordinary_embedding_preserves_batched_row_and_local_table_addresses(tmp_path):
     types = {'indices':'int', 'weight':'ftt::bfloat16_t', 'result':'ftt::bfloat16_t'}
     call = dict(family='embedding', variant='decode', indices='indices', weight='weight', result='result',
@@ -375,6 +387,7 @@ def test_ordinary_embedding_preserves_batched_row_and_local_table_addresses(tmp_
 
 
 @pytest.mark.parametrize('encoding',['IQ4_XS','Q4_K','Q4_0','Q4_1','Q6_K'])
+@_arm_host_only
 def test_native_linear_rounds_at_bf16_destination_only(tmp_path,encoding):
     packed, decoded = packed_rows(encoding,rows=6)
     source = bf16(np.random.default_rng(915).normal(0,0.04,512))
@@ -390,6 +403,7 @@ def test_native_linear_rounds_at_bf16_destination_only(tmp_path,encoding):
 
 
 @pytest.mark.parametrize('encoding', ['IQ4_XS', 'Q4_K', 'Q4_0', 'Q4_1', 'Q6_K'])
+@_arm_host_only
 def test_native_decoders_match_gguf_reference_layout(tmp_path, encoding):
     """gguf-py mirrors llama.cpp: an independent oracle for the on-disk nibble layout."""
     gguf = pytest.importorskip("gguf")
@@ -441,6 +455,7 @@ def silu(values):
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('encoding', ['Q4_0', 'Q4_1'])
+@_arm_host_only
 def test_cpu_worker_moe_gemv_team_matches_scalar_reference(tmp_path, encoding):
     """The fused MoE decode kernel: static router/gate-up partitions and the
     slot-parallel down projection must reproduce the scalar reference."""
@@ -598,6 +613,7 @@ def run_moe_shared_kernel(tmp_path, encoding, shared_encoding, shared_down_encod
 @pytest.mark.parametrize('top_k', [3, 4, 8])
 @pytest.mark.parametrize('encoding,shared_encoding,shared_down_encoding',
                          [('Q4_0', 'Q6_K', 'Q6_K'), ('Q4_1', 'Q4_0', 'Q4_1')])
+@_arm_host_only
 def test_cpu_worker_moe_gemv_team_fuses_shared_expert(tmp_path, encoding, shared_encoding, shared_down_encoding,
                                                       top_k, packed, schedule):
     """The shared expert riding phases A/C/D must reproduce the unfused graph:
@@ -614,6 +630,7 @@ def test_cpu_worker_moe_gemv_team_fuses_shared_expert(tmp_path, encoding, shared
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('encoding,shared_encoding,shared_down_encoding',
                          [('Q4_0', 'Q6_K', 'Q6_K'), ('Q4_1', 'Q4_0', 'Q4_1')])
+@_arm_host_only
 def test_cpu_worker_moe_slot_local_and_packed_forms_are_bitwise_identical(
         tmp_path, encoding, shared_encoding, shared_down_encoding):
     """Slot-local C->D (8 workers, one slot each), the co-streamed form (3
@@ -752,6 +769,7 @@ def gdn_token_reference(fixture, qkv, state, projection_input, z, round_scratch=
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('scratch_type', ['ftt::bfloat16_t', 'float'])
+@_arm_host_only
 def test_cpu_worker_gdn_recurrent_team_matches_reference(tmp_path, scratch_type):
     """The fused GDN recurrent kernel (NEON lanes, hoisted qk norms, cached
     norm-phase inverse RMS) against an independent scalar oracle, over three
@@ -823,6 +841,7 @@ def test_cpu_worker_gdn_recurrent_neon_matches_scalar_build(tmp_path, scratch_ty
 
 
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
+@_arm_host_only
 def test_cpu_worker_gdn_recurrent_q4_0_gate_matches_reference(tmp_path):
     """Native Q4_0 GDN gate projections (Qwen4 ssm_beta_alpha) decode exactly like
     the scalar oracle. Regression: the recurrent gate path used to reject Q4_0
@@ -1043,6 +1062,7 @@ def test_cpu_worker_decode_projection_uses_balanced_loop(n, encoding, cursor):
 @pytest.mark.skipif(platform.system() == 'Windows', reason='OpenMP host build')
 @pytest.mark.parametrize('tail', ['0', '50', '90'])
 @pytest.mark.parametrize('encoding', ['Q4_0', 'Q6_K'])
+@_arm_host_only
 def test_cpu_worker_balanced_projection_covers_every_row_each_launch(tmp_path, monkeypatch, encoding, tail):
     """With a shared tail the team must still write every row, and the tail
     word must restart on the next launch of the same site (epoch), not stay
