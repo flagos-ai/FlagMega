@@ -20,7 +20,7 @@
   "backend": "triton",
   "performance": {
     "metric": "Warm median B=1 decode throughput",
-    "value": "75.20",
+    "value": "74.33",
     "unit": "tokens/s",
     "boundary": "Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.",
     "flagtree_ref": "0.7.1a2+iluvatar3.6",
@@ -30,7 +30,7 @@
       "value": "18.39",
       "speedup": "No matched comparison"
     },
-    "note": "Runner snapshot `1d26ca0`. The shorter non-MMA cold smoke and older measurements are listed separately in the README."
+    "note": "Runner snapshot `96e89f5`. The shorter non-MMA cold smoke and older measurements are listed separately in the README."
   },
   "commands": {
     "setup": "mkdir -p \"$OUT_DIR\"\nexport FLAGMEGA_QKV_PIPELINE=0 FLAGMEGA_QWEN4_MAX_CONTEXT=5120\nexport FLAGMEGA_AD_SOLVE_WORKERS=8 SOLVE_PROCESSOR_COUNT=8",

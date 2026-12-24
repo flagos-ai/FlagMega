@@ -467,7 +467,13 @@ def test_benchmark_logs_match_published_runs():
             if case == "b2_pair":
                 assert all(record["finite_logits"])
                 assert record["tg_tok_s"] == published["tg_tok_s"]
+                assert len(record["decode_step_ms"]) == 1023
+                assert record["stats"]["eager_steps"] == 0
+                assert record["stats"]["graph_replays"] == 1023 * (record["run"] + 1)
                 for index, standalone in enumerate(("b1_4096", "b1_reading32")):
+                    ids = record[f"tokens_{index}"]
+                    assert len(ids) == 1024
+                    assert hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest() == record[f"sha_{index}"]
                     assert record[f"sha_{index}"] == summary["runs"][standalone][0]["sha256"]
                 continue
             assert record["finite_logits"]

@@ -76,7 +76,7 @@ done
 
 The opt-in runtime accepts only the artifact manifest SHA-256 below. A compiler or input change can produce a different manifest. In that case use the default path and validate a new binding before enabling MMA. The 14 MMA libraries use input and binary digests in `build_inputs.json`. The reference and tuned builds refuse to overwrite an existing output.
 
-Restore the exact prompt token sequences from the recorded runs.
+Restore the exact prompt token sequences from the recorded runs. The checks below use an absolute `OUT_DIR` and a local `TOKENIZER` for the text smoke test.
 
 ```bash
 EXAMPLE=examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16
@@ -127,8 +127,8 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
 The commands use the same prompt IDs for the standalone and paired runs. Each B=2 step generates one token per sequence.
 
 ```bash
-python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_READING32" --tokenizer "$TOKENIZER" --max-new-tokens 1024 --ignore-eos --repeat 4 --mr100-tuned-lib "$OUT_DIR/tuned.so" --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
-python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run_b2.py --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" --tokenizer "$TOKENIZER" --max-new-tokens 1024 --repeat 4 --jsonl-out "$OUT_DIR/b2_pair.jsonl"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_READING32" --max-new-tokens 1024 --ignore-eos --repeat 4 --mr100-tuned-lib "$OUT_DIR/tuned.so" --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run_b2.py --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" --max-new-tokens 1024 --repeat 4 --jsonl-out "$OUT_DIR/b2_pair.jsonl"
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 64 --ignore-eos --repeat 2 --mr100-tuned-lib "$OUT_DIR/tuned.so" --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma --mr100-strict-fp32-moe
 python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFACT" --ids-file "$IDS_4096" --max-new-tokens 16 --ignore-eos --repeat 1
 ```
@@ -136,7 +136,7 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py --artifact "$ARTIFA
 ## Measured Performance on MR100 (`4096+1024`)
 
 - **Boundary** — Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle.
-- **Runner snapshot** — `1d26ca0` for the 4096+1024 runs. Short FP32 MoE and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
+- **Runner snapshot** — `96e89f5` for the 4096+1024 runs. Short FP32 MoE and default smoke results come from the earlier handoff snapshot `1d26ca0`. No matched comparison is available for the 16-token cold smoke.
 - **GGUF SHA-256** — `30839c0b677fedfca94c754e36ff3f9112597cb33b8218018b5a12be53cc0620` for the converted checkpoint.
 - **Artifact manifest SHA-256:** `75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b` (`Iluvatar MR-V100 32 GiB`, `0000:35:00.0`, CoreX `5.0.0`, PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6`, `FLAGMEGA_QKV_PIPELINE=0`, `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`, 0 added raw `.cu` files).
 - **Summary and figure** [`benchmark/mr100-qwen4-w4a16-bench.json`](benchmark/mr100-qwen4-w4a16-bench.json) and [`figures/mr100-qwen4-throughput.svg`](figures/mr100-qwen4-throughput.svg). Re-render the provenance-bound LF SVG from the repository root with:
@@ -149,29 +149,29 @@ python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/figures/render_figures.py
 
 ### Recorded runs
 
-The [4096-1](benchmark/b1_4096.jsonl), [reading32](benchmark/b1_reading32.jsonl), [paired](benchmark/b2_pair.jsonl), [strict](benchmark/b1_strict_fp32.jsonl) and [default](benchmark/b1_default_non_mma.jsonl) logs provide the original measurements. The manifest records each file digest. Final logits were finite. The B=1 native adapter counts fallback calls, including calls outside its 2048-token specialization. The paired runner records graph replays cumulatively.
+The [4096-1](benchmark/b1_4096.jsonl), [reading32](benchmark/b1_reading32.jsonl), [paired](benchmark/b2_pair.jsonl), [strict](benchmark/b1_strict_fp32.jsonl) and [default](benchmark/b1_default_non_mma.jsonl) logs provide the original measurements. The benchmark summary records each file digest. Final logits were finite. The B=1 native adapter counts fallback calls, including calls outside its 2048-token specialization. The paired runner records graph replays cumulatively.
 
 Times below use host wall time. Step latency reports mean, median and p95 in milliseconds. B=2 throughput counts both sequences. Hashes cover comma-separated output IDs.
 
 | Workload | Run | Phase | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Step ms (mean / p50 / p95) | End-to-end (tok/s) | SHA-256 prefix |
 | --- | ---: | --- | ---: | ---: | ---: | --- | ---: | --- |
-| `b1_4096` | 0 | cold | 1.2287 | 3,335.57 | 75.18 | 13.301 / 13.299 / 13.327 | 69.02 | `da1d8172bac4` |
-| `b1_4096` | 1 | warm | 1.0987 | 3,730.62 | 75.19 | 13.300 / 13.299 / 13.323 | 69.64 | `da1d8172bac4` |
-| `b1_4096` | 2 | warm | 1.0990 | 3,729.52 | 75.20 | 13.298 / 13.298 / 13.325 | 69.65 | `da1d8172bac4` |
-| `b1_4096` | 3 | warm | 1.0996 | 3,727.58 | 75.20 | 13.297 / 13.297 / 13.324 | 69.65 | `da1d8172bac4` |
-| `b1_reading32` | 0 | cold | 1.2342 | 3,322.58 | 74.69 | 13.389 / 13.394 / 13.432 | 68.58 | `f2f57d2f7a0d` |
-| `b1_reading32` | 1 | warm | 1.1233 | 3,648.92 | 75.11 | 13.313 / 13.312 / 13.341 | 69.46 | `f2f57d2f7a0d` |
-| `b1_reading32` | 2 | warm | 1.1209 | 3,656.73 | 75.12 | 13.312 / 13.312 / 13.342 | 69.47 | `f2f57d2f7a0d` |
-| `b1_reading32` | 3 | warm | 1.1235 | 3,648.23 | 75.10 | 13.315 / 13.312 / 13.338 | 69.45 | `f2f57d2f7a0d` |
+| `b1_4096` | 0 | cold | 1.2457 | 3,290.49 | 74.30 | 13.459 / 13.422 / 13.776 | 68.20 | `da1d8172bac4` |
+| `b1_4096` | 1 | warm | 1.1069 | 3,703.35 | 74.33 | 13.454 / 13.425 / 13.798 | 68.86 | `da1d8172bac4` |
+| `b1_4096` | 2 | warm | 1.1035 | 3,714.72 | 74.28 | 13.462 / 13.421 / 13.835 | 68.84 | `da1d8172bac4` |
+| `b1_4096` | 3 | warm | 1.1165 | 3,673.53 | 74.47 | 13.428 / 13.424 / 13.496 | 68.94 | `da1d8172bac4` |
+| `b1_reading32` | 0 | cold | 1.2416 | 3,301.39 | 73.85 | 13.541 / 13.501 / 13.856 | 67.84 | `f2f57d2f7a0d` |
+| `b1_reading32` | 1 | warm | 1.1249 | 3,643.85 | 74.24 | 13.470 / 13.416 / 13.842 | 68.70 | `f2f57d2f7a0d` |
+| `b1_reading32` | 2 | warm | 1.1251 | 3,643.34 | 73.39 | 13.625 / 13.615 / 13.899 | 67.98 | `f2f57d2f7a0d` |
+| `b1_reading32` | 3 | warm | 1.1377 | 3,604.68 | 73.90 | 13.531 / 13.442 / 13.870 | 68.36 | `f2f57d2f7a0d` |
 | `b1_strict_fp32` | 0 | cold | 1.2406 | 3,303.79 | 75.12 | 13.311 / 13.296 / 13.401 | 30.78 | `5b4e81c33899` |
 | `b1_strict_fp32` | 1 | warm | 1.1098 | 3,693.32 | 75.22 | 13.294 / 13.295 / 13.318 | 32.87 | `5b4e81c33899` |
 | `b1_default_non_mma` | 0 | cold | 70.8625 | 57.80 | 18.39 | 54.387 / 54.248 / 56.555 | 0.22 | `c95ed8c2f471` |
-| `b2_pair` | 0 | cold | 2.4277 | 3,374.42 | 119.77 | unavailable | 104.96 | `da1d8172bac4 / f2f57d2f7a0d` |
-| `b2_pair` | 1 | warm | 2.2162 | 3,696.43 | 120.47 | unavailable | 106.66 | `da1d8172bac4 / f2f57d2f7a0d` |
-| `b2_pair` | 2 | warm | 2.2176 | 3,694.04 | 120.49 | unavailable | 106.67 | `da1d8172bac4 / f2f57d2f7a0d` |
-| `b2_pair` | 3 | warm | 2.2166 | 3,695.72 | 120.45 | unavailable | 106.65 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 0 | cold | 2.4728 | 3,312.90 | 118.22 | 16.917 / 16.836 / 17.214 | 103.54 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 1 | warm | 2.2230 | 3,685.14 | 118.89 | 16.823 / 16.767 / 17.126 | 105.38 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 2 | warm | 2.2442 | 3,650.37 | 118.93 | 16.817 / 16.757 / 17.091 | 105.30 | `da1d8172bac4 / f2f57d2f7a0d` |
+| `b2_pair` | 3 | warm | 2.2239 | 3,683.69 | 119.18 | 16.781 / 16.744 / 17.046 | 105.61 | `da1d8172bac4 / f2f57d2f7a0d` |
 
-The warm decode medians are **75.20** tokens/s on 4096-1, **75.11** on reading32 and **120.47** across both sequences. Both paired outputs match the standalone token hashes in all four runs.
+The warm decode medians are **74.33** tokens/s on 4096-1, **73.90** on reading32 and **118.93** across both sequences. Both paired outputs match all 1,024 standalone token IDs in each of the four runs. The GPU was dedicated to these runs while other CPU jobs were active on the host.
 
 ### Historical references
 
