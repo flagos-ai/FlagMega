@@ -556,26 +556,40 @@ def _prefetch_weights(descriptor) -> None:
             call = calls.get(event.get("symbol"))
             if (
                 (barrier["kind"], barrier.get("scope")) != ("barrier", "grid")
+                or barrier.get("barrier_axis_group_key") is not None
                 or call is None
                 or call["family"] != "block_fp8"
             ):
                 continue
             encoding = call.get("weight_encoding")
-            if encoding not in (None, "Q4_0X8", "IQ4_XS"):
+            if encoding not in ("Q4_0X8", "IQ4_XS"):
                 continue
             block_bytes = 136 if encoding == "IQ4_XS" else 144
             row_bytes = int(call["k"]) // 256 * block_bytes
             segments, stride = 1, 0
             if "cpp_gate" in call:
-                rows = int(call["cpp_gate"]["up_rank"]) // blocks
+                up_rank = int(call["cpp_gate"]["up_rank"])
+                if up_rank % blocks != 0:
+                    continue
+                rows = up_rank // blocks
                 offset = f"block_index * {rows * row_bytes}"
             elif "cpp_collapse" in call:
                 width, segments = int(call["cpp_collapse"]["width"]), int(call["cpp_collapse"]["hc_count"])
+                if width % blocks != 0:
+                    continue
                 rows, stride = width // blocks, width * row_bytes
                 offset = f"block_index * {rows * row_bytes}"
             else:
-                rows = int(call["local_n_capacity"])
-                offset = re.sub(r"\blocal_n_offsets\b", "0", call["weight_row_offset"])
+                active_n = call.get("active_n")
+                if active_n is not None:
+                    try:
+                        rows = int(active_n)
+                    except (TypeError, ValueError):
+                        continue
+                else:
+                    rows = int(call["local_n_capacity"])
+                n_offsets_name = str((call.get("local_names") or {}).get("local_n_offsets", "local_n_offsets"))
+                offset = re.sub(rf"\b{re.escape(n_offsets_name)}\b", "0", call["weight_row_offset"])
             nbytes = min(rows * row_bytes, PREFETCH_BYTES // segments, (threads - 32) * 128 // segments) // 128 * 128
             if nbytes:
                 events[index] = {**barrier, "cpp_prefetch": {
@@ -980,13 +994,15 @@ def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
     exec_info = manifest.get("program_execution") or {}
     sym_to_eid = {str(c["symbol"]): int(c["entry_id"]) for c in contexts}
     func_seqs: list[list[int]] = []
-    if exec_info.get("functions") and all(
-        all(s.get("kind") == "program" for s in fn_item.get("steps", ()))
-        for fn_item in exec_info["functions"]
-    ):
+    if exec_info.get("functions"):
+        if not all(
+            all(s.get("kind") == "program" for s in fn_item.get("steps", ()))
+            for fn_item in exec_info["functions"]
+        ):
+            return {}
         for fn_item in exec_info["functions"]:
             steps = [sym_to_eid[s["symbol"]] for s in fn_item.get("steps", ())
-                     if s.get("kind") == "program" and s.get("symbol") in sym_to_eid]
+                     if s.get("symbol") in sym_to_eid]
             if steps:
                 func_seqs.append(steps)
     else:

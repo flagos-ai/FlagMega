@@ -14,7 +14,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.strided_loop("_fm_offsets", input.capacity) }} {
             if (!({{ input.active | cppexpr }}) || !({{ call.writer_active | cppexpr }})) continue;
             ftt_result[{{ input.output_offset | cppexpr }}] =
-                ftt::store_as(ftt_result, ftt::to_float(ftt_source[{{ input.input_offset | cppexpr }}]));
+                ftt::copy_as(ftt_result, ftt_source[{{ input.input_offset | cppexpr }}]);
         }
     }
 {% endfor %}

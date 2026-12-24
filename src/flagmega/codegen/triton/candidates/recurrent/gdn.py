@@ -231,9 +231,22 @@ def _amd_gdn_prefill_applicable(node, context, implementation) -> bool | None:
             return tiles and implementation.variant == "prefill_tiles"
     if node.op == "nn.gdn_recurrent_core":
         rows = _gdn_sequence_rows(node, context)
-        prefill = rows is not None and rows >= 16 and node.metadata.get("kernel_program_kind") == "ordinary"
+        output = node.type.fields[0]
+        attrs = node.attrs
+        prefill = (
+            rows is not None
+            and rows >= 16
+            and node.metadata.get("kernel_program_kind") == "ordinary"
+            and output.dtype == DType.FLOAT32
+            and bool(attrs.get("preprojected_gates"))
+            and not attrs.get("deferred_updates")
+            and attrs.get("b_weight_encoding") is None
+            and attrs.get("a_weight_encoding") is None
+            and int(attrs.get("key_head_dim", 0)) == 128
+            and int(attrs.get("value_head_dim", 0)) == 128
+        )
         if implementation.variant == "sequence":
-            return prefill and is_gfx1151 and bool(node.attrs.get("preprojected_gates"))
+            return prefill and is_gfx1151
         if prefill and is_gfx1151:
             return False
     return None

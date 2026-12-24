@@ -63,6 +63,8 @@ def _dsa_head_sharded_fields(raw, query, result, state, cache_shape, query_type,
         owned['simt_result_offset'] = packed_offset(result, 'head', 'query_dim')
         owned['global_head'] = emit_logical_coordinate(query['abi'], 1, ('0', 'head', '0'))
     if raw.get("variant") == "prefill_rows":
+        if state[0]["abi"]["scalar_dtype"] != "float16":
+            raise CodegenError("DSA prefill_rows requires float16 KV cache storage.")
         owned["cpp_task_mapping"] = "independent-cta"
         owned["context_tokens"] = _static_shape(state[4]["abi"], "logical_shape")[-1] * cache_shape[3]
     return owned

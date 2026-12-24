@@ -40,6 +40,8 @@ def _ple_short_conv_call(raw) -> dict[str, object]:
     value_shape = _static_shape(value["abi"], "logical_shape")
     if len(value_shape) != 2 or value_shape[1] != width or value_shape[0] < 1:
         raise CodegenError("PLE convolution requires matching token rows and channel width.")
+    if value_shape[0] != 1 and raw.get("platform") != "amd":
+        raise CodegenError("PLE decode convolution supports multi-token rows on AMD C++ codegen only.")
     for binding in residuals:
         abi = binding["abi"]
         if (_static_shape(abi, "logical_shape") != value_shape

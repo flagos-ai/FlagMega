@@ -277,10 +277,20 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     const ftt::dim_t {{ row_name }} = ftt::q4_0x8::reduced_index<{{ warp_tokens }}>(ftt_lane);
     for (ftt::dim_t ftt_start = ftt_slot; ftt_start < {{ call.local_n_capacity }}LL; ftt_start += {{ group_slots * row_batch }}) {
         ftt::q4_0x8::Payload ftt_rows[{{ row_batch }}];
+        bool ftt_any[{{ row_batch }}];
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ row_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL && ({{ call.n_mask | cppexpr }}))
+            bool ftt_active = false;
+            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL) {
+                FTT_UNROLL
+                for (int ftt_t = 0; ftt_t < {{ warp_tokens }}; ++ftt_t) {
+                    const ftt::dim_t {{ row_name }} = ftt_t;
+                    ftt_active = ftt_active || ({{ call.n_mask | cppexpr }});
+                }
+            }
+            ftt_any[ftt_b] = ftt_active;
+            if (ftt_active)
                 ftt_rows[ftt_b] = ftt::q4_0x8::load_payload(row_address({{ n_offsets }}), ftt_pair);
         }
         float ftt_values[{{ row_batch }}][{{ warp_tokens }}];
@@ -292,12 +302,13 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
             const ftt::q4_0x8::Activation ftt_act = ftt::q4_0x8::load_activation(ftt_words, ftt_scales, ftt_scales + {{ call.k // 32 }}, ftt_pair);
             FTT_UNROLL
             for (int ftt_b = 0; ftt_b < {{ row_batch }}; ++ftt_b)
-                ftt_values[ftt_b][ftt_token] = ftt::q4_0x8::dot(ftt_rows[ftt_b], ftt_act);
+                if (ftt_any[ftt_b])
+                    ftt_values[ftt_b][ftt_token] = ftt::q4_0x8::dot(ftt_rows[ftt_b], ftt_act);
         }
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ row_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL) {
+            if (ftt_any[ftt_b]) {
                 const float ftt_value = ftt::q4_0x8::warp_reduce_sums(ftt_values[ftt_b]);
                 if (ftt_lane % {{ 32 // warp_tokens }} == 0 && ({{ call.n_mask | cppexpr }}))
 {% if row_warps > 1 %}
@@ -342,16 +353,26 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     const ftt::dim_t {{ row_name }} = {{ "ftt_first_token + " if token_groups > 1 }}ftt::q4_0x8::reduced_index<{{ warp_tokens }}>(ftt_lane);
     for (ftt::dim_t ftt_start = ftt_slot; ftt_start < {{ call.local_n_capacity }}LL; ftt_start += {{ group_slots * small_batch }}) {
         ftt::q4_0x8::Payload ftt_rows[{{ small_batch }}];
+        bool ftt_any[{{ small_batch }}];
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ small_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL && ({{ call.n_mask | cppexpr }}))
+            bool ftt_active = false;
+            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL) {
+                FTT_UNROLL
+                for (int ftt_t = 0; ftt_t < {{ warp_tokens }}; ++ftt_t) {
+                    const ftt::dim_t {{ row_name }} = {{ "ftt_first_token + " if token_groups > 1 }}ftt_t;
+                    ftt_active = ftt_active || ({{ call.n_mask | cppexpr }});
+                }
+            }
+            ftt_any[ftt_b] = ftt_active;
+            if (ftt_active)
                 ftt_rows[ftt_b] = ftt::q4_0x8::load_payload(row_address({{ n_offsets }}), ftt_pair);
         }
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ small_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} >= {{ call.local_n_capacity }}LL) continue;
+            if (!ftt_any[ftt_b]) continue;
             float ftt_values[{{ warp_tokens }}];
             FTT_UNROLL
             for (int ftt_token = 0; ftt_token < {{ warp_tokens }}; ++ftt_token)

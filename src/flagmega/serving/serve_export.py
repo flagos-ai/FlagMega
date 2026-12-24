@@ -116,7 +116,7 @@ def _resolve_bucket_facts(
     backend = str(manifest.get("codegen_backend") or "triton")
     plan = verify_buffer_plan(ir_module)
     zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
-    zeroed_spaces = {buf.memory_space for buf in plan.buffers if buf.role == zeroed_role}
+    zeroed_spaces = {buf.storage for buf in plan.buffers if buf.role == zeroed_role}
     zeroed_views = {
         str(space): [
             [int(v.byte_offset), int(v.byte_size)]

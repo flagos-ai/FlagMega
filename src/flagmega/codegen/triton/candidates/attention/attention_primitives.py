@@ -83,7 +83,11 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                         for impl in context.implementations("rope", mode="decode"))
                     if candidates:
                         return TritonCandidateProposal(candidates, candidates[0].id)
-        if node.op == "nn.dsa_paged_attention":
+        if (
+            node.op == "nn.dsa_paged_attention"
+            and getattr(context.target, "codegen_architecture", None) == "gfx1151"
+            and context.module.metadata.get("floating_point_contract") != "strict"
+        ):
             mesh = effective_execution_mesh(context.module, node)
             if mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC:
                 query = tensor_of(context.module.node_map[node.inputs[0]].type)
@@ -93,7 +97,19 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                     if hasattr(state, "fields") and not hasattr(state, "shape")
                     else tensor_of(state)
                 )
-                if query.shape[0].is_fixed and cache.shape[-2].is_fixed:
+                query_dim = (
+                    query.shape[-1].fixed_value * getattr(query.dtype, "lane_count", 1)
+                    if query.shape[-1].is_fixed
+                    else None
+                )
+                if (
+                    cache.dtype == DType.FLOAT16
+                    and query.shape[0].is_fixed
+                    and query.shape[0].fixed_value >= 16
+                    and query_dim is not None
+                    and query_dim % 32 == 0
+                    and cache.shape[-2].is_fixed
+                ):
                     rows, kv_heads = query.shape[0].fixed_value, cache.shape[-2].fixed_value
                     candidates = tuple(
                         context.configure_implementation(impl, semantic_parameters={

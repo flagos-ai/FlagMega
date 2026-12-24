@@ -680,7 +680,19 @@ def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
                 and output.shape[0].fixed_value >= 16)
     if node.op == "nn.gdn_recurrent_core":
         output = node.type.fields[0]
-        return output.rank == 2 and output.shape[0].is_fixed and output.shape[0].fixed_value >= 16
+        attrs = node.attrs
+        return (
+            output.rank == 2
+            and output.dtype == DType.FLOAT32
+            and output.shape[0].is_fixed
+            and output.shape[0].fixed_value >= 16
+            and bool(attrs.get("preprojected_gates"))
+            and not attrs.get("deferred_updates")
+            and attrs.get("b_weight_encoding") is None
+            and attrs.get("a_weight_encoding") is None
+            and int(attrs.get("key_head_dim", 0)) == 128
+            and int(attrs.get("value_head_dim", 0)) == 128
+        )
     if node.op == "nn.rms_norm":
         value = module.node_map[node.inputs[0]].type
         return (isinstance(value, TensorType) and value.rank >= 2 and all(d.is_fixed for d in value.shape)

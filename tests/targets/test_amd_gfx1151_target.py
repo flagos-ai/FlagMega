@@ -148,22 +148,23 @@ def test_routed_bank_q4_k_q6_k_schema_and_evaluation(down_encoding):
     gate_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
     up_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
     down_w = torch.zeros((experts, rows, down_row_bytes), dtype=torch.uint8)
-    # Populate non-zero scales and codes so routing, dequant, SwiGLU, and scoring are exercised.
-    d_bytes = torch.tensor([0.125], dtype=torch.float16).view(torch.uint8)
-    gate_w[:, :, 0:2] = d_bytes
-    gate_w[:, :, 4:16] = 0x11
-    gate_w[:, :, 16:] = 0x35
-    up_w[:, :, 0:2] = d_bytes
-    up_w[:, :, 4:16] = 0x11
-    up_w[:, :, 16:] = 0x42
-    if down_encoding == "Q4_K":
-        down_w[:, :, 0:2] = d_bytes
-        down_w[:, :, 4:16] = 0x11
-        down_w[:, :, 16:] = 0x26
-    else:
-        down_w[:, :, -2:] = d_bytes
-        down_w[:, :, 192:208] = 0x02
-        down_w[:, :, :128] = 0x31
+    # Populate distinct scales and codes per expert so routing, dequant, SwiGLU, and scoring are verified numerically.
+    for e_idx in range(experts):
+        d_bytes = torch.tensor([0.01 * (e_idx + 1)], dtype=torch.float16).view(torch.uint8)
+        gate_w[e_idx, :, 0:2] = d_bytes
+        gate_w[e_idx, :, 4:16] = 0x11 + e_idx
+        gate_w[e_idx, :, 16:] = 0x35 + e_idx
+        up_w[e_idx, :, 0:2] = d_bytes
+        up_w[e_idx, :, 4:16] = 0x11 + e_idx
+        up_w[e_idx, :, 16:] = 0x42 + e_idx
+        if down_encoding == "Q4_K":
+            down_w[e_idx, :, 0:2] = d_bytes
+            down_w[e_idx, :, 4:16] = 0x11 + e_idx
+            down_w[e_idx, :, 16:] = 0x26 + e_idx
+        else:
+            down_w[e_idx, :, -2:] = d_bytes
+            down_w[e_idx, :, 192:208] = 0x02 + e_idx
+            down_w[e_idx, :, :128] = 0x31 + e_idx
     values = {
         "x": torch.randn((1, k), generator=gen, dtype=torch.float32) * 0.25 + 0.5,
         "ids": torch.tensor([[1, 3]], dtype=torch.int32),
@@ -173,9 +174,21 @@ def test_routed_bank_q4_k_q6_k_schema_and_evaluation(down_encoding):
         "down": down_w,
     }
     (out,) = TorchEvaluator(DictWeightResolver({})).run(graph, values)
+    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize
+    from flagmega.ir.formats.quantized import decode_native_rows
+
+    x_q = ggml_q8_1_dequantize(values["x"])
+    expected = torch.zeros((1, rows), dtype=torch.float32)
+    for r_idx, expert_id in enumerate(values["ids"][0].tolist()):
+        g_mat = decode_native_rows(gate_w[expert_id], "Q4_K")
+        u_mat = decode_native_rows(up_w[expert_id], "Q4_K")
+        d_mat = decode_native_rows(down_w[expert_id], down_encoding)
+        mid_r = torch.nn.functional.silu(x_q @ g_mat.T) * (x_q @ u_mat.T)
+        mid_q = ggml_q8_1_dequantize(mid_r)
+        expected += float(values["scores"][0, r_idx]) * (mid_q @ d_mat.T)
     assert out.shape == (1, rows)
     assert torch.isfinite(out).all()
-    assert float(out.abs().max().item()) > 1e-4
+    torch.testing.assert_close(out, expected, atol=1e-4, rtol=1e-4)
 
 
 def test_amd_wmma_task_mapping_counts_vector_lanes():

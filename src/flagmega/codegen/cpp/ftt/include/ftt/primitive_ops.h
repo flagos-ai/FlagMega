@@ -114,7 +114,7 @@ FTT_DEVICE_INLINE float round_float16(float value) {
             unsigned int f = h_frac;
             unsigned int e = 113u;
             while ((f & 0x400u) == 0u) { f <<= 1; --e; }
-            out_bits = h_sign | ((e - 1u) << 23) | ((f & 0x3ffu) << 13);
+            out_bits = h_sign | (e << 23) | ((f & 0x3ffu) << 13);
         }
     } else if (h_exp == 0x1fu) {
         out_bits = h_sign | 0x7f800000u | (h_frac << 13);
@@ -158,6 +158,17 @@ template <class T> FTT_DEVICE_INLINE T store_as(const T *, float value) {
 
 FTT_DEVICE_INLINE bfloat16_t store_as(const bfloat16_t *, float value) {
     return to_bfloat16(value);
+}
+
+// Element copy that preserves integer/exact payloads when source and
+// destination share an element type and converts through float otherwise.
+template <class T> FTT_DEVICE_INLINE T copy_as(const T *, T value) {
+    return value;
+}
+
+template <class TDst, class TSrc>
+FTT_DEVICE_INLINE TDst copy_as(const TDst *dst, TSrc value) {
+    return store_as(dst, to_float(value));
 }
 
 // Integer counterpart of `store_as`: narrow an index/length computed in

@@ -10,27 +10,51 @@ from flagmega.rules import RewriteResult, RewriteRule
 from flagmega.rules.neutral.helpers.utility import decomposition_metadata, make_node
 
 
+def _matches_rms_norm_rope(node: Node, module: IRModule) -> bool:
+    if (
+        node.op != "nn.rms_norm_rope"
+        or node.attrs.get("value_window") is not None
+        or getattr(scalar_tensor(module.node_map[node.inputs[0]].type).dtype, "lanes", ())
+    ):
+        return False
+    attrs = node.attrs
+    value_type = scalar_tensor(module.node_map[node.inputs[0]].type)
+    cos_type = scalar_tensor(module.node_map[node.inputs[2]].type)
+    rotary_dim = attrs.get("rotary_dim")
+    expected_cos_dim = int(rotary_dim) if rotary_dim is not None else (
+        value_type.shape[-1].fixed_value if value_type.shape[-1].is_fixed else None
+    )
+    if expected_cos_dim is not None:
+        if not cos_type.shape[-1].is_fixed or cos_type.shape[-1].fixed_value != expected_cos_dim:
+            return False
+    elif cos_type.shape[-1] != value_type.shape[-1]:
+        return False
+    effective_input_dtype = (
+        DType(attrs["input_round_dtype"]) if "input_round_dtype" in attrs else value_type.dtype
+    )
+    result_dtype = DType(attrs.get("output_dtype") or value_type.dtype)
+    rope_dtype = DType(attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or result_dtype)
+    if rope_dtype not in {DType.BFLOAT16, DType.FLOAT32}:
+        return False
+    if attrs.get("compute_profile") == "ggml_f32_v1" and (
+        effective_input_dtype != DType.FLOAT32
+        or rope_dtype != DType.FLOAT32
+        or attrs.get("math_mode", "fast") != "fast"
+    ):
+        return False
+    return not (
+        effective_input_dtype != rope_dtype
+        and (
+            rope_dtype != DType.FLOAT32
+            or effective_input_dtype not in {DType.BFLOAT16, DType.FLOAT16}
+            or bool(attrs.get("round_before_scale", False))
+            or attrs.get("compute_profile", "default") != "default"
+        )
+    )
+
+
 def decompose_rms_norm_rope_rule() -> RewriteRule:
     """For targets without a whole-head ``nn.rms_norm_rope`` kernel."""
-
-    def matches(node: Node, module: IRModule) -> bool:
-        if (
-            node.op != "nn.rms_norm_rope"
-            or node.attrs.get("value_window") is not None
-            or getattr(scalar_tensor(module.node_map[node.inputs[0]].type).dtype, "lanes", ())
-        ):
-            return False
-        attrs = node.attrs
-        value_type = scalar_tensor(module.node_map[node.inputs[0]].type)
-        cos_type = scalar_tensor(module.node_map[node.inputs[2]].type)
-        rotary_dim = attrs.get("rotary_dim")
-        if rotary_dim is not None and cos_type.shape[-1].is_fixed and cos_type.shape[-1].fixed_value != int(rotary_dim):
-            return False
-        result_dtype = DType(attrs.get("output_dtype") or value_type.dtype)
-        rope_dtype = DType(attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or result_dtype)
-        if rope_dtype not in {DType.BFLOAT16, DType.FLOAT32}:
-            return False
-        return not (attrs.get("compute_profile") == "ggml_f32_v1" and rope_dtype != DType.FLOAT32)
 
     def rewrite(source: Node, module: IRModule) -> RewriteResult:
         value, weight, cos, sin, *bias = (module.node_map[item] for item in source.inputs)
@@ -90,7 +114,7 @@ def decompose_rms_norm_rope_rule() -> RewriteRule:
             raise TypeError(f"DecomposeRMSNormRoPE changed the type of {source.id!r}.")
         return RewriteResult(replacement, tuple(prefix))
 
-    return RewriteRule("DecomposeRMSNormRoPE", matches, rewrite)
+    return RewriteRule("DecomposeRMSNormRoPE", _matches_rms_norm_rope, rewrite)
 
 
 __all__ = ["decompose_rms_norm_rope_rule"]

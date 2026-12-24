@@ -13,7 +13,8 @@ def _descriptor(call):
 
 
 def _projection(**extra):
-    return {"symbol": "proj", "family": "block_fp8", "k": 2048, "weight": "w", "local_n_capacity": 192,
+    return {"symbol": "proj", "family": "block_fp8", "weight_encoding": "Q4_0X8", "k": 2048, "weight": "w",
+            "local_n_capacity": 192,
             "weight_row_offset": "(((local_n_offsets) + ((shard_x) * 192))) * 1152 + (0) * 1", **extra}
 
 
@@ -33,6 +34,17 @@ def test_prefetch_respects_the_budget_and_skips_other_families(monkeypatch):
     descriptor = _descriptor({"symbol": "moe", "family": "routed_bank_down"})
     amd._prefetch_weights(descriptor)
     assert "cpp_prefetch" not in descriptor["device_functions"][0]["schedule"]["consumer_events"][0]
+    # Unencoded FP8 projections, axis-group barriers, and tail-sharded projections must not prefetch.
+    fp8_desc = _descriptor(_projection(weight_encoding=None))
+    amd._prefetch_weights(fp8_desc)
+    assert "cpp_prefetch" not in fp8_desc["device_functions"][0]["schedule"]["consumer_events"][0]
+    axis_desc = _descriptor(_projection())
+    axis_desc["device_functions"][0]["schedule"]["consumer_events"][0]["barrier_axis_group_key"] = "x"
+    amd._prefetch_weights(axis_desc)
+    assert "cpp_prefetch" not in axis_desc["device_functions"][0]["schedule"]["consumer_events"][0]
+    tail_desc = _descriptor(_projection(active_n="tl.minimum(192, 1000 - shard_x * 192)"))
+    amd._prefetch_weights(tail_desc)
+    assert "cpp_prefetch" not in tail_desc["device_functions"][0]["schedule"]["consumer_events"][0]
 
 
 def test_collapse_projection_reads_every_stream():
@@ -110,6 +122,14 @@ def test_configure_amd_entry_and_package_record_attested_plan():
     assert plan == {"fp16_mid_pairs": [[0, 1]]}
     assert pkg["native_program_contexts"][0]["render_calls"][0]["cpp_fp16_mid"] is True
     assert pkg["native_program_contexts"][1]["render_calls"][0]["cpp_fp16_mid"] is True
+    # Packages with non-program execution steps must bail out instead of falling back to invocations.
+    pkg["native_program_contexts"][0]["render_calls"][0].pop("cpp_fp16_mid", None)
+    pkg["native_program_contexts"][1]["render_calls"][0].pop("cpp_fp16_mid", None)
+    pkg["cpp_programs"]["program_execution"] = {
+        "functions": [{"steps": [{"kind": "program", "symbol": "p0"}, {"kind": "host", "symbol": "h"}]}]
+    }
+    assert amd.configure_amd_package(pkg) == {}
+    assert "cpp_fp16_mid" not in pkg["native_program_contexts"][0]["render_calls"][0]
 
 
 def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():
@@ -252,7 +272,7 @@ def test_fuse_routed_tail_records_fp16_rounding_in_ir_and_matches_reference():
     source_text = render_cpp_package(describe_cpp_package(compiled.module), CPP_RENDERER_VERSION)
     assert "routed_down_tile" in source_text
     assert "inject_routes" in source_text
-    assert "_Float16" in source_text
+    assert "reinterpret_cast<_Float16 *>" in source_text.split("inject_routes")[0].split("routed_down_tile")[-1]
     assert "cpp_fp16_routes" not in source_text
 
     strict_compiled = Compiler(opts).compile(strict_mod)

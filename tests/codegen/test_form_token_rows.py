@@ -78,10 +78,10 @@ def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
     import flagmega.ir as fm
     from flagmega.passes.graph.residual.form_token_rows import form_token_rows
 
-    def _build_gate_dot(width: int, *, weight_dtype: str = "float32"):
+    def _build_gate_dot(width: int, *, tokens: int = TOKENS, weight_dtype: str = "float32"):
         class M(fm.Module):
             def forward(self):
-                x = self.input("x", fm.tensor_type("float32", (TOKENS, width)))
+                x = self.input("x", fm.tensor_type("float32", (tokens, width)))
                 w = self.input("w", fm.tensor_type(weight_dtype, (1, width)))
                 q_w = self.input("q_w", fm.tensor_type("uint8", (64, width // 256 * 144)))
                 q_s = self.input("q_s", fm.tensor_type("float32", (64, width // 256)))
@@ -95,7 +95,7 @@ def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
                     output_data_type="float32",
                     name="proj",
                 )
-                spread = fm.F.tensors.broadcast_to(w, shape=(TOKENS, width), name="spread")
+                spread = fm.F.tensors.broadcast_to(w, shape=(tokens, width), name="spread")
                 prod = fm.F.math.mul(x, spread if weight_dtype == "float32" else fm.F.tensors.cast(spread, dtype="float32"), name="prod")
                 total = fm.F.math.reduce_sum(prod, axes=(-1,), keep_dims=True, name="total")
                 gate = fm.F.math.sigmoid(total, name="gate")
@@ -107,6 +107,22 @@ def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
     assert any(node.op == "nn.gate_dot_rows" for node in fused.nodes)
     unfused = form_token_rows(_build_gate_dot(256, weight_dtype="bfloat16"))
     assert not any(node.op == "nn.gate_dot_rows" for node in unfused.nodes)
+    # Fewer than 16 tokens must not fuse.
+    too_short = form_token_rows(_build_gate_dot(256, tokens=8))
+    assert not any(node.op == "nn.gate_dot_rows" for node in too_short.nodes)
+    # Unaligned width (not a multiple of 256) must not fuse.
+    class UnalignedWidth(fm.Module):
+        def forward(self):
+            x = self.input("x", fm.tensor_type("float32", (TOKENS, 128)))
+            w = self.input("w", fm.tensor_type("float32", (1, 128)))
+            spread = fm.F.tensors.broadcast_to(w, shape=(TOKENS, 128), name="spread")
+            prod = fm.F.math.mul(x, spread, name="prod")
+            total = fm.F.math.reduce_sum(prod, axes=(-1,), keep_dims=True, name="total")
+            gate = fm.F.math.sigmoid(total, name="gate")
+            self.function("main", (x, w), (gate,))
+
+    unaligned = form_token_rows(UnalignedWidth(dialect="high_level", stage="decomposed", entry="main").build())
+    assert not any(node.op == "nn.gate_dot_rows" for node in unaligned.nodes)
 
 
 def test_decompose_rms_norm_rope_preserves_precision_and_guards_unsupported():
@@ -116,21 +132,37 @@ def test_decompose_rms_norm_rope_preserves_precision_and_guards_unsupported():
     rule = decompose_rms_norm_rope_rule()
 
     class NormRopeMod(fm.Module):
-        def __init__(self, *, cos_dim: int, norm_dtype: str = "float32", math_mode: str = "accurate"):
+        def __init__(
+            self,
+            *,
+            cos_dim: int,
+            x_dtype: str = "bfloat16",
+            norm_dtype: str = "float32",
+            math_mode: str = "accurate",
+            rotary_dim: int | None = 64,
+            round_before_scale: bool = False,
+            compute_profile: str = "default",
+        ):
             super().__init__(dialect="high_level", stage="imported", entry="main")
             self._cos_dim = cos_dim
+            self._x_dtype = x_dtype
             self._norm_dtype = norm_dtype
             self._math_mode = math_mode
+            self._rotary_dim = rotary_dim
+            self._round_before_scale = round_before_scale
+            self._compute_profile = compute_profile
 
         def forward(self):
-            x = self.input("x", fm.tensor_type("bfloat16", (1, 4, 128)))
+            x = self.input("x", fm.tensor_type(self._x_dtype, (1, 4, 128)))
             w = self.input("w", fm.tensor_type("float32", (128,)))
             cos = self.input("cos", fm.tensor_type("float32", (1, 1, self._cos_dim)))
             sin = self.input("sin", fm.tensor_type("float32", (1, 1, self._cos_dim)))
             y = fm.F.nn.rms_norm_rope(
                 x, w, cos, sin,
-                epsilon=1e-6, rotary_dim=64, norm_dtype=self._norm_dtype,
-                output_dtype="float32", math_mode=self._math_mode, name="y",
+                epsilon=1e-6, rotary_dim=self._rotary_dim, norm_dtype=self._norm_dtype,
+                output_dtype="float32", math_mode=self._math_mode,
+                round_before_scale=self._round_before_scale,
+                compute_profile=self._compute_profile, name="y",
             )
             self.function("main", (x, w, cos, sin), (y,))
 
@@ -143,10 +175,18 @@ def test_decompose_rms_norm_rope_preserves_precision_and_guards_unsupported():
     assert norm_apply.attrs.get("input_dtype") == "float32"
     assert norm_apply.attrs.get("math_mode") == "accurate"
 
-    # Compact half-width rotary table must NOT match (nn.rope requires full rotary_dim).
+    # Compact half-width rotary table must NOT match (with explicit rotary_dim or rotary_dim=None).
     compact_mod = NormRopeMod(cos_dim=32).build()
     assert not rule.matches(compact_mod.node_map["y"], compact_mod)
+    compact_full_mod = NormRopeMod(cos_dim=64, rotary_dim=None).build()
+    assert not rule.matches(compact_full_mod.node_map["y"], compact_full_mod)
 
-    # float16 norm_dtype must NOT match (nn.norm_apply rejects float16).
+    # float16 norm_dtype, cross-dtype round_before_scale, and invalid ggml_f32_v1 inputs must NOT match.
     fp16_mod = NormRopeMod(cos_dim=64, norm_dtype="float16").build()
     assert not rule.matches(fp16_mod.node_map["y"], fp16_mod)
+    rbs_mod = NormRopeMod(cos_dim=64, round_before_scale=True).build()
+    assert not rule.matches(rbs_mod.node_map["y"], rbs_mod)
+    ggml_bf16 = NormRopeMod(cos_dim=64, compute_profile="ggml_f32_v1", math_mode="fast").build()
+    assert not rule.matches(ggml_bf16.node_map["y"], ggml_bf16)
+    ggml_acc = NormRopeMod(cos_dim=64, x_dtype="float32", compute_profile="ggml_f32_v1", math_mode="accurate").build()
+    assert not rule.matches(ggml_acc.node_map["y"], ggml_acc)

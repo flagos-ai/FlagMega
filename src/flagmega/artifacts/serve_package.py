@@ -178,7 +178,7 @@ class ServeBufferPlanProxy:
         }
         zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
         self.buffers = tuple(
-            SimpleNamespace(role=zeroed_role, memory_space=space)
+            SimpleNamespace(role=zeroed_role, storage=space)
             for space, views in self.zeroed_views.items()
             if views
         )
