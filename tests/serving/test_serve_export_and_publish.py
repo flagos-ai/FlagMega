@@ -837,17 +837,40 @@ def test_cpp_serve_verify_hardening_and_host_staging_path_sanitization(tmp_path)
     with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
         verify_serve_artifact(root, verify_payloads=False, trust_verified=False)
 
-    # cpp_programs with empty entries or missing entry_id/signature must be rejected to match CppProgramLibrary.
+    # cpp_programs schema, plan_sha256, entries, and entry_id/signature must match CppProgramLibrary.
+    from flagmega.abi.native.program_abi import PROGRAM_SCHEMA, identity as program_identity
+
     (root / "assets" / "libflagmega_generated.so").write_bytes(so_bytes)
     bad_progs = json.loads(json.dumps(base_manifest))
-    bad_progs["codegen"]["cpp_programs"] = {"entries": []}
+    bad_progs["codegen"]["cpp_programs"] = {"schema": "bad-schema", "entries": []}
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="schema"):
+        verify_serve_artifact(root, verify_payloads=True)
+    bad_progs["codegen"]["cpp_programs"] = {
+        "schema": PROGRAM_SCHEMA,
+        "entries": [{"entry_id": 0, "signature": []}],
+        "plan_sha256": "0" * 64,
+    }
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="plan_sha256"):
+        verify_serve_artifact(root, verify_payloads=True)
+    empty_plan = {"schema": PROGRAM_SCHEMA, "entries": []}
+    empty_plan["plan_sha256"] = program_identity(empty_plan)
+    bad_progs["codegen"]["cpp_programs"] = empty_plan
     (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
     with pytest.raises(ArtifactError, match="entries"):
         verify_serve_artifact(root, verify_payloads=True)
-    bad_progs["codegen"]["cpp_programs"] = {"entries": [{"entry_id": 0}]}
+    no_sig_plan = {"schema": PROGRAM_SCHEMA, "entries": [{"entry_id": 0}]}
+    no_sig_plan["plan_sha256"] = program_identity(no_sig_plan)
+    bad_progs["codegen"]["cpp_programs"] = no_sig_plan
     (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
     with pytest.raises(ArtifactError, match="signature"):
         verify_serve_artifact(root, verify_payloads=True)
+    valid_plan = {"schema": PROGRAM_SCHEMA, "entries": [{"entry_id": 0, "signature": []}]}
+    valid_plan["plan_sha256"] = program_identity(valid_plan)
+    bad_progs["codegen"]["cpp_programs"] = valid_plan
+    (root / "artifact.json").write_text(json.dumps(bad_progs), encoding="utf-8")
+    verify_serve_artifact(root, verify_payloads=True)
 
 
 def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():

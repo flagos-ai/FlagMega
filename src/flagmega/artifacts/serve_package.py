@@ -1471,7 +1471,15 @@ def _verify_cpp_codegen_descriptor(
         raise ArtifactError(f"{context} library {lib_rel!r} SHA-256 is missing or disagrees with files table.")
     cpp_programs = codegen.get("cpp_programs")
     if cpp_programs is not None:
-        entries = cpp_programs.get("entries") if isinstance(cpp_programs, Mapping) else None
+        from flagmega.abi.native.program_abi import PROGRAM_SCHEMA
+        from flagmega.abi.native.program_abi import identity as program_identity
+
+        if not isinstance(cpp_programs, Mapping) or cpp_programs.get("schema") != PROGRAM_SCHEMA:
+            raise ArtifactError(f"{context} cpp_programs has an unsupported or missing schema.")
+        expected_plan = program_identity({k: v for k, v in cpp_programs.items() if k != "plan_sha256"})
+        if cpp_programs.get("plan_sha256") != expected_plan:
+            raise ArtifactError(f"{context} cpp_programs plan_sha256 does not match its manifest payload.")
+        entries = cpp_programs.get("entries")
         if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)) or not entries:
             raise ArtifactError(f"{context} cpp_programs must declare a non-empty entries list.")
         for entry in entries:

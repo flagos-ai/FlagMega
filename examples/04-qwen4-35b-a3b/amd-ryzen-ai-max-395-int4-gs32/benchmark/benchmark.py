@@ -74,17 +74,25 @@ def _run_benchmark(
             tok = backend.sample()
             torch.cuda.synchronize()
             t0 = time.perf_counter()
+            step_ms = []
             for _ in range(128):
+                ts = time.perf_counter()
                 backend.append(tok)
                 tok = backend.sample()
-            torch.cuda.synchronize()
+                torch.cuda.synchronize()
+                step_ms.append((time.perf_counter() - ts) * 1e3)
             dt = time.perf_counter() - t0
             if not bool(torch.isfinite(backend.logits).all().item()):
                 raise RuntimeError(f"Non-finite logits during decode run {idx}.")
+            sorted_ms = sorted(step_ms)
+            p50 = sorted_ms[len(sorted_ms) // 2]
+            p95 = sorted_ms[int(len(sorted_ms) * 0.95)]
             decode_runs.append({
                 "run": idx,
                 "elapsed_s": round(dt, 4),
                 "ms_per_tok": round(dt * 1e3 / 128.0, 2),
+                "p50_ms_per_tok": round(p50, 2),
+                "p95_ms_per_tok": round(p95, 2),
                 "tok_per_s": round(128.0 / dt, 2),
             })
 
@@ -204,7 +212,7 @@ def _run_benchmark(
 
 
 def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
-    raw_bytes = source_json.read_bytes()
+    raw_bytes = source_json.read_bytes().replace(b"\r\n", b"\n")
     data = json.loads(raw_bytes.decode("utf-8"))
     source_sha = hashlib.sha256(raw_bytes).hexdigest()
     meta = {
@@ -311,7 +319,7 @@ def render_comparison_svg(source_json: Path, output_svg: Path) -> None:
         "</g></svg>\n",
     ]
     output_svg.parent.mkdir(parents=True, exist_ok=True)
-    output_svg.write_text("".join(parts), encoding="utf-8")
+    output_svg.write_text("".join(parts), encoding="utf-8", newline="\n")
 
 
 def main() -> int:
@@ -342,7 +350,7 @@ def main() -> int:
         compiled_revision=args.compiled_revision,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    args.output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"Wrote {args.output}")
     if args.svg is not None:
         render_comparison_svg(args.output, args.svg)
