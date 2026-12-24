@@ -236,9 +236,11 @@ def _parser() -> argparse.ArgumentParser:
 
     artifact_export_serve = artifact_subparsers.add_parser(
         "export-serve",
-        help="Export a minimal serve-only binary artifact (flagmega.serve-artifact/v1) with dense rdata and cubins",
+        help="Export a minimal serve-only binary artifact (dense cubins or unpacked Hexagon ggml runtime bundle)",
     )
-    artifact_export_serve.add_argument("path", help="Source executable artifact directory")
+    artifact_export_serve.add_argument(
+        "path", help="Source executable artifact directory or unpacked Hexagon runtime directory (with release.json)",
+    )
     artifact_export_serve.add_argument("--output", required=True, help="Output directory for minimal serve artifact")
     artifact_export_serve.add_argument("--device", default="cuda:0", help="Target accelerator device (default: cuda:0)")
     artifact_export_serve.add_argument(
@@ -248,6 +250,26 @@ def _parser() -> argparse.ArgumentParser:
     artifact_export_serve.add_argument(
         "--fast-load", action="store_true",
         help="Skip redundant integrity re-hashing on an already-verified local source artifact",
+    )
+    artifact_export_serve.add_argument(
+        "--hardware", default=None,
+        help="Hexagon bundle hardware SKU (default for unpacked Hexagon bundles: qualcomm-x2-elite-extreme)",
+    )
+    artifact_export_serve.add_argument(
+        "--quantization", default=None,
+        help="Hexagon bundle quantization label (default for unpacked Hexagon bundles: q4_k_m)",
+    )
+    artifact_export_serve.add_argument(
+        "--gguf", default=None, help="Hexagon bundle GGUF model file under assets/model/",
+    )
+    artifact_export_serve.add_argument(
+        "--gguf-sha256", default=None, help="Expected SHA-256 of --gguf verified against the bundled file",
+    )
+    artifact_export_serve.add_argument("--model-family", default=None, help="Hexagon bundle model family label")
+    artifact_export_serve.add_argument("--parameter-size", default=None, help="Hexagon bundle parameter size label")
+    artifact_export_serve.add_argument(
+        "--hardlink-gguf", action=argparse.BooleanOptionalAction, default=True,
+        help="Hardlink --gguf instead of copying when on the same filesystem (default: true)",
     )
     _json_option(artifact_export_serve)
 
@@ -263,31 +285,6 @@ def _parser() -> argparse.ArgumentParser:
     artifact_build_hex.add_argument("--force", action="store_true", help="Re-render every program")
     artifact_build_hex.add_argument("--keep-weights", action="store_true", help="Keep per-part rdata.bin files")
     _json_option(artifact_build_hex)
-
-    artifact_export_hex = artifact_subparsers.add_parser(
-        "export-hexagon-ggml",
-        help="Export an unpacked Hexagon ggml-flagos runtime bundle into a verified serve-only artifact",
-    )
-    artifact_export_hex.add_argument("path", help="Source unpacked Hexagon runtime directory containing release.json")
-    artifact_export_hex.add_argument("--output", required=True, help="Output directory for hexagon-ggml serve artifact")
-    artifact_export_hex.add_argument(
-        "--hardware", default="qualcomm-x2-elite-extreme",
-        help="Exact hardware card model (default: qualcomm-x2-elite-extreme)",
-    )
-    artifact_export_hex.add_argument(
-        "--quantization", default="q4_k_m", help="Quantization label (default: q4_k_m)",
-    )
-    artifact_export_hex.add_argument("--gguf", help="Optional GGUF model file to bundle under assets/model/")
-    artifact_export_hex.add_argument(
-        "--gguf-sha256", help="Optional expected SHA-256 of --gguf verified against the bundled file",
-    )
-    artifact_export_hex.add_argument("--model-family", default="", help="Model family label")
-    artifact_export_hex.add_argument("--parameter-size", default="", help="Parameter size label")
-    artifact_export_hex.add_argument(
-        "--hardlink-gguf", action=argparse.BooleanOptionalAction, default=True,
-        help="Hardlink --gguf instead of copying when on the same filesystem (default: true)",
-    )
-    _json_option(artifact_export_hex)
 
     artifact_publish = artifact_subparsers.add_parser(
         "publish",
@@ -913,14 +910,28 @@ def _handle_artifact_precompile_cubins(args: argparse.Namespace) -> dict[str, An
 
 def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.serving.publish import precompile_artifact_cubins
-    from flagmega.serving.serve_export import export_serve_artifact
+    from flagmega.serving.serve_export import export_serve_artifact, is_unpacked_hexagon_runtime_bundle
 
     src = Path(args.path).expanduser().resolve()
     cubin_manifest = src / "assets" / "cubins" / "manifest.json"
-    if args.precompile_cubins and not cubin_manifest.is_file():
+    if args.precompile_cubins and not is_unpacked_hexagon_runtime_bundle(src) and not cubin_manifest.is_file():
         precompile_artifact_cubins(src, device=args.device, trust_verified=bool(args.fast_load))
+    hex_kwargs: dict[str, Any] = {}
+    for attr, key in (
+        ("hardware", "hardware"),
+        ("quantization", "quantization"),
+        ("gguf", "gguf_path"),
+        ("gguf_sha256", "gguf_sha256"),
+        ("model_family", "model_family"),
+        ("parameter_size", "parameter_size"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            hex_kwargs[key] = value
+    if not bool(getattr(args, "hardlink_gguf", True)):
+        hex_kwargs["hardlink_gguf"] = False
     result = export_serve_artifact(
-        src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load),
+        src, args.output, device=args.device, verify=True, trust_verified=bool(args.fast_load), **hex_kwargs,
     )
     return _ok("artifact.export-serve", **result.to_dict())
 
@@ -929,7 +940,7 @@ def _handle_artifact_build_hexagon(args: argparse.Namespace) -> dict[str, Any]:
     import contextlib
     import os
 
-    from flagmega.export.hexagon_model import ModelSpec, build
+    from flagmega.hosting.hexagon_build import ModelSpec, build
 
     gguf_path = Path(args.gguf).expanduser().resolve()
     if not gguf_path.is_file():
@@ -965,27 +976,6 @@ def _handle_artifact_build_hexagon(args: argparse.Namespace) -> dict[str, Any]:
         parts_file=str(out_dir / "parts.txt"),
         subparts=len(spec.parts),
     )
-
-
-def _handle_artifact_export_hexagon_ggml(args: argparse.Namespace) -> dict[str, Any]:
-    from flagmega.serving.hardware import resolve_hardware
-    from flagmega.serving.hexagon_ggml import export_hexagon_ggml_artifact
-
-    profile = resolve_hardware(hardware=args.hardware)
-    result = export_hexagon_ggml_artifact(
-        args.path,
-        args.output,
-        hardware=profile.hardware,
-        quantization=args.quantization,
-        gguf_path=args.gguf,
-        gguf_sha256=args.gguf_sha256,
-        target=profile.target,
-        model_family=args.model_family,
-        parameter_size=args.parameter_size,
-        hardlink_gguf=bool(args.hardlink_gguf),
-        verify=True,
-    )
-    return _ok("artifact.export-hexagon-ggml", **result.to_dict())
 
 
 def _handle_artifact_publish(args: argparse.Namespace) -> dict[str, Any]:
@@ -1285,7 +1275,6 @@ _COMMAND_HANDLERS = {
     ('artifact', 'precompile-cubins'): _handle_artifact_precompile_cubins,
     ('artifact', 'export-serve'): _handle_artifact_export_serve,
     ('artifact', 'build-hexagon'): _handle_artifact_build_hexagon,
-    ('artifact', 'export-hexagon-ggml'): _handle_artifact_export_hexagon_ggml,
     ('artifact', 'publish'): _handle_artifact_publish,
 }
 

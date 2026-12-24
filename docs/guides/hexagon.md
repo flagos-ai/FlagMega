@@ -20,7 +20,7 @@ To run a model now, follow an example. It covers the environment, the build and 
 | `ggml-flagos`, provider `hexagon` | its own build | Takes whole graphs of layers from llama.cpp and starts the matching program |
 | `flagmega_rt` | `runtime/native` | Chooses the prefill programs for a prompt; reads the manifests |
 | FastRPC transport | `runtime/device/hexagon_host` (`transport/` for Linux, `windows/` for Windows ARM64) | Maps buffers and calls the NPU |
-| Model library | `flagmega artifact build-hexagon` (`export/hexagon_model.py`) | All decode and prefill programs of one model; code only |
+| Model library | `flagmega artifact build-hexagon` (`hosting/hexagon_build.py`) | All decode and prefill programs of one model; code only |
 
 A model is cut into **parts**, ranges of decoder layers. Every part is compiled as several **programs**: decode
 (one token) and one prefill program per chunk size. All programs of a part read the same weight chunks and the same
@@ -45,7 +45,8 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
 | `importer/ggml_decoder.py`, `importer/qwen4_exp.py` | Model graphs |
 | `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
-| `export/hexagon_chunks.py`, `export/ggml_hexagon.py`, `export/hexagon_model.py` | Weight chunks, ggml manifests, and shared multi-part model build orchestration |
+| `codegen/cpp/hexagon_chunks.py` | Native chunked rdata layout table and chunk-lifetime planning |
+| `hosting/hexagon_provider.py`, `hosting/hexagon_build.py` | ggml-flagos manifests and shared multi-part model build orchestration |
 | `runtime/device/hexagon_host/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
 | `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | Model recipes for X2 Elite Extreme builds |
 | `tests/integration/hexagon_oplib/` | v73 ggml `test-backend-ops` operator library harness |
@@ -69,7 +70,7 @@ Paths are relative to `src/flagmega/` unless they start with `examples/` or `tes
    (`ggml-flagos/providers/hexagon/core/flagos-hexagon.cpp`). It refuses names it does not know.
 6. **Transport.** Build the FastRPC runner with the chip's `-mvNN` flag. Windows also requires a signed catalog.
 7. **Tests.** Add the target to the parametrized cases in `tests/targets/test_hexagon_target.py`,
-   `tests/codegen/cpp/test_hexagon_program_library.py` and `tests/export/test_hexagon_model_build.py`.
+   `tests/codegen/cpp/test_hexagon_program_library.py` and `tests/hosting/test_hexagon_build.py`.
 
 Measure before choosing defaults. The fastest kernel on one generation can lose on another: v73 keeps its own prefill
 attention (`attention_prefill_hmx_v73.h`) for that reason.
@@ -119,7 +120,7 @@ configuration only. Copy the structure of `importer/qwen4_exp.py` for one with i
 2. Build the graph from existing operations. A new operation needs an IR definition and a kernel template for the
    generic platform before it gets a Hexagon one.
 3. Add a small synthetic GGUF to the tests and compile it for every Hexagon target, as
-   `tests/export/test_hexagon_model_build.py` does.
+   `tests/hosting/test_hexagon_build.py` does.
 
 ## Kernel rules
 
@@ -159,7 +160,7 @@ The target chooses the defaults. These variables override them for experiments:
 
 ```sh
 python -m pytest tests/targets/test_hexagon_target.py tests/codegen/cpp/test_hexagon_program_library.py \
-    tests/export tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_exp.py \
+    tests/hosting tests/importer/test_gguf_in_place.py tests/importer/test_qwen4_exp.py \
     tests/runtime/test_hexagon_runtime.py tests/runtime/test_native_rt.py
 ```
 

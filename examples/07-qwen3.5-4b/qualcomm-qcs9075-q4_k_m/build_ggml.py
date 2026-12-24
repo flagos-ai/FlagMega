@@ -7,11 +7,11 @@ weights and the KV cache):
 
 1. examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build.py: every part's decode and prefill artifacts with llama.cpp's
    KV layout (one block of the whole context). A GGUF build records its weights as GGUF byte ranges (rdata index v5).
-2. flagmega.export.hexagon_chunks: the sources rewritten for the provider's rdata chunks, with the chunk table compiled
-   in. Weights are named from those declarations, never by matching bytes.
+2. flagmega.codegen.cpp.renderer: C++ sources rendered natively for the provider's rdata chunks, with the chunk table
+   compiled in. Weights are named from those declarations, never by matching bytes.
 3. The part libraries built from them: OUT/.ggml/lib/prefill<first size>-s<i>/libflagmega_programs.so (build.py's
    own libraries, without chunks, stay for FlagMega's HexagonPipelineBackend).
-4. export.ggml_hexagon: OUT/decode-s<i>/assets/ggml/ (the manifest takes the chunks from the libraries' tables).
+4. flagmega.hosting.hexagon_provider: OUT/decode-s<i>/assets/ggml/ (the manifest takes the chunks from the libraries' tables).
 
 Steps 2-4 run alone on an existing step-1 build with --from-step 2. Needs the Hexagon SDK and Tools (as build.py)
 and llama.cpp's gguf-py on PYTHONPATH.
@@ -58,14 +58,21 @@ def main():
                        check=True)
         print(f"   {time.time() - t:.0f} s", flush=True)
 
-    from flagmega.export import hexagon_chunks
-    from flagmega.export.ggml_hexagon import GgufFile, declared_names, library_chunks, main as export_main, \
-        rdata_entries
+    from flagmega.codegen.cpp import hexagon_chunks
     from flagmega.codegen.cpp.build import build_hexagon_program_library
+    from flagmega.codegen.cpp.renderer import render_hexagon_chunked_source
+    from flagmega.hosting.hexagon_build import load_program_ir_module
+    from flagmega.hosting.hexagon_provider import (
+        GgufFile,
+        declared_names,
+        library_chunks,
+        main as export_main,
+        rdata_entries,
+    )
 
     work = out / ".ggml"
     work.mkdir(exist_ok=True)
-    t = step("2. rdata chunks and the rewritten sources")
+    t = step("2. rdata chunks and chunked C++ sources")
     g = GgufFile(str(gguf))
     for i in range(nparts):
         decode = out / f"decode-s{i}"
@@ -77,10 +84,14 @@ def main():
         chunks, total = hexagon_chunks.chunks_of(named)
         print(f"   s{i}: {len(entries)} entries, {len(names)} GGUF tensors, {len(chunks)} chunks, {total} bytes", flush=True)
         for p in programs:
-            text = (out / f"{p}-s{i}" / "generated_kernels.cpp").read_text()
+            module = load_program_ir_module(out / f"{p}-s{i}")
             target = work / f"ck-s{i}" / p / "generated_kernels.cpp"
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(hexagon_chunks.transform(text, chunks)[0])
+            target.write_text(
+                render_hexagon_chunked_source(module, chunks, emit_table=True, report_chunks=False),
+                encoding="utf-8",
+                newline="\n",
+            )
 
     # Beside build.py's own libraries (FlagMega's HexagonPipelineBackend loads those: no chunk arguments).
     t = step("3. part libraries (OUT/.ggml/lib)")

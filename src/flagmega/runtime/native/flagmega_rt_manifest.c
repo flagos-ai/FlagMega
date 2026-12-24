@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The ggml export of a FlagMega part (flagmega_rt.h, version 3): <part>/assets/ggml/{manifest.txt, init.bin,
- * derived.bin}, written by python -m flagmega.export.ggml_hexagon. One reader of the format, here; the export module's
+ * derived.bin}, written by python -m flagmega.hosting.hexagon_provider. One reader of the format, here; the provider
  * docstring is its specification.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -466,7 +466,7 @@ fmr_manifest * fmr_manifest_open(const char * dir, char * err, size_t err_size) 
     }
     snprintf(path, plen, "%s/manifest.txt", dir);
     if (read_file(path, &text, &tlen) != 0) {
-        set_err(err, err_size, "%s unreadable: export the build with python -m flagmega.export.ggml_hexagon", path);
+        set_err(err, err_size, "%s unreadable: export the build with python -m flagmega.hosting.hexagon_provider", path);
         goto fail;
     }
     snprintf(path, plen, "%s/init.bin", dir);
@@ -663,7 +663,7 @@ uint32_t fmr_weight_crc(const void * bytes, uint64_t nbytes) {
     return crc32_update(crc, le, 8);
 }
 
-/* The rdata chunk table hexagon_chunks compiles into a chunked library (flagmega.export.hexagon_chunks): 64-bit little
+/* The rdata chunk table compiled into a chunked library (flagmega.codegen.cpp.hexagon_chunks): 64-bit little
  * endian words FMR_CHUNK_TABLE_MAGIC, n, lo_0, hi_0, ..., lo_{n-1}, hi_{n-1}, then ~(the sum of the words before it).
  * The library's code addresses its weights as offsets in these chunks, so a manifest with other chunks would place
  * llama.cpp's tensors where the DSP does not read them. A library without a table (built before it) is not checked. */

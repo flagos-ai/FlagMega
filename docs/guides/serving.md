@@ -155,7 +155,7 @@ For Qualcomm Snapdragon X2 Elite Extreme (Hexagon v81, Windows 11 ARM64), export
 publish it to the matching variant branch (`qualcomm-x2-elite-extreme-q4_k_m`):
 
 ```sh
-flagmega artifact export-hexagon-ggml /path/to/unpacked-hexagon-runtime \
+flagmega artifact export-serve /path/to/unpacked-hexagon-runtime \
   --output /path/to/hexagon-serve-artifact \
   --hardware qualcomm-x2-elite-extreme \
   --quantization q4_k_m \

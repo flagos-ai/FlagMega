@@ -98,7 +98,6 @@ def test_kv_set_length_refuses():
 
 import ctypes
 import os
-import struct
 import zlib
 
 
@@ -275,6 +274,6 @@ def test_manifest_refuses_missing_files(rt, tmp_path):
 
 @pytest.mark.parametrize("n", [1, 100, 4096, 4097, 8192, 10000])
 def test_weight_crc_is_the_exporters(rt, n):
-    from flagmega.export.ggml_hexagon import sample_crc
+    from flagmega.hosting.hexagon_provider import sample_crc
     data = bytes((i * 131 + 7) % 251 for i in range(n))
     assert rt.fmr_weight_crc(data, n) == sample_crc(lambda a, k: data[a:a + k], n)

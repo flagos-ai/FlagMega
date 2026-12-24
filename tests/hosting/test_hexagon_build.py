@@ -1,6 +1,6 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""flagmega.export.hexagon_model: model recipes, CLI entry point, and tiny GGUFs up to C++ sources."""
+"""flagmega.hosting.hexagon_build: model recipes, CLI entry point, and tiny GGUFs up to C++ sources."""
 
 import json
 import re
@@ -11,7 +11,7 @@ import pytest
 
 gguf = pytest.importorskip("gguf")
 
-from flagmega.export import hexagon_model  # noqa: E402
+from flagmega.hosting import hexagon_build  # noqa: E402
 from tests.importer.test_qwen4_exp import qwen4_gguf  # noqa: E402, F401
 
 V81_EXAMPLE = (
@@ -25,7 +25,7 @@ MODELS = sorted((V81_EXAMPLE / "models").glob("*.json"))
 
 @pytest.fixture(scope="module")
 def build_model():
-    return hexagon_model
+    return hexagon_build
 
 
 def _model(**changes):
@@ -64,7 +64,7 @@ def test_roles(build_model):
 
 @pytest.mark.parametrize("target", ["hexagon-v73", "hexagon-v81"])
 def test_tiny_qwen4_renders_and_splits_its_weights(build_model, qwen4_gguf, tmp_path, target):  # noqa: F811
-    from flagmega.export.ggml_hexagon import GgufFile
+    from flagmega.hosting.hexagon_provider import GgufFile
     from flagmega.importer import InPlaceGGUFCheckpoint
 
     spec = build_model.ModelSpec.parse(_model())
@@ -127,6 +127,19 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
     gguf_copy.write_bytes(raw)
     build_model.build(spec_more_prefill, gguf_copy, out, target="hexagon-v73", context=768)
     assert len(images) == 12
+
+
+    # Re-running with keep_weights=True after default cleanup must restore rdata.bin and pass load_artifact.
+    from flagmega.artifacts import load_artifact
+    from flagmega.hosting.compiler_host import default_compiler_host
+
+    cpp_backend = default_compiler_host().codegen_backends.get("cpp")
+    build_model.build(spec_more_prefill, gguf_copy, out, target="hexagon-v73", context=768, keep_weights=True)
+    for part in range(2):
+        for prog_name in ("decode", "prefill64", "prefill32"):
+            prog_dir = out / f"{prog_name}-s{part}"
+            assert (prog_dir / "assets" / "rdata.bin").is_file()
+            load_artifact(prog_dir, backend=cpp_backend)
 
 
 class _TinyGguf:
@@ -256,7 +269,7 @@ def test_ggml_decoder_models_render(build_model, request, tmp_path, monkeypatch,
 
 
 def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeypatch, capsys):
-    """Public CLI `flagmega artifact build-hexagon` drives flagmega.export.hexagon_model.build."""
+    """Public CLI `flagmega artifact build-hexagon` drives flagmega.hosting.hexagon_build.build."""
     import flagmega.codegen.cpp.build as cpp_build
     from flagmega.cli import main as cli_main
 

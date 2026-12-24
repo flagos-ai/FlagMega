@@ -898,3 +898,115 @@ def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
 
     assert rc_box == [0]
     assert loaded_dirs == [exported.resolve()]
+
+
+def test_cli_artifact_export_serve_preserves_identity_and_schema(tmp_path, capsys):
+    """`flagmega artifact export-serve` exports Hexagon bundles, reports both schemas, and preserves model identity."""
+    from flagmega.cli import main as cli_main
+
+    src_runtime, _ = _make_fake_unpacked_release(tmp_path / "minicpm5")
+    minicpm_gguf = tmp_path / "MiniCPM5-Q4_K_M.gguf"
+    minicpm_gguf.write_bytes(b"GGUF" + b"\x02" * 124)
+    rel_path = src_runtime / "release.json"
+    rel_data = json.loads(rel_path.read_text(encoding="utf-8"))
+    rel_data["model"] = "MiniCPM5-15B-A2B"
+    rel_data["gguf"] = {
+        "file": minicpm_gguf.name,
+        "bytes": minicpm_gguf.stat().st_size,
+        "source": "ModelScope: openbmb/MiniCPM5-15B-A2B-GGUF",
+    }
+    rel_data.pop("model_family", None)
+    rel_data.pop("parameter_size", None)
+    rel_path.write_text(json.dumps(rel_data), encoding="utf-8")
+
+    out_dir = tmp_path / "serve-minicpm5"
+    rc = cli_main([
+        "artifact",
+        "export-serve",
+        str(src_runtime),
+        "--output",
+        str(out_dir),
+        "--hardware",
+        "qualcomm-x2-elite-extreme",
+        "--quantization",
+        "q4_k_m",
+        "--gguf",
+        str(minicpm_gguf),
+        "--json",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["schema"] == "flagmega.cli/v1"
+    assert payload["command"] == "artifact.export-serve"
+    assert payload["artifact_schema"] == HEXAGON_GGML_SERVE_SCHEMA
+
+    manifest = verify_hexagon_ggml_artifact(out_dir, verify_payloads=True)
+    assert manifest["metadata"]["model"] == "MiniCPM5-15B-A2B"
+    assert "model_family" not in manifest["metadata"]
+    assert "parameter_size" not in manifest["metadata"]
+    assert manifest["runtime"]["gguf"]["source"] == "ModelScope: openbmb/MiniCPM5-15B-A2B-GGUF"
+
+
+def test_hexagon_ggml_rejects_whole_bundle_provider_incompatibilities(tmp_path):
+    """Reject kv_layout != llama, target mismatch vs bundle/parts, and block_count mismatch across subparts."""
+    from flagmega.cli import main as cli_main
+    from flagmega.io.file_integrity import hash_file
+    from flagmega.serving.hexagon_ggml import _canonical_files_digest
+    from flagmega.serving.serve_export import export_serve_artifact
+
+    # 1. kv_layout != llama rejected on export and verify.
+    src_paged, gguf_paged = _make_fake_unpacked_release(tmp_path / "paged")
+    m_paged = src_paged / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt"
+    m_paged.write_text(m_paged.read_text(encoding="utf-8").replace("kv_layout llama", "kv_layout paged"), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="unsupported kv_layout 'paged'"):
+        export_serve_artifact(src_paged, tmp_path / "out-paged", gguf_path=gguf_paged)
+
+    # 2. Part target disagreeing with bundle target rejected on export.
+    src_tgt, gguf_tgt = _make_fake_unpacked_release(tmp_path / "bad-target")
+    m_tgt = src_tgt / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt"
+    m_tgt.write_text(m_tgt.read_text(encoding="utf-8").replace("target hexagon-v81", "target hexagon-v73"), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="disagrees with bundle target 'hexagon-v81'"):
+        export_serve_artifact(src_tgt, tmp_path / "out-target", gguf_path=gguf_tgt)
+
+    # 3. Subpart block_count mismatch across decode-s0 / decode-s1 rejected on export and verify.
+    src_bc, gguf_bc = _make_fake_unpacked_release(tmp_path / "bad-blocks")
+    lib_bytes = (src_bc / "npu" / "libqwen4_35b_ggml.so").read_bytes()
+    part1 = src_bc / "parts" / "decode-s1" / "assets" / "ggml"
+    part1.mkdir(parents=True)
+    lines_p1 = [
+        "block_count 2" if line.startswith("block_count ") else line
+        for line in _valid_part_manifest_lines(lib_bytes)
+    ]
+    (part1 / "manifest.txt").write_text("\n".join(lines_p1) + "\n", encoding="utf-8")
+    (part1 / "init.bin").write_bytes(b"\x00" * 16)
+    (part1 / "derived.bin").write_bytes(b"\x01" * 16)
+    rel_path = src_bc / "release.json"
+    rel = json.loads(rel_path.read_text(encoding="utf-8"))
+    rel["subparts"] = 2
+    rel_path.write_text(json.dumps(rel), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="Subpart block_count mismatch"):
+        export_serve_artifact(src_bc, tmp_path / "out-bc", gguf_path=gguf_bc)
+
+    # 4. Mutating kv_layout or block_count in an exported bundle (with recomputed hashes) still fails verify & CLI.
+    (part1 / "manifest.txt").write_text("\n".join(_valid_part_manifest_lines(lib_bytes)) + "\n", encoding="utf-8")
+    exported = tmp_path / "good-2part"
+    export_serve_artifact(src_bc, exported, gguf_path=gguf_bc)
+    for rel_sub, old, new, pattern in (
+        ("assets/parts/decode-s0/assets/ggml/manifest.txt", "kv_layout llama", "kv_layout paged", "unsupported kv_layout"),
+        ("assets/parts/decode-s1/assets/ggml/manifest.txt", "block_count 1", "block_count 2", "Subpart block_count mismatch"),
+        ("assets/parts/decode-s1/assets/ggml/manifest.txt", "target hexagon-v81", "target hexagon-v73", "disagrees with bundle target"),
+    ):
+        copy_dir = tmp_path / f"mut-{new.replace(' ', '_')}"
+        shutil.copytree(exported, copy_dir)
+        mf = copy_dir / rel_sub
+        mf.write_text(mf.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+        art_json = copy_dir / "artifact.json"
+        art = json.loads(art_json.read_text(encoding="utf-8"))
+        art["files"][rel_sub] = {"nbytes": mf.stat().st_size, "sha256": hash_file(mf)}
+        art["artifact_semantic_hash"] = _canonical_files_digest(art["files"])
+        art_json.write_text(json.dumps(art), encoding="utf-8")
+        with pytest.raises(ArtifactError, match=pattern):
+            verify_hexagon_ggml_artifact(copy_dir, verify_payloads=True)
+        assert cli_main(["artifact", "verify", str(copy_dir), "--json"]) != 0
+

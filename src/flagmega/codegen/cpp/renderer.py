@@ -12,7 +12,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -26,6 +26,7 @@ from flagmega.abi.native.program_abi import (
 from flagmega.abi.package.package_descriptor import describe_execution_package
 from flagmega.abi.package.runtime_binding import runtime_dimension_arguments
 from flagmega.abi.package.safe_expr import SafeExpressionError, parse_arithmetic_expr
+from flagmega.codegen.cpp.hexagon_chunks import chunk_table_words, plan_finished_chunks
 from flagmega.codegen.cpp.hexagon_fusion import apply_hexagon_fusions, hexagon_launch_flags
 from flagmega.codegen.cpp.templates import (
     CppKernelTemplateSpec,
@@ -954,6 +955,141 @@ def _argument_types(
     return types
 
 
+def _split_top_level_args(text: str) -> list[str]:
+    arguments: list[str] = []
+    depth = 0
+    start = 0
+    for index, character in enumerate(text):
+        if character in "([{":
+            depth += 1
+        elif character in ")]}":
+            depth -= 1
+        elif character == "," and depth == 0:
+            arguments.append(text[start:index])
+            start = index + 1
+    arguments.append(text[start:])
+    return [arg for arg in arguments if arg.strip()]
+
+
+def _collect_chunks_from_expr(
+    expr: object, chunks: Sequence[tuple[int, int]], *, allow_bare_rdata: bool = False,
+) -> set[int]:
+    from flagmega.codegen.cpp.expressions import translate
+
+    if not isinstance(expr, str) or "rdata" not in expr:
+        return set()
+    used: set[int] = set()
+    translate(expr, rdata_chunks=chunks, used_chunks=used, allow_bare_rdata=allow_bare_rdata)
+    return used
+
+
+def _collect_chunks_from_nested(value: object, chunks: Sequence[tuple[int, int]]) -> set[int]:
+    used: set[int] = set()
+    if isinstance(value, str):
+        if "rdata.to(" in value:
+            return _collect_chunks_from_expr(value, chunks, allow_bare_rdata=True)
+        return set()
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in {"abi", "inputs", "outputs", "semantic_attrs", "parameters", "arguments"}:
+                continue
+            used.update(_collect_chunks_from_nested(item, chunks))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            used.update(_collect_chunks_from_nested(item, chunks))
+    return used
+
+
+def _event_used_rdata_chunks(
+    event: Mapping[str, object],
+    chunks: Sequence[tuple[int, int]],
+    hexagon_calls: Mapping[str, Mapping[str, object]],
+    calls_by_symbol: Mapping[str, Mapping[str, object]],
+    dev_fn_chunks: Mapping[str, set[int]],
+) -> set[int]:
+    used: set[int] = set()
+    kind = event.get("kind")
+    if kind == "function_call":
+        for arg in _split_top_level_args(str(event.get("arguments") or "")):
+            used.update(_collect_chunks_from_expr(arg, chunks, allow_bare_rdata=True))
+        callee = str(event.get("callee") or "")
+        used.update(dev_fn_chunks.get(callee, ()))
+        return used
+    if kind == "loop_copy":
+        for field in ("result", "source", "value"):
+            used.update(_collect_chunks_from_expr(event.get(field), chunks))
+        return used
+    if kind == "barrier":
+        return used
+    symbol = str(event.get("symbol") or "")
+    if symbol in hexagon_calls:
+        used.update(_collect_chunks_from_nested(hexagon_calls[symbol], chunks))
+    if symbol in calls_by_symbol:
+        used.update(_collect_chunks_from_nested(calls_by_symbol[symbol], chunks))
+    return used
+
+
+def attach_hexagon_rdata_chunks(
+    descriptor: Mapping[str, object],
+    chunks: Sequence[tuple[int, int]],
+    *,
+    emit_table: bool = True,
+    report_chunks: bool = False,
+) -> dict[str, object]:
+    """Attach native Hexagon rdata chunk layout metadata onto a C++ package descriptor."""
+    if descriptor.get("platform") != "hexagon":
+        raise CodegenError("Hexagon rdata chunking requires a Hexagon C++ descriptor.")
+    normalized = tuple((int(lo), int(hi)) for lo, hi in chunks)
+    if len(normalized) < 2:
+        raise CodegenError("Hexagon rdata chunking requires a head chunk and at least one payload chunk.")
+    updated = dict(descriptor)
+    updated["hexagon_rdata_chunks"] = normalized
+    updated["hexagon_report_chunks"] = bool(report_chunks)
+    if emit_table:
+        updated["hexagon_rdata_chunk_table_words"] = chunk_table_words(normalized)
+    else:
+        updated.pop("hexagon_rdata_chunk_table_words", None)
+
+    if report_chunks:
+        hexagon_calls = descriptor.get("hexagon_calls") or {}
+        calls_by_symbol = {str(call.get("symbol") or ""): call for call in descriptor.get("render_calls", ())}
+        dev_fn_chunks: dict[str, set[int]] = {}
+        for fn in descriptor.get("device_functions", ()):
+            fn_used: set[int] = set()
+            for ev in (fn.get("schedule") or {}).get("consumer_events", ()):
+                fn_used.update(_event_used_rdata_chunks(ev, normalized, hexagon_calls, calls_by_symbol, {}))
+            dev_fn_chunks[str(fn.get("function") or "")] = fn_used
+        entry_events = [dict(ev) for ev in descriptor.get("entry_events", ())]
+        event_chunks = [
+            _event_used_rdata_chunks(ev, normalized, hexagon_calls, calls_by_symbol, dev_fn_chunks)
+            for ev in entry_events
+        ]
+        finished = plan_finished_chunks(event_chunks)
+        for idx, chunk_ids in finished.items():
+            entry_events[idx]["hexagon_finished_chunks"] = chunk_ids
+        updated["entry_events"] = entry_events
+    return updated
+
+
+def render_hexagon_chunked_source(
+    module: IRModule,
+    chunks: Sequence[tuple[int, int]],
+    *,
+    emit_table: bool = True,
+    report_chunks: bool = False,
+    config: CppCodegenConfig | None = None,
+    capability_snapshot: Mapping[str, object] | None = None,
+) -> str:
+    """Render a Hexagon C++ source package natively with chunked rdata addressing."""
+    verify_module(module, expected_stage="bufferized_tir", expected_dialect="bufferized_tir")
+    verify_buffer_plan(module)
+    descriptor = describe_cpp_package(module, config=config, capability_snapshot=capability_snapshot)
+    chunked = attach_hexagon_rdata_chunks(
+        descriptor, chunks, emit_table=emit_table, report_chunks=report_chunks,
+    )
+    return render_cpp_package(chunked, CPP_RENDERER_VERSION)
+
+
 def render_cpp_package(
     descriptor: Mapping[str, object], renderer_version: str
 ) -> str:
@@ -1131,7 +1267,9 @@ __all__ = [
     "CPP_PACKAGE_DESCRIPTOR_SCHEMA",
     "CPP_RENDERER_VERSION",
     "CppCodegenConfig",
+    "attach_hexagon_rdata_chunks",
     "describe_cpp_package",
     "render_cpp_package",
     "render_cpp_source_package",
+    "render_hexagon_chunked_source",
 ]

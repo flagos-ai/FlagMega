@@ -23,7 +23,11 @@ from flagmega.runtime.backends.triton.precompiled_cubins import (
 )
 from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.hardware import normalize_token, resolve_hardware
-from flagmega.serving.hexagon_ggml import is_hexagon_ggml_manifest, verify_hexagon_ggml_artifact
+from flagmega.serving.hexagon_ggml import (
+    HEXAGON_GGML_SERVE_SCHEMA,
+    is_hexagon_ggml_manifest,
+    verify_hexagon_ggml_artifact,
+)
 from flagmega.serving.hub import HUB_INDEX_FILENAME, HUB_INDEX_SCHEMA, parse_hub_index
 from flagmega.serving.serve_export import export_serve_artifact
 
@@ -302,6 +306,7 @@ def publish_artifact_to_hub(
                 total_bytes=sum(p.stat().st_size for p in all_files),
                 manifest_bytes=(src / "artifact.json").stat().st_size,
                 rdata_bytes=int(gguf_info.get("bytes") or 0),
+                artifact_schema=HEXAGON_GGML_SERVE_SCHEMA,
             )
         elif is_minimal_src:
             if verify:

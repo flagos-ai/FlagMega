@@ -24,7 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from flagmega.artifacts.serve_package import ServeExportResult
+from flagmega.artifacts.manifest import resolve_artifact_path
+from flagmega.artifacts.serve_package import ServeExportResult, verify_serve_file_entries
 from flagmega.errors import ArtifactError
 from flagmega.io.file_integrity import hash_file, write_json_atomic
 from flagmega.serving.engine import GenerationResult
@@ -52,36 +53,6 @@ def _canonical_files_digest(files: Mapping[str, Mapping[str, Any]]) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
-
-
-def _verify_manifest_files(
-    root: Path,
-    files: Mapping[str, Any],
-    *,
-    verify_payloads: bool,
-    trust_verified: bool,
-) -> None:
-    for rel_path, spec in files.items():
-        if not isinstance(rel_path, str) or not rel_path or rel_path.startswith("/") or ".." in Path(rel_path).parts:
-            raise ArtifactError(f"Invalid relative file path {rel_path!r} in Hexagon serve manifest.")
-        if not isinstance(spec, Mapping) or "nbytes" not in spec or "sha256" not in spec:
-            raise ArtifactError(f"Invalid file integrity record for {rel_path!r} in Hexagon serve manifest.")
-        target = root / rel_path
-        if not target.is_file():
-            raise ArtifactError(f"Hexagon serve artifact is missing required file {rel_path!r}.")
-        expected_size = int(spec["nbytes"])
-        actual_size = target.stat().st_size
-        if actual_size != expected_size:
-            raise ArtifactError(
-                f"File size mismatch for {rel_path!r}: expected {expected_size} bytes, got {actual_size}."
-            )
-        if verify_payloads and not trust_verified:
-            expected_sha = str(spec["sha256"]).strip().lower()
-            actual_sha = hash_file(target).lower()
-            if actual_sha != expected_sha:
-                raise ArtifactError(
-                    f"SHA-256 digest mismatch for {rel_path!r}: expected {expected_sha}, got {actual_sha}."
-                )
 
 
 def _parse_positive_int(value: Any, label: str) -> int:
@@ -146,7 +117,7 @@ def _require_runtime_file(root: Path, files: Mapping[str, Any], rel_path: str, l
         raise ArtifactError(
             f"Hexagon serve artifact manifest 'files' is missing required {label} {rel_path!r}."
         )
-    if not (root / rel_path).is_file():
+    if not resolve_artifact_path(root, rel_path).is_file():
         raise ArtifactError(f"Hexagon serve artifact is missing required {label} {rel_path!r}.")
 
 
@@ -480,7 +451,7 @@ def _verify_part_manifest_assets(
     init_path: Path,
     *,
     verify_payloads: bool,
-) -> None:
+) -> _PartManifestState:
     """Validate ``assets/ggml/manifest.txt`` against the native ``fmr_manifest_open`` contract."""
     state = _parse_part_manifest(manifest_path)
     _validate_part_manifest_state(
@@ -507,6 +478,46 @@ def _verify_part_manifest_assets(
                 f"got {actual_crc:08x} for {library_path.name!r}."
             )
         _check_library_chunk_tables(lib_data, state.cuts, library_path, manifest_path)
+    return state
+
+
+def _verify_bundle_part_compatibility(
+    part_states: Sequence[_PartManifestState],
+    *,
+    expected_target: str | None,
+    runtime_context: int,
+) -> None:
+    """Enforce whole-bundle provider invariants matching ``ggml-flagos`` ``load_manifest_sub``."""
+    first = part_states[0]
+    for idx, state in enumerate(part_states):
+        if state.kv_layout != "llama":
+            raise ArtifactError(
+                f"Subpart decode-s{idx} uses unsupported kv_layout {state.kv_layout!r}; "
+                "ggml-flagos Hexagon provider requires 'llama'."
+            )
+        if expected_target and state.target != expected_target:
+            raise ArtifactError(
+                f"Subpart decode-s{idx} target {state.target!r} disagrees with bundle target {expected_target!r}."
+            )
+        if state.target != first.target:
+            raise ArtifactError(
+                f"Subpart target mismatch: decode-s0 has {first.target!r}, decode-s{idx} has {state.target!r}."
+            )
+        if state.block_count != first.block_count:
+            raise ArtifactError(
+                f"Subpart block_count mismatch: decode-s0 has {first.block_count}, "
+                f"decode-s{idx} has {state.block_count}."
+            )
+        if state.capacity != first.capacity:
+            raise ArtifactError(
+                f"Subpart context capacity mismatch: decode-s0 has {first.capacity}, "
+                f"decode-s{idx} has {state.capacity}."
+            )
+    if runtime_context != first.capacity:
+        raise ArtifactError(
+            f"Hexagon serve artifact runtime.context ({runtime_context}) disagrees with compiled part manifest "
+            f"capacity ({first.capacity})."
+        )
 
 
 def _verify_runtime_entries(
@@ -514,6 +525,7 @@ def _verify_runtime_entries(
     runtime: Mapping[str, Any],
     files: Mapping[str, Any],
     *,
+    expected_target: str | None = None,
     verify_payloads: bool = False,
 ) -> None:
     server_rel = str(runtime["server_binary"])
@@ -541,28 +553,30 @@ def _verify_runtime_entries(
 
     subparts = _parse_positive_int(runtime["subparts"], "runtime.subparts")
     parts_rel = str(runtime["parts_dir"]).strip("/")
-    parts_dir = root / parts_rel
-    library_path = root / library_rel
+    parts_dir = resolve_artifact_path(root, parts_rel)
+    library_path = resolve_artifact_path(root, library_rel)
+    part_states: list[_PartManifestState] = []
     for idx in range(subparts):
         part_ggml_rel = f"{parts_rel}/decode-s{idx}/assets/ggml"
         for filename in _REQUIRED_PART_GGML_FILES:
             _require_runtime_file(root, files, f"{part_ggml_rel}/{filename}", "subpart asset")
         part_ggml_dir = parts_dir / f"decode-s{idx}" / "assets" / "ggml"
-        _verify_part_manifest_assets(
-            part_ggml_dir / "manifest.txt",
-            library_path,
-            part_ggml_dir / "derived.bin",
-            part_ggml_dir / "init.bin",
-            verify_payloads=verify_payloads,
+        part_states.append(
+            _verify_part_manifest_assets(
+                part_ggml_dir / "manifest.txt",
+                library_path,
+                part_ggml_dir / "derived.bin",
+                part_ggml_dir / "init.bin",
+                verify_payloads=verify_payloads,
+            )
         )
 
-    parts_context = _resolve_parts_context(parts_dir, subparts)
     runtime_context = _parse_positive_int(runtime["context"], "runtime.context")
-    if runtime_context != parts_context:
-        raise ArtifactError(
-            f"Hexagon serve artifact runtime.context ({runtime_context}) disagrees with compiled part manifest "
-            f"capacity ({parts_context})."
-        )
+    _verify_bundle_part_compatibility(
+        part_states,
+        expected_target=expected_target,
+        runtime_context=runtime_context,
+    )
     gguf_meta = runtime.get("gguf")
     if isinstance(gguf_meta, Mapping) and gguf_meta.get("path"):
         rel_gguf = str(gguf_meta["path"])
@@ -603,14 +617,21 @@ def verify_hexagon_ggml_artifact(
     files = manifest.get("files")
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Hexagon serve artifact manifest must declare a non-empty 'files' map.")
-    _verify_manifest_files(root, files, verify_payloads=verify_payloads, trust_verified=trust_verified)
+    verify_serve_file_entries(root, files, verify_payloads=verify_payloads, trust_verified=trust_verified)
     recorded_hash = manifest.get("artifact_semantic_hash")
     expected_hash = _canonical_files_digest(files)
     if recorded_hash != expected_hash:
         raise ArtifactError(
             f"Hexagon serve artifact semantic hash mismatch: expected {expected_hash}, got {recorded_hash!r}."
         )
-    _verify_runtime_entries(root, runtime, files, verify_payloads=verify_payloads and not trust_verified)
+    expected_target = str(manifest.get("target") or "").strip() or None
+    _verify_runtime_entries(
+        root,
+        runtime,
+        files,
+        expected_target=expected_target,
+        verify_payloads=verify_payloads and not trust_verified,
+    )
     return manifest
 
 
@@ -723,8 +744,6 @@ def _stage_runtime_bundle(
         gguf_meta["path"] = rel_gguf
         gguf_meta["file"] = resolved_gguf.name
         gguf_meta["bytes"] = resolved_gguf.stat().st_size
-        if "ModelScope" in str(gguf_meta.get("source") or ""):
-            gguf_meta["source"] = "bartowski/Qwen4-35B-A3B-GGUF"
 
     # Keep a standalone release.json alongside assets/run.ps1 so users without `flagmega` can still run it.
     if (assets_dir / "run.ps1").is_file():
@@ -746,8 +765,8 @@ def export_hexagon_ggml_artifact(
     gguf_path: str | Path | None = None,
     gguf_sha256: str | None = None,
     target: str = "hexagon-v81",
-    model_family: str = "qwen4exp",
-    parameter_size: str = "35B-A3B",
+    model_family: str | None = None,
+    parameter_size: str | None = None,
     extra_args: Sequence[str] | None = None,
     hardlink_gguf: bool = True,
     verify: bool = True,
@@ -794,20 +813,29 @@ def export_hexagon_ggml_artifact(
         cert_rel = "assets/flagmega-test.cer" if (staging / "assets" / "flagmega-test.cer").is_file() else None
         enable_rel = "assets/enable-npu.ps1" if (staging / "assets" / "enable-npu.ps1").is_file() else None
         library_name = str(rel_meta["library"])
+        resolved_family = model_family or (
+            str(rel_meta["model_family"]) if rel_meta.get("model_family") else None
+        )
+        resolved_params = parameter_size or (
+            str(rel_meta["parameter_size"]) if rel_meta.get("parameter_size") else None
+        )
+        metadata: dict[str, Any] = {
+            "hardware": hardware,
+            "quantization": quantization,
+            "model": str(rel_meta.get("model") or ""),
+            "versions": dict(rel_meta.get("versions") or {}),
+        }
+        if resolved_family:
+            metadata["model_family"] = resolved_family
+        if resolved_params:
+            metadata["parameter_size"] = resolved_params
         manifest: dict[str, Any] = {
             "schema": HEXAGON_GGML_SERVE_SCHEMA,
             "status": "executable",
             "target": target,
             "codegen_backend": HEXAGON_GGML_BACKEND,
             "artifact_semantic_hash": _canonical_files_digest(files),
-            "metadata": {
-                "hardware": hardware,
-                "quantization": quantization,
-                "model_family": model_family or str(rel_meta.get("model_family") or "qwen4exp"),
-                "parameter_size": parameter_size or str(rel_meta.get("parameter_size") or "35B-A3B"),
-                "model": str(rel_meta.get("model") or ""),
-                "versions": dict(rel_meta.get("versions") or {}),
-            },
+            "metadata": metadata,
             "runtime": {
                 "server_binary": "assets/bin/llama-server.exe",
                 "library": f"assets/npu/{library_name}",
@@ -830,7 +858,7 @@ def export_hexagon_ggml_artifact(
         if verify:
             verify_hexagon_ggml_artifact(staging, verify_payloads=True, trust_verified=False)
         else:
-            _verify_runtime_entries(staging, manifest["runtime"], files)
+            _verify_runtime_entries(staging, manifest["runtime"], files, expected_target=target)
         _replace_directory_atomic(staging, dst)
     except BaseException:
         if staging.exists():
@@ -847,6 +875,7 @@ def export_hexagon_ggml_artifact(
         total_bytes=total_bytes,
         manifest_bytes=manifest_path.stat().st_size,
         rdata_bytes=rdata_bytes,
+        artifact_schema=HEXAGON_GGML_SERVE_SCHEMA,
     )
 
 

@@ -1,7 +1,6 @@
 # Copyright 2025- FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""export.ggml_hexagon: the GGUF read through gguf-py, rdata entries named by declared ranges or bytes, outputs
-replaced."""
+"""hosting.hexagon_provider: GGUF storage ranges, rdata entries named by declared ranges or bytes, atomic outputs."""
 
 import os
 
@@ -10,8 +9,8 @@ import pytest
 
 gguf = pytest.importorskip("gguf")
 
-from flagmega.export.ggml_hexagon import (GgufFile, declared_names, library_chunks, name_entries, read_chunks,  # noqa: E402
-                                          write_outputs)
+from flagmega.hosting.hexagon_provider import (GgufFile, declared_names, library_chunks, name_entries,  # noqa: E402
+                                               read_chunks, write_outputs)
 
 SHAPES = {"token_embd.weight": (64, 8), "blk.0.attn_norm.weight": (8, ), "blk.1.ffn_up.weight": (24, 8),
           "output_norm.weight": (3, )}

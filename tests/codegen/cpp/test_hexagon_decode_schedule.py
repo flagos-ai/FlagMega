@@ -4,8 +4,11 @@
 
 import pytest
 
+from flagmega.codegen.cpp.expressions import translate
+from flagmega.codegen.cpp.hexagon_chunks import plan_finished_chunks
 from flagmega.codegen.cpp.hexagon_fusion import apply_hexagon_fusions
-from flagmega.export.hexagon_chunks import report_finished_chunks
+from flagmega.codegen.cpp.renderer import attach_hexagon_rdata_chunks
+from flagmega.errors import CodegenError
 
 
 def _at(offset):
@@ -124,13 +127,38 @@ def test_other_products_neither_take_nor_start_loads(change):
 
 
 def test_chunks_are_reported_behind_their_last_reader():
-    source = "\n".join(["static unsigned char *ftt_rdata_chunk[2];", "FTT_GLOBAL void flagmega_main(", ") {",
-                        "    layer(ftt_rdata_chunk[0]);", "    layer(ftt_rdata_chunk[0], ftt_rdata_chunk[1]);",
-                        "    layer(ftt_rdata_chunk[1]);", "}"])
-    lines = report_finished_chunks(source).split("\n")
-    assert [line for line in lines if "chunk_done(ftt" in line] == [
-        "    if (ftt_hexagon_chunk_done) ftt_hexagon_chunk_done(ftt_rdata_chunk[0]);"]
-    assert "ftt_hexagon_chunk_done" in lines[lines.index("    layer(ftt_rdata_chunk[0], ftt_rdata_chunk[1]);") + 1]
+    chunks = [(0, 0), (0, 512), (512, 1024)]
+    used_0: set[int] = set()
+    expr_0 = translate("rdata.to(tl.pointer_type(tl.float32)) + 16", rdata_chunks=chunks, used_chunks=used_0)
+    assert expr_0 == "reinterpret_cast<float *>(ftt_rdata_chunk[0] + 64LL)"
+    assert used_0 == {0}
+
+    used_1: set[int] = set()
+    expr_1 = translate("rdata.to(tl.pointer_type(tl.uint8)) + 512", rdata_chunks=chunks, used_chunks=used_1)
+    assert expr_1 == "reinterpret_cast<unsigned char *>(ftt_rdata_chunk[1] + 0LL)"
+    assert used_1 == {1}
+
+    with pytest.raises(CodegenError, match="non-constant offset"):
+        translate("rdata.to(tl.pointer_type(tl.float32)) + i", rdata_chunks=chunks)
+
+    assert plan_finished_chunks([{0}, {0, 1}, {1}]) == {1: [0]}
+    descriptor = {
+        "platform": "hexagon",
+        "entry_events": [
+            {"kind": "function_call", "callee": "layer", "arguments": "rdata.to(tl.pointer_type(tl.uint8)) + 0"},
+            {
+                "kind": "function_call",
+                "callee": "layer",
+                "arguments": "rdata.to(tl.pointer_type(tl.uint8)) + 0, rdata.to(tl.pointer_type(tl.uint8)) + 512",
+            },
+            {"kind": "function_call", "callee": "layer", "arguments": "rdata.to(tl.pointer_type(tl.uint8)) + 512"},
+        ],
+    }
+    attached = attach_hexagon_rdata_chunks(descriptor, chunks, emit_table=True, report_chunks=True)
+    assert attached["entry_events"][0].get("hexagon_finished_chunks") is None
+    assert attached["entry_events"][1]["hexagon_finished_chunks"] == [0]
+    assert attached["entry_events"][2].get("hexagon_finished_chunks") is None
+    assert attached["hexagon_rdata_chunk_table_words"][1] == len(chunks)
 
 
 def test_every_run_of_a_shared_layer_function_has_its_inject_memory():

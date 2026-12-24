@@ -53,7 +53,8 @@ Exit codes are part of the contract:
 | `replay` | Alias of `resume` with the same behavior. |
 | `artifact verify` | Verify an artifact directory. |
 | `artifact compact-sources` | Export a serve-ready artifact with unreferenced raw checkpoint bytes stripped from `assets/sources/`. |
-| `artifact export-hexagon-ggml` | Export an unpacked Hexagon `ggml-flagos` runtime bundle into a verified serve-only artifact (`flagmega.hexagon-ggml-serve/v1`). |
+| `artifact build-hexagon` | Compile a GGUF model recipe into one linked Hexagon program library and per-part `ggml-flagos` manifests. |
+| `artifact export-serve` | Export a minimal serve-only binary artifact (`flagmega.serve-artifact/v1` or `flagmega.hexagon-ggml-serve/v1`). |
 | `artifact precompile-cubins` | Precompile and bundle Triton kernel binaries (`.cubin`/`.hsaco`) into `assets/cubins/` for zero-JIT startup. |
 | `artifact publish` | Compact a serve-only artifact and publish it to Hugging Face in branch-per-variant layout. |
 | `artifact refresh-codegen` | Rebuild Triton code against verified readonly assets. |
@@ -247,15 +248,24 @@ or running cold JIT compilation.
 ## artifact export-serve
 
 ```sh
-flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device cuda:0] [--fast-load] [--json]
+flagmega artifact export-serve PATH --output DIR [--precompile-cubins] [--device cuda:0] [--fast-load] \
+  [--hardware SKU] [--quantization DTYPE] [--gguf FILE] [--gguf-sha256 HEX] \
+  [--model-family NAME] [--parameter-size SIZE] [--hardlink-gguf | --no-hardlink-gguf] [--json]
 ```
 
-Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`) containing
-only runtime-required files: a compact `artifact.json`, a single flat dense
-`assets/rdata.bin` (with all `assets/sources/` tensors baked in), packed expert banks and
-host staging tables, and the 2-file `assets/cubins/` bundle. All compilation-only files
-(`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`)
-are stripped and every remaining binary file is SHA-256 verified.
+Exports a minimal serve-only binary artifact containing only runtime-required files:
+
+- For a compiled FlagMega artifact (`artifact.json`), emits `flagmega.serve-artifact/v1` with a compact
+  `artifact.json`, a single flat dense `assets/rdata.bin` (with all `assets/sources/` tensors baked in),
+  packed expert banks and host staging tables, and the 2-file `assets/cubins/` bundle. Compilation-only
+  files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
+  stripped and every remaining binary file is SHA-256 verified.
+- For an unpacked Hexagon `ggml-flagos` runtime bundle (`release.json` without `artifact.json`), emits
+  `flagmega.hexagon-ggml-serve/v1` with `artifact.json` and `assets/` layout. Derives and validates KV
+  context length, `kv_layout=llama`, target, and `block_count` across all compiled
+  `decode-s*/assets/ggml/manifest.txt` files, verifies all launcher/provider binaries, DSP skeleton,
+  catalog, and per-part assets (`manifest.txt`, `derived.bin`, `init.bin`), hashes all bundled files
+  (including `--gguf`), and swaps the output directory atomically.
 
 ## artifact build-hexagon
 
@@ -264,25 +274,11 @@ flagmega artifact build-hexagon --model RECIPE.json --target TARGET --gguf MODEL
   --out DIR [--context N] [--force] [--keep-weights] [--json]
 ```
 
-Compiles a JSON-described GGUF decoder model recipe (`flagmega.export.hexagon_model`) into a
+Compiles a JSON-described GGUF decoder model recipe (`flagmega.hosting.hexagon_build`) into a
 single linked Hexagon program library (`DIR/<library>`), per-part `ggml-flagos` manifests
 (`DIR/decode-s*/assets/ggml/{manifest.txt,derived.bin,init.bin}`), and `DIR/parts.txt`. Verifies
 each freshly rendered part artifact before removing temporary `rdata.bin` copies (pass
 `--keep-weights` to retain them) and validates `build_inputs.json` before reusing cached parts.
-
-## artifact export-hexagon-ggml
-
-```sh
-flagmega artifact export-hexagon-ggml PATH --output DIR [--hardware SKU] [--quantization DTYPE] \
-  [--gguf FILE] [--gguf-sha256 HEX] [--model-family NAME] [--parameter-size SIZE] \
-  [--hardlink-gguf | --no-hardlink-gguf] [--json]
-```
-
-Packages an unpacked Hexagon `ggml-flagos` runtime bundle into a verified serve-only artifact
-(`flagmega.hexagon-ggml-serve/v1`) with `artifact.json` and `assets/` layout. Derives and validates
-the KV context length across all compiled `decode-s*/assets/ggml/manifest.txt` files, verifies all
-launcher/provider binaries, DSP skeleton, catalog, and per-part assets (`manifest.txt`, `derived.bin`,
-`init.bin`), hashes all bundled files (including `--gguf`), and swaps the output directory atomically.
 
 ## artifact publish
 

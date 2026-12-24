@@ -81,7 +81,7 @@ def main() -> int:
         "template_binding": template_binding("backends"),
     }
     src_path = sources_dir / "qwen3.5-qcs9075-decode.json"
-    src_path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8")
+    src_path.write_text(json.dumps(source, indent=2) + "\n", encoding="utf-8", newline="\n")
     _render(src_path, FIGURES / "qwen3.5-qcs9075-decode.svg")
     return 0
 

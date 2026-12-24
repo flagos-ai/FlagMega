@@ -118,12 +118,12 @@ The first run took 59 minutes, almost all of it step 4 (2026-12-18; MiniCPM-V-4.
 is kept.
 
 To update, run `git pull` in `FlagMega` and `ggml-flagos`, then `.\setup.ps1`. Both `build.py` and the shared
-package builder (`flagmega artifact build-hexagon` / `flagmega.export.hexagon_model`) record and validate the build
+package builder (`flagmega artifact build-hexagon` / `flagmega.hosting.hexagon_build`) record and validate the build
 inputs (`build_inputs.json`: GGUF SHA-256 and size, target, context length, prefill sizes, model spec, and
 `libhexagon_buffer_runner_skel.so` SHA-256), so changing any input invalidates cached parts and triggers a rebuild.
 Pass `.\setup.ps1 -Force` after changing FlagMega's C++ kernel headers.
 
-`flagmega.export.hexagon_model` verifies every freshly rendered part artifact (`decode-s*` and `prefill*-s*`) with
+`flagmega.hosting.hexagon_build` verifies every freshly rendered part artifact (`decode-s*` and `prefill*-s*`) with
 FlagMega's artifact verifier before cleaning up the temporary `assets\rdata.bin` copies (if you pass
 `--keep-weights` to `flagmega artifact build-hexagon`, you can also re-run `& $PY -m flagmega artifact verify` on
 individual part directories afterward). After step 4 finishes, verify the signed NPU library catalog:
@@ -160,7 +160,7 @@ python -c "import json, math, urllib.request; req = urllib.request.Request('http
 ### Package and verify a serving bundle
 
 To turn the local build (`D:\fm\out` and `D:\fm\ggml-flagos\build\bin`) into the unpacked runtime bundle expected
-by `flagmega artifact export-hexagon-ggml`, assemble `bin/`, `npu/`, `parts/`, `licenses/`, `flagmega-test.cer`,
+by `flagmega artifact export-serve`, assemble `bin/`, `npu/`, `parts/`, `licenses/`, `flagmega-test.cer`,
 `enable-npu.ps1`, `run.ps1`, and `release.json`, then export and verify:
 
 ```powershell
@@ -192,7 +192,7 @@ $ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Whe
     gguf        = @{ file = (Split-Path -Leaf $MODEL_GGUF); bytes = (Get-Item $MODEL_GGUF).Length; source = "bartowski/Qwen4-35B-A3B-GGUF" }
 } | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 "$BUNDLE\release.json"
 
-& $PY -m flagmega artifact export-hexagon-ggml "$BUNDLE" `
+& $PY -m flagmega artifact export-serve "$BUNDLE" `
     --output "$OUT\serve-qwen4-x2ee" `
     --hardware qualcomm-x2-elite-extreme `
     --quantization q4_k_m `
@@ -356,7 +356,7 @@ Additional verified measurements:
   implementing QSA top-k selection on Hexagon.
 - Batch size one, text only.
 - The compiled library depends on the GGUF file, the target, the context size and the prefill sizes;
-  `flagmega.export.hexagon_model` and `build.py` record and validate these inputs before reusing cached parts or
+  `flagmega.hosting.hexagon_build` and `build.py` record and validate these inputs before reusing cached parts or
   libraries.
 
 ## Troubleshooting
@@ -459,7 +459,7 @@ process: do not run llama.cpp at the same time.
 | [`requirements-hexagon.txt`](requirements-hexagon.txt) | Python packages of the compiler |
 | [`env.ps1`](env.ps1) | Paths, compiler environment and run-time variables |
 | [`build_host.ps1`](build_host.ps1) | Invokes `src/flagmega/runtime/device/hexagon_host/windows/build.ps1` to build the shared Windows FastRPC transport and native runtime |
-| [`build.py`](build.py) | Compiles (via `flagmega.export.hexagon_model`), links and signs the model library |
+| [`build.py`](build.py) | Compiles (via `flagmega.hosting.hexagon_build`), links and signs the model library |
 | [`sign.py`](sign.py) | Catalog signing |
 | [`models/`](models) | Model recipes (`qwen4-35b-a3b-q4_k_m.json` plus MiniCPM5 / MiniCPM-V-4.7 recipes) |
 | [`benchmark/`](benchmark) | Pinned raw `llama-bench -o json` benchmark data (`qwen4-x2ee-bench.json`) |

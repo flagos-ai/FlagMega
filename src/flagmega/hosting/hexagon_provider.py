@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Export a FlagMega Hexagon build for ggml (the ggml-flagos Hexagon provider): one manifest per part.
 
-    python -m flagmega.export.ggml_hexagon --gguf MODEL.gguf --build BUILD [--libs LIBDIR] [--kv-layout llama] \
+    python -m flagmega.hosting.hexagon_provider --gguf MODEL.gguf --build BUILD [--libs LIBDIR] [--kv-layout llama] \
         [--parts 3] [--prefill-sizes 320,256,64,32,8,2]
 
 BUILD holds the part artifacts decode-s<i> and prefill<N>-s<i>; LIBDIR/prefill<first size>-s<i>/libflagmega_programs.so
@@ -20,8 +20,8 @@ manifest.txt (text, one record per line; a reader refuses records it does not kn
     library <crc32> <bytes> <basename>          zlib CRC-32 of the whole library file
     rdata <bytes>                               the rdata pool (padded to 4 KiB)
     chunk <lo> <hi>                             the rdata pieces the library takes as launch arguments, in order
-                                                (the chunk table hexagon_chunks compiled into the library; for a library
-                                                without one, chunks.txt beside it)
+                                                (the chunk table codegen.cpp.hexagon_chunks compiled into the library;
+                                                for a library without one, chunks.txt beside it)
     weight <name> <offset> <bytes> <crc32>      a GGUF tensor's raw bytes at rdata offset; CRC-32 of its first and last
                                                 4 KiB, then the size as 8 bytes little endian (checked at load)
     derived <offset> <bytes> <derived.bin off>  a constant the compiler computed (bytes in derived.bin)
@@ -40,56 +40,56 @@ tensors instead.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
-import re
 import struct
 import sys
 import zlib
 from pathlib import Path
 
+from flagmega.artifacts.rdata import read_rdata_index
+from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST
+from flagmega.codegen.cpp.hexagon_chunks import TABLE_MAGIC, chunks_of
+from flagmega.errors import ImporterError
+from flagmega.io.checkpoint_storage import GgufStorage
+from flagmega.io.file_integrity import hash_file
+
 MANIFEST_VERSION = 2
 SAMPLE = 4096
+CHUNK_TABLE_MAGIC = TABLE_MAGIC
 
 
 class GgufFile:
-    """A GGUF's key/values and tensor byte ranges, read with gguf-py (llama.cpp's reader, the one FlagMega's
-    GGUFCheckpoint uses). tensors: name -> (absolute offset, bytes up to the next tensor or the file end)."""
+    """GGUF metadata and raw tensor byte ranges backed by ``flagmega.io.checkpoint_storage.GgufStorage``."""
 
     def __init__(self, path):
         try:
-            from gguf import GGUFReader
-        except ImportError as error:
-            raise SystemExit("the export needs the 'gguf' package (llama.cpp's gguf-py)") from error
-        self.path = Path(path)
-        self.reader = GGUFReader(self.path)
-        self.align = int(self.reader.alignment)
+            self.storage = GgufStorage(path)
+        except ImporterError as error:
+            if "optional 'gguf' package" in str(error):
+                raise SystemExit("the export needs the 'gguf' package (llama.cpp's gguf-py)") from error
+            raise SystemExit(str(error)) from error
+        self.path = self.storage.path
+        self.align = self.storage.alignment
         size = self.path.stat().st_size
-        starts = sorted(int(t.data_offset) for t in self.reader.tensors) + [size]
+        spans = {name: self.storage.raw_tensor_range(name) for name in self.storage.keys}
+        starts = sorted(span.offset for span in spans.values()) + [size]
         self.tensors, self.nbytes = {}, {}
-        for t in self.reader.tensors:
-            off = int(t.data_offset)
-            self.tensors[t.name] = (off, next(s for s in starts if s > off) - off)
-            self.nbytes[t.name] = int(t.n_bytes)
-        self._sha256 = None
+        for name, span in spans.items():
+            off = span.offset
+            self.tensors[name] = (off, next(s for s in starts if s > off) - off)
+            self.nbytes[name] = span.nbytes
 
     def sha256(self):
-        """The file's SHA-256 (what FlagMega records for a source it packed from), computed once."""
-        if self._sha256 is None:
-            h = hashlib.sha256()
-            with open(self.path, "rb") as f:
-                while block := f.read(8 << 20):
-                    h.update(block)
-            self._sha256 = h.hexdigest()
-        return self._sha256
+        """The file's SHA-256 (cached and stat-validated by ``GgufStorage``)."""
+        return self.storage.source_file_digest(self.path)
 
     def value(self, key, default=None):
-        field = self.reader.get_field(key)
-        return default if field is None else field.contents()
+        return self.storage.metadata(key, default)
 
     def read(self, name, off, n):
-        base = self.tensors[name][0] + off
-        return bytes(self.reader.data[base:base + n])
+        return self.storage.read_raw_bytes(name, off, n)
 
 
 def sample_crc(read, nbytes):
@@ -110,9 +110,9 @@ def file_crc(path):
 
 def rdata_entries(artifact):
     """(offset, nbytes) of the artifact's rdata entries, sorted; the image path; and the index."""
-    index = json.loads((artifact / "assets" / "rdata.index.json").read_text())
+    index = read_rdata_index(Path(artifact) / "assets")
     entries = sorted((int(e["offset"]), int(e["nbytes"])) for e in index["entries"])
-    return entries, artifact / "assets" / "rdata.bin", index
+    return entries, Path(artifact) / "assets" / str(index.get("image", "rdata.bin")), index
 
 
 _IMAGE_SHA = {}
@@ -122,18 +122,14 @@ def rdata_identity(artifact, manifest):
     """What the programs of a part must share: the rdata pool's bytes. A v3 index's digest is the image's; a v5
     index's digest also covers the compiler's buffer names, which differ between a part's programs, so its identity
     is the layout (entries, program destinations and source ranges) plus the image's own SHA-256 (derived bytes)."""
-    if manifest["rdata"].get("digest_kind") != "sha256-source-layout/v1":
+    if manifest["rdata"].get("digest_kind") != SOURCE_LAYOUT_DIGEST:
         return manifest["rdata"]["sha256"]
-    index = json.loads((artifact / "assets" / "rdata.index.json").read_text())
-    image = artifact / "assets" / "rdata.bin"
+    index = read_rdata_index(Path(artifact) / "assets")
+    image = Path(artifact) / "assets" / str(index.get("image", "rdata.bin"))
     st = image.stat()
     key = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     if key not in _IMAGE_SHA:
-        h = hashlib.sha256()
-        with open(image, "rb") as f:
-            while block := f.read(8 << 20):
-                h.update(block)
-        _IMAGE_SHA[key] = h.hexdigest()
+        _IMAGE_SHA[key] = hash_file(image)
     sources = index["sources"]
     entries = tuple(sorted((int(e["offset"]), int(e["nbytes"])) for e in index["entries"]))
     programs = tuple(sorted((tuple(tuple(r) for r in p.get("ranges", [])),
@@ -193,7 +189,6 @@ def declared_names(gguf, index, where):
     sources = index["sources"]
     intervals = sorted((off, off + gguf.nbytes[name], name) for name, (off, _) in gguf.tensors.items())
     starts = [x[0] for x in intervals]
-    import bisect
 
     def find_tensor(off, nbytes):
         idx = bisect.bisect_right(starts, off) - 1
@@ -282,28 +277,6 @@ def name_entries(gguf, entries, image):
     return out
 
 
-def chunks_of(named, total):
-    """The rdata pieces of a chunked library: cuts at every layer start, the end of the last layer, both ends of every
-    non-layer weight and the padded end (flagmega.export.hexagon_chunks builds the library with these)."""
-    layers, cuts = {}, {0}
-    for off, n, name in named:
-        m = re.match(r"blk\.(\d+)\.", name or "")
-        if m:
-            lo, hi = layers.get(int(m.group(1)), (1 << 62, 0))
-            layers[int(m.group(1))] = (min(lo, off), max(hi, off + n))
-        elif name is not None:
-            cuts |= {off, off + n}
-    spans = sorted(layers.values())
-    cuts |= {lo for lo, _ in spans} | {spans[-1][1], total}
-    cuts = sorted(c for c in cuts if c <= total)
-    chunks = [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1) if cuts[i + 1] > cuts[i]]
-    # The first chunk is the programs' rdata argument and holds no weight: empty when a weight starts the image (a
-    # prefix part's token_embd).
-    if any(off == 0 and name is not None for off, _, name in named):
-        chunks.insert(0, (0, 0))
-    return chunks
-
-
 def read_chunks(path, total):
     """A recorded chunk list (lines "lo hi"): contiguous from 0 to the padded rdata end (total)."""
     chunks = [tuple(int(v) for v in line.split()) for line in Path(path).read_text().splitlines() if line.strip()]
@@ -313,11 +286,8 @@ def read_chunks(path, total):
     return chunks
 
 
-CHUNK_TABLE_MAGIC = 0x314B4E5548434D46  # "FMCHUNK1": flagmega.export.hexagon_chunks chunk_table
-
-
 def library_chunks(library):
-    """Return the rdata chunk table hexagon_chunks compiled into the library (64-bit little-endian words:
+    """Return the rdata chunk table compiled into the library (64-bit little-endian words:
     magic, n, lo/hi pairs, ~sum), or None for a library built without one. The runtime's library check reads
     the same table (flagmega_rt check_chunk_tables)."""
     data = Path(library).read_bytes()
@@ -336,60 +306,85 @@ def library_chunks(library):
     return list(tables.pop()) if tables else None
 
 
+def _tensor_raw_bytes(tensor) -> bytes:
+    import torch
+
+    contiguous = tensor.contiguous()
+    return contiguous.view(torch.uint8).numpy().tobytes() if contiguous.numel() else b""
+
+
 def program_args(artifact):
-    """The launch arguments of an artifact in signature order: (name, kind, raw initial bytes or None, nbytes), as
-    FlagMega's own Hexagon backend constructs them (serving/hexagon_backend.HexagonPart)."""
+    """Launch arguments of an artifact in signature order: ``(name, kind, init_bytes_or_none, nbytes, role)``.
+
+    Derived directly from the artifact's typed ``runtime_binding`` and verified buffer plan.
+    """
     import torch
 
     from flagmega.abi.states.paged_attention import create_paged_attention_state
     from flagmega.artifacts import load_artifact
-    from flagmega.ir import RefType
+    from flagmega.ir import DistributedType, RefType, verify_buffer_plan
     from flagmega.ir.schemas.states.paged_attention import paged_attention_state_config_from_type
-    from flagmega.serving.hexagon_backend import _local_type, _state_tensors
 
     manifest, module = load_artifact(artifact, verify_rdata_payload=False)
+    plan = verify_buffer_plan(module)
     binding = manifest["codegen"]["runtime_binding"]
     signature = list(binding["signature"])
     pools = {pool["name"]: pool for pool in binding["pools"]}
-    entry = module.function_map[module.entry]
-    host, kinds, roles, position, capacity, blocks = {}, {}, {}, 0, None, None
-    for value_type in (_local_type(module.node_map[p].type) for p in entry.parameters):
-        if isinstance(value_type, RefType):
-            paged = None
-            if value_type.name == "paged_attention_kv_cache":
-                config = paged_attention_state_config_from_type(value_type)
-                paged, capacity = create_paged_attention_state(config), int(config.max_sequence_length)
-                blocks = int(config.num_blocks)
-            tensors, kind = _state_tensors(value_type, paged), "state"
-            for k, (field, _) in enumerate(value_type.fields):
-                roles[signature[position + k]] = f"{value_type.name}.{field}"
-        else:
-            tensors = [torch.zeros(tuple(d.fixed_value for d in value_type.shape),
-                                   dtype=getattr(torch, value_type.dtype.value))]
-            kind = "input" if position == 0 else "param"
-        for tensor in tensors:
-            host[signature[position]], kinds[signature[position]] = tensor, kind
-            position += 1
-    outputs = [t for t in (_local_type(module.node_map[v].type) for v in entry.outputs) if not isinstance(t, RefType)]
-    results = [name for name in signature[position:] if name not in pools]
-    if len(results) != len(outputs):
-        raise SystemExit(f"{artifact}: signature {signature} does not match {len(outputs)} entry outputs")
-    for name, value_type in zip(results, outputs, strict=True):
-        host[name] = torch.zeros(tuple(d.fixed_value for d in value_type.shape),
-                                 dtype=getattr(torch, value_type.dtype.value))
-        kinds[name] = "result"
-    if "last_row" in host:
-        host["last_row"].fill_(int(module.metadata.get("tokens_per_call", 1)) - 1)
+    arg_by_name = {arg["name"]: arg for arg in binding["arguments"]}
+    tokens_per_call = int(module.metadata.get("tokens_per_call", 1))
+
+    ref_cursors: dict[str, int] = {}
+    paged_states: dict[str, dict[str, bytes]] = {}
+    capacity, blocks = None, None
     args = []
-    for name in signature:
+    for index, name in enumerate(signature):
         if name in pools:
             args.append((name, f"pool.{pools[name]['storage']}", None, int(pools[name]["nbytes"]), "-"))
             continue
-        t = host[name].contiguous()
-        raw = t.view(torch.uint8).numpy().tobytes() if t.numel() else b""
-        init = raw if kinds[name] in ("state", "param") and any(raw) else None
-        args.append((name, kinds[name], init, len(raw), roles.get(name, "-")))
-    return manifest, int(module.metadata.get("tokens_per_call", 1)), args, (capacity, blocks)
+        arg = arg_by_name.get(name)
+        if arg is None:
+            raise SystemExit(f"{artifact}: signature argument {name!r} missing from runtime_binding")
+        node_id = str(arg["value"])
+        raw_type = module.node_map[node_id].type
+        value_type = raw_type.tensor if isinstance(raw_type, DistributedType) else raw_type
+        buf = plan.buffer_map[str(arg["buffer"])]
+        nbytes = int(buf.nbytes)
+        if arg["role"] == "result":
+            args.append((name, "result", None, nbytes, "-"))
+            continue
+        if isinstance(value_type, RefType):
+            field_idx = ref_cursors.get(node_id, 0)
+            ref_cursors[node_id] = field_idx + 1
+            field_name, _ = value_type.fields[field_idx]
+            role = f"{value_type.name}.{field_name}"
+            init = None
+            if value_type.name == "paged_attention_kv_cache":
+                if node_id not in paged_states:
+                    config = paged_attention_state_config_from_type(value_type)
+                    capacity = int(config.max_sequence_length)
+                    blocks = int(config.num_blocks)
+                    state = create_paged_attention_state(config)
+                    paged_states[node_id] = {
+                        fname: _tensor_raw_bytes(tensor) for fname, tensor in state.tensor_fields().items()
+                    }
+                raw = paged_states[node_id][field_name]
+                nbytes = len(raw)
+                init = raw if any(raw) else None
+            args.append((name, "state", init, nbytes, role))
+            continue
+        kind = "input" if index == 0 else "param"
+        init = None
+        if name == "last_row":
+            tensor = torch.full(
+                tuple(d.fixed_value for d in value_type.shape),
+                tokens_per_call - 1,
+                dtype=getattr(torch, value_type.dtype.value),
+            )
+            raw = _tensor_raw_bytes(tensor)
+            nbytes = len(raw)
+            init = raw if any(raw) else None
+        args.append((name, kind, init, nbytes, "-"))
+    return manifest, tokens_per_call, args, (capacity, blocks)
 
 
 def write_outputs(out, files):
@@ -423,8 +418,8 @@ def _resolve_part_chunks(decode, library, chunks_path, named, total):
         chunks = read_chunks(recorded, total)
     else:
         print(f"{library.parent}: no chunks.txt beside the library: chunks computed from the weights' names (they "
-              "must be the ones hexagon_chunks built the library with)", file=sys.stderr)
-        chunks = chunks_of(named, total)
+              "must be the ones codegen.cpp.hexagon_chunks built the library with)", file=sys.stderr)
+        chunks, _ = chunks_of(named)
     for lo, hi in chunks:
         for o, n, name in named:
             if name is not None and o < hi and o + n > lo and not (lo <= o and o + n <= hi):
@@ -482,7 +477,7 @@ def export_part(gguf, build, libdir, part, sizes, kv_layout, library_path=None, 
         print(f"{decode}: rdata index without source programs (v3): naming its entries by their bytes", file=sys.stderr)
         names = name_entries(gguf, entries, image)
         named = [(o, n, name) for (o, n), name in zip(entries, names, strict=True)]
-    # The chunks are compiled into the library (flagmega.export.hexagon_chunks rewrites its rdata references):
+    # The chunks are compiled into the library (flagmega.codegen.cpp.hexagon_chunks):
     # the table it carries is authoritative (the runtime refuses a manifest with other chunks), then the list it was
     # built with, chunks.txt beside it (libraries chunked before the table). Computing it again here only matches
     # when the weights are named exactly as hexagon_chunks named them.

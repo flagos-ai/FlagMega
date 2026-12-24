@@ -96,6 +96,9 @@ extern "C" __attribute__((weak)) int ftt_hexagon_launch_flags = 0;
     {% if fused.hc_decode_covers is defined %}if (!{{ fused.hc_decode_covers }}) {% endif %}{% if event.arm_epilogue_symbol | default(none) %}{{ event.arm_epilogue_symbol }}({{ event.arm_epilogue_arguments }}); {% endif %}{% if event.hexagon_skip_head | default(false) %}if (!(ftt_hexagon_launch_flags & 1)) {% endif %}{{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
 {% endif %}
 {{ hexagon_after(fused) }}{% endif %}
+{% for chunk_idx in event.hexagon_finished_chunks | default(()) %}
+    if (ftt_hexagon_chunk_done) ftt_hexagon_chunk_done(ftt_rdata_chunk[{{ chunk_idx }}]);
+{% endfor %}
 {% if program_trace | default(false) %}
     flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_after }});
 {% endif %}
@@ -186,6 +189,8 @@ FTT_GLOBAL void {{ symbol }}(
 {% if not (cpp_program_entry | default(false)) %}
 {% set dimensions = native_runtime_dimensions | default(()) %}
 {% set pointer_count = (signature_arguments | length) - (dimensions | length) %}
+{% set hexagon_chunk_count = ((hexagon_rdata_chunks | length) - 1) if (platform == "hexagon" and (hexagon_rdata_chunks | default(()))) else 0 %}
+{% set hexagon_total_args = (signature_arguments | length) + hexagon_chunk_count %}
 {% macro bind_runtime_dimensions() -%}
     if (runtime_dims == nullptr) return -1;
 {% for arg in dimensions %}
@@ -303,7 +308,7 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
     if (in_len < 4 || out_len < 16) return 90;
     unsigned int count;
     __builtin_memcpy(&count, in, 4);
-    if (count != {{ signature_arguments | length }}u || in_len < static_cast<int>(4 + 16 * count)) return 91;
+    if (count != {{ hexagon_total_args }}u || in_len < static_cast<int>(4 + 16 * count)) return 91;
 {% if hexagon_hc_matrices | default(0) %}
     static ftt::hexagon::hcd_inject_memory ftt_hcd_memory;
     ftt::hexagon::hcd_inject_reserve(ftt_hcd_memory, {{ hexagon_hc_matrices }});
@@ -312,10 +317,10 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
     // Memory that stays, before the weights are mapped: beside them it would split the address space they need.
     ftt::hexagon::moe_rows_reserve({{ shape | join("LL, ") }}LL);
 {% endfor %}
-    void *arguments[{{ signature_arguments | length }}];
-    int mapped[{{ signature_arguments | length }}];
-    void *delayed_base[{{ signature_arguments | length }}] = {};
-    unsigned int delayed_len[{{ signature_arguments | length }}] = {};
+    void *arguments[{{ hexagon_total_args }}];
+    int mapped[{{ hexagon_total_args }}];
+    void *delayed_base[{{ hexagon_total_args }}] = {};
+    unsigned int delayed_len[{{ hexagon_total_args }}] = {};
     int status = 0;
     unsigned int resolved = 0;
     unsigned int seg_tag = 0;
@@ -359,6 +364,10 @@ extern "C" int hexagon_forward_buffers(const unsigned char *in, int in_len, unsi
         }
         arguments[resolved] = static_cast<unsigned char *>(base) + byte_off;
     }
+{% if hexagon_chunk_count > 0 %}
+    for (unsigned int k = 0; k < {{ hexagon_chunk_count }}u; ++k)
+        ftt_rdata_chunk[k] = static_cast<unsigned char *>(arguments[{{ signature_arguments | length }} + k]);
+{% endif %}
     ftt_hexagon_panel_tag = seg_tag;
     ftt_hexagon_panel_base = seg_base;
     ftt_hexagon_panel_region_count = seg_regions;
@@ -437,8 +446,14 @@ extern "C" int flagmega_launch{{ "_dynamic" if dimensions else "" }}(void **argu
 }
 {% endif %}
 
-extern "C" int flagmega_argument_count() { return {{ pointer_count }}; }
+extern "C" int flagmega_argument_count() { return {{ pointer_count + hexagon_chunk_count }}; }
 
 extern "C" int flagmega_abi_version() { return FLAGMEGA_CPP_ABI_VERSION; }
+{% if hexagon_rdata_chunk_table_words | default(()) %}
+
+// The rdata chunks this library's code addresses (flagmega.codegen.cpp.hexagon_chunks):
+// checked against the manifest at load.
+extern "C" __attribute__((weak, used, visibility("default"))) const unsigned long long flagmega_rdata_chunk_table[{{ hexagon_rdata_chunk_table_words | length }}] = {{ "{" }}{% for word in hexagon_rdata_chunk_table_words %}{{ word }}ULL{{ ", " if not loop.last }}{% endfor %}{{ "};" }}
+{% endif %}
 
 {% endif %}

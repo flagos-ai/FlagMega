@@ -126,7 +126,7 @@ def main() -> int:
     }
     for name, payload in specs.items():
         src_path = sources_dir / f"{name}.json"
-        src_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        src_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
         _render(src_path, FIGURES / f"{name}.svg")
     return 0
 

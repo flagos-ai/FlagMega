@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 MODELS = HERE / "models"
 sys.path[:0] = [str(HERE)]
 
-from flagmega.export.hexagon_model import ModelSpec, build, library_build_inputs
+from flagmega.hosting.hexagon_build import ModelSpec, build, library_build_inputs
 from sign import package_and_sign
 
 _STAGE_STAMP_FILE = "build_inputs.json"

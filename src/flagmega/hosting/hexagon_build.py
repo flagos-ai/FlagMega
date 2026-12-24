@@ -4,13 +4,13 @@
 
     flagmega artifact build-hexagon --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
         --gguf MODEL.gguf --out OUT
-    python -m flagmega.export.hexagon_model --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
+    python -m flagmega.hosting.hexagon_build --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
         --gguf MODEL.gguf --out OUT
 
 The model file describes how a model is split (see ModelSpec and docs/guides/hexagon.md); no code is model-specific.
 
 1. Every part (a range of decoder layers) is compiled to C++ as one decode program and one program per prefill size.
-2. Each part's weights are split into chunks that ggml allocates, and the sources are rewritten for them.
+2. Each part's weights are split into chunks that ggml allocates, and C++ codegen emits chunked sources natively.
 3. All programs are compiled and linked into OUT/<library>.
 4. OUT/decode-s<i>/assets/ggml/ gets each part's manifest, and OUT/parts.txt lists the parts for the provider.
 
@@ -264,11 +264,31 @@ def render(spec: ModelSpec, checkpoint, out: Path, *, target: str, context: int,
                 os.link(out / f"decode-s{index}" / "assets" / "rdata.bin", weights)
 
 
+def load_program_ir_module(program_dir: Path):
+    """Load and verify the compiled bufferized IR module of a Hexagon part artifact (without requiring rdata.bin)."""
+    from flagmega.artifacts.manifest import resolve_artifact_path
+    from flagmega.io.file_integrity import hash_file
+    from flagmega.ir import load_module
+
+    manifest = json.loads((program_dir / "artifact.json").read_text(encoding="utf-8"))
+    sections = manifest.get("sections") or ()
+    ir_section = next((sec for sec in sections if sec.get("name") == "ir.python"), None)
+    if ir_section is None:
+        raise ValueError(f"{program_dir}: artifact.json is missing its 'ir.python' section.")
+    ir_path = resolve_artifact_path(program_dir, str(ir_section["path"]))
+    if not ir_path.is_file() or ir_path.stat().st_size != int(ir_section["nbytes"]):
+        raise ValueError(f"{program_dir}: missing or truncated IR section {ir_section['path']!r}.")
+    if hash_file(ir_path) != str(ir_section["sha256"]):
+        raise ValueError(f"{program_dir}: IR section SHA-256 mismatch for {ir_section['path']!r}.")
+    return load_module(ir_path)
+
+
 def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
                   parts: list[int] | None = None) -> tuple[list[Path], list[Path]]:
-    """``(rewritten sources in program order, chunk list of each part)``."""
-    from flagmega.export.ggml_hexagon import coalesce_declared, declared_names, rdata_entries
-    from flagmega.export.hexagon_chunks import chunks_of, transform
+    """``(chunked C++ sources in program order, chunk list of each part)``."""
+    from flagmega.codegen.cpp.hexagon_chunks import chunks_of
+    from flagmega.codegen.cpp.renderer import render_hexagon_chunked_source
+    from flagmega.hosting.hexagon_provider import coalesce_declared, declared_names, rdata_entries
 
     work = out / ".ggml"
     sources, chunk_files = [], []
@@ -278,12 +298,14 @@ def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
         named = coalesce_declared(gguf, entries, declared_names(gguf, table, decode))
         chunks, _ = chunks_of(named, max_chunk_bytes=spec.max_chunk_mib << 20)
         for name in ["decode", *(f"prefill{n}" for n in prefill)]:
-            text = (out / f"{name}-s{index}" / "generated_kernels.cpp").read_text(encoding="utf-8")
+            module = load_program_ir_module(out / f"{name}-s{index}")
             sources.append(work / f"ck-s{index}" / name / "generated_kernels.cpp")
             sources[-1].parent.mkdir(parents=True, exist_ok=True)
             # One library holds every part, so it cannot carry one part's chunk table.
-            rewritten = transform(text, chunks, emit_table=False, report_chunks=name == "decode")[0]
-            sources[-1].write_text(rewritten, encoding="utf-8")
+            chunked_source = render_hexagon_chunked_source(
+                module, chunks, emit_table=False, report_chunks=(name == "decode"),
+            )
+            sources[-1].write_text(chunked_source, encoding="utf-8", newline="\n")
         chunk_files.append(work / f"chunks-s{index}.txt")
         chunk_files[-1].write_text("".join(f"{lo} {hi}\n" for lo, hi in chunks), encoding="utf-8")
     return sources, chunk_files
@@ -293,7 +315,7 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
           force: bool = False, keep_weights: bool = False) -> Path:
     """Build ``out/<library>`` and the manifests beside it; returns the library."""
     from flagmega.codegen.cpp.build import build_hexagon_program_library
-    from flagmega.export.ggml_hexagon import GgufFile, export_part, record_library
+    from flagmega.hosting.hexagon_provider import GgufFile, export_part, record_library
     from flagmega.importer import InPlaceGGUFCheckpoint
 
     context = context or spec.context
@@ -317,6 +339,7 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
         done = (
             all((ggml_dir / fname).is_file() for fname in ("manifest.txt", "derived.bin", "init.bin"))
             and _read_stamp(part_stamp_path) == expected_part_inputs
+            and (not keep_weights or all((program / "assets" / "rdata.bin").is_file() for program in programs))
             and all(
                 (out / f"{name}-s{index}" / "artifact.json").is_file()
                 and (out / f"{name}-s{index}" / "generated_kernels.cpp").is_file()
