@@ -544,7 +544,7 @@ def test_k3_python_panel_packers_match_cpp_bit_exact(tmp_path):
     bf16_outer_py, is_outer = pack_bf16_panel_v2(bf16_outer_raw, 2048, 260)
     assert is_outer
     f32_router_py = pack_f32_panel(f32_router_raw, 2048, 256)
-    conv_py = pack_gdn_conv(conv_raw, 64)
+    conv_py = pack_gdn_conv(conv_raw, (64, 1, 4))
 
     for name, arr in (
         ("q4_raw", q4_raw), ("q4_py", q4_py),
