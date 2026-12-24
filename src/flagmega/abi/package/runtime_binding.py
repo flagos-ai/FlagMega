@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import keyword
 import re
 from collections.abc import Mapping
@@ -355,6 +356,7 @@ def _bind_call_buffers(module, plan, name, call_abi, pool_by_storage, argument_b
                 str(edge["actual"]),
                 pool_by_storage,
                 argument_by_physical,
+                call_id=str(event["call"]),
             )
             if argument is None:
                 raise CodegenError(
@@ -420,6 +422,8 @@ def _resolve_runtime_root(
     buffer_id: str,
     pool_by_storage: dict[str, str],
     argument_by_physical: dict[str, str],
+    *,
+    call_id: str | None = None,
 ) -> tuple[str | None, str]:
     storage = str(abi["storage"])
     if storage in pool_by_storage:
@@ -428,7 +432,9 @@ def _resolve_runtime_root(
     if argument is not None:
         return argument, "pointer" if storage != "scalar" else "scalar"
     if storage == "scalar":
-        return _scalar_immediate(module, plan, buffer_id, argument_by_physical), "immediate"
+        return _scalar_immediate(
+            module, plan, buffer_id, argument_by_physical, call_id=call_id,
+        ), "immediate"
     return None, "pointer"
 
 
@@ -437,6 +443,8 @@ def _scalar_immediate(
     plan,
     buffer_id: str,
     argument_by_physical: Mapping[str, str] | None = None,
+    *,
+    call_id: str | None = None,
 ) -> str:
     seen: set[str] = set()
     current = buffer_id
@@ -454,7 +462,9 @@ def _scalar_immediate(
             "tir.scalar_const",
         }:
             return repr(node.attrs["value"])
-        loop_variable = _loop_induction_variable(module, str(buffer.source_node or current))
+        loop_variable = _loop_induction_variable(
+            module, str(buffer.source_node or current), call_id=call_id,
+        )
         if loop_variable is not None:
             # A loop's induction value is live only inside the loop, where the
             # generated source binds it as the loop variable.
@@ -650,16 +660,31 @@ __all__ = [
 def loop_variable_identifier(name: str) -> str:
     """Return a generated-source loop local name disjoint from IR runtime arguments.
 
-    Runtime argument stems strip leading underscores, so prefixing a generated
-    loop variable with ``_fm_`` places it in a namespace that no IR parameter
-    or runtime pool name can produce.
+    Runtime argument stems strip leading underscores, and generated entrypoint
+    locals use ``_fm_loop_*`` / ``_fm_task`` / ``_fm_state_ptr`` / ``_fm_previous``.
+    Prefixing with ``_fm_iv_``, collapsing non-alphanumeric runs to single
+    underscores (avoiding reserved C++ ``__`` identifiers), and appending a
+    deterministic hash whenever sanitization is lossy keeps every distinct loop
+    variable injective and disjoint from both runtime arguments and template locals.
     """
-    sanitized = re.sub(r"[^a-zA-Z0-9_]+", "_", str(name)).strip("_") or "loop"
-    return f"_fm_{sanitized}"
+    raw = str(name)
+    sanitized = re.sub(r"[^a-zA-Z0-9]+", "_", raw).strip("_") or "loop"
+    if sanitized != raw:
+        digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+        return f"_fm_iv_{sanitized}_{digest}"
+    return f"_fm_iv_{sanitized}"
 
 
-def _loop_induction_variable(module: IRModule, value_id: str) -> str | None:
+def _loop_induction_variable(
+    module: IRModule, value_id: str, *, call_id: str | None = None,
+) -> str | None:
     """Return the loop variable name when a value is a body's induction formal."""
+    if call_id is not None:
+        node = module.node_map.get(call_id)
+        if node is not None and node.op == "control.for":
+            region = module.function_map.get(str(node.attrs.get("callee", "")))
+            if region is not None and region.parameters and region.parameters[0] == value_id:
+                return loop_variable_identifier(f"{node.id}_iv")
     for node in module.nodes:
         if node.op != "control.for":
             continue
@@ -724,12 +749,25 @@ def _dimension_symbols(
             visit(operand)
 
     visit(expression)
+    loop_symbols = {f"{node.id}_iv" for node in module.nodes if node.op == "control.for"}
+    owned_loop_symbols = (
+        {
+            f"{node.id}_iv"
+            for node in module.nodes
+            if node.op == "control.for" and str(node.attrs.get("callee", "")) == function_name
+        }
+        if function_name is not None
+        else set()
+    )
+    other_loop_symbols = loop_symbols - owned_loop_symbols
     local = _local_induction_formal(
         module, function_name, plan=plan, argument_by_physical=argument_by_physical,
     )
     if local is not None:
-        return {symbol: local for symbol in names}
-    loop_symbols = {f"{node.id}_iv" for node in module.nodes if node.op == "control.for"}
+        return {
+            symbol: (loop_variable_identifier(symbol) if symbol in other_loop_symbols else local)
+            for symbol in names
+        }
     return {
         symbol: (loop_variable_identifier(symbol) if symbol in loop_symbols else value)
         for symbol, value in names.items()

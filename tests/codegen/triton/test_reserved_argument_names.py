@@ -600,7 +600,9 @@ def test_a_renamed_workspace_pool_runs_and_matches_the_evaluator(tmp_path, renam
     test_a_workspace_pool_beside_arguments_spelled_like_it_runs_and_matches_the_evaluator(tmp_path)
 
 
-def _loop_with_colliding_argument(capture_name="loop_iv", *, formal_iv="iv", loop_name="loop", stop=3):
+def _loop_with_colliding_argument(
+    capture_name="loop_iv", *, formal_iv="iv", loop_name="loop", stop=3, step=1,
+):
     """A ``control.for`` named ``loop`` whose caller passes a tensor parameter named ``loop_iv``."""
     from flagmega.ir.ops.core import construction_scope
 
@@ -618,11 +620,42 @@ def _loop_with_colliding_argument(capture_name="loop_iv", *, formal_iv="iv", loo
     with construction_scope(builder):
         lower = fm.F.builtin.scalar_const(index_type, 0, name="lower")
         upper = fm.F.builtin.scalar_const(index_type, stop, name="upper")
-        stride = fm.F.builtin.scalar_const(index_type, 1, name="stride")
+        stride = fm.F.builtin.scalar_const(index_type, step, name="stride")
         result = fm.F.control.for_loop(
             lower, upper, stride, value, body=region, captures=(captured,), name=loop_name,
         )
         output = fm.F.tensors.get_item(result, 0, name="output")
+    builder.function("main", (value, captured), (output,))
+    return builder.build(entry="main")
+
+
+def _two_loops_sharing_one_region():
+    """Two ``control.for`` nodes sharing one body ``Region`` (tests call-site-specific IV binding)."""
+    from flagmega.ir.ops.core import construction_scope
+
+    builder = fm.IRBuilder(dialect="high_level", stage="imported")
+    tensor = fm.tensor_type("float32", (4,))
+    index_type = fm.tensor_type("int64", ())
+    iv = builder.var("iv", index_type, id="iv")
+    carried = builder.var("carried", tensor, id="carried")
+    capture = builder.var("capture", tensor, id="capture")
+    with construction_scope(builder):
+        next_value = fm.F.math.add(carried, capture, name="body_add")
+    region = builder.region("body", (iv, carried, capture), (next_value,), iter_count=1)
+    value = builder.var("value", tensor, id="value")
+    captured = builder.var("loop_iv", tensor, id="loop_iv")
+    with construction_scope(builder):
+        lower = fm.F.builtin.scalar_const(index_type, 0, name="lower")
+        upper = fm.F.builtin.scalar_const(index_type, 2, name="upper")
+        stride = fm.F.builtin.scalar_const(index_type, 1, name="stride")
+        first = fm.F.control.for_loop(
+            lower, upper, stride, value, body=region, captures=(captured,), name="first_loop",
+        )
+        mid = fm.F.tensors.get_item(first, 0, name="mid")
+        second = fm.F.control.for_loop(
+            lower, upper, stride, mid, body=region, captures=(captured,), name="second_loop",
+        )
+        output = fm.F.tensors.get_item(second, 0, name="output")
     builder.function("main", (value, captured), (output,))
     return builder.build(entry="main")
 
@@ -643,7 +676,7 @@ def test_triton_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, 
     iv_loops = [node for node in loops if node.target.id.endswith("_iv")]
     assert len(iv_loops) == 1
     iv_local = iv_loops[0].target.id
-    assert iv_local.startswith("_fm_") and iv_local != "loop_iv"
+    assert iv_local == "_fm_iv_loop_iv"
     calls = [
         node for node in ast.walk(iv_loops[0])
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -655,44 +688,111 @@ def test_triton_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, 
     assert call_args[1] == "loop_iv"
 
 
-def test_cpp_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path):
+@pytest.mark.parametrize(("capture_name", "stop", "step"), [
+    ("loop_iv", 3, 1),
+    ("_fm_loop_iv", 3, 1),
+    ("_fm_iv_loop_iv", 0, 1),
+    ("loop_iv", 4, 2),
+])
+def test_cpp_loop_induction_local_does_not_shadow_loop_iv_argument(tmp_path, capture_name, stop, step):
     from flagmega.codegen.cpp.renderer import render_cpp_source_package
 
     lowered = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(
-        _loop_with_colliding_argument("loop_iv")
+        _loop_with_colliding_argument(capture_name, stop=stop, step=step)
     ).module
     render_cpp_source_package(lowered, tmp_path)
     source = (tmp_path / "generated_kernels.cpp").read_text()
-    assert re.search(r"FTT_GLOBAL void flagmega_main\([^)]*float \*loop_iv\b", source)
+    expected_arg = capture_name.lstrip("_")
+    assert re.search(rf"FTT_GLOBAL void flagmega_main\([^)]*float \*{re.escape(expected_arg)}\b", source)
     assert re.search(
-        r"for \(long long _fm_loop_iv = 0LL; _fm_loop_iv < 3LL; _fm_loop_iv \+= 1LL\)", source
+        rf"for \(long long _fm_iv_loop_iv = 0LL; _fm_iv_loop_iv < {stop}LL; _fm_iv_loop_iv \+= {step}LL\)",
+        source,
     )
-    assert re.search(r"_flagmega_function_body\(_fm_loop_iv,\s*[^,]+,\s*loop_iv,", source)
+    assert re.search(rf"_flagmega_function_body\(_fm_iv_loop_iv,\s*[^,]+,\s*{re.escape(expected_arg)},", source)
 
 
-def test_loop_with_reserved_body_iv_formal_and_x_iv_tensor_stays_disjoint(tmp_path):
+def test_two_loops_sharing_one_body_region_bind_distinct_ivs_in_triton_and_cpp(tmp_path):
     from flagmega.codegen.cpp.renderer import render_cpp_source_package
 
-    module = _loop_with_colliding_argument("x_iv", formal_iv="tl")
+    module = _two_loops_sharing_one_region()
     _, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
+    triton_source = (triton_path / "generated_kernels.py").read_text()
+    assert not _rebound_parameters(triton_source)
+    assert "for _fm_iv_first_loop_iv in tl.range(0, 2, 1):" in triton_source
+    assert "for _fm_iv_second_loop_iv in tl.range(0, 2, 1):" in triton_source
+    assert "tl.full((), _fm_iv_first_loop_iv, tl.int64)" in triton_source
+    assert "tl.full((), _fm_iv_second_loop_iv, tl.int64)" in triton_source
+
+    lowered_cpp = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
+    render_cpp_source_package(lowered_cpp, tmp_path / "cpp")
+    cpp_source = (tmp_path / "cpp" / "generated_kernels.cpp").read_text()
+    assert "for (long long _fm_iv_first_loop_iv = 0LL; _fm_iv_first_loop_iv < 2LL; _fm_iv_first_loop_iv += 1LL)" in cpp_source
+    assert "for (long long _fm_iv_second_loop_iv = 0LL; _fm_iv_second_loop_iv < 2LL; _fm_iv_second_loop_iv += 1LL)" in cpp_source
+    assert re.search(r"_flagmega_function_body\(_fm_iv_first_loop_iv,\s*[^,]+,\s*loop_iv,", cpp_source)
+    assert re.search(r"_flagmega_function_body\(_fm_iv_second_loop_iv,\s*[^,]+,\s*loop_iv,", cpp_source)
+
+
+def test_loop_with_reserved_body_iv_formal_and_dim_expr_stays_disjoint(tmp_path):
+    from flagmega.abi.package.runtime_binding import _dimension_symbols
+    from flagmega.codegen.cpp.renderer import render_cpp_source_package
+    from flagmega.ir import verify_buffer_plan
+    from flagmega.ir.types.dim_expr import DimVar
+
+    module = _loop_with_colliding_argument("x_iv", formal_iv="tl")
+    compiled_triton, triton_path = _artifact(tmp_path / "triton", module, "nvidia-sm90")
     triton_source = (triton_path / "generated_kernels.py").read_text()
     assert not _rebound_parameters(triton_source)
     assert "x_iv" in _parameters(triton_source)
     assert "argument_tl" in _parameters(triton_source)
+
+    # Verify _dimension_symbols resolves renamed body formal via argument_by_physical
+    # and does not clobber another loop's induction variable symbol.
+    plan = verify_buffer_plan(compiled_triton)
+    body_plan = plan.function_map["body"]
+    iv_buffer_id = next(ids[0] for value_id, ids in body_plan.parameters if value_id == "tl")
+    iv_physical = plan.buffer_map[iv_buffer_id].physical_id
+    inside = _dimension_symbols(
+        compiled_triton,
+        DimVar("loop_iv"),
+        "body",
+        plan=plan,
+        argument_by_physical={iv_physical: "argument_tl"},
+    )
+    assert inside == {"loop_iv": "argument_tl"}
+    outside = _dimension_symbols(compiled_triton, DimVar("loop_iv"), None)
+    assert outside == {"loop_iv": "_fm_iv_loop_iv"}
+
+    two_loops = Compiler(CompileOptions(target="nvidia-sm90")).compile(_two_loops_sharing_one_region()).module
+    # Add a distinct inner control.for symbol check: an unowned loop symbol stays its _fm_iv_ local.
+    other = _dimension_symbols(compiled_triton, DimVar("first_loop_iv"), None)
+    assert other == {"first_loop_iv": "first_loop_iv"}
+    shared_outside = _dimension_symbols(two_loops, DimVar("first_loop_iv") + DimVar("second_loop_iv"), None)
+    assert shared_outside == {
+        "first_loop_iv": "_fm_iv_first_loop_iv",
+        "second_loop_iv": "_fm_iv_second_loop_iv",
+    }
 
     lowered_cpp = Compiler(CompileOptions(target="nvidia-sm90", codegen_backend="cpp")).compile(module).module
     render_cpp_source_package(lowered_cpp, tmp_path / "cpp")
     cpp_source = (tmp_path / "cpp" / "generated_kernels.cpp").read_text()
     assert re.search(r"static FTT_DEVICE void _flagmega_function_body\([^)]*long long argument_tl\b", cpp_source)
     assert re.search(r"FTT_GLOBAL void flagmega_main\([^)]*float \*x_iv\b", cpp_source)
-    assert re.search(r"_flagmega_function_body\(_fm_loop_iv,\s*[^,]+,\s*x_iv,", cpp_source)
+    assert re.search(r"_flagmega_function_body\(_fm_iv_loop_iv,\s*[^,]+,\s*x_iv,", cpp_source)
 
 
-def test_loop_variable_identifier_is_disjoint_from_runtime_arguments():
+def test_loop_variable_identifier_is_injective_and_disjoint_from_arguments_and_locals():
     from flagmega.abi.package.runtime_binding import _argument_stem, loop_variable_identifier
 
-    for name in ("loop_iv", "_loop_iv", "layer-0.loop_iv", "x_iv"):
-        local = loop_variable_identifier(name)
-        assert local.startswith("_fm_")
+    names = ("loop_iv", "_loop_iv", "a-b_iv", "a.b_iv", "a_b_iv", "a__b_iv", "loop_offsets", "task", "x_iv")
+    template_locals = {
+        "_fm_loop_offsets", "_fm_loop_start", "_fm_loop_mask", "_fm_loop_value",
+        "_fm_task", "_fm_state_ptr", "_fm_previous",
+    }
+    outputs = [loop_variable_identifier(name) for name in names]
+    assert len(set(outputs)) == len(names)
+    for name, local in zip(names, outputs, strict=True):
+        assert local.startswith("_fm_iv_")
+        assert "__" not in local
+        assert local not in template_locals
         assert not _argument_stem(local).startswith("_")
         assert local != _argument_stem(name)

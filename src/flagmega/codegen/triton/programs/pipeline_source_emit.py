@@ -130,7 +130,7 @@ def build_pipeline_source_schedule(
         if formal is not None:
             formal = next(
                 (str(item["runtime_argument"]) for item in bindings[name].get("values", ())
-                 if item.get("value") == formal and item.get("runtime_argument")),
+                 if item.get("role") == "parameter" and item.get("value") == formal and item.get("runtime_argument")),
                 formal,
             )
         builder.loop_variable = formal

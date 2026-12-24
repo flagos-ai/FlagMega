@@ -14,7 +14,7 @@
     // No executable events in this entry.
 {% else %}
 {% for event in events %}
-{% if program_trace | default(false) and event.cpp_trace_before is defined %}
+{% if program_trace | default(false) %}
     flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_before }});
 {% endif %}
 {% if event.kind == "barrier" %}
@@ -72,7 +72,7 @@
     {{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
 {% endif %}
 {% endif %}
-{% if program_trace | default(false) and event.cpp_trace_after is defined %}
+{% if program_trace | default(false) %}
     flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_after }});
 {% endif %}
 {% endfor %}
