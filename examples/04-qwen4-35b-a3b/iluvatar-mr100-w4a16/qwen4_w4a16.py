@@ -136,4 +136,3 @@ class Qwen4W4Backend:
         for table in self.tables.values():
             table.close()
         self.weights.bank.clear()
-

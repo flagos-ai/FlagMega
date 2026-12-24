@@ -42,15 +42,12 @@ from unittest.mock import patch
 
 import numpy as np
 
-_BENCHMARK_DIR = Path(__file__).resolve().parent
-_EXAMPLE_DIR = _BENCHMARK_DIR.parent
-for _directory in (str(_BENCHMARK_DIR), str(_EXAMPLE_DIR)):
-    if _directory not in sys.path:
-        sys.path.insert(0, _directory)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bench_phases import launch_bindings, program_map, verify_artifact  # noqa: E402
-from compare_chunks import number, write_json  # noqa: E402
-from diagnose import (  # noqa: E402
+from bench_phases import launch_bindings, program_map, verify_artifact
+from compare_chunks import number, write_json
+from diagnose import (
     ATOL,
     RTOL,
     artifact_contract,
@@ -59,7 +56,7 @@ from diagnose import (  # noqa: E402
     layers_for,
     require,
 )
-from long_check import CHUNK, PROMPT_LENGTH, cache_metadata, read_ids  # noqa: E402
+from long_check import CHUNK, PROMPT_LENGTH, cache_metadata, read_ids
 
 SCHEMA = "flagmega.mr100-qsa-decode-check/v1"
 DEFAULT_DECODE_STEPS = 6

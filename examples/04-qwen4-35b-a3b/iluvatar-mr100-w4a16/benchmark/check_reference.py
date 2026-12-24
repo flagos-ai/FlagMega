@@ -25,7 +25,7 @@ from unittest.mock import patch
 from bench_phases import verify_artifact
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnose import (  # noqa: E402
+from diagnose import (
     ATOL,
     PROMPT_IDS,
     RTOL,

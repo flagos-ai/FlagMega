@@ -103,3 +103,11 @@ def test_decode_exports_selected_only(renderer):
         assert f"int {symbol}(" in code
     for unused in ("q4_dhc_attn_norm", "q4_dhc_res_norm", "q4_dhc_res_merge"):
         assert f"int {unused}(" not in code
+
+
+def test_reference_sources(renderer, tmp_path):
+    assert renderer.main(["--reference-dir", str(tmp_path)]) == 0
+    for name in ("q4_dense_exact.cu", "q4_grouped_exact.cu"):
+        source = (tmp_path / name).read_text()
+        assert "fm_" in source
+        assert "{{" not in source and "{%" not in source

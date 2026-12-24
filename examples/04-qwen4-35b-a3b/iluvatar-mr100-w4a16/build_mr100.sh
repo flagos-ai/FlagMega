@@ -45,34 +45,6 @@ fi
 
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 repo_root="$(cd -- "$script_dir/../../.." && pwd)"
-kernel_dir="$repo_root/src/flagmega/codegen/triton/assets/cuda/iluvatar/ivcore11"
-dense_src="$kernel_dir/q4_dense_exact.cu"
-grouped_src="$kernel_dir/q4_grouped_exact.cu"
-
-for src in "$dense_src" "$grouped_src"; do
-    if [ ! -f "$src" ]; then
-        echo "Error: missing kernel source: $src" >&2
-        exit 1
-    fi
-done
-
-if [ "$tuned" -eq 0 ]; then
-    exec clang++ \
-        -x ivcore \
-        --cuda-path=/usr/local/corex \
-        --cuda-gpu-arch=ivcore11 \
-        -O3 \
-        -ffp-contract=off \
-        -std=c++17 \
-        -shared \
-        -fPIC \
-        "$dense_src" \
-        "$grouped_src" \
-        -L/usr/local/corex/lib64 \
-        -lcudart \
-        -o "$output"
-fi
-
 render_script="$script_dir/render_mr100.py"
 if [ ! -f "$render_script" ]; then
     echo "Error: missing renderer script: $render_script" >&2
@@ -94,6 +66,28 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+python3 "$render_script" --repo-root "$repo_root" --reference-dir "$tmp_dir"
+dense_src="$tmp_dir/q4_dense_exact.cu"
+grouped_src="$tmp_dir/q4_grouped_exact.cu"
+
+if [ "$tuned" -eq 0 ]; then
+    clang++ \
+        -x ivcore \
+        --cuda-path=/usr/local/corex \
+        --cuda-gpu-arch=ivcore11 \
+        -O3 \
+        -ffp-contract=off \
+        -std=c++17 \
+        -shared \
+        -fPIC \
+        "$dense_src" \
+        "$grouped_src" \
+        -L/usr/local/corex/lib64 \
+        -lcudart \
+        -o "$output"
+    exit 0
+fi
+
 tmp_cu="$tmp_dir/mr100_tuned.cu"
 python3 "$render_script" --repo-root "$repo_root" --output "$tmp_cu"
 
@@ -106,7 +100,7 @@ clang++ \
     -std=c++17 \
     -shared \
     -fPIC \
-    -I "$kernel_dir" \
+    -I "$tmp_dir" \
     "$tmp_cu" \
     -L/usr/local/corex/lib64 \
     -lcudart \

@@ -31,8 +31,8 @@ from tempfile import NamedTemporaryFile
 from bench_phases import verify_artifact
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnose import ATOL, RTOL, artifact_contract, difference, emit, layer_contract, layers_for, require  # noqa: E402
-from long_check import CACHE_NAMES, CHUNK, PAGE_SIZE, PROMPT_LENGTH, cache_metadata, read_ids  # noqa: E402
+from diagnose import ATOL, RTOL, artifact_contract, difference, emit, layer_contract, layers_for, require
+from long_check import CACHE_NAMES, CHUNK, PAGE_SIZE, PROMPT_LENGTH, cache_metadata, read_ids
 
 SCHEMA = "flagmega.mr100-prefill-chunks/v1"
 TOLERANCE = {"rtol": RTOL, "atol": ATOL}

@@ -54,4 +54,3 @@ def routed_g32(value, weights, config, *, prefix):
         weight = weights[f"mlp.shared_expert.{part}_proj.weight"]
         banks.append(F.tensors.reshape(weight, (1, *weight.type.shape)))
     return F.math.add(routed, _apply(value, shared_ids, shared, *banks), name=f"{prefix}_moe_output")
-

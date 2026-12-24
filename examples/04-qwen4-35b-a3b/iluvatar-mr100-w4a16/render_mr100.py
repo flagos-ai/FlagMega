@@ -512,7 +512,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=default_repo_root(),
         help="Repository root containing src/flagmega/codegen/triton/kernels/... templates.",
     )
-    parser.add_argument(
+    outputs = parser.add_mutually_exclusive_group()
+    outputs.add_argument("--reference-dir", type=Path, help="Render both R43 sources here.")
+    outputs.add_argument(
         "-o",
         "--output",
         type=Path,
@@ -524,6 +526,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.reference_dir is not None:
+        kernels = args.repo_root / "src/flagmega/codegen/triton/kernels"
+        for op, name in (
+            ("matmul/dense_matmul", "q4_dense_exact.cu"),
+            ("moe/sparse_experts_gate_up", "q4_grouped_exact.cu"),
+        ):
+            template = kernels / op / "platforms/iluvatar/bi_v150" / f"{name}.jinja"
+            write_output_exclusive(args.reference_dir / name, render_template_file(template, {}))
+        return 0
     rendered = render_combined_cu(args.repo_root.resolve())
     if args.output is None:
         sys.stdout.write(rendered)
