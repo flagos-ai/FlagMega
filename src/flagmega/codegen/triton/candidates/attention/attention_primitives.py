@@ -103,7 +103,7 @@ class AttentionPrimitiveSemanticTIRCandidateProvider:
                     else None
                 )
                 if (
-                    cache.dtype == DType.FLOAT16
+                    getattr(cache.dtype, "elem_type", cache.dtype) == DType.FLOAT16
                     and query.shape[0].is_fixed
                     and query.shape[0].fixed_value >= 16
                     and query_dim is not None

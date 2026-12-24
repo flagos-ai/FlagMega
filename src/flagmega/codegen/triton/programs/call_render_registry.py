@@ -408,6 +408,8 @@ def prepare_kernel_calls(
             call["signature"] = ", ".join(call["arguments"])
         if platform == "ascend":
             encoder_raw = _ascend_encoder_arguments(encoder_raw)
+        elif platform is not None:
+            encoder_raw = {**encoder_raw, "platform": platform}
         call.update(encoder(encoder_raw))
         _bind_explicit_task_recipe(call, raw)
         call["participation_active"] = _exclusive_participation_active(raw)

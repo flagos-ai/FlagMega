@@ -665,9 +665,26 @@ def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
         return (isinstance(value, TensorType) and value.shape[0].is_fixed and value.shape[0].fixed_value >= 16
                 and value.shape[0].fixed_value == tokens_per_call)
     if node.op == "nn.dsa_paged_attention":
+        if module.metadata.get("floating_point_contract") == "strict":
+            return False
         query = module.node_map[node.inputs[0]].type
-        return (isinstance(query, TensorType) and query.rank == 3 and query.shape[0].is_fixed
-                and query.shape[0].fixed_value >= 16 and query.shape[0].fixed_value == tokens_per_call)
+        state = module.node_map[node.inputs[2]].type
+        cache = (
+            logical_type(next(value for _, value in state.fields))
+            if hasattr(state, "fields") and not hasattr(state, "shape")
+            else logical_type(state)
+        )
+        return (
+            isinstance(query, TensorType)
+            and isinstance(cache, TensorType)
+            and getattr(cache.dtype, "elem_type", cache.dtype) == DType.FLOAT16
+            and query.rank == 3
+            and query.shape[0].is_fixed
+            and query.shape[0].fixed_value >= 16
+            and query.shape[0].fixed_value == tokens_per_call
+            and query.shape[-1].is_fixed
+            and (query.shape[-1].fixed_value * getattr(query.dtype, "lane_count", 1)) % 32 == 0
+        )
     if node.op == "math.matmul":
         from flagmega.ir.formats.split_product import split_wmma_shape
 
@@ -679,10 +696,11 @@ def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
                 and output.shape[1].is_fixed and output.shape[1].fixed_value % 256 == 0
                 and output.shape[0].fixed_value >= 16)
     if node.op == "nn.gdn_recurrent_core":
-        output = node.type.fields[0]
+        output = logical_type(node.type.fields[0])
         attrs = node.attrs
         return (
-            output.rank == 2
+            isinstance(output, TensorType)
+            and output.rank == 2
             and output.dtype == DType.FLOAT32
             and output.shape[0].is_fixed
             and output.shape[0].fixed_value >= 16

@@ -231,7 +231,7 @@ def _amd_gdn_prefill_applicable(node, context, implementation) -> bool | None:
             return tiles and implementation.variant == "prefill_tiles"
     if node.op == "nn.gdn_recurrent_core":
         rows = _gdn_sequence_rows(node, context)
-        output = node.type.fields[0]
+        output = tensor_of(node.type.fields[0])
         attrs = node.attrs
         prefill = (
             rows is not None
