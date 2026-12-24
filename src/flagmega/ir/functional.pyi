@@ -603,7 +603,11 @@ class _math:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def scale(value: Node, *, scale: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
     def sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def signed_root_sigmoid(value: Node, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
     def silu(value: Node, *, math_mode: Any = ..., name: str | None = ..., metadata: Metadata = ...) -> Node: ...
     @staticmethod
@@ -1021,6 +1025,7 @@ class _nn:
         output_gate: Any = ...,
         b_weight_encoding: Any = ...,
         a_weight_encoding: Any = ...,
+        projection_activation_quantization: Any = ...,
         value_head_order: Any = ...,
         packed_projection_q8_1: Any = ...,
         preprojected_gates: Any = ...,
@@ -2051,6 +2056,29 @@ class _nn:
         metadata: Metadata = ...,
     ) -> Node: ...
     @staticmethod
+    def routed_experts(
+        value: Node,
+        router_weight: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        down_weight: Node,
+        shared: Node,
+        shared_gate_weight: Node,
+        router_bias: Node,
+        *,
+        top_k: Any,
+        intermediate_size: Any,
+        gate_encoding: Any,
+        up_encoding: Any,
+        down_encoding: Any,
+        activation_quantization: Any = ...,
+        normalize: Any = ...,
+        scoring: Any = ...,
+        scaling: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
     def routed_experts_combine(
         parts: Node,
         scores: Node,
@@ -2402,6 +2430,79 @@ class _shapes:
     ) -> Node: ...
 
 
+class _spacemit_k3:
+    @staticmethod
+    def pack_panel(weight: Node, *, panel_kind: Any, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
+    @staticmethod
+    def packed_block_scaled_matmul(
+        value: Node,
+        weight: Node,
+        *,
+        weight_encoding: Any,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_gdn_convolution(
+        qkv: Node,
+        state: Node,
+        conv_weight: Node,
+        state_out: Node | None = ...,
+        *,
+        conv_kernel_size: Any,
+        round_products: Any = ...,
+        round_before_activation: Any = ...,
+        accumulation_order: Any = ...,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_matmul(
+        a: Node,
+        b: Node,
+        *,
+        transpose_a: Any = ...,
+        transpose_b: Any = ...,
+        weight_shape: Any,
+        weight_dtype: Any,
+        panel_kind: Any,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_routed_bank_down(
+        value: Node,
+        router_expert_ids: Node,
+        down_weight: Node,
+        router_expert_weights: Node,
+        *,
+        weight_encoding: Any = ...,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+    @staticmethod
+    def packed_routed_bank_gate_up(
+        value: Node,
+        router_expert_ids: Node,
+        gate_weight: Node,
+        up_weight: Node,
+        *,
+        weight_encoding: Any = ...,
+        activation_quantization: Any = ...,
+        weight_shape: Any,
+        panel_kind: Any = ...,
+        name: str | None = ...,
+        metadata: Metadata = ...,
+    ) -> Node: ...
+
+
 class _tensors:
     @staticmethod
     def bitcast(value: Node, dtype: Any, *, name: str | None = ..., metadata: Metadata = ...) -> Node: ...
@@ -2605,6 +2706,7 @@ class F:
     math: type[_math]
     nn: type[_nn]
     shapes: type[_shapes]
+    spacemit_k3: type[_spacemit_k3]
     tensors: type[_tensors]
     tir: type[_tir]
 

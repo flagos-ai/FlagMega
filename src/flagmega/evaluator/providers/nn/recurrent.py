@@ -477,14 +477,15 @@ def gated_delta_net_recurrent_core(
         for update in updates.pending(0, key_head_dim):
             recurrent_state = advance_recurrent_state(recurrent_state, *update)
         state.update_recurrent_layer(recurrent_state, 0)
-    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize
+    from flagmega.ir.formats.block_scaled import ggml_q8_1_dequantize, quantize_native_activation
     from flagmega.ir.formats.quantized import native_linear
     def project(weight, encoding):
         if encoding is not None:
             if attrs.get("packed_projection_q8_1", False):
                 return native_linear(ggml_q8_1_dequantize(projection_input), weight, encoding,
                                      output_dtype=torch.float32)
-            return native_linear(projection_input, weight, encoding, output_dtype=projection_input.dtype)
+            operand = quantize_native_activation(projection_input, attrs.get("projection_activation_quantization"))
+            return native_linear(operand, weight, encoding, output_dtype=projection_input.dtype)
         return torch.matmul(projection_input, weight.to(projection_input.dtype).transpose(0, 1))
     if attrs.get("preprojected_gates"):
         b_projection, a_projection = b_weight, a_weight

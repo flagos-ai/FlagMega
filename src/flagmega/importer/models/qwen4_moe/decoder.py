@@ -66,7 +66,6 @@ def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False, 
     n, k = weight.type.shape[0].fixed_value, value.type.shape[1].fixed_value
     block = block_elements(encoding)
     scale = F.builtin.splat_const(tensor_type("float32", (n, k // block)), 1.0)
-    quantization = "dynamic_fp8"
     fixed = _fixed_tokens(value)
     if encoding == "Q4_0X8" and matrix_cores and fixed is not None and fixed >= PREFILL_MIN_TOKENS:
         # A prefill chunk multiplies FP16 operands on the matrix cores (see FP16_OPERANDS); the
@@ -79,15 +78,19 @@ def linear(value, weight, *, name=None, output_dtype=None, paired_swiglu=False, 
                 value = F.tensors.cast(value, DType.FLOAT16)
     elif float_activation:
         quantization = "none"
-    elif encoding == "IQ4_XS":
-        quantization = "ggml_q8_1_fp32"
-    elif encoding == "Q5_K":
-        quantization = "ggml_q8_1_ds4"
-    elif encoding in GGML_Q8_1_WEIGHTS:
-        quantization = "ggml_q8_1"
+    else:
+        quantization = weight.metadata.get("gguf_activation_quantization", _gguf_activation_quantization(encoding))
     return F.math.block_scaled_matmul(value, weight, scale, weight_block_n=1, weight_block_k=block,
                                       weight_encoding=encoding, name=name, output_data_type=output_dtype,
                                       activation_quantization=quantization, paired_swiglu=paired_swiglu)
+
+
+def _gguf_activation_quantization(encoding, *, default="dynamic_fp8"):
+    if encoding == "IQ4_XS":
+        return "ggml_q8_1_fp32"
+    if encoding == "Q5_K":
+        return "ggml_q8_1_ds4"
+    return "ggml_q8_1" if encoding in GGML_Q8_1_WEIGHTS else default
 
 
 def feature_slice(value, start, stop, *, name=None):
@@ -100,8 +103,14 @@ def weight_rows(weight, start, stop):
                            metadata={"gguf_encoding": weight.metadata["gguf_encoding"]})
 
 
-def packed_moe(value, weights, config, *, prefix):
+def packed_moe(value, weights, config, *, prefix, routed_bank=False):
     """Select expert matrices by copying packed rows, then run native GEMVs."""
+    if routed_bank:
+        logits = _router_logits(value, weights, prefix=prefix)
+        scores, ids = _routes(logits, config.num_experts_per_tok)
+        routed = _routed_bank_moe(value, weights, ids, scores)
+        shared = _shared_expert(value, weights, config, prefix=prefix)
+        return F.tensors.cast(F.math.add(routed, shared), value.type.dtype, name=f"{prefix}_moe_output")
     tokens = _fixed_tokens(value)
     if tokens is not None and tokens > 1:
         logits = _router_logits(value, weights, prefix=prefix)
@@ -122,7 +131,7 @@ def packed_moe(value, weights, config, *, prefix):
 
 def _routes(logits, count):
     """Top-``count`` experts of each router row and their renormalized weights."""
-    rows = logits.type.shape[0].fixed_value
+    rows = logits.type.shape[0]
     probabilities = F.nn.softmax(logits, axis=-1)
     scores, ids = F.tensors.get_items(F.tensors.top_k(probabilities, k=count), 0, 1)
     scores = F.math.div(scores, F.tensors.broadcast_to(F.math.reduce_sum(scores, axes=(-1,), keep_dims=True),
@@ -179,13 +188,36 @@ def _shared_expert(value, weights, config, *, prefix):
 
 
 def _packed_moe(value, weights, config, *, prefix, logits=None, shared=True):
-    count = config.num_experts_per_tok
     if logits is None:
         logits = _router_logits(value, weights, prefix=prefix)
-    probabilities = F.nn.softmax(logits, axis=-1)
-    scores, ids = F.tensors.get_items(F.tensors.top_k(probabilities, k=count), 0, 1)
-    scores = F.math.div(scores, F.tensors.broadcast_to(F.math.reduce_sum(scores, axes=(-1,), keep_dims=True),
-                                                      shape=(1, count)))
+    scores, ids = _routes(logits, config.num_experts_per_tok)
+    result = _gathered_expert_moe(value, weights, ids, scores, config)
+    if not shared:
+        return result
+    shared_output = _shared_expert(value, weights, config, prefix=prefix)
+    return F.tensors.cast(F.math.add(result, shared_output), value.type.dtype, name=f"{prefix}_moe_output")
+
+
+def _routed_bank_moe(value, weights, ids, scores):
+    gate, up, down = (weights[f"mlp.experts.{part}_proj"] for part in ("gate", "up", "down"))
+    encoding = gate.metadata["gguf_encoding"]
+    if up.metadata["gguf_encoding"] != encoding:
+        from flagmega.errors import ImporterError
+
+        raise ImporterError("Qwen4 routed gate and up banks must share a GGUF encoding.")
+    gate_mode = gate.metadata.get("gguf_activation_quantization",
+                                  _gguf_activation_quantization(encoding, default="none"))
+    hidden = F.nn.routed_bank_gate_up(value, ids, gate, up, weight_encoding=encoding,
+                                      activation_quantization=gate_mode)
+    encoding = down.metadata["gguf_encoding"]
+    down_mode = down.metadata.get("gguf_activation_quantization",
+                                  _gguf_activation_quantization(encoding, default="none"))
+    return F.nn.routed_bank_down(hidden, ids, down, scores, weight_encoding=encoding,
+                                 activation_quantization=down_mode)
+
+
+def _gathered_expert_moe(value, weights, ids, scores, config):
+    count = config.num_experts_per_tok
     banks = {}
     for part in ("gate", "up", "down"):
         weight = weights[f"mlp.experts.{part}_proj"]
@@ -209,10 +241,7 @@ def _packed_moe(value, weights, config, *, prefix, logits=None, shared=True):
     result = routed[0]
     for contribution in routed[1:]:
         result = F.math.add(result, contribution)
-    if not shared:
-        return result
-    return F.tensors.cast(F.math.add(result, _shared_expert(value, weights, config, prefix=prefix)),
-                          value.type.dtype, name=f"{prefix}_moe_output")
+    return result
 
 
 def nvfp4_route_plan(value, router, config, bank, roots, layer, *, fp32_router=False):

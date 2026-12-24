@@ -33,6 +33,7 @@ from flagmega.ir.ops.nn.moe import fp32_router_logits as fp32_router_logits
 from flagmega.ir.ops.nn.moe import routed_experts as routed_experts
 from flagmega.ir.ops.nn.moe import sparse_experts_common as sparse_experts_common
 from flagmega.ir.ops.nn.moe.group_routes import GroupRoutes as GroupRoutes
+from flagmega.ir.ops.nn.moe.native_routed_experts import RoutedExperts
 from flagmega.ir.ops.nn.moe.partitioned_sparse_experts_down import PartitionedSparseExpertsDown
 from flagmega.ir.ops.nn.moe.routed_bank_down import RoutedBankDown as RoutedBankDown
 from flagmega.ir.ops.nn.moe.routed_bank_gate_up import RoutedBankGateUp as RoutedBankGateUp
@@ -329,6 +330,7 @@ __all__ = [
     "GatedDeltaNetRecurrentCore",
     "GatedDeltaNetStateSlice",
     "GreedySample",
+    "RoutedExperts",
     "SparseExperts",
     "SparseExpertsGateUp",
     "SparseExpertsDown",

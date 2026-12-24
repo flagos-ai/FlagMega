@@ -13,6 +13,9 @@ from flagmega.targets.core.base import (
 )
 
 _EXPORT_MODULES = {
+    "SpacemitK3Target": "flagmega.targets.spacemit.k3.target",
+    "SpacemitK3Machine": "flagmega.targets.spacemit.k3.machine",
+    "SpacemitK3Capability": "flagmega.targets.spacemit.k3.capability",
     "EspressifEsp32p4Capability": "flagmega.targets.espressif.esp32p4.capability",
     "EspressifEsp32p4Machine": "flagmega.targets.espressif.esp32p4.machine",
     "EspressifEsp32p4Target": "flagmega.targets.espressif.esp32p4.target",
@@ -25,6 +28,11 @@ _EXPORT_MODULES = {
     "Ascend910Capability": "flagmega.targets.ascend",
     "Ascend910Machine": "flagmega.targets.ascend",
     "Ascend910Target": "flagmega.targets.ascend.c220.target",
+    "HexagonCapability": "flagmega.targets.hexagon",
+    "HexagonMachine": "flagmega.targets.hexagon",
+    "HexagonTarget": "flagmega.targets.hexagon",
+    "HexagonV73Target": "flagmega.targets.hexagon.v73.target",
+    "HexagonV81Target": "flagmega.targets.hexagon.v81.target",
     "DEVICE_TOPOLOGY_SCHEMA": "flagmega.targets.core.topology",
     "DeviceTopologyProfile": "flagmega.targets.core.topology",
     "FttTarget": "flagmega.targets.ftt.ftt",
@@ -59,6 +67,7 @@ _EXPORT_MODULES = {
 }
 
 _BUILTIN_TARGETS = (
+    "SpacemitK3Target",
     "EspressifEsp32p4Target",
     "NvidiaSm90Target",
     "NvidiaSm120Target",
@@ -68,6 +77,8 @@ _BUILTIN_TARGETS = (
     "AmdGfx1151Target",
     "AmdGfx1201Target",
     "Ascend910Target",
+    "HexagonV73Target",
+    "HexagonV81Target",
 )
 _BUILTIN_TARGETS_LOCK = RLock()
 _BUILTIN_TARGETS_REGISTERED = False
@@ -94,6 +105,9 @@ def __getattr__(name):
 
 
 __all__ = [
+    "SpacemitK3Target",
+    "SpacemitK3Machine",
+    "SpacemitK3Capability",
     "EspressifEsp32p4Capability",
     "EspressifEsp32p4Machine",
     "EspressifEsp32p4Target",
@@ -103,6 +117,11 @@ __all__ = [
     "Ascend910Capability",
     "Ascend910Machine",
     "Ascend910Target",
+    "HexagonCapability",
+    "HexagonMachine",
+    "HexagonTarget",
+    "HexagonV73Target",
+    "HexagonV81Target",
     "DEVICE_TOPOLOGY_SCHEMA",
     "DeviceTopologyProfile",
     "H800_SXM_132SM",

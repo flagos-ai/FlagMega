@@ -25,6 +25,7 @@ Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT
 ```bash
 CHECKPOINT="/path/to/amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32"
 OUT_ROOT="/path/to/artifacts"
+COMPILED_REVISION="$(git rev-parse HEAD)"
 
 # Compile decode (T=1) and prefill chunks (T=256, 1024, 4096) for 32K context
 python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/compile.py \
@@ -56,9 +57,9 @@ python3 -m flagmega serve --show-hardware --json
 python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py \
   "$OUT_ROOT/serve-bundle" \
   --device cuda:0 \
-  --compiled-revision 471fdba5 --runs 3 \
-  --output examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/benchmark-results.json \
-  --svg examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/figures/comparison.svg
+  --compiled-revision "$COMPILED_REVISION" --runs 3 \
+  --output "$OUT_ROOT/benchmark-results.json" \
+  --svg "$OUT_ROOT/comparison.svg"
 
 # 5. Re-render the SVG figure deterministically from the pinned raw benchmark JSON
 python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/benchmark.py \

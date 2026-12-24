@@ -5,7 +5,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
     const float norm_apply_inner_count = {{ call.normalization_size }}.0f;
-{{ entry.strided_loop("norm_apply_local_offsets", call.active_elements | default(call.local_capacity)) }} {
+{{ entry.parallel_loop("norm_apply_local_offsets", call.active_elements | default(call.local_capacity)) }} {
         if (!({{ call.active | cppexpr }})) {
             continue;
         }
@@ -72,6 +72,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
                 ftt_result, norm_apply_rounded);
         }
     }
+{{ entry.parallel_loop_end() }}
 }
 
 

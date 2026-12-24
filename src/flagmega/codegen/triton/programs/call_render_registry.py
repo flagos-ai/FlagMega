@@ -165,6 +165,7 @@ from flagmega.codegen.triton.renderers.moe import (
     sparse_experts_routes_call,
 )
 from flagmega.codegen.triton.renderers.moe.group_routes import group_routes_call
+from flagmega.codegen.triton.renderers.moe.native_routed_experts import routed_experts_call
 from flagmega.codegen.triton.renderers.norm.l2_normalization import l2_normalization_call
 from flagmega.codegen.triton.renderers.norm.norm import (
     _add_norm_stats_call,
@@ -276,6 +277,7 @@ _FAMILY_ENCODERS.update({
     "fp32_router_logits": fp32_router_logits_call,
     "routed_bank_gate_up": routed_bank_gate_up_call,
     "routed_bank_down": routed_bank_down_call,
+    "routed_experts": routed_experts_call,
     "top_k": top_k_call,
     "staged_routing": lambda raw: group_routes_call(raw) if raw["variant"] == "group_routes" else routing_call(raw),
     "kda_convolution": kda_convolution_call,

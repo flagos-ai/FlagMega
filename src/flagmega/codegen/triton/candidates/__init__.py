@@ -55,6 +55,7 @@ from .moe.fp32_router_logits import Fp32RouterLogitsCandidateProvider
 from .moe.group_routes import GroupRoutesCandidateProvider
 from .moe.routed_bank_down import RoutedBankDownCandidateProvider
 from .moe.routed_bank_gate_up import RoutedBankGateUpCandidateProvider
+from .moe.routed_experts import RoutedExpertsCandidateProvider
 from .moe.sparse_experts import SparseExpertsCandidateProvider
 from .norm.add_norm_stats import AddNormStatsCandidateProvider
 from .norm.gather_reduce_add_norm_apply import (
@@ -119,6 +120,7 @@ def default_triton_candidate_registry(
             SplitKDenseGluCandidateProvider(),
             EmbeddingCandidateProvider(),
             GreedySampleCandidateProvider(),
+            RoutedExpertsCandidateProvider(),
             RmsNormCandidateProvider(),
             norm_stats_provider or NormStatsCandidateProvider(),
             norm_apply_provider or NormApplyCandidateProvider(),
@@ -164,6 +166,7 @@ __all__ = [
     "EmbeddingCandidateProvider",
     "GdnCandidateProvider",
     "GreedySampleCandidateProvider",
+    "RoutedExpertsCandidateProvider",
     "MatmulGluCandidateProvider",
     "MhcCandidateProvider",
     "GatedNormApplyCandidateProvider",

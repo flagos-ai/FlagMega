@@ -64,6 +64,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
     output_gate = attribute_parameter(default="silu")
     b_weight_encoding = attribute_parameter(default=None)
     a_weight_encoding = attribute_parameter(default=None)
+    projection_activation_quantization = attribute_parameter(default=None)
     value_head_order = attribute_parameter(default="grouped")
     packed_projection_q8_1 = attribute_parameter(default=False)
     preprojected_gates = attribute_parameter(default=False)
@@ -111,6 +112,7 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         if attrs["output_gate"] != "silu":
             values["output_gate"] = attrs["output_gate"]
         _verify_gdn_gate_weight_encodings(attrs, values)
+        _normalize_native_gdn_projection(attrs, values)
         head_order = attrs.get("value_head_order", "grouped")
         if head_order not in ("grouped", "tiled"):
             raise IRSchemaError("GatedDeltaNetRecurrentCore value_head_order must be grouped or tiled.")
@@ -282,6 +284,19 @@ def _verify_ragged_recurrence(cls, inputs, attrs, state_type, qkv_type, z_tensor
                 if weight.shape != tensor_type(config.activation_dtype,
                                                (config.num_value_heads, config.hidden_size)).shape:
                     raise IRSchemaError("Ragged GDN gate weights must match the projection and value heads.")
+
+
+def _normalize_native_gdn_projection(attrs, values):
+    quantization = attrs.get("projection_activation_quantization")
+    if quantization is not None:
+        from flagmega.ir.formats.block_scaled import NATIVE_ACTIVATION_QUANTIZATIONS
+        if (quantization not in NATIVE_ACTIVATION_QUANTIZATIONS
+                or values.get("b_weight_encoding") is None or values.get("a_weight_encoding") is None):
+            raise IRSchemaError(
+                "GatedDeltaNetRecurrentCore projection_activation_quantization requires "
+                "native a/b weights and a native activation quantization."
+            )
+        values["projection_activation_quantization"] = quantization
 
 
 def _normalize_gdn_projection(attrs, values):

@@ -131,6 +131,22 @@ def _resolve_bucket_facts(
             "zeroed_views": zeroed_views,
         }
     target = str(manifest.get("target") or "")
+    if str(manifest.get("codegen_backend") or "triton") == "cpp":
+        plan = verify_buffer_plan(ir_module)
+        zeroed_role = WorkspaceLifetime.PERSISTENT_ZEROED.buffer_role
+        zeroed_spaces = {buf.memory_space for buf in plan.buffers if buf.role == zeroed_role}
+        zeroed_views = {
+            str(space): [
+                [int(v.byte_offset), int(v.byte_size)]
+                for v in memory_pool_view_specs(plan, entry=str(ir_module.entry), memory_space=space, role=zeroed_role)
+            ]
+            for space in sorted(zeroed_spaces)
+        }
+        return {
+            "kernels": [],
+            "external_writes": _compute_external_writes(ir_module, codegen.get("runtime_binding") or {}, ()),
+            "zeroed_views": zeroed_views,
+        }
     hal = builtin_device_hal(target)
 
     def hal_method(name: str):
@@ -197,6 +213,16 @@ def _resolve_bucket_facts(
     return facts
 
 
+from flagmega.serving.hardware import resolve_hardware
+from flagmega.serving.hexagon_ggml import export_hexagon_ggml_artifact
+
+
+def is_unpacked_hexagon_runtime_bundle(source_dir: str | Path) -> bool:
+    """Return True for an unpacked Hexagon runtime bundle (``release.json`` without ``artifact.json``)."""
+    src = Path(source_dir).expanduser().resolve()
+    return src.is_dir() and (src / "release.json").is_file() and not (src / "artifact.json").is_file()
+
+
 def export_serve_artifact(
     source_dir: str | Path,
     output_dir: str | Path,
@@ -205,9 +231,42 @@ def export_serve_artifact(
     device: str = "cuda:0",
     verify: bool = True,
     trust_verified: bool = False,
+    hardware: str | None = None,
+    quantization: str | None = None,
+    gguf_path: str | Path | None = None,
+    gguf_sha256: str | None = None,
+    model_family: str | None = None,
+    parameter_size: str | None = None,
+    hardlink_gguf: bool = True,
 ) -> ServeExportResult:
-    """Export a full compiled FlagMega artifact (+ cubins or C++ .so) into a minimal serve-only artifact."""
+    """Export a compiled artifact or unpacked Hexagon runtime bundle into a minimal serve-only artifact."""
     src = Path(source_dir).expanduser().resolve()
+    if is_unpacked_hexagon_runtime_bundle(src):
+        if prefill_artifacts:
+            raise ArtifactError("--prefill-artifact requires a compiled C++ artifact or C++ serve bundle.")
+        profile = resolve_hardware(hardware=hardware or "qualcomm-x2-elite-extreme")
+        return export_hexagon_ggml_artifact(
+            src,
+            output_dir,
+            hardware=profile.hardware,
+            quantization=quantization,
+            gguf_path=gguf_path,
+            gguf_sha256=gguf_sha256,
+            target=profile.target,
+            model_family=model_family,
+            parameter_size=parameter_size,
+            hardlink_gguf=hardlink_gguf,
+            verify=verify,
+        )
+    if any(
+        value is not None
+        for value in (hardware, quantization, gguf_path, gguf_sha256, model_family, parameter_size)
+    ) or not hardlink_gguf:
+        raise ArtifactError(
+            "Hexagon bundle options (--hardware, --quantization, --gguf, --gguf-sha256, --model-family, "
+            "--parameter-size, --no-hardlink-gguf) require an unpacked Hexagon runtime directory containing "
+            "release.json."
+        )
     verify_source_payload = not trust_verified
     manifest, anchor_module, package = _read_artifact(
         src, verify_rdata_payload=verify_source_payload, trust_verified=trust_verified,
@@ -281,4 +340,4 @@ def export_serve_artifact(
     )
 
 
-__all__ = ["export_serve_artifact"]
+__all__ = ["export_serve_artifact", "is_unpacked_hexagon_runtime_bundle"]

@@ -336,7 +336,7 @@ def main() -> int:
     parser.add_argument("artifact", nargs="?", type=Path, help="Path to verified 4-bucket serve-bundle directory")
     parser.add_argument("--device", default="cuda:0", help="ROCm/HIP device string (default: cuda:0)")
     parser.add_argument("--runs", type=int, default=3, help="Measured repetitions per workload (default: 3)")
-    parser.add_argument("--compiled-revision", default="471fdba5", help="FlagMega revision that compiled the bundle")
+    parser.add_argument("--compiled-revision", help="FlagMega revision that compiled the bundle (required for timing)")
     parser.add_argument("--output", type=Path, required=True, help="Output JSON path (or SVG path with --render-svg)")
     parser.add_argument("--svg", type=Path, help="Optional SVG figure path to render from the recorded JSON")
     parser.add_argument("--render-svg", action="store_true", help="Render SVG deterministically from --input JSON")
@@ -354,6 +354,8 @@ def main() -> int:
 
     if args.artifact is None:
         raise SystemExit("Provide a serve-bundle directory or pass --render-svg --input <json>.")
+    if not args.compiled_revision:
+        parser.error("--compiled-revision is required when measuring a serve bundle")
     result = _run_benchmark(
         args.artifact,
         device=args.device,

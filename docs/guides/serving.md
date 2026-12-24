@@ -119,6 +119,15 @@ branch-per-variant layout:
       "revision": "amd-ryzen-ai-max-395-int4-gs32",
       "min_vram_gb": 48,
       "backend": "cpp"
+    },
+    {
+      "id": "qualcomm-x2-elite-extreme-q4_k_m",
+      "hardware": ["qualcomm-x2-elite-extreme"],
+      "target": "hexagon-v81",
+      "quantization": "q4_k_m",
+      "revision": "qualcomm-x2-elite-extreme-q4_k_m",
+      "min_vram_gb": 48,
+      "backend": "hexagon-ggml"
     }
   ]
 }
@@ -166,6 +175,25 @@ flagmega artifact publish /path/to/serve-bundle \
   --hardware amd-ryzen-ai-max-395 \
   --quantization int4-gs32 \
   --checkpoint /path/to/amd-qwen4-onnx-checkpoint \
+  --min-vram-gb 48
+```
+
+For Qualcomm Snapdragon X2 Elite Extreme (Hexagon v81, Windows 11 ARM64), export an unpacked
+`ggml-flagos` Hexagon runtime bundle into a `flagmega.hexagon-ggml-serve/v1` artifact and
+publish it to the matching variant branch (`qualcomm-x2-elite-extreme-q4_k_m`):
+
+```sh
+flagmega artifact export-serve /path/to/unpacked-hexagon-runtime \
+  --output /path/to/hexagon-serve-artifact \
+  --hardware qualcomm-x2-elite-extreme \
+  --quantization q4_k_m \
+  --gguf /path/to/Qwen4-35B-A3B-Q4_K_M.gguf
+
+flagmega artifact publish /path/to/hexagon-serve-artifact \
+  --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
+  --hardware qualcomm-x2-elite-extreme \
+  --quantization q4_k_m \
+  --branch qualcomm-x2-elite-extreme-q4_k_m \
   --min-vram-gb 48
 ```
 

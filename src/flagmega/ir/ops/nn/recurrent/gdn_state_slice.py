@@ -16,6 +16,7 @@ from flagmega.ir.core.memory_effect import MemoryEffect
 from flagmega.ir.core.model import DType, RefType, TensorType, tensor_type
 from flagmega.ir.ops.core import OpCost, OpDefinition, ParameterKind, input_parameter, op_definition
 from flagmega.ir.schemas.states.gdn import (
+    GDN_ACTIVATION_DTYPES,
     GDN_STATE_REF_KIND,
     GDN_UPDATES_REF,
     gdn_state_config_from_type,
@@ -56,7 +57,7 @@ class GatedDeltaNetStateSlice(OpDefinition):
             raise IRSchemaError("GatedDeltaNetStateSlice requires convolution/recurrent fields.")
         result = []
         for name, rank, dtype in (
-            ("convolution", 3, {DType.BFLOAT16, DType.FLOAT32}),
+            ("convolution", 3, GDN_ACTIVATION_DTYPES),
             ("recurrent", 4, {DType.FLOAT32}),
         ):
             field = fields[name]

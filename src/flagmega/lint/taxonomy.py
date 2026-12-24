@@ -159,11 +159,13 @@ _ALLOWED_VENDORS: Mapping[str, frozenset[str]] = {
     "ascend": frozenset({"c220", "common"}),
     "iluvatar": frozenset({"bi_v150", "common"}),
     "espressif": frozenset({"esp32p4", "common"}),
+    "hexagon": frozenset({"v73", "v81", "common"}),
+    "spacemit": frozenset({"k3", "common"}),
     "riscv64": frozenset({"rvv"}),
 }
 _DEPRECATED_PLATFORM_TOKENS = frozenset({"corex", "ascend_910"})
 _PLATFORM_TOKENS = frozenset({
-    "nvidia", "amd", "ascend", "iluvatar", "corex", "espressif", "esp32p4",
+    "nvidia", "amd", "ascend", "iluvatar", "corex", "espressif", "esp32p4", "spacemit", "k3",
     "sm89", "sm90", "sm120", "gfx1100", "gfx1151", "gfx1201", "c220", "bi_v150",
 })
 _VENDOR_DIRS = frozenset(_ALLOWED_VENDORS)
@@ -192,7 +194,10 @@ QUANTIZATION_FORMATS = frozenset({
     "block_fp8", "iq4_xs", "iq4_xs_q8_1", "nvfp4", "q4_0", "q4_0x8", "q5_k", "q6_k", "q6_k_q8_1", "q8_0", "q8_1",
 })
 _QUANTIZED_KERNELS = ("codegen", "triton", "kernels", "quantized")
-_NATIVE_ROOTS = tuple(Path(path) for path in ("codegen/triton/assets", "codegen/cpp/ftt", "optimize/assets"))
+_NATIVE_ROOTS = tuple(Path(path) for path in (
+    "codegen/triton/assets", "codegen/cpp/ftt", "optimize/assets",
+    "runtime/device/hexagon_host", "runtime/native",
+))
 _NATIVE_SUFFIXES = frozenset({".cu", ".cuh", ".cpp", ".h", ".hpp"})
 _PRIVATE_MODULES = frozenset({"__init__.py", "__main__.py", "_version.py"})
 _TEMPLATE_TAG = re.compile(
