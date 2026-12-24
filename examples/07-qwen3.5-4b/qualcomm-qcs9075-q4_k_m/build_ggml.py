@@ -3,9 +3,9 @@
 """One command from a Qwen3.5 GGUF to a FlagMega build the ggml-flagos Hexagon provider loads (llama.cpp owns the
 weights and the KV cache):
 
-    python scripts/hexagon_provider/build_ggml.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out OUT [--context 18432]
+    python examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build_ggml.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out OUT [--context 18432]
 
-1. examples/06-qwen3.5-4b/qualcomm-qcs9075-gguf/build.py: every part's decode and prefill artifacts with llama.cpp's
+1. examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/build.py: every part's decode and prefill artifacts with llama.cpp's
    KV layout (one block of the whole context). A GGUF build records its weights as GGUF byte ranges (rdata index v5).
 2. flagmega.export.hexagon_chunks: the sources rewritten for the provider's rdata chunks, with the chunk table compiled
    in. Weights are named from those declarations, never by matching bytes.
@@ -23,8 +23,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[1]
-BUILD = ROOT / "examples" / "06-qwen3.5-4b" / "qualcomm-qcs9075-gguf" / "build.py"
+BUILD = HERE / "build.py"
 
 
 def step(name):

@@ -4,10 +4,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import shutil
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,6 +35,35 @@ from flagmega.serving.server import OllamaServer
 from flagmega.serving.store import ModelStore
 
 
+def _valid_part_manifest_lines(
+    lib_bytes: bytes,
+    *,
+    lib_name: str = "libqwen4_35b_ggml.so",
+    capacity: int = 33792,
+    target: str = "hexagon-v81",
+) -> list[str]:
+    crc = zlib.crc32(lib_bytes) & 0xFFFFFFFF
+    return [
+        "flagmega-ggml-manifest 2",
+        f"target {target}",
+        "artifact 2 deadbeef",
+        "kv_layout llama",
+        "block_count 1",
+        f"capacity {capacity}",
+        f"library {crc:08x} {len(lib_bytes)} {lib_name}",
+        "rdata 1024",
+        "chunk 0 0",
+        "chunk 0 512",
+        "chunk 512 1024",
+        "weight blk.0.attn_norm.weight 0 512 0000abcd",
+        "derived 512 16 0",
+        "program 0 1 decode-s0",
+        "flags -",
+        "arg x input 4 -1 -",
+        "arg kv state 8 0 paged_attention_kv_cache.seq_lens",
+    ]
+
+
 def _make_fake_unpacked_release(root: Path) -> tuple[Path, Path]:
     runtime_dir = root / "unpacked"
     (runtime_dir / "bin").mkdir(parents=True)
@@ -37,15 +71,17 @@ def _make_fake_unpacked_release(root: Path) -> tuple[Path, Path]:
     (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml").mkdir(parents=True)
     (runtime_dir / "licenses").mkdir(parents=True)
 
+    lib_bytes = b"\x7fELFFAKEHEXAGON"
     (runtime_dir / "bin" / "llama-server.exe").write_bytes(b"FAKE-LLAMA-SERVER")
     (runtime_dir / "bin" / "ggml-flagos.dll").write_bytes(b"FAKE-GGML-FLAGOS")
     (runtime_dir / "bin" / "flagmega_rt.dll").write_bytes(b"FAKE-FLAGMEGA-RT")
     (runtime_dir / "bin" / "flagmega_hexagon_host.dll").write_bytes(b"FAKE-HEXAGON-HOST")
-    (runtime_dir / "npu" / "libqwen4_35b_ggml.so").write_bytes(b"\x7fELFFAKEHEXAGON")
+    (runtime_dir / "npu" / "libqwen4_35b_ggml.so").write_bytes(lib_bytes)
     (runtime_dir / "npu" / "libhexagon_buffer_runner_skel.so").write_bytes(b"\x7fELFFAKESKEL")
     (runtime_dir / "npu" / "flagmega.cat").write_bytes(b"FAKE-CAT")
     (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt").write_text(
-        "flagmega-ggml-manifest 2\ncapacity 33792\n", encoding="utf-8",
+        "\n".join(_valid_part_manifest_lines(lib_bytes)) + "\n",
+        encoding="utf-8",
     )
     (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "init.bin").write_bytes(b"\x00" * 16)
     (runtime_dir / "parts" / "decode-s0" / "assets" / "ggml" / "derived.bin").write_bytes(b"\x01" * 16)
@@ -424,9 +460,12 @@ def test_hexagon_ggml_derives_and_validates_context_from_compiled_parts(tmp_path
     assert cli_main(["artifact", "verify", str(out_dir), "--json"]) != 0
 
     # 5. Disagreement across subparts fails export.
+    lib_bytes = (src_runtime / "npu" / "libqwen4_35b_ggml.so").read_bytes()
     part1 = src_runtime / "parts" / "decode-s1" / "assets" / "ggml"
     part1.mkdir(parents=True)
-    (part1 / "manifest.txt").write_text("flagmega-ggml-manifest 2\ncapacity 2048\n", encoding="utf-8")
+    (part1 / "manifest.txt").write_text(
+        "\n".join(_valid_part_manifest_lines(lib_bytes, capacity=2048)) + "\n", encoding="utf-8",
+    )
     (part1 / "init.bin").write_bytes(b"\x00" * 16)
     (part1 / "derived.bin").write_bytes(b"\x01" * 16)
     rel_path.write_text(json.dumps({**rel_no_ctx, "subparts": 2}), encoding="utf-8")
@@ -498,10 +537,11 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
     src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "lib-check")
     lib_bytes = (src_runtime / "npu" / "libqwen4_35b_ggml.so").read_bytes()
     manifest_file = src_runtime / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt"
+    base_lines = _valid_part_manifest_lines(lib_bytes)
 
     # 1. Wrong library basename fails export.
     manifest_file.write_text(
-        f"flagmega-ggml-manifest 2\ncapacity 33792\nlibrary 00000000 {len(lib_bytes)} other.so\n",
+        "\n".join(_valid_part_manifest_lines(lib_bytes, lib_name="other.so")) + "\n",
         encoding="utf-8",
     )
     with pytest.raises(ArtifactError, match="expects library 'other.so'"):
@@ -514,10 +554,11 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
         )
 
     # 2. Wrong library CRC-32 fails verified export.
-    manifest_file.write_text(
-        f"flagmega-ggml-manifest 2\ncapacity 33792\nlibrary deadbeef {len(lib_bytes)} libqwen4_35b_ggml.so\n",
-        encoding="utf-8",
-    )
+    bad_crc_lines = [
+        f"library deadbeef {len(lib_bytes)} libqwen4_35b_ggml.so" if line.startswith("library ") else line
+        for line in base_lines
+    ]
+    manifest_file.write_text("\n".join(bad_crc_lines) + "\n", encoding="utf-8")
     with pytest.raises(ArtifactError, match="expects library CRC-32 deadbeef"):
         export_hexagon_ggml_artifact(
             src_runtime,
@@ -529,11 +570,11 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
         )
 
     # 3. Truncated derived.bin or init.bin referenced by manifest.txt fails export.
-    manifest_file.write_text(
-        "flagmega-ggml-manifest 2\ncapacity 33792\nderived 0 32 0\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ArtifactError, match="exceeds derived.bin size"):
+    bad_derived_lines = [
+        "derived 512 32 0" if line.startswith("derived ") else line for line in base_lines
+    ]
+    manifest_file.write_text("\n".join(bad_derived_lines) + "\n", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="exceeds rdata .* or derived\\.bin"):
         export_hexagon_ggml_artifact(
             src_runtime,
             tmp_path / "bad-derived",
@@ -542,11 +583,12 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
             gguf_path=gguf,
         )
 
-    manifest_file.write_text(
-        "flagmega-ggml-manifest 2\ncapacity 33792\narg state0 state 32 0 -\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ArtifactError, match="exceeds init.bin size"):
+    bad_init_lines = [
+        "arg kv state 32 0 paged_attention_kv_cache.seq_lens" if line.startswith("arg kv ") else line
+        for line in base_lines
+    ]
+    manifest_file.write_text("\n".join(bad_init_lines) + "\n", encoding="utf-8")
+    with pytest.raises(ArtifactError, match="exceeds init\\.bin size"):
         export_hexagon_ggml_artifact(
             src_runtime,
             tmp_path / "bad-init",
@@ -556,7 +598,7 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
         )
 
     # 4. --gguf-sha256 without --gguf is rejected.
-    manifest_file.write_text("flagmega-ggml-manifest 2\ncapacity 33792\n", encoding="utf-8")
+    manifest_file.write_text("\n".join(base_lines) + "\n", encoding="utf-8")
     with pytest.raises(ArtifactError, match="--gguf-sha256 requires --gguf"):
         export_hexagon_ggml_artifact(
             src_runtime,
@@ -565,6 +607,180 @@ def test_hexagon_ggml_rejects_part_manifest_library_mismatch(tmp_path):
             quantization="q4_k_m",
             gguf_sha256="0" * 64,
         )
+
+
+@pytest.mark.parametrize(
+    ("mutator", "pattern"),
+    [
+        (lambda lines: [line for line in lines if not line.startswith("target ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("artifact ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("kv_layout ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("block_count ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("library ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("rdata ")], "required manifest record"),
+        (lambda lines: [line for line in lines if not line.startswith("chunk ")], "required manifest record"),
+        (
+            lambda lines: [
+                line for line in lines if not line.startswith(("program ", "flags ", "arg "))
+            ],
+            "required manifest record",
+        ),
+        (lambda lines: [line for line in lines if not line.startswith("flags ")], "has no flags record"),
+        (lambda lines: ["flagmega-ggml-manifest 3", *lines[1:]], "version-2"),
+        (lambda lines: [*lines, "unknown_key 123"], "unknown record"),
+        (
+            lambda lines: [line.replace("chunk 512 1024", "chunk 520 1024") for line in lines],
+            "does not continue",
+        ),
+        (
+            lambda lines: [
+                line.replace("weight blk.0.attn_norm.weight 0 512", "weight blk.0.attn_norm.weight 256 512")
+                for line in lines
+            ],
+            "not inside one chunk",
+        ),
+        (
+            lambda lines: [*lines, "weight blk.0.attn_norm.weight 512 64 00001234"],
+            "listed twice",
+        ),
+    ],
+)
+def test_hexagon_ggml_rejects_native_manifest_contract_violations(tmp_path, mutator, pattern):
+    from flagmega.cli import main as cli_main
+    from flagmega.io.file_integrity import hash_file
+    from flagmega.serving.hexagon_ggml import _canonical_files_digest
+
+    # 1. Rejected on export (both verify=True and verify=False).
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "export")
+    manifest_file = src_runtime / "parts" / "decode-s0" / "assets" / "ggml" / "manifest.txt"
+    base_lines = manifest_file.read_text(encoding="utf-8").splitlines()
+    manifest_file.write_text("\n".join(mutator(base_lines)) + "\n", encoding="utf-8")
+    for verify_flag in (True, False):
+        with pytest.raises(ArtifactError, match=pattern):
+            export_hexagon_ggml_artifact(
+                src_runtime,
+                tmp_path / f"bad-{verify_flag}",
+                hardware="qualcomm-x2-elite-extreme",
+                quantization="q4_k_m",
+                gguf_path=gguf,
+                verify=verify_flag,
+            )
+
+    # 2. Rejected on verify and public CLI verify even if artifact.json hashes are recomputed.
+    good_src, good_gguf = _make_fake_unpacked_release(tmp_path / "verify")
+    exported = tmp_path / "exported"
+    export_hexagon_ggml_artifact(
+        good_src,
+        exported,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=good_gguf,
+        verify=True,
+    )
+    rel = "assets/parts/decode-s0/assets/ggml/manifest.txt"
+    exported_manifest = exported / rel
+    exported_manifest.write_text("\n".join(mutator(base_lines)) + "\n", encoding="utf-8")
+    art_json = exported / "artifact.json"
+    art = json.loads(art_json.read_text(encoding="utf-8"))
+    art["files"][rel] = {"nbytes": exported_manifest.stat().st_size, "sha256": hash_file(exported_manifest)}
+    art["artifact_semantic_hash"] = _canonical_files_digest(art["files"])
+    art_json.write_text(json.dumps(art), encoding="utf-8")
+
+    with pytest.raises(ArtifactError, match=pattern):
+        verify_hexagon_ggml_artifact(exported, verify_payloads=True)
+    assert cli_main(["artifact", "verify", str(exported), "--json"]) != 0
+
+
+def _build_native_rt_lib(tmp_path: Path) -> Path | None:
+    import os
+    from flagmega.runtime import native_rt
+
+    env_lib = os.environ.get("FLAGMEGA_RT_LIBRARY")
+    if env_lib and Path(env_lib).is_file():
+        return Path(env_lib)
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    native_dir = Path(native_rt.__file__).with_name("native")
+    if sys.platform != "win32" and shutil.which("cc") and shutil.which("bash"):
+        out = tmp_path / "libflagmega_rt.so"
+        subprocess.run(
+            ["bash", str(native_dir / "build.sh"), str(out)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return out
+    clang_cl = shutil.which("clang-cl") or (
+        r"C:\Program Files\LLVM\bin\clang-cl.exe"
+        if Path(r"C:\Program Files\LLVM\bin\clang-cl.exe").is_file()
+        else None
+    )
+    if sys.platform == "win32" and clang_cl:
+        out = tmp_path / "flagmega_rt.dll"
+        proc = subprocess.run(
+            [
+                clang_cl,
+                "/nologo",
+                "/O2",
+                "/std:c11",
+                "/DFMR_BUILDING_DLL",
+                "/LD",
+                str(native_dir / "flagmega_rt_plan.c"),
+                str(native_dir / "flagmega_rt_kv.c"),
+                str(native_dir / "flagmega_rt_manifest.c"),
+                f"/Fe:{out}",
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and out.is_file():
+            return out
+    return None
+
+
+def test_hexagon_ggml_exported_fixture_accepted_by_native_fmr_manifest_open(tmp_path):
+    """Positive native contract check: exported fixture part passes fmr_manifest_open + fmr_manifest_check_library."""
+    from flagmega.cli import main as cli_main
+
+    lib_path = _build_native_rt_lib(tmp_path / "rt-build")
+    if lib_path is None:
+        pytest.skip("no host C compiler available to build flagmega_rt")
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "src")
+    exported = tmp_path / "exported"
+    export_hexagon_ggml_artifact(
+        src_runtime,
+        exported,
+        hardware="qualcomm-x2-elite-extreme",
+        quantization="q4_k_m",
+        gguf_path=gguf,
+        verify=True,
+    )
+    assert cli_main(["artifact", "verify", str(exported), "--json"]) == 0
+
+    try:
+        rt = ctypes.CDLL(str(lib_path))
+    except OSError as error:
+        if sys.platform == "win32":
+            pytest.skip(f"host flagmega_rt.dll architecture does not match Python interpreter: {error}")
+        raise
+    rt.fmr_manifest_open.restype = ctypes.c_void_p
+    rt.fmr_manifest_open.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+    rt.fmr_manifest_check_library.restype = ctypes.c_int
+    rt.fmr_manifest_check_library.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+    rt.fmr_manifest_close.argtypes = [ctypes.c_void_p]
+
+    err = ctypes.create_string_buffer(512)
+    part_ggml_dir = exported / "assets" / "parts" / "decode-s0" / "assets" / "ggml"
+    manifest_ptr = rt.fmr_manifest_open(str(part_ggml_dir).encode("utf-8"), err, len(err))
+    assert manifest_ptr, f"native fmr_manifest_open rejected exported fixture: {err.value.decode()}"
+    try:
+        dsp_lib = exported / "assets" / "npu" / "libqwen4_35b_ggml.so"
+        rc = rt.fmr_manifest_check_library(manifest_ptr, str(dsp_lib).encode("utf-8"), err, len(err))
+        assert rc == 0, f"native fmr_manifest_check_library rejected exported fixture: {err.value.decode()}"
+    finally:
+        rt.fmr_manifest_close(manifest_ptr)
 
 
 def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
@@ -625,12 +841,15 @@ def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
 
     monkeypatch.setattr(serve_mod, "OllamaServer", _CapturingOllamaServer)
 
-    store = ModelStore(tmp_path / "models")
+    smoke_models = tmp_path / "smoke-models"
+    loaded_dirs: list[Path] = []
     args = cli._parser().parse_args([
         "serve",
         str(exported),
         "--name",
         "qwen4-x2ee",
+        "--models-dir",
+        str(smoke_models),
         "--hardware",
         "qualcomm-x2-elite-extreme",
         "--host",
@@ -640,18 +859,15 @@ def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
     ])
     rc_box: list[int] = []
 
+    def _backend_loader(rec, _c):
+        loaded_dirs.append(rec.artifact_dir.resolve())
+        return HexagonGgmlServerSession(rec.artifact_dir, manifest, base_url=fake_url)
+
     def _run():
         rc_box.append(
             serve_mod.run_serve_command(
                 args,
-                store=store,
-                manager_factory=lambda st, cfg: ModelManager(
-                    st,
-                    cfg,
-                    backend_loader=lambda rec, _c: HexagonGgmlServerSession(
-                        rec.artifact_dir, manifest, base_url=fake_url
-                    ),
-                ),
+                manager_factory=lambda st, cfg: ModelManager(st, cfg, backend_loader=_backend_loader),
             )
         )
 
@@ -681,3 +897,4 @@ def test_v81_flagmega_serve_cli_smoke_check(monkeypatch, tmp_path):
         fake_llama.server_close()
 
     assert rc_box == [0]
+    assert loaded_dirs == [exported.resolve()]

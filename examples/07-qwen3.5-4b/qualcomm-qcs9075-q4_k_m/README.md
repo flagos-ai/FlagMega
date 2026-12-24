@@ -1,36 +1,63 @@
-# Qwen3.5-4B GGUF on Qualcomm QCS9075 (Hexagon v73 cDSP)
+# Qwen3.5-4B Q4_K_M (and Q8_0) on Qualcomm QCS9075 (Hexagon v73 cDSP)
 
 The whole model runs on the Hexagon cDSP: every decoder layer, the embedding and the LM head, for decode
 (one token per call) and for prefill (chunks of up to 320 tokens per call). The host CPU only loops over tokens.
-Two weight formats, both read straight from the official GGUF files without conversion:
+Q4_K_M (`W4A16`) is the primary cataloged checkpoint for this example; Q8_0 (`W8A16`) is documented alongside it.
+Both formats are read straight from the official GGUF files without conversion:
 
 | Format | GGUF | Weights | Decode activations | Prefill activations |
 | --- | --- | --- | --- | --- |
+| **W4A16** (primary) | `Qwen3.5-4B-Q4_K_M.gguf` | Q4_K / Q5_K / Q6_K / Q8_0 mix | int16 per 32, HVX | FP16 on HMX |
 | **W8A16** | `Qwen3.5-4B-Q8_0.gguf` | Q8_0 (int8, one scale per 32) | int16 per 32, HVX | FP16 on HMX |
-| **W4A16** | `Qwen3.5-4B-Q4_K_M.gguf` | Q4_K / Q5_K / Q6_K / Q8_0 mix | int16 per 32, HVX | FP16 on HMX |
 
 W8A8 (int8 activations into the HMX integer path) is not supported.
 
 ## Accepted results
 
-QCS9075 board (Radxa image, Hexagon SDK 6.5.0.0), against upstream llama.cpp `e8906e6` with its Hexagon backend
-(all layers on HTP0-2). Both sides without a CPU PM QoS request. Re-measured 2026-12-23 using the updated
-`benchmark.py --llama-json` token replay (`inputs_identical=True` for both formats, warmup finite-logits check
-enabled, existing 2026-11-30 compiled builds on the board):
+QCS9075 board (Radxa Linux aarch64 image, Hexagon SDK 6.5.0.0), against upstream llama.cpp `e8906e6` with its
+Hexagon backend (all layers on HTP0-2). Both sides without a CPU PM QoS request (180 s cooldown between runs,
+35-38 C board temperature). Re-measured 2026-12-23 using PR #34's `benchmark.py --llama-json` token replay
+(`sha256` prefix `467e5e11`, `inputs_identical=True` for both formats, warmup finite-logits check enabled).
+Note on compiled artifact provenance: these board runs replayed the prebuilt 2026-11-30 QCS9075 artifacts
+(`tut-q4` / `tut-q8`, built from the pre-PR `triton.flagmega` package lineage prior to the `src/flagmega` tree
+layout); raw replay data is recorded in
+[`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json):
 
 | Format | Decode, FlagMega (median; 3 runs) | Decode, llama.cpp Hexagon (median; 3 runs) | Speedup | Prefill 288 / 960 / 2304 tokens, FlagMega |
 | --- | ---: | ---: | ---: | ---: |
-| W8A16 (Q8_0) | **97.9 ms/token** (10.21 tok/s; `97.51`, `97.99`, `97.94`) | 113.8 ms/token (8.79 tok/s; `114.40`, `113.71`, `113.76`) | **1.16x** | 511.4 / 512.6 / 506.8 tok/s |
 | W4A16 (Q4_K_M) | **66.0 ms/token** (15.16 tok/s; `66.10`, `65.82`, `66.01`) | 96.4 ms/token (10.38 tok/s; `95.99`, `96.42`, `96.77`) | **1.46x** | 521.3 / 518.4 / 514.8 tok/s |
+| W8A16 (Q8_0) | **97.9 ms/token** (10.21 tok/s; `97.51`, `97.99`, `97.94`) | 113.8 ms/token (8.79 tok/s; `114.40`, `113.71`, `113.76`) | **1.16x** | 511.4 / 512.6 / 506.8 tok/s |
 
-With W8A16 the 64 generated tokens equal llama.cpp's (`first_diff_vs_llama = None`); with W4A16 they part from
-step 11 on while still replaying llama.cpp's exact 64 input tokens (`inputs_identical = True`, see the precision
-table below). Per-run prefill samples (`tok/s`, 3 runs): W8A16 288 `[512.5, 511.4, 511.1]`, 960
-`[512.6, 513.2, 512.4]`; W4A16 288 `[520.6, 521.3, 521.4]`, 960 `[519.6, 516.9, 518.4]`.
+With W8A16 the 64 generated tokens equal llama.cpp's (`first_diff_vs_llama = None`); with W4A16 they diverge from
+llama.cpp starting at step 11 (`first_diff_vs_llama = 11`) while still replaying llama.cpp's exact 64 input tokens
+(`inputs_identical = True`; see the precision table below). Per-run prefill samples (`tok/s`, 3 runs): W4A16 288
+`[520.6, 521.3, 521.4]`, 960 `[519.6, 516.9, 518.4]`; W8A16 288 `[512.5, 511.4, 511.1]`, 960
+`[512.6, 513.2, 512.4]`.
 
 Decode is timed the same way on both sides: one step = one token through the model plus the greedy token back on
 the host (`benchmark.py` and `llama/llama_performance.cpp`), 64 steps from an empty context with the same input
 tokens, 3 timed repeats after an untimed one, the median of all timed steps.
+
+### Figures and raw benchmark data
+
+The replay measurements for both `Q4_K_M` and `Q8_0` (both FlagMega and `llama.cpp e8906e6`), exact commands,
+per-run medians, artifact provenance, and measurement boundary are recorded in
+[`benchmark/qwen3.5-qcs9075-replay.json`](benchmark/qwen3.5-qcs9075-replay.json)
+(SHA-256: `69913f8adc09eaa6a557e456a1e6b7820af8a53391dde651138515bb0f5bbb4e`). To regenerate the provenance-bound
+figure input (`figures/sources/qwen3.5-qcs9075-decode.json`) and SVG via `flagmega.optimize.render.workspace`
+from the repository root:
+
+```sh
+python examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/render_figures.py
+# Or re-render the generated source directly:
+flagmega opt figures render \
+  --source examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/figures/sources/qwen3.5-qcs9075-decode.json \
+  --output examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m/figures/qwen3.5-qcs9075-decode.svg
+```
+
+*Qwen3.5-4B decode latency on QCS9075 (Hexagon v73, 64-step `benchmark.py --llama-json` input replay on 2026-12-23, prebuilt 2026-11-30 board artifacts vs `llama.cpp e8906e6` `HTP0-2`; Q4_K_M output tokens diverge from llama.cpp starting at step 11):*
+
+![Qwen3.5-4B decode latency on QCS9075](figures/qwen3.5-qcs9075-decode.svg)
 
 Precision against llama.cpp Hexagon (`dump_logits.py`, `llama/dumplogits.cpp`, `compare_logits.py`): next-token
 logits of the same 355 tokens of English text (the "How it runs" section of this page), one decode step per
@@ -45,12 +72,17 @@ The two sides do not compute the same arithmetic: in decode llama.cpp rounds the
 values for its HVX dot products, FlagMega to int16 per 32. How much of the KL each difference accounts for was
 not measured.
 
-### Long contexts
+## Exploratory long-context measurements (non-headline)
+
+> These long-context numbers are **exploratory, non-headline measurements**: each setting was run once (not
+> repeated `>= 2` times) and the two sides used different prompt contents (FlagMega a fixed token-id sequence,
+> llama.cpp repeated text). Per [Benchmarking](../../../docs/guides/benchmarking.md), repeat these with matched
+> prompts and multiple timed runs before using them in a headline comparison.
 
 A build with `--num-blocks 72` (18432 tokens of KV) prefills a prompt of 4K, 8K or 16K tokens (`long_context.py`),
-then decodes 64 tokens; llama.cpp the same with its long-prompt benchmark (all layers on HTP0-2):
+then decodes 64 tokens; llama.cpp runs its long-prompt benchmark (all layers on HTP0-2):
 
-| Format | Prompt | Prefill, FlagMega | Decode, FlagMega | Decode, llama.cpp Hexagon | Speedup | Decode, FlagMega before (per-head HVX attention) |
+| Format | Prompt | Prefill, FlagMega | Decode, FlagMega | Decode, llama.cpp Hexagon | Exploratory ratio | Decode, FlagMega before (per-head HVX attention) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | W8A16 | 4K | 503 tok/s | **106.6 ms** | failed (`fastrpc_mmap`) | — | 129.4 ms |
 | W8A16 | 8K | 473 tok/s | **110.3 ms** | 133.4 ms | 1.21x | 164.3 ms |
@@ -60,8 +92,7 @@ then decodes 64 tokens; llama.cpp the same with its long-prompt benchmark (all l
 | W4A16 | 16K | 424 tok/s | **91.6 ms** | 119.2 ms | 1.30x | — |
 
 llama.cpp prefilled 435 / 396 tok/s (Q8_0, 8K / 16K) and 455 / 432 / 395 tok/s (Q4_K_M); its Q8_0 run at 4K stopped
-when mapping a 675 MB buffer failed. One run each (decode medians of 64 steps); the prompts differ in content
-(FlagMega a fixed id sequence, llama.cpp a text repeated), which decode speed does not depend on.
+when mapping a 675 MB buffer failed.
 
 From 1024 tokens of context, decode attention runs on HMX (`attention_decode_hmx.h`): per KV head, its query
 heads are the rows of `S^T = K Q^T` and `P V` over the paged cache in chunks of 256 keys, the K/V rows staged into
@@ -110,7 +141,7 @@ export HEXKL_ROOT=/path/to/hexkl_addon
 export LD_LIBRARY_PATH=$HEXAGON_TOOLS_ROOT/lib
 FLAGMEGA=/path/to/FlagMega
 export PYTHONPATH=$FLAGMEGA/src:/path/to/llama.cpp/gguf-py
-TUTORIAL=$FLAGMEGA/examples/06-qwen3.5-4b/qualcomm-qcs9075-gguf
+TUTORIAL=$FLAGMEGA/examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m
 ```
 
 ## 2. Build the FastRPC transport (once)
@@ -124,30 +155,33 @@ $FLAGMEGA/src/flagmega/runtime/device/hexagon_host/transport/build.sh ~/fm-trans
 ## 3. Build and verify the model artifacts
 
 ```sh
-python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q8_0.gguf   --out ~/q35-4b-w8a16
 python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out ~/q35-4b-w4a16
+python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q8_0.gguf   --out ~/q35-4b-w8a16
 ```
 
-Verify the compiled part artifacts before copying them to the board:
+Verify every compiled decode and prefill part artifact (including all prefill sizes used by `benchmark.py`) before
+copying the builds to the board:
 
 ```sh
-for d in ~/q35-4b-w8a16/decode-s{0,1,2} ~/q35-4b-w8a16/prefill320-s{0,1,2}; do
-    python -m flagmega artifact verify "$d" --json
+for b in ~/q35-4b-w4a16 ~/q35-4b-w8a16; do
+    for d in "$b"/decode-s{0,1,2} "$b"/prefill*-s{0,1,2}; do
+        python -m flagmega artifact verify "$d" --json
+    done
 done
 ```
 
 Each build writes `decode-s{0,1,2}` and `prefill{N}-s{0,1,2}` for N in `--prefill-sizes`
 (default 320, 288, ..., 4, 2: 14 sizes), then the three program libraries into `prefill320-s{0,1,2}/`.
-On the reference host (16 cores, `--jobs 2`) a build took 50-75 minutes and takes 5.2 GB (W8A16) or 3.6 GB (W4A16) on
+On the reference host (16 cores, `--jobs 2`) a build took 50-75 minutes and takes 3.6 GB (W4A16) or 5.2 GB (W8A16) on
 disk; peak use is a few GB more while artifacts wait for their weights to be linked.
 `--num-blocks` sets the KV capacity in blocks of 256 tokens (default 16 = 4096 tokens).
 
 ## 4. Board setup
 
 Python 3.12 with `torch` (CPU), `numpy`, `tokenizers`, `jinja2` and `ortools==9.10.4067`; FlagMega as on the
-host (only the Python package is needed, no Hexagon tools). Copy the transport, a build (`tar` keeps the hard
-links between identical weight images), the GGUF file (referenced in place by the build's `assets/rdata.index.json`),
-and the tokenizer files of the HF checkpoint `Qwen/Qwen3.5-4B`
+host (only the Python package is needed, no Hexagon tools). Copy the transport, the builds (`tar` keeps the hard
+links between identical weight images), the GGUF files (referenced in place by each build's
+`assets/rdata.index.json`), and the tokenizer files of the HF checkpoint `Qwen/Qwen3.5-4B`
 (`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja`, `config.json`):
 
 ```sh
@@ -155,13 +189,13 @@ BOARD=user@board; DIR=/data/fm     # any directory on the board's NVMe
 ssh $BOARD "mkdir -p $DIR/pylib $DIR/transport $DIR/tokenizer"
 tar -C $FLAGMEGA/src -cf - --exclude=__pycache__ flagmega | ssh $BOARD "tar -C $DIR/pylib -xf -"
 scp ~/fm-transport/*.so $BOARD:$DIR/transport/
-scp Qwen3.5-4B-Q8_0.gguf $BOARD:$DIR/
+scp Qwen3.5-4B-Q4_K_M.gguf Qwen3.5-4B-Q8_0.gguf $BOARD:$DIR/
 scp /path/to/Qwen3.5-4B/{tokenizer.json,tokenizer_config.json,chat_template.jinja,config.json} $BOARD:$DIR/tokenizer/
-tar -C ~ -cf - q35-4b-w8a16 | ssh $BOARD "tar -C $DIR -xf -"
+tar -C ~ -cf - q35-4b-w4a16 q35-4b-w8a16 | ssh $BOARD "tar -C $DIR -xf -"
 scp $TUTORIAL/*.py $BOARD:$DIR/
 ```
 
-On the board, before every run (set `FLAGMEGA_SOURCE_PATH` to the directory holding the transferred GGUF file):
+On the board, before every run (set `FLAGMEGA_SOURCE_PATH` to the directory holding the transferred GGUF files):
 
 ```sh
 cd $DIR
@@ -171,13 +205,19 @@ export FLAGMEGA_HEXAGON_HOST_LIBRARY=$DIR/transport/libflagmega_hexagon_host.so
 export ADSP_LIBRARY_PATH="$DIR/transport;/usr/lib/rfsa/adsp;/usr/share/qcom/sa8775p/Qualcomm/SA8775P-RIDE/dsp/cdsp"
 ```
 
-Verify the transferred artifacts on the board and run a finite-logits single-step decode check:
+Verify all transferred decode and prefill artifacts on the board for both Q4_K_M (primary) and Q8_0, then run a
+finite-logits single-step decode check (wait ~3 minutes between the two cDSP runs):
 
 ```sh
-for d in q35-4b-w8a16/decode-s{0,1,2} q35-4b-w8a16/prefill320-s{0,1,2}; do
-    python -m flagmega artifact verify "$d" --json
+for b in q35-4b-w4a16 q35-4b-w8a16; do
+    for d in "$b"/decode-s{0,1,2} "$b"/prefill*-s{0,1,2}; do
+        python -m flagmega artifact verify "$d" --json
+    done
 done
-python -c "import torch; from pipeline import open_build; b = open_build('q35-4b-w8a16', prefill=False); b.append(1); assert bool(torch.isfinite(b.logits).all()), 'non-finite logits'; print('ok top1:', b.sample(), 'shape:', tuple(b.logits.shape)); b.close()"
+# Primary Q4_K_M finite-logits decode check:
+python -c "import torch; from pipeline import open_build; b = open_build('q35-4b-w4a16', prefill=False); b.append(1); assert bool(torch.isfinite(b.logits).all()), 'non-finite logits'; print('ok w4a16 top1:', b.sample(), 'shape:', tuple(b.logits.shape)); b.close()"
+# Wait ~180 s before opening the next cDSP process; Q8_0 finite-logits decode check:
+python -c "import torch; from pipeline import open_build; b = open_build('q35-4b-w8a16', prefill=False); b.append(1); assert bool(torch.isfinite(b.logits).all()), 'non-finite logits'; print('ok w8a16 top1:', b.sample(), 'shape:', tuple(b.logits.shape)); b.close()"
 ```
 
 Leave about three minutes between two processes that open cDSP sessions (FlagMega or llama.cpp): starting the
@@ -186,7 +226,7 @@ next one sooner has reset this board.
 ## 5. Chat
 
 ```sh
-B=q35-4b-w8a16
+B=q35-4b-w4a16   # primary Q4_K_M (or q35-4b-w8a16 for Q8_0)
 python chat.py --artifact $B/decode-s0,$B/decode-s1,$B/decode-s2 \
     --prefill-artifact $B/prefill320-s0,$B/prefill320-s1,$B/prefill320-s2 \
     --checkpoint tokenizer -p "用三句话介绍一下长城。" -n 128
@@ -272,9 +312,11 @@ python compare_logits.py tokens.txt llama-htp.bin fm.npy
 | File | Where | What |
 | --- | --- | --- |
 | `build.py` | host | import + compile + artifacts of every part and chunk size, program libraries |
+| `build_ggml.py` | host | Qwen3.5 v73 wrapper exporting chunked libraries and manifests for `ggml-flagos` |
 | `pipeline.py` | board | opens a build as one `HexagonPipelineBackend` (decode parts + every prefill set) |
 | `chat.py` | board | FlagMega chat CLI with a `tokenizers` tokenizer |
 | `benchmark.py` | board | decode (llama_performance timing) and prefill speed |
-| `long_context.py` | board | prefill and decode speed after 4K / 8K / 16K-token prompts |
+| `long_context.py` | board | exploratory prefill and decode speed after 4K / 8K / 16K-token prompts |
 | `dump_logits.py`, `compare_logits.py` | board | precision against llama.cpp |
 | `llama/llama_performance.cpp`, `llama/dumplogits.cpp`, `llama_summary.py` | board | the llama.cpp side |
+| `render_figures.py`, `benchmark/`, `figures/` | host | pinned raw replay JSON (`benchmark/`), render script, and reproducible SVG (`figures/`) |

@@ -1,3 +1,5 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
 """Compare the next-token distribution of the whole model on the NPU with llama.cpp on the CPU.
 
 check_part.py runs one subpart on full chunks. This runs llama-server, so it also covers what connects the subparts:
@@ -21,7 +23,7 @@ from pathlib import Path
 
 PORT = 8099
 LENGTHS = range(560, 1120, 35)  # none fills a 512 or 1024 chunk
-MODELS = Path(__file__).resolve().parents[4] / "scripts" / "hexagon_provider" / "models"
+MODELS = Path(__file__).resolve().parents[1] / "models"
 
 
 def post(path, body=None, timeout=600):

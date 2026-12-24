@@ -1,11 +1,9 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""scripts/hexagon_provider/build_model.py: model files, and tiny GGUFs of each model family up to the sources."""
+"""flagmega.export.hexagon_model: model recipes, CLI entry point, and tiny GGUFs up to C++ sources."""
 
-import importlib.util
 import json
 import re
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -13,20 +11,21 @@ import pytest
 
 gguf = pytest.importorskip("gguf")
 
+from flagmega.export import hexagon_model  # noqa: E402
 from tests.importer.test_qwen4_exp import qwen4_gguf  # noqa: E402, F401
 
-PROVIDER = Path(__file__).resolve().parents[2] / "scripts" / "hexagon_provider"
-MODELS = sorted((PROVIDER / "models").glob("*.json"))
+V81_EXAMPLE = (
+    Path(__file__).resolve().parents[2]
+    / "examples"
+    / "04-qwen4-35b-a3b"
+    / "qualcomm-x2-elite-extreme-q4_k_m"
+)
+MODELS = sorted((V81_EXAMPLE / "models").glob("*.json"))
 
 
 @pytest.fixture(scope="module")
 def build_model():
-    spec = importlib.util.spec_from_file_location("build_model", PROVIDER / "build_model.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["build_model"] = module
-    spec.loader.exec_module(module)
-    yield module
-    del sys.modules["build_model"]
+    return hexagon_model
 
 
 def _model(**changes):
@@ -254,3 +253,49 @@ def test_ggml_decoder_models_render(build_model, request, tmp_path, monkeypatch,
                        force=False)
     for name in ("decode-s0", "decode-s1", "prefill32-s0", "prefill32-s1"):
         assert "ftt/arch/hexagon/" in (tmp_path / name / "generated_kernels.cpp").read_text()
+
+
+def test_cli_artifact_build_hexagon_entry_point(minicpm5_gguf, tmp_path, monkeypatch, capsys):
+    """Public CLI `flagmega artifact build-hexagon` drives flagmega.export.hexagon_model.build."""
+    import flagmega.codegen.cpp.build as cpp_build
+    from flagmega.cli import main as cli_main
+
+    monkeypatch.setattr(
+        cpp_build,
+        "build_hexagon_program_library",
+        lambda sources, library, target: library.write_bytes(b"library" * len(sources)),
+    )
+    recipe = tmp_path / "tiny.json"
+    recipe_data = _model(
+        importer="ggml_decoder",
+        host_embedding=False,
+        host_output=False,
+        cpu_tensors=[],
+        context=512,
+        prefill_sizes=[32],
+    )
+    recipe.write_text(json.dumps(recipe_data), encoding="utf-8")
+    out_dir = tmp_path / "cli-out"
+    rc = cli_main([
+        "artifact",
+        "build-hexagon",
+        "--model",
+        str(recipe),
+        "--target",
+        "hexagon-v81",
+        "--gguf",
+        str(minicpm5_gguf),
+        "--out",
+        str(out_dir),
+        "--json",
+    ])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["command"] == "artifact.build-hexagon"
+    assert payload["model"] == "tiny"
+    assert payload["target"] == "hexagon-v81"
+    assert payload["context"] == 512
+    assert payload["subparts"] == 2
+    assert Path(payload["library"]).is_file()
+    assert Path(payload["parts_file"]).is_file()

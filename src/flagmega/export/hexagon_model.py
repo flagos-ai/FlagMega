@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile a GGUF model into one Hexagon library that the ggml-flagos provider loads.
 
-    python scripts/hexagon_provider/build_model.py --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
+    flagmega artifact build-hexagon --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
+        --gguf MODEL.gguf --out OUT
+    python -m flagmega.export.hexagon_model --model models/qwen4-35b-a3b-q4_k_m.json --target hexagon-v81 \\
         --gguf MODEL.gguf --out OUT
 
-The model file describes how a model is split (see ModelSpec and docs/guides/hexagon.md); no code is specific to a model.
+The model file describes how a model is split (see ModelSpec and docs/guides/hexagon.md); no code is model-specific.
 
 1. Every part (a range of decoder layers) is compiled to C++ as one decode program and one program per prefill size.
 2. Each part's weights are split into chunks that ggml allocates, and the sources are rewritten for them.
@@ -167,11 +169,11 @@ class ModelSpec:
     max_chunk_mib: int  # largest weight chunk; below 1024, so that a chunk needs 1 GiB of address alignment
 
     @classmethod
-    def load(cls, path: Path) -> "ModelSpec":
+    def load(cls, path: Path) -> ModelSpec:
         return cls.parse(json.loads(Path(path).read_text(encoding="utf-8")))
 
     @classmethod
-    def parse(cls, data: dict) -> "ModelSpec":
+    def parse(cls, data: dict) -> ModelSpec:
         fields = set(cls.__dataclass_fields__)
         if set(data) != fields:
             raise ValueError(f"model file: missing {sorted(fields - set(data))}, unknown {sorted(set(data) - fields)}")
@@ -280,7 +282,8 @@ def split_weights(spec: ModelSpec, gguf, out: Path, prefill: list[int],
             sources.append(work / f"ck-s{index}" / name / "generated_kernels.cpp")
             sources[-1].parent.mkdir(parents=True, exist_ok=True)
             # One library holds every part, so it cannot carry one part's chunk table.
-            sources[-1].write_text(transform(text, chunks, emit_table=False, report_chunks=name == "decode")[0], encoding="utf-8")
+            rewritten = transform(text, chunks, emit_table=False, report_chunks=name == "decode")[0]
+            sources[-1].write_text(rewritten, encoding="utf-8")
         chunk_files.append(work / f"chunks-s{index}.txt")
         chunk_files[-1].write_text("".join(f"{lo} {hi}\n" for lo, hi in chunks), encoding="utf-8")
     return sources, chunk_files
@@ -353,16 +356,16 @@ def build(spec: ModelSpec, gguf_path: Path, out: Path, *, target: str, context: 
     return library
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", type=Path, required=True, help="model file (models/*.json)")
+    parser.add_argument("--model", type=Path, required=True, help="model recipe JSON file")
     parser.add_argument("--target", required=True, help="hexagon-v73 or hexagon-v81")
     parser.add_argument("--gguf", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--context", type=int, help="KV cells (default: the model file's)")
     parser.add_argument("--force", action="store_true", help="render every program again")
     parser.add_argument("--keep-weights", action="store_true", help="keep the weight images after the build")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if not args.gguf.is_file():
         parser.error(f"no such file: {args.gguf}")
     os.environ.setdefault("FLAGMEGA_HEXAGON_REQUIRE_KERNELS", "1")  # no call may fall back to scalar loops unnoticed

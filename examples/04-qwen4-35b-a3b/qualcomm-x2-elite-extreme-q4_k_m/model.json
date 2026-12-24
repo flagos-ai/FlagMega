@@ -18,13 +18,28 @@
     "format": "gguf"
   },
   "backend": "cpp-ftt",
-  "performance": null,
+  "performance": {
+    "metric": "Mean decode throughput (tg128)",
+    "value": "29.57 tokens/s",
+    "unit": "tokens/s",
+    "boundary": "llama-bench -r 2 -t 12 -b 1024 -ub 1024 -fa 1 on AC power, excluding model load, within the 2,048-token QSA budget",
+    "flagtree_ref": "N/A (native C++/FTT, FlagMega 1fe9ab6)",
+    "workload": "Qwen4-35B-A3B Q4_K_M, tg128 (<= 2048 QSA budget)",
+    "baseline": {
+      "name": "llama.cpp Hexagon (18e1bd7, HTP0)",
+      "value": "20.86 tokens/s",
+      "speedup": "1.42x"
+    }
+  },
   "commands": {
     "setup": "Set-ExecutionPolicy -Scope Process Bypass\ncd D:\\fm\\FlagMega\\examples\\04-qwen4-35b-a3b\\qualcomm-x2-elite-extreme-q4_k_m\n.\\setup.ps1 -Python C:\\path\\to\\x64\\python.exe",
     "compile": "& $PY build.py --gguf $MODEL_GGUF --force",
     "run": ".\\run.ps1 server"
   },
-  "figures": [],
+  "figures": [
+    "figures/qwen4-x2ee-prefill-mixed.svg",
+    "figures/qwen4-x2ee-decode.svg"
+  ],
   "published_artifact": null,
   "flagrelease": {
     "release_id": "qwen4-35b-a3b-qualcomm-x2-elite-extreme-q4_k_m",

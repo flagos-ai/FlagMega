@@ -251,6 +251,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     _json_option(artifact_export_serve)
 
+    artifact_build_hex = artifact_subparsers.add_parser(
+        "build-hexagon",
+        help="Compile a GGUF model recipe into one Hexagon program library and ggml-flagos part manifests",
+    )
+    artifact_build_hex.add_argument("--model", required=True, help="Path to a Hexagon model recipe JSON file")
+    artifact_build_hex.add_argument("--target", required=True, help="Hexagon target (hexagon-v73 or hexagon-v81)")
+    artifact_build_hex.add_argument("--gguf", required=True, help="Source GGUF model file")
+    artifact_build_hex.add_argument("--out", required=True, help="Output directory for library and part manifests")
+    artifact_build_hex.add_argument("--context", type=int, help="KV capacity in tokens (multiple of 256)")
+    artifact_build_hex.add_argument("--force", action="store_true", help="Re-render every program")
+    artifact_build_hex.add_argument("--keep-weights", action="store_true", help="Keep per-part rdata.bin files")
+    _json_option(artifact_build_hex)
+
     artifact_export_hex = artifact_subparsers.add_parser(
         "export-hexagon-ggml",
         help="Export an unpacked Hexagon ggml-flagos runtime bundle into a verified serve-only artifact",
@@ -912,6 +925,48 @@ def _handle_artifact_export_serve(args: argparse.Namespace) -> dict[str, Any]:
     return _ok("artifact.export-serve", **result.to_dict())
 
 
+def _handle_artifact_build_hexagon(args: argparse.Namespace) -> dict[str, Any]:
+    import contextlib
+    import os
+
+    from flagmega.export.hexagon_model import ModelSpec, build
+
+    gguf_path = Path(args.gguf).expanduser().resolve()
+    if not gguf_path.is_file():
+        raise ArtifactError(f"GGUF model file not found: {gguf_path}")
+    model_path = Path(args.model).expanduser().resolve()
+    if not model_path.is_file():
+        raise ArtifactError(f"Hexagon model recipe file not found: {model_path}")
+    prev_require = os.environ.get("FLAGMEGA_HEXAGON_REQUIRE_KERNELS")
+    if prev_require is None:
+        os.environ["FLAGMEGA_HEXAGON_REQUIRE_KERNELS"] = "1"
+    try:
+        spec = ModelSpec.load(model_path)
+        out_dir = Path(args.out).expanduser().resolve()
+        with contextlib.redirect_stdout(sys.stderr):
+            library = build(
+                spec,
+                gguf_path,
+                out_dir,
+                target=args.target,
+                context=args.context,
+                force=bool(args.force),
+                keep_weights=bool(args.keep_weights),
+            )
+    finally:
+        if prev_require is None:
+            os.environ.pop("FLAGMEGA_HEXAGON_REQUIRE_KERNELS", None)
+    return _ok(
+        "artifact.build-hexagon",
+        model=spec.name,
+        target=args.target,
+        context=int(args.context or spec.context),
+        library=str(library),
+        parts_file=str(out_dir / "parts.txt"),
+        subparts=len(spec.parts),
+    )
+
+
 def _handle_artifact_export_hexagon_ggml(args: argparse.Namespace) -> dict[str, Any]:
     from flagmega.serving.hardware import resolve_hardware
     from flagmega.serving.hexagon_ggml import export_hexagon_ggml_artifact
@@ -1229,6 +1284,7 @@ _COMMAND_HANDLERS = {
     ('artifact', 'run'): _handle_artifact_run,
     ('artifact', 'precompile-cubins'): _handle_artifact_precompile_cubins,
     ('artifact', 'export-serve'): _handle_artifact_export_serve,
+    ('artifact', 'build-hexagon'): _handle_artifact_build_hexagon,
     ('artifact', 'export-hexagon-ggml'): _handle_artifact_export_hexagon_ggml,
     ('artifact', 'publish'): _handle_artifact_publish,
 }

@@ -16,7 +16,8 @@ llama-server / llama-completion / llama-bench   unmodified llama.cpp
 llama.cpp owns the weights and the KV cache. The compiled library holds code only, so the GGUF file is needed at
 run time too.
 
-The same scripts run two more models:
+Qwen4-35B-A3B is the cataloged example in this directory. Two additional Q4_K_M model recipes live under
+[`models/`](models) and reuse the same scripts:
 
 | `-Model` | File in `out\models` | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
@@ -116,16 +117,16 @@ model file, and stops with the reason if one is missing. Then it:
 The first run took 59 minutes, almost all of it step 4 (2026-12-18; MiniCPM-V-4.7: 27 minutes, Qwen4: 40 minutes on 2026-12-21). If it stops halfway, run `.\setup.ps1` again: finished work
 is kept.
 
-To update, run `git pull` in `FlagMega` and `ggml-flagos`, then `.\setup.ps1`. Both `build.py` and
-`scripts/hexagon_provider/build_model.py` record and validate the build inputs (`build_inputs.json`: GGUF SHA-256
-and size, target, context length, prefill sizes, model spec, and `libhexagon_buffer_runner_skel.so` SHA-256), so
-changing any input invalidates cached parts and triggers a rebuild. Pass `.\setup.ps1 -Force` after changing
-FlagMega's C++ kernel headers.
+To update, run `git pull` in `FlagMega` and `ggml-flagos`, then `.\setup.ps1`. Both `build.py` and the shared
+package builder (`flagmega artifact build-hexagon` / `flagmega.export.hexagon_model`) record and validate the build
+inputs (`build_inputs.json`: GGUF SHA-256 and size, target, context length, prefill sizes, model spec, and
+`libhexagon_buffer_runner_skel.so` SHA-256), so changing any input invalidates cached parts and triggers a rebuild.
+Pass `.\setup.ps1 -Force` after changing FlagMega's C++ kernel headers.
 
-`scripts/hexagon_provider/build_model.py` verifies every freshly rendered part artifact (`decode-s*` and
-`prefill*-s*`) with FlagMega's artifact verifier before cleaning up the temporary `assets\rdata.bin` copies (if you
-pass `--keep-weights` to `build_model.py`, you can also re-run `& $PY -m flagmega artifact verify` on individual
-part directories afterward). After step 4 finishes, verify the signed NPU library catalog:
+`flagmega.export.hexagon_model` verifies every freshly rendered part artifact (`decode-s*` and `prefill*-s*`) with
+FlagMega's artifact verifier before cleaning up the temporary `assets\rdata.bin` copies (if you pass
+`--keep-weights` to `flagmega artifact build-hexagon`, you can also re-run `& $PY -m flagmega artifact verify` on
+individual part directories afterward). After step 4 finishes, verify the signed NPU library catalog:
 
 ```powershell
 . .\env.ps1 -Root D:\fm
@@ -203,12 +204,18 @@ $ctx = [int](((Get-Content "$MODEL_OUT\decode-s0\assets\ggml\manifest.txt" | Whe
     --quantization q4_k_m --dry-run --json
 ```
 
-Smoke-test the exported bundle end to end by launching it with `flagmega serve` and sending one request:
+Smoke-test the exported bundle end to end by launching it with `flagmega serve` using a fresh temporary
+`--models-dir` (so `flagmega serve` registers and serves the newly exported bundle instead of reusing a previously
+registered `qwen4-x2ee` entry) and sending one request:
 
 ```powershell
+$SMOKE_MODELS = "$OUT\smoke-models"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $SMOKE_MODELS
+New-Item -ItemType Directory -Force -Path $SMOKE_MODELS | Out-Null
 $srv = Start-Process -PassThru -FilePath $PY `
     -ArgumentList "-m", "flagmega", "serve", "$OUT\serve-qwen4-x2ee", "--name", "qwen4-x2ee", `
-                  "--hardware", "qualcomm-x2-elite-extreme", "--host", "127.0.0.1", "--port", "11434"
+                  "--models-dir", $SMOKE_MODELS, "--hardware", "qualcomm-x2-elite-extreme", `
+                  "--host", "127.0.0.1", "--port", "11434"
 try {
     while ($true) {
         if ($srv.HasExited) { throw "flagmega serve exited early with code $($srv.ExitCode)" }
@@ -269,16 +276,41 @@ llama-bench.exe -m Qwen4-35B-A3B-Q4_K_M.gguf -dev HTP0 -ngl 99 -t 12 -b 1024 -ub
 
 ### Qwen4-35B-A3B per-run results (measured 2026-12-23, `<= 2048` QSA budget)
 
+Measurement boundary: `llama-bench -r 2 -t 12 -b 1024 -ub 1024 -fa 1 on AC power, excluding model load, within the 2,048-token QSA budget`.
 Exact `-o json` per-run `samples_ts` values (`run 1`, `run 2`) and mean (tokens/s) using the two commands above
 (`FlagOS:Hexagon:0` using the compiled `FlagMega 1fe9ab6` library with `llama.cpp d264076` / `ggml-flagos 0b06e9a`
-vs upstream `llama.cpp 18e1bd7` `HTP0`):
+vs upstream `llama.cpp 18e1bd7` `HTP0`; raw JSON in [`benchmark/qwen4-x2ee-bench.json`](benchmark/qwen4-x2ee-bench.json)):
 
 | Test | FlagMega (`FlagOS:Hexagon:0`, `-lzm on`) | llama.cpp (`HTP0`, default `-lzm`) | Speedup |
 | --- | ---: | ---: | ---: |
 | `pp512` | **890.8** (`904.2`, `877.3`) | 647.2 (`650.4`, `644.0`) | **1.38x** |
 | `pp1024` | **1020.3** (`1003.7`, `1036.9`) | 832.6 (`823.4`, `841.8`) | **1.23x** |
-| `tg128` | **29.57** (`29.61`, `29.53`) | 20.86 (`20.85`, `20.86`) | **1.42x** |
+| `tg128` | **29.57 tokens/s** (`29.61`, `29.53`) | 20.86 tokens/s (`20.85`, `20.86`) | **1.42x** |
 | `pp1024+tg128` | **214.3** (`214.1`, `214.5`) | 155.7 (`155.5`, `155.9`) | **1.38x** |
+
+### Figures and raw benchmark data
+
+The raw `llama-bench -o json` runs for both sides, exact commands, checkpoint identity, software revisions, and
+measurement boundary are recorded in [`benchmark/qwen4-x2ee-bench.json`](benchmark/qwen4-x2ee-bench.json)
+(SHA-256: `594c61c825dc8f42ef500d7e59b843ba9df4be25a2d145103907232e97cfdfaf`). To regenerate the provenance-bound
+figure inputs (`figures/sources/*.json`) and SVGs via `flagmega.optimize.render.workspace` from the repository root:
+
+```sh
+python examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/render_figures.py
+# Or re-render a generated source directly:
+flagmega opt figures render \
+  --source examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/figures/sources/qwen4-x2ee-prefill-mixed.json \
+  --output examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/figures/qwen4-x2ee-prefill-mixed.svg
+flagmega opt figures render \
+  --source examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/figures/sources/qwen4-x2ee-decode.json \
+  --output examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/figures/qwen4-x2ee-decode.svg
+```
+
+*Qwen4-35B-A3B Q4_K_M on Snapdragon X2 Elite Extreme (Hexagon v81, `<= 2,048`-token QSA budget), compiled with FlagMega `1fe9ab6` (`ggml-flagos 0b06e9a`, `llama.cpp d264076`) vs `llama.cpp 18e1bd7` (`HTP0`), measured 2026-12-23:*
+
+![Qwen4-35B-A3B prefill and mixed throughput on X2 Elite Extreme (FlagMega 1fe9ab6)](figures/qwen4-x2ee-prefill-mixed.svg)
+
+![Qwen4-35B-A3B tg128 decode throughput on X2 Elite Extreme (FlagMega 1fe9ab6)](figures/qwen4-x2ee-decode.svg)
 
 ### Cross-model summary (measured 2026-12-21, within validated attention regimes)
 
@@ -323,8 +355,9 @@ Additional verified measurements:
   every supported Qwen4 context stays mathematically equivalent to QSA. Contexts above 2048 tokens require
   implementing QSA top-k selection on Hexagon.
 - Batch size one, text only.
-- The compiled library depends on the GGUF file, the target, the context size and the prefill sizes; `build_model.py`
-  and `build.py` record and validate these inputs before reusing cached parts or libraries.
+- The compiled library depends on the GGUF file, the target, the context size and the prefill sizes;
+  `flagmega.export.hexagon_model` and `build.py` record and validate these inputs before reusing cached parts or
+  libraries.
 
 ## Troubleshooting
 
@@ -425,8 +458,11 @@ process: do not run llama.cpp at the same time.
 | [`run.ps1`](run.ps1) | Runs the model with llama.cpp (step 4) |
 | [`requirements-hexagon.txt`](requirements-hexagon.txt) | Python packages of the compiler |
 | [`env.ps1`](env.ps1) | Paths, compiler environment and run-time variables |
-| [`build_host.ps1`](build_host.ps1) | Builds the FastRPC transport and FlagMega's native runtime |
-| [`build.py`](build.py) | Compiles, links and signs the model library |
+| [`build_host.ps1`](build_host.ps1) | Invokes `src/flagmega/runtime/device/hexagon_host/windows/build.ps1` to build the shared Windows FastRPC transport and native runtime |
+| [`build.py`](build.py) | Compiles (via `flagmega.export.hexagon_model`), links and signs the model library |
 | [`sign.py`](sign.py) | Catalog signing |
-| [`host/`](host) | Windows ARM64 sources of the FastRPC transport |
+| [`models/`](models) | Model recipes (`qwen4-35b-a3b-q4_k_m.json` plus MiniCPM5 / MiniCPM-V-4.7 recipes) |
+| [`benchmark/`](benchmark) | Pinned raw `llama-bench -o json` benchmark data (`qwen4-x2ee-bench.json`) |
+| [`figures/`](figures) | Reproducible SVGs rendered from `benchmark/qwen4-x2ee-bench.json` |
+| [`render_figures.py`](render_figures.py) | Rebuilds `figures/sources/*.json` and SVGs from `benchmark/qwen4-x2ee-bench.json` |
 | [`check/`](check) | CPU reference dump, the per-subpart check and the whole-model check (For developers) |

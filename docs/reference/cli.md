@@ -257,6 +257,19 @@ host staging tables, and the 2-file `assets/cubins/` bundle. All compilation-onl
 (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`)
 are stripped and every remaining binary file is SHA-256 verified.
 
+## artifact build-hexagon
+
+```sh
+flagmega artifact build-hexagon --model RECIPE.json --target TARGET --gguf MODEL.gguf \
+  --out DIR [--context N] [--force] [--keep-weights] [--json]
+```
+
+Compiles a JSON-described GGUF decoder model recipe (`flagmega.export.hexagon_model`) into a
+single linked Hexagon program library (`DIR/<library>`), per-part `ggml-flagos` manifests
+(`DIR/decode-s*/assets/ggml/{manifest.txt,derived.bin,init.bin}`), and `DIR/parts.txt`. Verifies
+each freshly rendered part artifact before removing temporary `rdata.bin` copies (pass
+`--keep-weights` to retain them) and validates `build_inputs.json` before reusing cached parts.
+
 ## artifact export-hexagon-ggml
 
 ```sh

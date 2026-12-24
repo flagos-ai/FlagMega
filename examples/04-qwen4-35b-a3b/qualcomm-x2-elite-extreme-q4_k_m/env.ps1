@@ -9,7 +9,7 @@ param(
     [string]$Sdk = $(if ($env:HEXAGON_SDK_ROOT) { $env:HEXAGON_SDK_ROOT } else { "C:\Qualcomm\Hexagon_SDK\6.7.0.0" })
 )
 
-# The GGUF files this was checked with. Parts, library name and CPU tensors are in scripts\hexagon_provider\models.
+# The GGUF files this was checked with. Parts, library name and CPU tensors are in models\.
 $MODELS = [ordered]@{
     "qwen4-35b-a3b"         = @{ File = "Qwen4-35B-A3B-Q4_K_M.gguf"; Bytes = 37308182816 }
     "minicpm5-15b-a2.5b"    = @{ File = "MiniCPM5-15B-A2.5B-Q4_K_M.gguf"; Bytes = 9115883936 }
@@ -25,7 +25,7 @@ $BIN = Join-Path $FLAGOS "build\bin"
 $PY = Join-Path $Root "venv-x64\Scripts\python.exe"
 $CLANG_CL = "C:\Program Files\LLVM\bin\clang-cl.exe"
 New-Item -ItemType Directory -Force -Path (Join-Path $OUT "models") | Out-Null
-$spec = Get-Content (Join-Path $FM "scripts\hexagon_provider\models\$Model-q4_k_m.json") -Raw | ConvertFrom-Json
+$spec = Get-Content (Join-Path $PSScriptRoot "models\$Model-q4_k_m.json") -Raw | ConvertFrom-Json
 $MODEL_GGUF = Join-Path $OUT "models\$($MODELS[$Model].File)"
 $MODEL_OUT = Join-Path $OUT $Model
 

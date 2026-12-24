@@ -15,8 +15,8 @@ import pytest
 _BENCHMARK_PATH = (
     Path(__file__).resolve().parents[2]
     / "examples"
-    / "06-qwen3.5-4b"
-    / "qualcomm-qcs9075-gguf"
+    / "07-qwen3.5-4b"
+    / "qualcomm-qcs9075-q4_k_m"
     / "benchmark.py"
 )
 

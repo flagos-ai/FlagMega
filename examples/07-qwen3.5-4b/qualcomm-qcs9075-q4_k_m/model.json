@@ -1,6 +1,6 @@
 {
   "schema": "flagmega.example-catalog/v1",
-  "id": "qwen3.5-4b-qualcomm-qcs9075-gguf",
+  "id": "qwen3.5-4b-qualcomm-qcs9075-q4_k_m",
   "model": {
     "name": "Qwen3.5-4B",
     "family": "qwen3_5",
@@ -14,7 +14,7 @@
     "cards": 1
   },
   "precision": {
-    "quantization": "Q4_K_M / Q8_0",
+    "quantization": "Q4_K_M",
     "format": "gguf"
   },
   "backend": "cpp-ftt",
@@ -36,10 +36,12 @@
     "compile": "python $TUTORIAL/build.py --gguf Qwen3.5-4B-Q4_K_M.gguf --out ~/q35-4b-w4a16",
     "run": "python benchmark.py q35-4b-w4a16 --llama-json lp-w4a16.json --out w4a16.json"
   },
-  "figures": [],
+  "figures": [
+    "figures/qwen3.5-qcs9075-decode.svg"
+  ],
   "published_artifact": null,
   "flagrelease": {
-    "release_id": "qwen3.5-4b-qualcomm-qcs9075-gguf",
+    "release_id": "qwen3.5-4b-qualcomm-qcs9075-q4_k_m",
     "status": "source_only",
     "url": null,
     "sha256": null,

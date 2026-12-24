@@ -9,8 +9,8 @@ To run a model now, follow an example. It covers the environment, the build and 
 
 | Example | Chip | Host |
 | --- | --- | --- |
-| [Qwen4-35B-A3B, MiniCPM5-15B-A2.5B, MiniCPM-V-4.7-35B-A3B Q4_K_M](https://github.com/flagos-ai/FlagMega/tree/main/examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m) | Snapdragon X2 Elite Extreme, `hexagon-v81` | Windows ARM64 |
-| [Qwen3.5-4B Q8_0 / Q4_K_M](https://github.com/flagos-ai/FlagMega/tree/main/examples/06-qwen3.5-4b/qualcomm-qcs9075-gguf) | QCS9075, `hexagon-v73` | Linux aarch64 |
+| [Qwen4-35B-A3B Q4_K_M](https://github.com/flagos-ai/FlagMega/tree/main/examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m) (plus MiniCPM5 / MiniCPM-V-4.7 recipes) | Snapdragon X2 Elite Extreme, `hexagon-v81` | Windows ARM64 |
+| [Qwen3.5-4B Q4_K_M / Q8_0](https://github.com/flagos-ai/FlagMega/tree/main/examples/07-qwen3.5-4b/qualcomm-qcs9075-q4_k_m) | QCS9075, `hexagon-v73` | Linux aarch64 |
 
 ## What runs where
 
@@ -19,8 +19,8 @@ To run a model now, follow an example. It covers the environment, the build and 
 | llama.cpp, unmodified | its own build | Tokenizer, sampling, server; owns the weights and the KV cache |
 | `ggml-flagos`, provider `hexagon` | its own build | Takes whole graphs of layers from llama.cpp and starts the matching program |
 | `flagmega_rt` | `runtime/native` | Chooses the prefill programs for a prompt; reads the manifests |
-| FastRPC transport | `runtime/device/hexagon_host` (Linux), the example's `host/` (Windows) | Maps buffers and calls the NPU |
-| Model library | `scripts/hexagon_provider/build_model.py` | All decode and prefill programs of one model; code only |
+| FastRPC transport | `runtime/device/hexagon_host` (`transport/` for Linux, `windows/` for Windows ARM64) | Maps buffers and calls the NPU |
+| Model library | `flagmega artifact build-hexagon` (`export/hexagon_model.py`) | All decode and prefill programs of one model; code only |
 
 A model is cut into **parts**, ranges of decoder layers. Every part is compiled as several **programs**: decode
 (one token) and one prefill program per chunk size. All programs of a part read the same weight chunks and the same
@@ -32,7 +32,7 @@ kernel fusion. The inner loops are handwritten headers in `codegen/cpp/ftt/inclu
 
 ## Where the code is
 
-Paths are relative to `src/flagmega/` unless they start with `scripts/`.
+Paths are relative to `src/flagmega/` unless they start with `examples/` or `tests/`.
 
 | Path | Contents |
 | --- | --- |
@@ -45,8 +45,10 @@ Paths are relative to `src/flagmega/` unless they start with `scripts/`.
 | `importer/ggml_decoder.py`, `importer/qwen4_exp.py` | Model graphs |
 | `importer/gguf_in_place.py` | Reads GGUF tensors without changing their bytes |
 | `importer/numerics/dense_decode.py` | Numerical profiles `hexagon-decode`, `hexagon-prefill*` |
-| `export/hexagon_chunks.py`, `export/ggml_hexagon.py` | Weight chunks and the manifest the provider reads |
-| `scripts/hexagon_provider/models/*.json` | Model files |
+| `export/hexagon_chunks.py`, `export/ggml_hexagon.py`, `export/hexagon_model.py` | Weight chunks, ggml manifests, and shared multi-part model build orchestration |
+| `runtime/device/hexagon_host/{transport,windows}/` | Linux and Windows ARM64 FastRPC host/DSP transport sources and build scripts |
+| `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/*.json` | Model recipes for X2 Elite Extreme builds |
+| `tests/integration/hexagon_oplib/` | v73 ggml `test-backend-ops` operator library harness |
 
 ## Add a chip
 
@@ -74,7 +76,8 @@ attention (`attention_prefill_hmx_v73.h`) for that reason.
 
 ## Add a model
 
-If an importer already covers the architecture, a model needs only a JSON file in `scripts/hexagon_provider/models/`.
+If an importer already covers the architecture, a model needs only a JSON recipe file (for example alongside its
+example directory, such as `examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/models/`).
 
 | Field | Meaning |
 | --- | --- |
@@ -88,10 +91,10 @@ If an importer already covers the architecture, a model needs only a JSON file i
 | `numerics` | Numerical profile for `decode` and for `prefill` |
 | `max_chunk_mib` | Largest weight chunk |
 
-Build it:
+Build it through the package CLI entry point:
 
 ```sh
-python scripts/hexagon_provider/build_model.py --model scripts/hexagon_provider/models/NAME.json \
+flagmega artifact build-hexagon --model /path/to/NAME.json \
     --target hexagon-v81 --gguf MODEL.gguf --out OUT
 ```
 
@@ -147,7 +150,7 @@ The target chooses the defaults. These variables override them for experiments:
 | `FLAGMEGA_HEXAGON_POOL_PARTS` | HVX worker count |
 | `FLAGMEGA_HEXAGON_BUILD_JOBS` | Parallel compiler processes |
 | `FLAGMEGA_HEXAGON_LONG_CALLS` | `1` forces long calls; they are automatic from 20 programs |
-| `FLAGMEGA_HEXAGON_REQUIRE_KERNELS` | `1` stops the build when a call has no vector kernel and would run scalar loops; `build_model.py` sets it, `0` accepts them |
+| `FLAGMEGA_HEXAGON_REQUIRE_KERNELS` | `1` stops the build when a call has no vector kernel and would run scalar loops; `flagmega artifact build-hexagon` sets it, `0` accepts them |
 | `FLAGMEGA_HEXAGON_KERNEL_PROFILE` | `1` adds per-kernel cycle counters |
 | `HEXKL_ROOT` | Use the HexKL add-on at this path for HMX |
 | `FLAGMEGA_HEXAGON_Q4K_VRMPY` | `1` enables a faster Q4_K path that changes results; off by default |
@@ -172,6 +175,14 @@ needs a run on the device:
    (its README, "Check the NPU against the CPU").
 4. Rebuild the model with `--force`, then compare greedy output and `llama-bench` with the previous build.
 5. Run one NPU process at a time, and leave the CPU idle during a benchmark.
+
+To exercise individual Hexagon v73 ggml operators against `llama.cpp`'s `test-backend-ops`, build the hardware
+operator test library under `tests/integration/hexagon_oplib/` (see
+[`tests/integration/hexagon_oplib/README.md`](https://github.com/flagos-ai/FlagMega/blob/main/tests/integration/hexagon_oplib/README.md)):
+
+```sh
+python tests/integration/hexagon_oplib/build_oplib.py /tmp/hexagon-oplib --jobs 8
+```
 
 ## Limits
 

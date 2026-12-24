@@ -22,6 +22,18 @@ transport/build.sh OUT           # also needs aarch64-linux-gnu-gcc
 # OUT/libflagmega_hexagon_host.so       -> the board, FLAGMEGA_HEXAGON_HOST_LIBRARY
 ```
 
+Windows ARM64 hosts (Snapdragon X2 Elite Extreme, `hexagon-v81`) share the
+Windows FastRPC transport sources under `windows/` (`flagmega_hexagon_host_win.c`,
+`hexagon_buffer_runner_dsp_win.c`, `hexagon_buffer_runner.idl`,
+`arm64_cache_flush.asm`, `libcdsprpc.def`) and `windows/build.ps1`, which builds
+`libhexagon_buffer_runner_skel.so`, `flagmega_hexagon_host.dll`, and
+`flagmega_rt.dll`:
+
+```powershell
+# With HEXAGON_SDK_ROOT, HEXAGON_TOOLS_ROOT, and MSVC ARM64 tools configured:
+.\windows\build.ps1 -OutDir D:\fm\out
+```
+
 `FLAGMEGA_HEXAGON_CPU_LATENCY_US` (optional, unset by default) holds a CPU PM QoS request
 (`/dev/cpu_dma_latency`, the value in microseconds) while any session is open. A decode launch sleeps on
 the DSP for ~20 ms and a CPU in a deep idle state answers its completion ~1 ms late (QCS9075: FastRPC time

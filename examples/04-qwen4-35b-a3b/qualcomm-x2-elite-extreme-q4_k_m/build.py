@@ -15,10 +15,10 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PROVIDER = HERE.parents[2] / "scripts" / "hexagon_provider"
-sys.path[:0] = [str(HERE), str(PROVIDER)]
+MODELS = HERE / "models"
+sys.path[:0] = [str(HERE)]
 
-from build_model import ModelSpec, build, library_build_inputs
+from flagmega.export.hexagon_model import ModelSpec, build, library_build_inputs
 from sign import package_and_sign
 
 _STAGE_STAMP_FILE = "build_inputs.json"
@@ -74,7 +74,7 @@ def _stage_is_current(stage: Path, model_out: Path, spec: ModelSpec, skel_name: 
 def main() -> None:
     out = Path(os.environ.get("FLAGMEGA_WORK_DIR", Path.home() / "fm" / "out"))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", default="qwen4-35b-a3b", help="MODEL of scripts/hexagon_provider/models/MODEL-q4_k_m.json")
+    parser.add_argument("--model", default="qwen4-35b-a3b", help="MODEL of models/MODEL-q4_k_m.json")
     parser.add_argument("--gguf", type=Path, required=True)
     parser.add_argument("--ctx", type=int, help="KV capacity in tokens, a multiple of 256 (default: the model file's)")
     parser.add_argument("--force", action="store_true", help="render every program again")
@@ -82,7 +82,7 @@ def main() -> None:
     if not args.gguf.is_file():
         parser.error(f"no such file: {args.gguf}")
     start = time.perf_counter()
-    spec = ModelSpec.load(PROVIDER / "models" / f"{args.model}-q4_k_m.json")
+    spec = ModelSpec.load(MODELS / f"{args.model}-q4_k_m.json")
     context = args.ctx or spec.context
     spec.check_context(context)
     model_out = out / spec.name
