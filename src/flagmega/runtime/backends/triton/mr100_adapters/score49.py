@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 
+from flagmega.abi.programs import g32_decode
+
 from . import common as _common
 
 __all__ = ("ScoreStats", "install_score")
@@ -44,7 +46,7 @@ _read_shape = _common._read_shape
 _EXPECTED_KERNEL_COUNT = 2534
 _EXPECTED_SEMANTIC_HASH = "48a88ed6512ee968631143efa7c7d232b9ce8515df51d52ef1330a6f3c4866f5"
 _ENTRY_SYMBOL = "flagmega_main_program_108_score"
-_EXPECTED_CALL = "decode_qsa_gguf_3_attention"
+_EXPECTED_CALL = g32_decode.QSA_ATTENTION
 _EXPECTED_GRID = (_NUM_Q_HEADS, 1, 1)
 _EXPECTED_NUM_WARPS = 4
 _MIN_KV_BLOCKS = 1

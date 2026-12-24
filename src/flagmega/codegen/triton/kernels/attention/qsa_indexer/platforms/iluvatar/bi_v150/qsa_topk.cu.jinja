@@ -242,7 +242,7 @@ __global__ __launch_bounds__(kThreads) void q4_idx_kernel(
     const int lane = tid & 63; // 0..63
 
     // Exact ref_95_qsa_0.py arithmetic:
-    //   length = tl.load(decode_qsa_gguf_3_index_state_3).to(tl.int32) + 1
+    //   length = tl.load(index_state).to(tl.int32) + 1
     //   n_groups = length // 4  (floor division)
     const int32_t raw_pos = static_cast<int32_t>(sequence_lengths[0]);
     const int32_t length = static_cast<int32_t>(static_cast<uint32_t>(raw_pos) + 1u);

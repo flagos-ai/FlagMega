@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
+from flagmega.abi.programs import g32_decode
+
 HC_MODE_FL = 0
 HC_MODE_FM_COMPAT = 1
 
@@ -159,7 +161,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_3", "n3", 4),
             ("flagmega_main_program_4", "n6.vectorized.compute", 8),
             ("flagmega_main_program_5", "n11", 64),
-            ("flagmega_main_program_6", "decode_linear_gguf_0_attn_hc_norm.propagated.cast", 64),
+            ("flagmega_main_program_6", g32_decode.LINEAR_ATTN_HC_NORM_PROPAGATED_CAST, 64),
         ),
     ),
     _ChainTemplate(
@@ -173,7 +175,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_14", "n22.vectorized.compute", 32),
             ("flagmega_main_program_15", "n24", 16),
             ("flagmega_main_program_16", "n26", 16),
-            ("flagmega_main_program_17", "decode_linear_gguf_0_attn_hc_mixed.propagated.cast", 16),
+            ("flagmega_main_program_17", g32_decode.LINEAR_ATTN_HC_MIXED_PROPAGATED_CAST, 16),
         ),
     ),
     _ChainTemplate(
@@ -184,7 +186,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_33", "n47", 4),
             ("flagmega_main_program_34", "n50.vectorized.compute", 8),
             ("flagmega_main_program_35", "n55", 64),
-            ("flagmega_main_program_36", "decode_linear_gguf_0_mlp_hc_norm.propagated.cast", 64),
+            ("flagmega_main_program_36", g32_decode.LINEAR_MLP_HC_NORM_PROPAGATED_CAST, 64),
         ),
     ),
     _ChainTemplate(
@@ -209,7 +211,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_97", "n169", 4),
             ("flagmega_main_program_98", "n172.vectorized.compute", 8),
             ("flagmega_main_program_99", "n177", 64),
-            ("flagmega_main_program_100", "decode_qsa_gguf_3_attn_hc_norm.propagated.cast", 64),
+            ("flagmega_main_program_100", g32_decode.QSA_ATTN_HC_NORM_PROPAGATED_CAST, 64),
         ),
     ),
     _ChainTemplate(
@@ -223,7 +225,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_108", "n188.vectorized.compute", 32),
             ("flagmega_main_program_109", "n190", 16),
             ("flagmega_main_program_110", "n192", 16),
-            ("flagmega_main_program_111", "decode_qsa_gguf_3_attn_hc_mixed.propagated.cast", 16),
+            ("flagmega_main_program_111", g32_decode.QSA_ATTN_HC_MIXED_PROPAGATED_CAST, 16),
         ),
     ),
     _ChainTemplate(
@@ -234,7 +236,7 @@ _CHAIN_TEMPLATES = (
             ("flagmega_main_program_144", "n249", 4),
             ("flagmega_main_program_145", "n252.vectorized.compute", 8),
             ("flagmega_main_program_146", "n257", 64),
-            ("flagmega_main_program_147", "decode_qsa_gguf_3_mlp_hc_norm.propagated.cast", 64),
+            ("flagmega_main_program_147", g32_decode.QSA_MLP_HC_NORM_PROPAGATED_CAST, 64),
         ),
     ),
     _ChainTemplate(
@@ -244,7 +246,7 @@ _CHAIN_TEMPLATES = (
         out_dtype=_HC_OUT_FP32,
         expect_stage=True,
         follow_symbol="flagmega_main_program_165",
-        follow_call="decode_qsa_gguf_3_mlp_hc_mixed",
+        follow_call=g32_decode.QSA_MLP_HC_MIXED,
         steps=(
             ("flagmega_main_program_160", "n266.vectorized.compute", 32),
             ("flagmega_main_program_161", "n268.vectorized.compute", 32),

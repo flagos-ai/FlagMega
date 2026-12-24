@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path
 
+from flagmega.abi.programs import g32_decode
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100 import (
@@ -222,7 +223,7 @@ _IDX_SPEC = _OpSpec(
     name="idx",
     c_symbol="q4_idx",
     entry_symbol="flagmega_main_program_95_qsa_0",
-    expected_call="decode_qsa_gguf_3_qsa_indices",
+    expected_call=g32_decode.QSA_QSA_INDICES,
     expected_grid=(1, 1, 1),
     ws_slices=_IDX_WS_SLICES,
 )
@@ -230,7 +231,7 @@ _PV_SPEC = _OpSpec(
     name="pv",
     c_symbol="q4_pv",
     entry_symbol="flagmega_main_program_108_pv",
-    expected_call="decode_qsa_gguf_3_attention",
+    expected_call=g32_decode.QSA_ATTENTION,
     expected_grid=(_NUM_Q_HEADS * _NUM_TILES * 2, 1, 1),
     ws_slices=_PV_WS_SLICES,
 )

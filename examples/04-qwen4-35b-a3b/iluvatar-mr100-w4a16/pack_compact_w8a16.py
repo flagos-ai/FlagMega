@@ -22,6 +22,8 @@ from pathlib import Path
 
 import numpy as np
 
+from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256
+
 
 def _read_st(model_dir: Path, weight_map: dict[str, str], key: str) -> np.ndarray:
     path = model_dir / weight_map[key]
@@ -120,6 +122,8 @@ def main() -> None:
     t0 = time.perf_counter()
     manifest_bytes = manifest_path.read_bytes()
     artifact_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    if artifact_sha256 != ARTIFACT_SHA256:
+        raise ValueError("Unsupported MR100 artifact.json SHA-256")
     art = json.loads(manifest_bytes.decode("utf-8"))
     cg = art["buckets"][0]["codegen"]
     vals = cg["function_offset_tables"][0]["values"]

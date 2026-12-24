@@ -16,7 +16,7 @@ from flagmega.runtime.backends.triton.mr100 import MR100BatchedDecodeRunner, nat
 from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import load_tokenizer
 
-_MR100_ARTIFACT_SHA256 = "75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b"
+from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 
 
 def _sha256_file(path: Path) -> str:
@@ -126,6 +126,9 @@ def main() -> None:
                             "tg_tok_s": round(res["tg_tok_s"], 2),
                             "total_s": round(res["total_s"], 4),
                             "total_tok_s": round(res["total_tok_s"], 2),
+                            "decode_step_ms": res["decode_step_ms"],
+                            "tokens_0": res["tokens_0"],
+                            "tokens_1": res["tokens_1"],
                             "sha_0": _sha_ids(res["tokens_0"]),
                             "sha_1": _sha_ids(res["tokens_1"]),
                             "first16_0": res["tokens_0"][:16],

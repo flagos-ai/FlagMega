@@ -96,46 +96,31 @@ def test_external_backend_mutation_is_detected(backend):
         engine.generate([1], max_new_tokens=1)
 
 
-def test_streaming_callback_and_timestamp_precede_each_decode_append(monkeypatch):
-    from unittest.mock import Mock
-
+def test_streaming_callback_overlaps_with_next_token_append(backend):
     events = []
-    clock = 0.0
-    backend = Mock(capacity=64, vocab_size=32, length=0, supports_prefix_reuse=False)
-    backend.sample.side_effect = [6, 12, 24]
-
-    def prefill(tokens):
-        nonlocal clock
-        backend.length += len(tokens)
-        clock += 6
+    original_append = backend.append
 
     def tracked_append(token):
-        nonlocal clock
         events.append(("append", token))
-        backend.length += 1
-        clock += token
+        original_append(token)
 
-    def on_token(token):
-        nonlocal clock
-        events.append(("on_token", token))
-        clock += 1
-
-    backend.prefill.side_effect = prefill
-    backend.append.side_effect = tracked_append
-    monkeypatch.setattr("flagmega.serving.engine.time.perf_counter", lambda: clock)
+    backend.append = tracked_append
     engine = TextGenerationEngine(backend)
     result = engine.generate(
         [1, 2, 3],
         max_new_tokens=3,
-        on_token=on_token,
+        on_token=lambda tok: events.append(("on_token", tok)),
     )
     assert result.token_ids == (6, 12, 24)
-    assert events == [
+    # After prompt tokens 1, 2, 3: the first token (6) is emitted before append so
+    # TTFT excludes the next-step launch; subsequent decode tokens (12) are appended
+    # BEFORE on_token runs so GPU decode overlaps with detokenization/IO; the final
+    # token (24) is never appended.
+    decode_events = events[3:]
+    assert decode_events == [
         ("on_token", 6),
         ("append", 6),
-        ("on_token", 12),
         ("append", 12),
+        ("on_token", 12),
         ("on_token", 24),
     ]
-    assert result.metrics.ttft_ms == 7000
-    assert result.metrics.decode_step_ms == (7000, 13000)

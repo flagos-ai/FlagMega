@@ -4,7 +4,7 @@
 // FlagMega exact packed BF16 dense projection kernel for single Iluvatar MR100
 // (CoreX5 / ivcore11, wave64), standalone numeric-parity alternative to q4_dense.cu.
 // Provenance: ABI, M=2048 shapes, and [K/16, N, 16] layout follow q4_dense.cu
-// (from reference/qwen4_group_packed.cu); math matches verified R39 #18/#48
+// (from the reference grouped packing kernel); math matches verified R39 #18/#48
 // TTGIR [1x2, 1x64, 2x2] + LLIR/ASM (256 FP32 FMA lanes, stride 256, pair sum,
 // descending wave64 __shfl_xor 32..1 per 128-half, half sum, BF16 round).
 // Configs (2x2 waves/CTA = 256 threads): cfg0=4x4, cfg1=4x8, cfg2=8x4 per wave.

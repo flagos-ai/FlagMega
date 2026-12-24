@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """MR-V100 Prefill Turbo adapter (M2b-1 + M2b-3 BoundProgram super-fusions).
 
-Wraps the pinned 40-layer Qwen4 prefill (`n_specs=3049`) entry symbols
+Wraps the pinned 40-layer prefill (`n_specs=3049`) entry symbols
 into zero-sync native C++ kernels in `prefill_turbo.so` (opt-in under `mma=True`).
 """
 

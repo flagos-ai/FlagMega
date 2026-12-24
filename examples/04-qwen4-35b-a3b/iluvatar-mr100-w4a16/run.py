@@ -17,7 +17,7 @@ from flagmega.serving.backend import ArtifactBackend
 from flagmega.serving.chat import load_tokenizer
 from flagmega.serving.engine import TextGenerationEngine
 
-_MR100_ARTIFACT_SHA256 = "75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b"
+from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256 as _MR100_ARTIFACT_SHA256
 _MR100_PREFILL_TOKENS = 2048
 _MR100_EXPECTED_REGISTERED = 240
 

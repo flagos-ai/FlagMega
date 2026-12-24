@@ -333,7 +333,18 @@ def test_compact_w8a16_meta_and_sha256_validation(tmp_path: Path):
         json.dumps({"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload), "bin_sha256": good_sha}),
         encoding="utf-8",
     )
+    with pytest.raises(ValueError, match="artifact_sha256 mismatch"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+    from flagmega.abi.programs.g32_decode import ARTIFACT_SHA256
+
+    meta = json.loads(meta_path.read_text())
+    meta["artifact_sha256"] = ARTIFACT_SHA256
+    meta_path.write_text(json.dumps(meta))
     loaded = _load_and_validate_compact_meta(meta_path, bin_path)
+    del meta["bin_sha256"]
+    meta_path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="Invalid bin_sha256"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
     assert loaded["bin_sha256"] == good_sha
 
     meta_path.write_text("{corrupt", encoding="utf-8")

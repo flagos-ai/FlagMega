@@ -35,8 +35,10 @@ from flagmega.abi.programs.launch import target_kernel_programs as target_kernel
 from flagmega.codegen.triton.implementation import ascend_wide_proj_geometry
 from flagmega.codegen.triton.programs.synchronization import (
     corex_single_owner,
-    single_cta_barriers,
     verify_corex_local_barriers,
+)
+from flagmega.codegen.triton.programs.synchronization import (
+    single_cta_barriers as _single_cta_barriers,
 )
 from flagmega.errors import ArtifactError, CodegenError, IRVerificationError
 from flagmega.ir.formats.block_formats import (
@@ -1504,7 +1506,7 @@ def _slice_program_events(
         and "launch_recipe" not in request
         and request.get("tasks_per_owner", 1) == 1
     ):
-        segment = single_cta_barriers(segment)
+        segment = _single_cta_barriers(segment)
     return segment, cursor, completion_elisions
 
 

@@ -56,9 +56,9 @@
                 _fm_activation_abs_max = tl.max(tl.abs(_fm_activation_groups), axis=1, keep_dims=True)
                 _fm_group_scale = tl.where(_fm_activation_abs_max == 0.0, 1.0, tl.div_rn(_fm_activation_abs_max, 448.0))
                 _fm_activation_scale = tl.reshape(tl.broadcast_to(_fm_group_scale, ({{ call.groups_per_tile }}, {{ call.weight_block_k }})), ({{ call.block_k }},))
-{% else %}                    _fm_activation_abs_max = tl.max(tl.abs(_fm_activation), axis=0)
+{% else %}                _fm_activation_abs_max = tl.max(tl.abs(_fm_activation), axis=0)
                 _fm_activation_scale = tl.where(_fm_activation_abs_max == 0.0, 1.0, tl.div_rn(_fm_activation_abs_max, 448.0))
-{% endif %}                    _fm_activation_quantized = tl.maximum(tl.minimum(tl.div_rn(_fm_activation, _fm_activation_scale), 448.0), -448.0).to(tl.float8e4nv).to(tl.float32)
+{% endif %}                _fm_activation_quantized = tl.maximum(tl.minimum(tl.div_rn(_fm_activation, _fm_activation_scale), 448.0), -448.0).to(tl.float8e4nv).to(tl.float32)
 {% endif %}{% endif %}{% if call.weight_encoding %}
                 _fm_weight = _flagmega_decode_small_block_k_tile(
                     {{ call.pointers.down_weight }}, {{ call.weight_offset }},

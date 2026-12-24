@@ -14,6 +14,7 @@ from flagmega.abi.package.vectorization import (
     consumed_vector_contracts,
     vectorization_contract,
 )
+from flagmega.abi.programs import g32_decode
 from flagmega.codegen.triton.candidates.core import TritonCandidateContext, TritonCandidateProposal
 from flagmega.codegen.triton.layout.single_owner import corex_complete_view, corex_g32_diagnostic
 from flagmega.codegen.triton.renderers.matmul.dense import corex_packed_projection_tiles, corex_router_recipe
@@ -139,7 +140,7 @@ class DenseMatmulCandidateProvider:
                 node.op == "ftt.packed_matmul"
                 and implementation.variant == "packed_k_major_gemv"
                 and packed_layout == "k_major_n8_k16"
-                and context.module.metadata.get("model_type") == "qwen4_moe"
+                and context.module.metadata.get("model_type") == g32_decode.MODEL_TYPE
                 and getattr(context.target, "single_cta_diagnostic", False)
                 and not (node.attrs.get("fused_reduce") or node.attrs.get("post_ops"))
                 and all(isinstance(context.module.node_map[arg].type, NoneType) for arg in node.inputs[2:])

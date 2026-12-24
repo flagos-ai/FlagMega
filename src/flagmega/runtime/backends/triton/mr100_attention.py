@@ -15,6 +15,7 @@ from os import PathLike
 from pathlib import Path
 from typing import NamedTuple
 
+from flagmega.abi.programs import g32_decode
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from . import mr100 as _mr100
@@ -46,7 +47,7 @@ _STATE0_ROOT, _STATE1_ROOT, _KV_ROOT, _SEQ_ROOT, _BT_ROOT = 1, 2, 3, 6, 7
 _RDATA_ROOT, _WS_ROOT, _OFFSETS_ROOT, _TOKENS_ROOT = 18, 19, 21, 22
 
 # GDN (#22) exact fused contract (cfg=1).
-_GDN_ENTRY_SYMBOL, _GDN_EXPECTED_CALL = "flagmega_main_program_22", "decode_linear_gguf_0_recurrent"
+_GDN_ENTRY_SYMBOL, _GDN_EXPECTED_CALL = "flagmega_main_program_22", g32_decode.LINEAR_RECURRENT
 _GDN_CFG, _GDN_NUM_LAYERS, _GDN_MIN_OFFSET_TABLE_LEN, _GDN_EXPECTED_GRID = 1, 30, 150, (32, 1, 1)
 _GDN_STATE_LAYER_BYTES, _GDN_MIN_SCRATCH_BYTES = 2097152, 67633152  # 32*128*128*4; q4_gdn_scratch_bytes(2048)
 _GDN_SIG_NAMES = {
@@ -75,7 +76,7 @@ _GDN_WS_SLICES = (
 )
 
 # QSA (#131) exact fused contract (8-head scratch launch, max_ctas=64).
-_QSA_ENTRY_SYMBOL, _QSA_EXPECTED_CALL = "flagmega_main_program_131", "decode_qsa_gguf_3_attention"
+_QSA_ENTRY_SYMBOL, _QSA_EXPECTED_CALL = "flagmega_main_program_131", g32_decode.QSA_ATTENTION
 _QSA_NUM_LAYERS, _QSA_NUM_Q_HEADS, _QSA_NUM_KV_HEADS = 10, 16, 2
 _QSA_HEAD_DIM, _QSA_BLOCK_SIZE, _QSA_NUM_SLOTS, _QSA_SLOT_STRIDE = 256, 256, 2051, 2052
 _QSA_EXPECTED_GRID, _QSA_MAX_CTAS = (_PREFILL_TOKENS * _QSA_NUM_Q_HEADS, 1, 1), 64

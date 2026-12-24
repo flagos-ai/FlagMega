@@ -83,7 +83,7 @@ def _corex_prefill_gemv_bm(k, n, rows, tile_n):
 
 
 def corex_router_recipe(source, weight, result, attrs, parameters):
-    """Compute the independent GEMV tasks for a complete Qwen4 router."""
+    """Compute the independent GEMV tasks for a complete router."""
     if not all(corex_complete_view(value) for value in (source, weight, result)):
         return None
     source, weight, result = (value.tensor for value in (source, weight, result))
@@ -106,7 +106,7 @@ def corex_router_recipe(source, weight, result, attrs, parameters):
 
 
 def corex_packed_projection_tiles(source, weight, result, tile_n):
-    """Compute the launch domain of a complete Qwen4 packed projection."""
+    """Compute the launch domain of a complete packed projection."""
     owner = Placement((1,), "x", "b")
     if any(not isinstance(value, DistributedType) or value.placement != owner or not is_fully_replicated(value)
            for value in (source, weight, result)):

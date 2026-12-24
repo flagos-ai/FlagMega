@@ -1,11 +1,12 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Shape and placement contracts for the single-owner Qwen4 G32 diagnostic."""
+"""Shape and placement contracts for the single-owner G32 diagnostic."""
 
 from collections.abc import Mapping
 from math import prod
 
 from flagmega.abi.package.vectorization import elementwise_work_size
+from flagmega.abi.programs import g32_decode
 from flagmega.ir import (
     DistributedType,
     DType,
@@ -38,7 +39,7 @@ def corex_g32_diagnostic(context):
     return (getattr(context.target, "name", None) == "iluvatar-bi-v150"
             and getattr(context.target, "single_cta_diagnostic", False)
             and context.codegen_backend in (None, "triton")
-            and context.module.metadata.get("numerical_contract") == "qwen4-gguf-w4a16-g32"
+            and context.module.metadata.get("numerical_contract") == g32_decode.REFERENCE
             and len(context.module.metadata.get("imported_layer_indices", ())) == 40)
 
 

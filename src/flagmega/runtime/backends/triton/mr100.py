@@ -31,6 +31,7 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from flagmega.abi.programs import g32_decode
 from flagmega.runtime.entries.tensor_abi import _torch
 
 from .mr100_adapters.batched_decode import MR100BatchedDecodeRunner as MR100BatchedDecodeRunner
@@ -242,7 +243,7 @@ class NativePrefillStats:
     moe_dispatch_skips: int = 0
     moe_direct_launched: int = 0
     extra_groups: NativeExtraGroupsStats | None = None
-    numerical_contract: str = "qwen4-gguf-w4a16-g32"
+    numerical_contract: str = g32_decode.REFERENCE
 
 
 _MMA_DENSE_BEST_CFG: dict[tuple[int, int], int] = {
@@ -442,9 +443,9 @@ def native_prefill(
         extra_groups = create_extra_groups(resolved_extra_dir, mma=mma, bf16_routed_moe=use_bf16_routed_moe)
         extra_stats = extra_groups.stats
     numerical_contract = (
-        "qwen4-gguf-w4a16-g32+bf16-routed-moe"
+        g32_decode.BF16_ROUTED
         if use_bf16_routed_moe
-        else "qwen4-gguf-w4a16-g32"
+        else g32_decode.REFERENCE
     )
     stats = NativePrefillStats(
         qsa_decode=qsa_stats,

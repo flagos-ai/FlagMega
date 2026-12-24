@@ -984,10 +984,12 @@ class MR100BatchedDecodeRunner:
         tok0, tok1, prefill_s = self.prefill_pair(prompt_ids_0, prompt_ids_1)
         out0, out1 = [tok0], [tok1]
         t_dec0 = time.perf_counter()
+        timestamps = [t_dec0]
         for _ in range(max_new_tokens - 1):
             tok0, tok1 = self.step_pair(tok0, tok1)
             out0.append(tok0)
             out1.append(tok1)
+            timestamps.append(time.perf_counter())
         torch.cuda.synchronize(self.device)
         t_end = time.perf_counter()
 
@@ -1005,6 +1007,7 @@ class MR100BatchedDecodeRunner:
             "ttft_s": prefill_s,
             "pp_wall_tok_s": prompt_total / prefill_s,
             "decode_s": dec_s,
+            "decode_step_ms": [(b - a) * 1000 for a, b in zip(timestamps, timestamps[1:], strict=False)],
             "tg_tok_s": dec_steps_total / dec_s if dec_s > 0 else 0.0,
             "total_s": tot_s,
             "total_tok_s": gen_total / tot_s if tot_s > 0 else 0.0,

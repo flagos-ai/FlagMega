@@ -20,6 +20,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from flagmega.abi.programs import g32_decode
+
 from . import common as _common
 
 __all__ = ("CompactGemvStats", "COMPACT_ENTRY_IDS")
@@ -116,14 +118,15 @@ def _load_and_validate_compact_meta(meta_path: Path, bin_path: Path) -> dict[str
             f"compact_w8a16.bin size mismatch for {bin_path}: expected {expected_bytes} bytes, got {actual_bytes}"
         )
     expected_sha = meta.get("bin_sha256")
-    if expected_sha is not None:
-        if not isinstance(expected_sha, str) or len(expected_sha) != 64:
-            raise ValueError(f"Invalid bin_sha256 in {meta_path}: {expected_sha!r}")
-        actual_sha = _sha256_file(bin_path)
-        if actual_sha != expected_sha:
-            raise ValueError(
-                f"compact_w8a16.bin SHA-256 mismatch for {bin_path}: expected {expected_sha}, got {actual_sha}"
-            )
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        raise ValueError(f"Invalid bin_sha256 in {meta_path}: {expected_sha!r}")
+    actual_sha = _sha256_file(bin_path)
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"compact_w8a16.bin SHA-256 mismatch for {bin_path}: expected {expected_sha}, got {actual_sha}"
+        )
+    if meta.get("artifact_sha256") != g32_decode.ARTIFACT_SHA256:
+        raise ValueError("compact_w8a16 artifact_sha256 mismatch")
     return meta
 
 

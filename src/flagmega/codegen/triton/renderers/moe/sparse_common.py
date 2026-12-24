@@ -31,7 +31,7 @@ ROUTE_TILE = 128
 
 
 def corex_expert_task_recipe(op, attrs, parameters, activation, ids, result):
-    """Recognize the complete, unfused Qwen4 W4A16 route slot."""
+    """Recognize the complete, unfused W4A16 route slot."""
     if (op not in COREX_EXPERT_OPS or attrs.get("weight_encoding") != "Q4_0"
             or attrs.get("activation_quantization") != "none"
             or (parameters.get("block_n"), parameters.get("block_k")) != (8, 128)):
@@ -57,7 +57,7 @@ def corex_expert_task_recipe(op, attrs, parameters, activation, ids, result):
 
 
 def corex_route_task_recipe(op, attrs, source, routing, result):
-    """Recognize full Qwen4 route transport and count output scalar lanes."""
+    """Recognize full route transport and count output scalar lanes."""
     if op not in COREX_ROUTE_OPS or not all(corex_complete_view(value) for value in (source, routing, result)):
         return None
     source, routing, result = (value.tensor for value in (source, routing, result))

@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from os import PathLike
 from pathlib import Path
 
+from flagmega.abi.programs import g32_decode
+
 from . import common as _common
 
 _EXPECTED_SCHEMA = _common._EXPECTED_SCHEMA
@@ -119,7 +121,7 @@ _ENTRY_SPECS_LIST: tuple[_EntrySpec, ...] = (
         entry_id=112,
         entry_symbol="flagmega_main_program_112",
         kind="qsa",
-        expected_call="decode_qsa_gguf_3_raw_key.vectorized.compute",
+        expected_call=g32_decode.QSA_RAW_KEY_VECTORIZED_COMPUTE,
         expected_count=_QSA_LAYERS,
         n_dim=128,
         grid_row_div=1,
@@ -135,7 +137,7 @@ _ENTRY_SPECS_LIST: tuple[_EntrySpec, ...] = (
         entry_id=114,
         entry_symbol="flagmega_main_program_114",
         kind="qsa",
-        expected_call="decode_qsa_gguf_3_index_query.vectorized.compute",
+        expected_call=g32_decode.QSA_INDEX_QUERY_VECTORIZED_COMPUTE,
         expected_count=_QSA_LAYERS,
         n_dim=512,
         grid_row_div=1,
@@ -151,7 +153,7 @@ _ENTRY_SPECS_LIST: tuple[_EntrySpec, ...] = (
         entry_id=119,
         entry_symbol="flagmega_main_program_119",
         kind="qsa",
-        expected_call="decode_qsa_gguf_3_key.vectorized.compute",
+        expected_call=g32_decode.QSA_KEY_VECTORIZED_COMPUTE,
         expected_count=_QSA_LAYERS,
         n_dim=512,
         grid_row_div=1,
@@ -167,7 +169,7 @@ _ENTRY_SPECS_LIST: tuple[_EntrySpec, ...] = (
         entry_id=124,
         entry_symbol="flagmega_main_program_124",
         kind="qsa",
-        expected_call="decode_qsa_gguf_3_value.vectorized.compute",
+        expected_call=g32_decode.QSA_VALUE_VECTORIZED_COMPUTE,
         expected_count=_QSA_LAYERS,
         n_dim=512,
         grid_row_div=1,
