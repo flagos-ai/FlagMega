@@ -110,7 +110,7 @@ def _qsa_indexer_call(raw) -> dict[str, object]:
         abi = value["abi"]
         if _static_shape(abi, "logical_shape") != _static_shape(abi, "local_capacity_shape"):
             raise CodegenError("QSA index selection requires complete owner-local tensors.")
-    prefill = raw["variant"] == "sm120_prefill"
+    prefill = raw["variant"] in ("sm120_prefill", "bi_v150_prefill")
     if tokens != 1 and not prefill:
         raise CodegenError("QSA index selection requires one query token.")
     ratio = int(attrs["compress_ratio"])

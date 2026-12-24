@@ -96,31 +96,46 @@ def test_external_backend_mutation_is_detected(backend):
         engine.generate([1], max_new_tokens=1)
 
 
-def test_streaming_callback_overlaps_with_next_token_append(backend):
+def test_streaming_callback_and_timestamp_precede_each_decode_append(monkeypatch):
+    from unittest.mock import Mock
+
     events = []
-    original_append = backend.append
+    clock = 0.0
+    backend = Mock(capacity=64, vocab_size=32, length=0, supports_prefix_reuse=False)
+    backend.sample.side_effect = [6, 12, 24]
+
+    def prefill(tokens):
+        nonlocal clock
+        backend.length += len(tokens)
+        clock += 6
 
     def tracked_append(token):
+        nonlocal clock
         events.append(("append", token))
-        original_append(token)
+        backend.length += 1
+        clock += token
 
-    backend.append = tracked_append
+    def on_token(token):
+        nonlocal clock
+        events.append(("on_token", token))
+        clock += 1
+
+    backend.prefill.side_effect = prefill
+    backend.append.side_effect = tracked_append
+    monkeypatch.setattr("flagmega.serving.engine.time.perf_counter", lambda: clock)
     engine = TextGenerationEngine(backend)
     result = engine.generate(
         [1, 2, 3],
         max_new_tokens=3,
-        on_token=lambda tok: events.append(("on_token", tok)),
+        on_token=on_token,
     )
     assert result.token_ids == (6, 12, 24)
-    # After prompt tokens 1, 2, 3: the first token (6) is emitted before append so
-    # TTFT excludes the next-step launch; subsequent decode tokens (12) are appended
-    # BEFORE on_token runs so GPU decode overlaps with detokenization/IO; the final
-    # token (24) is never appended.
-    decode_events = events[3:]
-    assert decode_events == [
+    assert events == [
         ("on_token", 6),
         ("append", 6),
-        ("append", 12),
         ("on_token", 12),
+        ("append", 12),
         ("on_token", 24),
     ]
+    assert result.metrics.ttft_ms == 7000
+    assert result.metrics.decode_step_ms == (7000, 13000)
