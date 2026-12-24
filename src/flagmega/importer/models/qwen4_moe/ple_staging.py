@@ -1,7 +1,5 @@
 # Copyright 2026 FlagOS Contributors
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 FlagOS Contributors
-# SPDX-License-Identifier: MIT
 """Read checkpoint-native n-gram rows into the Qwen4 decode input."""
 
 import os

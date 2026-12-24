@@ -3,8 +3,8 @@
 //
 // Dense causal or selected-token attention of four query rows x eight query heads over one shared KV head (256 dims)
 // on the gfx11 matrix cores. One pass over blocks of 16 keys with a running maximum.
-// FP32 queries and weights enter the FP16 matrix cores as high + low halves (about 22 bits), so only
-// the already-FP16 cache is FP16; products accumulate in FP32.
+// Queries and softmax weights are cast to FP16 for WMMA matrix-core inputs against an FP16 KV cache,
+// with FP32 score and output accumulation.
 #pragma once
 
 #include "../ftt.h"
@@ -20,8 +20,13 @@ struct Shared {
 };
 
 FTT_DEVICE_INLINE float8 wmma(half16 a, half16 b, float8 c) {
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__))
+#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) \
+    || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
     return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+#else
+#error "ftt::dense_attention_wmma requires an AMD gfx11 (RDNA 3 / 3.5) target with WMMA support"
+#endif
 #else
     return c;
 #endif
@@ -71,8 +76,10 @@ FTT_DEVICE_INLINE SelectedKeys<Runs, MaxRuns> select_keys(SelectedShared<Runs, M
         const int token = token_at(slot);
         if (token >= 0) {
             const int r = token >> 2;
-            const unsigned int bit = (1u << ((token & 3) * 4 + row)) << ((r & 1) * 16);
-            atomicOr(row_words + (r >> 1), bit);
+            if (r < limit_runs) {
+                const unsigned int bit = (1u << ((token & 3) * 4 + row)) << ((r & 1) * 16);
+                atomicOr(row_words + (r >> 1), bit);
+            }
         }
     }
     __syncthreads();
@@ -99,9 +106,13 @@ FTT_DEVICE_INLINE SelectedKeys<Runs, MaxRuns> select_keys(SelectedShared<Runs, M
     }
     __syncthreads();
     int at = ((warp > 0) ? wsum[warp - 1] : 0) + s - used;
-    const int runs = wsum[7];
-    for (int r = begin; r < end; ++r)
-        if (shared.rows[r] != 0) shared.run[at++] = (unsigned short)r;
+    const int runs = min(wsum[7], MaxRuns);
+    for (int r = begin; r < end; ++r) {
+        if (shared.rows[r] != 0) {
+            if (at < MaxRuns) shared.run[at] = (unsigned short)r;
+            ++at;
+        }
+    }
     __syncthreads();
     return {shared, runs};
 }
@@ -113,7 +124,7 @@ FTT_DEVICE_INLINE void rows4_heads8(
     const Query *query, long long query_row, long long query_head, const Cache *cache, TokenBase token_base,
     long long value_offset, const Keys &key_set, float scale, Result *result, long long result_row,
     long long result_head, Shared &shared) {
-    static_assert(sizeof(Cache) == 2, "the matrix cores read an FP16 cache");
+    static_assert(__is_same(Cache, _Float16), "the matrix cores require an FP16 (_Float16) cache");
     const int thread = (int)threadIdx.x, lane = thread & 31, warp = thread >> 5;
     const int column = lane & 15, upper = lane >> 4, tile = warp & 1, side = warp >> 1;
     const int own = tile * 16 + column;

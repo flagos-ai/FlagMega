@@ -1,20 +1,24 @@
 # Qwen4-35B-A3B INT4-gs32 Prefill + Decode on AMD Ryzen AI Max+ 395 (`gfx1151`)
 
-Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT C++ templates + headers, zero hand-rolled standalone runtime engines) for **amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32** on AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs / 20 WGPs, 128 GB unified LPDDR5X).
+Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT C++ templates + headers, zero hand-rolled standalone runtime engines) for **amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32** on AMD Radeon 8060S (`gfx1151`, RDNA 3.5, 40 CUs / 20 WGPs, 128 GiB unified LPDDR5X).
+
+**Outcome & time**: Compile 4 static buckets (`s1`, `s256`, `s1024`, `s4096`), export a deduplicated 42.6 GiB `flagmega.serve-artifact/v1` bundle, verify every payload SHA-256, and serve OpenAI/Ollama-compatible chat (~15–20 min cold compile; ~15 s warm load).
+
+**Prerequisites**: Follow [Installation](../../../docs/start/installation.md) with ROCm/HIP (`hipcc`) and PyTorch ROCm installed on Linux.
 
 ## Key Compiler Capabilities
 
 - **On-the-fly ONNX INT4-gs32 Import & `Q4_0X8` Packing**: Reads AMD's official ONNX GenAI INT4-gs32 Qwen4-35B-A3B checkpoint directly (`OnnxInt4Checkpoint`) and repacks `Q4_0` into 256-value `Q4_0X8` blocks (`nn.pack_q4_0x8_weight`).
 - **Decode (`T=1`) & Speculative Verification (`T=2/4/8`)**: Fused persistent C++ HIP program with single-HIP-Graph capture, `v_dot4_i32_iu8` DP4A quantized GEMV, cross-barrier weight prefetching, and deferred GDN update / PLE history rollback slots.
-- **Chunked Prefill (`T=256/1024/4096`)**: RDNA 3.5 FP16 WMMA online-dequantizing `Q4_0X8` projections (`q4_0x8_wmma.h`), grouped routed-expert WMMA MoE (`nn.group_routes`) with explicit FP16 per-route rounding declared in the typed IR and `numerical_contract` (`+fp16-routed-moe`, disabled under `floating_point_contract="strict"`), chunked WMMA GDN (`gdn_sequence.h`), exact per-row QSA FlashAttention (`dsa_prefill_rows.h`), and shared leading-weight virtual memory mapping (`MappedReadonlyPool`).
+- **Chunked Prefill (`T=256/1024/4096`)**: RDNA 3.5 FP16 WMMA online-dequantizing `Q4_0X8` projections (`q4_0x8_wmma.h`), grouped routed-expert WMMA MoE (`nn.group_routes`) with explicit FP16 per-route rounding declared in the typed IR and `numerical_contract` (`+fp16-routed-moe`, disabled under `floating_point_contract="strict"`), FP32 scalar-broadcast FMA GDN recurrence (`gdn_broadcast.h`), exact per-row QSA WMMA attention (`dense_attention_wmma.h`), and shared leading-weight virtual memory mapping (`MappedReadonlyPool`).
 
 ## Pinned Checkpoint & Software Environment
 
-- **FlagMega**: PR #35 branch `amd-gfx1151-pr33` (benchmark measurements run on commit `3cebe1ac` / verified on `b8e26cc0`)
+- **FlagMega**: `amd-gfx1151` C++ HIP backend (`--target amd-gfx1151 --codegen-backend cpp`, verified with `flagmega artifact verify --json` and live Radeon 8060S execution)
 - **Checkpoint**: `amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32` (Hugging Face revision `ddd740721c058a6cb261f39b37251c7f224fc874`, `genai_config.json` SHA-256 `a095e872ca5f5191d1da0269c89846e214cc27af9bcf21682eaf03527cfc4ab8`)
 - **Hardware**: AMD Ryzen AI Max+ 395 / Radeon 8060S Graphics (`gfx1151`, 20 WGPs / 40 CUs, 96.0 GiB HIP pool on 128 GiB unified LPDDR5X)
 - **Software**: Ubuntu Linux kernel `7.0.0-48-generic`, ROCm/HIP `7.2.53211`, PyTorch `2.13.0+git733fca1`, Python `3.12.12`
-- **GPU-resident Engram**: Auto-enabled by `ArtifactBackend` on 64+ GiB HIP devices (set `FLAGMEGA_DEVICE_NGRAM_TABLE=0` to force host residency or `=1` to force GPU residency)
+- **GPU-resident Engram**: Auto-enabled by `HostStagedDecodeEntry._auto_device_ngram_table()` (and shared across prefill programs by `HostStagedCppBundleRuntime`) on 64+ GiB HIP devices when `free_bytes >= table_bytes + 8 GiB` (set `FLAGMEGA_DEVICE_NGRAM_TABLE=0` to force host residency or `=1` to force GPU residency)
 
 ## Compile & Verify
 
@@ -53,7 +57,7 @@ python3 -c '
 import time, torch
 from flagmega.serving.backend import ArtifactBackend
 backend = ArtifactBackend.load("'"$OUT_ROOT"'/serve-bundle", device="cuda:0")
-prompt = ([151644, 872, 198] + [9707, 11, 1265, 374, 264, 1296] * 49 + [151645, 198, 151644, 77091, 198])[:300]
+prompt = [151644, 872, 198] + ([9707, 11, 1265, 374, 264, 1296] * 49)[:292] + [151645, 198, 151644, 77091, 198]
 backend.reset()
 t0 = time.perf_counter()
 backend.prefill(prompt)
@@ -109,7 +113,7 @@ backend.close()
 
 ### 1. FlagMega (`amd-gfx1151`, Linux ROCm 7.2, 4-bucket `serve-bundle`, zero env vars)
 
-Measured via command #5 above on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash):
+Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #5 above:
 
 | Workload | Run 1 | Run 2 | Run 3 | Median |
 | :--- | :---: | :---: | :---: | :---: |
@@ -150,7 +154,13 @@ python3 -m flagmega artifact publish "$OUT_ROOT/serve-bundle" \
   --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
   --hardware amd-ryzen-ai-max-395 \
   --quantization int4-gs32 \
-  --model-name Qwen4-35B-A3B-FlagMega \
+  --checkpoint "$CHECKPOINT" \
+  --model-name Qwen4-35B-A3B \
   --min-vram-gb 48 \
   --no-private
 ```
+
+## Next
+
+- See the [Serving Guide](../../../docs/guides/serving.md) for Ollama/OpenAI API endpoints, Hub downloads, and multi-card publishing.
+- See the [CLI Reference](../../../docs/reference/cli.md) for all `--fixed-tokens`, `--context-tokens`, `--qsa-query-block`, and `--prefill-artifact` options.

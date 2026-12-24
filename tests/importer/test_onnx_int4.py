@@ -215,6 +215,7 @@ def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompati
     rc = flagmega_cli.main([
         "import",
         "--model", str(ckpt),
+        "--full-model",
         "--context-tokens", "256",
         "--fixed-tokens", "1",
         "--output", str(out_ir),
@@ -222,6 +223,13 @@ def test_public_cli_import_supports_amd_qwen4_onnx_profile_and_rejects_incompati
     ])
     assert rc == 0
     assert out_ir.is_file()
+    assert flagmega_cli.main(["verify", str(out_ir), "--expect-stage", "imported", "--json"]) == 0
+
+    # A .safetensors file co-located next to ONNX files must not be hijacked by OnnxInt4Checkpoint.accepts.
+    st_file = ckpt / "model.safetensors"
+    st_file.write_bytes(b"")
+    assert OnnxInt4Checkpoint.accepts(ckpt) is True
+    assert OnnxInt4Checkpoint.accepts(st_file) is False
 
     # Incompatible profile (missing Qwen4 decoder fields) must fail explicitly.
     bad = tmp_path / "bad-onnx"

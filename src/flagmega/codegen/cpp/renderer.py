@@ -345,7 +345,8 @@ def _describe_cpp_entry(module, descriptor, *, config: CppCodegenConfig, capabil
             "nbytes": 4 * _grid_barrier_counter_slots(descriptor),
             "dtype": "int32",
             "reset": "per-launch-stream",
-        } if platform in ("nvidia", "amd") and descriptor.get("distributed_entry") else None),
+        } if platform in ("nvidia", "amd") and descriptor.get("barrier_abi", descriptor.get("distributed_entry"))
+          else None),
         "launch_resource_limits": {
             "max_threads_per_block": capability.max_threads_per_block,
             "max_shared_memory_bytes": capability.max_shared_memory_bytes,

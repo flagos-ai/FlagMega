@@ -221,12 +221,22 @@ def export_serve_artifact(
         p_manifest, p_module, p_package = _read_artifact(
             p_src, verify_rdata_payload=verify_source_payload, trust_verified=trust_verified,
         )
-        if p_manifest.get("status") != "executable" or isinstance(p_package, VerifiedMultiBucketPackage):
+        if (
+            p_manifest.get("status") != "executable"
+            or isinstance(p_package, VerifiedMultiBucketPackage)
+            or p_manifest.get("schema") == SERVE_ARTIFACT_SCHEMA
+            or str(p_manifest.get("codegen_backend") or "") != "cpp"
+        ):
             raise ArtifactError(f"Prefill artifact {p_src} must be a single executable C++ artifact.")
         p_facts = _resolve_bucket_facts(p_manifest, p_module, device=device, is_decode=False)
-        entry = p_module.function_map[p_module.entry]
-        first_dim = getattr(p_module.node_map[entry.parameters[0]].type, "shape", (None,))[0]
-        tokens = int(getattr(first_dim, "fixed_value", 1))
+        entry = p_module.function_map.get(p_module.entry)
+        if entry is None or not entry.parameters:
+            raise ArtifactError(f"Prefill artifact {p_src} entry function has no input parameters.")
+        shape = getattr(p_module.node_map[entry.parameters[0]].type, "shape", ())
+        first_fixed = getattr(shape[0], "fixed_value", None) if shape else None
+        if not isinstance(first_fixed, int) or isinstance(first_fixed, bool) or first_fixed <= 0:
+            raise ArtifactError(f"Prefill artifact {p_src} must declare a fixed positive token count.")
+        tokens = int(first_fixed)
         extra_cpp_programs.append((f"s{tokens}", p_src, p_manifest, p_module, p_facts))
 
     if manifest.get("schema") == SERVE_ARTIFACT_SCHEMA:

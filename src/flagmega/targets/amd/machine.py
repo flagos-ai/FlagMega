@@ -56,8 +56,6 @@ class _AmdRdnaMachine:
     # Keep native IQ4 query/gate projections in the block-scaled MatMul family
     # so they use the RDNA GEMV instead of the generic interleaved kernel.
     forms_interleaved_projection = False
-    # There is no RDNA kernel for the fused whole-head RMSNorm + RoPE.
-    supports_rms_norm_rope = False
 
     def __init__(self, capability: AmdCapability, *, implementation_model=None) -> None:
         self.capability = capability
@@ -188,9 +186,7 @@ class _AmdRdnaMachine:
         )
 
     def bufferization_options(self):
-        # Expert banks and embeddings lead the readonly pool, so that the decode, verify
-        # and prefill programs of one model can map one copy of them.
-        return replace(_placeholder_bufferization_options(self.capability), rdata_leading_bytes=64 << 20)
+        return _placeholder_bufferization_options(self.capability)
 
     def distributed_reshard_cost_model(self):
         operation_cost = self.distributed_operation_cost_model()
@@ -287,9 +283,34 @@ class AmdGfx1100Machine(_AmdRdnaMachine):
         super().__init__(capability or gfx1100_capability(), implementation_model=implementation_model)
 
 
+class _Gfx1151SplitCandidateProvider:
+    """Wrap the target split provider to keep multi-token activation rows whole on gfx1151."""
+
+    keep_multi_token_rows_whole = True
+
+    def __init__(self, base) -> None:
+        self._base = base
+        self.identity = f"{base.identity}:gfx1151-whole-token-rows"
+
+    def get_candidates(self, context):
+        return self._base.get_candidates(context)
+
+
 class AmdGfx1151Machine(_AmdRdnaMachine):
+    # There is no gfx1151 C++ kernel for the fused whole-head RMSNorm + RoPE.
+    supports_rms_norm_rope = False
+
     def __init__(self, capability: AmdCapability | None = None, *, implementation_model=None) -> None:
         super().__init__(capability or gfx1151_capability(), implementation_model=implementation_model)
+
+    def distributed_split_candidate_provider(self, options, base_provider):
+        del options
+        return _Gfx1151SplitCandidateProvider(base_provider)
+
+    def bufferization_options(self):
+        # Expert banks and embeddings lead the readonly pool, so that the decode, verify
+        # and prefill programs of one model can map one copy of them.
+        return replace(_placeholder_bufferization_options(self.capability), rdata_leading_bytes=64 << 20)
 
     def triton_implementation_model(self, supplied=None):
         if supplied is not None or self._implementation_model is not None:

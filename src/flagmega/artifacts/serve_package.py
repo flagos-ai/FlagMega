@@ -438,6 +438,29 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+def _sanitize_host_staging_tables(raw: Any) -> Any:
+    """Strip build-host absolute file paths from host_staging_tables before export/comparison."""
+    if not isinstance(raw, Mapping):
+        return raw
+    sanitized = dict(raw)
+    sources = raw.get("sources")
+    if isinstance(sources, Sequence) and not isinstance(sources, (str, bytes)):
+        sanitized["sources"] = [{"index": i} for i in range(len(sources))]
+    return sanitized
+
+
+def _validate_prog_id(prog_id: str) -> str:
+    if (
+        not isinstance(prog_id, str)
+        or not prog_id
+        or prog_id in (".", "..")
+        or "/" in prog_id
+        or "\\" in prog_id
+    ):
+        raise ArtifactError(f"Invalid C++ serve bundle program id {prog_id!r}.")
+    return prog_id
+
+
 def _extract_serve_ir_and_plan(
     module: Any,
     *,
@@ -462,7 +485,11 @@ def _extract_serve_ir_and_plan(
         }
 
     metadata = {
-        key: module.metadata[key]
+        key: (
+            _sanitize_host_staging_tables(module.metadata[key])
+            if key == "host_staging_tables"
+            else module.metadata[key]
+        )
         for key in _SERVE_IR_METADATA_KEYS
         if key in module.metadata
     }
@@ -712,8 +739,8 @@ def _assert_disjoint_paths(dst_root: Path, sources: Sequence[Path]) -> None:
 
 
 def _replace_directory_atomically(stage_dir: Path, dst_root: Path) -> None:
-    """Commit a verified staging directory into ``dst_root``, restoring any prior directory on failure."""
-    if not dst_root.exists():
+    """Commit a verified staging directory into ``dst_root``, restoring any prior path on failure."""
+    if not dst_root.exists() and not dst_root.is_symlink():
         os.replace(stage_dir, dst_root)
         return
     backup_dir = dst_root.parent / f".{dst_root.name}.backup-{os.getpid()}-{secrets.token_hex(4)}"
@@ -721,10 +748,13 @@ def _replace_directory_atomically(stage_dir: Path, dst_root: Path) -> None:
     try:
         os.replace(stage_dir, dst_root)
     except Exception:
-        if backup_dir.exists() and not dst_root.exists():
+        if (backup_dir.exists() or backup_dir.is_symlink()) and not dst_root.exists() and not dst_root.is_symlink():
             os.replace(backup_dir, dst_root)
         raise
-    shutil.rmtree(backup_dir, ignore_errors=True)
+    if backup_dir.is_dir() and not backup_dir.is_symlink():
+        shutil.rmtree(backup_dir, ignore_errors=True)
+    elif backup_dir.exists() or backup_dir.is_symlink():
+        backup_dir.unlink(missing_ok=True)
 
 
 def write_serve_artifact(
@@ -853,7 +883,12 @@ def write_serve_artifact(
             )
             out_manifest["semantic_hash"] = str(source_manifest["semantic_hash"])
             out_manifest["launch_contract_sha256"] = str(source_manifest.get("launch_contract_sha256") or "")
-            out_manifest["codegen"] = _strip_codegen_for_serve(source_manifest["codegen"], facts)
+            stripped = _strip_codegen_for_serve(source_manifest["codegen"], facts)
+            if backend == "cpp":
+                lib_rel = str(stripped.get("library") or "")
+                if lib_rel in files:
+                    stripped["library_sha256"] = str(files[lib_rel]["sha256"])
+            out_manifest["codegen"] = stripped
             out_manifest["serve_ir"] = serve_ir
             out_manifest["serve_plan"] = serve_plan
 
@@ -910,6 +945,11 @@ def _verify_source_rdata_for_split(
 ) -> Mapping[str, Any]:
     assets_dir = prog_src / "assets"
     index = read_rdata_index(assets_dir)
+    if int(index.get("chip_count", 1)) != 1:
+        raise ArtifactError(
+            f"Program {prog_id!r} uses multi-chip rdata (chip_count={index.get('chip_count')}), "
+            "which is not supported for split C++ serve bundles."
+        )
     digest_kind = str(index.get("digest_kind") or "sha256")
     if digest_kind == SOURCE_LAYOUT_DIGEST or index.get("schema") == SOURCE_LAYOUT_SCHEMA:
         raise ArtifactError(
@@ -970,10 +1010,15 @@ def _validate_cpp_bundle_compatibility(
     decode_meta = getattr(decode_module, "metadata", {}) or {}
     prog_meta = getattr(prog_module, "metadata", {}) or {}
     for key in _SHARED_CPP_BUNDLE_METADATA_KEYS:
-        if (key in decode_meta or key in prog_meta) and decode_meta.get(key) != prog_meta.get(key):
+        d_val = decode_meta.get(key)
+        p_val = prog_meta.get(key)
+        if key == "host_staging_tables":
+            d_val = _sanitize_host_staging_tables(d_val)
+            p_val = _sanitize_host_staging_tables(p_val)
+        if (key in decode_meta or key in prog_meta) and d_val != p_val:
             raise ArtifactError(
-                f"Program {prog_id!r} metadata {key!r} ({prog_meta.get(key)!r}) "
-                f"disagrees with decode program ({decode_meta.get(key)!r})."
+                f"Program {prog_id!r} metadata {key!r} ({p_val!r}) "
+                f"disagrees with decode program ({d_val!r})."
             )
     if "tokens_per_call" in prog_meta and int(prog_meta["tokens_per_call"]) != prog_tokens:
         raise ArtifactError(
@@ -1024,7 +1069,12 @@ def _write_cpp_bundle_serve_artifact(
         *extra_cpp_programs,
     ]
     seen_tokens: set[int] = set()
+    seen_ids: set[str] = set()
     for prog_id, prog_src, prog_manifest, prog_module, _ in entries:
+        _validate_prog_id(prog_id)
+        if prog_id in seen_ids:
+            raise ArtifactError(f"Duplicate program id {prog_id!r} in C++ serve bundle.")
+        seen_ids.add(prog_id)
         if str(prog_manifest.get("codegen_backend") or "") != "cpp":
             raise ArtifactError(f"Program {prog_id!r} must use codegen_backend='cpp'.")
         if str(prog_manifest.get("target") or "") != target:
@@ -1211,6 +1261,7 @@ def extend_cpp_serve_bundle(
 
         out_programs: list[dict[str, Any]] = [dict(p) for p in existing_manifest["programs"]]
         seen_tokens = {int(p["tokens"]) for p in out_programs}
+        seen_ids = {str(p.get("id") or "") for p in out_programs}
         total_rdata_bytes = int((existing_manifest.get("shared_readonly") or {}).get("nbytes", leading_nbytes))
         decode_id = str(existing_manifest.get("decode_program_id") or "")
         decode_data = next((p for p in out_programs if str(p.get("id") or "") == decode_id), None)
@@ -1219,6 +1270,10 @@ def extend_cpp_serve_bundle(
         decode_proxy = ServeIRModuleProxy(decode_data["serve_ir"], decode_data["serve_plan"])
 
         for prog_id, prog_src, prog_manifest, prog_module, prog_facts in extra_cpp_programs:
+            _validate_prog_id(prog_id)
+            if prog_id in seen_ids:
+                raise ArtifactError(f"Duplicate program id {prog_id!r} in C++ serve bundle.")
+            seen_ids.add(prog_id)
             if str(prog_manifest.get("codegen_backend") or "") != "cpp":
                 raise ArtifactError(f"Program {prog_id!r} must use codegen_backend='cpp'.")
             if str(prog_manifest.get("target") or "") != target:
@@ -1352,7 +1407,8 @@ def _verify_serve_files(
         expected_nbytes = int(desc.get("nbytes", -1))
         if target.stat().st_size != expected_nbytes:
             raise ArtifactError(f"Size mismatch for serve artifact file {rel_path!r}.")
-        if verify_payloads and not trust_verified:
+        must_hash = verify_payloads or str(rel_path).endswith(".so") or rel_path == "assets/cubins/manifest.json"
+        if must_hash and not trust_verified:
             expected_sha = str(desc.get("sha256") or "")
             if hash_file(target) != expected_sha:
                 raise ArtifactError(f"SHA-256 digest mismatch for serve artifact file {rel_path!r}.")
@@ -1403,10 +1459,12 @@ def _verify_cpp_program_entry(
     leading_nbytes: int,
     leading_sha: str,
     seen_tokens: set[int],
+    seen_ids: set[str],
 ) -> tuple[VerifiedCppProgram, int]:
-    pid = str(p_data.get("id") or "")
-    if not pid:
-        raise ArtifactError("C++ serve bundle program entry is missing its id.")
+    pid = _validate_prog_id(str(p_data.get("id") or ""))
+    if pid in seen_ids:
+        raise ArtifactError(f"C++ serve bundle has duplicate program id {pid!r}.")
+    seen_ids.add(pid)
     if str(p_data.get("target") or "") != target or str(p_data.get("codegen_backend") or "") != "cpp":
         raise ArtifactError(f"C++ serve bundle program {pid!r} target/backend disagrees with bundle manifest.")
     if p_data.get("status") != "executable":
@@ -1461,9 +1519,13 @@ def _verify_cpp_host_staging(
         return
     if not isinstance(host_staging, Mapping):
         raise ArtifactError("C++ serve artifact host_staging descriptor must be a mapping.")
-    from flagmega.artifacts.host_staging import verify_host_staging_abi
+    from flagmega.artifacts.host_staging import _validate_descriptor, verify_host_staging_abi
 
-    for source in host_staging.get("sources") or ():
+    _validate_descriptor(host_staging)
+    sources = host_staging.get("sources")
+    if not isinstance(sources, Sequence) or isinstance(sources, (str, bytes)) or not sources:
+        raise ArtifactError("C++ serve bundle host_staging descriptor must declare verified sources.")
+    for source in sources:
         src_path = str(source.get("path") or "") if isinstance(source, Mapping) else ""
         if (
             not src_path
@@ -1476,30 +1538,41 @@ def _verify_cpp_host_staging(
         verify_host_staging_abi(mod, host_staging)
 
 
+def _verify_single_cpp_serve_artifact(
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+) -> tuple[dict[str, Any], ServeIRModuleProxy, None]:
+    codegen = manifest.get("codegen")
+    if not isinstance(codegen, Mapping):
+        raise ArtifactError("C++ serve artifact is missing its codegen descriptor.")
+    lib_rel = str(codegen.get("library") or "")
+    if not lib_rel or lib_rel not in files:
+        raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
+    lib_sha = codegen.get("library_sha256")
+    if not isinstance(lib_sha, str) or len(lib_sha) != 64 or lib_sha != str(files[lib_rel]["sha256"]):
+        raise ArtifactError(f"C++ serve artifact library {lib_rel!r} SHA-256 is missing or disagrees with files table.")
+    shared_ro = manifest.get("shared_readonly")
+    if "shared_readonly" in manifest or "assets/rdata.bin" in files:
+        if not isinstance(shared_ro, Mapping) or not isinstance(shared_ro.get("dense_image"), str):
+            raise ArtifactError("C++ serve artifact shared_readonly descriptor is missing or malformed.")
+        rdata_rel = str(shared_ro["dense_image"])
+        if (
+            rdata_rel not in files
+            or int(shared_ro.get("nbytes", -1)) != int(files[rdata_rel]["nbytes"])
+            or str(shared_ro.get("sha256") or "") != str(files[rdata_rel]["sha256"])
+        ):
+            raise ArtifactError(f"C++ serve artifact readonly image {rdata_rel!r} disagrees with files table.")
+    ir_proxy = ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"])
+    _verify_cpp_host_staging(manifest, files, (ir_proxy,))
+    return dict(manifest), ir_proxy, None
+
+
 def _verify_cpp_serve_artifact(
     manifest: Mapping[str, Any],
     files: Mapping[str, Any],
 ) -> tuple[dict[str, Any], ServeIRModuleProxy, Any | None]:
     if "programs" not in manifest:
-        codegen = manifest.get("codegen") or {}
-        lib_rel = str(codegen.get("library") or "")
-        if not lib_rel or lib_rel not in files:
-            raise ArtifactError(f"C++ serve artifact is missing verified library {lib_rel!r}.")
-        lib_sha = codegen.get("library_sha256")
-        if isinstance(lib_sha, str) and len(lib_sha) == 64 and lib_sha != str(files[lib_rel]["sha256"]):
-            raise ArtifactError(f"C++ serve artifact library {lib_rel!r} SHA-256 disagrees with files table.")
-        shared_ro = manifest.get("shared_readonly")
-        if isinstance(shared_ro, Mapping) and isinstance(shared_ro.get("dense_image"), str):
-            rdata_rel = str(shared_ro["dense_image"])
-            if (
-                rdata_rel not in files
-                or int(shared_ro.get("nbytes", -1)) != int(files[rdata_rel]["nbytes"])
-                or str(shared_ro.get("sha256") or "") != str(files[rdata_rel]["sha256"])
-            ):
-                raise ArtifactError(f"C++ serve artifact readonly image {rdata_rel!r} disagrees with files table.")
-        ir_proxy = ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"])
-        _verify_cpp_host_staging(manifest, files, (ir_proxy,))
-        return dict(manifest), ir_proxy, None
+        return _verify_single_cpp_serve_artifact(manifest, files)
     leading_desc = manifest.get("shared_leading_rdata")
     leading_rel = str(leading_desc.get("path") or "") if isinstance(leading_desc, Mapping) else ""
     if not leading_rel or leading_rel not in files:
@@ -1518,6 +1591,7 @@ def _verify_cpp_serve_artifact(
     verified_programs: list[VerifiedCppProgram] = []
     decode_program: VerifiedCppProgram | None = None
     seen_tokens: set[int] = set()
+    seen_ids: set[str] = set()
     total_rdata_bytes = leading_nbytes
     for p_data in manifest["programs"]:
         prog, tail_nbytes = _verify_cpp_program_entry(
@@ -1528,6 +1602,7 @@ def _verify_cpp_serve_artifact(
             leading_nbytes=leading_nbytes,
             leading_sha=leading_sha,
             seen_tokens=seen_tokens,
+            seen_ids=seen_ids,
         )
         total_rdata_bytes += tail_nbytes
         verified_programs.append(prog)
@@ -1535,21 +1610,23 @@ def _verify_cpp_serve_artifact(
             decode_program = prog
     if decode_program is None or decode_program.tokens != 1 or not verified_programs:
         raise ArtifactError("C++ serve bundle has no valid T=1 decode program.")
-    if (
-        str(manifest.get("semantic_hash") or "") != str(decode_program.manifest.get("semantic_hash") or "")
-        or str((manifest.get("codegen") or {}).get("library") or "")
-        != str((decode_program.manifest.get("codegen") or {}).get("library") or "")
-    ):
-        raise ArtifactError("C++ serve bundle top-level decode summary disagrees with decode program entry.")
+    for key in ("semantic_hash", "launch_contract_sha256", "codegen", "serve_ir", "serve_plan"):
+        if manifest.get(key) != decode_program.manifest.get(key):
+            raise ArtifactError(
+                f"C++ serve bundle top-level decode field {key!r} disagrees with decode program entry."
+            )
     shared_ro = manifest.get("shared_readonly")
-    if isinstance(shared_ro, Mapping) and (
+    if not isinstance(shared_ro, Mapping) or (
         str(shared_ro.get("leading_image") or "") != leading_rel
         or int(shared_ro.get("leading_nbytes", -1)) != leading_nbytes
         or str(shared_ro.get("sha256") or "") != leading_sha
         or int(shared_ro.get("nbytes", -1)) != total_rdata_bytes
     ):
-        raise ArtifactError("C++ serve bundle shared_readonly summary disagrees with program split sizes.")
+        raise ArtifactError(
+            "C++ serve bundle shared_readonly summary is missing or disagrees with program split sizes."
+        )
     _verify_cpp_host_staging(manifest, files, tuple(prog.module for prog in verified_programs))
+    _extract_program_state_signature(decode_program.module, 1, decode_program.id)
     for prog in verified_programs:
         if prog.id != decode_program.id:
             _validate_cpp_bundle_compatibility(decode_program.module, prog.module, prog.id, prog.tokens)
@@ -1579,31 +1656,38 @@ def verify_serve_artifact(
     files = manifest.get("files")
     if not isinstance(files, Mapping) or not files:
         raise ArtifactError("Serve artifact manifest is missing its verified files table.")
-    backend = str(manifest.get("codegen_backend") or "triton")
-    _verify_serve_files(
-        root, files, codegen_backend=backend, verify_payloads=verify_payloads, trust_verified=trust_verified,
-    )
+    try:
+        backend = str(manifest.get("codegen_backend") or "triton")
+        _verify_serve_files(
+            root, files, codegen_backend=backend, verify_payloads=verify_payloads, trust_verified=trust_verified,
+        )
 
-    if backend == "cpp":
-        return _verify_cpp_serve_artifact(manifest, files)
+        if backend == "cpp":
+            return _verify_cpp_serve_artifact(manifest, files)
 
-    cubin_manifest = json.loads((root / "assets" / "cubins" / "manifest.json").read_text(encoding="utf-8"))
-    if not cubin_manifest.get("direct_launch"):
-        raise ArtifactError("Serve artifact cubin bundle must enable direct_launch.")
-    if str(cubin_manifest.get("artifact_semantic_hash") or "") != str(manifest.get("artifact_semantic_hash") or ""):
-        raise ArtifactError("Serve artifact cubin manifest semantic hash does not match artifact.json.")
-    if str(cubin_manifest.get("blob_sha256") or "") != str(files["assets/cubins/kernels.bin"]["sha256"]):
-        raise ArtifactError("Serve artifact cubin blob SHA-256 differs between manifests.")
-    cubin_buckets = cubin_manifest.get("buckets") or {}
+        cubin_manifest = json.loads((root / "assets" / "cubins" / "manifest.json").read_text(encoding="utf-8"))
+        if not cubin_manifest.get("direct_launch"):
+            raise ArtifactError("Serve artifact cubin bundle must enable direct_launch.")
+        if str(cubin_manifest.get("artifact_semantic_hash") or "") != str(
+            manifest.get("artifact_semantic_hash") or ""
+        ):
+            raise ArtifactError("Serve artifact cubin manifest semantic hash does not match artifact.json.")
+        if str(cubin_manifest.get("blob_sha256") or "") != str(files["assets/cubins/kernels.bin"]["sha256"]):
+            raise ArtifactError("Serve artifact cubin blob SHA-256 differs between manifests.")
+        cubin_buckets = cubin_manifest.get("buckets") or {}
 
-    if "buckets" in manifest:
-        anchor_module, package = _build_serve_buckets(manifest, cubin_buckets)
-        return dict(manifest), anchor_module, package
+        if "buckets" in manifest:
+            anchor_module, package = _build_serve_buckets(manifest, cubin_buckets)
+            return dict(manifest), anchor_module, package
 
-    b_hash = str(manifest.get("semantic_hash") or "")
-    if b_hash not in cubin_buckets:
-        raise ArtifactError("Serve artifact cubin bundle does not cover the single-bucket module.")
-    return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
+        b_hash = str(manifest.get("semantic_hash") or "")
+        if b_hash not in cubin_buckets:
+            raise ArtifactError("Serve artifact cubin bundle does not cover the single-bucket module.")
+        return dict(manifest), ServeIRModuleProxy(manifest["serve_ir"], manifest["serve_plan"]), None
+    except ArtifactError:
+        raise
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        raise ArtifactError(f"Malformed serve artifact in {root}: {error}") from error
 
 
 __all__ = [

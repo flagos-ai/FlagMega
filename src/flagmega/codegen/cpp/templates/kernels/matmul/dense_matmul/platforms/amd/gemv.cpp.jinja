@@ -14,8 +14,9 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
     using weight_type = std::remove_cv_t<std::remove_pointer_t<decltype(ftt_weight)>>;
+    using source_type = std::remove_cv_t<std::remove_pointer_t<decltype(ftt_source)>>;
     struct alignas(4 * sizeof(weight_type)) weight_run { weight_type at[4]; };
-    struct alignas(16) source_run { float at[4]; };
+    struct alignas(4 * sizeof(source_type)) source_run { source_type at[4]; };
     const int ftt_lane = (int)ftt_thread & 31, ftt_warp = (int)ftt_thread >> 5;
 {% if row_warps > 1 %}
     __shared__ float ftt_partial[{{ (rows + slots - 1) // slots }}][{{ warps }}];
@@ -33,7 +34,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
             const weight_run weights = ftt_row[index];
             const source_run values = ftt_values[index];
             FTT_UNROLL
-            for (int part = 0; part < 4; ++part) ftt_sum += ftt::to_float(weights.at[part]) * values.at[part];
+            for (int part = 0; part < 4; ++part) ftt_sum += ftt::to_float(weights.at[part]) * ftt::to_float(values.at[part]);
         }
         ftt_sum = ftt::arch::warp_reduce_sum(ftt_sum);
         if (ftt_lane == 0)

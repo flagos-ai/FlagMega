@@ -170,6 +170,8 @@ class GatedDeltaNetUpdates:
 
     def keep(self, tokens: int, layers=slice(None)) -> None:
         """Drop every token from ``tokens`` on."""
+        if tokens < 0:
+            raise EvaluationError(f"GDN updates keep count must be non-negative, got {tokens}.")
         if tokens < self.recurrent.shape[1]:
             self.recurrent[layers, tokens, :, -2] = 0
 

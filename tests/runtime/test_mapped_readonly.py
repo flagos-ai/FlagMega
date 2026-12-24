@@ -6,7 +6,8 @@ import hashlib
 import json
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from flagmega.errors import ArtifactError
 from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool, common_leading_bytes
@@ -52,6 +53,8 @@ requires_hip = pytest.mark.skipif(not torch.cuda.is_available() or not getattr(t
                                   reason="needs a HIP device")
 
 
+@pytest.mark.gpu
+@pytest.mark.amd
 @requires_hip
 def test_programs_share_leading_weights_and_keep_their_own_constants(tmp_path):
     leading = torch.randint(0, 256, (8 * MIB,), dtype=torch.uint8)
@@ -69,6 +72,8 @@ def test_programs_share_leading_weights_and_keep_their_own_constants(tmp_path):
     pool.close()
 
 
+@pytest.mark.gpu
+@pytest.mark.amd
 @requires_hip
 def test_mapped_pool_rejects_wrong_bytes(tmp_path):
     zeros, ones = bytes(4 * MIB), b"\1" * (4 * MIB)

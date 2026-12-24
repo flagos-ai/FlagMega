@@ -195,6 +195,8 @@ def load_with_registry(path, packages, resolve_hal, *, device=None, shared_rdata
     if isinstance(package, VerifiedCppProgramBundle):
         if any(value is not None for value in (shared_rdata, diagnostic_resources, frozen_native)):
             raise ArtifactError("C++ serve bundles own their shared pools and program contracts.")
+        if "host_staging" not in manifest:
+            raise ArtifactError("C++ multi-program serve bundles currently require host-staged decode/prefill entries.")
         from flagmega.runtime.programs.cpp_bundle_runtime import HostStagedCppBundleRuntime
 
         shared_host = {"host_staging": manifest["host_staging"]} if "host_staging" in manifest else {}

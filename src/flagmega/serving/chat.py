@@ -23,8 +23,8 @@ def load_tokenizer(checkpoint, backend, *, require_config=True):
             raise ValueError("Text serving requires the complete checkpoint, not a layer-only artifact")
     elif genai_path.is_file():
         genai = json.loads(genai_path.read_text())
-        model_cfg = genai.get("model", {})
-        decoder_cfg = model_cfg.get("decoder", {})
+        model_cfg = genai.get("model") if isinstance(genai.get("model"), Mapping) else {}
+        decoder_cfg = model_cfg.get("decoder") if isinstance(model_cfg.get("decoder"), Mapping) else {}
         config = {
             "vocab_size": model_cfg.get("vocab_size"),
             "num_hidden_layers": decoder_cfg.get("num_hidden_layers"),

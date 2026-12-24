@@ -47,6 +47,10 @@ class Initializer:
     def array(self):
         import numpy as np
 
+        if self.dtype not in _NUMPY:
+            raise ImporterError(f"Unsupported ONNX initializer dtype code {self.dtype}.")
+        if self.nbytes == 0:
+            return np.empty(self.shape, dtype=_NUMPY[self.dtype])
         values = np.memmap(self.path, np.uint8, "r", self.offset, (self.nbytes,))
         return values.view(_NUMPY[self.dtype]).reshape(self.shape)
 
@@ -55,6 +59,8 @@ def _fields(buffer, position, end):
     def varint(position):
         value = shift = 0
         while True:
+            if position >= end:
+                raise ImporterError("Truncated protobuf varint in ONNX model.")
             byte = buffer[position]
             position += 1
             value |= (byte & 127) << shift
@@ -119,8 +125,13 @@ def read_initializers(path: Path) -> dict[str, Initializer]:
                 data = (path.parent / external["location"]).resolve()
                 if not data.is_relative_to(path.parent.resolve()):
                     raise ImporterError(f"ONNX tensor {name!r} points outside {path.parent}.")
-                result[name] = Initializer(dtype, tuple(shape), data, int(external.get("offset", 0)),
-                                           int(external["length"]))
+                offset = int(external.get("offset", 0))
+                length = (
+                    int(external["length"])
+                    if "length" in external
+                    else max(0, data.stat().st_size - offset)
+                )
+                result[name] = Initializer(dtype, tuple(shape), data, offset, length)
     return result
 
 
@@ -180,7 +191,7 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
             "num_hidden_layers", "hidden_size", "num_attention_heads",
             "num_key_value_heads", "head_size", "indexer_compress_ratio",
         )
-        if not isinstance(decoder, dict) or any(not isinstance(decoder.get(k), int) for k in required_decoder):
+        if not isinstance(decoder, dict) or any(type(decoder.get(k)) is not int for k in required_decoder):
             raise ImporterError(
                 f"INT4 ONNX checkpoint {root} genai_config.json does not match the AMD Qwen4 decoder profile."
             )
@@ -224,8 +235,13 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
 
     @staticmethod
     def accepts(path: str | Path) -> bool:
-        root = Path(path)
-        root = root if root.is_dir() else root.parent
+        candidate = Path(path)
+        if candidate.is_file():
+            if candidate.name not in _FILES:
+                return False
+            root = candidate.parent
+        else:
+            root = candidate
         return all((root / name).is_file() for name in _FILES)
 
     def _metadata(self, key: str, default: Any = None) -> Any:
@@ -262,6 +278,8 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
         if table.dtype not in (_UINT8, _FLOAT8E4M3FN) or scale.dtype != _FLOAT or scale.nbytes != 4:
             raise ImporterError("The ONNX n-gram table must be FP8 E4M3 with one FP32 scale.")
         ngram = len(integers["layer_multipliers"])
+        if ngram <= 1 or not integers["eos_token_id"]:
+            raise ImporterError("The ONNX n-gram metadata requires ngram_size >= 2 and a non-empty eos_token_id.")
         fields = {
             "block_count": layers, "embedding_length": decoder["hidden_size"],
             "attention.compress_ratios": [0 if value else decoder["indexer_compress_ratio"] for value in linear],
@@ -355,6 +373,10 @@ class OnnxInt4Checkpoint(GGUFCheckpoint):
 
         fields = {key.removeprefix("qwen4exp."): value for key, value in self._fields.items()}
         size, heads = fields["ssm.state_size"], fields["ssm.time_step_rank"]
+        if heads <= 0 or heads % 2 != 0:
+            raise ImporterError(
+                f"AMD INT4 ONNX Qwen4 profile expects a positive even time_step_rank, got {heads}."
+            )
         key_width = fields["ssm.group_count"] * size
         # The release groups value heads by key head; GGUF tiles them.
         order = np.concatenate([np.arange(0, heads, 2), np.arange(1, heads, 2)])

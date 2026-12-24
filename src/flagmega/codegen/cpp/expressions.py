@@ -383,7 +383,7 @@ def register_cast(expression: str, dtype: str) -> str:
     if dtype == 'tl.float32':
         return f'static_cast<float>({expression})'
     if dtype == 'tl.float16':
-        return f'static_cast<float>(static_cast<_Float16>(static_cast<float>({expression})))'
+        return f'ftt::round_float16(static_cast<float>({expression}))'
     raise CodegenError(f'C++ register fusion does not implement dtype {dtype!r}.')
 
 

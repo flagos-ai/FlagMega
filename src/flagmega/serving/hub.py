@@ -740,7 +740,7 @@ def verify_artifact_directory(
 
     if manifest.get("schema") == SERVE_ARTIFACT_SCHEMA:
         verified_manifest, _, _ = verify_serve_artifact(
-            artifact_dir, verify_payloads=False, trust_verified=True,
+            artifact_dir, verify_payloads=True, trust_verified=False,
         )
         return dict(verified_manifest)
     sections = parse_sections(

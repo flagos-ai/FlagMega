@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.memory_effect import MemoryEffect
-from flagmega.ir.core.model import SBP, DistributedType, Effect, IRType, Node, TupleType, effect, tensor_type
+from flagmega.ir.core.model import SBP, DistributedType, Effect, IRType, Node, RefType, TupleType, effect, tensor_type
 from flagmega.ir.formats.quantized import matrix_width
 from flagmega.ir.ops.core import (
     OpCost,
@@ -135,9 +135,12 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
         output_types = cls.state_out.type_of(inputs)
         rows = tensor_of(qkv_type).shape[0]
         if attrs.get("deferred_updates"):
+            if is_ragged_gdn_type(state_type):
+                raise IRSchemaError("GatedDeltaNetRecurrentCore deferred_updates is unsupported on ragged GDN state.")
             record = int(attrs["key_head_dim"]) + int(attrs["value_head_dim"]) + 4
             field = dict(output_types[0].fields).get("recurrent") if len(output_types) == 1 else None
             if (field is None or output_types[0].name != GDN_UPDATES_REF or not rows.is_fixed or field.rank != 4
+                    or not field.shape[0].is_fixed or not field.shape[1].is_fixed
                     or field.shape[0].fixed_value != 1 or field.shape[1].fixed_value < rows.fixed_value
                     or field != tensor_type("float32", (*field.shape[:2], int(attrs["num_value_heads"]), record))):
                 raise IRSchemaError("GatedDeltaNetRecurrentCore deferred_updates needs one layer of updates "
@@ -199,6 +202,8 @@ class GatedDeltaNetRecurrentCore(OpDefinition):
             return MemoryEffect.for_fields(
                 recurrent=MemoryEffect.READ_WRITE, query_start_loc=MemoryEffect.READ, state_slots=MemoryEffect.READ,
             )
+        if parameter is cls.state_out and isinstance(value_type, RefType) and value_type.name == GDN_UPDATES_REF:
+            return MemoryEffect.for_fields(recurrent=MemoryEffect.READ_WRITE)
         return super().input_memory_effect(parameter, value_type)
 
     @classmethod

@@ -81,6 +81,8 @@ class GatedDeltaNetConvolution(OpDefinition):
         name: str | None = None,
         metadata=None,
     ) -> Node:
+        if state_out is not None and token_states:
+            raise IRSchemaError("GatedDeltaNetConvolution cannot combine state_out with token_states.")
         return cls.construct(
             qkv,
             state,

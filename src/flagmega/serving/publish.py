@@ -289,7 +289,7 @@ def publish_artifact_to_hub(
             except (OSError, ValueError):
                 has_direct_cubins = False
 
-        if is_minimal_src:
+        if is_minimal_src and not prefill_artifacts:
             if verify:
                 verify_serve_artifact(src, verify_payloads=True, trust_verified=False)
             publish_dir = src

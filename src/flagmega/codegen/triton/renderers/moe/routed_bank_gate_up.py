@@ -87,6 +87,7 @@ def _q4_wmma_call(raw, names, *, gate_up):
         "routes_per_token": routes // tokens,
         "group_rows": group, "tile_table": table, "route_order": order,
         "column_splits": splits,
+        "activation_quantization": raw.get("semantic_attrs", {}).get("activation_quantization"),
         "wmma_tasks": tiles * (rows // parameters["tile_n"] if gate_up else splits),
         "cpp_task_mapping": "independent-cta",
     }

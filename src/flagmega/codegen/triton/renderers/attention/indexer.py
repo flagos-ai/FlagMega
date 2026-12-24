@@ -111,6 +111,11 @@ def _qsa_indexer_call(raw) -> dict[str, object]:
         if _static_shape(abi, "logical_shape") != _static_shape(abi, "local_capacity_shape"):
             raise CodegenError("QSA index selection requires complete owner-local tensors.")
     prefill = raw["variant"] == "sm120_prefill"
+    is_amd = raw.get("platform") == "amd"
+    if tokens != 1 and not prefill and not is_amd:
+        raise CodegenError("QSA index selection currently lowers single-token decode queries only.")
+    if int(attrs.get("query_block", 1)) != 1 and not is_amd:
+        raise CodegenError("QSA shared query_block > 1 is currently supported on AMD C++ codegen only.")
     ratio = int(attrs["compress_ratio"])
     pooled_index = cache_planes == 1
     page_size = (storage_rows - ratio) * ratio if pooled_index else storage_rows

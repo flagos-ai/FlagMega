@@ -62,13 +62,17 @@ class RoutedBankDown(OpDefinition):
             raise IRSchemaError(
                 "Routed down requires a supported native encoding, its activation mode and valid output dtype."
             )
-        if int(attrs["group_rows"]) and mode != "fp16_operands":
+        raw_group_rows = attrs["group_rows"]
+        if type(raw_group_rows) is not int or raw_group_rows not in (0, 64, 128):
+            raise IRSchemaError("Routed down group_rows must be 0, 64, or 128.")
+        if raw_group_rows and mode != "fp16_operands":
             raise IRSchemaError("Grouped routes need FP16 operands.")
-        if not int(attrs["group_rows"]):
+        if not raw_group_rows:
             attrs = {key: value for key, value in attrs.items() if key != "group_rows"}
-        if int(attrs["tokens"]) < 1:
+        raw_tokens = attrs["tokens"]
+        if type(raw_tokens) is not int or raw_tokens < 1:
             raise IRSchemaError("Routed down needs at least one token.")
-        if int(attrs["tokens"]) == 1:
+        if raw_tokens == 1:
             attrs = {key: value for key, value in attrs.items() if key != "tokens"}
         return attrs
 
@@ -86,6 +90,8 @@ class RoutedBankDown(OpDefinition):
         block = block_elements(encoding)
         fp16 = attrs["activation_quantization"] == "fp16_operands"
         grouped = attrs.get("group_rows")
+        if grouped and routes % grouped != 0:
+            raise IRSchemaError("Grouped routed down requires routes to be a multiple of group_rows.")
         indices = group_layout(routes, experts, grouped)[2] if grouped else routes
         if (
             value.dtype not in ({DType.FLOAT32, DType.FLOAT16} if fp16 else {DType.FLOAT32})

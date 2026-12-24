@@ -409,9 +409,14 @@ class HcUpCollapseRows(_HcProjection):
     @classmethod
     def infer_type(cls, inputs, attrs):
         streams, inverse, affine, head, weight = (logical_type(node.type) for node in inputs)
+        if (streams.rank != 2 or head.rank != 2 or not affine.shape
+                or any(not dim.is_fixed or dim.fixed_value <= 0
+                       for tensor in (streams, affine, head) for dim in tensor.shape)):
+            raise IRSchemaError("HC up projection and collapse over rows requires positive static dense ranks.")
         tokens, packed = streams.shape
         rank = head.shape[1]
         if (streams.dtype != DType.FLOAT32 or inverse != tensor_type("float32", (tokens, _HC_COUNT))
+                or affine.dtype not in (DType.FLOAT32, DType.BFLOAT16)
                 or prod(dim.fixed_value for dim in affine.shape) != packed.fixed_value
                 or head.dtype not in (DType.FLOAT16, DType.FLOAT32) or head.shape[0] != tokens
                 or packed.fixed_value % _HC_COUNT or rank.fixed_value % 256
@@ -442,9 +447,14 @@ class HcInjectNormRows(_HcProjection):
     @classmethod
     def infer_type(cls, inputs, attrs):
         streams, value, injection, affine = (logical_type(node.type) for node in inputs)
+        if (streams.rank != 2 or not affine.shape
+                or any(not dim.is_fixed or dim.fixed_value <= 0
+                       for tensor in (streams, affine) for dim in tensor.shape)):
+            raise IRSchemaError("HC injection and norm over rows requires positive static dense ranks.")
         tokens, packed = streams.shape
         inject = not isinstance(value, NoneType)
         if (streams.dtype != DType.FLOAT32 or packed.fixed_value % _HC_COUNT
+                or affine.dtype not in (DType.FLOAT32, DType.BFLOAT16)
                 or prod(dim.fixed_value for dim in affine.shape) != packed.fixed_value
                 or inject != (not isinstance(injection, NoneType))
                 or inject and (value != tensor_type("float32", (tokens, packed.fixed_value // _HC_COUNT))
@@ -467,6 +477,10 @@ class HcInjectRoutedRows(_HcProjection):
     @classmethod
     def infer_type(cls, inputs, attrs):
         streams, rows, shared, gate, injection = (logical_type(node.type) for node in inputs)
+        if (streams.rank != 2 or rows.rank != 2
+                or any(not dim.is_fixed or dim.fixed_value <= 0
+                       for tensor in (streams, rows) for dim in tensor.shape)):
+            raise IRSchemaError("Injection of routed rows requires positive static 2D streams and rows.")
         tokens, packed = (dim.fixed_value for dim in streams.shape)
         width = packed // _HC_COUNT
         if (streams.dtype != DType.FLOAT32 or packed % _HC_COUNT or rows.shape[0].fixed_value % tokens

@@ -7,7 +7,9 @@ from flagmega.ir.types.distributed_type import SBPBroadCast
 
 
 def split_wmma_shape(node, module):
-    """(rows, columns, depth) of a prefill FP32 product the AMD matrix-core tiles compute."""
+    """(rows, columns, depth) of a prefill product eligible for AMD FP16-operand WMMA tiles."""
+    if module.metadata.get("floating_point_contract") == "strict":
+        return None
     types = (node.type, *(module.node_map[value].type for value in node.inputs[:2]))
     if any(isinstance(item, DistributedType) and (item.partial is not None or any(
             not isinstance(policy, SBPBroadCast) for policy in item.axis_policies)) for item in types):

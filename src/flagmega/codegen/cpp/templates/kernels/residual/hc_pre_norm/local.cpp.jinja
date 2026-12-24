@@ -25,7 +25,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     if (ftt_stream >= {{ call.hc_count }}LL) return;
 {% endif %}
     __shared__ float ftt_hc_partial[{{ warps }}];
-{% set columns = call.width // block_threads %}
+{% set columns = (call.width + block_threads - 1) // block_threads %}
 {% if spread %}
     {
 {% else %}
@@ -37,9 +37,14 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         FTT_UNROLL
         for (int index = 0; index < {{ columns }}; ++index) {
             const ftt::dim_t column = index * {{ block_threads }}LL + ftt_thread;
-            ftt_value[index] = ftt::to_float(ftt_streams[base + column]);
-            ftt_affine[index] = ftt::to_float(ftt_weight[token * {{ call.weight_stride }}LL + ftt_stream * {{ call.width }}LL + column])
-                + {{ call.weight_bias | cppfloat }};
+            if (column < {{ call.width }}LL) {
+                ftt_value[index] = ftt::to_float(ftt_streams[base + column]);
+                ftt_affine[index] = ftt::to_float(ftt_weight[token * {{ call.weight_stride }}LL + ftt_stream * {{ call.width }}LL + column])
+                    + {{ call.weight_bias | cppfloat }};
+            } else {
+                ftt_value[index] = 0.0f;
+                ftt_affine[index] = 0.0f;
+            }
         }
         FTT_UNROLL
         for (int index = 0; index < {{ columns }}; ++index) ftt_sum += ftt_value[index] * ftt_value[index];
@@ -52,9 +57,10 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         for (int warp = 0; warp < {{ warps }}; ++warp)
             ftt_sum += ftt_hc_partial[warp];
         const float inverse = ftt::rsqrt(ftt_sum * {{ (1.0 / call.width) | cppfloat }} + {{ call.epsilon | cppfloat }});
-        #pragma clang loop unroll(disable)
+        FTT_NO_UNROLL
         for (int index = 0; index < {{ columns }}; ++index) {
             const ftt::dim_t column = index * {{ block_threads }}LL + ftt_thread;
+            if (column >= {{ call.width }}LL) continue;
             const float normalized = (ftt_value[index] * inverse) * ftt_affine[index];
             ftt_result[base + column] = ftt::store_as(ftt_result, normalized);
 {% if call.cpp_q8_target is defined %}

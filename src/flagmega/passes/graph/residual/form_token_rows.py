@@ -57,16 +57,23 @@ def _match_query_rows(pack, nodes, uses, returns):
     apply = nodes[rope.inputs[0]]
     value, stats, scale, bias = (nodes[name] for name in apply.inputs)
     found = _match_interleaved_half(value, 0, nodes, uses)
-    if (found is None or not _is_private(stats, "nn.norm_stats", uses, returns) or stats.attrs["use_mean"]
+    if found is None:
+        return None
+    tokens, heads, width = _shape(value)
+    cosine, sine = nodes[rope.inputs[1]], nodes[rope.inputs[2]]
+    if (not _is_private(stats, "nn.norm_stats", uses, returns) or stats.attrs["use_mean"]
+            or stats.attrs.get("axis") not in (-1, 2) or apply.attrs.get("axis") not in (-1, 2)
+            or apply.attrs.get("use_mean")
             or nodes[stats.inputs[0]] is not value
             or uses[value.id] != {apply.id, stats.id} or apply.attrs.get("round_before_scale")
             or apply.attrs["output_dtype"] != "float32" or bias.op != "builtin.splat_const"
             or bias.attrs["value"] != 0.0
-            or rope.attrs["rotary_dim"] != 64 or len(_shape(scale)) != 1):
+            or rope.attrs["rotary_dim"] != 64 or heads % 8 != 0 or width != 256
+            or _shape(scale) != (width,) or _shape(cosine) != (tokens, 1, 64) or _shape(sine) != (tokens, 1, 64)
+            or any(logical_type(n.type).dtype != DType.FLOAT32 for n in (found[0], scale, cosine, sine))):
         return None
-    return make_node("nn.query_norm_rope_rows", pack.id, (found[0], scale, *(
-        nodes[name] for name in rope.inputs[1:3])), {
-        "heads": _shape(value)[1], "lanes": pack.attrs["lanes"][0], "epsilon": apply.attrs["epsilon"],
+    return make_node("nn.query_norm_rope_rows", pack.id, (found[0], scale, cosine, sine), {
+        "heads": heads, "lanes": pack.attrs["lanes"][0], "epsilon": apply.attrs["epsilon"],
         "rotary_dim": rope.attrs["rotary_dim"]}, pack.metadata)
 
 
@@ -89,6 +96,9 @@ def _match_gated_rows(cast, nodes, uses, returns):
     found = _match_interleaved_half(nodes[gate.inputs[0]], 1, nodes, uses)
     if found is None or len(uses[gate.inputs[0]]) != 1 or nodes[attention.inputs[0]].op != "nn.dsa_paged_attention":
         return None
+    _, heads, width = _shape(nodes[gate.inputs[0]])
+    if heads % 8 != 0 or width != 256:
+        return None
     return make_node("nn.gated_attention_rows", cast.id, (nodes[attention.inputs[0]], found[0]), {}, cast.metadata)
 
 
@@ -109,12 +119,16 @@ def _match_gate_dot_rows(gate, nodes, uses, returns):
         for name in uses[value.id] if nodes[name].op == "tensors.cast"
         for reader in uses[name]
     )
-    if (not _is_private(spread, "tensors.broadcast_to", uses, returns) or len(_shape(value)) != 2
-            or _shape(value)[0] < _MIN_TOKENS or _shape(value)[0] % GATE_DOT_TOKENS
-            or _shape(nodes[spread.inputs[0]]) not in ((1, _shape(value)[1]), (_shape(value)[1],))
+    weight = nodes[spread.inputs[0]]
+    v_shape = _shape(value)
+    if (not _is_private(spread, "tensors.broadcast_to", uses, returns) or len(v_shape) != 2
+            or v_shape[0] < _MIN_TOKENS or v_shape[0] % GATE_DOT_TOKENS or v_shape[1] % 32
+            or logical_type(value.type).dtype != DType.FLOAT32
+            or logical_type(weight.type).dtype != DType.FLOAT32
+            or _shape(weight) not in ((1, v_shape[1]), (v_shape[1],))
             or not has_fp16_reader):
         return None
-    return make_node("nn.gate_dot_rows", gate.id, (value, nodes[spread.inputs[0]]), {}, gate.metadata)
+    return make_node("nn.gate_dot_rows", gate.id, (value, weight), {}, gate.metadata)
 
 
 def form_token_rows(module):

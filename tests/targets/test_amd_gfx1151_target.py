@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from flagmega import ir as fm
 from flagmega.evaluator import DictWeightResolver, TorchEvaluator
@@ -88,6 +89,31 @@ def test_q5_0_and_q4_0x8_block_traits_and_decode():
         assert decoded[0, j].item() == pytest.approx(0.5 * lo_code, abs=1e-6)
         assert decoded[0, j + 16].item() == pytest.approx(0.5 * hi_code, abs=1e-6)
 
+    # Q4_0 -> nn.pack_q4_0x8_weight -> decode_native_rows("Q4_0X8") round-trip.
+    q4_0_blocks = bytearray()
+    for g in range(8):
+        scale = 0.25 * (g + 1)
+        q4_0_blocks.extend(torch.tensor([scale], dtype=torch.float16).view(torch.uint8).numpy().tobytes())
+        for j in range(16):
+            q4_0_blocks.append(((j + g) & 0xF) | (((15 - j) & 0xF) << 4))
+    q4_0_t = torch.tensor([list(q4_0_blocks)], dtype=torch.uint8)
+
+    class PackGraph(fm.Module):
+        def forward(self):
+            w = self.weight("w", fm.tensor_type("uint8", (1, 8 * 18)), source="test", key="w")
+            packed = fm.F.nn.pack_q4_0x8_weight(w, name="packed")
+            self.function("main", (), (packed,))
+
+    pack_mod = PackGraph(dialect="high_level", stage="imported", entry="main").build()
+    (packed_q4_0x8,) = TorchEvaluator(DictWeightResolver({"w": q4_0_t})).run(pack_mod, {})
+    assert packed_q4_0x8.shape == (1, 144)
+    torch.testing.assert_close(
+        decode_native_rows(packed_q4_0x8, "Q4_0X8"),
+        decode_native_rows(q4_0_t, "Q4_0"),
+        atol=0.0,
+        rtol=0.0,
+    )
+
 
 @pytest.mark.parametrize("down_encoding", ["Q4_K", "Q6_K"])
 def test_routed_bank_q4_k_q6_k_schema_and_evaluation(down_encoding):
@@ -119,17 +145,37 @@ def test_routed_bank_q4_k_q6_k_schema_and_evaluation(down_encoding):
 
     graph = MoEGraph(dialect="high_level", stage="imported", entry="main").build()
     gen = torch.Generator().manual_seed(0)
+    gate_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
+    up_w = torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8)
+    down_w = torch.zeros((experts, rows, down_row_bytes), dtype=torch.uint8)
+    # Populate non-zero scales and codes so routing, dequant, SwiGLU, and scoring are exercised.
+    d_bytes = torch.tensor([0.125], dtype=torch.float16).view(torch.uint8)
+    gate_w[:, :, 0:2] = d_bytes
+    gate_w[:, :, 4:16] = 0x11
+    gate_w[:, :, 16:] = 0x35
+    up_w[:, :, 0:2] = d_bytes
+    up_w[:, :, 4:16] = 0x11
+    up_w[:, :, 16:] = 0x42
+    if down_encoding == "Q4_K":
+        down_w[:, :, 0:2] = d_bytes
+        down_w[:, :, 4:16] = 0x11
+        down_w[:, :, 16:] = 0x26
+    else:
+        down_w[:, :, -2:] = d_bytes
+        down_w[:, :, 192:208] = 0x02
+        down_w[:, :, :128] = 0x31
     values = {
-        "x": torch.randn((1, k), generator=gen, dtype=torch.float32) * 0.1,
+        "x": torch.randn((1, k), generator=gen, dtype=torch.float32) * 0.25 + 0.5,
         "ids": torch.tensor([[1, 3]], dtype=torch.int32),
         "scores": torch.tensor([[0.6, 0.4]], dtype=torch.float32),
-        "gate": torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8),
-        "up": torch.zeros((experts, intermediate, q4_row_bytes), dtype=torch.uint8),
-        "down": torch.zeros((experts, rows, down_row_bytes), dtype=torch.uint8),
+        "gate": gate_w,
+        "up": up_w,
+        "down": down_w,
     }
     (out,) = TorchEvaluator(DictWeightResolver({})).run(graph, values)
     assert out.shape == (1, rows)
-    assert torch.all(out == 0.0)
+    assert torch.isfinite(out).all()
+    assert float(out.abs().max().item()) > 1e-4
 
 
 def test_amd_wmma_task_mapping_counts_vector_lanes():
@@ -149,3 +195,29 @@ def test_amd_wmma_task_mapping_counts_vector_lanes():
     mapping = _wmma_task_mapping(vec_node, impl)["task_mapping"]
     # 4096 / 128 = 32 M-tiles, (128 * 4) / 128 = 4 N-tiles -> 128 CTA tasks.
     assert mapping["work_size"] == 128
+
+
+def test_amd_gfx1151_cpu_compile_and_gfx1100_isolation():
+    from flagmega.compiler import Compiler, CompileOptions
+
+    class SimpleAdd(fm.Module):
+        def forward(self):
+            x = self.input("x", fm.tensor_type("float32", (1, 256)))
+            y = self.input("y", fm.tensor_type("float32", (1, 256)))
+            out = fm.F.math.add(x, y, name="out")
+            self.function("main", (x, y), (out,))
+
+    mod = SimpleAdd(dialect="high_level", stage="imported", entry="main").build()
+    compiled = Compiler(CompileOptions(target="amd-gfx1151", codegen_backend="cpp")).compile(mod)
+    assert compiled.module.metadata["target_machine"] == "amd-gfx1151"
+    assert compiled.module.metadata["target_backend"] == "pyftt"
+
+    # gfx1100 / gfx1201 must remain isolated from gfx1151-specific machine overrides.
+    for other in ("amd-gfx1100", "amd-gfx1201"):
+        t = get_target(other)
+        assert getattr(t.machine, "supports_rms_norm_rope", True) is True
+        assert t.machine.bufferization_options().rdata_leading_bytes == 0
+        assert not getattr(t.machine, "distributed_split_candidate_provider", None)
+    t1151 = get_target("amd-gfx1151")
+    assert t1151.machine.supports_rms_norm_rope is False
+    assert t1151.machine.bufferization_options().rdata_leading_bytes == 64 << 20

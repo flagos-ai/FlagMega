@@ -42,7 +42,7 @@ def fuse_routed_expert_banks(module, target):
                 and (contract.get("masked_rows") or rows % impl.parameters["tile_n"] == 0))
 
     backend = getattr(target, "codegen_backend", None) or "triton"
-    coop = target.codegen_architecture == "gfx1151"
+    coop = getattr(target, "codegen_architecture", None) == "gfx1151"
     gate_impls, down_impls = (
         [impl for impl in catalog.find(family) if impl.facts.get("required_codegen_backend", backend) == backend]
         for family in ("routed_bank_gate_up", "routed_bank_down")

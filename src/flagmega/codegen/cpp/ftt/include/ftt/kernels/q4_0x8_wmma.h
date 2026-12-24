@@ -11,9 +11,13 @@
 #include "../ftt.h"
 #include <hip/hip_fp16.h>
 
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
-    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__))
+#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
+    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
 #define FTT_Q4_0X8_WMMA 1
+#else
+#error "ftt::q4_0x8_wmma requires an AMD gfx11 (RDNA 3 / 3.5) target with WMMA support"
+#endif
 #endif
 
 namespace ftt::q4_0x8_wmma {
@@ -441,22 +445,24 @@ template <int Experts, int Rows, class Id>
 FTT_DEVICE_INLINE void group_routes(const Id *__restrict__ ids, int routes, int *__restrict__ groups, int table, int order,
                                     int *count, int *cursor) {
     const int tid = threadIdx.x;
-    if (tid < Experts) count[tid] = 0;
+    for (int e = tid; e < Experts; e += kThreads) count[e] = 0;
     __syncthreads();
     for (int r = tid; r < routes; r += kThreads) atomicAdd(count + (int)ids[r], 1);
     __syncthreads();
-    int first = 0, first_tile = 0, tiles = 0;
-    for (int e = 0; e < Experts; ++e) {
-        const int n = count[e], parts = (n + Rows - 1) / Rows;
-        first += e < tid ? n : 0;
-        first_tile += e < tid ? parts : 0;
-        tiles += parts;
-    }
-    if (tid < Experts) {
-        cursor[tid] = groups[tid] = first;
-        for (int part = 0; part * Rows < count[tid]; ++part) groups[table + first_tile + part] = tid << 16 | part;
+    for (int target = tid; target < Experts; target += kThreads) {
+        int first = 0, first_tile = 0;
+        for (int e = 0; e < target; ++e) {
+            const int n = count[e];
+            first += n;
+            first_tile += (n + Rows - 1) / Rows;
+        }
+        cursor[target] = groups[target] = first;
+        for (int part = 0; part * Rows < count[target]; ++part)
+            groups[table + first_tile + part] = target << 16 | part;
     }
     if (tid == 0) {
+        int tiles = 0;
+        for (int e = 0; e < Experts; ++e) tiles += (count[e] + Rows - 1) / Rows;
         groups[Experts] = routes;
         groups[Experts + 1] = tiles;
     }

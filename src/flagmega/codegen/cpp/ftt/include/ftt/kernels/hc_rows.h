@@ -101,6 +101,7 @@ FTT_DEVICE_INLINE float4 load_route4(const Route *p) {
         const half4 v = *reinterpret_cast<const half4 *>(p);
         return make_float4((float)v.h[0], (float)v.h[1], (float)v.h[2], (float)v.h[3]);
     } else {
+        static_assert(__is_same(Route, float), "load_route4 requires float or _Float16 routes");
         return *reinterpret_cast<const float4 *>(p);
     }
 }

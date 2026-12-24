@@ -80,11 +80,20 @@ class _VirtualMemory:
         self._call("hipMemAddressReserve", ctypes.byref(address), ctypes.c_size_t(total),
                    ctypes.c_size_t(self.granularity), ctypes.c_void_p(0), ctypes.c_ulonglong(0))
         position = int(address.value)
-        for handle, nbytes in parts:
-            self._call("hipMemMap", ctypes.c_void_p(position), ctypes.c_size_t(nbytes), ctypes.c_size_t(0), handle,
-                       ctypes.c_ulonglong(0))
-            position += nbytes
-        self._call("hipMemSetAccess", address, ctypes.c_size_t(total), ctypes.byref(self._access), ctypes.c_size_t(1))
+        mapped = 0
+        try:
+            for handle, nbytes in parts:
+                self._call("hipMemMap", ctypes.c_void_p(position), ctypes.c_size_t(nbytes), ctypes.c_size_t(0), handle,
+                           ctypes.c_ulonglong(0))
+                position += nbytes
+                mapped += nbytes
+            self._call("hipMemSetAccess", address, ctypes.c_size_t(total), ctypes.byref(self._access),
+                       ctypes.c_size_t(1))
+        except BaseException:
+            if mapped:
+                self._hip.hipMemUnmap(address, ctypes.c_size_t(mapped))
+            self._hip.hipMemAddressFree(address, ctypes.c_size_t(total))
+            raise
         return int(address.value)
 
     def unmap(self, address, nbytes):
@@ -204,8 +213,8 @@ class MappedReadonlyPool(SharedReadonlyPool):
             raise ArtifactError("Split serve readonly binding does not match pool leading extent or device.")
         granularity = self._memory.granularity
         private = -(-tail_nbytes // granularity) * granularity if tail_nbytes else 0
-        fresh = self._leading is None
-        if fresh:
+        fresh = self._leading_digest is None
+        if self._leading is None:
             self._leading = self._memory.allocate(self.nbytes)
             self._handles.append(self._leading)
         parts = [(self._leading, self.nbytes)]
@@ -222,6 +231,8 @@ class MappedReadonlyPool(SharedReadonlyPool):
                 verify_sha256=leading_sha256 if verify_digests else None,
             )
             self._leading_digest = leading_sha256 or "loaded"
+        elif verify_digests and leading_sha256 is not None and self._leading_digest != leading_sha256:
+            raise ArtifactError(f"Split serve leading digest mismatch for {leading_path}.")
         if tail_nbytes:
             self._stream_file_into(
                 tail_path, pool[leading_nbytes:expected_nbytes], tail_nbytes,
@@ -288,12 +299,27 @@ class MappedReadonlyPool(SharedReadonlyPool):
 
     def close(self):
         """Free the memory. No program loaded from this pool may run afterwards."""
-        synchronize_device(__import__("torch"), self.device)
-        for address, nbytes in self._mappings:
-            self._memory.unmap(address, nbytes)
-        for handle in self._handles:
-            self._memory.release(handle)
+        first_error = None
+        try:
+            synchronize_device(__import__("torch"), self.device)
+        except Exception as error:
+            first_error = error
+        mappings, handles = self._mappings, self._handles
         self._mappings, self._handles, self._leading, self._leading_digest = [], [], None, None
+        for address, nbytes in mappings:
+            try:
+                self._memory.unmap(address, nbytes)
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        for handle in handles:
+            try:
+                self._memory.release(handle)
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
 
 
 __all__ = ["MappedReadonlyPool", "common_leading_bytes"]

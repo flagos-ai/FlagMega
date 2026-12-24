@@ -290,7 +290,7 @@ def _plan_fixed_tensor(self, request):
 
 
 def _plan_amd_block_fp8_wmma(self, request):
-    from flagmega.ir import DistributedType, TensorType, local_tensor_type
+    from flagmega.ir import DistributedType, TensorType, VectorType, local_tensor_type
 
     result_type = request.result_type
     params = request.params
@@ -298,6 +298,8 @@ def _plan_amd_block_fp8_wmma(self, request):
     if not isinstance(result, TensorType) or result.rank != 2 or any(not dim.is_fixed for dim in result.shape):
         return None
     rows, width = (dim.fixed_value for dim in result.shape)
+    if isinstance(result.dtype, VectorType):
+        width *= prod(result.dtype.lanes)
     tiles = -(-rows // params["tile_m"]) * -(-width // params["tile_n"])
     return (tiles, params["compute_num_warps"]), "wmma_tiles"
 

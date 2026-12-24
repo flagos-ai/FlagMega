@@ -43,6 +43,8 @@ class CppToolchain:
         self, source: Path, output: Path, *, max_registers_per_thread: int | None = None,
     ) -> tuple[str, ...]:
         validate_cpp_max_registers(max_registers_per_thread, target=self.name)
+        if max_registers_per_thread is not None and self.arch_define == "FTT_ARCH_AMD":
+            raise CodegenError("AMD hipcc C++ toolchain does not accept NVCC --maxrregcount.")
         resource_flags = (() if max_registers_per_thread is None else
                           (f"--maxrregcount={max_registers_per_thread}",))
         return (
@@ -144,8 +146,8 @@ def resolve_toolchain(target: str) -> CppToolchain:
     if not toolchain.compiler.is_file():
         raise CodegenError(
             f"C++ backend device compiler {toolchain.compiler} is missing. Set "
-            "CUDA_HOME/CUDA_PATH for NVIDIA or COREX_HOME for Iluvatar if "
-            "the toolchain is installed elsewhere."
+            "ROCM_PATH/HIP_PATH/FLAGMEGA_HIPCC for AMD, CUDA_HOME/CUDA_PATH for NVIDIA, "
+            "or COREX_HOME for Iluvatar if the toolchain is installed elsewhere."
         )
     return toolchain
 

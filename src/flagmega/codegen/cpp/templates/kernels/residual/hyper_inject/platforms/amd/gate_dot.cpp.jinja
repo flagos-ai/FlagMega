@@ -10,6 +10,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const ftt_result = {{ call.result | cppexpr }};
 // ftt-shared-body
     const long long ftt_token = (long long)ftt::arch::block_id() * {{ call.tokens_per_cta }} + threadIdx.x / 32;
+    if (ftt_token >= {{ call.tokens }}LL) return;
     ftt::token_rows::gate_dot<{{ call.width }}>(ftt_value + ftt_token * {{ call.width }}, ftt_weight, ftt_result + ftt_token);
 }
 {% endif %}

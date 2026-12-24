@@ -10,7 +10,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     const int tile = (int)ftt::arch::block_id() / {{ call.channel_blocks }};
     const ftt::dim_t local_channels = (ftt::arch::block_id() % {{ call.channel_blocks }}) * {{ block_threads }}LL + ftt_thread;
     const int first = tile * {{ call.tile_tokens }}, last = ftt::min(first + {{ call.tile_tokens }}, {{ call.tokens }});
-    if (first >= {{ call.tokens }}) return;
+    if (first >= {{ call.tokens }} || local_channels >= {{ call.total_channels | default(call.channel_blocks * block_threads) }}LL) return;
     auto *const ftt_gdn_qkv = {{ call.qkv | cppexpr }};
     auto *const ftt_gdn_state = {{ call.state | cppexpr }};
     auto *const ftt_gdn_weight = {{ call.weight | cppexpr }};

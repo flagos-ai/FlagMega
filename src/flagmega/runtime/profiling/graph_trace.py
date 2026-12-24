@@ -76,16 +76,20 @@ class GraphTrace:
             from flagmega.runtime.programs.cpp_programs import CppProgramLibrary
         except ImportError:
             return self
-        for owner, label in ((CppProgramLibrary, lambda args, kwargs: str(args[0].get("entry_id", "program"))),
-                             (_CppPackageLibrary, lambda args, kwargs: "flagmega_launch")):
+        for owner, label in (
+            (CppProgramLibrary, lambda args, kwargs: str((args[0] if args else kwargs.get("entry") or {}).get(
+                "entry_id", "program"))),
+            (_CppPackageLibrary, lambda args, kwargs: "flagmega_launch"),
+        ):
             native = owner.launch
 
             def timed(library: Any, *args: Any, _native: Any = native, _label: Any = label, **kwargs: Any) -> Any:
                 if recorder._anchor is None:
                     return _native(library, *args, **kwargs)
-                start = recorder.clock.record(None)
+                launch_stream = kwargs.get("stream")
+                start = recorder.clock.record(launch_stream)
                 result = _native(library, *args, **kwargs)
-                end = recorder.clock.record(None)
+                end = recorder.clock.record(launch_stream)
                 recorder._launches.append((_label(args, kwargs), start, end))
                 return result
 

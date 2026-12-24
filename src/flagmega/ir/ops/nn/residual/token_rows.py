@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fused per-token prefill row operators for interleaved attention and gate products."""
 
+from math import isfinite
+
 from flagmega.errors import IRSchemaError
 from flagmega.ir.core.model import DType, TensorType, VectorType, logical_type, tensor_type
 from flagmega.ir.ops.core import OpDefinition, PythonCall, attribute_parameter, input_parameter, op_definition
@@ -39,13 +41,27 @@ class QueryNormRopeRows(_TokenRows):
     rotary_dim = attribute_parameter()
 
     @classmethod
+    def normalize_attrs(cls, attributes):
+        attrs = super().normalize_attrs(attributes)
+        heads, lanes, rotary = attrs["heads"], attrs["lanes"], attrs["rotary_dim"]
+        epsilon = float(attrs["epsilon"])
+        if (type(heads) is not int or heads <= 0 or type(lanes) is not int or lanes <= 0
+                or type(rotary) is not int or rotary <= 0 or not isfinite(epsilon) or epsilon <= 0):
+            raise IRSchemaError("QueryNormRopeRows requires positive integer heads/lanes/rotary_dim and epsilon > 0.")
+        attrs["epsilon"] = epsilon
+        return attrs
+
+    @classmethod
     def infer_type(cls, inputs, attrs):
         projection, scale, cosine, sine = (logical_type(node.type) for node in inputs)
-        tokens, packed = _shape(projection)
+        shape = _shape(projection)
+        if len(shape) != 2 or any(dim <= 0 for dim in shape):
+            raise IRSchemaError("QueryNormRopeRows requires a positive static 2D projection tensor.")
+        tokens, packed = shape
         heads, lanes, rotary = attrs["heads"], attrs["lanes"], attrs["rotary_dim"]
         width = packed // (2 * heads)
-        if (projection.dtype != DType.FLOAT32 or packed != 2 * heads * width or width % 32 or width % lanes
-                or rotary != 64 or width < rotary or scale != tensor_type("float32", (width,))
+        if (projection.dtype != DType.FLOAT32 or width <= 0 or packed != 2 * heads * width or width % 32
+                or width % lanes or rotary != 64 or width < rotary or scale != tensor_type("float32", (width,))
                 or any(value != tensor_type("float32", (tokens, 1, rotary)) for value in (cosine, sine))):
             raise IRSchemaError("Query rows need interleaved FP32 heads, their scale and one rotation per token.")
         return _broadcast_result(
@@ -64,7 +80,10 @@ class GatedAttentionRows(_TokenRows):
     def infer_type(cls, inputs, attrs):
         attention, projection = (logical_type(node.type) for node in inputs)
         lanes = attention.dtype.lanes if isinstance(attention.dtype, VectorType) else (1,)
-        tokens, heads, width = _shape(attention)
+        shape = _shape(attention)
+        if len(shape) != 3 or any(dim <= 0 for dim in shape):
+            raise IRSchemaError("GatedAttentionRows requires a positive static 3D attention tensor.")
+        tokens, heads, width = shape
         width *= lanes[0]
         if (len(lanes) != 1 or projection != tensor_type("float32", (tokens, 2 * heads * width)) or width % 32
                 or getattr(attention.dtype, "elem_type", attention.dtype) != DType.FLOAT32):
@@ -82,7 +101,10 @@ class GateDotRows(_TokenRows):
     @classmethod
     def infer_type(cls, inputs, attrs):
         value, weight = (logical_type(node.type) for node in inputs)
-        tokens, width = _shape(value)
+        shape = _shape(value)
+        if len(shape) != 2 or any(dim <= 0 for dim in shape):
+            raise IRSchemaError("GateDotRows requires a positive static 2D value tensor.")
+        tokens, width = shape
         if (value.dtype != DType.FLOAT32 or width % 32 or tokens % GATE_DOT_TOKENS
                 or weight not in (tensor_type("float32", (width,)), tensor_type("float32", (1, width)))):
             raise IRSchemaError("A gate product needs dense FP32 rows and one weight row.")

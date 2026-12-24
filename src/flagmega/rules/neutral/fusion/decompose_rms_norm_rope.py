@@ -14,8 +14,23 @@ def decompose_rms_norm_rope_rule() -> RewriteRule:
     """For targets without a whole-head ``nn.rms_norm_rope`` kernel."""
 
     def matches(node: Node, module: IRModule) -> bool:
-        return (node.op == "nn.rms_norm_rope" and node.attrs.get("value_window") is None
-                and not getattr(scalar_tensor(module.node_map[node.inputs[0]].type).dtype, "lanes", ()))
+        if (
+            node.op != "nn.rms_norm_rope"
+            or node.attrs.get("value_window") is not None
+            or getattr(scalar_tensor(module.node_map[node.inputs[0]].type).dtype, "lanes", ())
+        ):
+            return False
+        attrs = node.attrs
+        value_type = scalar_tensor(module.node_map[node.inputs[0]].type)
+        cos_type = scalar_tensor(module.node_map[node.inputs[2]].type)
+        rotary_dim = attrs.get("rotary_dim")
+        if rotary_dim is not None and cos_type.shape[-1].is_fixed and cos_type.shape[-1].fixed_value != int(rotary_dim):
+            return False
+        result_dtype = DType(attrs.get("output_dtype") or value_type.dtype)
+        rope_dtype = DType(attrs.get("norm_dtype") or attrs.get("rope_input_dtype") or result_dtype)
+        if rope_dtype not in {DType.BFLOAT16, DType.FLOAT32}:
+            return False
+        return not (attrs.get("compute_profile") == "ggml_f32_v1" and rope_dtype != DType.FLOAT32)
 
     def rewrite(source: Node, module: IRModule) -> RewriteResult:
         value, weight, cos, sin, *bias = (module.node_map[item] for item in source.inputs)
@@ -45,12 +60,22 @@ def decompose_rms_norm_rope_rule() -> RewriteRule:
             scale = emit("math.add", "scale", (scale, offset), {})
         offset = (cast(bias[0], DType.FLOAT32, "affine_bias") if bias else
                   emit("builtin.splat_const", "bias", (), {"result_type": affine_type, "value": 0.0}))
-        profile = {"compute_profile": attrs["compute_profile"]} if "compute_profile" in attrs else {}
+        profile = (
+            {"compute_profile": attrs["compute_profile"]}
+            if attrs.get("compute_profile", "default") != "default"
+            else {}
+        )
+        math_mode = {"math_mode": attrs["math_mode"]} if attrs.get("math_mode") == "accurate" else {}
+        input_dtype = (
+            {"input_dtype": "float32"}
+            if rope_dtype == DType.FLOAT32 and value.type.dtype != DType.FLOAT32 and not profile
+            else {}
+        )
         stats = emit("nn.norm_stats", "stats", (value,), {"axis": -1, "use_mean": False, **profile})
         norm = emit("nn.norm_apply", "norm", (value, stats, scale, offset),
                     {"axis": -1, "epsilon": float(attrs["epsilon"]), "use_mean": False,
                      "round_before_scale": attrs.get("round_before_scale", False),
-                     "output_dtype": rope_dtype.value, **profile})
+                     "output_dtype": rope_dtype.value, **input_dtype, **math_mode, **profile})
         stages = [("nn.rope", "rope", (cos, sin), {"rotary_dim": attrs.get("rotary_dim")})]
         if rope_dtype != result_dtype:
             stages.append(("tensors.cast", "cast", (), {"dtype": result_dtype.value}))

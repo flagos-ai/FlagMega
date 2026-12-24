@@ -1,8 +1,9 @@
 // Copyright 2025- FlagOS Contributors
 // SPDX-License-Identifier: Apache-2.0
 //
-// C[M, N] = A[M, K] * W[N, K]' for FP32 operands of a prefill chunk on the gfx11 matrix cores. Each operand
-// enters as FP16 halves high = fp16(x), low = fp16(x - high) (about 22 bits); products accumulate in FP32.
+// C[M, N] = A[M, K] * W[N, K]' for prefill chunks on gfx11 matrix cores.
+// Operands are rounded to single FP16 for WMMA inputs and accumulated in FP32
+// (disabled under floating_point_contract="strict").
 #pragma once
 
 #include "../ftt.h"
@@ -21,9 +22,13 @@ struct Shared {
 };
 
 FTT_DEVICE_INLINE float8 wmma(half16 a, half16 b, float8 c) {
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
-    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__))
+#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
+    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
     return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+#else
+#error "ftt::dense_split_wmma requires an AMD gfx11 (RDNA 3 / 3.5) target with WMMA support"
+#endif
 #else
     return c;
 #endif

@@ -710,7 +710,7 @@ def _is_amd_prefill_task(node, module: IRModule, head_tasks: bool) -> bool:
 
 
 def _mark_amd_prefill_tasks(module: IRModule, target) -> IRModule:
-    if getattr(target, "codegen_platform", None) != "amd":
+    if getattr(target, "codegen_architecture", None) != "gfx1151":
         return module
     tiles = tuple(
         _ordinary(node, dynamic=True) if _is_amd_prefill_task(node, module, True) else node

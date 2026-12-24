@@ -64,12 +64,12 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {% endif %}
 {{ entry.mesh_coordinates() }}
 {{ entry.barrier_group_slots() }}
-    {{ call.symbol }}__write({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and distributed_entry %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
+    {{ call.symbol }}__write({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
     if ({{ call.advance_sequence | cppexpr }}) {
         // Every owner reads the old sequence position before its sole writer
         // advances it. The rendezvous includes all entry CTAs.
 {{ entry.stage_barrier() | indent(8, true) }}
-        {{ call.symbol }}__advance({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and distributed_entry %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
+        {{ call.symbol }}__advance({{ call.arguments | join(", ") }}{% if platform | default("") in ("nvidia", "amd") and (barrier_abi | default(distributed_entry)) %}{{ ", " if call.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}, ftt_program_trace{% endif %});
     }
 }
 {% endif %}

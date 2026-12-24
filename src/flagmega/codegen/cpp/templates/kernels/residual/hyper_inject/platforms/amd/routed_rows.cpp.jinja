@@ -13,6 +13,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const ftt_updated = {{ call.result | cppexpr }};
 // ftt-shared-body
     const long long ftt_token = (long long)ftt::arch::block_id();
+    if (ftt_token >= {{ call.tokens }}LL) return;
     ftt::hc_rows::inject_routes<{{ call.width }}, {{ call.routes }}>(
         ftt_streams + ftt_token * {{ 4 * call.width }},
         ftt_routes + ftt_token * {{ call.routes * call.width }},

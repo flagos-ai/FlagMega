@@ -1070,7 +1070,7 @@ class BaseCallGraphRuntime(RuntimeModule):
         return self._runtime_dims_for_arguments(external_arguments)
 
     def _load_split_serve_rdata(self, torch, device: str, expected_nbytes: int, rdata_desc: Mapping, shared_rdata):
-        from flagmega.artifacts.manifest import resolve_artifact_path
+        from flagmega.artifacts.manifest import hash_file, resolve_artifact_path
         from flagmega.runtime.memory.mapped_readonly import MappedReadonlyPool
 
         leading_path = resolve_artifact_path(self.artifact, rdata_desc["leading_image"])
@@ -1094,10 +1094,22 @@ class BaseCallGraphRuntime(RuntimeModule):
             return self._transform_readonly_pool(pool)
         pool = torch.empty((expected_nbytes,), dtype=torch.uint8, device=device)
         if leading_nbytes:
+            if (
+                not self._trust_verified
+                and isinstance(rdata_desc.get("leading_sha256"), str)
+                and hash_file(leading_path) != rdata_desc["leading_sha256"]
+            ):
+                raise ArtifactError(f"Split serve leading rdata digest mismatch: {leading_path.name}.")
             pool[:leading_nbytes].copy_(
                 torch.from_file(str(leading_path), shared=False, size=leading_nbytes, dtype=torch.uint8)
             )
         if tail_nbytes:
+            if (
+                not self._trust_verified
+                and isinstance(rdata_desc.get("tail_sha256"), str)
+                and hash_file(tail_path) != rdata_desc["tail_sha256"]
+            ):
+                raise ArtifactError(f"Split serve tail rdata digest mismatch: {tail_path.name}.")
             pool[leading_nbytes:].copy_(
                 torch.from_file(str(tail_path), shared=False, size=tail_nbytes, dtype=torch.uint8)
             )
@@ -1106,7 +1118,8 @@ class BaseCallGraphRuntime(RuntimeModule):
     def _load_rdata(self, torch, device: str, expected_nbytes: int, *, shared_rdata=None):
         if shared_rdata is not None and self._has_readonly_device_layout():
             raise ArtifactError("Shared readonly canonical pools cannot bind a distinct device layout.")
-        if self.manifest.get("rdata") is None:
+        rdata_desc = self.manifest.get("rdata") or self.manifest.get("shared_readonly")
+        if rdata_desc is None:
             raise ArtifactError(
                 "Executable TIR artifact requires a packed rdata image."
             )
@@ -1123,7 +1136,6 @@ class BaseCallGraphRuntime(RuntimeModule):
             full_image = shared_rdata._bind_artifact_tensor(self.artifact, device, expected_nbytes)
             if full_image is not None:
                 return full_image
-        rdata_desc = self.manifest.get("rdata") or self.manifest.get("shared_readonly")
         if (isinstance(rdata_desc, Mapping)
                 and isinstance(rdata_desc.get("leading_image"), str)
                 and isinstance(rdata_desc.get("tail_image"), str)):

@@ -467,8 +467,16 @@ class ArtifactBackend:
                 return
             prefill_into = getattr(self.model, "prefill_into", None)
             if callable(prefill_into) and len(tokens) >= 2:
+                import inspect
+
                 self._token_value_on_device = None
-                prefill_into(self.logits, self.token, tokens, self.state)
+                if "capture_graph" in inspect.signature(prefill_into).parameters:
+                    prefill_into(
+                        self.logits, self.token, tokens, self.state,
+                        capture_graph=self._use_cuda_graph,
+                    )
+                else:
+                    prefill_into(self.logits, self.token, tokens, self.state)
                 self._history.extend(tokens)
                 self.length = self.state.length
                 self._has_logits = True

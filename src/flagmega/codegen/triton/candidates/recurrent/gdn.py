@@ -208,12 +208,24 @@ def _configure_amd_gdn_prefill(implementation, node, context):
 
 
 def _amd_gdn_prefill_applicable(node, context, implementation) -> bool | None:
+    is_gfx1151 = getattr(context.target, "codegen_architecture", None) == "gfx1151"
     if node.op == "nn.gdn_convolution":
         mesh = effective_execution_mesh(context.module, node)
+        out_shape = tensor_of(node.type.fields[0]).shape
+        tile = implementation.parameters
+        tile_stride = int(tile.get("tile_channels", 32)) * int(tile.get("warps_per_cta", 8))
         tiles = (
-            mesh is not None and mesh.kind is ExecutionMeshKind.DYNAMIC
-            and getattr(context.target, "codegen_platform", None) == "amd"
-            and all(dim.is_fixed for dim in tensor_of(node.type.fields[0]).shape)
+            mesh is not None
+            and mesh.kind is ExecutionMeshKind.DYNAMIC
+            and is_gfx1151
+            and not node.attrs.get("token_states")
+            and not node.attrs.get("round_products")
+            and not node.attrs.get("round_before_activation")
+            and len(out_shape) == 2
+            and all(dim.is_fixed for dim in out_shape)
+            and out_shape[0].fixed_value >= int(node.attrs.get("conv_kernel_size", 2))
+            and out_shape[1].fixed_value > 0
+            and out_shape[1].fixed_value % tile_stride == 0
         )
         if tiles or implementation.variant == "prefill_tiles":
             return tiles and implementation.variant == "prefill_tiles"
@@ -221,9 +233,8 @@ def _amd_gdn_prefill_applicable(node, context, implementation) -> bool | None:
         rows = _gdn_sequence_rows(node, context)
         prefill = rows is not None and rows >= 16 and node.metadata.get("kernel_program_kind") == "ordinary"
         if implementation.variant == "sequence":
-            return (prefill and getattr(context.target, "codegen_platform", None) == "amd"
-                    and bool(node.attrs.get("preprojected_gates")))
-        if prefill and getattr(context.target, "codegen_platform", None) == "amd":
+            return prefill and is_gfx1151 and bool(node.attrs.get("preprojected_gates"))
+        if prefill and is_gfx1151:
             return False
     return None
 

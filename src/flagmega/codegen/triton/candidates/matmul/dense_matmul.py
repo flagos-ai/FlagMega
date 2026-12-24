@@ -67,7 +67,7 @@ class DenseMatmulCandidateProvider:
                 return TritonCandidateProposal((candidate,), candidate.id)
         if node.attrs.get("round_product"):
             mesh = effective_execution_mesh(context.module, node)
-            is_amd = getattr(context.target, "codegen_platform", None) == "amd"
+            is_amd = getattr(context.target, "codegen_architecture", None) == "gfx1151"
             if mesh is not None and mesh.fixed_size == 1:
                 out_t = logical_type(node.type)
                 in_t = logical_type(context.module.node_map[node.inputs[0]].type)

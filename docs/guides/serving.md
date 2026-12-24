@@ -165,6 +165,7 @@ flagmega artifact publish /path/to/serve-bundle \
   --repo FlagRelease/Qwen4-35B-A3B-FlagMega \
   --hardware amd-ryzen-ai-max-395 \
   --quantization int4-gs32 \
+  --checkpoint /path/to/amd-qwen4-onnx-checkpoint \
   --min-vram-gb 48
 ```
 

@@ -153,9 +153,9 @@ flagmega import --model PATH [--revision REV] [--numerical-profile NAME]
 | `--no-shape-bucket` | off | Keep the full bounded dynamic interval. |
 | `--max-batched-tokens N` | 2048 for text decoders | Bound total input tokens in one call. A range list supplies its upper bound when this option is omitted. |
 | `--max-num-seqs N` | 64 for text decoders | Bound active sequences and selected logits rows. |
-| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports. |
-| `--context-tokens N` | Model default | KV cache capacity in tokens for model import. |
-| `--qsa-query-block N` | 1 (exact per-row) | Opt-in QSA query block size for shared sparse-attention selection on prefill chunks. |
+| `--fixed-tokens N` | unset | Fixed tokens per call for static decode, speculative verify, or fixed-chunk prefill imports (`qwen4_moe` only). |
+| `--context-tokens N` | Model default | KV cache capacity in tokens (`qwen4_moe` only; must be a positive multiple of the KV block size, 256). |
+| `--qsa-query-block N` | 1 (exact per-row) | Opt-in QSA query block size for shared sparse-attention selection on prefill chunks (`qwen4_moe` only; must divide `--fixed-tokens`). |
 | `--entry NAME` | Model default | Select a named entry in a multi-entry module. |
 | `--bucket ID` | Declaration default | Record a single bucket selection by id or zero-based index. |
 | `--numerical-profile` | `nncase` | Import contract; recorded in metadata. |
@@ -255,9 +255,10 @@ flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...]
 Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`) containing
 only runtime-required files: a compact `artifact.json`, a single flat dense
 `assets/rdata.bin` (with all `assets/sources/` tensors baked in), packed expert banks and
-host staging tables, and the 2-file `assets/cubins/` bundle (or for C++ multi-program bundles
-built with repeatable `--prefill-artifact DIR`, a shared `assets/rdata_leading.bin` plus
-per-program `rdata_tail.bin` and `libflagmega_generated.so`). All compilation-only files
+host staging tables, and the 2-file `assets/cubins/` bundle (or for C++ multi-program bundles built with repeatable `--prefill-artifact DIR`, a shared
+`assets/rdata_leading.bin` plus per-program `rdata_tail.bin` and `libflagmega_generated.so`;
+passing an existing C++ serve bundle as `PATH` extends it incrementally with additional
+`--prefill-artifact` buckets). All compilation-only files
 (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`)
 are stripped and every remaining binary file is SHA-256 verified.
 
@@ -271,11 +272,13 @@ flagmega artifact publish PATH --repo OWNER/REPO --hardware SKU --quantization D
   [--staging-dir DIR] [--workers N] [--device cuda:0] [--dry-run] [--json]
 ```
 
-Exports a precompiled minimal serve-only binary artifact (`flagmega.serve-artifact/v1`,
-precompiling cubins on `--device` if not already present), verifies every file's SHA-256,
-pushes only the minimal binary files to the variant branch (`<hardware>-<quantization>`
-by default) in branch-per-variant layout, and updates `flagmega-hub.json` and `README.md`
-on `main`. Defaults to `--private`.
+Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`), verifies every
+file's SHA-256, pushes only the minimal binary files to the variant branch
+(`<hardware>-<quantization>` by default) in branch-per-variant layout, and updates
+`flagmega-hub.json` and `README.md` on `main`. For Triton artifacts, cubins are precompiled
+on `--device` if not already present; for C++ artifacts, repeatable `--prefill-artifact DIR`
+bundles or extends fixed-token prefill programs alongside the `T=1` decode program. Defaults
+to `--private`.
 
 ## artifact refresh-codegen
 

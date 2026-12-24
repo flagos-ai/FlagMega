@@ -127,6 +127,8 @@ static FTT_DEVICE void {{ call.symbol }}__score_rows({{ entry.device_signature(c
     const int thread = ftt::arch::thread_id(), lane = thread & 31;
     auto *const ftt_query = ({{ call.query | cppexpr }}) + first_row * {{ call.query_token_stride }}LL;
 {% if batch == 4 and call.heads == 4 and call.dim == 128 and call.query_token_stride == 512 %}
+    using ftt_query_t = std::remove_cv_t<std::remove_pointer_t<decltype(ftt_query)>>;
+    if constexpr (__is_same(ftt_query_t, ftt::bfloat16_t)) {
     // 4 rows x 4 heads = 16 exact rows of 16x16x16 BF16 WMMA (FP32 accumulate); each warp scores 16 groups per step.
     typedef short bf16_16 __attribute__((ext_vector_type(16)));
     typedef float float8 __attribute__((ext_vector_type(8)));
@@ -142,9 +144,13 @@ static FTT_DEVICE void {{ call.symbol }}__score_rows({{ entry.device_signature(c
         float8 acc = {0, 0, 0, 0, 0, 0, 0, 0};
         FTT_UNROLL
         for (int k = 0; k < 8; ++k) {
-#if defined(__HIP_DEVICE_COMPILE__) && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
-    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__))
+#if defined(__HIP_DEVICE_COMPILE__)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) \
+    || defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
             acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(q_reg[k], k_ptr[k], acc);
+#else
+#error "qsa_indexer BF16 WMMA requires an AMD gfx11 target"
+#endif
 #endif
         }
         FTT_UNROLL
@@ -157,7 +163,9 @@ static FTT_DEVICE void {{ call.symbol }}__score_rows({{ entry.device_signature(c
             }
         }
     }
-{% else %}
+    return;
+    }
+{% endif %}
     float query[{{ batch }}][{{ call.heads }}][{{ call.dim // 32 }}];
     FTT_UNROLL
     for (int row = 0; row < {{ batch }}; ++row)
@@ -187,7 +195,6 @@ static FTT_DEVICE void {{ call.symbol }}__score_rows({{ entry.device_signature(c
             }
         }
     }
-{% endif %}
 }
 {% if call.query_block | default(1) > 1 %}
 
@@ -307,28 +314,41 @@ static FTT_DEVICE void {{ call.symbol }}__select(const unsigned int *keys, int *
             equal += k == threshold;
         }
     }
-    const unsigned int packed = above | (equal << 16);
-    unsigned int ps = packed;
+    unsigned int above_ps = above, equal_ps = equal;
     FTT_UNROLL
     for (int off = 1; off < 32; off <<= 1) {
-        unsigned int up = __shfl_up(ps, off, 32);
-        if (lane >= off) ps += up;
+        unsigned int up_a = __shfl_up(above_ps, off, 32);
+        unsigned int up_e = __shfl_up(equal_ps, off, 32);
+        if (lane >= off) {
+            above_ps += up_a;
+            equal_ps += up_e;
+        }
     }
-    if (lane == 31) wsum[warp] = ps;
+    if (lane == 31) {
+        wsum[warp] = above_ps;
+        hist[warp] = equal_ps;
+    }
     ftt::arch::cta_sync();
     if (warp == 0) {
-        unsigned int ws = (lane < {{ warps }}) ? wsum[lane] : 0u;
+        unsigned int ws_a = (lane < {{ warps }}) ? wsum[lane] : 0u;
+        unsigned int ws_e = (lane < {{ warps }}) ? hist[lane] : 0u;
         FTT_UNROLL
         for (int off = 1; off < {{ warps }}; off <<= 1) {
-            unsigned int up = __shfl_up(ws, off, 32);
-            if (lane >= off) ws += up;
+            unsigned int up_a = __shfl_up(ws_a, off, 32);
+            unsigned int up_e = __shfl_up(ws_e, off, 32);
+            if (lane >= off) {
+                ws_a += up_a;
+                ws_e += up_e;
+            }
         }
-        if (lane < {{ warps }}) wsum[lane] = ws;
+        if (lane < {{ warps }}) {
+            wsum[lane] = ws_a;
+            hist[lane] = ws_e;
+        }
     }
     ftt::arch::cta_sync();
-    const unsigned int excl_p = ((warp > 0) ? wsum[warp - 1] : 0u) + ps - packed;
-    above = excl_p & 0xFFFFu;
-    equal = excl_p >> 16;
+    above = ((warp > 0) ? wsum[warp - 1] : 0u) + above_ps - above;
+    equal = ((warp > 0) ? hist[warp - 1] : 0u) + equal_ps - equal;
     if (cached) {
         for (int i = 0; i < count; ++i) {
             const unsigned int k = reg_k[i];

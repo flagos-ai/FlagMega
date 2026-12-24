@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import weakref
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -42,9 +43,39 @@ class HostStagedCppBundleRuntime:
         self._mapped_pool = None
         self._device: str | None = None
         self._trust_verified = False
-        self._prefill_prepared: dict[int, dict[int, tuple[Any, Any, Any, Any]]] = {}
-        self._decode_history_base: dict[int, tuple[tuple[Any, ...], tuple[Any, ...]]] = {}
+        self._prefill_prepared: dict[int, tuple[weakref.ref[Any], dict[int, tuple[Any, Any, Any, Any]]]] = {}
+        self._decode_history_base: dict[int, tuple[weakref.ref[Any], tuple[tuple[Any, ...], tuple[Any, ...]]]] = {}
         self._decode_input = None
+
+    def _register_history_base(self, state: Any) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        key = id(state)
+        entry = self._decode_history_base.get(key)
+        if entry is not None and entry[0]() is state:
+            return entry[1]
+        base = (state.history, state.next_history)
+        ref = weakref.ref(state)
+        self._decode_history_base[key] = (ref, base)
+        self._prefill_prepared.pop(key, None)
+
+        def _cleanup(
+            k: int = key,
+            expected_ref: weakref.ref[Any] = ref,
+            hist_map=self._decode_history_base,
+            prep_map=self._prefill_prepared,
+        ) -> None:
+            if hist_map.get(k, (None,))[0] is expected_ref:
+                hist_map.pop(k, None)
+            if prep_map.get(k, (None,))[0] is expected_ref:
+                prep_map.pop(k, None)
+
+        weakref.finalize(state, _cleanup)
+        return base
+
+    def _history_base_for(self, state: Any) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
+        entry = self._decode_history_base.get(id(state))
+        if entry is not None and entry[0]() is state:
+            return entry[1]
+        return (state.history, state.next_history)
 
     @property
     def device(self):
@@ -101,7 +132,7 @@ class HostStagedCppBundleRuntime:
 
     def create_state(self):
         state = self._decode.create_state()
-        self._decode_history_base[id(state)] = (state.history, state.next_history)
+        self._register_history_base(state)
         return state
 
     def create_outputs(self):
@@ -109,8 +140,7 @@ class HostStagedCppBundleRuntime:
 
     def prepare(self, input_ids, state, *, logits=None, next_token=None):
         self._decode.prepare(input_ids, state, logits=logits, next_token=next_token)
-        if id(state) not in self._decode_history_base:
-            self._decode_history_base[id(state)] = (state.history, state.next_history)
+        self._register_history_base(state)
         return self
 
     def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True, token_value=None):
@@ -123,17 +153,19 @@ class HostStagedCppBundleRuntime:
         return self._decode.read_next_token(token, state)
 
     def _get_prefill_binding(self, chunk_size: int, prefill_rt: Any, state: Any):
-        state_key = id(state)
-        by_chunk = self._prefill_prepared.setdefault(state_key, {})
+        key = id(state)
+        base_a, base_b = self._register_history_base(state)
+        entry = self._prefill_prepared.get(key)
+        if entry is None or entry[0]() is not state:
+            by_chunk: dict[int, tuple[Any, Any, Any, Any]] = {}
+            self._prefill_prepared[key] = (weakref.ref(state), by_chunk)
+        else:
+            by_chunk = entry[1]
         cached = by_chunk.get(chunk_size)
         if cached is not None:
             return cached
         torch = _torch()
-        base_a, base_b = self._decode_history_base.get(state_key, (state.history, state.next_history))
-        p_state = prefill_rt.create_state()
-        p_state.gdn = state.gdn
-        p_state.paged = state.paged
-        p_state.index = state.index
+        p_state = prefill_rt.create_state(shared_state=state)
         p_state.history = base_a
         p_state.next_history = base_b
         p_state.reference_values = ()
@@ -145,14 +177,21 @@ class HostStagedCppBundleRuntime:
         by_chunk[chunk_size] = binding
         return binding
 
-    def prefill_into(self, logits, next_token, tokens: Sequence[int], state) -> None:
+    def prefill_into(
+        self,
+        logits,
+        next_token,
+        tokens: Sequence[int],
+        state,
+        *,
+        capture_graph: bool = True,
+    ) -> None:
         torch = _torch()
         token_list = [int(tok) for tok in tokens]
         total = len(token_list)
         if total == 0:
             return
-        state_key = id(state)
-        base_a, base_b = self._decode_history_base.get(state_key, (state.history, state.next_history))
+        base_a, base_b = self._history_base_for(state)
         smallest = self._prefill[-1][0] if self._prefill else 0
 
         # Run the body tokens[:-1] through compiled prefill chunks (with optional keep_tokens
@@ -191,6 +230,7 @@ class HostStagedCppBundleRuntime:
             p_state.next_history = base_b
             p_state.context[:] = state.context
             p_state.length = state.length
+            p_state.kv_mapped_tokens = state.kv_mapped_tokens
             if count < chunk_size:
                 padded = [*chunk, *[chunk[-1]] * (chunk_size - count)]
                 p_input.copy_(torch.tensor(padded, dtype=torch.int32))
@@ -210,18 +250,19 @@ class HostStagedCppBundleRuntime:
             state.history, state.next_history = base_a, base_b
             state.context[:] = p_state.context
             state.length = p_state.length
+            state.kv_mapped_tokens = p_state.kv_mapped_tokens
             pos += count
 
         for tok in token_list[pos:]:
             self._decode_input.fill_(tok)
             self._decode.run_into(
                 logits, next_token, self._decode_input, state,
-                capture_graph=True, token_value=tok,
+                capture_graph=capture_graph, token_value=tok,
             )
 
     def reset_state(self, state, *, preserve_graphs: bool = False) -> None:
         self._decode.reset_state(state, preserve_graphs=preserve_graphs)
-        base_a, base_b = self._decode_history_base.get(id(state), (state.history, state.next_history))
+        base_a, base_b = self._history_base_for(state)
         if state.history is not base_a:
             for h in base_a:
                 h.zero_()

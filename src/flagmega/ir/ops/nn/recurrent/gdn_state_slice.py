@@ -37,8 +37,11 @@ class GatedDeltaNetStateSlice(OpDefinition):
     def infer_type(cls, inputs, attrs):
         source = cls.state.type_of(inputs)
         if source.name == GDN_UPDATES_REF:
-            return RefType(source.name, tuple((name, tensor_type(field.dtype, (1, *field.shape[1:])))
-                                              for name, field in source.fields))
+            fields = dict(source.fields)
+            recurrent = fields.get("recurrent")
+            if set(fields) != {"recurrent"} or not isinstance(recurrent, TensorType) or recurrent.rank < 1:
+                raise IRSchemaError("GatedDeltaNetStateSlice updates ref requires a rank>=1 recurrent field.")
+            return RefType(source.name, (("recurrent", tensor_type(recurrent.dtype, (1, *recurrent.shape[1:]))),))
         if source.name != GDN_STATE_REF_KIND:
             raise IRSchemaError("GatedDeltaNetStateSlice requires a configured GDN state reference.")
         if is_ragged_gdn_type(source):

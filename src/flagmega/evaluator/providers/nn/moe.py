@@ -43,9 +43,13 @@ def evaluate_partitioned_sparse_experts_down(cls, node, arguments, context):
 
 
 def evaluate_group_routes(cls, node, arguments, context):
+    from flagmega.errors import EvaluationError
+
     torch = context.torch
     ids = arguments[0].reshape(-1).long()
     experts, rows = node.attrs["experts"], node.attrs["rows"]
+    if ids.numel() > 0 and (int(ids.min().item()) < 0 or int(ids.max().item()) >= experts):
+        raise EvaluationError(f"GroupRoutes expert IDs must be within [0, {experts}).")
     counts = torch.bincount(ids, minlength=experts)
     first = torch.cat((counts.new_zeros(1), counts.cumsum(0)))
     tiles = [expert << 16 | part for expert, count in enumerate(counts.tolist()) for part in range(-(-count // rows))]

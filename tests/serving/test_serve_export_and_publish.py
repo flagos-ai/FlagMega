@@ -722,3 +722,147 @@ def test_split_cpp_source_rdata_verifies_tail_digests_and_rejects_source_compose
     )
     with pytest.raises(ArtifactError, match="source-composed rdata layout"):
         _verify_source_rdata_for_split("s256", sc_prog, trust_verified=False)
+
+    # Multi-chip source must be explicitly rejected for split C++ bundles.
+    mc_prog = tmp_path / "mc_prog"
+    mc_assets = mc_prog / "assets"
+    mc_assets.mkdir(parents=True)
+    (mc_assets / "rdata.bin").write_bytes(payload)
+    (mc_assets / "rdata.index.json").write_text(
+        json.dumps({**index, "chip_count": 2}), encoding="utf-8",
+    )
+    with pytest.raises(ArtifactError, match="multi-chip rdata"):
+        _verify_source_rdata_for_split("s256", mc_prog, trust_verified=False)
+
+
+def test_cpp_serve_verify_hardening_and_host_staging_path_sanitization(tmp_path):
+    from flagmega.artifacts.serve_package import (
+        SERVE_ARTIFACT_SCHEMA,
+        _sanitize_host_staging_tables,
+        verify_serve_artifact,
+    )
+
+    # Host staging source paths must be stripped before export into serve_ir metadata.
+    sanitized = _sanitize_host_staging_tables({
+        "dimensions": {"vocab_size": 100},
+        "sources": [{"path": "/private/build/host/engram.onnx"}],
+        "tables": [{"host_dtype": "float32"}],
+    })
+    assert "/private/build/host" not in json.dumps(sanitized)
+    assert sanitized["sources"] == [{"index": 0}]
+
+    # Single-program C++ serve verification: .so hash checked even with verify_payloads=False,
+    # missing library_sha256 rejected, tampered host_staging descriptor rejected via _validate_descriptor.
+    root = tmp_path / "single-cpp"
+    (root / "assets").mkdir(parents=True)
+    so_bytes = b"\x7fELFsingle"
+    rdata_bytes = b"\x05" * 128
+    (root / "assets" / "libflagmega_generated.so").write_bytes(so_bytes)
+    (root / "assets" / "rdata.bin").write_bytes(rdata_bytes)
+    so_sha = hashlib.sha256(so_bytes).hexdigest()
+    rdata_sha = hashlib.sha256(rdata_bytes).hexdigest()
+
+    base_manifest = {
+        "schema": SERVE_ARTIFACT_SCHEMA,
+        "status": "executable",
+        "target": "amd-gfx1151",
+        "codegen_backend": "cpp",
+        "artifact_semantic_hash": "a" * 64,
+        "semantic_hash": "b" * 64,
+        "launch_contract_sha256": "c" * 64,
+        "shared_readonly": {"dense_image": "assets/rdata.bin", "nbytes": len(rdata_bytes), "sha256": rdata_sha},
+        "files": {
+            "assets/libflagmega_generated.so": {"nbytes": len(so_bytes), "sha256": so_sha},
+            "assets/rdata.bin": {"nbytes": len(rdata_bytes), "sha256": rdata_sha},
+        },
+        "codegen": {
+            "kind": "cpp",
+            "symbol": "entry",
+            "library": "assets/libflagmega_generated.so",
+            "library_sha256": so_sha,
+            "runtime_binding": {},
+        },
+        "serve_ir": {
+            "entry": "main",
+            "semantic_hash": "b" * 64,
+            "dialect": "tir",
+            "stage": "bufferized_tir",
+            "metadata": {},
+            "function_map": {"main": {"parameters": [], "outputs": []}},
+            "node_map": {},
+        },
+        "serve_plan": {
+            "alignment": 256,
+            "default_workspace": "workspace",
+            "function_map": {"main": {"parameters": [], "outputs": []}},
+            "memory_space_map": {},
+            "zeroed_views": {},
+            "external_buffers": {},
+        },
+    }
+    (root / "artifact.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+    verify_serve_artifact(root, verify_payloads=True)
+
+    # Missing library_sha256 must fail.
+    bad_lib = json.loads(json.dumps(base_manifest))
+    del bad_lib["codegen"]["library_sha256"]
+    (root / "artifact.json").write_text(json.dumps(bad_lib), encoding="utf-8")
+    with pytest.raises(ArtifactError, match="SHA-256"):
+        verify_serve_artifact(root, verify_payloads=True)
+
+    # Tampered host_staging with empty sources must fail _validate_descriptor.
+    bad_hs = json.loads(json.dumps(base_manifest))
+    bad_hs["host_staging"] = {"schema": "bad", "sources": [], "tables": []}
+    (root / "artifact.json").write_text(json.dumps(bad_hs), encoding="utf-8")
+    with pytest.raises(ArtifactError):
+        verify_serve_artifact(root, verify_payloads=True)
+
+    # Same-size tampered .so MUST be caught even when verify_payloads=False (trust_verified=False).
+    (root / "artifact.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+    (root / "assets" / "libflagmega_generated.so").write_bytes(b"\x7fELFtamper")
+    with pytest.raises(ArtifactError, match="SHA-256 digest mismatch"):
+        verify_serve_artifact(root, verify_payloads=False, trust_verified=False)
+
+
+def test_cpp_bundle_runtime_uses_weakrefs_and_propagates_capture_graph():
+    from dataclasses import dataclass
+    import gc
+    from types import SimpleNamespace
+    from flagmega.runtime.programs.cpp_bundle_runtime import HostStagedCppBundleRuntime
+
+    @dataclass
+    class _FakeState:
+        history: tuple = ()
+        next_history: tuple = ()
+        context: list = None
+        length: int = 0
+        kv_mapped_tokens: int = 0
+
+        def __post_init__(self):
+            if self.context is None:
+                self.context = []
+
+    calls = []
+
+    class _FakeDecode:
+        _capacity = 256
+        device = "cpu"
+        resource_report = None
+
+        def create_state(self):
+            return _FakeState()
+
+        def run_into(self, logits, next_token, input_ids, state, *, stream=None, capture_graph=True, token_value=None):
+            calls.append((capture_graph, token_value))
+
+    rt = HostStagedCppBundleRuntime(
+        Path("/tmp/fake"), {}, SimpleNamespace(), [(1, _FakeDecode())], leading_nbytes=4096,
+    )
+    rt._decode_input = SimpleNamespace(fill_=lambda tok: None)
+    st = rt.create_state()
+    assert id(st) in rt._decode_history_base
+    rt.prefill_into(None, None, [7, 8], st, capture_graph=False)
+    assert calls == [(False, 7), (False, 8)]
+    del st
+    gc.collect()
+    assert len(rt._decode_history_base) == 0

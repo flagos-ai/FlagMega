@@ -1076,10 +1076,17 @@ def _dflash_tap_layers(checkpoint):
     """The target layers a DFlash2 drafter shipped beside the checkpoint reads, or ()."""
     import json
 
-    path = Path(getattr(checkpoint, "root", None) or getattr(checkpoint, "path", None) or ".")
+    raw_path = getattr(checkpoint, "root", None) or getattr(checkpoint, "path", None)
+    if raw_path is None:
+        return ()
+    path = Path(raw_path)
     folder = (path if path.is_dir() else path.parent) / "dflash2"
     for meta in sorted(folder.glob("*.onnx.json")) if folder.is_dir() else ():
-        layers = json.loads(meta.read_text()).get("target_layer_ids")
-        if layers:
+        try:
+            payload = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        layers = payload.get("target_layer_ids") if isinstance(payload, dict) else None
+        if isinstance(layers, list) and layers:
             return tuple(int(layer) for layer in layers)
     return ()

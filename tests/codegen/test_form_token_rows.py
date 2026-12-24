@@ -70,3 +70,83 @@ def test_gate_dot_is_one_product_per_token():
     torch.testing.assert_close(result, (value @ weight.T).sigmoid())
     with pytest.raises(IRSchemaError):
         GateDotRows.infer_type(_inputs(tensor_type("float32", (12, 64)), tensor_type("float32", (1, 64))), {})
+    with pytest.raises(IRSchemaError):
+        QueryNormRopeRows.normalize_attrs({"heads": 0, "lanes": 8, "epsilon": 1e-6, "rotary_dim": 64})
+
+
+def test_form_token_rows_pass_fuses_valid_gate_dot_and_rejects_unaligned():
+    import flagmega.ir as fm
+    from flagmega.passes.graph.residual.form_token_rows import form_token_rows
+
+    def _build_gate_dot(width: int, *, weight_dtype: str = "float32"):
+        class M(fm.Module):
+            def forward(self):
+                x = self.input("x", fm.tensor_type("float32", (TOKENS, width)))
+                w = self.input("w", fm.tensor_type(weight_dtype, (1, width)))
+                q_w = self.input("q_w", fm.tensor_type("uint8", (64, width // 256 * 144)))
+                q_s = self.input("q_s", fm.tensor_type("float32", (64, width // 256)))
+                x_half = fm.F.tensors.cast(x, dtype="float16", name="x_half")
+                proj = fm.F.math.block_scaled_matmul(
+                    x_half, q_w, q_s,
+                    weight_block_n=1,
+                    weight_block_k=256,
+                    weight_encoding="Q4_0X8",
+                    activation_quantization="fp16_operands",
+                    output_data_type="float32",
+                    name="proj",
+                )
+                spread = fm.F.tensors.broadcast_to(w, shape=(TOKENS, width), name="spread")
+                prod = fm.F.math.mul(x, spread if weight_dtype == "float32" else fm.F.tensors.cast(spread, dtype="float32"), name="prod")
+                total = fm.F.math.reduce_sum(prod, axes=(-1,), keep_dims=True, name="total")
+                gate = fm.F.math.sigmoid(total, name="gate")
+                self.function("main", (x, w, q_w, q_s), (proj, gate))
+
+        return M(dialect="high_level", stage="decomposed", entry="main").build()
+
+    fused = form_token_rows(_build_gate_dot(256))
+    assert any(node.op == "nn.gate_dot_rows" for node in fused.nodes)
+    unfused = form_token_rows(_build_gate_dot(256, weight_dtype="bfloat16"))
+    assert not any(node.op == "nn.gate_dot_rows" for node in unfused.nodes)
+
+
+def test_decompose_rms_norm_rope_preserves_precision_and_guards_unsupported():
+    import flagmega.ir as fm
+    from flagmega.rules.neutral.fusion.decompose_rms_norm_rope import decompose_rms_norm_rope_rule
+
+    rule = decompose_rms_norm_rope_rule()
+
+    class NormRopeMod(fm.Module):
+        def __init__(self, *, cos_dim: int, norm_dtype: str = "float32", math_mode: str = "accurate"):
+            super().__init__(dialect="high_level", stage="imported", entry="main")
+            self._cos_dim = cos_dim
+            self._norm_dtype = norm_dtype
+            self._math_mode = math_mode
+
+        def forward(self):
+            x = self.input("x", fm.tensor_type("bfloat16", (1, 4, 128)))
+            w = self.input("w", fm.tensor_type("float32", (128,)))
+            cos = self.input("cos", fm.tensor_type("float32", (1, 1, self._cos_dim)))
+            sin = self.input("sin", fm.tensor_type("float32", (1, 1, self._cos_dim)))
+            y = fm.F.nn.rms_norm_rope(
+                x, w, cos, sin,
+                epsilon=1e-6, rotary_dim=64, norm_dtype=self._norm_dtype,
+                output_dtype="float32", math_mode=self._math_mode, name="y",
+            )
+            self.function("main", (x, w, cos, sin), (y,))
+
+    # Full-width cos/sin with BF16 input + FP32 norm_dtype + accurate mode must preserve input_dtype and math_mode.
+    mod = NormRopeMod(cos_dim=64).build()
+    node = mod.node_map["y"]
+    assert rule.matches(node, mod)
+    rewritten = rule.rewrite(node, mod)
+    norm_apply = next(n for n in rewritten.prefix_nodes if n.op == "nn.norm_apply")
+    assert norm_apply.attrs.get("input_dtype") == "float32"
+    assert norm_apply.attrs.get("math_mode") == "accurate"
+
+    # Compact half-width rotary table must NOT match (nn.rope requires full rotary_dim).
+    compact_mod = NormRopeMod(cos_dim=32).build()
+    assert not rule.matches(compact_mod.node_map["y"], compact_mod)
+
+    # float16 norm_dtype must NOT match (nn.norm_apply rejects float16).
+    fp16_mod = NormRopeMod(cos_dim=64, norm_dtype="float16").build()
+    assert not rule.matches(fp16_mod.node_map["y"], fp16_mod)

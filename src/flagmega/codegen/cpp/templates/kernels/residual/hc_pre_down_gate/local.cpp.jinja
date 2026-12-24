@@ -8,7 +8,9 @@
 static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
+{% if call.cpp_task_mapping is not defined %}
     if (shard_index != 0) return;
+{% endif %}
     auto *const ftt_down = {{ call.down | cppexpr }};
     auto *const ftt_result = {{ call.result | cppexpr }};
 {% if call.inject is defined and call.inject %}

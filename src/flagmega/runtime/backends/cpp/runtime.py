@@ -89,7 +89,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
                 library = CppProgramLibrary(resolve_artifact_path(Path(self.artifact), name), programs,
                     library_sha256=library_sha256,
                     source_path=source_path,
-                    source_sha256=self.codegen['source_sha256'], profile=self.codegen.get('program_profile'),
+                    source_sha256=self.codegen.get('source_sha256'), profile=self.codegen.get('program_profile'),
                     counter_epoch_plan=self.codegen.get('cpp_counter_epoch_plan'))
                 self._library_handle = library
                 return library
@@ -122,8 +122,9 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             if contract is not None and getattr(self, "_cpp_scratch", None) is None:
                 if (not isinstance(contract, Mapping) or contract.get("kind") != "grid-barrier-counters/v1"
                         or contract.get("dtype") != "int32" or contract.get("reset") != "per-launch-stream"
-                        or not isinstance(contract.get("count"), int) or contract["count"] <= 0
-                        or not isinstance(contract.get("nbytes"), int) or contract["nbytes"] < 4 * contract["count"]
+                        or type(contract.get("count")) is not int or contract["count"] <= 0
+                        or type(contract.get("nbytes")) is not int or contract["nbytes"] % 4 != 0
+                        or contract["nbytes"] < 4 * contract["count"]
                         or contract["count"] != self.codegen.get("grid_barrier_counter_slots")):
                     raise ArtifactError("C++ launch scratch does not match its barrier counter contract.")
                 self._cpp_scratch = torch.empty((contract["nbytes"] // 4,), dtype=torch.int32, device=self._device)
@@ -274,7 +275,7 @@ class CppCallGraphRuntime(BaseCallGraphRuntime):
             if frame.library.counter_epoch_plan is not None:
                 frame.submit(roots, selected, capturing=capturing)
             else:
-                if capturing:
+                if capturing and getattr(self, "_capturing_managed_step_graph", False):
                     frame = type(frame)(frame.library, roots, device=frame.device,
                         scratch=frame.scratch, scratch_bytes=frame.scratch_bytes)
                     self._cpp_captured_frame = frame

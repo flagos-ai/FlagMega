@@ -112,12 +112,14 @@ def _gdn_convolution_call(raw) -> dict[str, object]:
     tiles = {}
     if raw["variant"] == "prefill_tiles":
         shape, warps = _static_shape(result_abi, "logical_shape"), int(raw["parameters"]["warps_per_cta"])
-        if local_shape != shape or _token_state_pointers(raw, 0) or shape[0] < kernel:
+        tile_stride = int(raw["parameters"]["tile_channels"]) * warps
+        if local_shape != shape or _token_state_pointers(raw, 0) or shape[0] < kernel or shape[1] % tile_stride != 0:
             raise CodegenError(
-                "Prefill GDN convolution tiles need whole [tokens, channels] values and no token states."
+                "Prefill GDN convolution tiles need whole [tokens, channels] values with channels divisible by "
+                f"{tile_stride}, tokens >= {kernel}, and no token states."
             )
         tiles = {"cpp_task_mapping": "independent-cta", "tile_tokens": int(raw["parameters"]["tile_tokens"]),
-                 "channel_blocks": shape[1] // (int(raw["parameters"]["tile_channels"]) * warps)}
+                 "channel_blocks": shape[1] // tile_stride, "total_channels": shape[1]}
     return {
         **tiles,
         "qkv": _pointer(qkv),

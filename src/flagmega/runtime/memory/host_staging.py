@@ -426,6 +426,9 @@ class ArtifactHostLookupTable:
         if self._fp8 is not None:
             self._fp8 = None
             self._fp8_owner.release()
+        self._device_table = None
+        if "_index_buffers" in self.__dict__:
+            self._index_buffers.clear()
         self._cache.clear()
         self._cached_row.cache_clear()
         self._host_bytes.release()
@@ -678,13 +681,16 @@ class HostStagedDecodeEntry:
         self._capacity = min(self._paged_config.max_sequence_length, self._index_config.max_sequence_length)
         return self
 
-    def create_state(self):
+    def create_state(self, *, shared_state=None):
         self._require_loaded()
         torch = _torch()
-        gdn = GatedDeltaNetState(**{
-            name: _allocate_tensor(torch, value, self._device, zero=True)
-            for name, value in self._parameter_types[1].fields
-        })
+        if shared_state is not None:
+            gdn = shared_state.gdn
+        else:
+            gdn = GatedDeltaNetState(**{
+                name: _allocate_tensor(torch, value, self._device, zero=True)
+                for name, value in self._parameter_types[1].fields
+            })
         histories = tuple(logical_type(value) for value in self._parameter_types[5:4 + 2 * len(self._tables):2])
         if self._staging_cuda:
             row_specs = []
@@ -720,49 +726,60 @@ class HostStagedDecodeEntry:
             alternate_staging = alternate_rows, writable_bytes(alternate_rows), make_event(torch, self._device)
         vmm_paged = vmm_index = None
         vmm_initial_bytes = (0, 0)
-        if self._staging_cuda:
-            from flagmega.runtime.memory.cuda_vmm import VmmBuffer, vmm_supported
+        if shared_state is not None:
+            paged_state = shared_state.paged
+            index_state = shared_state.index
+            vmm_paged = shared_state.vmm_paged
+            vmm_index = shared_state.vmm_index
+            vmm_initial_bytes = shared_state.vmm_initial_bytes
+            history_tensors = shared_state.history
+            next_history_tensors = shared_state.next_history
+        else:
+            if self._staging_cuda:
+                from flagmega.runtime.memory.cuda_vmm import VmmBuffer, vmm_supported
 
-            dev_obj = torch.device(self._device)
-            dev_index = 0 if dev_obj.index is None else int(dev_obj.index)
-            if vmm_supported(dev_index):
-                paged_dtype = getattr(torch, self._paged_config.cache_dtype.value)
-                index_dtype = getattr(torch, self._index_config.cache_dtype.value)
-                paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * paged_dtype.itemsize
-                index_block_bytes = prod(self._index_config.storage_shape[1:]) * index_dtype.itemsize
-                paged_max_bytes = self._paged_config.num_blocks * paged_block_bytes
-                index_max_bytes = self._index_config.num_blocks * index_block_bytes
-                initial_paged_bytes = min(24, self._paged_config.num_blocks) * paged_block_bytes
-                initial_index_bytes = min(24, self._index_config.num_blocks) * index_block_bytes
-                vmm_paged = VmmBuffer(dev_index, paged_max_bytes)
-                try:
-                    vmm_index = VmmBuffer(dev_index, index_max_bytes)
-                    vmm_paged.grow_to(initial_paged_bytes)
-                    vmm_index.grow_to(initial_index_bytes)
-                except BaseException:
-                    vmm_paged.close()
-                    if vmm_index is not None:
-                        vmm_index.close()
-                    raise
-                vmm_initial_bytes = (initial_paged_bytes, initial_index_bytes)
-                paged_state = create_paged_attention_state(
-                    self._paged_config, device=self._device,
-                    pool=vmm_paged.tensor.view(paged_dtype).view(self._paged_config.storage_shape),
-                )
-                index_state = create_paged_attention_state(
-                    self._index_config, device=self._device,
-                    pool=vmm_index.tensor.view(index_dtype).view(self._index_config.storage_shape),
-                )
+                dev_obj = torch.device(self._device)
+                dev_index = 0 if dev_obj.index is None else int(dev_obj.index)
+                if vmm_supported(dev_index):
+                    paged_dtype = getattr(torch, self._paged_config.cache_dtype.value)
+                    index_dtype = getattr(torch, self._index_config.cache_dtype.value)
+                    paged_block_bytes = prod(self._paged_config.storage_shape[1:]) * paged_dtype.itemsize
+                    index_block_bytes = prod(self._index_config.storage_shape[1:]) * index_dtype.itemsize
+                    paged_max_bytes = self._paged_config.num_blocks * paged_block_bytes
+                    index_max_bytes = self._index_config.num_blocks * index_block_bytes
+                    initial_paged_bytes = min(24, self._paged_config.num_blocks) * paged_block_bytes
+                    initial_index_bytes = min(24, self._index_config.num_blocks) * index_block_bytes
+                    vmm_paged = VmmBuffer(dev_index, paged_max_bytes)
+                    try:
+                        vmm_index = VmmBuffer(dev_index, index_max_bytes)
+                        vmm_paged.grow_to(initial_paged_bytes)
+                        vmm_index.grow_to(initial_index_bytes)
+                    except BaseException:
+                        vmm_paged.close()
+                        if vmm_index is not None:
+                            vmm_index.close()
+                        raise
+                    vmm_initial_bytes = (initial_paged_bytes, initial_index_bytes)
+                    paged_state = create_paged_attention_state(
+                        self._paged_config, device=self._device,
+                        pool=vmm_paged.tensor.view(paged_dtype).view(self._paged_config.storage_shape),
+                    )
+                    index_state = create_paged_attention_state(
+                        self._index_config, device=self._device,
+                        pool=vmm_index.tensor.view(index_dtype).view(self._index_config.storage_shape),
+                    )
+                else:
+                    paged_state = create_paged_attention_state(self._paged_config, device=self._device)
+                    index_state = create_paged_attention_state(self._index_config, device=self._device)
             else:
                 paged_state = create_paged_attention_state(self._paged_config, device=self._device)
                 index_state = create_paged_attention_state(self._index_config, device=self._device)
-        else:
-            paged_state = create_paged_attention_state(self._paged_config, device=self._device)
-            index_state = create_paged_attention_state(self._index_config, device=self._device)
+            history_tensors = tuple(_allocate_tensor(torch, value, self._device, zero=True) for value in histories)
+            next_history_tensors = tuple(_allocate_tensor(torch, value, self._device) for value in histories)
         state = HostStagedDecodeState(
             gdn, paged_state, index_state,
-            tuple(_allocate_tensor(torch, value, self._device, zero=True) for value in histories),
-            tuple(_allocate_tensor(torch, value, self._device) for value in histories),
+            history_tensors,
+            next_history_tensors,
             [self._config["eos_token_id"]] * (self._config["ngram_size"] - 1),
             rows=rows, pinned_rows=pinned_rows,
             pinned_bytes=writable_bytes(pinned_rows),
@@ -804,7 +821,8 @@ class HostStagedDecodeEntry:
             state.hidden_streams = _allocate_tensor(torch, logical_type(self._output_types[last - 1]), self._device)
             if taps:
                 state.dflash_taps = _allocate_tensor(torch, logical_type(self._output_types[-1]), self._device)
-        self._states[id(state)] = state
+        if shared_state is None:
+            self._states[id(state)] = state
         return state
 
     def _compute_kv_mapped_tokens(self, state) -> int:
@@ -1116,8 +1134,15 @@ class HostStagedDecodeEntry:
 
     def _auto_device_ngram_table(self) -> bool:
         """Auto-enable GPU-resident FP8 n-gram tables on large-memory HIP devices (e.g. 64+ GiB APUs)."""
+        cached = getattr(self, "_auto_device_ngram_decision", None)
+        if cached is not None:
+            return cached
         torch = _torch()
         if not getattr(torch.version, "hip", None) or torch.device(self._device).type != "cuda":
+            self._auto_device_ngram_decision = False
+            return False
+        if any(not hasattr(table, "device_table") for table, _ in self._staged_rows):
+            self._auto_device_ngram_decision = False
             return False
         table_bytes = sum(
             int(table._fp8[0].nbytes)
@@ -1125,19 +1150,25 @@ class HostStagedDecodeEntry:
             if getattr(table, "_fp8", None) is not None
         )
         if table_bytes <= 0:
+            self._auto_device_ngram_decision = False
             return False
         try:
             props = torch.cuda.get_device_properties(self._device)
             total_bytes = int(getattr(props, "total_memory", 0) or 0)
             free_bytes, _ = torch.cuda.mem_get_info(self._device)
         except RuntimeError:
+            self._auto_device_ngram_decision = False
             return False
-        return total_bytes >= (64 << 30) and int(free_bytes) >= table_bytes + (8 << 30)
+        decision = total_bytes >= (64 << 30) and int(free_bytes) >= table_bytes + (8 << 30)
+        self._auto_device_ngram_decision = decision
+        return decision
 
     def _device_tables(self):
         """FP8 n-gram tables held on device (explicit FLAGMEGA_DEVICE_NGRAM_TABLE=1, or auto on 64+ GiB HIP)."""
         flag = os.environ.get("FLAGMEGA_DEVICE_NGRAM_TABLE")
         if flag == "0" or not self._staging_cuda or not self._staged_rows:
+            return None
+        if any(not hasattr(table, "device_table") for table, _ in self._staged_rows):
             return None
         if flag != "1" and not self._auto_device_ngram_table():
             return None
@@ -1153,12 +1184,29 @@ class HostStagedDecodeEntry:
                 indices.extend(table.device_rows(value, context))
                 context = [*context[1:], value]
             buffers = table.__dict__.setdefault("_index_buffers", {})
-            if len(indices) not in buffers:
-                buffers[len(indices)] = (torch.empty(len(indices), dtype=torch.int64, pin_memory=True),
-                                         torch.empty(len(indices), dtype=torch.int64, device=self._device))
-            pinned, index = buffers[len(indices)]
+            count = len(indices)
+            if count not in buffers:
+                slots = [
+                    (
+                        torch.empty(count, dtype=torch.int64, pin_memory=True),
+                        make_event(torch, self._device),
+                    )
+                    for _ in range(2)
+                ]
+                buffers[count] = [
+                    slots,
+                    torch.empty(count, dtype=torch.int64, device=self._device),
+                    0,
+                ]
+            entry = buffers[count]
+            slot_idx = entry[2]
+            entry[2] = (slot_idx + 1) % len(entry[0])
+            pinned, ready = entry[0][slot_idx]
+            index = entry[1]
+            ready.synchronize()
             pinned.numpy()[:] = indices
             index.copy_(pinned, non_blocking=True)
+            ready.record()
             codes = rows_u8.index_select(0, index)
             row.view(-1).copy_(values.index_select(0, codes.view(-1).to(torch.int32)))
         return ("device", None)
@@ -1609,8 +1657,12 @@ class HostStagedDecodeEntry:
                 # during entry or cleanup.
                 with namespace.stream(stream):
                     graph = graph_type()
-                    with capture(graph, stream=stream):
-                        self._launch_bound_eager(values, stream=stream_handle(stream))
+                    self._capturing_managed_step_graph = True
+                    try:
+                        with capture(graph, stream=stream):
+                            self._launch_bound_eager(values, stream=stream_handle(stream))
+                    finally:
+                        self._capturing_managed_step_graph = False
             except RuntimeError as error:
                 if str(self._device).partition(":")[0] != "npu" or "capture" not in str(error).lower():
                     raise

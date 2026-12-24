@@ -15,7 +15,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
     auto *const ftt_source = {{ call.value | cppexpr }};
     auto *const ftt_weight = reinterpret_cast<const unsigned char *>({{ call.weight | cppexpr }});
     auto *const ftt_result = {{ gate.result | cppexpr }};
-    auto *const ftt_inject = {{ gate.inject | cppexpr }}; 
+    auto *const ftt_inject = {{ gate.inject | cppexpr }};
 // ftt-shared-body
 {{ entry.mesh_coordinates() }}
 {{ entry.thread_identity() }}
@@ -280,7 +280,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ row_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL)
+            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL && ({{ call.n_mask | cppexpr }}))
                 ftt_rows[ftt_b] = ftt::q4_0x8::load_payload(row_address({{ n_offsets }}), ftt_pair);
         }
         float ftt_values[{{ row_batch }}][{{ warp_tokens }}];
@@ -345,7 +345,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
         FTT_UNROLL
         for (int ftt_b = 0; ftt_b < {{ small_batch }}; ++ftt_b) {
             const ftt::dim_t {{ n_offsets }} = ftt_start + ftt_b * {{ group_slots }};
-            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL)
+            if ({{ n_offsets }} < {{ call.local_n_capacity }}LL && ({{ call.n_mask | cppexpr }}))
                 ftt_rows[ftt_b] = ftt::q4_0x8::load_payload(row_address({{ n_offsets }}), ftt_pair);
         }
         FTT_UNROLL

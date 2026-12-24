@@ -36,7 +36,7 @@ def _layer_arguments(text: str) -> tuple[str, tuple[int, ...]]:
     # Split the rendered call into its shape and its integer literals.
     arguments, depth, start = [], 0, 0
     for position, character in enumerate(text):
-        depth += character in "(" 
+        depth += character in "("
         depth -= character in ")"
         if character == "," and depth == 0:
             arguments.append(text[start:position].strip())
@@ -73,9 +73,9 @@ def fold_layer_calls(body: str) -> str:
         "\n".join(line for line in lines[left + 1:right] if line.strip() and not line.lstrip().startswith("//"))
         for left, right in zip(calls, calls[1:], strict=False)
     ]
-    # One barrier between layers, possibly after its code prefetch.
+    # One barrier between layers, possibly after its code prefetch; reject unbalanced braces.
     statements = between[0].count(";") - between[0].count("ftt::arch::prefetch_code(")
-    if len(set(between)) != 1 or statements != 1:
+    if len(set(between)) != 1 or statements != 1 or "{" in between[0] or "}" in between[0]:
         return body
     shapes: dict[tuple[str, str], int] = {}
     rows = []
@@ -132,8 +132,10 @@ def fold_layer_calls(body: str) -> str:
 
 def amd_compute_capability(architecture: str) -> list[int]:
     """(major, minor) as the HIP device properties report them: gfx1151 is 11.5."""
+    if not architecture.startswith("gfx"):
+        raise CodegenError(f"Unsupported AMD architecture {architecture!r}.")
     digits = architecture.removeprefix("gfx")
-    if not digits[:-1].isdigit() or len(digits) < 3:
+    if len(digits) < 3 or not digits[:-1].isdigit() or digits[-1] not in "0123456789abcdefABCDEF":
         raise CodegenError(f"Unsupported AMD architecture {architecture!r}.")
     return [int(digits[:-2]), int(digits[-2])]
 
@@ -146,7 +148,7 @@ def _arena_bytes(call: Mapping[str, object], descriptor: Mapping[str, object]) -
             gate = call["cpp_gate"]
             blocks = int(descriptor["grid_total_blocks"])
             return 4 * tokens * (int(gate["up_rank"]) // blocks + 1) * (int(call["k"]) // 2048)
-        if "cpp_collapse" in call and tokens > 1:
+        if "cpp_collapse" in call:
             collapse = call["cpp_collapse"]
             columns = int(collapse["width"]) // int(descriptor["grid_total_blocks"])
             return tokens * (int(call["k"]) * 5 // 4 + 4 * int(collapse["hc_count"]) * columns)
@@ -517,6 +519,7 @@ def _overlap_multi_token_shared_expert(descriptor, region) -> None:
                 and tail[2].get("variant") == "sigmoid" and tail[5].get("variant") == "mul"
                 and tail[5].get("lhs") == projection[0]["result"]
                 and tail[5].get("lhs_offset") == "local_offsets" and tail[5].get("result_offset") == "local_offsets"
+                and int(projection[0]["k"]) < 2048
                 and int(tail[5]["local_capacity"]) % int(tail[0]["rows"]) == 0
                 and 2 * int(tail[0]["rows"]) <= int(descriptor["grid_total_blocks"])
                 and set(_names(tail[5]["result"])) <= set(_names(projection[0]["signature"]))
@@ -557,7 +560,11 @@ def _prefetch_weights(descriptor) -> None:
                 or call["family"] != "block_fp8"
             ):
                 continue
-            row_bytes = int(call["k"]) // 256 * 144
+            encoding = call.get("weight_encoding")
+            if encoding not in (None, "Q4_0X8", "IQ4_XS"):
+                continue
+            block_bytes = 136 if encoding == "IQ4_XS" else 144
+            row_bytes = int(call["k"]) // 256 * block_bytes
             segments, stride = 1, 0
             if "cpp_gate" in call:
                 rows = int(call["cpp_gate"]["up_rank"]) // blocks
@@ -623,6 +630,7 @@ def _fuse_hyper_connections(descriptor, region) -> None:
                     or gate["result"] not in up["value"] or norm["result"] not in down["value"]
                     or up_rank % blocks or not 0 < rank - up_rank <= blocks or columns != 32 or width % blocks
                     or int(down["k"]) // 2048 not in {2, 4} or int(up["k"]) not in {256, 512}
+                    or down.get("activation_quantization") != "ggml_q8_1"
                     or up_rank // blocks % (warps // (int(down["k"]) // 2048))
                     or int(collapse["hc_count"]) * columns % (warps * (2048 // int(up["k"])))
                     or not set(_names(gate["inject"])) <= set(_names(down["signature"]))
@@ -684,6 +692,7 @@ def _share_quantized(descriptor, region) -> None:
             width = None if "cpp_collapse" in call else _q8_operand(call)
             producer = live.get(width)
             row = _published_row(_extent(_storage(call, writes=False)[0]), width, _q8_rows(call), producer)
+            q8_consumed_owner = None
             if producer and producer[2] < epoch and row is not None:
                 owner = producer[1]
                 if "cpp_q8_target" not in owner:
@@ -692,12 +701,15 @@ def _share_quantized(descriptor, region) -> None:
                 call["cpp_q8_source"] = owner["cpp_q8_target"] + row * (width + width // 4)
                 call["cpp_q8_owner"] = owner["call"]
                 last_read[width] = epoch
-            elif producer is not None:
-                # Mark producer as having a non-Q8 reader if any operand overlaps its workspace output.
-                for buf in _storage(call, writes=False):
-                    ext = _extent(buf)
-                    if ext[0] == producer[0][0] and ext[1] < producer[0][2] and producer[0][1] < ext[2]:
-                        producer[1]["cpp_q8_has_float_reader"] = True
+                q8_consumed_owner = owner
+            # Mark any live producer whose workspace output is read as float (non-Q8 consumer).
+            for buf in _storage(call, writes=False):
+                ext = _extent(buf)
+                for entry in live.values():
+                    if entry is None or entry[1] is q8_consumed_owner:
+                        continue
+                    if ext[0] == entry[0][0] and ext[1] < entry[0][2] and entry[0][1] < ext[2]:
+                        entry[1]["cpp_q8_has_float_reader"] = True
             call = call.get("cpp_collapse", call)
             written = [_extent(buffer) for buffer in _storage(call, writes=True) if buffer["storage"] == "workspace"]
             for key, entry in list(live.items()):
@@ -711,6 +723,10 @@ def _share_quantized(descriptor, region) -> None:
             )
             # One region per width: an unfinished reader keeps the next producer private.
             live[width] = (result, call, epoch) if result and last_read.get(width, -1) < epoch else None
+        # Any producer still live at function exit may be read outside this device function.
+        for entry in live.values():
+            if entry is not None:
+                entry[1]["cpp_q8_has_float_reader"] = True
         # Any routed_bank_gate_up that published Q8 and had no float reader can skip its dead workspace float write.
         for call in calls.values():
             if (
@@ -719,6 +735,24 @@ def _share_quantized(descriptor, region) -> None:
                 and not call.get("cpp_q8_has_float_reader")
             ):
                 call["cpp_q8_only"] = True
+
+
+def _validate_amd_dense_or_routing(call: dict[str, object], descriptor: dict[str, object], warps: int) -> bool:
+    family = call.get("family")
+    if family == "dense_matmul" and call.get("variant") == "gemv":
+        rows = int(call["local_n_capacity"])
+        row_warps = max(1, warps // rows)
+        if int(call["local_k_capacity"]) % (128 * row_warps) != 0:
+            raise CodegenError(
+                f"AMD dense GEMV requires K divisible by {128 * row_warps}, got {call['local_k_capacity']}."
+            )
+        return True
+    if family == "staged_routing" and call.get("variant") == "local":
+        block_threads = int(descriptor["block_threads"])
+        if int(call["capacity"]) != block_threads or int(call.get("k", 0)) > 32:
+            raise CodegenError("AMD staged_routing/local requires capacity == block_threads and k <= 32.")
+        return True
+    return False
 
 
 def _validate_amd_call(call: dict[str, object], descriptor: dict[str, object], warps: int, blocks: int, region) -> None:
@@ -730,6 +764,10 @@ def _validate_amd_call(call: dict[str, object], descriptor: dict[str, object], w
         if (int(call["k"]) % 256 or pairs & (pairs - 1) or pairs // 32 > warps
                 or call.get("activation_quantization") not in {"ggml_q8_1", "none"}):
             raise CodegenError(f"AMD INT4 projection does not support K={call['k']}.")
+        if "cpp_gate" in call and "cpp_q8_source" not in call:
+            raise CodegenError("AMD fused HC gate projection requires a shared Q8 activation source.")
+    elif _validate_amd_dense_or_routing(call, descriptor, warps):
+        pass
     elif family in {"routed_bank_gate_up", "routed_bank_down"}:
         if int(call["expert_rows"]) * int(call["routes"]) % blocks or int(call["expert_rows"]) % blocks:
             raise CodegenError("AMD routed banks need a grid that divides the expert rows.")
@@ -753,9 +791,10 @@ def _validate_amd_call(call: dict[str, object], descriptor: dict[str, object], w
         _configure_qsa_indexer_call(call, blocks, region)
     elif family == "dsa_paged_attention":
         _validate_attention(call, descriptor)
-        call["cpp_scratch_offset"] = region(
-            "attention_partials",
-            4 * int(call.get("tokens", 1)) * blocks * int(call["num_query_heads"]) * (int(call["head_dim"]) + 2))
+        if call.get("variant") != "prefill_rows":
+            call["cpp_scratch_offset"] = region(
+                "attention_partials",
+                4 * int(call.get("tokens", 1)) * blocks * int(call["num_query_heads"]) * (int(call["head_dim"]) + 2))
     if _arena_bytes(call, descriptor) > LDS_ARENA_BYTES:
         raise CodegenError(f"{call.get('call')} exceeds the shared LDS arena.")
 
@@ -827,7 +866,12 @@ def configure_amd_entry(descriptor: dict[str, object]) -> None:
         "q8_shared_consumers": sum(1 for c in render_calls if "cpp_q8_source" in c),
         "q8_only_producers": sum(1 for c in render_calls if c.get("cpp_q8_only")),
         "q8_private_calls": sum(1 for c in render_calls if "cpp_q8_private" in c),
-        "weight_prefetch_sites": sum(1 for c in render_calls if "cpp_prefetch_weight" in c),
+        "weight_prefetch_sites": sum(
+            1
+            for fn in descriptor.get("device_functions", ())
+            for event in fn["schedule"]["consumer_events"]
+            if "cpp_prefetch" in event
+        ),
         "scratch_regions": sorted(regions.keys()),
     }
 
@@ -905,7 +949,12 @@ def _collect_prefill_fp16_pairs(
                         ceid = seq[cpos]
                         dcall = _single_call(contexts, ceid, "routed_bank_down", "q4_wmma")
                         creads, _ = rw_cache[ceid]
-                        if dcall is not None and creads and creads[0] == writes[0]:
+                        if (
+                            dcall is not None
+                            and dcall.get("activation_quantization") == "fp16_operands"
+                            and creads
+                            and creads[0] == writes[0]
+                        ):
                             gate_down_pairs.append((eid, ceid))
                         else:
                             bad_eids.update((eid, ceid))
@@ -931,7 +980,10 @@ def configure_amd_package(package: dict[str, object]) -> dict[str, object]:
     exec_info = manifest.get("program_execution") or {}
     sym_to_eid = {str(c["symbol"]): int(c["entry_id"]) for c in contexts}
     func_seqs: list[list[int]] = []
-    if exec_info.get("functions"):
+    if exec_info.get("functions") and all(
+        all(s.get("kind") == "program" for s in fn_item.get("steps", ()))
+        for fn_item in exec_info["functions"]
+    ):
         for fn_item in exec_info["functions"]:
             steps = [sym_to_eid[s["symbol"]] for s in fn_item.get("steps", ())
                      if s.get("kind") == "program" and s.get("symbol") in sym_to_eid]

@@ -60,6 +60,7 @@ class GroupRoutes(OpDefinition):
         ids = tensor_of(inputs[0].type)
         experts, rows = int(attrs["experts"]), int(attrs["rows"])
         if (not all(dim.is_fixed for dim in ids.shape) or ids.shape[0].fixed_value != 1
+                or ids.shape[1].fixed_value <= 0
                 or ids.dtype not in (DType.INT32, DType.INT64) or not 0 < experts <= 256 or rows not in (64, 128)
                 or ids.shape[1].fixed_value % rows):
             raise IRSchemaError("Grouped routes need one row of whole tiles of route IDs and at most 256 experts.")

@@ -17,6 +17,7 @@ static FTT_DEVICE void {{ call.symbol }}({{ entry.device_signature(call) }}) {
 // ftt-shared-body
     __shared__ float ftt_partial[8];
     const long long ftt_row = (long long)ftt::arch::block_id(), ftt_at = ftt_row * {{ call.width }};
+    if (ftt_row >= {{ 4 * call.tokens }}LL) return;
     ftt::hc_rows::inject_norm<{{ call.width }}>(
 {% if call.updated is defined %}
         ftt_streams + ftt_at, ftt_delta + ftt_row / 4 * {{ call.width }}, ftt_gate[ftt_row], ftt_updated + ftt_at,
