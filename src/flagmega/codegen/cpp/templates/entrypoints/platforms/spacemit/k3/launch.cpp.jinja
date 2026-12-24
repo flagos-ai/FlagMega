@@ -5,15 +5,17 @@
 #include <ftt/arch/spacemit/attention.h>
 #include <ftt/runtime.h>
 #include <array>
+#include <deque>
 #include <unordered_map>
 
 using namespace ftt::k3;
 
 namespace {
 struct BoundSlot {
-    Byte *data;
-    const Byte *panel;
-    Type type;
+    Byte *data = nullptr;
+    const Byte *panel = nullptr;
+    Type type = Type::u8;
+    dense::BF16Ime2Panel ime2_desc{};
 
     Tensor tensor(std::initializer_list<Index> shape, std::initializer_list<Index> stride) const {
         return Tensor(data, type, shape, stride, panel);
@@ -31,33 +33,21 @@ class BindingCache {
     int tokens_ = 0;
     bool ready_ = false;
     std::vector<std::uint64_t> arguments_;
-    // Plain readonly, compact flags, and panels have separate sentinels,
-    // as do compact and panel queries made using a bound pointer.
-    std::array<Sample, 5> samples_{};
+    Sample sample_{};
     std::unordered_map<std::uint64_t, Byte *> pending_;
-
-    static std::size_t sample_index(std::uint64_t key) {
-        if (key & pointer_readonly_tag) return key & compact_readonly_tag ? 3 : 4;
-        if (key & compact_readonly_tag) return 1;
-        if (key & panel_readonly_tag) return 2;
-        return 0;
-    }
+    std::deque<Q8CompactTailRegistration> q8_tails_;
 
     Byte *resolve(std::uint64_t key) {
         if (auto it = pending_.find(key); it != pending_.end()) return it->second;
         auto *value = source_.readonly_at(key);
         pending_.emplace(key, value);
-        auto &sample = samples_[sample_index(key)];
-        if (sample.key == shared_pool_request) sample = {key, value};
+        if (sample_.key == shared_pool_request) sample_ = {key, value};
         return value;
     }
 
-    BoundSlot tensor(Byte *data, std::uint64_t key, Type type) {
-        if (!source_.resolve) return {data, nullptr, type};
-        if (type == Type::f32 && resolve(key | compact_readonly_tag)) type = Type::bf16;
-        const auto *panel = (type == Type::u8 || type == Type::bf16 || type == Type::f32)
-            ? resolve(key | panel_readonly_tag) : nullptr;
-        return {data, panel, type};
+    void register_q8_tail(const void *ptr, int rows, int blocks) {
+        const auto tail = q8_hc_down_tail_bytes(rows, blocks);
+        if (tail) q8_tails_.emplace_back().attach(ptr, q8_hc_down_panel_bytes + tail, rows, blocks);
     }
 
 public:
@@ -68,20 +58,15 @@ public:
             && first_arg == first_arg_ && tokens == tokens_
             && std::ranges::equal(arguments, arguments_);
         if (same_source) {
-            auto refreshed = samples_;
-            for (auto &sample : refreshed)
-                if (sample.key != shared_pool_request) sample.value = source.readonly_at(sample.key);
-            bool valid = true;
-            for (std::size_t i = 0; i < samples_.size(); ++i)
-                if (samples_[i].value != refreshed[i].value) valid = false;
-            if (valid) return true;
-            samples_ = refreshed;
-            for (const auto &sample : samples_)
-                if (sample.key != shared_pool_request) pending_.emplace(sample.key, sample.value);
+            if (sample_.key == shared_pool_request || source.readonly_at(sample_.key) == sample_.value)
+                return true;
+            sample_.value = source.readonly_at(sample_.key);
+            pending_.emplace(sample_.key, sample_.value);
         } else {
             pending_.clear();
-            samples_ = {};
+            sample_ = {};
         }
+        q8_tails_.clear();
         ready_ = false;
         source_ = {source.user, source.resolve, nullptr};
         first_arg_ = first_arg;
@@ -95,11 +80,61 @@ public:
         ready_ = true;
     }
 
-    BoundSlot readonly(std::uint64_t offset) { return {resolve(offset), nullptr, Type::u8}; }
-    BoundSlot readonly(std::uint64_t offset, Type type) { return tensor(resolve(offset), offset, type); }
-    BoundSlot bound(Byte *data, Type type) {
-        const auto key = std::uint64_t(reinterpret_cast<std::uintptr_t>(data)) | pointer_readonly_tag;
-        return tensor(data, key, type);
+    void bind_readonly(BoundSlot &slot, std::uint64_t offset, Type type = Type::u8) {
+        slot.data = resolve(offset);
+        slot.panel = nullptr;
+        slot.type = type;
+    }
+
+    void bind_packed(BoundSlot &slot, Byte *ptr, Type type, PackedPanelKind kind, int rows, int cols) {
+        slot.type = type;
+        switch (kind) {
+        case PackedPanelKind::Direct:
+            slot.data = ptr;
+            slot.panel = ptr;
+            return;
+        case PackedPanelKind::Q8Tail:
+            register_q8_tail(ptr, rows, cols / q8_block_bytes);
+            slot.data = ptr;
+            slot.panel = ptr;
+            return;
+        case PackedPanelKind::Bf16Outer:
+            slot.data = ptr;
+            slot.panel = reinterpret_cast<const Byte *>(
+                dense::tag_bf16_outer(reinterpret_cast<const std::uint16_t *>(ptr)));
+            return;
+        case PackedPanelKind::Bf16Ime2: {
+            const auto *hdr = reinterpret_cast<const BF16Ime2BundleHeader *>(ptr);
+            if (hdr->magic != k3_bf16_ime2_bundle_magic)
+                throw std::runtime_error("corrupt BF16Ime2BundleHeader in rdata.bin");
+            auto *canonical = ptr + hdr->canonical_off;
+            const auto *ime2 = reinterpret_cast<const _Float16 *>(ptr + hdr->ime2_off);
+            const auto *q8 = (hdr->flags & 1u) && hdr->q8_off
+                ? reinterpret_cast<const Q8PanelV2 *>(ptr + hdr->q8_off) : nullptr;
+            if (q8 && (hdr->flags & 2u)) register_q8_tail(q8, hdr->n, hdr->k / 32);
+            slot.ime2_desc = {ime2, reinterpret_cast<const std::uint16_t *>(canonical), hdr->output_scale, q8};
+            slot.data = canonical;
+            slot.panel = reinterpret_cast<const Byte *>(dense::tag_bf16_ime2(&slot.ime2_desc));
+            slot.type = Type::bf16;
+            return;
+        }
+        case PackedPanelKind::DenseQ8:
+            slot.data = ptr;
+            slot.panel = reinterpret_cast<const Byte *>(
+                tag_dense_q8_panel(reinterpret_cast<const Q8PanelV2 *>(ptr)));
+            return;
+        case PackedPanelKind::DenseQ8Tail:
+            register_q8_tail(ptr, rows, cols / 32);
+            slot.data = ptr;
+            slot.panel = reinterpret_cast<const Byte *>(
+                tag_dense_q8_panel(reinterpret_cast<const Q8PanelV2 *>(ptr)));
+            return;
+        }
+    }
+
+    void bind_packed_readonly(BoundSlot &slot, std::uint64_t offset, Type type,
+                              PackedPanelKind kind, int rows, int cols) {
+        bind_packed(slot, resolve(offset), type, kind, rows, cols);
     }
 };
 
@@ -138,8 +173,8 @@ bool records_operators() {
 static void bind_{{ function.name }}([[maybe_unused]] LaunchContext &context,
                                      [[maybe_unused]] BindingCache &cache, [[maybe_unused]] BoundSlot *slots{{ formals(function) }}) {
 {{ aliases(function) }}
-{% for expression in function.binding_slots | default([]) %}
-    slots[{{ loop.index0 }}] = {{ expression }};
+{% for statement in function.binding_slots | default([]) %}
+    {{ statement | replace("SLOT_REF", "slots[" ~ loop.index0 ~ "]") }};
 {% endfor %}
 {% set frame = namespace(offset=local_count | string) %}
 {% for child in children %}
@@ -224,19 +259,3 @@ extern "C" int flagmega_k3_launch(void **arguments, LaunchContext *context, int 
 }
 extern "C" int flagmega_argument_count() { return {{ native_runner.arguments | length }}; }
 extern "C" int flagmega_abi_version() { return 1; }
-
-extern "C" int flagmega_k3_materialize(const char *key, Byte *output, std::uint64_t count,
-                                       Byte *const *inputs) {
-{% for recipe in constant_recipes %}
-    if (std::string_view(key) == {{ recipe.key | tojson }}) {
-        if (count != {{ recipe.count }}) return 1;
-        const Tensor out(output, Type::{{ recipe.dtype }}, {static_cast<Index>(count)}, {1});
-{% for input in recipe.inputs %}
-        const Tensor input_{{ loop.index0 }}(inputs[{{ loop.index0 }}], Type::{{ input }}, {}, {});
-{% endfor %}
-        for (std::uint64_t i = 0; i < count; ++i) out.set_at(i, {{ recipe.expression }});
-        return 0;
-    }
-{% endfor %}
-    return 1;
-}

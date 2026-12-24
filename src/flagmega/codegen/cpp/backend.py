@@ -10,7 +10,6 @@ from flagmega.codegen.cpp.platforms.espressif.esp32p4.package import RUNNER_NAME
 from flagmega.codegen.cpp.platforms.spacemit.k3.build import is_riscv_elf
 from flagmega.codegen.cpp.platforms.spacemit.k3.package import LIBRARY_NAME, RUNNER_SCHEMA, RUNNER_SCHEMA_V1
 from flagmega.codegen.cpp.platforms.spacemit.k3.package import TARGET as K3_TARGET
-from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata, verify_k3_rdata
 from flagmega.codegen.package_diagnostics import dump_schedules
 from flagmega.contracts.codegen import ArtifactSectionSpec, CodegenRenderRequest
 from flagmega.errors import ArtifactError, CodegenError
@@ -30,16 +29,6 @@ class CppCodegenBackend:
 
     def supports_source_layout(self, target):
         return target != TARGET
-
-    def pack_readonly(self, module, checkpoint, output_dir, *, target, bucket_descriptors=(), cache_dir=None):
-        if target != K3_TARGET:
-            return None
-        return pack_k3_rdata(module, checkpoint, output_dir, bucket_descriptors=bucket_descriptors, cache_dir=cache_dir)
-
-    def verify_readonly(self, output_dir, index, module, *, target, verify_payload=True):
-        if target != K3_TARGET:
-            return None
-        return verify_k3_rdata(output_dir, index, module, verify_payload=verify_payload)
 
     def supports_expert_bank(self, target):
         return False

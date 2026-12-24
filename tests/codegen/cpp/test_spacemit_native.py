@@ -46,12 +46,11 @@ def test_k3_verifier_rejects_non_object_runner_layout(tmp_path, monkeypatch):
 def test_k3_readonly_recipe_liveness(tmp_path, use_scale):
     from flagmega import ir
     from flagmega.cli import main
-    from flagmega.codegen.cpp.renderer import describe_cpp_package
     from flagmega.ir.ops.core import construction_scope
 
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     activation = builder.var("activation", ir.tensor_type("float32", (1, 32)))
-    weight = builder.var("weight", ir.tensor_type("uint8", (1, 34)))
+    weight = builder.weight("weight", ir.tensor_type("uint8", (1, 34)), key="weight", source="memory")
     with construction_scope(builder):
         scale = ir.F.builtin.splat_const(ir.tensor_type("float32", (1, 1)), 2.0, name="projection_scale")
         output = ir.F.math.block_scaled_matmul(
@@ -60,15 +59,16 @@ def test_k3_readonly_recipe_liveness(tmp_path, use_scale):
         )
         if use_scale:
             output = ir.F.math.add(output, scale)
-    builder.function("main", (activation, weight), (output,))
+    builder.function("main", (activation,), (output,))
     path = ir.emit_module(builder.build(entry="main"), tmp_path / "input.py")
     stage_dir = tmp_path / "compiled"
     assert main(["compile", "--input", str(path), "--target", "spacemit-k3", "--codegen-backend", "cpp",
                  "--output", str(stage_dir), "--json"]) == 0
-    package = describe_cpp_package(ir.load_module(stage_dir / "ir" / "final.py"))
-    recipe, = package["constant_recipes"]
-    assert recipe["key"].startswith(scale.id)
-    assert package["native_runner"]["unused_readonly"] == ([] if use_scale else [recipe["key"]])
+    compiled = ir.load_module(stage_dir / "ir" / "final.py")
+    recipe_outputs = {out for recipe in compiled.constant_recipes for out in recipe.outputs}
+    has_scale = any(out.startswith(scale.id) for out in recipe_outputs)
+    assert has_scale is use_scale
+    assert any(node.op == "spacemit_k3.pack_panel" for recipe in compiled.constant_recipes for node in recipe.nodes)
 
 
 def test_k3_native_quantized_blocks_match_reference(tmp_path):
@@ -516,7 +516,7 @@ def test_k3_python_panel_packers_match_cpp_bit_exact(tmp_path):
     import numpy as np
 
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import (
+    from flagmega.dialects.hardware.spacemit.k3.ops.pack_panel import (
         pack_bf16_ime2,
         pack_bf16_panel_v2,
         pack_f32_panel,
@@ -663,16 +663,16 @@ int main(int argc, char **argv) {{
     subprocess.run([str(binary), str(tmp_path)], check=True, timeout=30)
 
 
-def test_k3_packed_rdata_mmap_readonly_and_unused_offsets(tmp_path):
-    """Compile-time packed assets/rdata.bin loads directly via ftt::k3::Readonly mmap."""
+def test_k3_standard_rdata_v4_mmap_and_bf16_bundle(tmp_path):
+    """Standard flagmega.rdata-index/v4 assets/rdata.bin maps directly via ftt::k3::Readonly mmap."""
     import shutil
     import subprocess
 
     import numpy as np
 
     from flagmega import ir
+    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata
     from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 
     compiler = shutil.which("clang++") or shutil.which("c++")
@@ -683,68 +683,78 @@ def test_k3_packed_rdata_mmap_readonly_and_unused_offsets(tmp_path):
     x = builder.var("x", ir.tensor_type("float32", (1, 2048)))
     w_bf16 = builder.weight("w_bf16", ir.tensor_type("bfloat16", (128, 2048)), key="w_bf16", source="memory")
     w_f32 = builder.call("tensors.cast", (w_bf16,), ir.tensor_type("float32", (128, 2048)), attrs={"dtype": "float32"})
-    w_unused = builder.weight("w_unused", ir.tensor_type("float32", (1, 4)), key="w_unused", source="memory")
     y = builder.call("math.matmul", (x, w_f32), ir.tensor_type("float32", (1, 128)),
                      attrs={"transpose_a": False, "transpose_b": True})
-    builder.function("main", (x,), (y, w_unused))
+    builder.function("main", (x,), (y,))
     mod = builder.build(entry="main")
     from flagmega.compiler import Compiler
+    from flagmega.codegen.cpp.renderer import CPP_RENDERER_VERSION, describe_cpp_package, render_cpp_package
     from flagmega.options import CompileOptions
-    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
-        mod, stop_after="bufferize",
-    ).module
+    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(mod).module
 
     rng = np.random.default_rng(7)
     raw_u16 = (rng.uniform(-1.0, 1.0, size=(128, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
     import torch
     ckpt = DictStorage(
         {},
-        {
-            "w_bf16": RawTensorMeta(key="w_bf16", dtype_name="bfloat16", shape=(128, 2048), source="memory"),
-            "w_unused": RawTensorMeta(key="w_unused", dtype_name="float32", shape=(1, 4), source="memory"),
-        },
-        {
-            "w_bf16": torch.from_numpy(raw_u16.view(np.int16)).view(torch.bfloat16),
-            "w_unused": torch.tensor([[1.0, 2.0, 3.0, 4.0]], dtype=torch.float32),
-        },
+        {"w_bf16": RawTensorMeta(key="w_bf16", dtype_name="bfloat16", shape=(128, 2048), source="memory")},
+        {"w_bf16": torch.from_numpy(raw_u16.view(np.int16)).view(torch.bfloat16)},
     )
     plan = ir.verify_buffer_plan(compiled)
-    bf16_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (128, 2048))
-    unused_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (1, 4))
+    panel_buf = next(b for b in plan.buffers if b.storage == "rdata")
     assets = tmp_path / "assets"
-    index = pack_k3_rdata(
-        compiled, ckpt, assets,
-        bucket_descriptors=({"codegen": {"native_runner": {
-            "compact_readonly": [bf16_buf.weight_key],
-            "unused_readonly": [unused_buf.weight_key],
-        }}},),
-    )
+    index = pack_rdata(compiled, ckpt, assets, source_layout=False)
+    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
     assert index["image"] == "rdata.bin"
+    verify_rdata(assets, module=compiled)
+
+    pkg = describe_cpp_package(compiled)
+    generated_cpp = render_cpp_package(pkg, CPP_RENDERER_VERSION)
+    arg_roles = [arg["role"] for arg in pkg["native_runner"]["arguments"]]
+    x_vec = rng.uniform(-1.0, 1.0, size=(2048,)).astype(np.float32)
+    w_f32_ref = (raw_u16.astype(np.uint32) << np.uint32(16)).view(np.float32)
+    y_ref = x_vec @ w_f32_ref.T
+    (tmp_path / "x.bin").write_bytes(x_vec.tobytes())
+    (tmp_path / "y_ref.bin").write_bytes(y_ref.astype(np.float32).tobytes())
 
     source = tmp_path / "readonly_test.cc"
     binary = tmp_path / "readonly_test"
-    source.write_text(_JSON_C_TEST_SHIM + f"""
-#include <ftt/arch/spacemit/runtime.h>
-using namespace ftt::k3;
-
+    source.write_text(_JSON_C_TEST_SHIM + "\n#include <ftt/arch/spacemit/runtime.h>\n" + generated_cpp + f"""
 int main() {{
     Document doc({json.dumps(str(assets / "rdata.index.json"))});
     Readonly ro({json.dumps(str(assets))}, doc.root());
-    const std::uint64_t bf16_off = {int(bf16_buf.offset)};
-    const std::uint64_t unused_off = {int(unused_buf.offset)};
-    assert(ro.at(unused_off) == nullptr);
+    const std::uint64_t off = {int(panel_buf.offset)};
+    auto *ptr = ro.at(off);
+    assert(ptr != nullptr);
+    const auto *hdr = reinterpret_cast<const BF16Ime2BundleHeader *>(ptr);
+    assert(hdr->magic == k3_bf16_ime2_bundle_magic);
+    assert(hdr->k == 2048 && hdr->n == 128);
+    assert(hdr->flags == 0 && hdr->q8_off == 0 && hdr->output_scale > 0.f);
+    assert(hdr->canonical_off == 64);
+    assert(hdr->ime2_off >= hdr->canonical_off + 128 * 2048 * 2);
     bool threw = false;
-    try {{ (void)ro.at(unused_off + 4); }} catch (const std::runtime_error &) {{ threw = true; }}
+    try {{ (void)ro.at(ro.nbytes()); }} catch (const std::runtime_error &) {{ threw = true; }}
     assert(threw);
-    auto *compact_ptr = ro.at(bf16_off | compact_readonly_tag);
-    assert(compact_ptr != nullptr && compact_ptr == ro.at(bf16_off));
-    auto *panel_ptr = ro.at(bf16_off | panel_readonly_tag);
-    assert(panel_ptr != nullptr);
-    assert((reinterpret_cast<std::uintptr_t>(panel_ptr) & 3) == 3);
-    const dense::BF16PanelV2 packed(reinterpret_cast<const std::uint16_t *>(panel_ptr), 2048, 128);
-    assert(packed.ime2 != nullptr);
-    assert(packed.ime2->canonical == reinterpret_cast<const std::uint16_t *>(compact_ptr));
-    assert(packed.ime2->q8_decode == nullptr);
+
+    // Execute generated flagmega_k3_launch end-to-end against standard rdata.bin mmap.
+    std::vector<float> x(2048), y(128, 0.f), y_ref(128);
+    std::vector<Byte> ws(4096, 0);
+    std::ifstream({json.dumps(str(tmp_path / "x.bin"))}, std::ios::binary).read(
+        reinterpret_cast<char *>(x.data()), 2048 * sizeof(float));
+    std::ifstream({json.dumps(str(tmp_path / "y_ref.bin"))}, std::ios::binary).read(
+        reinterpret_cast<char *>(y_ref.data()), 128 * sizeof(float));
+    std::vector<void *> args;
+    for (const char *role : {{{", ".join(json.dumps(r) for r in arg_roles)}}}) {{
+        if (std::string_view(role) == "parameter") args.push_back(x.data());
+        else if (std::string_view(role) == "result") args.push_back(y.data());
+        else args.push_back(ws.data());
+    }}
+    LaunchContext ctx{{&ro, [](void *u, std::uint64_t o) -> Byte * {{
+        return static_cast<Readonly *>(u)->at(o);
+    }}, nullptr}};
+    assert(flagmega_k3_launch(args.data(), &ctx, 1) == 0);
+    for (int i = 0; i < 128; ++i)
+        assert(std::isfinite(y[i]) && std::abs(y[i] - y_ref[i]) < 1e-4f);
     return 0;
 }}
 """)
@@ -1412,7 +1422,7 @@ def k3_native_flags(request):
 
 
 def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
-    """Compile-time opt-in BF16+Q8 dual panel in rdata.bin dispatches Q8 on decode and BF16 on prefill."""
+    """Compile-time opt-in BF16+Q8 dual panel in standard rdata-index/v4 dispatches Q8 on decode and BF16 on prefill."""
     import shutil
     import subprocess
 
@@ -1420,8 +1430,8 @@ def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
     import torch
 
     from flagmega import ir
+    from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
     from flagmega.codegen.cpp.build import FTT_INCLUDE_DIR
-    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata
     from flagmega.compiler import Compiler
     from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
     from flagmega.options import CompileOptions
@@ -1437,6 +1447,7 @@ def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
     vals = (((cols * 11 + js * 7) % 53 - 26).astype(np.float32) / 128.0)
     raw[:] = (vals.view(np.uint32) >> 16).astype(np.uint16)
 
+    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
     x = builder.var("x", ir.tensor_type("float32", (1, k)))
     w = builder.weight("w", ir.tensor_type("bfloat16", (n, k)), key="w", source="memory")
@@ -1448,21 +1459,17 @@ def test_k3_dual_bf16_panel_dispatch(tmp_path, monkeypatch, k3_native_flags):
         builder.build(entry="main"), stop_after="bufferize",
     ).module
     plan = ir.verify_buffer_plan(compiled)
-    w_buf = next(b for b in plan.buffers if b.storage == "rdata" and b.shape == (n, k))
+    w_buf = next(b for b in plan.buffers if b.storage == "rdata")
     ckpt = DictStorage(
         {},
         {"w": RawTensorMeta(key="w", dtype_name="bfloat16", shape=(n, k), source="memory")},
         {"w": torch.from_numpy(raw.view(np.int16)).view(torch.bfloat16)},
     )
 
-    monkeypatch.setenv("FLAGMEGA_K3_Q8_BF16_PANELS", "1")
     assets = tmp_path / "assets"
-    index = pack_k3_rdata(
-        compiled, ckpt, assets,
-        bucket_descriptors=({"codegen": {"native_runner": {"compact_readonly": [w_buf.weight_key]}}},),
-    )
-    assert index["entries"][0]["panel_kind"] == "bf16_ime2_dual_q8"
-    assert index["entries"][0]["q8_compact_tail"] is True
+    index = pack_rdata(compiled, ckpt, assets, source_layout=False)
+    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
+    verify_rdata(assets, module=compiled)
 
     source, binary = tmp_path / "dual.cc", tmp_path / "dual"
     source.write_text(_JSON_C_TEST_SHIM + f"""
@@ -1474,11 +1481,19 @@ int main() {{
     Readonly ro({json.dumps(str(assets))}, doc.root());
     constexpr int k = 8192, n = 260, blocks = k / 32;
     const std::uint64_t off = {int(w_buf.offset)};
-    auto *weights = ro.at(off);
-    auto *tagged = ro.at(off | panel_readonly_tag);
+    auto *ptr = ro.at(off);
+    const auto *hdr = reinterpret_cast<const BF16Ime2BundleHeader *>(ptr);
+    assert(hdr->magic == k3_bf16_ime2_bundle_magic);
+    assert((hdr->flags & 3u) == 3u && hdr->q8_off != 0);
+    auto *weights = ptr + hdr->canonical_off;
+    const auto *ime2 = reinterpret_cast<const _Float16 *>(ptr + hdr->ime2_off);
+    const auto *q8 = reinterpret_cast<const Q8PanelV2 *>(ptr + hdr->q8_off);
+    Q8CompactTailRegistration tail_reg;
+    tail_reg.attach(q8, q8_hc_down_panel_bytes + q8_hc_down_tail_bytes(n, blocks), n, blocks);
+    dense::BF16Ime2Panel desc{{ime2, reinterpret_cast<const std::uint16_t *>(weights), hdr->output_scale, q8}};
+    const auto *tagged = reinterpret_cast<const Byte *>(dense::tag_bf16_ime2(&desc));
     assert((reinterpret_cast<std::uintptr_t>(tagged) & 3) == 3);
-    const auto *q8 = unwrap_dense_q8_panel(tagged);
-    assert(q8 != nullptr);
+    assert(unwrap_dense_q8_panel(tagged) == q8);
     assert(q8_hc_down_compact_tail_ptr(q8, n, blocks) ==
            reinterpret_cast<const std::uint8_t *>(q8) + q8_hc_down_panel_bytes);
 

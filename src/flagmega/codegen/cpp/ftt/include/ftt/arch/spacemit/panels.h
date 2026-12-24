@@ -446,4 +446,30 @@ inline const Q8PanelV2 *unwrap_dense_q8_panel(const void *panel) {
     return nullptr;
 }
 
+inline constexpr std::uint32_t k3_bf16_ime2_bundle_magic = 0x4B334932u;
+
+// Self-contained compile-time BF16 IME2 bundle stored directly inside standard
+// rdata.bin (flagmega.rdata-index/v4). Zero heap pointers or JSON sidecars.
+struct alignas(64) BF16Ime2BundleHeader {
+    std::uint32_t magic;
+    std::uint32_t flags;          // bit 0: has_q8_decode, bit 1: q8_compact_tail
+    std::uint64_t canonical_off;
+    std::uint64_t ime2_off;
+    std::uint64_t q8_off;
+    float output_scale;
+    std::int32_t k;
+    std::int32_t n;
+    std::uint32_t reserved[5];
+};
+static_assert(sizeof(BF16Ime2BundleHeader) == 64);
+
+enum class PackedPanelKind {
+    Direct,
+    Q8Tail,
+    Bf16Outer,
+    Bf16Ime2,
+    DenseQ8,
+    DenseQ8Tail,
+};
+
 }

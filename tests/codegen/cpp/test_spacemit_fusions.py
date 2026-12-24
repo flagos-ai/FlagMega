@@ -1125,65 +1125,55 @@ def test_k3_launch_resolves_bindings_once_and_refreshes_reused_addresses(tmp_pat
 #include <cassert>
 int main() {
     struct Data {
-        float weights[2]{1.f, 2.f}, bound[2]{3.f, 4.f}, output[2]{};
-        bool compact = false;
+        float first[2]{1.f, 2.f}, second[2]{5.f, 6.f}, bound[2]{3.f, 4.f}, output[2]{};
+        float *current = first;
         int calls = 0;
     } data;
     void *arguments[] = {data.output, data.bound};
     LaunchContext context{&data, [](void *user, std::uint64_t offset) -> Byte * {
         auto &state = *static_cast<Data *>(user);
         ++state.calls;
-        if (offset == shared_pool_request || (offset & panel_readonly_tag)) return nullptr;
-        if (offset & compact_readonly_tag)
-            return state.compact ? reinterpret_cast<Byte *>(state.bound) : nullptr;
+        if (offset == shared_pool_request) return nullptr;
         assert(offset == 0);
-        return reinterpret_cast<Byte *>(state.weights);
+        return reinterpret_cast<Byte *>(state.current);
     }, nullptr};
     assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
-    assert(data.output[0] == 4.f && data.output[1] == 6.f && data.calls == 6);
-    const std::uint16_t values[] = {0x40a0, 0x40c0};  // BF16 5 and 6.
-    std::memcpy(data.weights, values, sizeof(values));
-    std::memcpy(data.bound, values, sizeof(values));
-    data.compact = true;
+    assert(data.output[0] == 4.f && data.output[1] == 6.f && data.calls == 2);
     data.calls = 0;
     assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
-    assert(data.output[0] == 10.f && data.output[1] == 12.f && data.calls == 6);
+    assert(data.output[0] == 4.f && data.output[1] == 6.f && data.calls == 2);
+    data.current = data.second;
+    data.calls = 0;
+    assert(flagmega_k3_launch(arguments, &context, 1) == 0 && context.ordinal == 2);
+    assert(data.output[0] == 8.f && data.output[1] == 10.f && data.calls == 3);
 
-    // Additional keys of the same kind stay cached on a steady launch.
+    // Additional keys stay cached on a steady launch and rebind when base shifts.
     BindingCache cache;
     struct Rebinding {
         Byte first[16]{}, second[16]{}, bound[2]{};
         int calls = 0;
-        bool readonly_changed = false, bound_changed = false;
+        bool readonly_changed = false;
     } state;
     const LaunchContext source{&state, [](void *user, std::uint64_t key) -> Byte * {
         auto &state = *static_cast<Rebinding *>(user);
         ++state.calls;
-        if (key & pointer_readonly_tag) return state.bound_changed ? state.bound : nullptr;
         return (state.readonly_changed ? state.second : state.first) + key;
     }, nullptr};
-    std::array<BoundSlot, 17> slots;
+    std::array<BoundSlot, 16> slots;
     const auto resolve = [&] {
         if (!cache.validate_or_reset(source, state.bound, 1)) {
-            for (std::uint64_t key = 0; key < 16; ++key) slots[key] = cache.readonly(key);
-            slots[16] = cache.bound(state.bound, Type::f32);
+            for (std::uint64_t key = 0; key < 16; ++key) cache.bind_readonly(slots[key], key);
             cache.finish();
         }
         for (std::uint64_t key = 0; key < 16; ++key)
             assert(slots[key].data == (state.readonly_changed ? state.second : state.first) + key);
-        assert(slots[16].data == state.bound);
-        assert(slots[16].type == (state.bound_changed ? Type::bf16 : Type::f32));
-        assert(slots[16].panel == (state.bound_changed ? state.bound : nullptr));
         return std::exchange(state.calls, 0);
     };
-    assert(resolve() == 18);
-    assert(resolve() == 3);
-    state.bound_changed = true;
-    assert(resolve() == 18);
-    assert(resolve() == 3);
+    assert(resolve() == 16);
+    assert(resolve() == 1);
     state.readonly_changed = true;
-    assert(resolve() == 18);
-    assert(resolve() == 3);
+    assert(resolve() == 17);
+    assert(resolve() == 1);
 }
 """)
 
@@ -1645,7 +1635,7 @@ int main() {
 
 
 def test_flat_slots_distinguish_repeated_nested_frames(tmp_path):
-    from flagmega.codegen.cpp.platforms.spacemit.k3.package import _compact_formals, _function
+    from flagmega.codegen.cpp.platforms.spacemit.k3.package import _function
     from flagmega.codegen.cpp.renderer import CPP_RENDERER_VERSION, render_cpp_package
 
     graph = _Graph()
@@ -1675,8 +1665,6 @@ def test_flat_slots_distinguish_repeated_nested_frames(tmp_path):
     parent["call_abi"]["events"] = [event(0), event(1)]
     bindings = {"child": child, "main": parent}
     names = ("child", "main")
-    assert _compact_formals(names, bindings, {"rdata_0", "rdata_1"}) == {"child": {"data"}}
-    assert _compact_formals(names, bindings, {"rdata_0"}) == {"child": set()}
     source = render_cpp_package({
         "platform": "spacemit", "entry_template": "entrypoints/platforms/spacemit/k3/launch.cpp.jinja",
         "device_functions": [_function(name, bindings, {}) for name in names], "entry_function": "main",
@@ -1695,7 +1683,7 @@ int main() {
     LaunchContext context{&data, [](void *user, std::uint64_t key) -> Byte * {
         auto &state = *static_cast<Data *>(user);
         ++state.calls;
-        if (key == shared_pool_request || key & (compact_readonly_tag | panel_readonly_tag)) return nullptr;
+        if (key == shared_pool_request) return nullptr;
         return reinterpret_cast<Byte *>(state.current) + key;
     }, nullptr};
     const auto launch = [&] {
@@ -1703,11 +1691,11 @@ int main() {
         for (int i = 0; i < 4; ++i) assert(output[i] == 2.f * data.current[i]);
         return std::exchange(data.calls, 0);
     };
-    assert(launch() == 11);
-    assert(launch() == 4);
+    assert(launch() == 3);
+    assert(launch() == 2);
     data.current = data.second;
-    assert(launch() == 13);
     assert(launch() == 4);
+    assert(launch() == 2);
 }
 """)
 
@@ -1742,7 +1730,7 @@ int main() {
     std::int64_t offset = 0;
     void *arguments[] = {out, &offset};
     LaunchContext context{weights, [](void *user, std::uint64_t key) -> Byte * {
-        if (key == shared_pool_request || key & (compact_readonly_tag | panel_readonly_tag)) return nullptr;
+        if (key == shared_pool_request) return nullptr;
         return static_cast<Byte *>(user) + key;
     }, nullptr};
     for (std::int64_t next : {0, 8, 8, 0}) {
@@ -2332,7 +2320,7 @@ def test_dense_q8_packed_rdata_and_prefill(tmp_path, monkeypatch):
     """Compile-time opt-in dense Q8 packing matches Q8_0 on decode and BF16 on prefill."""
     import numpy as np
 
-    from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import (
+    from flagmega.dialects.hardware.spacemit.k3.ops.pack_panel import (
         dense_q8_panel_enabled,
         pack_dense_q8,
         pack_q8_v2,

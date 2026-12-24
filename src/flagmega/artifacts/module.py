@@ -173,38 +173,20 @@ def write_artifact(
     # both producers together rather than putting serialization on the weight
     # materialization critical path. Publish the manifest only after both join.
     source_layout = getattr(backend, "supports_source_layout", lambda target: True)(target)
-    pack_custom = getattr(backend, "pack_readonly", None) if emit_executable else None
-    final_ir = emit_module(module, ir_dir / "final.py")
-    if pack_custom is not None:
-        rendered, extra_sections = backend.render_artifact(CodegenRenderRequest(
-            module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
-        ))
-        rdata = None
-        if checkpoint is not None:
-            rdata = pack_custom(
-                module, checkpoint, destination / "assets", target=target,
-                bucket_descriptors=({"codegen": rendered},), cache_dir=rdata_cache_dir,
-            )
-            if rdata is None:
-                rdata = pack_rdata(
-                    module, checkpoint, destination / "assets",
-                    cache_dir=rdata_cache_dir, readonly_source=readonly_source,
-                    require_reflink=require_reflink, source_layout=source_layout,
-                )
-    else:
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flagmega-assets") as worker:
-            rdata_future = (
-                worker.submit(pack_rdata, module, checkpoint, destination / "assets",
-                              cache_dir=rdata_cache_dir, readonly_source=readonly_source,
-                              require_reflink=require_reflink, source_layout=source_layout)
-                if checkpoint is not None else None
-            )
-            rendered, extra_sections = (
-                backend.render_artifact(CodegenRenderRequest(
-                    module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
-                )) if emit_executable or emit_source else (None, ())
-            )
-            rdata = rdata_future.result() if rdata_future is not None else None
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="flagmega-assets") as worker:
+        rdata_future = (
+            worker.submit(pack_rdata, module, checkpoint, destination / "assets",
+                          cache_dir=rdata_cache_dir, readonly_source=readonly_source,
+                          require_reflink=require_reflink, source_layout=source_layout)
+            if checkpoint is not None else None
+        )
+        final_ir = emit_module(module, ir_dir / "final.py")
+        rendered, extra_sections = (
+            backend.render_artifact(CodegenRenderRequest(
+                module, destination, target, module.metadata.get("target_capability", {}), options, dumper,
+            )) if emit_executable or emit_source else (None, ())
+        )
+        rdata = rdata_future.result() if rdata_future is not None else None
     if plan is not None and not emit_executable:
         backend.dump_schedules(module, dumper)
     sections = [
@@ -334,14 +316,7 @@ def write_multi_bucket_artifact(
     shared = {"segment_nbytes": pinned.segment_nbytes}
     sections = []
     if checkpoint is not None:
-        pack_custom = getattr(backend, "pack_readonly", None)
-        index = (
-            pack_custom(anchor.module, checkpoint, destination / "assets", target=target,
-                        bucket_descriptors=descriptors, cache_dir=rdata_cache_dir)
-            if pack_custom is not None else None
-        )
-        if index is None:
-            index = pack_rdata(anchor.module, checkpoint, destination / "assets", cache_dir=rdata_cache_dir)
+        index = pack_rdata(anchor.module, checkpoint, destination / "assets", cache_dir=rdata_cache_dir)
         sections.extend(_readonly_sections(destination, index))
         shared.update({
             "index": "assets/rdata.index.json", "image": None if index["image"] is None else "assets/rdata.bin",

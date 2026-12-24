@@ -28,7 +28,6 @@ from flagmega.artifacts.source_verification import (
     remember_snapshot_digest,
     verified_source_digest,
 )
-from flagmega.contracts.codegen import RDATA_PACKED_INDEX_SCHEMA
 from flagmega.errors import ArtifactError
 from flagmega.io.checkpoint_storage import (
     CheckpointStorage,
@@ -73,7 +72,7 @@ RDATA_INDEX_SCHEMA_V2 = "flagmega.rdata-index/v2"
 # v1 lacks ``segment_sha256``.  Such an image can only be verified whole.
 RDATA_INDEX_SCHEMA_V1 = "flagmega.rdata-index/v1"
 _SUPPORTED_RDATA_INDEX_SCHEMAS = frozenset(
-    {RDATA_PACKED_INDEX_SCHEMA, SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3,
+    {SOURCE_LAYOUT_SCHEMA, RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3,
      RDATA_INDEX_SCHEMA_V2, RDATA_INDEX_SCHEMA_V1}
 )
 RDATA_SEGMENT_DIGEST_KIND = "sha256-segments/v1"
@@ -1333,8 +1332,6 @@ def verify_rdata(
         )
     root = Path(path)
     index = read_rdata_index(root)
-    if index["schema"] == RDATA_PACKED_INDEX_SCHEMA:
-        raise ArtifactError("Target-packed rdata index must be verified through its codegen backend.")
     image_name = str(index.get("image", ""))
     if not image_name or Path(image_name).is_absolute() or ".." in Path(image_name).parts:
         raise ArtifactError(f"Rdata image must be a safe relative path, got {image_name!r}.")

@@ -8,9 +8,8 @@ import pytest
 
 from flagmega import ir
 from flagmega.artifacts.host_staging import pack_host_staging, verify_host_staging
-from flagmega.artifacts.rdata import RDATA_PACKED_INDEX_SCHEMA
+from flagmega.artifacts.rdata import RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3, pack_rdata, verify_rdata
 from flagmega.cli import main
-from flagmega.codegen.cpp.platforms.spacemit.k3.rdata import pack_k3_rdata, verify_k3_rdata
 from flagmega.errors import ArtifactError, CodegenError
 from flagmega.io.checkpoint_storage import DictStorage, RawTensorMeta
 from flagmega.optimize import jobs, profile, task
@@ -54,42 +53,105 @@ def test_spacemit_k3_target():
         SpacemitK3Target(codegen_backend="triton")
 
 
-def test_k3_packed_rdata_and_tamper_rejection(tmp_path):
+def test_k3_standard_rdata_v4_packing_and_tamper_rejection(tmp_path):
+    import torch
+
     builder = ir.IRBuilder(dialect="high_level", stage="imported")
-    tensor = ir.tensor_type("float32", (1, 4))
-    value = builder.var("x", tensor, id="x")
-    bias = builder.weight("bias", tensor, id="bias", key="bias", source="memory")
-    result = builder.call("math.add", (value, bias), tensor, id="y")
-    builder.function("main", (value,), (result,))
+    x = builder.var("x", ir.tensor_type("float32", (1, 2048)), id="x")
+    w = builder.weight("w", ir.tensor_type("bfloat16", (128, 2048)), id="w", key="w", source="memory")
+    w_f32 = builder.call("tensors.cast", (w,), ir.tensor_type("float32", (128, 2048)), attrs={"dtype": "float32"})
+    y = builder.call("math.matmul", (x, w_f32), ir.tensor_type("float32", (1, 128)),
+                     attrs={"transpose_a": False, "transpose_b": True}, id="y")
+    builder.function("main", (x,), (y,))
     imported = ir.emit_module(builder.build(entry="main"), tmp_path / "imported.py")
     staged = tmp_path / "staged"
     assert main(["compile", "--input", str(imported), "--target", "spacemit-k3", "--stop-after", "bufferize",
                  "--output", str(staged), "--json"]) == 0
     module = ir.load_module(staged / "ir" / "final.py")
-    checkpoint = _memory_storage({"bias": np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)}, cache_id="bias-v1")
-    assets = tmp_path / "assets"
-    index = pack_k3_rdata(module, checkpoint, assets, cache_dir=tmp_path / "cache")
-    assert index["schema"] == RDATA_PACKED_INDEX_SCHEMA
-    assert index["target"] == "spacemit-k3"
-    assert index["image"] == "rdata.bin"
-    assert index["digest_kind"] == "sha256"
-    assert (assets / "rdata.bin").is_file()
-    assert verify_k3_rdata(assets, index, module) == index
+    # K3 lowers eligible weights into IR constant_recipes via spacemit_k3.pack_panel.
+    assert any(
+        node.op == "spacemit_k3.pack_panel"
+        for recipe in module.constant_recipes
+        for node in recipe.nodes
+    )
+    assert any(
+        node.op == "tir.call" and "packed_matmul" in str(node.attrs.get("callee", ""))
+        for node in module.nodes
+    )
 
-    # Verify cache reuse returns identical index and image without re-evaluating weights.
+    rng = np.random.default_rng(11)
+    raw_u16 = (rng.uniform(-1.0, 1.0, size=(128, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    checkpoint = _memory_storage(
+        {"w": torch.from_numpy(raw_u16.view(np.int16)).view(torch.bfloat16)},
+        cache_id="k3-bf16-v1",
+    )
+    assets = tmp_path / "assets"
+    index = pack_rdata(module, checkpoint, assets, cache_dir=tmp_path / "cache", source_layout=False)
+    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
+    assert index["image"] == "rdata.bin"
+    assert (assets / "rdata.bin").is_file()
+    assert verify_rdata(assets, module=module) == index
+
+    # Verify standard .flagmega-rdata-cache reuse returns identical image bytes.
     assets2 = tmp_path / "assets2"
-    index2 = pack_k3_rdata(module, checkpoint, assets2, cache_dir=tmp_path / "cache")
+    index2 = pack_rdata(module, checkpoint, assets2, cache_dir=tmp_path / "cache", source_layout=False)
     assert index2 == index
     assert (assets2 / "rdata.bin").read_bytes() == (assets / "rdata.bin").read_bytes()
-    assert any((tmp_path / "cache" / "spacemit-k3").rglob("rdata.bin"))
 
-    # Verify tamper detection on metadata and payload.
-    tampered = {**index, "entries": [{**index["entries"][0], "data_offset": 128}]}
-    with pytest.raises(ArtifactError, match="digest mismatch"):
-        verify_k3_rdata(assets, tampered, module)
+    # Verify standard rdata-index/v4 tamper detection on payload corruption.
     (assets / "rdata.bin").write_bytes(b"\x00" * index["nbytes"])
-    with pytest.raises(ArtifactError, match="SHA-256 mismatch"):
-        verify_k3_rdata(assets, index, module, verify_payload=True)
+    with pytest.raises(ArtifactError):
+        verify_rdata(assets, module=module, verify_image_bytes=True)
+
+
+def test_k3_pack_panel_lifts_across_subfunctions_into_standard_rdata(tmp_path):
+    import torch
+
+    from flagmega.compiler import Compiler
+    from flagmega.options import CompileOptions
+
+    builder = ir.IRBuilder(dialect="high_level", stage="imported")
+    lx = builder.var("lx", ir.tensor_type("float32", (1, 2048)))
+    lw = builder.var("lw", ir.tensor_type("float32", (256, 2048)))
+    ly = builder.call("math.matmul", (lx, lw), ir.tensor_type("float32", (1, 256)),
+                      attrs={"transpose_a": False, "transpose_b": True})
+    builder.function("router_block", (lx, lw), (ly,))
+
+    x = builder.var("x", ir.tensor_type("float32", (1, 2048)))
+    w0 = builder.weight("w0", ir.tensor_type("bfloat16", (256, 2048)), key="w0", source="memory")
+    w1 = builder.weight("w1", ir.tensor_type("bfloat16", (256, 2048)), key="w1", source="memory")
+    w0_f32 = builder.call("tensors.cast", (w0,), ir.tensor_type("float32", (256, 2048)), attrs={"dtype": "float32"})
+    w1_f32 = builder.call("tensors.cast", (w1,), ir.tensor_type("float32", (256, 2048)), attrs={"dtype": "float32"})
+    y0 = builder.call("builtin.call", (x, w0_f32), ir.tensor_type("float32", (1, 256)), attrs={"callee": "router_block"})
+    y1 = builder.call("builtin.call", (x, w1_f32), ir.tensor_type("float32", (1, 256)), attrs={"callee": "router_block"})
+    out = builder.call("math.add", (y0, y1), ir.tensor_type("float32", (1, 256)))
+    builder.function("main", (x,), (out,))
+
+    compiled = Compiler(CompileOptions(target="spacemit-k3", codegen_backend="cpp")).compile(
+        builder.build(entry="main"), stop_after="bufferize",
+    ).module
+    pack_nodes = [
+        node for recipe in compiled.constant_recipes for node in recipe.nodes
+        if node.op == "spacemit_k3.pack_panel"
+    ]
+    assert len(pack_nodes) == 2
+    assert all(node.attrs["panel_kind"] == "bf16_panel_v2" for node in pack_nodes)
+    # Redundant cast(bf16 -> f32) nodes were eliminated before freezing.
+    assert not any(
+        node.op == "tensors.cast" for recipe in compiled.constant_recipes for node in recipe.nodes
+    )
+
+    rng = np.random.default_rng(13)
+    raw0 = (rng.uniform(-1.0, 1.0, size=(256, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    raw1 = (rng.uniform(-1.0, 1.0, size=(256, 2048)).astype(np.float32).view(np.uint32) >> 16).astype(np.uint16)
+    ckpt = _memory_storage({
+        "w0": torch.from_numpy(raw0.view(np.int16)).view(torch.bfloat16),
+        "w1": torch.from_numpy(raw1.view(np.int16)).view(torch.bfloat16),
+    })
+    assets = tmp_path / "assets"
+    index = pack_rdata(compiled, ckpt, assets, source_layout=False)
+    assert index["schema"] in {RDATA_INDEX_SCHEMA, RDATA_INDEX_SCHEMA_V3}
+    assert verify_rdata(assets, module=compiled) == index
 
 
 def test_k3_gguf_host_staging_packs_self_contained_tables(tmp_path):

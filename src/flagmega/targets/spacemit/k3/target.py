@@ -37,3 +37,8 @@ class SpacemitK3Target(PyFttTarget):
 
     def pre_post_ops_rules(self):
         return ()
+
+    def prepare_constant_cse(self, module):
+        from flagmega.targets.spacemit.k3.passes.pack_weights import pack_k3_weights
+
+        return pack_k3_weights(module)

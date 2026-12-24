@@ -200,148 +200,46 @@ public:
     Launch launch;
 };
 
+// Standard flagmega.rdata-index/v3|v4 readonly image mapped directly via mmap(PROT_READ).
 class Readonly {
 public:
     Readonly(const fs::path &assets_dir, Json index) {
-        require(index["schema"].text() == "flagmega.rdata-packed-index/v1",
-                "expected compile-time packed SpacemiT K3 rdata index");
-        require(index["target"].text() == "spacemit-k3", "unexpected packed rdata target");
+        const auto schema = index["schema"].text();
+        require(schema == "flagmega.rdata-index/v4" || schema == "flagmega.rdata-index/v3" ||
+                schema == "flagmega.rdata-index/v2" || schema == "flagmega.rdata-index/v1",
+                "unsupported rdata index schema: " + schema);
+        if (index.has("chip_count"))
+            require(index.integer("chip_count") == 1, "SpacemiT K3 requires single-chip rdata.bin");
         const auto image_path = assets_dir / index["image"].text();
-        const auto image_bytes = std::uint64_t(index.integer("nbytes"));
-        if (image_bytes > 0) {
+        nbytes_ = std::uint64_t(index.integer("nbytes"));
+        if (index.has("segment_nbytes"))
+            require(std::uint64_t(index.integer("segment_nbytes")) == nbytes_, "rdata segment_nbytes mismatch");
+        if (nbytes_ > 0) {
             const int fd = open(image_path.c_str(), O_RDONLY | O_CLOEXEC);
             require(fd >= 0, "cannot open rdata image: " + image_path.string());
             struct stat st{};
-            const bool ok = fstat(fd, &st) == 0 && std::uint64_t(st.st_size) == image_bytes;
+            const bool ok = fstat(fd, &st) == 0 && std::uint64_t(st.st_size) == nbytes_;
             if (!ok) {
                 close(fd);
                 throw std::runtime_error("unexpected rdata image size: " + image_path.string());
             }
-            image_ = std::make_unique<Region>(image_bytes, fd);
+            image_ = std::make_unique<Region>(nbytes_, fd);
             close(fd);
             image_->advise_huge_pages();
-        }
-        Byte *const base = image_ ? image_->data() : nullptr;
-        const auto span = std::uint64_t(index.integer("segment_nbytes"));
-        const auto entries = index["entries"];
-        for (std::size_t i = 0; i < entries.size(); ++i) {
-            const auto entry = entries[i];
-            const auto logical_offset = std::uint64_t(entry.integer("logical_offset"));
-            const auto logical_nbytes = std::uint64_t(entry.integer("logical_nbytes"));
-            require(logical_offset <= span && logical_nbytes <= span - logical_offset, "invalid readonly span");
-            if (entry.has("unused") && entry["unused"].boolean()) {
-                require(entries_.emplace(logical_offset, Entry{nullptr, 0, false, nullptr}).second,
-                        "duplicate readonly offset");
-                continue;
-            }
-            const bool compact = entry.has("compact_bf16") && entry["compact_bf16"].boolean();
-            const auto data_offset = entry.has("data_offset") ? entry.integer("data_offset") : -1;
-            const auto data_nbytes = entry.has("data_nbytes") ? std::uint64_t(entry.integer("data_nbytes")) : 0;
-            require(data_offset >= 0 && std::uint64_t(data_offset) + data_nbytes <= image_bytes,
-                    "readonly data span outside rdata.bin");
-            Byte *const data = base + data_offset;
-            Byte *panel_address = nullptr;
-            const auto panel_kind = entry["panel_kind"].text();
-            if (panel_kind != "none") {
-                const auto panel_offset = entry.integer("panel_offset");
-                const auto panel_nbytes = std::uint64_t(entry.integer("panel_nbytes"));
-                require(panel_offset >= 0 && std::uint64_t(panel_offset) + panel_nbytes <= image_bytes,
-                        "readonly panel span outside rdata.bin");
-                Byte *const panel = base + panel_offset;
-                const auto shape = entry["shape"];
-                if (panel_kind == "q8_panel_v2_tail") {
-                    const auto cols = int(shape[std::size_t{0}].integer());
-                    const auto blocks = int(shape[1].integer() / q8_block_bytes);
-                    register_q8_tail(panel, panel_nbytes, cols, blocks);
-                    panel_address = panel;
-                } else if (panel_kind == "dense_q8" || panel_kind == "dense_q8_tail") {
-                    if (panel_kind == "dense_q8_tail") {
-                        const auto cols = int(shape[std::size_t{0}].integer());
-                        const auto blocks = int(shape[1].integer() / 32);
-                        register_q8_tail(panel, panel_nbytes, cols, blocks);
-                    }
-                    panel_address = const_cast<Byte *>(static_cast<const Byte *>(
-                        tag_dense_q8_panel(reinterpret_cast<const Q8PanelV2 *>(panel))));
-                } else if (panel_kind == "bf16_outer") {
-                    panel_address = reinterpret_cast<Byte *>(const_cast<std::uint16_t *>(
-                        dense::tag_bf16_outer(reinterpret_cast<const std::uint16_t *>(panel))));
-                } else if (panel_kind == "bf16_ime2" || panel_kind == "bf16_ime2_dual_q8") {
-                    const Q8PanelV2 *q8_ptr = nullptr;
-                    if (panel_kind == "bf16_ime2_dual_q8") {
-                        const auto q8_off = entry.integer("q8_panel_offset");
-                        const auto q8_nbytes = std::uint64_t(entry.integer("q8_panel_nbytes"));
-                        require(q8_off >= 0 && std::uint64_t(q8_off) + q8_nbytes <= image_bytes,
-                                "dual Q8 panel span outside rdata.bin");
-                        Byte *const q8_bytes = base + q8_off;
-                        if (entry.has("q8_compact_tail") && entry["q8_compact_tail"].boolean()) {
-                            const auto cols = int(shape[std::size_t{0}].integer());
-                            const auto blocks = int(shape[1].integer() / 32);
-                            register_q8_tail(q8_bytes, q8_nbytes, cols, blocks);
-                        }
-                        q8_ptr = reinterpret_cast<const Q8PanelV2 *>(q8_bytes);
-                    }
-                    bf16_ime2_panels_.push_back(dense::BF16Ime2Panel{
-                        reinterpret_cast<const _Float16 *>(panel),
-                        reinterpret_cast<const std::uint16_t *>(data),
-                        static_cast<float>(entry["panel_scale"].number()),
-                        q8_ptr,
-                    });
-                    panel_address = reinterpret_cast<Byte *>(const_cast<std::uint16_t *>(
-                        dense::tag_bf16_ime2(&bf16_ime2_panels_.back())));
-                } else {
-                    panel_address = panel;
-                }
-            }
-            if (panel_address) panel_by_pointer_[data] = panel_address;
-            if (compact) compact_by_pointer_.insert(data);
-            require(entries_.emplace(logical_offset, Entry{data, logical_nbytes, compact, panel_address}).second,
-                    "duplicate readonly offset");
         }
     }
 
     Byte *at(std::uint64_t offset) const {
         if (offset == shared_pool_request) return reinterpret_cast<Byte *>(&arch::thread_pool());
-        const auto tag = offset & (compact_readonly_tag | panel_readonly_tag);
-        offset &= ~(compact_readonly_tag | panel_readonly_tag);
-        if (offset & pointer_readonly_tag) {
-            auto *data = reinterpret_cast<Byte *>(std::uintptr_t(offset & ~pointer_readonly_tag));
-            if (tag == compact_readonly_tag) return compact_by_pointer_.contains(data) ? data : nullptr;
-            const auto panel = panel_by_pointer_.find(data);
-            return panel == panel_by_pointer_.end() ? nullptr : panel->second;
-        }
-        if (tag) {
-            const auto entry = entries_.find(offset);
-            if (entry == entries_.end()) return nullptr;
-            if (tag == compact_readonly_tag) return entry->second.compact ? entry->second.data : nullptr;
-            return entry->second.panel_address;
-        }
-        auto entry = entries_.upper_bound(offset);
-        require(entry != entries_.begin(), "unmapped readonly offset");
-        --entry;
-        const auto relative = offset - entry->first;
-        if (relative == 0 && entry->second.data == nullptr) return nullptr;
-        require(relative < entry->second.size, "readonly offset lies in padding");
-        return entry->second.data + (entry->second.compact ? relative / 2 : relative);
+        require(offset < nbytes_, "readonly offset out of range: " + std::to_string(offset));
+        return image_->data() + offset;
     }
+
+    std::uint64_t nbytes() const { return nbytes_; }
 
 private:
-    void register_q8_tail(Byte *panel, std::size_t nbytes, int cols, int blocks) {
-        q8_tails_.emplace_back();
-        q8_tails_.back().attach(panel, nbytes, cols, blocks);
-    }
-
-    struct Entry {
-        Byte *data;
-        std::uint64_t size;
-        bool compact;
-        Byte *panel_address = nullptr;
-    };
     std::unique_ptr<Region> image_;
-    std::deque<dense::BF16Ime2Panel> bf16_ime2_panels_;
-    std::deque<Q8CompactTailRegistration> q8_tails_;
-    std::map<std::uint64_t, Entry> entries_;
-    std::unordered_map<Byte *, Byte *> panel_by_pointer_;
-    std::unordered_set<Byte *> compact_by_pointer_;
+    std::uint64_t nbytes_ = 0;
 };
 
 class Runtime {

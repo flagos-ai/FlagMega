@@ -11,7 +11,7 @@ from flagmega.abi.package.runtime_binding import runtime_dimension_arguments
 from flagmega.codegen.cpp.expressions import cpp_scalar_type, translate
 from flagmega.codegen.cpp.platforms.spacemit.k3.fusions import fuse_calls
 from flagmega.errors import CodegenError
-from flagmega.ir import DType, logical_type, verify_buffer_plan
+from flagmega.ir import verify_buffer_plan
 from flagmega.ir.schemas.shape_bucket import BINDING_KEY
 
 TARGET = "spacemit-k3"
@@ -54,6 +54,26 @@ _OPERATIONS = {
     "tensors.slice": ("slice", ("axes", "starts", "steps")),
     "tensors.cast": ("broadcast", ()),
 }
+_PACKED_OP_CANONICAL = {
+    "spacemit_k3.packed_matmul": ("math.matmul", (1,)),
+    "spacemit_k3.packed_block_scaled_matmul": ("math.block_scaled_matmul", (1,)),
+    "spacemit_k3.packed_routed_bank_gate_up": ("nn.routed_bank_gate_up", (2, 3)),
+    "spacemit_k3.packed_routed_bank_down": ("nn.routed_bank_down", (2,)),
+    "spacemit_k3.packed_gdn_convolution": ("nn.gdn_convolution", (2,)),
+}
+_PANEL_KIND_CPP = {
+    "q4_panel_v2": "Direct",
+    "q8_panel_v2": "Direct",
+    "q8_panel_v2_tail": "Q8Tail",
+    "bf16_ime2": "Bf16Ime2",
+    "bf16_ime2_dual_q8": "Bf16Ime2",
+    "bf16_outer": "Bf16Outer",
+    "bf16_panel_v2": "Direct",
+    "f32_panel": "Direct",
+    "dense_q8": "DenseQ8",
+    "dense_q8_tail": "DenseQ8Tail",
+    "gdn_conv": "Direct",
+}
 _DEFAULTS = {
     "activation_quantization": "", "weight_encoding": "", "weight_bias": 0.0,
     "preprojected_gates": False,
@@ -62,6 +82,48 @@ _DTYPES = {
     "float32": "f32", "bfloat16": "bf16", "float16": "f16", "int32": "i32",
     "int64": "i64", "uint8": "u8", "bool": "boolean",
 }
+
+
+def _dense_strides(shape):
+    stride = 1
+    strides = []
+    for extent in reversed(shape):
+        strides.insert(0, stride)
+        stride *= int(extent)
+    return strides
+
+
+def _normalize_packed_call(call):
+    """Map spacemit_k3.packed_* calls to their canonical op + logical weight ABI for fusion."""
+    op = call["semantic_op"]
+    mapping = _PACKED_OP_CANONICAL.get(op)
+    if mapping is None:
+        return call
+    canonical_op, weight_indices = mapping
+    attrs = dict(call["semantic_attrs"])
+    panel_kind = attrs["panel_kind"]
+    logical_shape = attrs.get("weight_shape")
+    logical_dtype = attrs.get("weight_dtype")
+    if logical_dtype is None:
+        logical_dtype = "float32" if canonical_op == "nn.gdn_convolution" else "uint8"
+    inputs = list(call["inputs"])
+    for idx in weight_indices:
+        param = dict(inputs[idx])
+        buffers = []
+        for edge in param["buffers"]:
+            abi = dict(edge["abi"], panel_kind=panel_kind)
+            if logical_shape is not None:
+                shape_ints = [int(d) for d in logical_shape]
+                abi.update(
+                    active_shape_expressions=[str(d) for d in shape_ints],
+                    scalar_storage_strides=_dense_strides(shape_ints),
+                    scalar_lane_shape=[],
+                    scalar_dtype=logical_dtype,
+                )
+            buffers.append({**edge, "abi": abi})
+        param["buffers"] = buffers
+        inputs[idx] = param
+    return {**call, "semantic_op": canonical_op, "semantic_attrs": attrs, "inputs": inputs}
 
 
 def runner_layout(module, descriptor, plan):
@@ -88,6 +150,22 @@ def runner_layout(module, descriptor, plan):
     }
 
 
+def _uniform_splats(module, plan):
+    """Map readonly physical buffer IDs whose recipe is a pure scalar splat to its float expression."""
+    recipes = {out: recipe for recipe in module.constant_recipes for out in recipe.outputs}
+    splats = {}
+    for buffer in plan.buffers:
+        if buffer.storage != "rdata" or buffer.weight_key not in recipes:
+            continue
+        recipe = recipes[buffer.weight_key]
+        node = recipe.node_map[buffer.weight_key]
+        while len(node.inputs) == 1 and node.op in {"distributed.sharded_view", "tensors.reshape", "tensors.cast"}:
+            node = recipe.node_map[node.inputs[0]]
+        if node.op == "builtin.splat_const":
+            splats[buffer.physical_id] = f"float({float(node.attrs['value'])!r})"
+    return splats
+
+
 def describe(module, abi, config):
     launch = abi.package_plan["launch"]
     if abi.cooperative_grid or tuple(launch["grid"]) != (1, 1, 1) or config.block_threads not in (None, 1):
@@ -102,20 +180,12 @@ def describe(module, abi, config):
     _operators(bindings, abi.entry, (), operators)
     plan = verify_buffer_plan(module)
     referenced_buffers = {plan.buffer_map[value["buffer"]].physical_id for value in root["values"]}
-    recipes = _constant_recipes(module, plan)
-    uniform = {recipe["key"]: recipe["expression"] for recipe in recipes if not recipe["inputs"]}
-    readonly_splats = {buffer.physical_id: uniform[buffer.weight_key] for buffer in plan.buffers
-                       if buffer.storage == "rdata" and buffer.weight_key in uniform}
+    readonly_splats = _uniform_splats(module, plan)
     names = (*abi.reachable_functions, abi.entry)
-    compact_keys = {recipe["key"] for recipe in recipes if recipe["compact_bf16"]}
-    compact_buffers = {buffer.physical_id for buffer in plan.buffers
-                       if buffer.storage == "rdata" and buffer.weight_key in compact_keys}
-    compact_formals = _compact_formals(names, bindings, compact_buffers)
     token_range = module.metadata.get(BINDING_KEY, {}).get("ranges", {}).get("tokens", (1, 1))
     functions = [
         _function(name, bindings, dimensions, referenced_buffers, readonly_splats,
-                  admits_decode=token_range[0] <= 1 <= token_range[1],
-                  compact_buffers=compact_buffers, compact_formals=compact_formals.get(name, ()))
+                  admits_decode=token_range[0] <= 1 <= token_range[1])
         for name in names
     ]
     descriptor = {
@@ -142,17 +212,7 @@ def describe(module, abi, config):
         "device_functions": functions,
         "operators": operators,
     }
-    descriptor["constant_recipes"] = recipes
     descriptor["native_runner"] = runner_layout(module, descriptor, plan)
-    descriptor["native_runner"]["compact_readonly"] = [
-        recipe["key"] for recipe in descriptor["constant_recipes"] if recipe["compact_bf16"]
-    ]
-    # Views and aliases share their allocation's physical identity, including at nonzero offsets.
-    used_readonly = {buffer.weight_key for buffer in plan.buffers
-                     if buffer.storage == "rdata" and buffer.physical_id in referenced_buffers}
-    descriptor["native_runner"]["unused_readonly"] = [
-        recipe["key"] for recipe in descriptor["constant_recipes"] if recipe["key"] not in used_readonly
-    ]
     return descriptor
 
 
@@ -165,25 +225,9 @@ def _operators(bindings, name, path, result):
             _operators(bindings, event["callee"], site, result)
         else:
             call = calls[event["call"]]
-            result.append({"call": "/".join(site), "op": call["semantic_op"], "kernel": call["implementation"]})
-
-
-def _compact_formals(names, bindings, compact_buffers):
-    """Prove that every call to a formal supplies a compact BF16 recipe."""
-    formals = {}
-    for name in reversed(names):
-        inherited = formals.get(name, ())
-        for event in bindings[name]["call_abi"]["events"]:
-            if event["kind"] != "function_call":
-                continue
-            callee = event["callee"]
-            arguments = {arg["buffer"]: arg["name"] for arg in bindings[callee]["arguments"]}
-            passed = {arguments[edge["formal"]] for edge in event["arguments"]
-                      if edge["formal"] in arguments and (
-                          edge["actual_abi"]["physical_buffer"] in compact_buffers
-                          or edge["actual_runtime_argument"] in inherited)}
-            formals.setdefault(callee, passed).intersection_update(passed)
-    return formals
+            canonical = _PACKED_OP_CANONICAL.get(call["semantic_op"])
+            op = canonical[0] if canonical is not None else call["semantic_op"]
+            result.append({"call": "/".join(site), "op": op, "kernel": call["implementation"]})
 
 
 # Decode kernels with collective dispatch and synchronized serial phases.
@@ -215,7 +259,7 @@ def _function(name, bindings, dimensions, referenced_buffers=None, readonly_spla
               admits_decode=True, compact_buffers=(), compact_formals=()):
     binding = bindings[name]
     abi = binding["call_abi"]
-    calls = {call["call"]: call for call in abi["kernel_calls"]}
+    calls = {call["call"]: _normalize_packed_call(call) for call in abi["kernel_calls"]}
     statements = []
     slots = {}
     events = abi["events"]
@@ -262,8 +306,6 @@ def _function(name, bindings, dimensions, referenced_buffers=None, readonly_spla
 
 def _readonly_splat(edge, binding, splats, expression):
     abi = edge["abi"]
-    # Input-free materialization recipes prove the value across mappings and
-    # sessions. Pointer identity alone could survive a reused mmap address.
     return "true" if (abi["storage"] == "rdata" and abi["scalar_dtype"] == "float32"
                       and splats.get(abi["physical_buffer"]) == expression
                       and any(pool["name"] == edge["runtime_argument"] and pool["storage"] == "rdata"
@@ -281,8 +323,8 @@ def _offset(abi, binding):
     return " + ".join(terms)
 
 
-def _slot(slots, expression, abi):
-    key = expression, bool(abi.get("view_byte_offset_expression"))
+def _slot(slots, statement, abi):
+    key = statement, bool(abi.get("view_byte_offset_expression"))
     return f"slots[{slots.setdefault(key, len(slots))}]"
 
 
@@ -292,7 +334,7 @@ def _address(argument, abi, binding, referenced_buffers, slots=None):
     offset = _offset(abi, binding)
     if any(pool["name"] == argument and pool["storage"] == "rdata" for pool in binding["pools"]):
         if slots is not None:
-            return _slot(slots, f"cache.readonly({offset})", abi) + ".data"
+            return _slot(slots, f"cache.bind_readonly(SLOT_REF, {offset})", abi) + ".data"
         return f"context.readonly_at({offset})"
     return f"{argument} + ({offset})" if offset != "0" else argument
 
@@ -306,7 +348,6 @@ def _nested(event, child, binding, referenced_buffers=None, slots=None):
         edge = by_formal[arg["buffer"]]
         actual = edge["actual_runtime_argument"]
         if arg.get("runtime_value_kind") != "scalar":
-            # Passing the readonly address itself requires a live allocation.
             abi = edge["actual_abi"]
             actual = _address(actual, abi, binding, referenced_buffers, slots)
             dynamic_frame |= bool(abi.get("view_byte_offset_expression"))
@@ -340,13 +381,21 @@ def _tensor(edge, binding, referenced_buffers, slots):
     address = _address(edge["runtime_argument"], abi, binding, referenced_buffers)
     dtype = _DTYPES[abi["scalar_dtype"]]
     shape = f'{{{", ".join(dims)}}}, {{{", ".join(map(str, strides))}}}'
+    panel_kind = abi.get("panel_kind")
+    if panel_kind is not None:
+        cpp_kind = _PANEL_KIND_CPP[panel_kind]
+        rows = int(dims[-2]) if len(dims) >= 2 and dims[-2].isdigit() else 0
+        cols = int(dims[-1]) if len(dims) >= 1 and dims[-1].isdigit() else 0
+        if address.startswith("context.readonly_at("):
+            offset = _offset(abi, binding)
+            stmt = (f"cache.bind_packed_readonly(SLOT_REF, {offset}, Type::{dtype}, "
+                    f"PackedPanelKind::{cpp_kind}, {rows}, {cols})")
+            return _slot(slots, stmt, abi) + f".tensor({shape})"
+        stmt = f"cache.bind_packed(SLOT_REF, {address}, Type::{dtype}, PackedPanelKind::{cpp_kind}, {rows}, {cols})"
+        return _slot(slots, stmt, abi) + f".tensor({shape})"
     if address.startswith("context.readonly_at("):
         offset = _offset(abi, binding)
-        return _slot(slots, f"cache.readonly({offset}, Type::{dtype})", abi) + f".tensor({shape})"
-    if dtype in {"f32", "bf16", "u8"} and len(dims) >= 1 and any(
-        argument["name"] == edge["runtime_argument"] for argument in binding["arguments"]
-    ):
-        return _slot(slots, f"cache.bound({address}, Type::{dtype})", abi) + f".tensor({shape})"
+        return _slot(slots, f"cache.bind_readonly(SLOT_REF, {offset}, Type::{dtype})", abi) + f".tensor({shape})"
     return f"Tensor({address}, Type::{dtype}, {shape})"
 
 
@@ -371,56 +420,3 @@ def _kernel(call):
         else:
             attributes.append(json.dumps(value))
     return {"kernel": name, "operands": (inputs, outputs), "attributes": attributes}
-
-
-def _constant_recipes(module, plan):
-    inputs = {out: recipe for recipe in module.constant_recipes for out in recipe.outputs}
-    descriptors = {}
-    for buffer in plan.buffers:
-        key = buffer.weight_key
-        if buffer.storage != "rdata" or key not in inputs or key in descriptors:
-            continue
-        recipe = inputs[key]
-        weights = {}
-        pending = [key]
-        while pending:
-            node = recipe.node_map[pending.pop()]
-            if node.op == "builtin.weight":
-                weights[node.attrs["key"]] = logical_type(node.type).dtype.value
-            pending.extend(node.inputs)
-        names = sorted(weights)
-        expression = _recipe_expression(recipe, key, names)
-        if expression is not None and isinstance(buffer.dtype, DType) and buffer.dtype.value in _DTYPES and (
-            recipe.node_map[key].op != "builtin.weight" and all(dtype in _DTYPES for dtype in weights.values())
-        ):
-            descriptors[key] = {
-                "key": key, "count": prod(buffer.shape), "dtype": _DTYPES[buffer.dtype.value],
-                "inputs": [_DTYPES[weights[name]] for name in names], "expression": expression,
-                "compact_bf16": (buffer.dtype is DType.FLOAT32 and list(weights.values()) == ["bfloat16"]
-                                 and expression == "input_0.get_at(i)"),
-            }
-    return list(descriptors.values())
-
-
-def _recipe_expression(recipe, value, inputs):
-    node = recipe.node_map[value]
-    if node.op == "builtin.weight":
-        return f"input_{inputs.index(node.attrs['key'])}.get_at(i)"
-    if node.op == "builtin.splat_const":
-        return f"float({float(node.attrs['value'])!r})"
-    arguments = [_recipe_expression(recipe, source, inputs) for source in node.inputs]
-    if None in arguments:
-        return None
-    if node.op in {"distributed.sharded_view", "tensors.reshape"}:
-        return arguments[0]
-    if node.op == "math.add":
-        return f"({arguments[0]} + {arguments[1]})"
-    if node.op == "tensors.cast":
-        dtype = logical_type(node.type).dtype
-        if dtype == DType.FLOAT32:
-            return arguments[0]
-        if dtype == DType.BFLOAT16:
-            return f"ftt::to_float(ftt::to_bfloat16({arguments[0]}))"
-        if dtype == DType.FLOAT16:
-            return f"float(static_cast<_Float16>({arguments[0]}))"
-    return None

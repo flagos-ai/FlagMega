@@ -50,13 +50,11 @@ from flagmega.artifacts.multi_bucket import (
 from flagmega.artifacts.program_sources import verify_program_source_sections
 from flagmega.artifacts.rdata import (
     RDATA_COMPOSITE_DIGEST_KINDS,
-    RDATA_PACKED_INDEX_SCHEMA,
-    read_rdata_index,
     verify_rdata,
 )
 from flagmega.artifacts.source_layout import SOURCE_LAYOUT_DIGEST, strict_json_loads, verify_expert_bank_assets
 from flagmega.artifacts.triton_source import verify_triton_source
-from flagmega.contracts.codegen import CodegenBackend, load_codegen_backend_registry
+from flagmega.contracts.codegen import CodegenBackend
 from flagmega.errors import ArtifactError, CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import IRModule, load_module, text_source, verify_buffer_plan
 from flagmega.ir.schemas.pinned_readonly import extract_pinned_readonly_plan
@@ -333,15 +331,8 @@ def _read_artifact(
     final_text = resolve_artifact_path(artifact, by_name["ir.text"].path)
     if not trust_verified and final_text.read_text(encoding="utf-8") != text_source(module):
         raise ArtifactError("FlagMega artifact compact IL/script dump is stale.")
-    active_backend = backend
-    if active_backend is None and codegen_backend is not None:
-        try:
-            active_backend = load_codegen_backend_registry().get(codegen_backend)
-        except (RuntimeError, ValueError):
-            active_backend = None
     _verify_readonly_artifact_sections(
         rdata_descriptor, by_name, artifact, module, verify_rdata_payload and not trust_verified,
-        backend=active_backend, target=str(manifest["target"]),
     )
     return manifest, module, package
 
@@ -439,15 +430,8 @@ def _verify_multi_bucket(artifact, manifest, verify_rdata_payload, backend, *, t
                                    "rdata.image": _image_kind(shared.get("digest_kind"))})
         if shared.get("index") != "assets/rdata.index.json" or shared["image"] != "assets/rdata.bin":
             raise ArtifactError("Multi-bucket artifact requires one top-level rdata index and image.")
-        active_backend = backend
-        if active_backend is None:
-            try:
-                active_backend = load_codegen_backend_registry().get(str(manifest["codegen_backend"]))
-            except (RuntimeError, ValueError):
-                active_backend = None
         index = _verify_readonly_artifact_sections(
             shared, by_name, artifact, anchor.module, verify_rdata_payload and not trust_verified,
-            backend=active_backend, target=str(manifest["target"]),
         )
         if index["image"] != "rdata.bin":
             raise ArtifactError("Shared readonly index must identify the top-level rdata image.")
@@ -586,8 +570,7 @@ def _readonly_required_sections(descriptor):
     return {"rdata.index": "rdata.index/v1", "rdata.image": _image_kind(descriptor.get("digest_kind"))}
 
 
-def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload, *,
-                                       backend=None, target=None):
+def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_rdata_payload):
     if rdata is not None:
         if not isinstance(rdata, Mapping):
             raise ArtifactError("Artifact rdata descriptor must be an object or null.")
@@ -597,21 +580,11 @@ def _verify_readonly_artifact_sections(rdata, by_name, artifact, module, verify_
             raise ArtifactError("Artifact rdata image path does not match its section.")
         # The payload digest is deferred to the component that maps the bytes, the
         # same delegation ``defer_hashes`` already applies to the image section.
-        assets_dir = resolve_artifact_path(artifact, by_name["rdata.index"].path).parent
-        raw_index = read_rdata_index(assets_dir)
-        if raw_index.get("schema") == RDATA_PACKED_INDEX_SCHEMA:
-            verify_custom = getattr(backend, "verify_readonly", None)
-            if verify_custom is None or target is None:
-                raise ArtifactError("Target-packed rdata requires a matching codegen backend verifier.")
-            index = verify_custom(assets_dir, raw_index, module, target=target, verify_payload=verify_rdata_payload)
-            if index is None:
-                raise ArtifactError(f"Codegen backend {backend.name!r} rejected packed rdata for target {target!r}.")
-        else:
-            index = verify_rdata(
-                assets_dir,
-                module=module,
-                verify_image_bytes=verify_rdata_payload,
-            )
+        index = verify_rdata(
+            resolve_artifact_path(artifact, by_name["rdata.index"].path).parent,
+            module=module,
+            verify_image_bytes=verify_rdata_payload,
+        )
         if index["sha256"] != rdata.get("sha256") or index["nbytes"] != rdata.get("nbytes"):
             raise ArtifactError("FlagMega artifact rdata summary does not match its verified index.")
         if index.get("digest_kind", "sha256") != rdata.get("digest_kind", "sha256"):
