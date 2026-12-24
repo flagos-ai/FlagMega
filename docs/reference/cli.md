@@ -253,7 +253,8 @@ or running cold JIT compilation.
 ## artifact export-serve
 
 ```sh
-flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...] [--precompile-cubins] [--device cuda:0] [--fast-load] \
+flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...] \
+  [--precompile-cubins] [--device cuda:0] [--fast-load] \
   [--hardware SKU] [--quantization DTYPE] [--gguf FILE] [--gguf-sha256 HEX] \
   [--model-family NAME] [--parameter-size SIZE] [--hardlink-gguf | --no-hardlink-gguf] [--json]
 ```
@@ -261,9 +262,9 @@ flagmega artifact export-serve PATH --output DIR [--prefill-artifact DIR ...] [-
 Exports a minimal serve-only binary artifact containing only runtime-required files:
 
 - For a compiled FlagMega artifact (`artifact.json`), emits `flagmega.serve-artifact/v1` with a compact
-  `artifact.json`, a single flat dense `assets/rdata.bin` (with all `assets/sources/` tensors baked in),
-  packed expert banks and host staging tables, and the 2-file `assets/cubins/` bundle. Compilation-only
-  files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
+  `artifact.json`, a flat dense `assets/rdata.bin` with all source tensors baked in, and any
+  required packed expert banks and host staging tables. Triton uses the 2-file `assets/cubins/`
+  bundle, and C++ uses its compiled shared libraries. Compilation-only files (`programs/*.py`, `buckets/*/ir/final.py`, `final.script`, `*_abi.json`, `assets/sources/`) are
   stripped and every remaining binary file is SHA-256 verified.
   C++ builds can bundle fixed-token programs with repeated `--prefill-artifact DIR`.
   The bundle shares `assets/rdata_leading.bin` and stores each program's `rdata_tail.bin`
@@ -302,13 +303,13 @@ flagmega artifact publish PATH --repo OWNER/REPO --hardware SKU --quantization D
   [--staging-dir DIR] [--workers N] [--device cuda:0] [--dry-run] [--json]
 ```
 
-Exports a minimal serve-only binary artifact (`flagmega.serve-artifact/v1`), verifies every
-file's SHA-256, pushes only the minimal binary files to the variant branch
-(`<hardware>-<quantization>` by default) in branch-per-variant layout, and updates
-`flagmega-hub.json` and `README.md` on `main`. For Triton artifacts, cubins are precompiled
-on `--device` if not already present; for C++ artifacts, repeatable `--prefill-artifact DIR`
-bundles or extends fixed-token prefill programs alongside the `T=1` decode program. Defaults
-to `--private`.
+Publishes a `flagmega.serve-artifact/v1` bundle or an exported
+`flagmega.hexagon-ggml-serve/v1` artifact. Verifies every file's SHA-256, uploads the runtime
+files to the variant branch (`<hardware>-<quantization>` by default), and updates
+`flagmega-hub.json` and `README.md` on `main`. A compiled FlagMega artifact is exported
+during publication. Triton cubins are precompiled on `--device` when needed. For compiled
+C++ artifacts and C++ serve bundles, repeat `--prefill-artifact DIR` to add fixed-token
+prefill programs alongside the `T=1` decode program. Defaults to `--private`.
 
 ## artifact refresh-codegen
 
