@@ -160,7 +160,10 @@ def register_builtin_importers(registry: ModelImporterRegistry) -> None:
         lambda source, revision, **options: (
             _import_qwen4_exp_model(source, revision)
             if _is_in_place_gguf(source)
-            else Qwen4MoeImporter(source, revision=revision, buckets=options.get("buckets")).import_module()
+            else Qwen4MoeImporter(
+                source, revision=revision, buckets=options.get("buckets"),
+                cuda_graph_decode=options.get("cuda_graph_decode", True),
+            ).import_module()
         ),
     ))
 
@@ -190,7 +193,7 @@ def import_model_layer(
 ) -> IRModule:
     """Import one layer after resolving the architecture from the checkpoint."""
     return _import(checkpoint, layer, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry, in_place_gguf)
+                   shape_bucket, buckets, enable_shape_bucket, entry, True, in_place_gguf)
 
 
 def import_model(
@@ -204,16 +207,17 @@ def import_model(
     buckets: Sequence[tuple[str, int, int]] | None = None,
     enable_shape_bucket: bool = True,
     entry: str | None = None,
+    cuda_graph_decode: bool = True,
     in_place_gguf: bool = False,
 ) -> IRModule:
     """Import a complete supported model after architecture dispatch."""
     return _import(checkpoint, None, revision, numerical_profile, max_batched_tokens, max_num_seqs,
-                   shape_bucket, buckets, enable_shape_bucket, entry, in_place_gguf)
+                   shape_bucket, buckets, enable_shape_bucket, entry, cuda_graph_decode, in_place_gguf)
 
 
 def _import(
     checkpoint, layer, revision, profile, token_limit, seq_limit, shape_bucket, buckets, enable, entry,
-    in_place_gguf=False,
+    cuda_graph_decode=True, in_place_gguf=False,
 ):
     source = (
         checkpoint_from_path(checkpoint, in_place_gguf=in_place_gguf)
@@ -238,7 +242,7 @@ def _import(
                        RaggedBatch.max_num_seqs if seq_limit is None else seq_limit)
     if layer is None:
         assert spec.import_model is not None
-        options = {"buckets": buckets} if spec.name == "qwen4_moe" else {}
+        options = {"buckets": buckets, "cuda_graph_decode": cuda_graph_decode} if spec.name == "qwen4_moe" else {}
         module = spec.import_model(source, revision, batch=batch, **options)
     else:
         module = spec.import_layer(source, layer, revision, batch=batch)
