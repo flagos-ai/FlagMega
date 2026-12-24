@@ -185,3 +185,12 @@ def _verify_cpu_build_contract(contract, codegen, required_isa):
     family = contract.get("compiler_family")
     if (family == "clang") != ("clang" in version.lower()):
         raise ValueError("CPU Artifact compiler family does not match its build provenance.")
+    # Dynamic int8 activations are part of the numerical contract: the manifest
+    # mode and the -DFTT_CPU_INT8_ACTIVATIONS macro in the build command must
+    # agree, so a tampered manifest cannot relabel a BF16 build as int8.
+    activation_quantization = contract.get("activation_quantization")
+    if activation_quantization not in (None, "dynamic_int8"):
+        raise ValueError("CPU Artifact declares an unsupported activation quantization mode.")
+    if (activation_quantization == "dynamic_int8") != ("-DFTT_CPU_INT8_ACTIVATIONS" in argv):
+        raise ValueError("CPU Artifact activation quantization is inconsistent with its build command; "
+                         "rebuild it with the current backend.")
