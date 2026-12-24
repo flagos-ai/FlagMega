@@ -23,7 +23,7 @@
     "value": "14.33",
     "unit": "tokens/s",
     "boundary": "qwen4_bench.sh harness (1 pp512 warmup + 3 rounds pp512/tg128, -r 3) on 8 Cortex-A720 big cores (taskset 0,1,6-11), k15 fusion, 18.74 GiB rdata pool MADV_POPULATE_READ resident",
-    "flagtree_ref": null,
+    "flagtree_ref": "N/A (native C++/FTT)",
     "workload": "tg128 decode (128 tokens), 3 rounds x 3 reps; pp512 prefill measured alongside",
     "baseline": {
       "name": "llama.cpp build-kai (clang-19 + KleidiAI)",

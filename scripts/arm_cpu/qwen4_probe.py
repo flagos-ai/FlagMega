@@ -12,6 +12,10 @@ becomes each row's index into that input (see feed_ple).
 
 Usage:
   qwen4_probe.py --artifact ~/qwen4-work/decode1/artifact --tokens 1,2,3 [--ref]
+
+Environment overrides (defaults keep the board layout):
+  FLAGMEGA_QWEN4_ARTIFACT  default --artifact path
+  FLAGMEGA_QWEN4_GGUF      default --gguf checkpoint path
 """
 import argparse
 import json
@@ -151,10 +155,15 @@ def rel(a, b):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--artifact", default=str(Path.home() / "qwen4-work/decode1/artifact"))
-    ap.add_argument("--gguf", default=str(Path.home() / "models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf"))
+    ap.add_argument("--artifact", default=os.environ.get(
+        "FLAGMEGA_QWEN4_ARTIFACT", str(Path.home() / "qwen4-work/decode1/artifact")))
+    ap.add_argument("--gguf", default=os.environ.get(
+        "FLAGMEGA_QWEN4_GGUF", str(Path.home() / "models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf")))
     ap.add_argument("--tokens", default="1,2,3")
     ap.add_argument("--ref", action="store_true", help="compare against qwen4_ref.py numpy oracle")
+    ap.add_argument("--compare", metavar="ARTIFACT", default=None,
+                    help="run the same token sequence on a second artifact and require torch.equal logits at "
+                         "every step (bitwise KV-geometry gate); exits nonzero on any mismatch")
     ap.add_argument("--profile", action="store_true", help="dump per-site kernel timing (FTT_CPU_SITE_PROFILE)")
     ap.add_argument("--json")
     args = ap.parse_args()
@@ -165,6 +174,17 @@ def main():
     hasher = PleRows(args.gguf)
     runtime, bindings = load_runtime(Path(args.artifact))
     table = PleTable(args.gguf) if "ple_table_rows" in bindings else None
+    compare = None
+    if args.compare:
+        compare_runtime, compare_bindings = load_runtime(Path(args.compare))
+        if ("ple_table_rows" in bindings) != ("ple_table_rows" in compare_bindings):
+            raise ValueError("--compare artifacts must agree on ple_table_input")
+        if table is None and "ple_table_rows" in compare_bindings:
+            table = PleTable(args.gguf)
+        compare_bindings["paged_state.query_start_loc"][0] = 0
+        compare_bindings["paged_state.query_start_loc"][1] = 1
+        compare_runtime._prepare_bound(compare_bindings)
+        compare = (compare_runtime, compare_bindings)
     print("bindings:", json.dumps({k: f"{tuple(v.shape)}:{v.dtype}" for k, v in bindings.items()}), flush=True)
 
     ref = None
@@ -179,6 +199,7 @@ def main():
     runtime._prepare_bound(bindings)
 
     report = []
+    mismatches = 0
     for pos, token in enumerate(tokens):
         rows = hasher.rows(token)
         bindings["input_ids"].fill_(token)
@@ -192,6 +213,16 @@ def main():
         finite = bool(torch.isfinite(logits).all())
         entry = {"pos": pos, "token": token, "seconds": round(elapsed, 3), "finite": finite,
                  "argmax": int(logits.argmax()), "ple_rows": rows}
+        if compare is not None:
+            compare_runtime, compare_bindings = compare
+            compare_bindings["input_ids"].fill_(token)
+            feed_ple(compare_bindings, rows, table)
+            compare_bindings["paged_state.seq_lens"].fill_(pos)
+            compare_bindings["paged_state.slot_mapping"].fill_(max(pos - 1, 0))
+            compare_runtime._launch_bound(compare_bindings)
+            equal = bool(torch.equal(bindings["logits"], compare_bindings["logits"]))
+            entry["compare_equal"] = equal
+            mismatches += not equal
         if ref is not None:
             ref_logits = torch.from_numpy(ref.step(token).astype(np.float32)).flatten()
             entry["logits_rel"] = rel(logits, ref_logits)
@@ -204,6 +235,11 @@ def main():
 
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=1))
+    if compare is not None:
+        if mismatches:
+            print(f"BITWISE MISMATCH at {mismatches}/{len(tokens)} steps", flush=True)
+            raise SystemExit(1)
+        print(f"BITWISE EQUAL across {len(tokens)} steps", flush=True)
     if args.profile:
         import ctypes
         so = next(Path(args.artifact).glob("*.so"))

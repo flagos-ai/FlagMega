@@ -22,11 +22,12 @@ from flagmega.abi.native.cpu_policy import (
     default_cpu_worker_count,
     validate_cpu_execution_policy,
 )
-from flagmega.errors import IRSchemaError, IRVerificationError
+from flagmega.errors import CodegenError, IRSchemaError, IRVerificationError
 from flagmega.ir import Placement
+from flagmega.targets.core.geometry import FttGeometryMachine
 from flagmega.targets.ftt.options import FttTargetOptions
 from flagmega.targets.ftt.pyftt import PyFttTarget
-from flagmega.targets.iluvatar.machine import IluvatarBiV150Machine
+from flagmega.targets.iluvatar.machine import bi_v150_cost_model
 from flagmega.weight_quantization import (
     INT8_WEIGHT_QUANTIZATION,
     validate_weight_quantization,
@@ -189,12 +190,14 @@ class CpuAarch64Capability:
         )
 
 
-class CpuAarch64Machine(IluvatarBiV150Machine):
+class CpuAarch64Machine(FttGeometryMachine):
     """One emulated device: a cache-coherent host process.
 
-    Reuses the Iluvatar machine's launch/package/verify services (they are
-    geometry-driven, and the geometry matches); only the platform identity,
-    capability type and implementation catalog differ.
+    Reuses the neutral FTT geometry services (launch/package/verify are
+    geometry-driven, and the geometry matches the SM90-derived templates); only
+    the platform identity, capability type, implementation catalog, and
+    operation-cost model differ. The cost model is the BI-V150 one, whose
+    identity is pinned into proposal metadata by test_pass_materialization.
     """
 
     name = "cpu-aarch64"
@@ -240,6 +243,18 @@ class CpuAarch64Machine(IluvatarBiV150Machine):
         )
         return replace(options, memory_spaces=spaces)
 
+    def distributed_operation_cost_model(self):
+        # The BI-V150 cost numbers and identity are pinned into proposal metadata
+        # by tests/passes/auto_distributed/test_pass_materialization.py; keep them
+        # verbatim (shared factory) until a versioned migration.
+        return bi_v150_cost_model()
+
+    def memory_synchronization_protocol(self, module):
+        # The host CPU owns no device cooperative-grid protocol; declared here
+        # (None) so the CPU machine keeps its no-protocol contract without
+        # inheriting a vendor machine.
+        return None
+
 
 class CpuAarch64Target(PyFttTarget):
     """FlagMega PyFTT target selecting portable kernels for a host C++ build.
@@ -260,6 +275,9 @@ class CpuAarch64Target(PyFttTarget):
                  execution_policy: str | None = None,
                  worker_count: int | None = None,
                  weight_quantization: str | None = None, **kwargs):
+        codegen_backend = kwargs.pop("codegen_backend", None)
+        if codegen_backend not in (None, "cpp"):
+            raise CodegenError("cpu-aarch64 requires the C++ backend.")
         validate_weight_quantization(weight_quantization)
         if weight_quantization == INT8_WEIGHT_QUANTIZATION and (
             execution_policy not in (None, CPU_WORKER_EXECUTION_POLICY)
@@ -282,7 +300,7 @@ class CpuAarch64Target(PyFttTarget):
             # either policy.
             options = machine.default_ftt_options()
         super().__init__(machine, target_name=self.name, policy_version=self.policy_version,
-                         options=options,
+                         options=options, codegen_backend="cpp",
                          triton_implementation_model=triton_implementation_model, **kwargs)
 
     @staticmethod
@@ -338,14 +356,12 @@ class CpuAarch64Target(PyFttTarget):
         if "target" not in module.metadata:
             return
         if self.weight_quantization and (
-            getattr(self, "codegen_backend", "cpp") != "cpp"
+            self.codegen_backend != "cpp"
             or self.execution_policy != CPU_WORKER_EXECUTION_POLICY
         ):
             raise IRVerificationError(
                 "int8 weights require the C++ cpu-worker/v1 route.", stage=module.stage
             )
-        if "target" not in module.metadata:
-            return
         for key, expected in self.execution_metadata().items():
             if module.metadata.get(key) != expected:
                 raise IRVerificationError(

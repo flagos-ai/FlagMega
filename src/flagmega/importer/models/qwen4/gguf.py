@@ -570,7 +570,13 @@ class _Graph(Module):
 
 
 class Qwen4GgufImporter:
-    """Import text inference only; vision, QSA long-context and MTP stay out of scope."""
+    """Import text inference only; vision and MTP stay out of scope.
+
+    The paged KV capacity (block_size x num_blocks) is hard-capped by the checkpoint's
+    indexer_top_k QSA budget: the compiled attention is dense over the KV cache, so a
+    larger capacity would silently run dense attention where the model selects only the
+    indexer's top-k keys.
+    """
 
     def __init__(self, checkpoint, *, layer=None, revision=None, block_size=256, num_blocks=16,
                  fused_shared_expert=True, packed_experts=True, execution_phase="decode", num_tokens=1,
@@ -615,6 +621,12 @@ class Qwen4GgufImporter:
         self.gdn_config = GatedDeltaNetStateConfig(max(1, counts['linear_attention']), c.num_key_heads,
                                                    c.num_value_heads, c.key_head_dim, c.gdn_value_head_dim,
                                                    c.conv_kernel_size, c.hidden_size)
+        if c.indexer_top_k is not None and block_size * num_blocks > c.indexer_top_k:
+            raise ImporterError(f"Qwen4 KV capacity {block_size * num_blocks} (block_size x num_blocks) exceeds "
+                                f"indexer_top_k={c.indexer_top_k}: the compiled attention is dense over the paged "
+                                "KV cache, so a capacity beyond the QSA indexer budget would silently run dense "
+                                "attention where the model selects only the top-k keys. Reduce block_size or "
+                                "num_blocks to fit the budget.")
         self.paged_config = PagedAttentionStateConfig(max(1, counts['full_attention']), c.num_key_value_heads,
                                                       c.head_dim, block_size=block_size, num_blocks=num_blocks)
         self.ple_config = PleStateConfig(max(1, len(c.ple_layers)), c.ple_channels, c.ple_history)

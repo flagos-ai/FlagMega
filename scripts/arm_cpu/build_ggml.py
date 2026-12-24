@@ -3,8 +3,8 @@
 """One command from the Qwen3.5-35B-A3B Q4_0 GGUF to a FlagMega build the ggml-flagos cpu-aarch64 provider loads
 (llama.cpp is the process and owns the weights, the KV cache and the GDN state):
 
-    python build_ggml.py --out OUT [--context 4096] [--prefill-sizes 512,128,32,8] [--all-logits]
-    python build_ggml.py --model qwen4 --out OUT [--context 4096]   # qwen4exp (HC+PLE), qwen4_compile.py backend
+    python build_ggml.py --out OUT [--context 2048] [--prefill-sizes 512,128,32,8] [--all-logits]
+    python build_ggml.py --model qwen4 --out OUT [--context 2048]   # qwen4exp (HC+PLE), qwen4_compile.py backend
 
 1. OUT/decode and OUT/prefill<N>: FlagMega CPU artifacts (cpu-worker/v1, int8 activations) with llama.cpp's KV
    layout, one block of --context cells (prefill_probe.py compile). The prefill artifacts' rdata.bin is the decode
@@ -90,7 +90,7 @@ def link_rdata(decode: Path, prefill: Path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--context", type=int, default=4096, help="KV cells (a multiple of 256)")
+    ap.add_argument("--context", type=int, default=2048, help="KV cells (a multiple of 256)")
     ap.add_argument("--prefill-sizes", default="512,128,32,8", help="tokens per prefill call, largest first")
     ap.add_argument("--all-logits", action="store_true")
     ap.add_argument("--skip-compile", action="store_true", help="steps 2-3 on an existing OUT")
@@ -108,7 +108,7 @@ def main():
     if args.gguf is not None:
         GGUF = args.gguf.expanduser()
     elif args.model == "qwen4" and "FLAGMEGA_GGUF" not in os.environ:
-        GGUF = Path.home() / "models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf"
+        GGUF = Path(os.environ.get("FLAGMEGA_QWEN4_GGUF", Path.home() / "models/qwen4-35b-a3b-gguf/Qwen4-35B-A3B-Q4_0.gguf"))
     if args.context % 256:
         raise SystemExit("--context must be a multiple of 256")
     out = args.out.resolve()

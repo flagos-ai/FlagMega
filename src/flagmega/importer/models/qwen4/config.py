@@ -46,6 +46,7 @@ class Qwen4Config:
     layer_types: tuple[str, ...]
     tie_word_embeddings: bool
     padding_idx: int | None = None
+    indexer_top_k: int | None = None
 
     @property
     def query_size(self):
@@ -145,12 +146,16 @@ class Qwen4Config:
         if table_rows is not None and (isinstance(table_rows, bool) or not isinstance(table_rows, int)
                                        or table_rows <= 0):
             raise ImporterError("Qwen4 ple_table_rows must be a positive integer when present.")
+        indexer_top_k = text.get("indexer_top_k")
+        if indexer_top_k is not None and (isinstance(indexer_top_k, bool) or not isinstance(indexer_top_k, int)
+                                          or indexer_top_k <= 0):
+            raise ImporterError("Qwen4 indexer_top_k must be a positive integer when present.")
         tied = text.get("tie_word_embeddings", source.get("tie_word_embeddings", False))
         if not isinstance(tied, bool):
             raise ImporterError("Qwen4 tie_word_embeddings must be boolean.")
         return cls(**values, rope_theta=theta, epsilon=epsilon, ple_layers=tuple(ple_layers),
                    ple_table_rows=table_rows, layer_types=tuple(layer_types), tie_word_embeddings=tied,
-                   padding_idx=None)
+                   padding_idx=None, indexer_top_k=indexer_top_k)
 
 
 __all__ = ["Qwen4Config"]
