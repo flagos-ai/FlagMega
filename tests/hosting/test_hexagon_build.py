@@ -156,6 +156,23 @@ def test_build_keeps_one_part_of_weights_on_disk(build_model, qwen4_gguf, tmp_pa
         load_artifact(prog_dir, backend=cpp_backend)
         assert cli_main(["artifact", "verify", str(prog_dir), "--json"]) == 0
 
+    # Independently damaging prefill32-s0 rdata.bin must fail verification and relink it on rebuild.
+    decode_weights = out / "decode-s0" / "assets" / "rdata.bin"
+    prefill_weights = out / "prefill32-s0" / "assets" / "rdata.bin"
+    decode_ino = decode_weights.stat().st_ino
+    prefill_weights.unlink()
+    prefill_weights.write_bytes(b"damaged")
+    assert not prefill_weights.samefile(decode_weights)
+    assert cli_main(["artifact", "verify", str(out / "prefill32-s0"), "--json"]) != 0
+    assert cli_main(["artifact", "verify", str(out / "decode-s0"), "--json"]) == 0
+    before_prefill_renders = len(images)
+    build_model.build(spec_more_prefill, gguf_copy, out, target="hexagon-v73", context=768, keep_weights=True)
+    assert len(images) == before_prefill_renders + 1  # only part 0 re-checked; part 1 reused
+    assert decode_weights.stat().st_ino == decode_ino
+    assert prefill_weights.samefile(decode_weights)
+    load_artifact(out / "prefill32-s0", backend=cpp_backend, verify_rdata_payload=True)
+    assert cli_main(["artifact", "verify", str(out / "prefill32-s0"), "--json"]) == 0
+
 
 class _TinyGguf:
     """A GGUF with random K-quant and FP32 tensors; ``shape`` is (rows, columns), as numpy has it."""

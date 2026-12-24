@@ -86,7 +86,7 @@ mkdir out\models
 
 Pinned revisions used for the measurements below:
 
-- `FlagMega`: PR #34 (`hexagon-qwen4`; compiled `libqwen4_35b_ggml.so` built on `1fe9ab6`, measured 2026-12-21 and re-measured 2026-12-23 within the `<= 2048` QSA budget)
+- `FlagMega`: PR #34 (`hexagon-qwen4`; compiled `libqwen4_35b_ggml.so` built on `520c7bc`, native chunked C++ codegen, measured 2026-12-24 within the `<= 2048` QSA budget)
 - `ggml-flagos`: `0b06e9a` (includes the `hexagon` provider)
 - `llama.cpp`: `d264076` (baseline comparison: upstream `llama.cpp` `18e1bd7` / `b13548`, 2026-12-20)
 
@@ -274,25 +274,30 @@ llama-bench.exe -m Qwen4-35B-A3B-Q4_K_M.gguf -dev HTP0 -ngl 99 -t 12 -b 1024 -ub
 .\run.ps1 bench -Model minicpm-v-4.7-35b-a3b
 ```
 
-### Qwen4-35B-A3B per-run results (measured 2026-12-23, `<= 2048` QSA budget)
+### Qwen4-35B-A3B per-run results (measured 2026-12-24, `<= 2048` QSA budget)
 
 Measurement boundary: `llama-bench -r 2 -t 12 -b 1024 -ub 1024 -fa 1 on AC power, excluding model load, within the 2,048-token QSA budget`.
-Exact `-o json` per-run `samples_ts` values (`run 1`, `run 2`) and mean (tokens/s) using the two commands above
-(`FlagOS:Hexagon:0` using the compiled `FlagMega 1fe9ab6` library with `llama.cpp d264076` / `ggml-flagos 0b06e9a`
+Each cell shows mean throughput in tokens/s followed by the two samples, rounded for display. The JSON preserves the full precision from both commands above
+(`FlagOS:Hexagon:0` using the compiled `FlagMega 520c7bc` library with `llama.cpp d264076` / `ggml-flagos 0b06e9a`
 vs upstream `llama.cpp 18e1bd7` `HTP0`; raw JSON in [`benchmark/qwen4-x2ee-bench.json`](benchmark/qwen4-x2ee-bench.json)):
 
 | Test | FlagMega (`FlagOS:Hexagon:0`, `-lzm on`) | llama.cpp (`HTP0`, default `-lzm`) | Speedup |
 | --- | ---: | ---: | ---: |
-| `pp512` | **890.8** (`904.2`, `877.3`) | 647.2 (`650.4`, `644.0`) | **1.38x** |
-| `pp1024` | **1020.3** (`1003.7`, `1036.9`) | 832.6 (`823.4`, `841.8`) | **1.23x** |
-| `tg128` | **29.57 tokens/s** (`29.61`, `29.53`) | 20.86 tokens/s (`20.85`, `20.86`) | **1.42x** |
-| `pp1024+tg128` | **214.3** (`214.1`, `214.5`) | 155.7 (`155.5`, `155.9`) | **1.38x** |
+| `pp512` | 884.1 (`909.0`, `859.1`) | 635.8 (`642.4`, `629.2`) | **1.39x** |
+| `pp1024` | 1006.9 (`990.1`, `1023.7`) | 840.1 (`843.8`, `836.5`) | **1.20x** |
+| `tg128` | 28.46 (`28.62`, `28.30`) | 20.48 (`20.51`, `20.46`) | **1.39x** |
+| `pp1024+tg128` | 206.6 (`208.4`, `204.9`) | 153.1 (`153.3`, `152.9`) | **1.35x** |
+
+Each raw run retains every measurement. The local GGUF path is reduced to the filename.
+The measured provider used `e182e04` with the `last_row` fix. Its source matches `0b06e9a`.
+The benchmark JSON records the provider DLL and compiled library SHA-256 digests. It preserves the earlier
+2026-12-23 run under `historical_1fe9ab6`.
 
 ### Figures and raw benchmark data
 
 The raw `llama-bench -o json` runs for both sides, exact commands, checkpoint identity, software revisions, and
 measurement boundary are recorded in [`benchmark/qwen4-x2ee-bench.json`](benchmark/qwen4-x2ee-bench.json)
-(SHA-256: `594c61c825dc8f42ef500d7e59b843ba9df4be25a2d145103907232e97cfdfaf`). To regenerate the provenance-bound
+(SHA-256: `34ed7b4fe437081f4654cdb2d3bc1348415adc22ff0107430449638cb67a378b`). To regenerate the provenance-bound
 figure inputs (`figures/sources/*.json`) and SVGs via `flagmega.optimize.render.workspace` from the repository root:
 
 ```sh
@@ -306,13 +311,13 @@ flagmega opt figures render \
   --output examples/04-qwen4-35b-a3b/qualcomm-x2-elite-extreme-q4_k_m/figures/qwen4-x2ee-decode.svg
 ```
 
-*Qwen4-35B-A3B Q4_K_M on Snapdragon X2 Elite Extreme (Hexagon v81, `<= 2,048`-token QSA budget), compiled with FlagMega `1fe9ab6` (`ggml-flagos 0b06e9a`, `llama.cpp d264076`) vs `llama.cpp 18e1bd7` (`HTP0`), measured 2026-12-23:*
+*Qwen4-35B-A3B Q4_K_M on Snapdragon X2 Elite Extreme (Hexagon v81, `<= 2,048`-token QSA budget), compiled with FlagMega `520c7bc` (`ggml-flagos 0b06e9a`, `llama.cpp d264076`) vs `llama.cpp 18e1bd7` (`HTP0`), measured 2026-12-24:*
 
-![Qwen4-35B-A3B prefill and mixed throughput on X2 Elite Extreme (FlagMega 1fe9ab6)](figures/qwen4-x2ee-prefill-mixed.svg)
+![Qwen4-35B-A3B prefill and mixed throughput on X2 Elite Extreme (FlagMega 520c7bc)](figures/qwen4-x2ee-prefill-mixed.svg)
 
-![Qwen4-35B-A3B tg128 decode throughput on X2 Elite Extreme (FlagMega 1fe9ab6)](figures/qwen4-x2ee-decode.svg)
+![Qwen4-35B-A3B tg128 decode throughput on X2 Elite Extreme (FlagMega 520c7bc)](figures/qwen4-x2ee-decode.svg)
 
-### Cross-model summary (measured 2026-12-21, within validated attention regimes)
+### Historical cross-model summary before native chunked codegen (measured 2026-12-21, within validated attention regimes)
 
 FlagMega `1fe9ab6`, ggml-flagos `0b06e9a`. Reported values are the 2-repetition means from `llama-bench -r 2`
 (This backend / llama.cpp). Qwen4-35B-A3B is scoped strictly to `<= 2048` tokens because `Qwen4ExpImporter` enforces

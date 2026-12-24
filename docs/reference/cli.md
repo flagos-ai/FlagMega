@@ -263,9 +263,11 @@ Exports a minimal serve-only binary artifact containing only runtime-required fi
 - For an unpacked Hexagon `ggml-flagos` runtime bundle (`release.json` without `artifact.json`), emits
   `flagmega.hexagon-ggml-serve/v1` with `artifact.json` and `assets/` layout. Derives and validates KV
   context length, `kv_layout=llama`, target, and `block_count` across all compiled
-  `decode-s*/assets/ggml/manifest.txt` files, verifies all launcher/provider binaries, DSP skeleton,
-  catalog, and per-part assets (`manifest.txt`, `derived.bin`, `init.bin`), hashes all bundled files
-  (including `--gguf`), and swaps the output directory atomically.
+  `decode-s*/assets/ggml/manifest.txt` files, defaults `--quantization` from `release.json` (rejecting
+  disagreements if `--quantization` is also passed, and falling back to `q4_k_m` only when omitted from both),
+  verifies all launcher/provider binaries, DSP skeleton, catalog, and per-part assets
+  (`manifest.txt`, `derived.bin`, `init.bin`), hashes all bundled files (including `--gguf`), and swaps the
+  output directory atomically.
 
 ## artifact build-hexagon
 
@@ -278,7 +280,8 @@ Compiles a JSON-described GGUF decoder model recipe (`flagmega.hosting.hexagon_b
 single linked Hexagon program library (`DIR/<library>`), per-part `ggml-flagos` manifests
 (`DIR/decode-s*/assets/ggml/{manifest.txt,derived.bin,init.bin}`), and `DIR/parts.txt`. Verifies
 each freshly rendered part artifact before removing temporary `rdata.bin` copies (pass
-`--keep-weights` to retain them) and validates `build_inputs.json` before reusing cached parts.
+`--keep-weights` to retain them) and validates `build_inputs.json`—plus retained part artifacts and
+`rdata.bin` payloads when `--keep-weights` is set—before reusing cached parts.
 
 ## artifact publish
 

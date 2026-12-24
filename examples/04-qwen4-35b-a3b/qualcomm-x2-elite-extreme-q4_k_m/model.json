@@ -20,15 +20,15 @@
   "backend": "cpp-ftt",
   "performance": {
     "metric": "Mean decode throughput (tg128)",
-    "value": "29.57",
+    "value": "28.46",
     "unit": "tokens/s",
     "boundary": "llama-bench -r 2 -t 12 -b 1024 -ub 1024 -fa 1 on AC power, excluding model load, within the 2,048-token QSA budget",
-    "flagtree_ref": "N/A (native C++/FTT, FlagMega 1fe9ab6)",
+    "flagtree_ref": "N/A (native C++/FTT, FlagMega 520c7bc)",
     "workload": "Qwen4-35B-A3B Q4_K_M, tg128 (<= 2048 QSA budget)",
     "baseline": {
       "name": "llama.cpp Hexagon (18e1bd7, HTP0)",
-      "value": "20.86",
-      "speedup": "1.42x"
+      "value": "20.48",
+      "speedup": "1.39x"
     }
   },
   "commands": {

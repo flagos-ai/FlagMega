@@ -68,6 +68,46 @@ def _parse_positive_int(value: Any, label: str) -> int:
     return parsed
 
 
+def _parse_quantization_label(value: Any, label: str) -> str:
+    if not isinstance(value, str):
+        raise ArtifactError(f"Hexagon serve artifact {label} must be a non-empty string, got {value!r}.")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ArtifactError(f"Hexagon serve artifact {label} must be a non-empty string, got {value!r}.")
+    if not normalize_token(cleaned):
+        raise ArtifactError(
+            f"Hexagon serve artifact {label} must contain an alphanumeric token, got {value!r}."
+        )
+    return cleaned
+
+
+def _resolve_quantization(rel_meta: Mapping[str, Any], quantization: Any) -> str:
+    raw_declared = rel_meta.get("quantization")
+    declared_quant = (
+        _parse_quantization_label(raw_declared, "release.json quantization")
+        if raw_declared is not None
+        else None
+    )
+    requested_quant = (
+        _parse_quantization_label(quantization, "quantization")
+        if quantization is not None
+        else None
+    )
+    if (
+        requested_quant is not None
+        and declared_quant is not None
+        and normalize_token(requested_quant) != normalize_token(declared_quant)
+    ):
+        raise ArtifactError(
+            f"Requested quantization {requested_quant!r} disagrees with release.json quantization {declared_quant!r}."
+        )
+    if declared_quant is not None:
+        return declared_quant
+    if requested_quant is not None:
+        return requested_quant
+    return "q4_k_m"
+
+
 def _read_part_manifest_capacity(manifest_path: Path) -> int:
     if not manifest_path.is_file():
         raise ArtifactError(f"Hexagon serve artifact is missing subpart manifest {manifest_path}.")
@@ -783,13 +823,7 @@ def export_hexagon_ggml_artifact(
         raise ArtifactError(f"Output path {dst} exists and is not a directory.")
 
     rel_meta = _load_release_metadata(src)
-    declared_quant = str(rel_meta.get("quantization") or "").strip() or None
-    requested_quant = str(quantization or "").strip() or None
-    if requested_quant and declared_quant and normalize_token(requested_quant) != normalize_token(declared_quant):
-        raise ArtifactError(
-            f"Requested quantization {requested_quant!r} disagrees with release.json quantization {declared_quant!r}."
-        )
-    resolved_quant = requested_quant or declared_quant or "q4_k_m"
+    resolved_quant = _resolve_quantization(rel_meta, quantization)
     subparts = _parse_positive_int(rel_meta["subparts"], "release.json subparts")
     parts_context = _resolve_parts_context(src / "parts", subparts)
     if rel_meta.get("context") is not None:

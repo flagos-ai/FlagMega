@@ -947,56 +947,90 @@ def test_cli_artifact_export_serve_preserves_identity_and_schema(tmp_path, capsy
     assert "parameter_size" not in manifest["metadata"]
     assert manifest["runtime"]["gguf"]["source"] == "ModelScope: openbmb/MiniCPM5-15B-A2B-GGUF"
 
-    # Declared quantization in release.json is preserved when --quantization is omitted,
-    # accepted when case-equivalent, and rejected when a conflicting --quantization is passed.
-    rel_data["quantization"] = "q8_0"
-    rel_path.write_text(json.dumps(rel_data), encoding="utf-8")
-    out_q8 = tmp_path / "serve-minicpm5-q8"
-    rc_q8 = cli_main([
-        "artifact",
-        "export-serve",
-        str(src_runtime),
-        "--output",
-        str(out_q8),
-        "--gguf",
-        str(minicpm_gguf),
-        "--json",
-    ])
-    assert rc_q8 == 0
-    _ = capsys.readouterr()
-    q8_manifest = verify_hexagon_ggml_artifact(out_q8, verify_payloads=True)
-    assert q8_manifest["metadata"]["quantization"] == "q8_0"
 
-    rc_case = cli_main([
-        "artifact",
-        "export-serve",
-        str(src_runtime),
-        "--output",
-        str(tmp_path / "serve-minicpm5-Q8"),
-        "--quantization",
-        "Q8_0",
-        "--gguf",
-        str(minicpm_gguf),
-        "--json",
-    ])
-    assert rc_case == 0
-    _ = capsys.readouterr()
+_UNSET = object()
 
-    rc_mismatch = cli_main([
-        "artifact",
-        "export-serve",
-        str(src_runtime),
-        "--output",
-        str(tmp_path / "serve-minicpm5-bad-quant"),
-        "--quantization",
-        "q4_k_m",
-        "--gguf",
-        str(minicpm_gguf),
-        "--json",
-    ])
-    assert rc_mismatch != 0
-    mismatch_payload = json.loads(capsys.readouterr().out)
-    assert "disagrees with release.json quantization" in mismatch_payload["error"]["message"]
+
+@pytest.mark.parametrize(
+    ("declared", "requested", "expected"),
+    [
+        (_UNSET, None, "q4_k_m"),
+        (None, None, "q4_k_m"),
+        (_UNSET, "q8_0", "q8_0"),
+        ("q8_0", None, "q8_0"),
+        ("q8_0", "Q8_0", "q8_0"),
+        ("q8_0", "q8-0", "q8_0"),
+        (" Q4_K_M ", " q4-k-m ", "Q4_K_M"),
+    ],
+)
+def test_hexagon_ggml_quantization_resolution(tmp_path, capsys, declared, requested, expected):
+    from flagmega.cli import main as cli_main
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "src")
+    rel_path = src_runtime / "release.json"
+    rel_data = json.loads(rel_path.read_text(encoding="utf-8"))
+    if declared is not _UNSET:
+        rel_data["quantization"] = declared
+        rel_path.write_text(json.dumps(rel_data), encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    argv = ["artifact", "export-serve", str(src_runtime), "--output", str(out_dir), "--gguf", str(gguf), "--json"]
+    if requested is not None:
+        argv.extend(["--quantization", requested])
+    assert cli_main(argv) == 0
+    _ = capsys.readouterr()
+    manifest = verify_hexagon_ggml_artifact(out_dir, verify_payloads=True)
+    assert manifest["metadata"]["quantization"] == expected
+
+
+@pytest.mark.parametrize(
+    ("declared", "requested", "pattern"),
+    [
+        ("q8_0", "q4_k_m", "disagrees with release.json quantization"),
+        ("", None, "release.json quantization must be a non-empty string"),
+        ("   ", None, "release.json quantization must be a non-empty string"),
+        ("---", None, "release.json quantization must contain an alphanumeric token"),
+        (False, None, "release.json quantization must be a non-empty string"),
+        (0, None, "release.json quantization must be a non-empty string"),
+        ([], None, "release.json quantization must be a non-empty string"),
+        (["q8_0"], None, "release.json quantization must be a non-empty string"),
+        ({}, None, "release.json quantization must be a non-empty string"),
+        (_UNSET, "", "quantization must be a non-empty string"),
+        (_UNSET, "   ", "quantization must be a non-empty string"),
+        ("q8_0", "", "quantization must be a non-empty string"),
+        (_UNSET, "---", "quantization must contain an alphanumeric token"),
+        (_UNSET, "___", "quantization must contain an alphanumeric token"),
+        (_UNSET, False, "quantization must be a non-empty string"),
+        (_UNSET, ["q8_0"], "quantization must be a non-empty string"),
+    ],
+)
+def test_hexagon_ggml_quantization_validation_errors(tmp_path, capsys, declared, requested, pattern):
+    from flagmega.cli import main as cli_main
+
+    src_runtime, gguf = _make_fake_unpacked_release(tmp_path / "src")
+    rel_path = src_runtime / "release.json"
+    rel_data = json.loads(rel_path.read_text(encoding="utf-8"))
+    if declared is not _UNSET:
+        rel_data["quantization"] = declared
+        rel_path.write_text(json.dumps(rel_data), encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    if isinstance(requested, str) or requested is None:
+        argv = ["artifact", "export-serve", str(src_runtime), "--output", str(out_dir), "--gguf", str(gguf), "--json"]
+        if requested is not None:
+            argv.append(f"--quantization={requested}")
+        assert cli_main(argv) != 0
+        payload = json.loads(capsys.readouterr().out)
+        assert pattern in payload["error"]["message"]
+    else:
+        with pytest.raises(ArtifactError, match=pattern):
+            export_hexagon_ggml_artifact(
+                src_runtime,
+                out_dir,
+                hardware="qualcomm-x2-elite-extreme",
+                quantization=requested,
+                gguf_path=gguf,
+            )
 
 
 def test_hexagon_ggml_rejects_whole_bundle_provider_incompatibilities(tmp_path):
