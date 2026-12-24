@@ -1044,27 +1044,15 @@ class _Mr100HcDecodeAdapter:
         """Detach peers from the runtime (if still alive) and release pinned buffers."""
         self._uninstalled = True
         self._active_chain = None
-        rt = self._rt_ref()
-        prepared = getattr(rt, "_prepared", None) if rt is not None else None
-        if isinstance(prepared, tuple) and len(prepared) == HC_DECODE_KERNEL_COUNT:
-            restored, changed = list(prepared), False
-            for idx, peer_ref in self._peers.items():
-                peer = peer_ref()
-                if peer is None:
-                    continue
-                if restored[idx] is peer:
-                    restored[idx], changed = peer._wrapped, True
-                else:
-                    cur = restored[idx]
-                    while getattr(cur, "_wrapped", None) is not None:
-                        if cur._wrapped is peer:
-                            cur._wrapped = peer._wrapped
-                            break
-                        cur = cur._wrapped
-            if changed:
-                rt._prepared = tuple(restored)
+        from .mr100_adapters.common import unlink_peers_from_runtime
+
+        live_peers = {idx: p for idx, ref in self._peers.items() if (p := ref()) is not None}
+        unlink_peers_from_runtime(self._rt_ref(), live_peers, HC_DECODE_KERNEL_COUNT)
         self._peers.clear()
         self._static.clear()
+
+
+_FUSED_MIX_CHAIN_KINDS = frozenset({"lin_attn_mix", "lin_mlp_mix", "qsa_attn_mix"})
 
 
 def prepare_native_hc_decode(
@@ -1076,6 +1064,7 @@ def prepare_native_hc_decode(
     library: HcDecodeLibrary | Callable[[], HcDecodeLibrary],
     stats: NativeHcDecodeStats,
     base_adapter: object | None = None,
+    skip_fused_mix: bool = False,
 ) -> object | None:
     """Validate MR-V100 R39 decode HC contract and compose with `base_adapter`."""
     if not _is_seq(specs) or len(specs) != HC_DECODE_KERNEL_COUNT or not _is_compatible_platform(runtime):
@@ -1091,6 +1080,13 @@ def prepare_native_hc_decode(
         stats.prepare_skips += 1
         stats.skip_reason = skip_reason or "contract_validation_failed"
         return base_adapter
+    if skip_fused_mix:
+        plan = _HcPlan(
+            arity=plan.arity,
+            dyn_pos=plan.dyn_pos,
+            static_bufs=plan.static_bufs,
+            step_refs={k: v for k, v in plan.step_refs.items() if v.chain.kind not in _FUSED_MIX_CHAIN_KINDS},
+        )
     loaded = library() if callable(library) else library
     stats.skip_reason = None
     adapter = _Mr100HcDecodeAdapter(

@@ -712,16 +712,10 @@ class _PrefillAttentionAdapter:
 
     def uninstall(self) -> None:
         self._uninstalled = True
-        rt = self._rt_ref()
-        prepared = getattr(rt, "_prepared", None) if rt is not None else None
-        if isinstance(prepared, tuple) and len(prepared) == _EXPECTED_KERNEL_COUNT:
-            restored, changed = list(prepared), False
-            for idx, peer_ref in self._peers.items():
-                peer = peer_ref()
-                if peer is not None and restored[idx] is peer:
-                    restored[idx], changed = peer._wrapped, True
-            if changed:
-                rt._prepared = tuple(restored)
+        from .mr100_adapters.common import unlink_peers_from_runtime
+
+        live_peers = {idx: p for idx, ref in self._peers.items() if (p := ref()) is not None}
+        unlink_peers_from_runtime(self._rt_ref(), live_peers, _EXPECTED_KERNEL_COUNT)
         self._peers.clear()
         self._static.clear()
         self._scratch, self._scratch_ptr = None, ctypes.c_void_p(0)
@@ -850,6 +844,54 @@ def _alloc_verified_scratch(
     return scratch
 
 
+def _bind_required_symbol(cdll: ctypes.CDLL, name: str, argtypes: tuple, restype: object, label: Path):
+    fn = getattr(cdll, name, None)
+    if fn is None:
+        raise ValueError(f"MR100 attention library missing required symbol '{name}': {label}")
+    fn.argtypes, fn.restype = argtypes, restype
+    return fn
+
+
+def _resolve_gdn_override_library(base_lib: AttentionLibrary, gdn_lib_path: Path) -> AttentionLibrary:
+    gdn_cdll = ctypes.CDLL(str(gdn_lib_path))
+    vp, ci, i32, i64, u64 = ctypes.c_void_p, ctypes.c_int, ctypes.c_int32, ctypes.c_int64, ctypes.c_uint64
+    sb = _bind_required_symbol(gdn_cdll, "q4_gdn_scratch_bytes", (i64,), u64, gdn_lib_path)
+    launch = _bind_required_symbol(
+        gdn_cdll,
+        "q4_gdn_prefill_dev_offsets",
+        (ci, vp, i32, i64, vp, vp, vp, i64, vp, u64, vp),
+        ci,
+        gdn_lib_path,
+    )
+    return AttentionLibrary(
+        cdll=gdn_cdll,
+        q4_gdn_scratch_bytes=sb,
+        q4_gdn_prefill_dev_offsets=launch,
+        q4_qsa_required_scratch_bytes=base_lib.q4_qsa_required_scratch_bytes,
+        q4_qsa_launch_scratch_8h=base_lib.q4_qsa_launch_scratch_8h,
+    )
+
+
+def _resolve_qsa_override_library(base_lib: AttentionLibrary, qsa_lib_path: Path) -> AttentionLibrary:
+    qsa_cdll = ctypes.CDLL(str(qsa_lib_path))
+    vp, ci, i32, sz = ctypes.c_void_p, ctypes.c_int, ctypes.c_int32, ctypes.c_size_t
+    req = _bind_required_symbol(qsa_cdll, "q4_qsa_required_scratch_bytes", (ci,), sz, qsa_lib_path)
+    launch = _bind_required_symbol(
+        qsa_cdll,
+        "q4_qsa_launch_scratch_8h",
+        (vp, vp, vp, i32, i32, vp, vp, sz, i32, vp),
+        ci,
+        qsa_lib_path,
+    )
+    return AttentionLibrary(
+        cdll=qsa_cdll,
+        q4_gdn_scratch_bytes=base_lib.q4_gdn_scratch_bytes,
+        q4_gdn_prefill_dev_offsets=base_lib.q4_gdn_prefill_dev_offsets,
+        q4_qsa_required_scratch_bytes=req,
+        q4_qsa_launch_scratch_8h=launch,
+    )
+
+
 def prepare_native_attention(
     runtime,
     specs: Sequence[Mapping[str, object]],
@@ -859,6 +901,8 @@ def prepare_native_attention(
     path: str | PathLike[str] | ctypes.CDLL | AttentionLibrary | Callable[[], AttentionLibrary],
     stats: NativeAttentionStats | None = None,
     base_adapter: object | None = None,
+    qsa_lib_path: Path | None = None,
+    gdn_lib_path: Path | None = None,
 ) -> object | None:
     """Validate MR-V100 3049-kernel prefill GDN (#22) + QSA (#131) and compose adapters."""
     if (
@@ -889,10 +933,12 @@ def prepare_native_attention(
     if gdn_plan is None and qsa_plan is None:
         return base_adapter
     library, adapter, gdn_scratch = _resolve_library(path), base_adapter, None
+    gdn_library = _resolve_gdn_override_library(library, gdn_lib_path) if gdn_lib_path is not None else library
+    qsa_library = _resolve_qsa_override_library(library, qsa_lib_path) if qsa_lib_path is not None else library
     if gdn_plan is not None:
         arity, dyn_pos, tlen, static, bufs, ops = gdn_plan
         gdn_scratch = _alloc_verified_scratch(
-            int(library.q4_gdn_scratch_bytes(_PREFILL_TOKENS)),
+            int(gdn_library.q4_gdn_scratch_bytes(_PREFILL_TOKENS)),
             _GDN_MIN_SCRATCH_BYTES,
             (bufs[_STATE1_ROOT], bufs[_WS_ROOT], bufs[_RDATA_ROOT], bufs[_OFFSETS_ROOT]),
             2,
@@ -907,7 +953,7 @@ def prepare_native_attention(
                     runtime=runtime,
                     torch=torch,
                     device=dev,
-                    library=library,
+                    library=gdn_library,
                     stats=stats.gdn,
                     arity=arity,
                     dyn_pos=dyn_pos,
@@ -920,7 +966,7 @@ def prepare_native_attention(
     if qsa_plan is not None:
         arity, dyn_pos, static, bufs, ops = qsa_plan
         qsa_scratch = _alloc_verified_scratch(
-            int(library.q4_qsa_required_scratch_bytes(_QSA_MAX_CTAS)),
+            int(qsa_library.q4_qsa_required_scratch_bytes(_QSA_MAX_CTAS)),
             _QSA_MIN_SCRATCH_BYTES,
             (
                 bufs[_WS_ROOT],
@@ -941,7 +987,7 @@ def prepare_native_attention(
                     runtime=runtime,
                     torch=torch,
                     device=dev,
-                    library=library,
+                    library=qsa_library,
                     stats=stats.qsa,
                     arity=arity,
                     dyn_pos=dyn_pos,

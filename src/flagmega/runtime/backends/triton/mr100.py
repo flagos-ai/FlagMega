@@ -33,8 +33,11 @@ from typing import TYPE_CHECKING
 
 from flagmega.runtime.entries.tensor_abi import _torch
 
+from .mr100_adapters.batched_decode import MR100BatchedDecodeRunner as MR100BatchedDecodeRunner
+
 if TYPE_CHECKING:
     from .mr100_attention import NativeAttentionStats
+    from .mr100_groups import Mr100ExtraGroups, NativeExtraGroupsStats
     from .mr100_hc import HcDecodeLibrary, NativeHcDecodeStats
     from .mr100_qsa import NativeQsaDecodeStats, QsaDecodeLibrary
 
@@ -106,6 +109,7 @@ class _DenseSpec:
     sx: int
     sy: int
     cfg: int
+    can_cublas: bool = True
 
 
 @dataclass(frozen=True)
@@ -127,7 +131,7 @@ _DENSE_SPECS: dict[str, _DenseSpec] = {
     "flagmega_main_program_106": _DenseSpec("qsa", 256, 8192, 507518976, 512, 24576, 2),
     "flagmega_main_program_126": _DenseSpec("qsa", 2048, 8192, 452993024, 12672, 20480, 2),
     "flagmega_main_program_140": _DenseSpec("qsa", 4096, 2048, 490741760, 16384, 20480, 2),
-    "flagmega_main_program_159": _DenseSpec("qsa", 256, 8192, 511713280, 0, 30720, 2),
+    "flagmega_main_program_159": _DenseSpec("qsa", 256, 8192, 511713280, 0, 30720, 2, can_cublas=False),
 }
 
 _LINEAR_MOE = _MoeLayerSpec(
@@ -237,6 +241,18 @@ class NativePrefillStats:
     attention: NativeAttentionStats | None = None
     moe_dispatch_skips: int = 0
     moe_direct_launched: int = 0
+    extra_groups: NativeExtraGroupsStats | None = None
+    numerical_contract: str = "qwen4-gguf-w4a16-g32"
+
+
+_MMA_DENSE_BEST_CFG: dict[tuple[int, int], int] = {
+    (2048, 12288): 0,
+    (4096, 2048): 2,
+    (2048, 8192): 0,
+    (256, 8192): 0,
+    (8192, 256): 3,
+    (2048, 2048): 2,
+}
 
 
 @dataclass(frozen=True)
@@ -251,6 +267,11 @@ class _NativeLibrary:
     q4_dhc_sigmoid_mix4: object | None = None
     q4_dhc_mlp_prep: object | None = None
     fm_gate_direct: object | None = None
+    fm_pack_gate: object | None = None
+    fm_pack_down: object | None = None
+    mma_dense_cdll: ctypes.CDLL | None = None
+    mma_moe_cdll: ctypes.CDLL | None = None
+    mma_dense_cfg: int | Mapping[tuple[int, int], int] | None = None
 
 
 @dataclass(frozen=True)
@@ -267,6 +288,10 @@ class _PinnedBuffers:
     workspace: object
     scratch: object
     scratch_ptr: ctypes.c_void_p
+    pack0: object | None = None
+    pack1: object | None = None
+    pack0_ptr: ctypes.c_void_p | None = None
+    pack1_ptr: ctypes.c_void_p | None = None
 
 
 @dataclass
@@ -277,6 +302,13 @@ class _NativePrefillConfig:
     stats: NativePrefillStats
     qsa_decode: bool = False
     hc_decode: bool = False
+    extra_groups: Mr100ExtraGroups | None = None
+    mma: bool = False
+    bf16_routed_moe: bool = False
+    mma_dense_path: Path | None = None
+    mma_moe_path: Path | None = None
+    mma_dense_cfg: int | Mapping[tuple[int, int], int] | None = None
+    extra_libs_dir: Path | None = None
     library: _NativeLibrary | None = None
     qsa_library: QsaDecodeLibrary | None = None
     hc_library: HcDecodeLibrary | None = None
@@ -292,7 +324,20 @@ class _NativePrefillConfig:
 
     def load_library(self) -> _NativeLibrary:
         if self.library is None:
-            self.library = _load_library(self.path, dense=self.dense, moe=self.moe)
+            kwargs: dict[str, object] = {"dense": self.dense, "moe": self.moe}
+            if self.mma:
+                inplace_packed = bool(
+                    self.extra_groups is not None
+                    and getattr(self.extra_groups, "inplace_fl_packed", False)
+                )
+                kwargs.update(
+                    mma_dense_path=self.mma_dense_path,
+                    mma_moe_path=self.mma_moe_path,
+                    mma_dense_cfg=self.mma_dense_cfg,
+                    inplace_fl_packed=inplace_packed,
+                    bf16_routed_moe=self.bf16_routed_moe,
+                )
+            self.library = _load_library(self.path, **kwargs)
         return self.library
 
     def load_qsa_library(self) -> QsaDecodeLibrary:
@@ -333,19 +378,46 @@ def native_prefill(
     qsa_decode: bool = False,
     hc_decode: bool = False,
     attention: bool = False,
+    extra_libs_dir: str | PathLike[str] | None = None,
+    mma: bool = False,
+    bf16_routed_moe: bool = True,
+    mma_dense_lib: str | PathLike[str] | None = None,
+    mma_moe_lib: str | PathLike[str] | None = None,
+    mma_dense_cfg: int | Mapping[tuple[int, int], int] | None = None,
 ) -> Iterator[NativePrefillStats]:
-    """Enable opt-in MR-V100 native C++ prefill (and optional QSA/HC decode) dispatch."""
+    """Enable opt-in MR-V100 native C++ prefill (and optional QSA/HC decode, extra groups, and MMA) dispatch."""
     if (
         not isinstance(dense, bool)
         or not isinstance(moe, bool)
         or not isinstance(qsa_decode, bool)
         or not isinstance(hc_decode, bool)
         or not isinstance(attention, bool)
+        or not isinstance(mma, bool)
+        or not isinstance(bf16_routed_moe, bool)
     ):
-        raise TypeError("dense, moe, qsa_decode, hc_decode, and attention must be bool values.")
+        raise TypeError("dense, moe, qsa_decode, hc_decode, attention, mma, and bf16_routed_moe must be bool values.")
     resolved = Path(path).resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"MR100 native library not found: {resolved}")
+    resolved_extra_dir = Path(extra_libs_dir).resolve() if extra_libs_dir is not None else None
+    resolved_mma_dense: Path | None = None
+    resolved_mma_moe: Path | None = None
+    if mma:
+        base_dir = resolved_extra_dir if resolved_extra_dir is not None else resolved.parent
+        d_cand = Path(mma_dense_lib).resolve() if mma_dense_lib is not None else (base_dir / "dense_mma.so")
+        m_cand = Path(mma_moe_lib).resolve() if mma_moe_lib is not None else (base_dir / "moe_mma.so")
+        if dense:
+            if not d_cand.is_file():
+                raise FileNotFoundError(f"MR100 MMA requested but dense_mma.so not found: {d_cand}")
+            resolved_mma_dense = d_cand
+        if moe:
+            if not m_cand.is_file():
+                raise FileNotFoundError(f"MR100 MMA requested but moe_mma.so not found: {m_cand}")
+            resolved_mma_moe = m_cand
+        if resolved_mma_dense is None and resolved_mma_moe is None:
+            raise FileNotFoundError(
+                f"MR100 MMA requested but neither dense_mma.so ({d_cand}) nor moe_mma.so ({m_cand}) found."
+            )
     qsa_stats = None
     if qsa_decode:
         from .mr100_qsa import NativeQsaDecodeStats
@@ -356,7 +428,30 @@ def native_prefill(
         from .mr100_hc import NativeHcDecodeStats
 
         hc_stats = NativeHcDecodeStats()
-    stats = NativePrefillStats(qsa_decode=qsa_stats, hc_decode=hc_stats)
+    use_bf16_routed_moe = False
+    if mma and moe and bf16_routed_moe and resolved_extra_dir is not None and resolved_mma_moe is not None:
+        pf_turbo_cand = resolved_extra_dir / "prefill_turbo.so"
+        if not pf_turbo_cand.is_file():
+            raise FileNotFoundError(f"MR100 MMA bundle missing required prefill_turbo.so: {pf_turbo_cand}")
+        use_bf16_routed_moe = True
+    extra_groups = None
+    extra_stats = None
+    if resolved_extra_dir is not None:
+        from .mr100_groups import create_extra_groups
+
+        extra_groups = create_extra_groups(resolved_extra_dir, mma=mma, bf16_routed_moe=use_bf16_routed_moe)
+        extra_stats = extra_groups.stats
+    numerical_contract = (
+        "qwen4-gguf-w4a16-g32+bf16-routed-moe"
+        if use_bf16_routed_moe
+        else "qwen4-gguf-w4a16-g32"
+    )
+    stats = NativePrefillStats(
+        qsa_decode=qsa_stats,
+        hc_decode=hc_stats,
+        extra_groups=extra_stats,
+        numerical_contract=numerical_contract,
+    )
     if attention:
         from .mr100_attention import NativeAttentionStats
 
@@ -367,6 +462,13 @@ def native_prefill(
         moe=moe,
         qsa_decode=qsa_decode,
         hc_decode=hc_decode,
+        extra_groups=extra_groups,
+        mma=mma,
+        bf16_routed_moe=use_bf16_routed_moe,
+        mma_dense_path=resolved_mma_dense,
+        mma_moe_path=resolved_mma_moe,
+        mma_dense_cfg=(_MMA_DENSE_BEST_CFG if mma_dense_cfg is None else mma_dense_cfg),
+        extra_libs_dir=resolved_extra_dir,
         stats=stats,
     )
     token = _ACTIVE_CONFIG.set(config)
@@ -374,6 +476,8 @@ def native_prefill(
         yield stats
     finally:
         _ACTIVE_CONFIG.reset(token)
+        if extra_groups is not None:
+            extra_groups.uninstall()
 
 
 @dataclass(frozen=True)
@@ -384,6 +488,7 @@ class _DenseOp:
     x_ptr: ctypes.c_void_p
     w_ptr: ctypes.c_void_p
     y_ptr: ctypes.c_void_p
+    can_cublas: bool = False
 
 
 @dataclass(frozen=True)
@@ -446,11 +551,21 @@ def _load_library(
     moe: bool,
     qsa_decode: bool = False,
     hc_decode: bool = False,
+    mma_dense_path: Path | None = None,
+    mma_moe_path: Path | None = None,
+    mma_dense_cfg: int | Mapping[tuple[int, int], int] | None = None,
+    inplace_fl_packed: bool = False,
+    bf16_routed_moe: bool = False,
 ) -> _NativeLibrary:
     cdll = ctypes.CDLL(str(path))
+    mma_dense_cdll = ctypes.CDLL(str(mma_dense_path)) if mma_dense_path is not None else None
+    mma_moe_cdll = ctypes.CDLL(str(mma_moe_path)) if mma_moe_path is not None else None
+    dense_src = mma_dense_cdll if mma_dense_cdll is not None else cdll
+    moe_src = mma_moe_cdll if mma_moe_cdll is not None else cdll
+
     fm_dense = None
     if dense:
-        fm_dense = cdll.fm_dense
+        fm_dense = dense_src.fm_dense
         fm_dense.argtypes = (
             ctypes.c_int,
             ctypes.c_int,
@@ -465,11 +580,13 @@ def _load_library(
     fm_gate = None
     fm_gate_direct = None
     fm_down = None
+    fm_pack_gate = None
+    fm_pack_down = None
     if moe:
-        fm_group = cdll.fm_group
+        fm_group = moe_src.fm_group
         fm_group.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
         fm_group.restype = ctypes.c_int
-        fm_gate = cdll.fm_gate
+        fm_gate = moe_src.fm_gate
         fm_gate.argtypes = (
             ctypes.c_void_p,
             ctypes.c_void_p,
@@ -479,7 +596,7 @@ def _load_library(
             ctypes.c_void_p,
         )
         fm_gate.restype = ctypes.c_int
-        fm_gate_direct = getattr(cdll, "fm_gate_direct", None)
+        fm_gate_direct = getattr(moe_src, "fm_gate_direct", None)
         if fm_gate_direct is not None:
             fm_gate_direct.argtypes = (
                 ctypes.c_void_p,
@@ -490,7 +607,12 @@ def _load_library(
                 ctypes.c_void_p,
             )
             fm_gate_direct.restype = ctypes.c_int
-        fm_down = cdll.fm_down
+        use_down_bf16 = bool(
+            bf16_routed_moe
+            and mma_moe_cdll is not None
+            and hasattr(moe_src, "fm_down_bf16")
+        )
+        fm_down = moe_src.fm_down_bf16 if use_down_bf16 else moe_src.fm_down
         fm_down.argtypes = (
             ctypes.c_void_p,
             ctypes.c_void_p,
@@ -499,6 +621,13 @@ def _load_library(
             ctypes.c_void_p,
         )
         fm_down.restype = ctypes.c_int
+        if mma_moe_cdll is not None and not inplace_fl_packed:
+            fm_pack_gate = moe_src.fm_pack_gate
+            fm_pack_gate.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+            fm_pack_gate.restype = ctypes.c_int
+            fm_pack_down = moe_src.fm_pack_down
+            fm_pack_down.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+            fm_pack_down.restype = ctypes.c_int
     q4_idx = None
     q4_pv = None
     if qsa_decode:
@@ -525,6 +654,11 @@ def _load_library(
         q4_dhc_sigmoid_mix4=q4_dhc_sigmoid_mix4,
         q4_dhc_mlp_prep=q4_dhc_mlp_prep,
         fm_gate_direct=fm_gate_direct,
+        fm_pack_gate=fm_pack_gate,
+        fm_pack_down=fm_pack_down,
+        mma_dense_cdll=mma_dense_cdll,
+        mma_moe_cdll=mma_moe_cdll,
+        mma_dense_cfg=mma_dense_cfg if mma_dense_cdll is not None else None,
     )
 
 
@@ -703,6 +837,7 @@ def _build_dense_op(
         x_ptr=ctypes.c_void_p(buffers.workspace_ptr + x_offset),
         w_ptr=ctypes.c_void_p(buffers.rdata_ptr + w_offset),
         y_ptr=ctypes.c_void_p(buffers.workspace_ptr + y_offset),
+        can_cublas=dense_spec.can_cublas,
     )
 
 
@@ -1208,6 +1343,7 @@ class _Mr100NativePrefillAdapter:
         pinned: _PinnedBuffers,
         ops: dict[int, _DenseOp | _MoeGateOp | _MoeDownOp],
         dispatch_skips: dict[int, _MoeDispatchSkipOp] | None = None,
+        use_cublas_dense: bool = False,
     ) -> None:
         self._torch = torch
         self._device = device
@@ -1217,6 +1353,7 @@ class _Mr100NativePrefillAdapter:
         self._pinned = pinned
         self._ops = ops
         self._dispatch_skips = dispatch_skips or {}
+        self._use_cublas_dense = use_cublas_dense
         self._wrapped_direct_gates: set[int] = set()
         self._last_group_key: tuple[str, int, int] | None = None
 
@@ -1252,55 +1389,68 @@ class _Mr100NativePrefillAdapter:
         self.stats.moe_dispatch_skips += 1
         return True
 
+    def _launch_dense_op(self, op: _DenseOp, stream_arg: ctypes.c_void_p) -> None:
+        if self._use_cublas_dense:
+            cfg = 100 if op.can_cublas else 101
+        else:
+            mcfg = self._library.mma_dense_cfg
+            if isinstance(mcfg, Mapping):
+                cfg = int(mcfg.get((op.k, op.n), 0))
+            elif mcfg is not None:
+                cfg = int(mcfg)
+            else:
+                cfg = op.cfg
+        rc = self._library.fm_dense(cfg, op.k, op.n, op.x_ptr, op.w_ptr, op.y_ptr, stream_arg)
+        if rc != 0:
+            raise RuntimeError(f"MR100 fm_dense failed with status {rc}")
+        self.stats.launched += 1
+        self.stats.dense_launched += 1
+
+    def _launch_moe_gate_op(
+        self,
+        op: _MoeGateOp,
+        stream_handle: int,
+        stream_arg: ctypes.c_void_p,
+        scratch_ptr: ctypes.c_void_p,
+    ) -> None:
+        gate_w_ptr = op.gate_w_ptr
+        up_w_ptr = op.up_w_ptr
+        if self._library.fm_pack_gate is not None:
+            gate_w_ptr = self._pinned.pack0_ptr
+            up_w_ptr = self._pinned.pack1_ptr
+            rc = self._library.fm_pack_gate(op.gate_w_ptr, gate_w_ptr, stream_arg)
+            if rc != 0:
+                raise RuntimeError(f"MR100 fm_pack_gate(gate) failed with status {rc}")
+            rc = self._library.fm_pack_gate(op.up_w_ptr, up_w_ptr, stream_arg)
+            if rc != 0:
+                raise RuntimeError(f"MR100 fm_pack_gate(up) failed with status {rc}")
+        rc = self._library.fm_group(op.ids_ptr, scratch_ptr, stream_arg)
+        if rc != 0:
+            raise RuntimeError(f"MR100 fm_group failed with status {rc}")
+        if op.raw_x_ptr is not None and self._library.fm_gate_direct is not None:
+            rc = self._library.fm_gate_direct(
+                op.raw_x_ptr, gate_w_ptr, up_w_ptr, scratch_ptr, op.y_ptr, stream_arg
+            )
+            if rc != 0:
+                raise RuntimeError(f"MR100 fm_gate_direct failed with status {rc}")
+            self.stats.moe_direct_launched += 1
+        else:
+            rc = self._library.fm_gate(op.x_ptr, gate_w_ptr, up_w_ptr, scratch_ptr, op.y_ptr, stream_arg)
+            if rc != 0:
+                raise RuntimeError(f"MR100 fm_gate failed with status {rc}")
+        self._last_group_key = (op.layer_kind, op.layer, stream_handle)
+        self.stats.launched += 1
+        self.stats.moe_launched += 1
+
     def launch_op(self, op: _DenseOp | _MoeGateOp | _MoeDownOp, stream) -> None:
         stream_handle = _resolve_cuda_stream(self._torch, self._device, stream)
         stream_arg = ctypes.c_void_p(stream_handle)
         scratch_ptr = self._pinned.scratch_ptr
         if isinstance(op, _DenseOp):
-            rc = self._library.fm_dense(
-                op.cfg,
-                op.k,
-                op.n,
-                op.x_ptr,
-                op.w_ptr,
-                op.y_ptr,
-                stream_arg,
-            )
-            if rc != 0:
-                raise RuntimeError(f"MR100 fm_dense failed with status {rc}")
-            self.stats.launched += 1
-            self.stats.dense_launched += 1
+            self._launch_dense_op(op, stream_arg)
             return
         if isinstance(op, _MoeGateOp):
-            rc = self._library.fm_group(op.ids_ptr, scratch_ptr, stream_arg)
-            if rc != 0:
-                raise RuntimeError(f"MR100 fm_group failed with status {rc}")
-            if op.raw_x_ptr is not None and self._library.fm_gate_direct is not None:
-                rc = self._library.fm_gate_direct(
-                    op.raw_x_ptr,
-                    op.gate_w_ptr,
-                    op.up_w_ptr,
-                    scratch_ptr,
-                    op.y_ptr,
-                    stream_arg,
-                )
-                if rc != 0:
-                    raise RuntimeError(f"MR100 fm_gate_direct failed with status {rc}")
-                self.stats.moe_direct_launched += 1
-            else:
-                rc = self._library.fm_gate(
-                    op.x_ptr,
-                    op.gate_w_ptr,
-                    op.up_w_ptr,
-                    scratch_ptr,
-                    op.y_ptr,
-                    stream_arg,
-                )
-                if rc != 0:
-                    raise RuntimeError(f"MR100 fm_gate failed with status {rc}")
-            self._last_group_key = (op.layer_kind, op.layer, stream_handle)
-            self.stats.launched += 1
-            self.stats.moe_launched += 1
+            self._launch_moe_gate_op(op, stream_handle, stream_arg, scratch_ptr)
             return
         group_key = (op.layer_kind, op.layer, stream_handle)
         if self._last_group_key != group_key:
@@ -1308,13 +1458,13 @@ class _Mr100NativePrefillAdapter:
             if rc != 0:
                 raise RuntimeError(f"MR100 fm_group failed with status {rc}")
         self._last_group_key = None
-        rc = self._library.fm_down(
-            op.x_ptr,
-            op.down_w_ptr,
-            scratch_ptr,
-            op.y_ptr,
-            stream_arg,
-        )
+        down_w_ptr = op.down_w_ptr
+        if self._library.fm_pack_down is not None:
+            down_w_ptr = self._pinned.pack0_ptr
+            rc = self._library.fm_pack_down(op.down_w_ptr, down_w_ptr, stream_arg)
+            if rc != 0:
+                raise RuntimeError(f"MR100 fm_pack_down failed with status {rc}")
+        rc = self._library.fm_down(op.x_ptr, down_w_ptr, scratch_ptr, op.y_ptr, stream_arg)
         if rc != 0:
             raise RuntimeError(f"MR100 fm_down failed with status {rc}")
         self.stats.launched += 1
@@ -1400,7 +1550,8 @@ def _try_prepare_decode(
 ) -> tuple[bool, object | None]:
     want_qsa = config.qsa_decode and config.stats.qsa_decode is not None
     want_hc = config.hc_decode and config.stats.hc_decode is not None
-    if not want_qsa and not want_hc:
+    want_extra = config.extra_groups is not None
+    if not want_qsa and not want_hc and not want_extra:
         return False, None
     if not isinstance(specs, Sequence) or isinstance(specs, (str, bytes)):
         return False, None
@@ -1424,16 +1575,47 @@ def _try_prepare_decode(
     if want_hc:
         from .mr100_hc import prepare_native_hc_decode
 
-        adapter = prepare_native_hc_decode(
+        skip_mix = bool(config.extra_groups is not None and getattr(config.extra_groups, "has_hc_up_mix4", False))
+        hc_kwargs: dict[str, object] = {
+            "device": device,
+            "library": config.load_hc_library,
+            "stats": config.stats.hc_decode,
+            "base_adapter": adapter,
+        }
+        if skip_mix:
+            hc_kwargs["skip_fused_mix"] = True
+        adapter = prepare_native_hc_decode(runtime, specs, arguments, **hc_kwargs)
+    if want_extra:
+        adapter = config.extra_groups.prepare(
             runtime,
             specs,
             arguments,
             device=device,
-            library=config.load_hc_library,
-            stats=config.stats.hc_decode,
             base_adapter=adapter,
         )
     return True, adapter
+
+
+def _resolve_mma_attention_libs(config: _NativePrefillConfig) -> tuple[Path | None, Path | None]:
+    if not config.mma:
+        return None, None
+    search_dirs: list[Path] = []
+    if config.extra_libs_dir is not None:
+        search_dirs.append(config.extra_libs_dir)
+    if config.mma_dense_path is not None and config.mma_dense_path.parent not in search_dirs:
+        search_dirs.append(config.mma_dense_path.parent)
+    qsa_mma_path = next((d / "qsa_prefill_mma.so" for d in search_dirs if (d / "qsa_prefill_mma.so").is_file()), None)
+    gdn_mma_path = next((d / "gdn_prefill_mma.so" for d in search_dirs if (d / "gdn_prefill_mma.so").is_file()), None)
+    if config.extra_libs_dir is not None:
+        if qsa_mma_path is None:
+            raise FileNotFoundError(
+                f"MR100 MMA attention missing required qsa_prefill_mma.so in {config.extra_libs_dir}"
+            )
+        if gdn_mma_path is None:
+            raise FileNotFoundError(
+                f"MR100 MMA attention missing required gdn_prefill_mma.so in {config.extra_libs_dir}"
+            )
+    return qsa_mma_path, gdn_mma_path
 
 
 def prepare_native_prefill(
@@ -1453,19 +1635,30 @@ def prepare_native_prefill(
     adapter = None
     if config.dense or config.moe:
         adapter = _prepare_projections(runtime, specs, arguments, device, config)
-    if config.stats.attention is None:
-        return adapter
-    from .mr100_attention import prepare_native_attention
+    if config.stats.attention is not None:
+        from .mr100_attention import prepare_native_attention
 
-    return prepare_native_attention(
-        runtime,
-        specs,
-        arguments,
-        device=device,
-        path=config._shared_cdll() or config.path,
-        stats=config.stats.attention,
-        base_adapter=adapter,
-    )
+        qsa_mma_path, gdn_mma_path = _resolve_mma_attention_libs(config)
+        attn_kwargs: dict[str, object] = {
+            "device": device,
+            "path": config._shared_cdll() or config.path,
+            "stats": config.stats.attention,
+            "base_adapter": adapter,
+        }
+        if qsa_mma_path is not None:
+            attn_kwargs["qsa_lib_path"] = qsa_mma_path
+        if gdn_mma_path is not None:
+            attn_kwargs["gdn_lib_path"] = gdn_mma_path
+        adapter = prepare_native_attention(runtime, specs, arguments, **attn_kwargs)
+    if config.extra_groups is not None:
+        adapter = config.extra_groups.prepare(
+            runtime,
+            specs,
+            arguments,
+            device=device,
+            base_adapter=adapter,
+        )
+    return adapter
 
 
 def _prepare_projections(runtime, specs, arguments, device, config):
@@ -1511,13 +1704,33 @@ def _prepare_projections(runtime, specs, arguments, device, config):
             )
             if direct_plan is not None:
                 ops, dispatch_skips = direct_plan
+    pack0 = None
+    pack1 = None
+    pack0_ptr = None
+    pack1_ptr = None
+    if library.fm_pack_gate is not None or library.fm_pack_down is not None:
+        pack0 = torch.empty(_MOE_WEIGHT_BYTES, dtype=torch.uint8, device=resolved_device)
+        pack1 = torch.empty(_MOE_WEIGHT_BYTES, dtype=torch.uint8, device=resolved_device)
+        pack0_ptr = ctypes.c_void_p(int(pack0.data_ptr()))
+        pack1_ptr = ctypes.c_void_p(int(pack1.data_ptr()))
     config.stats.skip_reason = None
     pinned = _PinnedBuffers(
         rdata=rdata,
         workspace=workspace,
         scratch=scratch,
         scratch_ptr=ctypes.c_void_p(scratch_addr),
+        pack0=pack0,
+        pack1=pack1,
+        pack0_ptr=pack0_ptr,
+        pack1_ptr=pack1_ptr,
     )
+    use_cublas_dense = False
+    if config.mma and config.extra_groups is not None and getattr(config.extra_groups, "inplace_dense_unpacked", False):
+        use_cublas_dense = bool(
+            config.extra_groups.ensure_inplace_dense_unpacked(
+                runtime, len(specs), arguments, resolved_device
+            )
+        )
     return _Mr100NativePrefillAdapter(
         torch=torch,
         device=resolved_device,
@@ -1527,4 +1740,5 @@ def _prepare_projections(runtime, specs, arguments, device, config):
         pinned=pinned,
         ops=ops,
         dispatch_skips=dispatch_skips,
+        use_cublas_dense=use_cublas_dense,
     )

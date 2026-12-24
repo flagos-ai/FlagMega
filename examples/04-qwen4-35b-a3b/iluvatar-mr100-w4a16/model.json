@@ -1,0 +1,57 @@
+{
+  "schema": "flagmega.example-catalog/v1",
+  "id": "qwen4-35b-a3b-iluvatar-mr100-w4a16",
+  "model": {
+    "name": "Qwen4-35B-A3B",
+    "family": "qwen4",
+    "task": "llm-decode",
+    "checkpoint": "FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS"
+  },
+  "hardware": {
+    "vendor": "Iluvatar",
+    "device": "Iluvatar MR-V100 32 GiB",
+    "target": "iluvatar-bi-v150",
+    "cards": 1
+  },
+  "precision": {
+    "quantization": "W4A16",
+    "format": "GGUF"
+  },
+  "backend": "triton",
+  "performance": {
+    "metric": "Warm median B=1 decode throughput",
+    "value": "75.20",
+    "unit": "tokens/s",
+    "boundary": "Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle; cold run and B=2 pair (120.47 tokens/s warm median) reported separately",
+    "flagtree_ref": "0.7.1a2+iluvatar3.6",
+    "workload": "4096+1024 (B=1)",
+    "baseline": {
+      "name": "FlagMega default non-MMA (4096+16 smoke)",
+      "value": "18.39",
+      "speedup": "4.09x"
+    },
+    "additional_baselines": [
+      {
+        "name": "vLLM-FL R57 (historical MR100 B=1 ref)",
+        "value": "67.41",
+        "speedup": "+11.6%"
+      }
+    ]
+  },
+  "commands": {
+    "setup": "bash examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100.sh --tuned \"$OUT_DIR/tuned.so\"\npython examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100_mma.py --out-dir \"$OUT_DIR\"\npython examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/pack_compact_w8a16.py \\\n  --model-dir \"$MODEL_SAFETENSORS\" --artifact \"$ARTIFACT\" --out-dir \"$OUT_DIR\"",
+    "compile": "flagmega compile --model \"$MODEL\" --full-model --buckets 1,2-2048 \\\n  --target iluvatar-bi-v150 --emit-executable --no-rdata-cache \\\n  --output \"$ARTIFACT\" --json",
+    "run": "python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \\\n  --artifact \"$ARTIFACT\" --ids-file \"$IDS_4096\" \\\n  --max-new-tokens 1024 --ignore-eos --repeat 4 \\\n  --mr100-tuned-lib \"$OUT_DIR/tuned.so\" \\\n  --mr100-extra-libs-dir \"$OUT_DIR\" --mr100-mma"
+  },
+  "figures": [
+    "figures/mr100-qwen4-throughput.svg"
+  ],
+  "published_artifact": null,
+  "flagrelease": {
+    "release_id": "qwen4-35b-a3b-iluvatar-mr100-w4a16",
+    "status": "source_only",
+    "url": null,
+    "sha256": null,
+    "flagtree_ref": null
+  }
+}

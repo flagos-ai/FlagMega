@@ -1,43 +1,29 @@
-# Qwen4-35B-A3B W4A16 的 FlagMega Prefill 与 Decode
+# Qwen4-35B-A3B W4A16 on Iluvatar MR100 (FlagMega Prefill & Decode)
 
-2026-12-21，开发验证版。基于 [FlagMega PR #31](https://github.com/flagos-ai/FlagMega/pull/31) 的 `fd7346dcc465cb560fbe397ccd7e7a079e82e5fa`，分支 `mr100-qwen4-native31`。推理入口为 `run.py`，调用 FlagMega 的 `TextGenerationEngine`、`ArtifactBackend` 和 `HostStagedMultiBucketRuntime`。前端不需要 llama.cpp、ggml-flagos 或 vLLM。当前一次处理一个文本请求。
+You will build and run the full 40-layer Qwen4-35B-A3B W4A16 dual-bucket FlagMega artifact on a single **Iluvatar MR-V100 32 GiB (`iluvatar-bi-v150` / `ivcore11`)** GPU using **100% FlagMega Jinja2-generated operators** (zero hand-written standalone `.cu` sources added), supporting both single-sequence (`B=1`) and true batched CUDA-Graph (`B=2`) execution.
 
-## 可以复现到哪一步
+- **Time:** ~2 min to compile the 14 pure-Jinja MR100 libraries and `tuned.so` (reused in <1 s on subsequent runs via `build_inputs.json`), ~30 s to pack lossless compact W8A16 decode weights, and ~2–3 min per 4×(4096+1024) formal benchmark run.
 
-| 检查 | 本地结果 | 适用范围 |
-|---|---|---|
-| 随机权重分块与逐 token 参考执行 | 通过 | 两层、隐藏维 256、4 个路由专家，检查块长 2、4、6、9，覆盖跨块状态和重置 |
-| 宽维度编译 | 通过 | 两层、隐藏维 2048、HC 4、GDN 32 个值头、QSA 16 个查询头及 Top-2048、8 个路由专家、词表 256。合成权重只验证结构 |
-| 两份 bufferized TIR 与完整产物校验 | 通过 | 两种样例均通过。宽维度样例共享只读镜像 247032064 字节，Prefill 工作区 1401946112 字节 |
-| MR100 完整 40 层模型 | 待验证 | 尚无 GPU JIT、图捕获、端到端精度、峰值显存或吞吐结论 |
+## Prerequisites
 
-本次编译使用 PR 自带的天数目标 `iluvatar-bi-v150`。这是后端移植检查，尚未证明其运行时对 MR100 的兼容性。默认硬件校验仍生效。不要绕过设备、显存、协作启动或同步检查。已生成的测试产物只用于开发检查，不可用作模型交付。
+- Follow the repository setup in [`CONTRIBUTING.md`](../../../CONTRIBUTING.md) and architecture rules in [`docs/design/00-architecture.md`](../../../docs/design/00-architecture.md).
+- **Verified hardware & software stack:**
+  - Single idle **Iluvatar MR-V100 32 GiB** (`0000:35:00.0`, `ivcore11`, CoreX 5.0.0 driver & SDK, zero ECC errors, temperature < 58 °C before launch)
+  - PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6` (Triton `3.6.0`), Clang `22.1.0` (`-x ivcore --cuda-gpu-arch=ivcore11`), Jinja2 `3.1.6`
+  - Checkpoint: [FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS](https://modelscope.cn/models/FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS) (`MODEL` converted GGUF with `qwen4exp` metadata, symmetric G32 `Q4_0` routed/shared experts and BF16 dense/activations/KV; `MODEL_SAFETENSORS` original W4A16 safetensors directory containing `model.safetensors.index.json`; `TOKENIZER` local tokenizer directory).
 
-## 实际测试范围
+## Quick CPU Regression (No GPU Required)
 
-- 两层随机权重的 10 项专项测试通过。输入 257 token 时对照块长 64 和 127，输入 2049 token 时对照块长 2048 和 511。两组在生成 4 个 token 后都得到相同的输出 ID，末端 logits 最大绝对差为 0，KV 和索引缓存长度分别为 260 和 2052。这里的比较基准是同一小模型的不同分块方式。
-- 另一次扩展回归在新增上述两条跨页测试前完成，376 项通过、1 项跳过、5 项失败。失败集中在 Triton 模块导入、生成代码加载、连续批处理，均报告本地缺少 `triton`。这些计数有重叠，不应相加。
-- 宽维度双阶段产物包含 3 个 Decode 程序和 11 个 Prefill 程序。程序文件通过 Python 语法检查，额外检查了 GDN 与 MoE 循环上界、KV 增量、QSA 按行寻址。程序数不等于 GPU 启动次数。
-- 待实机重点检查共享权重显存、QSA 首次触发 Top-K 排序的边界、GDN 跨行同步、异常退出和温度。未验证 B2 或对 vLLM-FL 的性能增益。
-
-## 改动及限制
-
-- 复用 PR 的单 token Decode 和多 token Prefill 分桶。前者声明 CUDA Graph，后者动态处理 2 到 2048 token。输入较长时由运行时切块，最后只余 1 token 时走 Decode。两阶段共用只读权重和一套请求状态。
-- 输入取自 [FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS](https://modelscope.cn/models/FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS) 之前转换的 R38 GGUF。要求 qwen4exp 元数据，路由和共享专家为对称 G32 Q4_0，激活、KV 和 ngram 表为 BF16。GGUF 在这里只是文件格式。原始压缩 safetensors 目录不能直接传给这套入口。
-- ngram 表保留在主机，按请求取行。批量读取与逐行查询已经逐元素核对，包含 EOS 边界。CPU 参考执行限制在小型两层测试上，GPU 入口不回落到参考执行。
-- 共享专家单列门控使用点积，避免编译时填充后丢失输入。Prefill 与 Decode 独立优化后统一常量布局，避免在共享权重上只为 Decode 重排。修正了动态末行切片、最后一块实际长度、KV 指针推进、跨行 GDN 状态及 QSA 因果位置。
-- 复用并适配了 FlagMega 的 Triton 模板。GDN 仍按行递推，稀疏专家 GPU 代码仍走 SIMT。按专家分组解包的优化只在参考求值器中。上述改动没有引入手写 CUDA C、ixFormer、低精度激活或新的环境变量。
-- 生产目标为单卡 x86 MR100 与 CoreX 5.0.0。现有实测来自本地 macOS，Python 3.12、PyTorch 2.10.0。当前主机没有运行天数 FlagTree/Triton。不能据此与 vLLM-FL 的历史结果计算加速比。
-
-## 本地验证
-
-从本仓库根目录运行，开发环境需要 PyTorch、gguf、pytest 和项目依赖。宽维度测试会生成约 232 MiB 的临时 GGUF，并编译、校验两个阶段。无需外部模型或远程服务。
+Run the MR100 template, manifest, runtime safety, and synthetic 2-layer CPU reference checks from the repository root:
 
 ```bash
-python -m pytest -q tests/importer/test_qwen4_w4a16.py tests/integration/qwen4/test_corex_prefill.py
+python -m pytest -q tests/mr100/ \
+  tests/codegen/triton/candidates/test_local_primitive_preferences.py \
+  tests/targets/test_iluvatar_target.py \
+  tests/query/test_domain_queries.py
 ```
 
-复现一次随机权重参考执行。种子 21 的 9 个输入按 4、4、1 分块。示例观察到末尾 logits 最大绝对差为 0，输出 ID 为 97、222、106、176。首个输出取自 Prefill，接下来执行 3 次 Decode。生成的最后一个 token 尚未写入 KV，故已消费长度是 12。
+Synthetic 2-layer CPU prefill-vs-serial parity smoke test (`run.py --fixture-cpu`):
 
 ```bash
 EXAMPLE=examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16
@@ -48,33 +34,143 @@ import sys
 from tests.integration.qwen4.gguf_fixture import build_split_checkpoint
 build_split_checkpoint(Path(sys.argv[1]), random_seed=21, w4a16=True, stem="Qwen4-W4A16")
 PY
-python "$EXAMPLE/run.py" --fixture-cpu "$FIXTURE/Qwen4-W4A16-00001-of-00003.gguf" \
-    --ids '[13,2,0,33,42,7,16,17,8]' --max-new-tokens 4 --ignore-eos --check-prefill
+python "$EXAMPLE/run.py" \
+  --fixture-cpu "$FIXTURE/Qwen4-W4A16-00001-of-00003.gguf" \
+  --ids '[13,2,0,33,42,7,16,17,8]' --max-new-tokens 4 --ignore-eos --check-prefill
 ```
 
-## 待实机验证的运行步骤
+## Build & Verify on MR100
 
-在已确认健康、独占的单张 MR100 上，先核实 CoreX 和 FlagTree 的版本、设备兼容性及可用内存。保持该环境已有的 PyTorch 与 FlagTree。使用本工作树安装 FlagMega 与 GGUF 读取依赖，文本输入另需匹配的本地 Transformers tokenizer。请勿使用出现未纠正 ECC 错误的卡。以下命令以本仓库为工作目录，模型、分词器和空的产物目录由调用者指定。
+All commands below run from the repository root on an exclusive idle MR100 (`CUDA_VISIBLE_DEVICES=0`). Write compiled libraries and packed weights to an output directory **outside** the repository tree (`OUT_DIR`).
+
+### 1. Compile and Verify the Dual-Bucket Artifact
 
 ```bash
-set -eu
-: "${GPU:?select a healthy idle MR100}"
-: "${MODEL:?path to the converted W4A16 model.gguf}"
-: "${TOKENIZER:?path to the original local tokenizer and config}"
-: "${ARTIFACT:?new output directory on persistent storage}"
-export CUDA_VISIBLE_DEVICES="$GPU"
-EXAMPLE=examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16
+set -euo pipefail
+: "${MODEL:?path to converted W4A16 model.gguf}"
+: "${MODEL_SAFETENSORS:?path to FlagRelease/Qwen4-35B-A3B-W4A16-iluvatar-FlagOS safetensors directory}"
+: "${ARTIFACT:?persistent output directory for dual-bucket artifact}"
+: "${OUT_DIR:?output directory outside the repository for compiled MR100 libraries}"
+
+export CUDA_VISIBLE_DEVICES=0
+export FLAGMEGA_QKV_PIPELINE=0
+export FLAGMEGA_QWEN4_MAX_CONTEXT=5120
+
 flagmega compile --model "$MODEL" --full-model --buckets 1,2-2048 \
-    --target iluvatar-bi-v150 --emit-executable --no-rdata-cache --output "$ARTIFACT" --json
+  --target iluvatar-bi-v150 --emit-executable --no-rdata-cache \
+  --output "$ARTIFACT" --json
+
 for phase in decode prefill; do
-    flagmega verify "$ARTIFACT/buckets/$phase/ir/final.py" \
-        --expect-stage bufferized_tir --expect-dialect bufferized_tir --json
+  flagmega verify "$ARTIFACT/buckets/$phase/ir/final.py" \
+    --expect-stage bufferized_tir --expect-dialect bufferized_tir --json
 done
 flagmega artifact verify "$ARTIFACT" --json
-python "$EXAMPLE/run.py" --artifact "$ARTIFACT" --tokenizer "$TOKENIZER" \
-    --prompt '中国的首都是哪里？' --max-new-tokens 16 --check-prefill
 ```
 
-`--check-prefill` 在计时前用同一个产物分别跑分块输入和逐 token 输入，检查末端位置、有限值、贪心首 token 和 logits（rtol 0.01，atol 0.003），然后重置请求。参考结果只能说明两条执行路径的一致性，模型精度还需和已验证的 W4A16 参考输出对拍。
+### 2. Render & Compile All Pure-Jinja MR100 Operator Libraries
 
-先验证短提示和分块边界 2047、2048、2049、2050。4K 输入加 1K 输出需要至少 5120 的上下文容量，编译前可使用 PR 已有的 `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`。分块上限与总上下文容量是两个独立参数。计时前关闭对拍，固定相同 token ID、长度、EOS 策略和预热条件，分别报告 TTFT、Prefill、Decode 与端到端输出吞吐。多请求合批及 CUDA Graph 回放稳定性仍待单独测试。
+Every MR100 native library is rendered strictly via `jinja2.StrictUndefined` from templates under `src/flagmega/codegen/triton/kernels/.../platforms/iluvatar/bi_v150/*.cu.jinja`. Cached `.so` reuse is bound to template, context, compiler, and flag digests in `$OUT_DIR/build_inputs.json`.
+
+```bash
+bash examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100.sh --tuned "$OUT_DIR/tuned.so"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/build_mr100_mma.py --out-dir "$OUT_DIR"
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/pack_compact_w8a16.py \
+  --model-dir "$MODEL_SAFETENSORS" --artifact "$ARTIFACT" --out-dir "$OUT_DIR"
+```
+
+The 14 pure-Jinja `.so` libraries produced in `$OUT_DIR` are:
+`dense_mma.so`, `moe_mma.so`, `compact_gemv_mma.so`, `shared_mma.so`, `decmoe_packed.so`, `qsa_prefill_mma.so`, `score_flash.so`, `gdn_prefill_mma.so`, `prefill_turbo.so`, `decfuse_mma.so`, `decfast_mma.so`, `hc_prefill_mma.so`, `decgdn.so`, and `rope.so`.
+
+## Numerical Contracts & Parity Scope
+
+| Mode | CLI flags | Recorded `numerical_contract` | Numerical behavior & verified parity |
+| --- | --- | --- | --- |
+| Default non-MMA (reference) | *(no `--mr100-mma`)* | `qwen4-gguf-w4a16-g32` | Preserves the exact default FlagMega Triton / R43 reference path (`16/16` bit-exact smoke verified on `4096-1`, `c95ed8c2f471`). |
+| Opt-in MMA (strict FP32 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma --mr100-strict-fp32-moe` | `qwen4-gguf-w4a16-g32` | Keeps FP32 per-route MoE down-projection outputs while using Tensor-Core BF16 MMA GEMV/attention; 4 tie-break tokens differ at steps 1–4 on synthetic random `4096-1` (`60/64` R43 match, `finite_logits=true`). |
+| Opt-in MMA (default BF16 routed MoE) | `--mr100-tuned-lib ... --mr100-extra-libs-dir ... --mr100-mma` | `qwen4-gguf-w4a16-g32+bf16-routed-moe` | Halves prefill MoE down-projection traffic via BF16 per-route outputs into the fused routed-sum kernel. Matches `1020/1024` R43 tokens on synthetic random `4096-1`, produces fluent technical Chinese on `reading32`, and matches True B=2 **1024/1024 bit-for-bit** on both sequences. |
+
+## Run Commands
+
+### Smoke Check (Finite Logits + Prefill Parity)
+
+```bash
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
+  --artifact "$ARTIFACT" --tokenizer "$TOKENIZER" \
+  --prompt 'What is FlagMega?' --max-new-tokens 16 --check-prefill
+```
+
+### B=1 Formal Benchmark (`4× 4096+1024`)
+
+```bash
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run.py \
+  --artifact "$ARTIFACT" --ids-file "$IDS_4096" \
+  --max-new-tokens 1024 --ignore-eos --repeat 4 \
+  --mr100-tuned-lib "$OUT_DIR/tuned.so" \
+  --mr100-extra-libs-dir "$OUT_DIR" --mr100-mma
+```
+
+Add `--mr100-strict-fp32-moe` to retain FP32 per-route MoE outputs.
+
+### True B=2 Batched CUDA-Graph Benchmark (`4× 2×(4096+1024)`)
+
+`run_b2.py` executes two completely independent sequences (`state_0`, `state_1`) in lockstep with shared read-only weights, coalesced B=2 MoE/GEMV/stateful Jinja kernels, and CUDA Graph capture keyed by the full live buffer-pointer tuple:
+
+```bash
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/run_b2.py \
+  --artifact "$ARTIFACT" --lib-dir "$OUT_DIR" \
+  --ids-0 "$IDS_4096" --ids-1 "$IDS_READING32" \
+  --tokenizer "$TOKENIZER" --max-new-tokens 1024 --repeat 4 \
+  --jsonl-out "$OUT_DIR/b2_pair.jsonl"
+```
+
+## Measured Performance on MR100 (`4096+1024`)
+
+- **Boundary:** Host-visible CUDA-Graph greedy decode on 4096-1 (4096 prompt tokens + 1024 output tokens = 1023 decode intervals, --ignore-eos), warm median over runs 1-3 using the 14-library pure-Jinja MMA bundle; cold run and B=2 pair (120.47 tokens/s warm median) reported separately.
+- **Artifact manifest SHA-256:** `75d0d3f85bc0fee5548a55670d6c903857d77a801d1f4f34f7cb4901c73e602b` (`Iluvatar MR-V100 32 GiB`, `0000:35:00.0`, CoreX `5.0.0`, PyTorch `2.10.0+corex.5.0.0`, FlagTree `0.7.1a2+iluvatar3.6`, `FLAGMEGA_QKV_PIPELINE=0`, `FLAGMEGA_QWEN4_MAX_CONTEXT=5120`, 0 added raw `.cu` files).
+- **Raw data & reproducible figure:** [`benchmark/mr100-qwen4-w4a16-bench.json`](benchmark/mr100-qwen4-w4a16-bench.json) and [`figures/mr100-qwen4-throughput.svg`](figures/mr100-qwen4-throughput.svg). Re-render the provenance-bound LF SVG from the repository root with:
+
+```bash
+python examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16/figures/render_figures.py
+```
+
+![Qwen4-35B-A3B W4A16 MR100 Decode Throughput](figures/mr100-qwen4-throughput.svg)
+
+### Current-Tree Per-Run Results (Cold + Warm)
+
+Every run verified `finite_logits=true`, zero kernel fallbacks, and 4/4 bit-identical outputs across repeats.
+
+| Workload | Run | Phase | TTFT (s) | Prefill (tok/s) | Decode (tok/s) | Decode ms/tok (mean / p50 / p95) | End-to-End (tok/s) | Output SHA-256 (12 hex) |
+| --- | --- | --- | ---: | ---: | ---: | --- | ---: | --- |
+| B=1 `4096-1` (4096+1024, MMA) | 0 | cold | 1.2287 | 3,335.57 | 75.18 | 13.301 / 13.299 / 13.327 | 69.02 | `da1d8172bac4` |
+| B=1 `4096-1` (4096+1024, MMA) | 1 | warm | 1.0987 | 3,730.62 | 75.19 | 13.300 / 13.299 / 13.323 | 69.64 | `da1d8172bac4` |
+| B=1 `4096-1` (4096+1024, MMA) | 2 | warm | 1.0990 | 3,729.52 | 75.20 | 13.298 / 13.298 / 13.325 | 69.65 | `da1d8172bac4` |
+| B=1 `4096-1` (4096+1024, MMA) | 3 | warm | 1.0996 | 3,727.58 | 75.20 | 13.297 / 13.297 / 13.324 | 69.65 | `da1d8172bac4` |
+| B=1 `reading32` (4096+1024, MMA) | 0 | cold | 1.2342 | 3,322.58 | 74.69 | 13.389 / 13.394 / 13.432 | 68.58 | `f2f57d2f7a0d` |
+| B=1 `reading32` (4096+1024, MMA) | 1 | warm | 1.1233 | 3,648.92 | 75.11 | 13.313 / 13.312 / 13.341 | 69.46 | `f2f57d2f7a0d` |
+| B=1 `reading32` (4096+1024, MMA) | 2 | warm | 1.1209 | 3,656.73 | 75.12 | 13.312 / 13.312 / 13.342 | 69.47 | `f2f57d2f7a0d` |
+| B=1 `reading32` (4096+1024, MMA) | 3 | warm | 1.1235 | 3,648.23 | 75.10 | 13.315 / 13.312 / 13.338 | 69.45 | `f2f57d2f7a0d` |
+| True B=2 `4096-1 + reading32` (MMA) | 0 | cold | 2.4277 | 3,374.42 | 119.77 | 16.699 / — / — (2 tok/step) | 104.96 | `da1d8172bac4` / `f2f57d2f7a0d` |
+| True B=2 `4096-1 + reading32` (MMA) | 1 | warm | 2.2162 | 3,696.43 | 120.47 | 16.602 / — / — (2 tok/step) | 106.66 | `da1d8172bac4` / `f2f57d2f7a0d` |
+| True B=2 `4096-1 + reading32` (MMA) | 2 | warm | 2.2176 | 3,694.04 | 120.49 | 16.599 / — / — (2 tok/step) | 106.67 | `da1d8172bac4` / `f2f57d2f7a0d` |
+| True B=2 `4096-1 + reading32` (MMA) | 3 | warm | 2.2166 | 3,695.72 | 120.45 | 16.604 / — / — (2 tok/step) | 106.65 | `da1d8172bac4` / `f2f57d2f7a0d` |
+| B=1 `4096-1` strict FP32 MoE (4096+64) | 0 | cold | 1.2406 | 3,303.79 | 75.12 | 13.311 / 13.297 / 13.401 | 30.78 | `5b4e81c33899` |
+| B=1 `4096-1` strict FP32 MoE (4096+64) | 1 | warm | 1.1098 | 3,693.32 | 75.22 | 13.294 / 13.295 / 13.318 | 32.87 | `5b4e81c33899` |
+| B=1 `4096-1` default non-MMA (4096+16 smoke) | 0 | cold | 70.8625 | 57.80 | 18.39 | 54.387 / 54.248 / 56.555 | 0.22 | `c95ed8c2f471` |
+
+- **Current-tree headline (`4096-1` B=1 warm median):** **75.20** tokens/s decode (**4.09x** vs current-tree default non-MMA smoke **18.39** tokens/s) and **3,729.52** tokens/s prefill.
+- **B=2 parity & CUDA Graph coverage:** Both B=2 sequences match their standalone B=1 outputs **1024/1024 bit-for-bit** (`da1d8172bac4` and `f2f57d2f7a0d`), with `graph_captures=2`, `graph_replays=1023/run`, `eager_steps=0`, `batched_compact_ops=80`, `batched_gemv_ops=55`, `batched_moe_ops=160`, `batched_hc_ops=410`, `batched_router_ops=80`, `batched_stateful_ops=70`, `paired_ops=59`, and `skipped_noop_ops=1620`.
+
+### Historical References (Not Reproduced by This Checkout)
+
+Per [`docs/guides/benchmarking.md`](../../../docs/guides/benchmarking.md), earlier-lineage measurements from prior harnesses/packaging are kept separate from the current-tree runs above:
+
+| Historical Reference (`4096+1024`, B=1) | Prefill (tok/s) | Decode (tok/s) | Delta vs current B=1 MMA (`75.20` / `3,729.52`) |
+| --- | ---: | ---: | --- |
+| FlagMega `prod126` (historical direct baseline) | 449.92 | 44.88 | 8.29× prefill / 1.68× decode |
+| vLLM-FL R57 (historical MR100 B=1 ref) | 3,331.19 | 67.41 | +12.0% prefill / +11.6% decode |
+
+## Next Steps
+
+- Review the architecture and layer contracts in [`docs/design/00-architecture.md`](../../../docs/design/00-architecture.md).
+- See the documentation map in [`docs/README.md`](../../../docs/README.md) and vendor integration notes in [`docs/vendors/index.md`](../../../docs/vendors/index.md).
+- Before opening a PR, run the full lint, stub, doc-link, and portal checks documented in [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).

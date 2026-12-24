@@ -1,0 +1,407 @@
+# Copyright 2026 FlagOS Contributors
+# SPDX-License-Identifier: Apache-2.0
+"""CPU-only checks verifying all 14 MR100 MMA libraries are generated from FlagMega Jinja templates."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+from pathlib import Path
+
+import jinja2
+import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
+_EXAMPLE = _ROOT / "examples/04-qwen4-35b-a3b/iluvatar-mr100-w4a16"
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+_EXPECTED_EXPORTS: dict[str, tuple[str, ...]] = {
+    "dense_mma": ("fm_dense", "fm_hcdown", "fm_extra", "fm_unpack_tiled16_inplace"),
+    "moe_mma": ("fm_group", "fm_gate", "fm_gate_direct", "fm_down", "fm_down_bf16", "fm_pack_q4_0"),
+    "compact_gemv_mma": ("q4_compact_gemv", "q4_compact_gemv_b2", "q4_bf16_gemv_mma", "q4_compact_verify"),
+    "shared_mma": ("fm_shared_gate", "fm_shared_down"),
+    "decmoe_packed": (
+        "fm_dec_gate",
+        "fm_dec_down",
+        "fm_dec_down_sum",
+        "fm_dec_gate_b2",
+        "fm_dec_down_sum_b2",
+        "fm_dec_shared_down_b2",
+        "fm_pack_q4_0_inplace",
+    ),
+    "qsa_prefill_mma": ("q4_qsa_required_scratch_bytes", "q4_qsa_launch_scratch_8h"),
+    "score_flash": ("q4_score_flash",),
+    "gdn_prefill_mma": ("q4_gdn_scratch_bytes", "q4_gdn_prefill_dev_offsets"),
+    "prefill_turbo": (
+        "fm_pf_embedding",
+        "fm_pf_kv_write",
+        "fm_pf_gdn_conv",
+        "fm_pf_router_mma",
+        "fm_pf_qsa_indices",
+        "fm_pf_qsa_slice_q",
+        "fm_pf_moe_routed_sum_bf16",
+        "fm_pf_shared_gate_copy",
+        "fm_pf_moe_combine_hc_add",
+    ),
+    "decfuse_mma": (
+        "q4_df_hc_rmsnorm",
+        "q4_df_hc_rmsnorm_b2",
+        "q4_df_hc_post_add_norm",
+        "q4_df_hc_post_add_norm_b2",
+        "q4_df_moe_shared_gate_copy_b2",
+        "q4_df_moe_combine_hc_add_b2",
+        "q4_df_dec_gdn_conv_b2",
+        "q4_df_dec_kv_write_b2",
+        "q4_df_qsa_idx_q_norm_rope_b2",
+        "q4_df_qsa_k_norm_rope_write_b2",
+        "q4_df_qsa_q_slice_norm_rope_b2",
+        "q4_df_qsa_gate_mul_b2",
+        "q4_df_uses_rowmajor_hc",
+        "q4_df_hc_up_mix4_b2",
+        "q4_df_hcdown_w8_b2",
+    ),
+    "decfast_mma": (
+        "q4_argmax_f32",
+        "q4_router_gemv_f32",
+        "q4_router_gemv_f32_b2",
+        "q4_router_topk8",
+        "q4_router_topk8_b2",
+        "q4_qsa_idx_score",
+        "q4_qsa_idx_score_b2",
+    ),
+    "hc_prefill_mma": ("q4_hc_group_rmsnorm", "q4_hc_sigmoid_mix4", "q4_hc_sigmoid_mix4_dual"),
+    "decgdn": ("q4_decgdn_scratch_bytes_for_cfg", "q4_decgdn_decode", "q4_decgdn_decode_b2"),
+    "rope": ("fm_rope",),
+}
+
+
+@pytest.fixture
+def mma_builder():
+    spec = importlib.util.spec_from_file_location("build_mr100_mma", _EXAMPLE / "build_mr100_mma.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_all_mma_templates_render_deterministically(mma_builder):
+    assert mma_builder.default_repo_root() == _ROOT
+    assert len(mma_builder.MMA_TEMPLATE_SPECS) == 14
+    for spec in mma_builder.MMA_TEMPLATE_SPECS:
+        tpl_path = _ROOT / spec.template_rel
+        assert tpl_path.is_file(), f"Missing Jinja template: {tpl_path}"
+        assert tpl_path.name.endswith(".cu.jinja")
+        assert "src/flagmega/codegen/triton/kernels/" in str(spec.template_rel)
+        assert "/platforms/iluvatar/bi_v150/" in spec.template_rel.as_posix()
+        code = mma_builder.render_mma_target(_ROOT, spec)
+        assert code == mma_builder.render_mma_target(_ROOT, spec)
+        assert "{{" not in code and "{%" not in code
+        assert str(_ROOT) not in code
+        assert 'extern "C"' in code, f"{spec.name} missing extern C block"
+        for sym in _EXPECTED_EXPORTS[spec.name]:
+            pattern = re.compile(rf"\b{re.escape(sym)}\s*\(")
+            assert pattern.search(code), f"{spec.name} missing exported function definition {sym}(...)"
+
+
+def test_build_reuse_is_bound_to_inputs(mma_builder, tmp_path):
+    spec = mma_builder.MMA_TEMPLATE_SPECS[0]
+    src = mma_builder.render_mma_target(_ROOT, spec)
+    so_path = tmp_path / spec.so_name
+    so_path.write_bytes(b"fake-elf-binary-v1")
+    flags = ("clang++", "-O3")
+    rec = mma_builder.compute_build_input_record(
+        _ROOT, spec, src, compiler_flags=flags, compiler_version="clang 19.0"
+    )
+    manifest = {
+        "schema": mma_builder.BUILD_INPUTS_SCHEMA,
+        "targets": {spec.name: {**rec, "so_sha256": mma_builder.sha256_file(so_path)}},
+    }
+    assert mma_builder.can_reuse_built_library(tmp_path, rec, manifest) is True
+    for key, bad_val in (
+        ("template_sha256", "0" * 64),
+        ("context_sha256", "0" * 64),
+        ("rendered_cu_sha256", "0" * 64),
+        ("compiler_flags", ["clang++", "-O2"]),
+        ("compiler_version", "clang 20.0"),
+    ):
+        assert mma_builder.can_reuse_built_library(tmp_path, dict(rec, **{key: bad_val}), manifest) is False
+    so_path.write_bytes(b"corrupted-same-size!")
+    assert mma_builder.can_reuse_built_library(tmp_path, rec, manifest) is False
+    # Corrupt build_inputs.json must raise RuntimeError rather than silently reusing
+    bad_manifest = tmp_path / "build_inputs.json"
+    bad_manifest.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        mma_builder.load_build_manifest(bad_manifest)
+
+
+def test_no_raw_handwritten_cu_assets():
+    for rel in (
+        "src/flagmega/codegen/triton/assets/cuda/iluvatar/ivcore11/mma",
+        "src/flagmega/codegen/triton/assets/cuda/iluvatar/ivcore11/groups",
+    ):
+        asset_dir = _ROOT / rel
+        assert not asset_dir.exists(), f"Raw non-Jinja CUDA asset directory should not exist: {asset_dir}"
+
+
+def test_strict_undefined_rejects_empty_context(mma_builder):
+    for spec in mma_builder.MMA_TEMPLATE_SPECS:
+        with pytest.raises(jinja2.UndefinedError):
+            mma_builder.render_template_file(_ROOT / spec.template_rel, {})
+
+
+@pytest.mark.parametrize(
+    ("name", "key", "bad_value"),
+    [
+        ("dense_mma", "m_total", 1024),
+        ("moe_mma", "num_experts", 128),
+        ("compact_gemv_mma", "group_size", 64),
+        ("shared_mma", "m_prefill", 512),
+        ("decmoe_packed", "q4_bytes", 16),
+        ("qsa_prefill_mma", "head_dim", 128),
+        ("score_flash", "splits", 16),
+        ("gdn_prefill_mma", "chunk_size", 32),
+        ("prefill_turbo", "vocab_size", 32000),
+        ("decfuse_mma", "wave_size", 32),
+        ("decfast_mma", "wave_size", 32),
+        ("hc_prefill_mma", "num_streams", 2),
+        ("decgdn", "num_value_heads", 16),
+        ("rope", "rotary_dim", 32),
+    ],
+)
+def test_reject_invalid_mma_contract(mma_builder, name, key, bad_value):
+    spec = next(s for s in mma_builder.MMA_TEMPLATE_SPECS if s.name == name)
+    bad_ctx = dict(mma_builder.MMA_CONTEXTS[name])
+    bad_ctx[key] = bad_value
+    with pytest.raises(ValueError):
+        mma_builder.render_mma_target(_ROOT, spec, bad_ctx)
+
+
+def test_native_prefill_explicit_numerical_contract_and_incomplete_bundle(tmp_path):
+    from flagmega.runtime.backends.triton.mr100 import native_prefill
+    from flagmega.runtime.backends.triton.mr100_groups import create_extra_groups
+
+    for fname in ("tuned.so", "dense_mma.so", "moe_mma.so", "prefill_turbo.so"):
+        (tmp_path / fname).write_bytes(b"placeholder")
+
+    with native_prefill(tmp_path / "tuned.so", mma=False) as st_default:
+        assert st_default.numerical_contract == "qwen4-gguf-w4a16-g32"
+
+    # Without extra_libs_dir (prefill_turbo adapter inactive), MMA must keep strict FP32 contract
+    with native_prefill(tmp_path / "tuned.so", mma=True, bf16_routed_moe=True) as st_no_extra:
+        assert st_no_extra.numerical_contract == "qwen4-gguf-w4a16-g32"
+
+    with native_prefill(tmp_path / "tuned.so", mma=True, bf16_routed_moe=False) as st_strict:
+        assert st_strict.numerical_contract == "qwen4-gguf-w4a16-g32"
+
+    # Incomplete MMA bundle directory must fail fast with FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        create_extra_groups(tmp_path, mma=True)
+
+    with pytest.raises(TypeError):
+        with native_prefill(tmp_path / "tuned.so", bf16_routed_moe="yes"):  # type: ignore[arg-type]
+            pass
+
+
+def test_run_py_preserves_default_tuned_signature(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("mr100_run_script", _EXAMPLE / "run.py")
+    run_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run_mod)
+
+    tuned_lib = tmp_path / "tuned.so"
+    tuned_lib.write_bytes(b"so")
+    artifact_dir = tmp_path / "artifact"
+    artifact_dir.mkdir()
+    (artifact_dir / "artifact.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(run_mod, "_sha256_file", lambda _p: run_mod._MR100_ARTIFACT_SHA256)
+
+    recorded: list[tuple[tuple, dict]] = []
+    import flagmega.runtime.backends.triton.mr100 as mr100_mod
+
+    def _fake_native(*pos, **kw):
+        recorded.append((pos, kw))
+        return "sentinel-ctx"
+
+    monkeypatch.setattr(mr100_mod, "native_prefill", _fake_native)
+    args = argparse.Namespace(
+        mr100_tuned_lib=tuned_lib,
+        mr100_prefill_lib=None,
+        mr100_extra_libs_dir=None,
+        mr100_mma=False,
+        mr100_strict_fp32_moe=False,
+        fixture_cpu=None,
+        artifact=artifact_dir,
+    )
+    assert run_mod._native_prefill_context(args) == "sentinel-ctx"
+    assert recorded == [((tuned_lib,), {"qsa_decode": True, "hc_decode": True, "attention": True})]
+
+
+def test_batched_decode_workspace_rebasing_and_graph_key():
+    from flagmega.runtime.backends.triton.mr100_adapters.batched_decode import (
+        MR100BatchedDecodeRunner,
+        _collect_prepared_arg_swaps,
+    )
+
+    class _FakeTensor:
+        def __init__(self, base, offset=0, nbytes=16, dtype="bf16", shape=(8,)):
+            self._base = base
+            self._offset = offset
+            self._nbytes = nbytes
+            self.dtype = dtype
+            self.shape = shape
+            self.is_cuda = True
+
+        def data_ptr(self):
+            return self._base + self._offset
+
+        def numel(self):
+            return self._nbytes // 2
+
+        def element_size(self):
+            return 2
+
+        def view(self, arg):
+            if arg == "u8":
+                return self
+            if isinstance(arg, tuple):
+                return _FakeTensor(self._base, self._offset, self._nbytes, self.dtype, arg)
+            return _FakeTensor(self._base, self._offset, self._nbytes, arg, self.shape)
+
+        def reshape(self, *_):
+            return self
+
+        def narrow(self, _dim, start, length):
+            return _FakeTensor(self._base, self._offset + start, length, self.dtype, self.shape)
+
+    class _FakeTorch:
+        Tensor = _FakeTensor
+        uint8 = "u8"
+
+    class _FakePrepared:
+        def __init__(self, args):
+            self._arguments = args
+
+    ws0_base, ws1_base = 0x100000, 0x200000
+    ws1 = _FakeTensor(ws1_base, 0, 4096)
+    slice0 = _FakeTensor(ws0_base, 512, 64, "bf16", (32,))
+    unrelated = _FakeTensor(0x900000, 0, 64)
+    pk = _FakePrepared((unrelated, slice0, 123))
+
+    swaps = _collect_prepared_arg_swaps(pk, ws0_base, 4096, ws1, 0, 0, None, _FakeTorch)
+    assert len(swaps) == 1
+    obj, orig, seq1 = swaps[0]
+    assert obj is pk
+    assert orig == (unrelated, slice0, 123)
+    assert seq1[0] is unrelated
+    assert seq1[1].data_ptr() == ws1_base + 512
+    assert seq1[1].shape == (32,)
+    assert seq1[2] == 123
+
+    # Verify buffer-pointer graph key distinguishes mixed odd/even history states
+    runner = object.__new__(MR100BatchedDecodeRunner)
+    runner.logits0 = _FakeTensor(0x300000)
+    runner.logits1 = _FakeTensor(0x310000)
+    s0_even = argparse.Namespace(history=(_FakeTensor(0x10),))
+    s0_odd = argparse.Namespace(history=(_FakeTensor(0x20),))
+    s1_even = argparse.Namespace(history=(_FakeTensor(0x30),))
+    s1_odd = argparse.Namespace(history=(_FakeTensor(0x40),))
+    in0, in1, nt0, nt1 = _FakeTensor(0x400), _FakeTensor(0x500), _FakeTensor(0x600), _FakeTensor(0x700)
+    k_ee = runner._graph_key(s0_even, s1_even, in0, in1, nt0, nt1)
+    k_eo = runner._graph_key(s0_even, s1_odd, in0, in1, nt0, nt1)
+    k_oo = runner._graph_key(s0_odd, s1_odd, in0, in1, nt0, nt1)
+    assert len({k_ee, k_eo, k_oo}) == 3
+
+
+def test_compact_w8a16_meta_and_sha256_validation(tmp_path: Path):
+    from flagmega.runtime.backends.triton.mr100_adapters.compact_gemv import _load_and_validate_compact_meta
+
+    bin_path = tmp_path / "compact_w8a16.bin"
+    meta_path = tmp_path / "compact_w8a16.json"
+    payload = b"\x01\x02\x03\x04" * 16
+    bin_path.write_bytes(payload)
+    good_sha = hashlib.sha256(payload).hexdigest()
+
+    meta_path.write_text(
+        json.dumps({"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload), "bin_sha256": good_sha}),
+        encoding="utf-8",
+    )
+    loaded = _load_and_validate_compact_meta(meta_path, bin_path)
+    assert loaded["bin_sha256"] == good_sha
+
+    meta_path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid compact_w8a16 metadata JSON"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+
+    meta_path.write_text(
+        json.dumps({"schema": "wrong", "total_bytes": len(payload), "bin_sha256": good_sha}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Unsupported compact_w8a16 schema"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+
+    meta_path.write_text(
+        json.dumps({"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload) + 4}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="size mismatch"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+
+    meta_path.write_text(
+        json.dumps(
+            {"schema": "flagmega_mr100_compact_w8a16_v1", "total_bytes": len(payload), "bin_sha256": "0" * 64}
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        _load_and_validate_compact_meta(meta_path, bin_path)
+
+
+def test_run_b2_input_guards(tmp_path: Path):
+    run_b2_mod = _load_module("mr100_run_b2_guard_test", _EXAMPLE / "run_b2.py")
+    artifact = tmp_path / "art"
+    artifact.mkdir()
+    lib_dir = tmp_path / "libs"
+    lib_dir.mkdir()
+    ids0 = tmp_path / "ids0.txt"
+    ids1 = tmp_path / "ids1.txt"
+    ids0.write_text("1 2 3\n", encoding="utf-8")
+    ids1.write_text("4 5 6\n", encoding="utf-8")
+    args = argparse.Namespace(artifact=artifact, lib_dir=lib_dir, ids_0=ids0, ids_1=ids1)
+
+    with pytest.raises(FileNotFoundError, match="Missing artifact manifest"):
+        run_b2_mod._validate_b2_inputs(args)
+
+    (artifact / "artifact.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported artifact.json SHA256"):
+        run_b2_mod._validate_b2_inputs(args)
+
+
+def test_pack_compact_w8a16_rejects_overlap_and_accepts_artifact_flag(tmp_path: Path):
+    pack_mod = _load_module("mr100_pack_guard_test", _EXAMPLE / "pack_compact_w8a16.py")
+    model_dir = tmp_path / "model"
+    art_dir = tmp_path / "artifact"
+    model_dir.mkdir()
+    art_dir.mkdir()
+    with pytest.raises(ValueError, match="must not overlap"):
+        pack_mod._check_non_overlapping(art_dir / "nested", (model_dir, art_dir))
+
+
+def test_mr100_benchmark_figure_reproducible_lf_provenance():
+    from flagmega.optimize.render.workspace import render, validate
+
+    render_mod = _load_module("mr100_render_fig_test", _EXAMPLE / "figures" / "render_figures.py")
+    bench = json.loads((_EXAMPLE / "benchmark" / "mr100-qwen4-w4a16-bench.json").read_text(encoding="utf-8"))
+    src = render_mod.build_decode_figure_source(bench)
+    src_path = _EXAMPLE / "figures" / "sources" / "mr100-qwen4-throughput.json"
+    assert json.loads(src_path.read_text(encoding="utf-8")) == src
+    validate(src, src_path)
+    expected_svg = render(src).replace("\r\n", "\n")
+    actual_svg = (_EXAMPLE / "figures" / "mr100-qwen4-throughput.svg").read_bytes()
+    assert b"\r\n" not in actual_svg
+    assert actual_svg.decode("utf-8") == expected_svg

@@ -37,35 +37,35 @@ import jinja2
 
 GDN_PREFILL_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/recurrent/gdn_recurrent/"
-    "platforms/iluvatar/ivcore11/gdn_prefill.cu.jinja"
+    "platforms/iluvatar/bi_v150/gdn_prefill.cu.jinja"
 )
 QSA_PREFILL_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/"
-    "platforms/iluvatar/ivcore11/qsa_prefill.cu.jinja"
+    "platforms/iluvatar/bi_v150/qsa_prefill.cu.jinja"
 )
 GATE_UP_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/moe/sparse_experts_gate_up/"
-    "platforms/iluvatar/ivcore11/gate_up.cu.jinja"
+    "platforms/iluvatar/bi_v150/gate_up.cu.jinja"
 )
 HCUP_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/"
-    "platforms/iluvatar/ivcore11/hcup.cu.jinja"
+    "platforms/iluvatar/bi_v150/hcup.cu.jinja"
 )
 BIG_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/matmul/dense_matmul/"
-    "platforms/iluvatar/ivcore11/big.cu.jinja"
+    "platforms/iluvatar/bi_v150/big.cu.jinja"
 )
 QSA_TOPK_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/qsa_indexer/"
-    "platforms/iluvatar/ivcore11/qsa_topk.cu.jinja"
+    "platforms/iluvatar/bi_v150/qsa_topk.cu.jinja"
 )
 QSA_PV_TEMPLATE_REL = Path(
     "src/flagmega/codegen/triton/kernels/attention/dsa_paged_attention/"
-    "platforms/iluvatar/ivcore11/qsa_pv.cu.jinja"
+    "platforms/iluvatar/bi_v150/qsa_pv.cu.jinja"
 )
 HC_DECODE_TEMPLATE_REL = Path(
-    "src/flagmega/codegen/triton/kernels/norm/hc_combine_norm/"
-    "platforms/iluvatar/ivcore11/hc_decode.cu.jinja"
+    "src/flagmega/codegen/triton/kernels/residual/hc_pre_norm/"
+    "platforms/iluvatar/bi_v150/hc_decode.cu.jinja"
 )
 
 GATE_UP_CONTEXT: dict[str, Any] = {

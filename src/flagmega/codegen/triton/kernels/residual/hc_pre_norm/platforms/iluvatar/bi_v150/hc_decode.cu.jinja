@@ -294,6 +294,43 @@ __global__ void k_dhc_mlp_prep_2048_vec8(
     dst4[tid + kThreads * 3] = splat_u16_to_u4(smem_t2[3]);
 }
 
+__global__ void k_dhc_mlp_prep_2048_vec8_b2(
+    const uint16_t *down0_out,
+    const uint16_t *down1_out,
+    const uint16_t *scale4_pre,
+    const uint16_t *scale4_post,
+    const uint16_t *scale256,
+    uint16_t *out0_gate_bcast,
+    uint16_t *out1_gate_bcast,
+    uint16_t *out0_silu256,
+    uint16_t *out1_silu256
+) {
+    __shared__ uint16_t smem_t2[kNumStreams];
+    const bool s1 = (blockIdx.y != 0);
+    const uint16_t *down_out = s1 ? down1_out : down0_out;
+    uint16_t *out_gate_bcast = s1 ? out1_gate_bcast : out0_gate_bcast;
+    uint16_t *out_silu256 = s1 ? out1_silu256 : out0_silu256;
+    const int tid = static_cast<int>(threadIdx.x);
+
+    const uint16_t base_bits = bf16_mul_bits(down_out[tid], scale256[tid]);
+    const float base_f = bf16_to_f32(base_bits);
+    const uint16_t silu_bits = f32_to_bf16_rn(__fmul_rn(base_f, fm_sigmoid(base_f)));
+
+    if (tid < kNumStreams) {
+        const uint16_t t0 = bf16_mul_bits(down_out[kHiddenDown + tid], scale4_pre[tid]);
+        const uint16_t t1 = f32_to_bf16_rn(fm_sigmoid(bf16_to_f32(t0)));
+        smem_t2[tid] = bf16_mul_bits(t1, scale4_post[tid]);
+    }
+    __syncthreads();
+
+    out_silu256[tid] = silu_bits;
+    uint4 *dst4 = reinterpret_cast<uint4 *>(out_gate_bcast);
+    dst4[tid] = splat_u16_to_u4(smem_t2[0]);
+    dst4[tid + kThreads] = splat_u16_to_u4(smem_t2[1]);
+    dst4[tid + kThreads * 2] = splat_u16_to_u4(smem_t2[2]);
+    dst4[tid + kThreads * 3] = splat_u16_to_u4(smem_t2[3]);
+}
+
 __global__ void k_dhc_mlp_prep_generic(
     int G,
     int D,
@@ -465,6 +502,47 @@ __attribute__((visibility("default"))) int q4_dhc_mlp_prep(
             G, D, hidden_down, dp, sp0, sp1, s2, ob, os
         );
     }
+    const cudaError_t err = cudaGetLastError();
+    return (err == cudaSuccess) ? q4_dhc_impl::kDhcOk : static_cast<int>(err);
+}
+
+__attribute__((visibility("default"))) int q4_dhc_mlp_prep_b2(
+    int G,
+    int D,
+    int hidden_down,
+    const void *down0_out,
+    const void *down1_out,
+    const void *scale4_pre,
+    const void *scale4_post,
+    const void *scale256,
+    void *out0_gate_bcast,
+    void *out1_gate_bcast,
+    void *out0_silu256,
+    void *out1_silu256,
+    void *stream
+) {
+    if (G != q4_dhc_impl::kNumStreams || D != q4_dhc_impl::kHiddenDim || hidden_down != q4_dhc_impl::kHiddenDown) {
+        return q4_dhc_impl::kDhcErrArg;
+    }
+    if (!down0_out || !down1_out || !scale4_pre || !scale4_post || !scale256
+        || !out0_gate_bcast || !out1_gate_bcast || !out0_silu256 || !out1_silu256) {
+        return q4_dhc_impl::kDhcErrNull;
+    }
+    if (!q4_dhc_impl::aligned16(out0_gate_bcast) || !q4_dhc_impl::aligned16(out1_gate_bcast)) {
+        return q4_dhc_impl::kDhcErrArg;
+    }
+    auto cu_stream = reinterpret_cast<cudaStream_t>(stream);
+    q4_dhc_impl::k_dhc_mlp_prep_2048_vec8_b2<<<dim3(1, 2), q4_dhc_impl::kThreads, 0, cu_stream>>>(
+        static_cast<const uint16_t *>(down0_out),
+        static_cast<const uint16_t *>(down1_out),
+        static_cast<const uint16_t *>(scale4_pre),
+        static_cast<const uint16_t *>(scale4_post),
+        static_cast<const uint16_t *>(scale256),
+        static_cast<uint16_t *>(out0_gate_bcast),
+        static_cast<uint16_t *>(out1_gate_bcast),
+        static_cast<uint16_t *>(out0_silu256),
+        static_cast<uint16_t *>(out1_silu256)
+    );
     const cudaError_t err = cudaGetLastError();
     return (err == cudaSuccess) ? q4_dhc_impl::kDhcOk : static_cast<int>(err);
 }
