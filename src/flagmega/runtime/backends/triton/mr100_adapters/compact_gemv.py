@@ -130,8 +130,41 @@ def _load_and_validate_compact_meta(meta_path: Path, bin_path: Path) -> dict[str
     return meta
 
 
+def _validate_compact_layout(meta: Mapping[str, object]) -> None:
+    """Validate every packed range before passing any offsets to native code."""
+    expected = {
+        (eid, lid) for eid, (kind, *_) in _ENTRY_WS_META.items()
+        for lid in range(30 if kind == "linear" else 10)
+    }
+    entries = meta.get("entries")
+    if not isinstance(entries, list) or len(entries) != len(expected) or meta.get("num_entries") != len(expected):
+        raise ValueError("Incomplete compact projection table")
+    cursor = 0
+    for entry in entries:
+        if not isinstance(entry, dict) or not all(
+            _is_int(entry.get(field)) for field in (
+                "entry_id", "layer_id", "K", "N", "q_off", "s_off", "q_nbytes", "s_nbytes", "rdata_off"
+            )
+        ):
+            raise ValueError("Invalid compact projection entry")
+        key = entry["entry_id"], entry["layer_id"]
+        if key not in expected:
+            raise ValueError("Unexpected or duplicate compact projection")
+        expected.remove(key)
+        _, k, n, *_ = _ENTRY_WS_META[key[0]]
+        if (entry["K"], entry["N"]) != (k, n):
+            raise ValueError("Invalid compact projection dimensions")
+        for prefix, size in (("q", k * n), ("s", k * n // 128 * 2)):
+            if entry[f"{prefix}_off"] != cursor or entry[f"{prefix}_nbytes"] != size:
+                raise ValueError("Invalid compact projection range")
+            cursor = (cursor + size + 255) & ~255
+    if cursor != meta["total_bytes"]:
+        raise ValueError("Invalid compact image extent")
+
+
 def _load_library(lib_path: Path, meta_path: Path, bin_path: Path):
     meta = _load_and_validate_compact_meta(meta_path, bin_path)
+    _validate_compact_layout(meta)
     cdll = ctypes.CDLL(str(lib_path))
     p_gemv = cdll.q4_compact_gemv
     p_gemv.argtypes = (

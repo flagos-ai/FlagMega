@@ -416,3 +416,25 @@ def test_mr100_benchmark_figure_reproducible_lf_provenance():
     actual_svg = (_EXAMPLE / "figures" / "mr100-qwen4-throughput.svg").read_bytes()
     assert b"\r\n" not in actual_svg
     assert actual_svg.decode("utf-8") == expected_svg
+
+
+def test_compact_projection_ranges_checked_before_native_load():
+    from flagmega.runtime.backends.triton.mr100_adapters.compact_gemv import _validate_compact_layout
+
+    entries = []
+    cursor = 0
+    for eid, count, k, n in ((13, 30, 2048, 12288), (21, 30, 4096, 2048), (103, 10, 2048, 8192), (116, 10, 4096, 2048)):
+        for layer in range(count):
+            entries.append({
+                "entry_id": eid, "layer_id": layer, "K": k, "N": n, "rdata_off": 0,
+                "q_off": cursor, "q_nbytes": k * n, "s_off": cursor + k * n, "s_nbytes": k * n // 64,
+            })
+            cursor += k * n + k * n // 64
+    meta = {"entries": entries, "num_entries": len(entries), "total_bytes": cursor}
+    _validate_compact_layout(meta)
+    for field, bad in (("s_off", cursor), ("q_off", -1), ("q_nbytes", 0), ("layer_id", 0)):
+        original = entries[-1][field]
+        entries[-1][field] = bad
+        with pytest.raises(ValueError):
+            _validate_compact_layout(meta)
+        entries[-1][field] = original
