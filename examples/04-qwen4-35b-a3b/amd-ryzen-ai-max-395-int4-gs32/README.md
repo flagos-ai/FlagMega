@@ -14,7 +14,7 @@ Pure FlagMega C++ HIP codegen (`--target amd-gfx1151 --codegen-backend cpp`, FTT
 
 ## Pinned Checkpoint & Software Environment
 
-- **FlagMega**: `amd-gfx1151` C++ HIP backend (`--target amd-gfx1151 --codegen-backend cpp`; `serve-bundle` compiled at FlagMega `89b4c54d` with `artifact_semantic_hash` `bfeaed38b44107edb78391acb44323c56969cfe0cfd3af275cf55894b672558d`, verified and benchmarked on FlagMega `16fd9cf7`)
+- **FlagMega**: `amd-gfx1151` C++ HIP backend (`--target amd-gfx1151 --codegen-backend cpp`; 4-bucket `serve-bundle` compiled, verified, and benchmarked at FlagMega `471fdba5` with `artifact_semantic_hash` `511710c108f2ad88575122d3d8b3f31171fc60425157cc4facef03edad6342d6`)
 - **Checkpoint**: `amd/Qwen4-35B-A3B-fp16-ve-fp16-int4-rtn-gs32` (Hugging Face revision `ddd740721c058a6cb261f39b37251c7f224fc874`, `genai_config.json` SHA-256 `a095e872ca5f5191d1da0269c89846e214cc27af9bcf21682eaf03527cfc4ab8`)
 - **Hardware**: AMD Ryzen AI Max+ 395 / Radeon 8060S Graphics (`gfx1151`, 20 WGPs / 40 CUs, 96.0 GiB HIP pool on 128 GiB unified LPDDR5X)
 - **Software**: Ubuntu Linux kernel `7.0.0-48-generic`, ROCm/HIP `7.2.53211`, PyTorch `2.13.0+git733fca1`, Python `3.12.12`
@@ -71,19 +71,19 @@ python3 examples/04-qwen4-35b-a3b/amd-ryzen-ai-max-395-int4-gs32/benchmark/bench
 
 ![Qwen4-35B-A3B INT4-gs32 on AMD Ryzen AI Max+ 395 (gfx1151)](figures/comparison.svg)
 
-Raw benchmark provenance: [figures/benchmark-results.json](figures/benchmark-results.json) (SHA-256 `b56d3df2e612a7fe56582e318a70973c7864dcd1b5dc20aa2d320de5819d6a42`, rendered by command #5 above).
+Raw benchmark provenance: [figures/benchmark-results.json](figures/benchmark-results.json) (SHA-256 `816552e1b55c89786793c66a62f87bbef920734f0b5633f0915b1a417e3e40fc`, rendered by command #5 above).
 
 ### 1. FlagMega (`amd-gfx1151`, Linux ROCm 7.2, 4-bucket `serve-bundle`, zero env vars)
 
-Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #4 above (compiled at `89b4c54d`, verified and run on `16fd9cf7`):
+Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2 via command #4 above (compiled, verified, and run at FlagMega `471fdba5`):
 
 | Workload | Run 1 | Run 2 | Run 3 | Median |
 | :--- | :---: | :---: | :---: | :---: |
-| Decode (`T=1`, 128 tok, HIP Graph, 16-tok prompt) | 83.28 tok/s (`12.01 ms/tok`) | 84.66 tok/s (`11.81 ms/tok`) | 84.71 tok/s (`11.80 ms/tok`) | **84.66 tok/s** (`11.81 ms/tok`) |
-| 16K TTFT (`16,384` tok prefill + first token) | 6.555 s (`2,499.7 tok/s`) | 6.417 s (`2,553.1 tok/s`) | 6.578 s (`2,490.8 tok/s`) | **6.555 s** (`2,499.7 tok/s`) |
-| 32K TTFT (`32,768` tok prefill + first token) | 13.207 s (`2,481.1 tok/s`) | 13.188 s (`2,484.7 tok/s`) | 13.439 s (`2,438.3 tok/s`) | **13.207 s** (`2,481.1 tok/s`) |
+| Decode (`T=1`, 128 tok, per-step sync for p50/p95, 16-tok prompt) | 81.73 tok/s (`12.24 ms/tok`, p50 `12.23` / p95 `12.30`) | 81.61 tok/s (`12.25 ms/tok`, p50 `12.25` / p95 `12.32`) | 81.67 tok/s (`12.24 ms/tok`, p50 `12.25` / p95 `12.30`) | **81.67 tok/s** (`12.24 ms/tok`) |
+| 16K TTFT (`16,384` tok prefill + first token) | 6.548 s (`2,502.1 tok/s`) | 6.417 s (`2,553.0 tok/s`) | 6.452 s (`2,539.4 tok/s`) | **6.452 s** (`2,539.4 tok/s`) |
+| 32K TTFT (`32,768` tok prefill + first token) | 13.339 s (`2,456.5 tok/s`) | 13.321 s (`2,459.9 tok/s`) | 13.403 s (`2,444.9 tok/s`) | **13.339 s** (`2,456.5 tok/s`) |
 
-WMMA smoke check (included in command #4, 300-token prompt exercising `s256` + `s1` decode): TTFT `450.0 ms`, decode `84.12 tok/s` (`11.89 ms/tok`), finite logits.
+WMMA smoke check (included in command #4, 300-token prompt exercising `s256` + `s1` decode): TTFT `425.3 ms`, decode `81.31 tok/s` (`12.30 ms/tok`), finite logits.
 
 Canonical-artifact vs. serve-bundle handoff check (4096-token prefill + 16-token decode handoff): `KL = 0.000e+00`, `max_abs = 0.000e+00`, 16/16 exact greedy token match.
 

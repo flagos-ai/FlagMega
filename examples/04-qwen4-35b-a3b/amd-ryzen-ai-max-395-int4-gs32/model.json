@@ -20,7 +20,7 @@
   "backend": "cpp-hip",
   "performance": {
     "metric": "Batch-1 decode throughput (no MTP, 3-run median)",
-    "value": "84.66",
+    "value": "81.67",
     "unit": "tokens/s",
     "boundary": "Measured on the compiled 4-bucket pure-FlagMega C++ HIP `serve-bundle` (`s1`, `s256`, `s1024`, `s4096` sharing `19.035 GiB` of leading weights via `MappedReadonlyPool`, exact per-row QSA, no MTP/DFlash) on Linux ROCm 7.2",
     "flagtree_ref": null,
