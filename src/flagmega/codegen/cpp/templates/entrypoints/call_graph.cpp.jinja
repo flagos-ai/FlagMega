@@ -14,7 +14,7 @@
     // No executable events in this entry.
 {% else %}
 {% for event in events %}
-{% if program_trace | default(false) %}
+{% if program_trace | default(false) and event.cpp_trace_before is defined %}
     flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_before }});
 {% endif %}
 {% if event.kind == "barrier" %}
@@ -22,6 +22,17 @@
 {{ entry.stage_barrier(event.barrier_axis_group_key | default(none)) }}
 {% else %}
     ftt::arch::cta_sync();
+{% endif %}
+{% elif event.kind == "loop" %}
+{% if event.prologue_events | default(()) %}
+{{ entry_events_body(event.prologue_events | default(())) }}
+{% endif %}
+    // control.for @{{ event.body_function }} over [{{ event.start }}, {{ event.stop }}) step {{ event.step }}
+    for (long long {{ event.loop_var }} = {{ event.start }}LL; {{ event.loop_var }} < {{ event.stop }}LL; {{ event.loop_var }} += {{ event.step }}LL) {
+{{ entry_events_body(event.events) | indent(4, true) }}
+    }
+{% if event.epilogue_events | default(()) %}
+{{ entry_events_body(event.epilogue_events | default(())) }}
 {% endif %}
 {% elif event.kind == "loop_copy" %}
     for (ftt::dim_t _fm_loop_offsets = ftt::arch::thread_id(); _fm_loop_offsets < {{ event.capacity }}LL; _fm_loop_offsets += {{ block_threads }}) {
@@ -61,7 +72,7 @@
     {{ event.symbol }}({{ event.arguments }}{% if platform == "nvidia" and (barrier_abi | default(distributed_entry)) %}{{ ", " if event.arguments }}ftt_grid_barrier{% endif %}{% if program_trace | default(false) %}{{ ", " if event.arguments or (barrier_abi | default(distributed_entry)) }}ftt_program_trace{% endif %});
 {% endif %}
 {% endif %}
-{% if program_trace | default(false) %}
+{% if program_trace | default(false) and event.cpp_trace_after is defined %}
     flagmega_program_event(ftt_program_trace, {{ event.cpp_trace_after }});
 {% endif %}
 {% endfor %}

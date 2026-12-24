@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import keyword
 import re
+from collections.abc import Mapping
 from copy import deepcopy
 
 from flagmega.abi.memory.pool_abi import block_scope_stride, is_runtime_pool_space, memory_scope_count
@@ -427,11 +428,16 @@ def _resolve_runtime_root(
     if argument is not None:
         return argument, "pointer" if storage != "scalar" else "scalar"
     if storage == "scalar":
-        return _scalar_immediate(module, plan, buffer_id), "immediate"
+        return _scalar_immediate(module, plan, buffer_id, argument_by_physical), "immediate"
     return None, "pointer"
 
 
-def _scalar_immediate(module: IRModule, plan, buffer_id: str) -> str:
+def _scalar_immediate(
+    module: IRModule,
+    plan,
+    buffer_id: str,
+    argument_by_physical: Mapping[str, str] | None = None,
+) -> str:
     seen: set[str] = set()
     current = buffer_id
     while current not in seen:
@@ -460,7 +466,12 @@ def _scalar_immediate(module: IRModule, plan, buffer_id: str) -> str:
             # A scalar immediate has no owning function recorded, so find
             # the loop body that contains this node instead.
             symbols = _dimension_symbols(
-                module, expression, _owning_region(module, node.id))
+                module,
+                expression,
+                _owning_region(module, node.id),
+                plan=plan,
+                argument_by_physical=argument_by_physical,
+            )
             if isinstance(expression, LogicalExpr):
                 return emit_logical(expression, symbols=symbols)
             return emit_dimension(expression, symbols=symbols)
@@ -632,7 +643,19 @@ def _package_argument_names(
 __all__ = [
     "FUNCTION_RUNTIME_BINDING_SCHEMA",
     "describe_function_runtime_binding",
+    "loop_variable_identifier",
 ]
+
+
+def loop_variable_identifier(name: str) -> str:
+    """Return a generated-source loop local name disjoint from IR runtime arguments.
+
+    Runtime argument stems strip leading underscores, so prefixing a generated
+    loop variable with ``_fm_`` places it in a namespace that no IR parameter
+    or runtime pool name can produce.
+    """
+    sanitized = re.sub(r"[^a-zA-Z0-9_]+", "_", str(name)).strip("_") or "loop"
+    return f"_fm_{sanitized}"
 
 
 def _loop_induction_variable(module: IRModule, value_id: str) -> str | None:
@@ -642,7 +665,7 @@ def _loop_induction_variable(module: IRModule, value_id: str) -> str | None:
             continue
         region = module.function_map.get(str(node.attrs.get("callee", "")))
         if region is not None and region.parameters and region.parameters[0] == value_id:
-            return f"{node.id}_iv"
+            return loop_variable_identifier(f"{node.id}_iv")
     return None
 
 
@@ -669,7 +692,14 @@ def _callee_pool_storages(plan, name: str, seen: frozenset[str] = frozenset()) -
     return result
 
 
-def _dimension_symbols(module, expression, function_name=None) -> dict[str, str]:
+def _dimension_symbols(
+    module,
+    expression,
+    function_name=None,
+    *,
+    plan=None,
+    argument_by_physical: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Bind a dimension expression's symbols to generated source names.
 
     The symbol names a loop's induction value. Inside the loop body that value
@@ -694,10 +724,16 @@ def _dimension_symbols(module, expression, function_name=None) -> dict[str, str]
             visit(operand)
 
     visit(expression)
-    local = _local_induction_formal(module, function_name)
+    local = _local_induction_formal(
+        module, function_name, plan=plan, argument_by_physical=argument_by_physical,
+    )
     if local is not None:
         return {symbol: local for symbol in names}
-    return names
+    loop_symbols = {f"{node.id}_iv" for node in module.nodes if node.op == "control.for"}
+    return {
+        symbol: (loop_variable_identifier(symbol) if symbol in loop_symbols else value)
+        for symbol, value in names.items()
+    }
 
 
 def _owning_region(module, node_id):
@@ -713,7 +749,7 @@ def _owning_region(module, node_id):
     return None
 
 
-def _local_induction_formal(module, function_name):
+def _local_induction_formal(module, function_name, *, plan=None, argument_by_physical=None):
     """Return this function's induction formal when it is a loop body."""
     if function_name is None:
         return None
@@ -722,5 +758,13 @@ def _local_induction_formal(module, function_name):
             continue
         region = module.function_map.get(function_name)
         if region is not None and region.parameters:
-            return region.parameters[0]
+            formal = region.parameters[0]
+            if plan is not None and argument_by_physical:
+                function_plan = plan.function_map.get(function_name)
+                if function_plan is not None:
+                    for value_id, buffer_ids in function_plan.parameters:
+                        if value_id == formal and buffer_ids:
+                            physical = plan.buffer_map[buffer_ids[0]].physical_id
+                            return argument_by_physical.get(physical, formal)
+            return formal
     return None

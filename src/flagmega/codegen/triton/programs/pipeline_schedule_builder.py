@@ -452,11 +452,14 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
                          'axis_group_axes':(), 'loop_carry':True}
         carry_prologue = [*copies('initial','current'), carry_barrier] if statement.carry_bindings else []
         nested: list[dict[str, object]] = []
+        from flagmega.abi.package.runtime_binding import loop_variable_identifier
+
+        loop_local = loop_variable_identifier(statement.loop_var.name)
         outer_in_loop = self.in_loop
         outer_loop_variable = self.loop_variable
         outer_loop_trips = self.loop_trips
         self.in_loop = True
-        self.loop_variable = statement.loop_var.name
+        self.loop_variable = loop_local
         self.loop_trips = _trip_count(
             _static_bound(statement.domain.start),
             _static_bound(statement.domain.stop),
@@ -521,7 +524,8 @@ class _PipelineSourceBuilder(PipelineTransferEmitter):
 
         output.append({
             "kind": "loop",
-            "loop_var": statement.loop_var.name,
+            "call": f"{context.function_name}.{statement.loop_var.name}",
+            "loop_var": loop_local,
             # The manifest is JSON, so publish plain bounds rather
             # than DimConst objects.
             "start": _static_bound(statement.domain.start),
